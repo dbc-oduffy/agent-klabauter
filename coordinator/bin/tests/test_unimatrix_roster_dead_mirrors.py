@@ -166,6 +166,36 @@ def test_far_codex_row_reported_holderless_and_an_unreporting_row_past_grace_are
     assert roster.mirrorable([row()], set(), set()) == {}
 
 
+class _Client:
+    def __init__(self, rc):
+        self.rc = rc
+
+    def poll(self):
+        return self.rc
+
+
+@pytest.mark.parametrize("rc", [255, 1])
+def test_mirror_state_is_never_up_for_a_nonzero_rc(rc: int) -> None:
+    mod = load("unimatrix-mirror-all.py", "unimatrix_mirror_all_rc")
+    saved = {k: dict(mod._STATE[k]) for k in ("rc", "retry_at")} | {"unsupported": mod._STATE["unsupported"]}
+    try:
+        mod._STATE["unsupported"] = False
+        mod._STATE["retry_at"].clear()
+        mod._STATE["rc"].clear()
+        mod._STATE["rc"]["mistral-x"] = rc
+        states = mod.mirror_states({"mistral-x": (1, _Client(None))}, {"mistral-x": {"pid": 1}})
+        assert states["mistral-x"]["state"] != "up"
+        assert states["mistral-x"]["rc"] == rc
+        mod._STATE["rc"].clear()
+        states = mod.mirror_states({"mistral-x": (1, _Client(None))}, {"mistral-x": {"pid": 1}})
+        assert states["mistral-x"]["state"] == "up"
+    finally:
+        for k in ("rc", "retry_at"):
+            mod._STATE[k].clear()
+            mod._STATE[k].update(saved[k])
+        mod._STATE["unsupported"] = saved["unsupported"]
+
+
 def test_local_codex_face_exports_its_holder_state_and_a_mirror_identity_never_does(roster, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _codex_peer(tmp_path, monkeypatch, codexPid=2_000_000_000)
     face = _codex_face(roster)

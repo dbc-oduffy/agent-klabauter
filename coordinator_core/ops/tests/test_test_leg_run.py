@@ -135,7 +135,7 @@ def test_pytest_inherits_explicit_coordinator_settings_home(repo, tmp_path, monk
     assert (data["status"], data["tests_run"]) == ("pass", 1)
 
 
-def test_red_scope_spawns_two_pytests_and_one_measure(repo, tmp_path, monkeypatch):
+def test_red_scope_spawns_three_pytests_and_one_measure(repo, tmp_path, monkeypatch):
     seen = _spawns(monkeypatch)
     measured = []
 
@@ -145,8 +145,8 @@ def test_red_scope_spawns_two_pytests_and_one_measure(repo, tmp_path, monkeypatc
 
     monkeypatch.setattr(tlr.reverify_base_measure, "measure", fake_measure)
     _code, data = _main(["--base-sha", "b" * 40, "--", "tests/test_a.py"], tmp_path / "o.json")
-    assert len(seen) == 2
-    assert seen[1][-1] == FAIL_ID
+    assert len(seen) == 3
+    assert seen[1][-1] == FAIL_ID and seen[2][-1] == FAIL_ID
     assert len(measured) == 1 and measured[0][:3] == ("b" * 40, None, [FAIL_ID])
     assert measured[0][3] is not None and measured[0][3] <= tlr.TEST_LEG_MINUTES_BUDGET * 60
     assert data["pre_existing"] == [FAIL_ID]
@@ -249,7 +249,7 @@ def test_one_deadline_spans_the_steps(repo, tmp_path, monkeypatch):
 
     monkeypatch.setattr(tlr, "_pytest", fake_pytest)
     data = tlr.run(["tests"], base_sha=None, head_sha=None, base_export_out=None, budget_s=100.0, cwd=str(repo))
-    assert timeouts == [100.0, 60.0] and data["over_budget"] is False
+    assert timeouts == [100.0, 60.0, 20.0] and data["over_budget"] is False
 
 
 def test_base_measure_timeout_is_over_budget(repo, tmp_path, monkeypatch):
@@ -609,7 +609,7 @@ def test_a_reds_list_over_32k_chars_settles_with_no_id_on_argv(repo, monkeypatch
     assert data["status_after"] == "fail" and data["over_budget"] is False and data["tests_run"] == 500
     assert data["passed_alone"] == [] and data["pre_existing"] == data["failing"]
     assert measured == [data["failing"]]
-    assert len(argvs) == 2 and all(sum(len(a) for a in argv) < OVERFLOW for argv in argvs)
+    assert len(argvs) == 3 and all(sum(len(a) for a in argv) < OVERFLOW for argv in argvs)
 
 
 def test_a_spawn_oserror_is_a_fail_verdict_naming_the_error(repo, monkeypatch):
@@ -808,7 +808,8 @@ def test_a_deadline_after_phase_one_keeps_its_count_instead_of_zeroing_it(repo, 
     _tripwires(monkeypatch, [TRIPWIRE])
     _write_tripwire(repo, "def test_t():\n    assert True\n")
     red = f"FAILED {FAIL_ID} - assert 1 == 2"
-    _fake_pytest_then(monkeypatch, [(1, [red, "1 passed, 1 failed in 1s"]), (1, [red, "1 failed in 1s"])])
+    _fake_pytest_then(monkeypatch, [(1, [red, "1 passed, 1 failed in 1s"]), (1, [red, "1 failed in 1s"]),
+                                      (1, [red, "1 failed in 1s"])])
     monkeypatch.setattr(tlr.reverify_base_measure, "measure",
                         lambda *a, **k: {"red": [], "export": "timeout", "runner_exit": None, "passed_at_base": []})
     data = tlr.run([PASS_ID, FAIL_ID, TRIPWIRE], base_sha=BASE, head_sha=None, base_export_out=None,
@@ -1425,7 +1426,8 @@ def test_a_deadline_after_phase_one_stamps_the_block_with_the_real_failed_count(
     _tripwires(monkeypatch, [TRIPWIRE])
     _write_tripwire(repo, "def test_t():\n    assert True\n")
     red = f"FAILED {FAIL_ID} - assert 1 == 2"
-    _fake_pytest_then(monkeypatch, [(1, [red, "1 passed, 1 failed in 1s"]), (1, [red, "1 failed in 1s"])])
+    _fake_pytest_then(monkeypatch, [(1, [red, "1 passed, 1 failed in 1s"]), (1, [red, "1 failed in 1s"]),
+                                      (1, [red, "1 failed in 1s"])])
     monkeypatch.setattr(tlr.reverify_base_measure, "measure",
                         lambda *a, **k: {"red": [], "export": "timeout", "runner_exit": None, "passed_at_base": []})
     data = tlr.run([PASS_ID, FAIL_ID, TRIPWIRE], base_sha=BASE, head_sha=None, base_export_out=None,

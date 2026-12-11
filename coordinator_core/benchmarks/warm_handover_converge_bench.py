@@ -51,6 +51,7 @@ _SERVE_WAIT_SECS = 120.0
 _NEVER_DELAY_SECS = 3600.0
 _LATE_MARGIN_SECS = 4.0
 _DELAY_ENV = "COORDINATOR_BENCH_SUCCESSOR_DELAY_SECS"
+_OWN_CPU_ENV = "COORDINATOR_BENCH_OWN_CPU_PATH"
 _STAMP_RE = re.compile(r"engine_stamp=(\S+)")
 
 _SHIM_SOURCE = '''
@@ -64,6 +65,29 @@ if (
     and any(a.replace("\\\\", "/").endswith("warm/server.py") or a == "coordinator_core.warm.server" for a in sys.argv)
 ):
     time.sleep(_delay)
+
+_cpu_path = os.environ.get("%(cpu)s")
+if _cpu_path and sys.argv and sys.argv[0].replace("\\\\", "/").endswith("warm-engine-stop.py"):
+    import atexit, json
+
+    def _write_own_cpu():
+        try:
+            if sys.platform == "win32":
+                import psutil
+
+                t = psutil.Process().cpu_times()
+                user, system = t.user, t.system
+            else:
+                import resource
+
+                r = resource.getrusage(resource.RUSAGE_SELF)
+                user, system = r.ru_utime, r.ru_stime
+            with open(_cpu_path, "w", encoding="utf-8") as f:
+                json.dump({"user_s": user, "system_s": system, "cpu_s": user + system}, f)
+        except Exception:
+            pass
+
+    atexit.register(_write_own_cpu)
 '''
 
 _PING_SNIPPET = (
@@ -91,42 +115,33 @@ def _pid_running(pid: int) -> bool:
         return False
 
 
-def _run_op(argv: List[str], env: dict, cwd: Path, stderr_path: Path) -> dict:
-    """Run `argv`; return its exit code, own CPU milliseconds and wall seconds. CPU is the child's
-    rusage on POSIX and the last psutil `cpu_times` sample before exit on Windows."""
-    import psutil
+def _read_own_cpu_ms(path: Path) -> Optional[float]:
+    """The stop process's own CPU milliseconds from the shim's record; None when absent or unreadable."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+        return round(float(record["cpu_s"]) * 1000.0, 1)
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
 
-    before = None
-    if sys.platform != "win32":
-        import resource
 
-        before = resource.getrusage(resource.RUSAGE_CHILDREN)
+def _run_op(argv: List[str], env: dict, cwd: Path, stderr_path: Path, own_cpu_path: Path) -> dict:
+    """Run `argv`; return its exit code, own CPU milliseconds and wall seconds. CPU is the record the
+    sitecustomize shim wrote at the stop process's exit (`own_cpu_path`); a missing record is
+    `op_cpu_ms: None`, never a fallback to a figure that also counts reaped descendants."""
+    env = {**env, _OWN_CPU_ENV: str(own_cpu_path)}
     t0 = time.monotonic()
     with stderr_path.open("wb") as err:
         proc = subprocess.Popen(
             argv, cwd=str(cwd), env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
             **no_console_creationflags(),
         )
-        sampled = 0.0
-        ps = psutil.Process(proc.pid)
-        deadline = t0 + _OP_TIMEOUT_SECS
-        while proc.poll() is None and time.monotonic() < deadline:
-            with contextlib.suppress(psutil.Error):
-                times = ps.cpu_times()
-                sampled = times.user + times.system
-            time.sleep(0.05)
-        if proc.poll() is None:
+        try:
+            rc = proc.wait(timeout=_OP_TIMEOUT_SECS)
+        except subprocess.TimeoutExpired:
             proc.kill()
-        rc = proc.wait()
+            rc = proc.wait()
     wall = time.monotonic() - t0
-    if before is not None:
-        import resource
-
-        after = resource.getrusage(resource.RUSAGE_CHILDREN)
-        cpu_s = (after.ru_utime - before.ru_utime) + (after.ru_stime - before.ru_stime)
-    else:
-        cpu_s = sampled
-    return {"rc": rc, "op_cpu_ms": round(cpu_s * 1000.0, 1), "wall_s": round(wall, 1)}
+    return {"rc": rc, "op_cpu_ms": _read_own_cpu_ms(own_cpu_path), "wall_s": round(wall, 1)}
 
 
 def _outcome(stderr_text: str, rc: int) -> str:
@@ -215,7 +230,7 @@ def run_scenario(source_root: Path, scenario: str, *, successor_delay_secs: Opti
         shim = tmp_parent / "shim"
         shim.mkdir()
         (shim / "sitecustomize.py").write_text(
-            _SHIM_SOURCE % {"delay": _DELAY_ENV, "token": skew.HANDOVER_TOKEN_ENV}, encoding="utf-8"
+            _SHIM_SOURCE % {"delay": _DELAY_ENV, "token": skew.HANDOVER_TOKEN_ENV, "cpu": _OWN_CPU_ENV}, encoding="utf-8"
         )
         op_env = {
             **env,
@@ -223,7 +238,10 @@ def run_scenario(source_root: Path, scenario: str, *, successor_delay_secs: Opti
             _DELAY_ENV: str(delay),
         }
         stderr_path = tmp_parent / "op.stderr"
-        op = _run_op([sys.executable, str(root / "coordinator" / "bin" / f"{ENTRYPOINT}.py")], op_env, root, stderr_path)
+        op = _run_op(
+            [sys.executable, str(root / "coordinator" / "bin" / f"{ENTRYPOINT}.py")], op_env, root, stderr_path,
+            tmp_parent / "own_cpu.json",
+        )
         stderr_text = stderr_path.read_text(encoding="utf-8", errors="replace")
         stamp_match = _STAMP_RE.search(stderr_text)
 
@@ -244,7 +262,7 @@ def run_scenario(source_root: Path, scenario: str, *, successor_delay_secs: Opti
             "diagnostic_wall_s": op["wall_s"],
             "successor_delay_secs": delay,
             "bar_ms": BAR_MS,
-            "breach": op["op_cpu_ms"] > BAR_MS,
+            "breach": op["op_cpu_ms"] is None or op["op_cpu_ms"] > BAR_MS,
             "unit": "op_cpu_ms is the stop process's own CPU time; wall is never a verdict",
         }
         report["converged"] = (

@@ -646,5 +646,16 @@ class TestMachineLocalDir(unittest.TestCase):
         self.assertNotEqual(result, self._legacy_path(), "must not return a non-existent legacy path")
 
 
+def test_default_settings_home_legacy_only_warns_once(tmp_path, capsys):
+    _claude_home._LEGACY_FALLBACK_WARNED.clear()
+    (tmp_path / _claude_home.LEGACY_SETTINGS_DIR_NAME).mkdir()
+    assert _claude_home.default_settings_home(tmp_path) == tmp_path / _claude_home.LEGACY_SETTINGS_DIR_NAME
+    _claude_home.default_settings_home(tmp_path)
+    err = capsys.readouterr().err
+    assert err.count("still the legacy") == 1 and "coordinator-install" in err
+    (tmp_path / _claude_home.SETTINGS_DIR_NAME).mkdir()
+    assert _claude_home.default_settings_home(tmp_path) == tmp_path / _claude_home.SETTINGS_DIR_NAME
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

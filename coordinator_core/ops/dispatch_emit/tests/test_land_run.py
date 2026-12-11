@@ -586,7 +586,7 @@ def test_red_is_foreign_runs_refuses_a_mixed_own_and_foreign_failing_set() -> No
     assert land_run._red_is_foreign_runs([], foreign) is False
 
 
-def _upstream_land(repo, monkeypatch, *, local: int, remote: int, tracked: bool = True) -> dict:
+def _upstream_land(repo, monkeypatch, *, local: int, remote: int, tracked: bool = True, clash: bool = False) -> dict:
     """Land a declared write on *repo* after `local` unique commits and `remote` origin commits."""
     from coordinator_core.ops.dispatch_emit import land_stamp_ancestry
     from coordinator_core.ops.dispatch_emit.tests import test_land_run_product as p
@@ -595,7 +595,12 @@ def _upstream_land(repo, monkeypatch, *, local: int, remote: int, tracked: bool 
     monkeypatch.setattr(land_stamp_ancestry, "live_stamp_sha", lambda: None)
     origin = ub.give_upstream(repo, repo.parent) if tracked else None
     for n in range(local):
-        ub.commit(repo, f"local-{n}")
+        if clash:  # a local commit that conflicts with origin's o0, so the land ref stays diverged
+            (repo / "o0").write_text("local clash\n", encoding="utf-8", newline="\n")
+            ub.git(repo, "add", "o0")
+            ub.git(repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", f"local-{n}")
+        else:
+            ub.commit(repo, f"local-{n}")
     for n in range(remote):
         ub.origin_advances(repo, origin, repo.parent, f"o{n}")
     p._author(repo, "src/a.py", "a = 1\n")
@@ -609,7 +614,7 @@ def _upstream_land(repo, monkeypatch, *, local: int, remote: int, tracked: bool 
 def test_land_refuses_a_land_ref_behind_its_upstream_with_unique_commits_naming_the_counts(product_repo, monkeypatch) -> None:
     from coordinator_core.ops.dispatch_emit.tests import test_upstream_behind as ub
 
-    out = _upstream_land(product_repo, monkeypatch, local=1, remote=2)
+    out = _upstream_land(product_repo, monkeypatch, local=1, remote=2, clash=True)
 
     assert out["committed"] is False and out["refused"] == "land-ref-behind-upstream", out
     assert (out["ahead"], out["behind"]) == (1, 2)

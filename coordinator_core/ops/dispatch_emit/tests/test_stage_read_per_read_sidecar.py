@@ -46,6 +46,7 @@ def _run_reads(script: str, calls: str) -> list[dict]:
         "(async () => {\n"
         "let _planRel = 'p.md', _sizingRel = null, _runId = 'run-1', _crossRepoApproved = false, _SESSION_ID = 's';\n"
         "let _writes = ['a.py'], _gated = [], _stageRecover = null, _stageHold = null, _stageReadSeq = 0;\n"
+        + "".join(f"{ln}\n" for ln in re.findall(r"^const _(?:BB\d+|SCH|SJ\d*) =[^\n]*$", script, re.M))
         + _recover_block(script)
         + "\n"
         + calls

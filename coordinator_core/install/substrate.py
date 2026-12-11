@@ -88,7 +88,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import FrozenSet, List, Optional, Tuple, Union
 
-from coordinator_core._settings_home import machine_local_dir, settings_home
+from coordinator_core._settings_home import (
+    LEGACY_SETTINGS_DIR_NAME,
+    SETTINGS_DIR_NAME,
+    machine_local_dir,
+    settings_home,
+)
 from coordinator_core.git.run import run_git
 from coordinator_core.locked_write import held_lock
 from coordinator_core.win_portability import is_executable, no_console_creationflags
@@ -4897,6 +4902,18 @@ def _install_bin_resolvers(
     _prune_orphaned_static_bin_names(bin_dst, all_current_names, check_only)
 
 
+def _rc_bin_path_entry(bin_dst: Path) -> str:
+    """The literal PATH entry the SETTINGS_HOME_BIN rc block names.
+
+    A `bin_dst` under `<base>/.coordinator-claude-settings` is rebuilt as `<base>/.agent-coordinator-settings/bin`
+    from the lexical path (never a resolved path), so an rc block never names the legacy component; any other
+    settings home (an explicit override) is honoured as given."""
+    parent = bin_dst.parent
+    if parent.name == LEGACY_SETTINGS_DIR_NAME:
+        return str(parent.parent / SETTINGS_DIR_NAME / bin_dst.name)
+    return str(bin_dst)
+
+
 def _percolation_and_path_steps(
     setup_src: Path, setup_files: List[str], setup_exec_files: List[str],
     setup_hook_files: List[str], install_base: str, bin_dst: Path, check_only: bool,
@@ -5011,7 +5028,7 @@ def _percolation_and_path_steps(
         print(f"[install-substrate] REFUSED: {blocked}", file=sys.stderr)
     else:
         write_path_entry_guard_blocks(
-            path_entry=str(bin_dst),
+            path_entry=_rc_bin_path_entry(bin_dst),
             sentinel_id="SETTINGS_HOME_BIN",
             position="append",
             home=Path(install_base),

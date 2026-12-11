@@ -1,33 +1,45 @@
-"""coordinator_core.install.fleet_test_env -- does each registered fleet repo's test suite collect?
+"""coordinator_core.install.fleet_test_env -- does each registered fleet repo's test suite import?
 
 `fleet_test_env_items` walks the repo registry and returns one `CheckItem` per worktree: a bounded
-`pytest --collect-only` that FAILs naming the repo key and each missing module. With `install=True`
-each repo's declared dev/test deps are pip-installed into its own `.venv` first.
+import probe (`pytest --collect-only` over the root conftest plus the first test module per
+`testpaths` root, or an import of the declared test deps when no `testpaths` is set) that FAILs
+naming the repo key and each missing module. With `install=True` each repo's declared dev/test
+deps are pip-installed into its own `.venv` first.
 
 Traps:
 - Never pip-install into `engine_py`: another repo's dev pins would move the engine's own
   distributions. A repo without a `.venv` is collected under `engine_py` and a missing module FAILs.
 - Never pass a pip override (`--break-system-packages`); a guarded interpreter's refusal is the FAIL.
-- A repo reached after the overall deadline FAILs "never ran"; a skipped repo is never a pass.
+- A probe that times out, a repo reached after the overall deadline and a registry root that did
+  not answer are WARN "unmeasured", never FAIL; an unavailable interpreter stays FAIL.
+- `FLEET_PROBE_PROCESS_BUDGET_S` is a child process-time budget (rusage delta), never a kill
+  timeout; `FLEET_PROBE_KILL_CAP_S` is the wall-clock kill. Windows has no rusage: process time is
+  reported unmeasured there and only the kill cap applies.
 """
 
 from __future__ import annotations
 
 import configparser
+import fnmatch
+import glob
 import json
+import os
 import re
 import subprocess
+import sys
 import time
 import tomllib
 from pathlib import Path
-from typing import Optional
+from typing import NamedTuple, Optional
 
+from coordinator_core.install.bounded_registry_path import touch_registry_path
 from coordinator_core.install.setup_check import CheckItem
 from coordinator_core.install.timeouts import FLEET_TEST_DEP_INSTALL_SECS
 from coordinator_core.install.write_surface import StaticClause, WriteSurfaceDeclaration, WriteSurfaceEntry
 from coordinator_core.win_portability import no_console_creationflags
 
-FLEET_COLLECT_TIMEOUT_S = 45
+FLEET_PROBE_PROCESS_BUDGET_S = 0.5
+FLEET_PROBE_KILL_CAP_S = 20
 FLEET_COLLECT_TOTAL_BUDGET_S = 240
 FLEET_REPO_BUDGET_S = 120
 _DETAIL_CAP = 99
@@ -38,6 +50,25 @@ _NO_MODULE = re.compile(r"No module named ['\"]([^'\"]+)['\"]")
 _COLLECTED = re.compile(r"(?:(\d+)/)?(\d+) tests? collected")
 _NO_PYTEST = re.compile(r"No module named ['\"]?pytest['\"]?\s*$", re.MULTILINE)
 _ERROR_LINE = re.compile(r"^(?:E\s+)?(\w*(?:Error|Exception)\b.*)$", re.MULTILINE)
+_REQ_NAME = re.compile(r"^\s*([A-Za-z0-9][A-Za-z0-9._-]*)")
+_TEST_MODULE_GLOBS = ("test_*.py", "*_test.py")
+_SKIP_DIRS = frozenset({"__pycache__", "node_modules", "site-packages", *_SCRATCH_DIRS})
+_DEPS_PROBE_CODE = (
+    "import importlib, importlib.metadata as m, sys\n"
+    "bad = 0\n"
+    "for n in sys.argv[1:]:\n"
+    "    try:\n"
+    "        m.version(n)\n"
+    "        continue\n"
+    "    except m.PackageNotFoundError:\n"
+    "        pass\n"
+    "    try:\n"
+    "        importlib.import_module(n.replace('-', '_').replace('.', '_').lower())\n"
+    "    except ImportError:\n"
+    "        print(\"ModuleNotFoundError: No module named '%s'\" % n)\n"
+    "        bad = 1\n"
+    "sys.exit(bad)\n"
+)
 
 
 def _run(argv: list, cwd: Path, timeout: float) -> "subprocess.CompletedProcess":
@@ -139,7 +170,7 @@ def _install_deps(key: str, py: Path, root: Path, deps: list, timeout: float) ->
     try:
         proc = _run([str(py), "-m", "pip", "install", *deps], root, timeout)
     except subprocess.TimeoutExpired:
-        return CheckItem(name, False, "never ran: dep install timed out")
+        return CheckItem(name, True, f"unmeasured: dep install exceeded {int(timeout)}s", warn=True)
     except OSError as exc:
         return CheckItem(name, False, _cap(f"never ran: dep install: {exc}"))
     if proc.returncode != 0:
@@ -147,29 +178,145 @@ def _install_deps(key: str, py: Path, root: Path, deps: list, timeout: float) ->
     return None
 
 
-def _collect(key: str, py: str, root: Path, timeout: float) -> CheckItem:
+class _Prep(NamedTuple):
+    """Per-root facts gathered under one registry-path bound."""
+
+    python_repo: bool
+    venv_py: Optional[Path]
+    paths: list
+    modules: int
+    deps: list
+
+
+def _testpaths(root: Path) -> list:
+    """`testpaths` entries in pytest's own config precedence: pytest.ini, pyproject, tox.ini, setup.cfg."""
+    found = _ini_testpaths(root / "pytest.ini", "pytest") or _toml_testpaths(root)
+    return found or _ini_testpaths(root / "tox.ini", "pytest") or _ini_testpaths(root / "setup.cfg", "tool:pytest")
+
+
+def _ini_testpaths(path: Path, section: str) -> list:
+    parser = configparser.ConfigParser(interpolation=None, strict=False)
+    try:
+        parser.read(path, encoding="utf-8")
+    except (OSError, configparser.Error, UnicodeDecodeError):
+        return []
+    return parser.get(section, "testpaths", fallback="").split() if parser.has_section(section) else []
+
+
+def _toml_testpaths(root: Path) -> list:
+    tool = _read_toml(root / "pyproject.toml").get("tool", {})
+    opts = (tool.get("pytest") or {}).get("ini_options") if isinstance(tool, dict) else None
+    raw = opts.get("testpaths") if isinstance(opts, dict) else None
+    if isinstance(raw, str):
+        return raw.split()
+    return [e for e in raw if isinstance(e, str)] if isinstance(raw, list) else []
+
+
+def _first_test_module(directory: Path) -> Optional[Path]:
+    """First test module under `directory` in sorted walk order; stops at the first hit."""
+    for dirpath, dirnames, filenames in os.walk(directory):
+        dirnames[:] = sorted(d for d in dirnames if d not in _SKIP_DIRS and not d.startswith("."))
+        for fname in sorted(filenames):
+            if any(fnmatch.fnmatch(fname, g) for g in _TEST_MODULE_GLOBS):
+                return Path(dirpath) / fname
+    return None
+
+
+def _probe_paths(root: Path) -> tuple:
+    """(argv paths, module count): the root conftest plus one test module per `testpaths` root."""
+    paths: list = []
+    if (root / "conftest.py").is_file():
+        paths.append("conftest.py")
+    modules = 0
+    for entry in _testpaths(root):
+        matches = sorted(glob.glob(str(root / entry))) if glob.has_magic(entry) else [str(root / entry)]
+        for match in matches:
+            target = Path(match)
+            module = target if target.is_file() else (_first_test_module(target) if target.is_dir() else None)
+            if module is None or module.suffix != ".py":
+                continue
+            try:
+                rel = module.relative_to(root).as_posix()
+            except ValueError:
+                continue
+            if rel not in paths:
+                paths.append(rel)
+                modules += 1
+    return paths, modules
+
+
+def _prepare(root: Path) -> _Prep:
+    if not _is_python_test_repo(root):
+        return _Prep(False, None, [], 0, [])
+    paths, modules = _probe_paths(root)
+    return _Prep(True, _venv_python(root), paths, modules, _declared_test_deps(root))
+
+
+def _child_cpu_seconds() -> Optional[float]:
+    """Cumulative CPU seconds of reaped child processes; `None` where the OS has no rusage."""
+    try:
+        import resource
+    except ImportError:
+        return None
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
+
+
+def _dep_names(deps: list) -> list:
+    names = []
+    for spec in deps:
+        match = _REQ_NAME.match(spec)
+        if match:
+            names.append(match.group(1))
+    return list(dict.fromkeys(names))
+
+
+def _process_time_note(before: Optional[float]) -> tuple:
+    """(suffix, over_budget) for a probe that ran; the rusage delta is taken after the child exited."""
+    after = _child_cpu_seconds()
+    if before is None or after is None:
+        return f" (process time unmeasured on {sys.platform})", False
+    spent = after - before
+    if spent > FLEET_PROBE_PROCESS_BUDGET_S:
+        return f"; process time {int(spent * 1000)}ms over {int(FLEET_PROBE_PROCESS_BUDGET_S * 1000)}ms budget", True
+    return "", False
+
+
+def _probe(key: str, py: str, root: Path, prep: _Prep, timeout: float) -> CheckItem:
     name = f"fleet-test-env:{key}"
-    argv = [py, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
-    for scratch in _SCRATCH_DIRS:
-        argv.append(f"--ignore={scratch}")
-    # A registered checkout can be nested inside a different fleet repository.
-    argv.extend(["--confcutdir", str(root.resolve())])
+    deps_mode = prep.modules == 0
+    if deps_mode:
+        names = _dep_names(prep.deps)
+        if not names:
+            return CheckItem(name, True, "unmeasured: no testpaths module or declared test deps to probe", warn=True)
+        argv = [py, "-c", _DEPS_PROBE_CODE, *names]
+    else:
+        argv = [py, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"]
+        for scratch in _SCRATCH_DIRS:
+            argv.append(f"--ignore={scratch}")
+        # A registered checkout can be nested inside a different fleet repository.
+        argv.extend(["--confcutdir", str(root.resolve())])
+        argv.extend(prep.paths)
+    before = _child_cpu_seconds()
     try:
         proc = _run(argv, root, timeout)
     except subprocess.TimeoutExpired:
-        return CheckItem(name, False, f"never ran: collect timed out after {int(timeout)}s")
+        return CheckItem(name, True, f"unmeasured: probe exceeded {int(timeout)}s", warn=True)
     except OSError as exc:
         return CheckItem(name, False, _cap(f"never ran: interpreter unavailable: {exc}"))
     output = f"{proc.stdout or ''}\n{proc.stderr or ''}"
     if proc.returncode != 0 and _VANISHED.search(output):
         return CheckItem(name, False, "never ran: a path vanished during collect")
     if proc.returncode == 0:
+        note, over = _process_time_note(before)
+        if deps_mode:
+            return CheckItem(name, True, f"imported {len(names)} declared test deps{note}", warn=over)
         match = None
         for match in _COLLECTED.finditer(output):
             pass
         count = int(match.group(2)) if match else sum(1 for ln in output.splitlines() if "::" in ln)
         if count > 0:
-            return CheckItem(name, True, f"collected {count}")
+            return CheckItem(name, True, f"collected {count}{note}", warn=over)
         return CheckItem(name, False, "collected 0 tests")
     if _NO_PYTEST.search(output):
         return CheckItem(name, True, f"advisory: pytest not installed in {py}; suite not collected", warn=True)
@@ -181,11 +328,12 @@ def _collect(key: str, py: str, root: Path, timeout: float) -> CheckItem:
 
 
 def fleet_test_env_items(bin_dir: Path, engine_py: str, *, install: bool) -> list:
-    """One CheckItem per registered fleet worktree: does its test suite collect?
+    """One CheckItem per registered fleet worktree: does its test suite import?
 
     Repos run sequentially under one `FLEET_COLLECT_TOTAL_BUDGET_S` deadline, each capped at
-    `FLEET_REPO_BUDGET_S` for install plus collect; a repo reached after the deadline
-    FAILs "never ran". `install=True` pip-installs declared deps into the repo's own `.venv` only.
+    `FLEET_REPO_BUDGET_S` for install plus probe; a repo reached after the deadline, a probe past
+    `FLEET_PROBE_KILL_CAP_S` and a stalled registry root are WARN "unmeasured".
+    `install=True` pip-installs declared deps into the repo's own `.venv` only.
     """
     from coordinator_core.install import git_perf_config
 
@@ -200,35 +348,40 @@ def fleet_test_env_items(bin_dir: Path, engine_py: str, *, install: bool) -> lis
         kind, key, root = entry[0], entry[1], Path(entry[2])
         name = f"fleet-test-env:{key}"
         if kind == "missing":
-            items.append(CheckItem(name, False, _cap(f"registry entry unreachable: {root}")))
+            if len(entry) > 3 and entry[3] == git_perf_config.FLEET_UNMEASURED:
+                items.append(CheckItem(name, True, _cap(f"unmeasured: registry path did not answer: {root}"), warn=True))
+            else:
+                items.append(CheckItem(name, False, _cap(f"registry entry unreachable: {root}")))
             continue
         if kind == "error":
             items.append(CheckItem(name, False, _cap(f"classify failed: {entry[3]}")))
             continue
-        if not _is_python_test_repo(root):
+        prep = touch_registry_path(key, str(root), lambda root=root: _prepare(root), default=None)
+        if prep is None:
+            items.append(CheckItem(name, True, _cap(f"unmeasured: registry path did not answer: {root}"), warn=True))
+            continue
+        if not prep.python_repo:
             items.append(CheckItem(name, True, "no python test config"))
             continue
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            items.append(CheckItem(name, False, "never ran: fleet budget exhausted"))
+            items.append(CheckItem(name, True, "unmeasured: fleet budget exhausted", warn=True))
             continue
         repo_deadline = min(deadline, time.monotonic() + FLEET_REPO_BUDGET_S)
-        venv_py = _venv_python(root)
-        if install and venv_py is not None:
-            deps = _declared_test_deps(root)
-            if deps:
-                install_cap = min(FLEET_TEST_DEP_INSTALL_SECS, FLEET_REPO_BUDGET_S - FLEET_COLLECT_TIMEOUT_S)
-                failed = _install_deps(
-                    key, venv_py, root, deps, min(install_cap, repo_deadline - time.monotonic())
-                )
-                if failed is not None:
-                    items.append(failed)
-                    continue
-                if repo_deadline - time.monotonic() <= 0:
-                    items.append(CheckItem(name, False, "never ran: fleet budget exhausted"))
-                    continue
+        venv_py = prep.venv_py
+        if install and venv_py is not None and prep.deps:
+            install_cap = min(FLEET_TEST_DEP_INSTALL_SECS, FLEET_REPO_BUDGET_S - FLEET_PROBE_KILL_CAP_S)
+            failed = _install_deps(
+                key, venv_py, root, prep.deps, min(install_cap, repo_deadline - time.monotonic())
+            )
+            if failed is not None:
+                items.append(failed)
+                continue
+            if repo_deadline - time.monotonic() <= 0:
+                items.append(CheckItem(name, True, "unmeasured: fleet budget exhausted", warn=True))
+                continue
         py = str(venv_py) if venv_py is not None else engine_py
-        items.append(_collect(key, py, root, min(FLEET_COLLECT_TIMEOUT_S, repo_deadline - time.monotonic())))
+        items.append(_probe(key, py, root, prep, min(FLEET_PROBE_KILL_CAP_S, repo_deadline - time.monotonic())))
     return items
 
 

@@ -179,6 +179,20 @@ def run(coro):
     return asyncio.run(coro)
 
 
+def _native_inbound_after_ack(router, peer, frame):
+    """Dispatch a native-vendor inbound, drain the after-ack turn, return (ack, TURN-FAILED-AFTER-ACK log rows)."""
+    failed = []
+    router.log = lambda *a: failed.append(a) if a and a[0] == "TURN-FAILED-AFTER-ACK" else None
+
+    async def go():
+        ack = await router._dispatch({"op": "inbound", "peer": peer, "frame": frame})
+        while router.tasks:
+            await asyncio.gather(*list(router.tasks))
+        return ack
+
+    return run(go()), failed
+
+
 def echo_adapters(log=None):
     async def codex(peer, text):
         if log is not None:
@@ -2466,6 +2480,12 @@ def test_footer_snapshot_uses_the_listed_local_codex_route_with_a_native_session
     run(go())
 
 
+def _listed(name, box=None):
+    """The roster name of a Claude row: `<name>-<box slug>`, the slug being the first dot label of the box (default: the patched local host)."""
+    label = (box or pr._contract().box_id(socket.gethostname())).split(".")[0].lower()
+    return f"{name}-{re.sub(r'[^a-z0-9]+', '-', label).strip('-')[:12].rstrip('-')}"
+
+
 def _write_claude_row(box, sid, name, source, endpoint):
     row = {"name": name, "nameSource": source, "sessionId": sid, "cwd": "/work/agent-klabauter",
            "pid": os.getpid(), "messagingSocketPath": endpoint}
@@ -2474,17 +2494,18 @@ def _write_claude_row(box, sid, name, source, endpoint):
 
 
 def test_a_retitled_claude_session_keeps_its_minted_roster_name_and_sender_stamp(box, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "testbox.local")
     sid = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
     title = "Recovery project agent-klabauter handoff pickup"
     r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "router", endpoint_dir=box / "eps",
                   adapters=echo_adapters())
     monkeypatch.setattr(pr._transport(), "endpoint_exists", lambda endpoint: endpoint == "bg-endpoint")
     _write_claude_row(box, sid, "agent-klabauter-1d", "derived", "bg-endpoint")
-    assert [row["name"] for row in r.roster_rows("cli")[1]] == ["agent-klabauter-1d"]
+    assert [row["name"] for row in r.roster_rows("cli")[1]] == [_listed("agent-klabauter-1d")]
     registry = _write_claude_row(box, sid, title, "auto", "bg-endpoint")
 
     _, rows = r.roster_rows("cli")
-    assert [row["name"] for row in rows] == ["agent-klabauter-1d"]
+    assert [row["name"] for row in rows] == [_listed("agent-klabauter-1d")]
     assert rows[0]["title"] == title
     assert r.resolve_send_target("agent-klabauter-1d")["endpoint"] == "bg-endpoint"
     assert r.resolve_send_target("agent-klabauter-2cb8")["endpoint"] == "bg-endpoint"
@@ -2497,15 +2518,17 @@ def test_a_retitled_claude_session_keeps_its_minted_roster_name_and_sender_stamp
 
 
 def test_a_retitled_session_without_a_memo_lists_under_the_folder_hex_projection(box, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "testbox.local")
     sid = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
     r = pr.Router([], sessions_dir=box / "sessions", state_dir=box / "router", endpoint_dir=box / "eps",
                   adapters=echo_adapters())
     monkeypatch.setattr(pr._transport(), "endpoint_exists", lambda endpoint: endpoint == "bg-endpoint")
     _write_claude_row(box, sid, "Some other title", "user", "bg-endpoint")
-    assert [row["name"] for row in r.roster_rows("cli")[1]] == ["agent-klabauter-2cb8"]
+    assert [row["name"] for row in r.roster_rows("cli")[1]] == [_listed("agent-klabauter-2cb8")]
 
 
 def test_a_bg_session_auto_title_gets_an_address_shaped_footer_name_that_reaches_it(box, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "testbox.local")
     from coordinator_core.tui_status import fields
 
     sid = "2cb8eeb0-3e9a-4d78-8d90-f112dd9da672"
@@ -2522,7 +2545,7 @@ def test_a_bg_session_auto_title_gets_an_address_shaped_footer_name_that_reaches
         await r.start()
         try:
             await r._publish_footer_routes()
-            assert fields.resolve_name("claude", [sid]) == "agent-klabauter-2cb8"
+            assert fields.resolve_name("claude", [sid]) == _listed("agent-klabauter-2cb8")
             assert r.resolve_send_target("agent-klabauter-2cb8", rows=rows)["endpoint"] == "bg-endpoint"
         finally:
             await r.stop()
@@ -2591,7 +2614,10 @@ def test_registration_without_a_vendor_writes_no_vendor_field(box):
         pr.Registration("x", "e", str(box / "sessions"), vendor="codex")
 
 
-def test_list_agents_has_one_row_per_reachable_name_with_box_and_vendor(box):
+def test_list_agents_has_one_row_per_reachable_name_with_box_and_vendor(box, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "testbox.local")
+    em = _listed("em")
+
     async def go():
         r = make_router(box, echo_adapters())
         await r.start()
@@ -2603,10 +2629,11 @@ def test_list_agents_has_one_row_per_reachable_name_with_box_and_vendor(box):
                  "unimatrixBox": "machine-b", "unimatrixVendor": "codex"}))
             resp = await r._dispatch({"op": "list", "as": "cli"})
             rows = {a["name"]: a for a in resp["agents"]}
-            assert sorted(rows) == resp["reachable"] == ["codex-a", "em", "far-codex"]
+            assert sorted(rows) == sorted(["codex-a", em, "far-codex"])
+            assert resp["reachable"] == ["codex-a", "em", "far-codex"]
             here = r.roster_rows("cli")[1][0]["box"]
             assert rows["codex-a"] == {"name": "codex-a", "box": here, "vendor": "codex", "this_box": True}
-            assert rows["em"] == {"name": "em", "box": here, "vendor": "claude", "this_box": True}
+            assert rows[em] == {"name": em, "box": here, "vendor": "claude", "this_box": True}
             assert rows["far-codex"] == {"name": "far-codex", "box": "machine-b", "vendor": "codex",
                                          "this_box": "machine-b" == here}
             assert resp["peers"] and resp["sessions"] == ["em", "far-codex"] and "ready" in resp
@@ -2695,8 +2722,8 @@ def test_a_relay_pushed_mirror_with_no_bridge_is_listed_mirror_only_and_a_bridge
             _mirror_row(box, "bridge", "g-em.lan-b", s2.path, unimatrixMirror=True, unimatrixBox="boxb",
                         unimatrixRemote="me@boxb", macSocketPath="/far.sock")
             rows = {a["name"]: a for a in (await r._dispatch({"op": "list", "as": "cli"}))["agents"]}
-            assert rows["g-em.lan-a"]["mirror_only"] is True
-            assert "mirror_only" not in rows["g-em.lan-b"] and "mirror_only" not in rows["codex-a"]
+            assert rows[_listed("g-em.lan-a", "boxa")]["mirror_only"] is True
+            assert "mirror_only" not in rows[_listed("g-em.lan-b", "boxb")] and "mirror_only" not in rows["codex-a"]
         finally:
             s1.close()
             s2.close()
@@ -2717,7 +2744,8 @@ def _list_states(box, monkeypatch, capsys, resp):
         def request_line(self, ctl, req):
             return resp
 
-    monkeypatch.setattr(us, "_session_entries", lambda: [])
+    entries = [json.loads(p.read_text(encoding="utf-8")) for p in sorted((box / "sessions").glob("*.json"))]
+    monkeypatch.setattr(us, "_session_entries", lambda: entries)
     monkeypatch.setattr(us, "_router", lambda: _Router())
     assert us.main(["--list"]) == 0
     rows = [ln.split("\t") for ln in capsys.readouterr().out.strip().split("\n")[1:] if "\t" in ln]
@@ -2736,17 +2764,20 @@ def test_a_push_only_mirror_with_a_fresh_far_liveness_stamp_lists_as_a_session_a
                         unimatrixFarLiveAt=now - 3600)
             resp = await r._dispatch({"op": "list", "as": "cli"})
             rows = {a["name"]: a for a in resp["agents"]}
-            assert "mirror_only" not in rows["g-em.machine-a"]
-            assert rows["old.machine-a"]["mirror_only"] is True
+            fresh_name, stale_name = _listed("g-em", "machine-a"), _listed("old", "machine-a")
+            assert "mirror_only" not in rows[fresh_name]
+            assert rows[stale_name]["mirror_only"] is True
             states = _list_states(box, monkeypatch, capsys, resp)
-            assert states["g-em.machine-a"] == "session" and states["old.machine-a"] == "mirror-only"
+            assert states[fresh_name] == "session" and states[stale_name] == "mirror-only"
         finally:
             s1.close()
             s2.close()
     run(go())
 
 
-def test_a_name_with_a_bridge_row_beside_a_push_row_is_not_mirror_only(box):
+def test_a_name_with_a_bridge_row_beside_a_push_row_is_not_mirror_only(box, monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "testbox.local")
+
     async def go():
         r = make_router(box, echo_adapters())
         s1, s2 = FakeSender(str(box / "s1.sock")), FakeSender(str(box / "s2.sock"))
@@ -2754,7 +2785,7 @@ def test_a_name_with_a_bridge_row_beside_a_push_row_is_not_mirror_only(box):
             _mirror_row(box, "push", "g-em.lan", s1.path, unimatrixMirror=True)
             _mirror_row(box, "bridge", "g-em.lan", s2.path, unimatrixRemote="me@far", macSocketPath="/far.sock")
             rows = {a["name"]: a for a in r.roster_rows("cli")[1]}
-            assert "mirror_only" not in rows["g-em.lan"]
+            assert "mirror_only" not in rows[_listed("g-em.lan")]
         finally:
             s1.close()
             s2.close()
@@ -3059,8 +3090,9 @@ def test_unenrolled_muse_root_returns_refusal_through_its_face(tmp_path, monkeyp
     r = pr.Router([{"name": "muse-root", "vendor": "muse", "target": target}], sessions_dir=tmp_path,
                   state_dir=tmp_path / "state")
     frame = pr._contract().build_frame("/origin", "external", "challenge")
-    reply = run(r._dispatch({"op": "inbound", "peer": "muse-root", "frame": frame}))
-    assert reply["ok"] is False and pr.not_handed(reply["error"])
+    reply, failed = _native_inbound_after_ack(r, "muse-root", frame)
+    assert reply == {"ok": True}
+    assert len(failed) == 1 and pr.not_handed(failed[0][-1])
     assert not (tmp_path / "unimatrix" / "muse-legs" / f"{target}.queue").exists()
 
 
@@ -4513,13 +4545,15 @@ def test_native_host_control_and_inbound_require_a_confirmed_receipt(tmp_path, v
     r = pr.Router([{"name": "destination", "vendor": vendor, "target": "session-id"}],
                   sessions_dir=tmp_path, state_dir=tmp_path / "state", adapters={vendor: adapter})
     frame = pr._contract().build_frame("/origin", "external", "hello")
-    for req in ({"op": "send", "to": "destination", "text": "hello"},
-                {"op": "inbound", "peer": "destination", "frame": frame}):
-        result = run(r._dispatch(req))
-        if isinstance(adapter_result, dict) and adapter_result.get("queued"):
-            assert result == {"ok": True, "queued": True, "msg_id": "native-id"}
-        else:
-            assert result["ok"] is False and result["error"]
+    confirmed = isinstance(adapter_result, dict) and adapter_result.get("queued")
+    result = run(r._dispatch({"op": "send", "to": "destination", "text": "hello"}))
+    if confirmed:
+        assert result == {"ok": True, "queued": True, "msg_id": "native-id"}
+    else:
+        assert result["ok"] is False and result["error"]
+    ack, failed = _native_inbound_after_ack(r, "destination", frame)
+    assert ack == {"ok": True}
+    assert len(failed) == (0 if confirmed else 1)
     assert len(calls) == 2 and all(sid == "session-id" and "hello" in text for sid, text in calls)
 
 
@@ -4543,12 +4577,11 @@ def test_relayed_inbound_to_a_muse_whose_cli_accepts_returns_a_delivered_native_
     r = pr.Router([{"name": "muse-root", "vendor": "muse", "target": sid}], sessions_dir=tmp_path,
                   state_dir=tmp_path / "state")
     frame = pr._contract().build_frame("/origin", "external", "ping")
-    row = run(r._dispatch({"op": "inbound", "peer": "muse-root", "frame": frame}))
+    row, failed = _native_inbound_after_ack(r, "muse-root", frame)
+    assert row == {"ok": True}
     assert calls and calls[0][0][1:5] == ["session-message", "send", "--target", sid]
-    if accepted:
-        assert row == {"ok": True, "written": True, "delivery_state": "delivered-native"}
-    else:
-        assert row["ok"] is False and "delivered-native" not in json.dumps(row)
+    assert len(failed) == (0 if accepted else 1)
+    assert "delivered-native" not in json.dumps(failed)
 
 
 @portable

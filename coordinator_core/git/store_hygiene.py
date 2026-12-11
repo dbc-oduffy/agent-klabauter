@@ -516,6 +516,36 @@ def _stamp_last_batch(common_dir: Path) -> None:
         pass
 
 
+_LOOSE_PROGRESS_RELPATH = ("coordinator", "store-hygiene.loose-progress")
+
+#: Longest a loose-progress marker vouches that the last daily packed a full loose batch.
+LOOSE_PROGRESS_FRESH_S = 3600
+
+
+def _mark_loose_progress(common_dir: Path, full: bool) -> None:
+    """Record that the daily just packed a full loose batch (`full`), or clear the record: a short or
+    failed batch means the backlog is at its end or stuck, so the tick returns to its cooldown."""
+    path = Path(common_dir, *_LOOSE_PROGRESS_RELPATH)
+    try:
+        if full:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        else:
+            path.unlink()
+    except OSError:  # includes FileNotFoundError: no marker to clear
+        pass
+
+
+def loose_batch_progressing(common_dir, now: Optional[float] = None) -> bool:
+    """True when the last daily packed a full loose batch no more than `LOOSE_PROGRESS_FRESH_S` ago (one
+    stat): the loose backlog is still draining, so the next launch need not wait out the cooldown."""
+    try:
+        age = (time.time() if now is None else now) - Path(common_dir, *_LOOSE_PROGRESS_RELPATH).stat().st_mtime
+    except OSError:
+        return False
+    return 0 <= age < LOOSE_PROGRESS_FRESH_S
+
+
 def _batch_forced(common_dir) -> bool:
     """True when a consolidation batch is owed and load may no longer defer it: small packs
     past PACK_COUNT_FORCE, or past CONSOLIDATE_MAX_PACKS with the last heavy run (mtime of
@@ -539,7 +569,8 @@ def _run_daily_outcome(repo: Path) -> tuple[int, bool]:
     run for want of the box (busy with nothing cheap owed, or the tier deferred), so the
     caller retries soon; not-owed is not a deferral. Load defers only the heavy batch leg:
     a busy box still gets the light legs (sweep, MIDX heal and write) when `midx_upkeep_owed`,
-    and the batch once `_batch_forced`. While pack deletion is paused the tier runs light."""
+    and the batch once `_batch_forced`. While pack deletion is paused the tier runs light, plus
+    the loose-batch leg alone (`loose_only`) when the box is idle and loose objects are over slack."""
     try:
         from coordinator_core.ops.git_maintenance import run_tier
 
@@ -552,12 +583,15 @@ def _run_daily_outcome(repo: Path) -> tuple[int, bool]:
         if busy and not forced and not midx_upkeep_owed(common_dir):
             return 0, True
         heavy = not paused and (not busy or forced)
-        result = run_tier(repo, "daily", heavy=heavy)
+        loose_only = paused and not busy and status(common_dir).loose_estimate > STALE_LOOSE_SLACK
+        result = run_tier(repo, "daily", heavy=heavy, **({"loose_only": True} if loose_only else {}))
         if result.deferred:
             _release_claim(common_dir)
             return result.rc, True
         if heavy and not result.errors:
             _stamp_last_batch(common_dir)
+        packed_full = (heavy or loose_only) and not result.errors and result.loose_batch_full
+        _mark_loose_progress(common_dir, packed_full)
         return result.rc, False
     except Exception as exc:  # noqa: BLE001
         _record_failure(repo, exc)

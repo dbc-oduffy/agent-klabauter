@@ -518,3 +518,24 @@ def test_own_measured_past_finished_owner_is_own_only_when_finished_and_not_with
     split, unsettled = hp.peer_split(world.root, ME, [PATH])
     assert (split == {} and unsettled == {}) is own
     assert hp._own_measured_past_finished(world.root, ME, "plan-a", PATH, PEER) is own
+
+
+def test_own_hunk_refusal_text_reaches_the_peer_split_reason(world, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.own_hunk_stage import OwnHunkRefused
+
+    world.head(_text({}))
+    world.tree(_text({2: "PEER", 8: "OWN"}))
+    refusal = f"{PATH}: hunk (1, 1, 1, 1) is not a current difference from HEAD"
+    monkeypatch.setattr(hp, "attribute_run_hunks", lambda root, run, path: {"refused": refusal})
+    monkeypatch.setattr(hp, "_unproduced", lambda *a, **k: (_ for _ in ()).throw(ValueError("coarse")))
+    monkeypatch.setattr(hp, "_halted_holder", lambda *a, **k: None)
+    monkeypatch.setattr(hp, "_never_rewritten", lambda *a, **k: False)
+    monkeypatch.setattr(hp, "_baseline_names", lambda *a, **k: True)
+    monkeypatch.setattr(hp, "_predecessor_measured", lambda *a, **k: False)
+    monkeypatch.setattr(hp, "_is_run_own_artifact", lambda *a, **k: False)
+    world.owner()
+    undetermined: list = []
+    reasons: dict = {}
+    hp.peer_split(world.root, ME, [PATH], undetermined=undetermined, unattributable=reasons)
+    assert undetermined == [PATH] and reasons == {PATH: refusal}
+    assert OwnHunkRefused  # the arm under test catches this type

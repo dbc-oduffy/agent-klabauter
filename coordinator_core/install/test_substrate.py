@@ -853,6 +853,44 @@ def test_percolation_and_path_steps_enabled_writes_rc_block(monkeypatch, tmp_pat
 
     assert len(calls) == 1, "with the guard unset the settings-home bin PATH block write must still run"
     assert calls[0]["sentinel_id"] == "SETTINGS_HOME_BIN"
+    assert calls[0]["path_entry"] == str(install_base / ".agent-coordinator-settings" / "bin")
+
+
+def test_rc_bin_path_entry_rewrites_only_the_legacy_component(tmp_path):
+    from coordinator_core.install.substrate import _rc_bin_path_entry
+
+    assert _rc_bin_path_entry(tmp_path / ".coordinator-claude-settings" / "bin") == str(
+        tmp_path / ".agent-coordinator-settings" / "bin"
+    )
+    assert _rc_bin_path_entry(tmp_path / ".agent-coordinator-settings" / "bin") == str(
+        tmp_path / ".agent-coordinator-settings" / "bin"
+    )
+    assert _rc_bin_path_entry(tmp_path / "custom-home" / "bin") == str(tmp_path / "custom-home" / "bin")
+
+
+def test_percolation_and_path_steps_replaces_a_legacy_rc_block_with_the_new_name(monkeypatch, tmp_path):
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION")
+    monkeypatch.setattr(substrate.tempfile, "gettempdir", lambda: str(tmp_path / "_unrelated-temp-root"))
+    monkeypatch.setattr("coordinator_core.install.shell_rc_guard.os.name", "posix")
+    install_base = tmp_path / "home"
+    new = install_base / ".agent-coordinator-settings"
+    (new / "bin").mkdir(parents=True)
+    legacy = install_base / ".coordinator-claude-settings"
+    legacy.symlink_to(new, target_is_directory=True)
+    setup_src = tmp_path / "setup-src"
+    setup_src.mkdir()
+    from coordinator_core.install import shell_rc_guard as rcg
+
+    begin, end = rcg._sentinel_markers("SETTINGS_HOME_BIN")
+    zshrc = install_base / ".zshrc"
+    zshrc.write_text(f"{begin}\n{rcg._build_path_entry_body(str(legacy / 'bin'), 'append')}\n{end}\n")
+
+    _percolation_and_path_steps(
+        setup_src, [], [], [], str(install_base), legacy / "bin", check_only=False,
+    )
+
+    text = zshrc.read_text()
+    assert ".coordinator-claude-settings" not in text and str(new / "bin") in text
 
 
 @pytest.mark.parametrize("mutation_disabled", [True, False])

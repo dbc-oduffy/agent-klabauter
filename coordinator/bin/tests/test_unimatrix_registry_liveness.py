@@ -95,6 +95,23 @@ def test_mistral_open_host_session_has_no_witness(settings_home):
     assert rl.peer_gone(_proxy("mistral", target="sid-2"), live_router_pids=ROUTERS) is None
 
 
+@pytest.mark.parametrize("vendor", ["mistral", "vibe"])
+def test_host_session_row_with_dead_codex_pid_is_gone(vendor, dead_pid):
+    rec = _proxy(vendor, target="sid-dead", codexPid=dead_pid, codexProcStart="Tue Dec  1 06:59:41 2026")
+    assert rl.peer_gone(rec, live_router_pids=ROUTERS) is True
+
+
+@pytest.mark.parametrize("vendor", ["mistral", "vibe"])
+def test_host_session_row_with_live_matching_codex_holder_is_kept(vendor):
+    rec = _proxy(vendor, target="sid-live", codexPid=os.getpid(), codexProcStart=SELF_START)
+    assert rl.peer_gone(rec, live_router_pids=ROUTERS) is None
+
+
+def test_host_session_row_with_reused_codex_pid_is_gone():
+    rec = _proxy("mistral", target="sid-reused", codexPid=os.getpid(), codexProcStart="Mon Jan  1 00:00:00 2001")
+    assert rl.peer_gone(rec, live_router_pids=ROUTERS) is True
+
+
 def _leg(home, target, **rec):
     legs = home / "unimatrix" / "agy-legs"
     legs.mkdir(parents=True, exist_ok=True)

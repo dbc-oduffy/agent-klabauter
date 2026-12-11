@@ -26,6 +26,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     MEASURED_REV_OP,
     MEASURED_REV_RECORD,
     measured_rev_record_path,
+    record_dir,
 )
 from coordinator_core.ops.dispatch_emit.landing_reach import foreign_dirt, reach_paths, seeds_for_landing
 
@@ -225,6 +226,16 @@ def touched_paths(repo_root: Path, run_id: str) -> list:
     return [p for p in data if isinstance(p, str)] if isinstance(data, list) else []
 
 
+def _journal_records_write(root: Path, run_id: str, path: str) -> bool:
+    """The run's own edit journal holds an entry for `path`. False when the journal cannot be read."""
+    try:
+        from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+        return bool(own_edit_journal.entries(record_dir(root, run_id)).get(path))
+    except Exception:  # noqa: BLE001 -- an unreadable journal records no write
+        return False
+
+
 def _run_owning_root(root: Path, run_id: str) -> Path:
     """The checkout that holds the run's record dir: `root` when it does, else the nearest enclosing
     checkout (a `.git` entry) that does, else `root`. Stat-only; a nested clone never forks the record."""
@@ -418,14 +429,29 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
             unsettled.pop(p, None)
         undetermined = sorted(p for p in undetermined if p not in split)
         absent_at_head: dict = {}
+        from coordinator_core.ops.dispatch_emit import own_delta_live
+
         for p in undetermined:
             head_entry = spine.get(p.rpartition("/")[0], {}).get(p.rpartition("/")[2])
-            unattributable[p] = "unreadable"
+            own_sha = own_delta_live.own_blob(root, run_id, p)
+            if own_sha is not None:
+                if own_sha != assembled.get(p, (None, None))[1]:
+                    split[p] = {"blob": own_sha, "owner": UNKNOWN_OWNER, "lines": "unreadable"}
+                    unattributable[p] = "unreadable"
+                unsettled.pop(p, None)
+                continue
+            reason = unattributable.get(p) or "unreadable"
+            unattributable[p] = reason
+            unsettled.pop(p, None)
+            if _journal_records_write(root, run_id, p):
+                continue
             if head_entry is None:
                 absent_at_head[p] = _ABSENT
-            else:
-                split[p] = {"blob": head_entry[1], "owner": UNKNOWN_OWNER, "lines": "unreadable"}
-            unsettled.pop(p, None)
+                continue
+            raise MeasuredRevRefused(
+                f"{p}: the run's own edit journal records no write to it and no peer holds it, so its "
+                f"hunks are unattributable ({reason}); it is neither mapped to HEAD nor landed whole"
+            )
         overlay_sha = None
         if split or absent_at_head:
             tree = _rewrite_head_spine(

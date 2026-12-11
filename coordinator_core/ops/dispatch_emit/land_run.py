@@ -1016,9 +1016,53 @@ def _git_verdict_after_commit_began() -> dict:
     return reconcile_landing(Path(str(root)), body.get("base"), expected)
 
 
+def _own_product_unlanded(own: Iterable[str], landed: Collection[str], dirty: Optional[Collection[str]] = None) -> list:
+    """The run's own code paths (`own`, bookkeeping excluded) a commit of `landed` leaves out, when it
+    carries none of the run's product; `[]` when any product landed or the run owns none. Test paths
+    count as product, but a commit of tests alone does not carry the run's non-test paths. With `dirty`
+    given, an own path outside it already equals HEAD and counts as landed."""
+    from coordinator_core.attribution.detector import is_test_path
+
+    code = sorted(
+        p for p in set(own)
+        if not p.startswith(_bookkeeping_prefixes()) and (dirty is None or p in dirty or p in landed)
+    )
+    product = [p for p in code if not is_test_path(p)] or code
+    if not product or any(p in landed for p in product):
+        return []
+    return [p for p in code if p not in landed]
+
+
+NOT_LANDED_REFUSED = "land-not-landed"
+
+
+def _not_landed_product(
+    reply: dict, sha: str, paths: Sequence[str], unlanded: Sequence[str], refused: str = NOT_LANDED_REFUSED,
+) -> dict:
+    """`reply` rewritten as a not-landed refusal: the commit that did land is `halt_commit`, the run's
+    own product `unlanded_paths`, and the landing is safe to re-fire."""
+    reply = {k: v for k, v in reply.items() if k not in ("committed", "sha", "reconciled_from")}
+    reply.update(
+        committed=False, sha=None, ok=False, retry_safe=True, refused=refused,
+        halt_commit={"committed": True, "sha": sha, "paths": list(paths)},
+        unlanded_paths=list(unlanded),
+        error=(
+            f"{refused}: commit {sha} carries none of the run's own product; "
+            f"unlanded: {', '.join(unlanded)}. Re-fire the landing."
+        ),
+    )
+    return reply
+
+
 def _deadline_halt(root: Path, params: dict, exc: land_deadline.LandDeadlineExceeded) -> dict:
+    from coordinator_core.ops.dispatch_emit import land_intent
+
     reply = land_deadline.halt_reply(exc)
     verdict = _git_verdict_after_commit_began()
+    held = land_intent._held
+    unlanded = list((held[2].get("unlanded_product") if held is not None else None) or ())
+    if verdict.get("verdict") == "committed" and verdict.get("sha") and unlanded:
+        return _not_landed_product(reply, verdict["sha"], [], unlanded, land_deadline.REFUSED)
     if verdict.get("verdict") == "committed" and verdict.get("sha"):
         reply = {
             "committed": True, "sha": verdict["sha"], "reconciled_from": "git",
@@ -4037,6 +4081,14 @@ def _firing_sessions(root: Path, run_id: object, session_id: Optional[str]) -> s
         own.add(submitter)
     if isinstance(run_id, str):
         try:
+            from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+            stage = read_run_stage(root, run_id) or {}
+            for key in ("adopted_from", "driver_session_ids"):
+                own.update(s for s in stage.get(key) or () if isinstance(s, str) and s)
+        except Exception:  # noqa: BLE001 -- an unreadable stage record names no resuming session
+            pass
+        try:
             from coordinator_core.ops.dispatch_emit import run_token
             from coordinator_core.ops.dispatch_emit.halted_run import recorded_emitter
 
@@ -6420,6 +6472,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         for row, p, _holders in _spl.sibling_held_product(
             unlanded, peer_held, root=root, own_session=session_id,
             own_run_id=str(sibling_run_id or rid), own_plan=request.plan_path,
+            own_sessions=_firing_sessions(root, rid, session_id),
         ):
             if row not in landed_ids:
                 gate_stranded.setdefault(row, []).append(p)
@@ -6451,6 +6504,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         held_product = shared_path_landing.sibling_held_product(
             unlanded, peer_held, root=root, own_session=session_id,
             own_run_id=str(sibling_run_id or rid), own_plan=request.plan_path,
+            own_sessions=_firing_sessions(root, rid, session_id),
         )
         if held_product:
             return _error(
@@ -7416,6 +7470,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 root, run_base, sibling_run_id, commit_set, commit_deleted, settled_blobs,
                 {k: v for k, v in expected.items() if k in merge_keep} if merge_plan is not None else expected,
             ),
+            unlanded_product=_own_product_unlanded(
+                declared_writes or measured_carries, {*commit_set, *commit_deleted}, changed - ignored,
+            ),
         )
         try:
             return commit_paths(
@@ -7838,6 +7895,15 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 if ledger_met:
                     met_ids = _ledger_met_ids(unmet_verdict)
                     ledger_met = ("ledger-met: " + ", ".join(met_ids))[:_UNDONE_CAP] if met_ids else None
+
+    own_writes = declared_writes or measured_carries
+    if own_writes:
+        dirty_own = gap_dirty if declared_writes else dirty_now
+        no_product = _own_product_unlanded(
+            own_writes, landed_now_set, None if dirty_own is None else dirty_own | landed_now_set,
+        )
+        if no_product:
+            reply = _not_landed_product(reply, sha, sorted(landed_now_set), no_product)
 
     # ---- the close job
     if applies:

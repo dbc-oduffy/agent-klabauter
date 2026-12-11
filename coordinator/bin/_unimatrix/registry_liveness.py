@@ -12,7 +12,7 @@ from pathlib import Path
 from _unimatrix import proc as _proc
 from _unimatrix.paths import box_id, local_box, settings_home
 
-HOST_SESSION_VENDORS = ("mistral", "muse")
+HOST_SESSION_VENDORS = ("mistral", "muse", "vibe")
 
 
 def _int(value) -> bool:
@@ -102,6 +102,9 @@ def _agy(record, home) -> "bool | None":
 
 
 def _host_session(record) -> "bool | None":
+    holder = record.get("codexPid")
+    if _int(holder) and _proc.holder_proven_dead({"pid": holder, "procStart": record.get("codexProcStart")}):
+        return True
     target = record.get("target")
     if not isinstance(target, str) or not target:
         return None
@@ -149,10 +152,10 @@ def peer_gone(record, *, live_router_pids, legs_home=None, transport_bindings=No
     A record that is not router- or relay-written (a real session's own) is never judged. A router-written record
     whose stamped owner router pid is absent from `live_router_pids` is gone; an unstamped record has an owner only
     when its pid is itself a live router pid. Otherwise the peer is judged by vendor: grok by hostPid/hostProcStart,
-    codex by its holder, agy by its leg record, mistral/muse by the host-session ended stamp, and a transport face
-    by its bound identities in `transport_bindings` (face name -> binding) against `session_rows`. A relay-owned
-    far mirror is gone when its far box's roster in `far_rosters` (box key -> rows, None when unreadable) no longer
-    carries the mirrored socket.
+    codex by its holder, agy by its leg record, mistral/muse/vibe by a proven-dead codexPid/codexProcStart
+    holder or the host-session ended stamp, and a transport face by its bound identities in `transport_bindings`
+    (face name -> binding) against `session_rows`. A relay-owned far mirror is gone when its far box's roster in
+    `far_rosters` (box key -> rows, None when unreadable) no longer carries the mirrored socket.
     """
     if relay_mirror(record):
         return _far_mirror(record, far_rosters)

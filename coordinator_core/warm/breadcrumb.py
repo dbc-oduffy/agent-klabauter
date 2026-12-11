@@ -1198,6 +1198,7 @@ def wait_for_new_pair_ready(
     ping: Optional[Callable[[], bool]] = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    backoff_cap_secs: Optional[float] = None,
 ) -> bool:
     """Swap-side gate: poll up to `max_secs` until the engine pair for
     `engine_root` answers. True on the first answered probe (at least one
@@ -1205,7 +1206,8 @@ def wait_for_new_pair_ready(
     deadline.
 
     `ping` overrides the probe (default: the breadcrumb names a live server
-    pid and its endpoint accepts a connection).
+    pid and its endpoint accepts a connection). `backoff_cap_secs` doubles the
+    poll interval from `NEW_PAIR_POLL_SECS` up to that cap; None keeps the fixed interval.
 
     TRAP: spawn-free and read-only -- it waits for a pair someone else started
     and never starts one, so a caller that needs the pair up spawns it first.
@@ -1213,6 +1215,7 @@ def wait_for_new_pair_ready(
     """
     probe = ping if ping is not None else (lambda: _breadcrumb_pair_answers(engine_root))
     deadline = clock() + max(0.0, float(max_secs))
+    interval = NEW_PAIR_POLL_SECS
     while True:
         try:
             if probe():
@@ -1222,8 +1225,13 @@ def wait_for_new_pair_ready(
         remaining = deadline - clock()
         if remaining <= 0:
             return False
-        sleep(min(NEW_PAIR_POLL_SECS, remaining))
+        sleep(min(interval, remaining))
+        if backoff_cap_secs is not None:
+            interval = min(interval * 2.0, max(NEW_PAIR_POLL_SECS, float(backoff_cap_secs)))
 
+
+#: Poll-interval cap for `wait_for_successor_answer`'s backoff.
+SUCCESSOR_POLL_BACKOFF_CAP_SECS = 1.0
 
 #: Read deadline for the request-level successor probe; a booting server answers in well under this.
 SUCCESSOR_PROBE_DEADLINE_SECS = 2.0
@@ -1339,8 +1347,13 @@ def wait_for_successor_answer(
 
     TRAP: read the superseded pair's pid and pipe BEFORE the successor boots; its breadcrumb
     overwrites the old one. Spawn-free, read-only, never raises.
+
+    A breadcrumb identity (pid, pipe, start epoch) whose liveness check failed is not re-checked while
+    the breadcrumb is unchanged. A live pid that fails the warm op is re-asked every tick: a booting
+    successor fails it until its pool imports, and the poll backoff alone bounds that rate.
     """
     found: dict = {}
+    rejected: set = set()
 
     def _probe() -> bool:
         record = read_breadcrumb(engine_root)
@@ -1350,7 +1363,11 @@ def wait_for_successor_answer(
         if not isinstance(pid, int) or pid == superseded_pid or not isinstance(pipe, str) or not pipe:
             return False
         stored = record.get("stable_pid_start_epoch")
+        identity = (pid, pipe, str(stored))
+        if identity in rejected:
+            return False
         if not stable_pid_alive(pid, stored_start_epoch=str(stored) if stored is not None else ""):
+            rejected.add(identity)
             return False
         if not request_probe(pipe, token):
             return False
@@ -1359,7 +1376,10 @@ def wait_for_successor_answer(
 
     _PROBE_FLIGHT.slot = []
     try:
-        wait_for_new_pair_ready(engine_root, max_secs, ping=_probe, sleep=sleep, clock=clock)
+        wait_for_new_pair_ready(
+            engine_root, max_secs, ping=_probe, sleep=sleep, clock=clock,
+            backoff_cap_secs=SUCCESSOR_POLL_BACKOFF_CAP_SECS,
+        )
     finally:
         _PROBE_FLIGHT.slot = None
     return dict(found) or None

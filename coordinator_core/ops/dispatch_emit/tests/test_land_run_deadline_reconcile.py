@@ -115,3 +115,40 @@ def test_partial_commit_named_loudly(landing, monkeypatch: pytest.MonkeyPatch) -
     assert _head(root) in reply["error"]
     assert "src/never.py" in reply["error"]
     assert prof.PATH_P not in reply["error"].split("missing:", 1)[1]
+
+
+def test_deadline_after_commit_with_own_product_left_out_never_reports_committed(
+    landing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, base = landing
+    monkeypatch.setattr(land_run, "_own_product_unlanded", lambda own, landed, dirty=None: ["src/withheld_product.py"])
+    _deadline_at(monkeypatch, land_intent.PHASE_COMMITTED)
+    reply = _fire(root, base)
+    assert reply.get("committed") is not True, reply
+    assert reply["sha"] is None
+    assert reply["unlanded_paths"] == ["src/withheld_product.py"]
+    assert reply["halt_commit"]["sha"] == _head(root)
+    assert reply["retry_safe"] is True and reply["refused"] == land_deadline.REFUSED
+
+
+def test_commit_of_tests_only_leaves_the_own_product_unlanded() -> None:
+    own = {"src/a.py", "src/b.py", "tests/test_a.py", "docs/plans/p.md"}
+    assert land_run._own_product_unlanded(own, {"tests/test_a.py"}) == ["src/a.py", "src/b.py"]
+    assert land_run._own_product_unlanded(own, set()) == ["src/a.py", "src/b.py", "tests/test_a.py"]
+    reply = land_run._not_landed_product({"committed": True, "sha": "x", "withheld": {}}, "abc", ["tests/test_a.py"], ["src/a.py"])
+    assert reply["committed"] is False and reply["sha"] is None
+    assert reply["halt_commit"] == {"committed": True, "sha": "abc", "paths": ["tests/test_a.py"]}
+    assert reply["unlanded_paths"] == ["src/a.py"] and reply["retry_safe"] is True
+
+
+def test_partial_land_keeps_committed() -> None:
+    own = {"src/a.py", "src/b.py", "tests/test_a.py"}
+    assert land_run._own_product_unlanded(own, {"src/a.py"}) == []
+    assert land_run._own_product_unlanded({"tests/test_a.py"}, {"tests/test_a.py"}) == []
+    assert land_run._own_product_unlanded({"docs/plans/p.md"}, set()) == []
+
+
+def test_own_product_already_at_head_counts_as_landed() -> None:
+    own = {"src/a.py", "tests/test_a.py"}
+    assert land_run._own_product_unlanded(own, {"tests/test_a.py"}, {"tests/test_a.py"}) == []
+    assert land_run._own_product_unlanded(own, {"tests/test_a.py"}, {"src/a.py", "tests/test_a.py"}) == ["src/a.py"]

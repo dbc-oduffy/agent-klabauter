@@ -593,10 +593,13 @@ def far_seen_fields():
     return {FAR_SEEN_FIELD: int(time.time() * 1000)}
 
 
-def far_live_fields(d) -> dict:
-    """The origin-liveness stamp a roster poll that still sees the far row writes, for a vendor that needs one."""
+def far_live_fields(d, origin=None) -> dict:
+    """The origin-liveness stamp to carry onto a far row of a vendor that needs one: the far entry's own stamp, never a roster sighting."""
     c = _contract()
-    return {c.FAR_LIVE_AT_FIELD: time.time()} if d.get("vendor") in c.ORIGIN_STAMPED_VENDORS else {}
+    stamp = origin.get(c.FAR_LIVE_AT_FIELD) if isinstance(origin, dict) else None
+    if d.get("vendor") in c.ORIGIN_STAMPED_VENDORS and isinstance(stamp, (int, float)) and not isinstance(stamp, bool):
+        return {c.FAR_LIVE_AT_FIELD: stamp}
+    return {}
 
 
 def supervisor_fields():
@@ -1925,7 +1928,7 @@ def mirror_record(row, cfg, scan, owner, ip) -> dict:
     if ip:
         d[REMOTE_IP_FIELD] = ip
     d.update(farPid=e["pid"], unimatrixRemote=cfg.remote,
-             **{FAR_SOCKET_FIELD: far_sock}, **owner, **far_seen_fields(), **far_live_fields(d), **engine_fields(row))
+             **{FAR_SOCKET_FIELD: far_sock}, **owner, **far_seen_fields(), **far_live_fields(d, e), **engine_fields(row))
     role = _core_module("sender_role")
     if d.get(role.ROLE_FIELD) not in role.ROLES:
         d.pop(role.ROLE_FIELD, None)
@@ -2036,9 +2039,7 @@ def rename_live_mirror(pid, sock, row, cfg, say, scan=None, adopt_restart=False)
             updates[field] = value
     if not _liveness().stamp_fresh(d, FAR_SEEN_FIELD, POLL_SECONDS):
         updates.update(far_seen_fields())
-    stamp = d.get(_contract().FAR_LIVE_AT_FIELD)
-    if not isinstance(stamp, (int, float)) or time.time() - stamp > POLL_SECONDS:
-        updates.update(far_live_fields(d))
+    updates.update({k: v for k, v in far_live_fields(d, row["entry"]).items() if d.get(k) != v})
     crossed = far_identity_crossed(d, row, sock)
     if isinstance(name, str) and name and not crossed:
         want = mirror_entry_name(row["entry"], cfg.remote, sock, scan)

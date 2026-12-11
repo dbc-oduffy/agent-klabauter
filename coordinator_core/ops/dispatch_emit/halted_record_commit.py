@@ -95,6 +95,7 @@ from coordinator_core.ops.dispatch_emit.halted_record_eviction import (  # noqa:
     TreeEviction,
     _NOT_RUN_OWNED,
     _live_run_ids,
+    _own_measured,
     _review_written,
     _run_written,
     _withhold_run_dirt,
@@ -1136,12 +1137,13 @@ def _land(
     review_literals = [] if review_written is None else [
         p for p in review_written if not review_edits.out_of_worktree(review_edits.norm(p))
     ]
-    run_written = _run_written(worktree_root, session_id, run_id, _live_run_ids(repo_root))
+    live_ids = _live_run_ids(repo_root)
+    run_written = _run_written(worktree_root, session_id, run_id, live_ids)
     touch_written = set(run_written)
-    measured_only = [
+    measured_only = _own_measured(worktree_root, run_id, [
         p for p in stage_dirt_snapshot.run_edits(worktree_root, worktree_root / record_dir_rel, [])
         if p not in run_written and not p.startswith(record_dir_rel + "/") and not halt_product_gates.is_scratch(p)
-    ]
+    ], live_ids)
     run_written = run_written + measured_only
     request, _ = _run_request(worktree_root, params.get("script_path"))
     request_owned = {p: c.id for c in (request.chunks if request is not None else ()) for p in c.paths}

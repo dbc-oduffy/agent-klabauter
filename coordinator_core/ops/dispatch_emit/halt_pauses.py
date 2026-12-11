@@ -477,6 +477,23 @@ def _restored_to_halted(base: Path, run_id: str, marker: dict) -> dict:
     return restored
 
 
+def _record_resumer_as_driver(base: Path, run_id: str, session_id: object) -> None:
+    """Append the resuming session (`session_id`, else the carried or resolved one) to the run's
+    `driver_session_ids`. No session resolved, an absent run-stage record or a failed write records nothing."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_driver_session_at
+    from coordinator_core.session.core import carried_session_id, in_warm_served_request, resolve_session_id
+
+    sid = session_id if isinstance(session_id, str) and session_id else (
+        carried_session_id() or ("" if in_warm_served_request() else resolve_session_id())
+    )
+    if not sid:
+        return
+    try:
+        record_driver_session_at(record_dir(base, run_id), sid)
+    except (ValueError, OSError):
+        return
+
+
 def resume_paused(params: dict, root) -> dict:
     """Resolve the halted run `params["run_id"]` and return `{run_id, script_path, fire_args}` naming its composed
     `resume-script.workflow.mjs` and the launch args (`repoRoot`, and `runToken` once the run holds a live
@@ -543,6 +560,7 @@ def resume_paused(params: dict, root) -> dict:
     script = record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE
     if not script.is_file():
         return _err(f"{RESUME_PAUSED_OP}: composed the script for {run_id} but {script.name} is not on disk")
+    _record_resumer_as_driver(base, run_id, params.get("session_id"))
     fire_args = {"repoRoot": base.as_posix()}
     token = _carried_token(base, run_id, sizing)
     if token:

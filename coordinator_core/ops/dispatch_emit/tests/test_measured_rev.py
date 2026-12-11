@@ -642,3 +642,32 @@ def test_git_path_drop_is_case_insensitive_and_other_refusals_stay(repo):
     assert out["dropped_git_paths"] == ["sub/.GIT/config"]
     with pytest.raises(mr.MeasuredRevRefused):
         mr.measured_rev("run-git3", [".git/HEAD", "../outside.txt"], repo_root=repo)
+
+
+def _undetermined_peer_split(monkeypatch):
+    from coordinator_core.ops.dispatch_emit import hunk_provenance as hp
+
+    def fake(root, run_id, paths, **kw):
+        kw["undetermined"].extend(paths)
+        return {}, {}
+
+    monkeypatch.setattr(hp, "peer_split", fake)
+
+
+def test_unheld_undetermined_path_is_refused_never_mapped_to_the_head_blob(repo, monkeypatch):
+    (repo / "edit.txt").write_bytes(b"new\n")
+    _undetermined_peer_split(monkeypatch)
+    with pytest.raises(mr.MeasuredRevRefused, match="edit.txt"):
+        mr.measured_rev("run-unheld", ["edit.txt"], repo_root=repo)
+
+
+def test_unheld_undetermined_path_the_journal_records_lands_whole(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import own_delta_live
+
+    (repo / "edit.txt").write_bytes(b"new\n")
+    _undetermined_peer_split(monkeypatch)
+    monkeypatch.setattr(own_delta_live, "own_blob", lambda root, run_id, p: None)
+    monkeypatch.setattr(mr, "_journal_records_write", lambda root, run_id, p: True)
+    out = mr.measured_rev("run-journaled", ["edit.txt"], repo_root=repo)
+    assert out["blobs"]["edit.txt"] == commit._checkin_blob_sha_read(repo, "edit.txt")
+    assert _tree(repo, out["sha"])["edit.txt"] == out["blobs"]["edit.txt"] != _tree(repo, "HEAD")["edit.txt"]

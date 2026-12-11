@@ -14,6 +14,7 @@ from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+from coordinator_core.ops.dispatch_emit.tests.test_land_run_clean_overlay_verify import _isolated_system_temp  # noqa: F401
 from coordinator_core.session import core as session_core
 from coordinator_core.session import scope as session_scope
 from coordinator_core.session import touch_record
@@ -118,3 +119,15 @@ def test_control_the_same_drop_on_a_declared_path_still_refuses(repo):
     out = _land(repo, base, FOREIGN)
 
     assert out.get("refused") == "since-base-overlap", out
+
+
+def test_a_tests_only_sizing_lands_its_tests_committed(repo):
+    base = _git(["rev-parse", "HEAD"], repo).strip()
+    _write(repo, "tests/test_stale_red.py", "def test_ok():\n    assert True\n")
+    session_scope.touch(SELF, "tests/test_stale_red.py", cwd=str(repo))
+    _record(repo, "tests/test_stale_red.py")
+
+    out = _land(repo, base, "tests/test_stale_red.py")
+
+    assert out.get("committed") is True, out
+    assert "unlanded_paths" not in out

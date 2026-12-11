@@ -201,6 +201,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.nudge_em_agent_dispatch": OpClass.COMPUTE_ONLY,
     # hooks.idle_compact_advisory — COMPUTE_ONLY: reads the prompt and one injection record, returns an advisory envelope; writes nothing.
     "hooks.idle_compact_advisory": OpClass.COMPUTE_ONLY,
+    # hooks.em_submit_injection — MUTATING: persists a per-turn em-submit-injection.json marker (and an O_EXCL advised
+    # sidecar) in the session hub beside em-turns.json; advisory only, the write disqualifies COMPUTE_ONLY.
+    "hooks.em_submit_injection": OpClass.MUTATING,
     # hooks.holodeck_research_first_nag — COMPUTE_ONLY: reads settings.json, installed_plugins.json and the plugin lib, returns an advisory envelope; writes nothing.
     "hooks.holodeck_research_first_nag": OpClass.COMPUTE_ONLY,
     # hooks.nudge_named_agent_report_delivery — COMPUTE_ONLY on the same five-question

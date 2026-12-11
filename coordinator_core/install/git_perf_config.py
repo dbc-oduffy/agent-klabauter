@@ -59,6 +59,7 @@ from pathlib import Path
 from typing import List
 
 from coordinator_core.git.run import run_git
+from coordinator_core.install.bounded_registry_path import touch_registry_path
 from coordinator_core.install.write_surface import (
     StaticClause,
     WriteSurfaceDeclaration,
@@ -305,6 +306,9 @@ def _git_hook_install_registry_helpers():
     return None
 
 
+FLEET_UNMEASURED = "unmeasured"
+
+
 class FleetWalkResult:
 
     __slots__ = ("ok", "reason", "detail", "roots_count", "items")
@@ -335,9 +339,14 @@ def iter_fleet_worktrees(bin_dir: Path) -> "FleetWalkResult":
     items: List[tuple] = []
     for key, root in sorted(roots):
         try:
-            kind = classify_target(root)
+            kind = touch_registry_path(
+                key, str(root), lambda root=root: classify_target(root), default=FLEET_UNMEASURED
+            )
         except Exception as exc:
             items.append(("error", key, root, str(exc)))
+            continue
+        if kind == FLEET_UNMEASURED:
+            items.append(("missing", key, root, FLEET_UNMEASURED))
             continue
         if kind == "mirror":
             continue

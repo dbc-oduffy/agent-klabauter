@@ -499,6 +499,15 @@
       },
       "_rationale": "Staging a plan reads the spine, sizing and live run footprints and writes the briefs and manifest in process; a first stage starts no git and no process. A refire of a halted run reads the run-base blobs of the paths its prior manifest never baselined with one `git cat-file --batch --filters` (refire_base_blobs: 1, the eol/smudge conversion the raw-bytes fingerprint domain needs), counted by the refire test in the same file. The empty first-stage figure is counted over the size-L fixture and over a 26-row, 253-dirty-file repo by coordinator_core/ops/dispatch_emit/tests/test_ask_stage_spawn_count.py with exact equality; coordinator_core/ops/dispatch_emit/tests/test_ask_stage_26_row_budget.py holds stage() and the handler under 500ms process time on the 26-row dirty repo."
     },
+    "halted_stage_kept_paths": {
+      "target_ms": 500,
+      "tolerance": {
+        "kind": "relative",
+        "value": 0.0
+      },
+      "spawn_count_budget": {},
+      "_rationale": "Process time (parent plus child CPU, median of 5) of the default dispatch.ask_stage handler over a --shared clone of this repo that carries a halted run keeping blobs for 3 tracked paths, measured by coordinator_core/benchmarks/halted_stage_kept_paths_budget.py --assert-under-ms 500. Base 1544.9ms (pure-Python pack/delta reads of the kept blobs); after the batched kept-blob prefetch, cross-op index cache and bounded object store: 256.0ms (samples 256.0, 267.3, 260.7, 252.4, 251.4; 0 git spawns), measured 2026-12-11 with thread caps of 4. The 500ms target is the brightline, not the measured figure; the spawn_count_budget is empty because the stage path was measured at 0 git spawns. The benchmark's exit status is the enforcement; this entry satisfies budget.py._validated_budget's required shape."
+    },
     "dispatch.run_terminality": {
       "target_ms": 300,
       "tolerance": {

@@ -51,11 +51,13 @@ Negative-spec:
       guard still reading green. `read_index` therefore stats the index
       file FRESH on every call BY DEFAULT (see `IndexSnapshot.stat_identity`).
     - The ONE exception: `index_read_cache_scope()` opens a cache scoped to
-      a single call's lifetime (a `contextvars.ContextVar`, never a
-      module-level/process cache), for callers that read the SAME on-disk
-      index multiple times within one op. Every hit is validated against
-      the index file's stat identity, so a write inside the scope is
-      observed. A caller that needs the CAS re-observation passes
+      a single call's lifetime (a `contextvars.ContextVar`), for callers
+      that read the SAME on-disk index multiple times within one op. Every
+      hit is validated against the index file's stat identity, so a write
+      inside the scope is observed. A scope that opens empty is seeded from
+      `_INDEX_PROCESS_LRU`, a bounded process-lifetime store keyed by the
+      full stat identity, so an unchanged index is not reparsed across ops. A caller that needs the CAS
+      re-observation passes
       `read_index(repo, fresh=True)`, which always stats+parses regardless
       of an open scope and never populates it --
       `_agree_branch_cas_refusal` is the one production caller that does
@@ -77,6 +79,7 @@ import hashlib
 import os
 import re
 import struct
+import threading
 import time
 from collections import OrderedDict
 from contextlib import contextmanager
@@ -196,8 +199,9 @@ def index_read_cache_scope() -> Iterator[None]:
     racy window.
 
     `read_index(repo, fresh=True)` and `read_index_stat_identity` ignore the scope entirely (the
-    compare-and-swap re-observation); outside a scope every reader parses fresh. No cache outlives
-    its `with` block.
+    compare-and-swap re-observation); outside a scope every reader parses fresh. The scope's own
+    cache dies with its `with` block; a parse stored in it is also kept in `_INDEX_PROCESS_LRU`
+    and served to a later scope only under the identical stat identity.
     """
     if _INDEX_CALL_CACHE.get() is not None:
         yield
@@ -236,9 +240,19 @@ def index_scope_stat_key(index_path: Path) -> Optional[ScopeKey]:
     )
 
 
+#: Process-lifetime parses `{(kind, index path, ScopeKey): value}`, newest last, at most
+#: `_INDEX_PROCESS_LRU_MAX`. Filled only by `index_scope_put` (so only a non-racy parse) and read only by
+#: `index_scope_get` inside an open scope; the full `ScopeKey` in the key makes a rewritten index a miss.
+_INDEX_PROCESS_LRU: "OrderedDict[Tuple[str, Path, ScopeKey], Any]" = OrderedDict()
+_INDEX_PROCESS_LRU_MAX = 8
+_INDEX_PROCESS_LRU_LOCK = threading.Lock()
+
+
 def index_scope_drop() -> None:
-    """Empty the open scope's cache (no-op outside a scope). Every engine writer of `.git/index`
-    calls this after writing, so a read after the write never serves a pre-write parse."""
+    """Empty the open scope's cache (no-op outside a scope) and the process LRU. Every engine writer of
+    `.git/index` calls this after writing, so a read after the write never serves a pre-write parse."""
+    with _INDEX_PROCESS_LRU_LOCK:
+        _INDEX_PROCESS_LRU.clear()
     cache = _INDEX_CALL_CACHE.get()
     if cache is not None:
         cache.clear()
@@ -251,7 +265,16 @@ def index_scope_get(kind: str, index_path: Path, key: Optional[ScopeKey]) -> Opt
     if cache is None or key is None:
         return None
     hit = cache.get((kind, index_path))
-    return hit[1] if hit is not None and hit[0] == key else None
+    if hit is not None and hit[0] == key:
+        return hit[1]
+    lru_key = (kind, index_path, key)
+    with _INDEX_PROCESS_LRU_LOCK:
+        value = _INDEX_PROCESS_LRU.get(lru_key)
+        if value is not None:
+            _INDEX_PROCESS_LRU.move_to_end(lru_key)
+    if value is not None:
+        cache[(kind, index_path)] = (key, value)
+    return value
 
 
 def index_scope_put(kind: str, index_path: Path, key: Optional[ScopeKey], value: object) -> None:
@@ -266,6 +289,11 @@ def index_scope_put(kind: str, index_path: Path, key: Optional[ScopeKey], value:
     if key.st_mtime_ns >= time.time_ns() - RACY_WINDOW_NS:
         return
     cache[(kind, index_path)] = (key, value)
+    with _INDEX_PROCESS_LRU_LOCK:
+        _INDEX_PROCESS_LRU[(kind, index_path, key)] = value
+        _INDEX_PROCESS_LRU.move_to_end((kind, index_path, key))
+        while len(_INDEX_PROCESS_LRU) > _INDEX_PROCESS_LRU_MAX:
+            _INDEX_PROCESS_LRU.popitem(last=False)
 
 
 def read_index(repo: Union[str, Path], *, fresh: bool = False) -> IndexSnapshot:

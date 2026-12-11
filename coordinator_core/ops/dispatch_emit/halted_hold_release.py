@@ -1197,13 +1197,17 @@ def _one_read_wall(root: Path, token: str, fn):
 
 
 def _blob_fetch(root: Path, specs: list) -> Optional[dict]:
+    """`{spec: bytes | None}`, or None when git fails. Reads in process first unless the active `release_scope()`
+    is `git_reads_only` (set by `prefetch_kept_at_head`): the stage path never inflates packs in pure Python."""
     from coordinator_core.git.run import run_git
 
     specs = list(dict.fromkeys(specs))
-    with contextlib.suppress(Exception):  # unresolvable here: git reads the batch
-        local = _one_read_wall(root, "blobs", lambda: _blob_fetch_local(root, specs))
-        if local is not None:
-            return local
+    scope = _SCOPE.get()
+    if not (scope is not None and scope.get("git_reads_only")):
+        with contextlib.suppress(Exception):  # unresolvable here: git reads the batch
+            local = _one_read_wall(root, "blobs", lambda: _blob_fetch_local(root, specs))
+            if local is not None:
+                return local
     proc = run_git(["cat-file", "--batch"], cwd=str(root), input="".join(s + "\n" for s in specs).encode())
     if proc.returncode != 0:
         return None
@@ -1313,6 +1317,33 @@ def _kept_plan_read(record: Path):
     return (paths, kept) if paths else None
 
 
+def _head_equals_kept(root: Path, specs: list, kept_of: dict) -> dict:
+    """`{"HEAD:<path>": kept sha}` for each `HEAD:<path>` spec whose HEAD tree entry already equals the kept sha,
+    answered only from a spine `landing_halted_view` has already loaded. Trap: a cold `tree_entries` reads the
+    tree through the pure-Python pack reader, so an uncovered path is left to `git cat-file`; empty then."""
+    from coordinator_core.git import git_state
+    from coordinator_core.ops.dispatch_emit import landing_halted_view
+
+    paths = [s[5:] for s in specs if s.startswith("HEAD:")]
+    head = git_state.head_sha(root)
+    spine = landing_halted_view._SPINES.get((str(root), head)) if head else None
+    if not spine or not paths or not all(landing_halted_view._spine_covers(spine, p) for p in paths):
+        return {}
+    found = landing_halted_view.tree_entries(root, head, paths)
+    if not found:
+        return {}
+    return {f"HEAD:{p}": kept_of[p] for p, entry in found.items() if kept_of.get(p) == entry[1]}
+
+
+def _batch_with_aliases(root: Path, specs: list, aliases: dict) -> Optional[dict]:
+    """`_blob_batch` over `specs` minus the alias keys, each alias answered with the blob of the sha it names."""
+    aliases = {spec: sha for spec, sha in aliases.items() if spec in specs and sha in specs}
+    fetched = _blob_batch(root, [s for s in specs if s not in aliases])
+    if fetched is None:
+        return None
+    return {**fetched, **{spec: fetched.get(sha) for spec, sha in aliases.items()}}
+
+
 def prefetch_kept_at_head(root: Path, run_ids) -> None:
     """Read every halted run's kept/HEAD/base blobs in one `git cat-file --batch` and stash them in the active
     `release_scope()`, so `kept_at_head_paths` spawns nothing for those runs. No scope: no-op. A failed batch
@@ -1321,10 +1352,12 @@ def prefetch_kept_at_head(root: Path, run_ids) -> None:
     state = _SCOPE.get()
     if state is None:
         return
+    state["git_reads_only"] = True
     try:
         from coordinator_core.ops.dispatch_emit import halted_run
 
         specs: list = []
+        kept_of: dict = {}
         for run_id in run_ids:
             if _irrelevant_by_row(Path(root), run_id):
                 continue
@@ -1335,23 +1368,25 @@ def prefetch_kept_at_head(root: Path, run_ids) -> None:
             plan = _kept_plan(record)
             if plan is not None:
                 specs += _kept_specs(plan[0], plan[1], "")
+                kept_of.update(plan[1])
         if not specs:
             return
         specs = list(dict.fromkeys(specs))
+        aliases = _head_equals_kept(Path(root), specs, kept_of)
         if state["prefetched"]:  # additive: an outer prefetch's blobs survive a nested one
             if state["blobs"] is None:
                 return
             specs = [s for s in specs if s not in state["specs"]]
             if not specs:
                 return
-            fetched = _blob_batch(Path(root), specs)
+            fetched = _batch_with_aliases(Path(root), specs, aliases)
             if fetched is None:
                 state["blobs"], state["specs"] = None, set()
             else:
                 state["blobs"] = {**state["blobs"], **fetched}
                 state["specs"] |= set(specs)
             return
-        blobs = _blob_batch(Path(root), specs)
+        blobs = _batch_with_aliases(Path(root), specs, aliases)
         state["prefetched"] = True
         state["blobs"] = blobs
         state["specs"] = set(specs) if blobs is not None else set()

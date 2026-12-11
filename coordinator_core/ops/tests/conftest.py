@@ -11,6 +11,14 @@ def _clear_clone_root_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("COORDINATOR_CLONE_ROOT", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _no_real_settle_retry_delay(monkeypatch: pytest.MonkeyPatch) -> None:
+    import sys
+    tlr = sys.modules.get("coordinator_core.ops.test_leg_run")
+    if tlr is not None:
+        monkeypatch.setattr(tlr, "RETRY_DELAY_S", 0.0)
+
+
 def stub_own_write_claims(monkeypatch: pytest.MonkeyPatch, session: str) -> None:
     """`session` holds a live write claim on every path: the claim witness review_prep adoption requires."""
     from coordinator_core.session import claim_index, liveness

@@ -219,7 +219,8 @@ def test_a_mirror_whose_session_runs_on_the_holding_box_keeps_that_box():
 
 
 def test_a_roster_poll_stamps_origin_liveness_only_for_mistral():
-    assert "unimatrixFarLiveAt" in roster.far_live_fields({"vendor": "mistral"})
+    assert roster.far_live_fields({"vendor": "mistral"}) == {}
+    assert roster.far_live_fields({"vendor": "mistral"}, {"unimatrixFarLiveAt": 5.0}) == {"unimatrixFarLiveAt": 5.0}
     assert roster.far_live_fields({"vendor": "claude"}) == {}
 
 

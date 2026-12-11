@@ -2388,6 +2388,36 @@ def _stage_read_agent(
     )
 
 
+_RESTORE_EVICTED_RELAY_SCHEMA = {"type": "object"}
+
+
+_XS_VERDICT_RELAY_SCHEMA = {"type": "object"}
+
+
+def _op_relay_call(
+    *, repo_root: str, run_id: str, op: str, params: str, keys: str, schema: dict, phase: str, arm: str
+) -> str:
+    """The `_agent(...)` expression relaying engine op `op` where no `engineOp` is bound; it replies the op's `keys`
+    verbatim, or the command's failure text as `error`. `params` is the JSON text, or a `js:` expression for a
+    runtime value."""
+    head = f"Run exactly this one command and return its JSON reply: `{_invoke()} {op} '"
+    tail = (
+        f"'{_repo_flag(repo_root)}`. {_SINGLE_COMMAND} Return {keys} verbatim (null where absent). "
+        "When the command is denied or fails, return its error text in error. Run nothing else."
+    )
+    prompt = _cat(head, params, tail) if params.startswith("js:") else _cat(head + params + tail)
+    return _stage_read_agent(prompt, schema=schema, phase=phase, run_id=run_id, arm=arm)
+
+
+def _restore_evicted_relay_call(*, repo_root: str, run_id: str) -> str:
+    """The relay of `dispatch.restore_evicted`; it replies `paths` and `refused`."""
+    return _op_relay_call(
+        repo_root=repo_root, run_id=run_id, op="dispatch.restore_evicted",
+        params=json.dumps({"run_id": run_id}, separators=(",", ":")), keys="paths and refused",
+        schema=_RESTORE_EVICTED_RELAY_SCHEMA, phase="restore", arm="restore-evicted",
+    )
+
+
 def _writes_replan_js(call: str) -> str:
     """JS block: while the staged manifest owes rows as `writes-undeclared-at-dispatch`, run the `writes-replan`
     plan-stage `call` and adopt the manifest its restage returns, while each pass shrinks the owed set. A refused,
@@ -7920,11 +7950,18 @@ def compose_ask_script(
     b.append(f"  const _runId = {_lit(run_id)};")
     b.append(_HOST_GATE_JS.replace("__OP__", _lit(OP_ASK_GATE)))
     if restore_evicted_run:
-        # Trap: engineOp is the only direct call; there is no agent relay. A refusal or error halts before any leg runs.
+        # Trap: a host `engineOp` is called directly; a runner binding none (a native top-level fire) relays the same op
+        # through one op-relay leg and never skips it. A refusal or error halts before any leg runs.
         b.append(
             "  try {\n"
-            "    if (typeof engineOp !== 'function') throw new Error('engineOp unavailable');\n"
-            "    const _restore = await engineOp('dispatch.restore_evicted', { run_id: _runId });\n"
+            "    let _restore;\n"
+            "    if (typeof engineOp === 'function') {\n"
+            "      _restore = await engineOp('dispatch.restore_evicted', { run_id: _runId });\n"
+            "    } else {\n"
+            f"      _restore = await {_restore_evicted_relay_call(repo_root=repo_root, run_id=run_id)};\n"
+            "      if (!_restore || typeof _restore !== 'object' || _restore.error) "
+            "throw new Error(String((_restore && _restore.error) || 'relay reply unusable'));\n"
+            "    }\n"
             "    log('restore-evicted: ' + JSON.stringify(_restore));\n"
             "    if (_restore && _restore.refused) throw new Error(String(_restore.refused));\n"
             "  } catch (err) {\n"
@@ -10850,10 +10887,16 @@ def compose_ask_script(
         "const _xsFast = _isXsZeroDoc && !(typeof _fhDeferred !== 'undefined' && _fhDeferred); "
         # Trap: an XS zero-doc run never spawns the verify agent. An op failure is a deterministic not_met verdict carrying
         # the error; a deferred first-halt read keeps the agent because only it reports changed/landed paths.
-        "if (_xsFast) { try { if (typeof engineOp !== 'function') throw new Error('engineOp unavailable'); "
-        f"const _xv = await engineOp({_lit(XS_VERIFY_VERDICT_OP)}, {{ mode: 'verify', is_xs_zero_doc: true, "
+        "if (_xsFast) { try { "
+        "const _xp = { mode: 'verify', is_xs_zero_doc: true, "
         "missing: typeof _vMissing !== 'undefined' ? _vMissing : null, fh_deferred: false, test_wanted: !!_testWanted, tests: _verifyTests, "
-        f"reverify_clean: _reverifyClean, owed_ids: _vOwedIds(), judged: {'true' if judged else 'false'} }}); "
+        f"reverify_clean: _reverifyClean, owed_ids: _vOwedIds(), judged: {'true' if judged else 'false'} }}; "
+        f"const _xv = typeof engineOp === 'function' ? await engineOp({_lit(XS_VERIFY_VERDICT_OP)}, _xp) : await "
+        + _op_relay_call(
+            repo_root=repo_root, run_id=run_id, op=XS_VERIFY_VERDICT_OP, params=r'''js:JSON.stringify(_xp).replaceAll("'", "'\\''")''',
+            keys="fast and verify", schema=_XS_VERDICT_RELAY_SCHEMA, phase="verify", arm="xs",
+        )
+        + "; "
         "if (!(_xv && _xv.fast === true && _xv.verify)) throw new Error(String(_xv?.error ?? 'no verdict')); _verify = _xv.verify; } "
         "catch (e) { const _xe = 'xs verdict op failed: ' + String(e?.message ?? e); "
         "_verify = { all_of_pm_ask: true, conflicts: [], late_rows: [], "
@@ -12826,6 +12869,8 @@ _IDIOM = re.compile(
     r"|(?P<pr>_[A-Za-z0-9$]{1,3})\(\)\+_readStagedPrompt\("
     r"|(?P<err>String\(\(e&&e\.message\)\?\?e\))"
     r"|(?P<q>String\.fromCharCode\(39\))(?![\w$])"
+    r"|(?P<sl>\(w\)=>\(\{slice_id:w\.slice_id\?\?null,findings:w\.findings,applied:w\.applied\?\?0,sidecar_path:w\.sidecar_path\?\?null\}\))"
+    r"|(?P<fd>\.\.\.\(Array\.isArray\(_s\?\.failing_detail\)\?_s\.failing_detail\.map\(\(d\)=>d&&d\.message\):\[\]\))"
     r"|typeof (?P<tp>" + _IDIOM_PATH + r")(?P<op>===|!==)$"
     r"|(?P<call>Array\.isArray|JSON\.stringify|String|new Set|Object\.keys|Object\.entries|_readStagedPrompt)\()"
 )
@@ -12845,6 +12890,8 @@ _IDIOM_DECLS = (
     ("_ZY", "Object.entries"),
     ("_ZV", "(x,t)=>typeof x===t"),
     ("_ZG", "(t)=>typeof engineOp===t"),
+    ("_ZD", "(_s)=>(Array.isArray(_s?.failing_detail)?_s.failing_detail.map((d)=>d&&d.message):[])"),
+    ("_ZS", "(w)=>({slice_id:w.slice_id??null,findings:w.findings,applied:w.applied??0,sidecar_path:w.sidecar_path??null})"),
 )
 _IDIOM_CALLS = {
     "Array.isArray": "_ZA(", "JSON.stringify": "_ZJ(", "String": "_ZT(", "new Set": "_ZW(",
@@ -12890,6 +12937,12 @@ def _alias_code_idioms(script: str) -> str:
             elif m.group("q"):
                 new, end = "_ZQ", m.end()
                 used.add("_ZQ")
+            elif m.group("fd"):
+                new, end = "..._ZD(_s)", m.end()
+                used.add("_ZD")
+            elif m.group("sl"):
+                new, end = "_ZS", m.end()
+                used.add("_ZS")
             elif m.group("tp"):
                 lit = _IDIOM_TYPE_LITERAL.match(script, b)
                 if lit is None or m.end() != b or ("." not in m.group("tp") and m.group("tp") != "engineOp"):

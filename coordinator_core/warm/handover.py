@@ -85,6 +85,7 @@ def start_successor_pair_in_hold(
     *,
     err: Optional[IO[str]] = None,
     ready_budget_secs: float = NEW_PAIR_READY_BUDGET_SECS,
+    late_budget_secs: float = 0.0,
     old_stamp: Optional[bytes] = None,
     new_stamp: Optional[bytes] = None,
     old_source_head: Optional[bytes] = None,
@@ -114,6 +115,11 @@ def start_successor_pair_in_hold(
     answer, before the old pair stops; on no answer or a raise the old records stay on disk.
     The pin is this function's first act, ahead of the breadcrumb read and the pair enumeration, so
     the window the copy's records are visible is two small reads wide.
+
+    `late_budget_secs` above `ready_budget_secs` extends the wait for the successor already spawned
+    while its pair processes live, up to that total; a successor that died inside the first window is
+    reaped and respawned once under the whole `late_budget_secs`. The reap happens only after the
+    final wait.
 
     The spawn skips `should_spawn`: a live young breadcrumb is the OLD pair, which the debounce
     would read as a boot in flight; the election alone refuses a duplicate of the same generation.
@@ -164,12 +170,27 @@ def start_successor_pair_in_hold(
         env_extra = {SPAWN_EPOCH_ENV: repr(time.time())}
         if pinned_head:
             env_extra[skew.HANDOVER_TOKEN_ENV] = f"{token}:{skew.stamp_token(old_source_head)}"
-        with breadcrumb.holder_successor_spawn():
-            if not (old_alive and old_pipe and old_pipe.endswith(token)):
-                client.spawn_detached(str(root), client.SERVER_ENTRY_SCRIPT, env_extra=env_extra)
-        successor = breadcrumb.wait_for_successor_answer(
-            root, token=token, superseded_pid=old_pid, max_secs=ready_budget_secs
-        )
+        def _spawn_successor() -> None:
+            with breadcrumb.holder_successor_spawn():
+                if not (old_alive and old_pipe and old_pipe.endswith(token)):
+                    client.spawn_detached(str(root), client.SERVER_ENTRY_SCRIPT, env_extra=env_extra)
+
+        def _await(max_secs: float) -> Optional[dict]:
+            return breadcrumb.wait_for_successor_answer(
+                root, token=token, superseded_pid=old_pid, max_secs=max_secs
+            )
+
+        _spawn_successor()
+        waited_secs = ready_budget_secs
+        successor = _await(ready_budget_secs)
+        if successor is None and late_budget_secs > ready_budget_secs:
+            waited_secs = late_budget_secs
+            if any(p.pid not in old_pair_pids for p in pair_stop.find_pair_processes(root)):
+                successor = _await(late_budget_secs - ready_budget_secs)
+            else:
+                pair_stop.reap_pairs_outside(root, old_pair_pids)
+                _spawn_successor()
+                successor = _await(late_budget_secs)
         if successor is not None:
             if pinned_stamp:
                 _replace_stamp_with_retry(root, new_stamp)
@@ -183,7 +204,7 @@ def start_successor_pair_in_hold(
         else:
             reaped = pair_stop.reap_pairs_outside(root, old_pair_pids)
             print(
-                f"[handover] new warm pair under {root} not answering after {ready_budget_secs:g}s; "
+                f"[handover] new warm pair under {root} not answering after {waited_secs:g}s; "
                 f"the old pair was not stopped; "
                 f"{len(reaped)} unanswered successor process(es) ended. Remedy: check the new "
                 f"server's log under the engine svc dir, then re-run the publish; the old pair "

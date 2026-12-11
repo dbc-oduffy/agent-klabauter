@@ -4341,6 +4341,59 @@ def _fire_idle_compact_advisory_control() -> Optional[Dict[str, Any]]:
     return _fire_idle_compact_advisory("/compact", None)
 
 
+def _fire_em_submit_injection(event: str) -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import em_submit_injection as hook
+    from coordinator_core.session import em_turn_count as etc
+    from coordinator_core.session import engine_route_state as ers
+
+    sid = "corpus-em-submit-1"
+    env = {"COORDINATOR_JOB_MODE": "unattended"}
+    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-hooks-esi-", dir=_neutral_scratch_parent()) as scratch:
+        root = Path(scratch) / "repo"
+        (root / ".git").mkdir(parents=True)
+        state = Path(scratch) / "hub" / sid / "em-turns.json"
+        base = {"session_id": sid, "cwd": str(root), "env": env}
+        prompt = {**base, "hook_event_name": "UserPromptSubmit", "prompt": "Add subtract(a, b) to calc.py"}
+        tool = {
+            **base,
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Read",
+            "tool_input": {"file_path": "calc.py"},
+        }
+        with unittest.mock.patch.object(etc, "state_path", lambda r, s: state), unittest.mock.patch.object(
+            ers, "session_route_phase", lambda *a, **k: ers.RoutePhase(ers.PHASE_UNFIRED)
+        ):
+            first = _hooks_asyncio.run(hook._handler(prompt))
+            if event == "UserPromptSubmit":
+                return _to_envelope_or_none(first)
+            return _to_envelope_or_none(_hooks_asyncio.run(hook._handler(tool)))
+
+
+def _fire_em_submit_injection_prompt() -> Optional[Dict[str, Any]]:
+    return _fire_em_submit_injection("UserPromptSubmit")
+
+
+def _fire_em_submit_injection_first_probe() -> Optional[Dict[str, Any]]:
+    return _fire_em_submit_injection("PreToolUse")
+
+
+def _fire_em_submit_injection_control_probe_without_prompt() -> Optional[Dict[str, Any]]:
+    from coordinator_core.hooks import em_submit_injection as hook
+
+    with tempfile.TemporaryDirectory(prefix="guard-message-corpus-hooks-esi-", dir=_neutral_scratch_parent()) as scratch:
+        root = Path(scratch) / "repo"
+        (root / ".git").mkdir(parents=True)
+        tool = {
+            "session_id": "corpus-em-submit-2",
+            "cwd": str(root),
+            "env": {"COORDINATOR_JOB_MODE": "unattended"},
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Read",
+            "tool_input": {"file_path": "calc.py"},
+        }
+        return _to_envelope_or_none(_hooks_asyncio.run(hook._handler(tool)))
+
+
 def _fire_rewrite_sendmessage_peer_name(to: str) -> Optional[Dict[str, Any]]:
     from types import SimpleNamespace
 
@@ -6962,6 +7015,11 @@ HOOK_ROWS: List[HookRow] = [
     HookRow("guard_turn_intent", "control-no-group-em", False, _fire_guard_turn_intent_control),
     HookRow("idle_compact_advisory", "fire-injected", True, _fire_idle_compact_advisory_injected),
     HookRow("idle_compact_advisory", "control-not-injected", False, _fire_idle_compact_advisory_control),
+    HookRow("em_submit_injection", "fire-prompt-inject", True, _fire_em_submit_injection_prompt),
+    HookRow("em_submit_injection", "fire-first-probe", True, _fire_em_submit_injection_first_probe),
+    HookRow(
+        "em_submit_injection", "control-probe-without-prompt", False, _fire_em_submit_injection_control_probe_without_prompt
+    ),
     HookRow(
         "rewrite_sendmessage_peer_name", "fire-near-miss", True, _fire_rewrite_sendmessage_peer_name_near_miss
     ),

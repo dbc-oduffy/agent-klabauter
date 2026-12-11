@@ -843,7 +843,7 @@ RESTART_NOT_ANSWERING = "successor-not-answering"
 RESTART_UNSUPPORTED = "unsupported"
 RESTART_COLD_FALLTHROUGH = "cold-fallthrough"
 
-#: Ready budget of the one retry of a silent successor; the cold import is the cost it bounds.
+#: Total wait for a swap's successor; the cold import is the cost it bounds.
 SUCCESSOR_RETRY_BUDGET_SECS = 60.0
 
 _RESTART_STAMP_SUFFIX_RE = re.compile(r"\+restart-[0-9a-f]+$")
@@ -893,10 +893,11 @@ def restart_warm_pair(
     identity records are tracked in a published engine checkout, so a restart that stopped after the
     first swap would leave `git status` dirty.
 
-    A swap whose successor does not answer is retried once with `SUCCESSOR_RETRY_BUDGET_SECS`. A
-    retry that also fails falls through cold (DR-367): the entry records are written back, the old
-    pair is stopped, and `RESTART_COLD_FALLTHROUGH` reports the stamp the next request cold-starts
-    under; never an old pair left serving. A fallback stop that leaves survivors is
+    A swap keeps waiting on the successor it spawned, up to `SUCCESSOR_RETRY_BUDGET_SECS`, and
+    respawns only one that died. A swap that spends the whole budget unanswered falls through cold
+    (DR-367): the entry records are written back, the old pair is stopped, and
+    `RESTART_COLD_FALLTHROUGH` reports the stamp the next request cold-starts under; never an old
+    pair left serving. A fallback stop that leaves survivors is
     `RESTART_NOT_ANSWERING`.
 
     Trap: a same-token successor loses the election, so the stamp is rotated rather than the
@@ -916,9 +917,7 @@ def restart_warm_pair(
     rotated_source_head = _rotated_stamp(old_source_head)
 
     def _swap(**records: bytes) -> bool:
-        if start_successor(root, err=err, **records):
-            return True
-        return bool(start_successor(root, err=err, ready_budget_secs=SUCCESSOR_RETRY_BUDGET_SECS, **records))
+        return bool(start_successor(root, err=err, late_budget_secs=SUCCESSOR_RETRY_BUDGET_SECS, **records))
 
     def _stamp_now() -> Optional[str]:
         current = skew.read_engine_stamp_bytes(root)

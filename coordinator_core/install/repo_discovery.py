@@ -51,29 +51,46 @@ def wanted_for_keys(keys: list[str]) -> dict[str, str]:
     return wanted
 
 
+def _scan_root(root: Path) -> list[tuple[str, Path, str]]:
+    """(identity, clone, origin repo name) for each immediate child of `root` that is a named git clone."""
+    try:
+        children = sorted(p for p in Path(root).iterdir() if p.is_dir())
+    except OSError:
+        return []
+    out: list[tuple[str, Path, str]] = []
+    for child in children:
+        if not (child / ".git").is_dir():
+            continue
+        name = remote_repo_name(child)
+        if name:
+            out.append((os.path.normcase(str(child.resolve())), child, name))
+    return out
+
+
 def find_clones(
-    scan_roots: list[Path], wanted: dict[str, str]
+    scan_roots: list[Path],
+    wanted: dict[str, str],
+    root_keys: dict[Path, str] | None = None,
 ) -> tuple[dict[str, Path], list[str]]:
     """Return (key -> clone path, ambiguous keys).
 
     A key whose repo name matches two distinct clones is registered for neither and
-    listed as ambiguous. Names compare lower-cased with `-` as `_`.
+    listed as ambiguous. Names compare lower-cased with `-` as `_`. Each scan root is
+    read under the per-mount bound; a root on a stalled mount is skipped. `root_keys`
+    names the registry key behind a root for the stall WARN.
     """
+    from coordinator_core.install.bounded_registry_path import touch_registry_path
+
     by_name: dict[str, list[Path]] = {}
     seen: set[str] = set()
     for root in scan_roots:
-        try:
-            children = sorted(p for p in Path(root).iterdir() if p.is_dir())
-        except OSError:
-            continue
-        for child in children:
-            ident = os.path.normcase(str(child.resolve()))
-            if ident in seen or not (child / ".git").is_dir():
+        key = (root_keys or {}).get(root, "scan-root")
+        entries = touch_registry_path(key, str(root), lambda r=root: _scan_root(r), default=[])
+        for ident, child, name in entries:
+            if ident in seen:
                 continue
             seen.add(ident)
-            name = remote_repo_name(child)
-            if name:
-                by_name.setdefault(_norm_name(name), []).append(child)
+            by_name.setdefault(_norm_name(name), []).append(child)
     found: dict[str, Path] = {}
     ambiguous: list[str] = []
     for key, repo in wanted.items():

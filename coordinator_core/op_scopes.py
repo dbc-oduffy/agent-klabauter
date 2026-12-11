@@ -102,6 +102,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.record_askuserquestion_answer":   "none",
     "hooks.nudge_unauthorized_handoff":      "none",
     "hooks.idle_compact_advisory":           "none",
+    "hooks.em_submit_injection":             "none",
     "hooks.holodeck_research_first_nag":     "none",
     "hooks.nudge_named_agent_report_delivery": "none",
     "hooks.workflow_step_dispatch":           "none",

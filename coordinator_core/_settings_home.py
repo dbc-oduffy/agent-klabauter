@@ -25,6 +25,7 @@ Public surface (pinned contract — do not change without updating consumers):
     SETTINGS_DIR_NAME: str
     LEGACY_SETTINGS_DIR_NAME: str
     def default_settings_home(base: Path) -> Path: ...
+    def migrate_legacy_settings_home(base: Path) -> dict: ...  # {state, action, retired_to}
     def settings_home_basename() -> str: ...
     def stale_legacy_override(override: str) -> Optional[Path]: ...  # census/uninstall/sandbox callers
     def warn_legacy_settings_home_beside_new() -> bool: ...
@@ -260,20 +261,95 @@ def home_dir() -> Path:
     return _home_dir()
 
 
+_LEGACY_FALLBACK_WARNED: set[str] = set()
+
+
 def default_settings_home(base: Path) -> Path:
     """`<base>/.agent-coordinator-settings` if it exists, else the legacy directory if it exists, else the new one.
 
-    No spawn, no memo, at most two stats: a long-lived process re-resolves
-    after a box moves. Only the cutover tool's apply creates the new directory
-    on a box that still holds the legacy one.
+    No spawn, no memo of the answer, at most two stats: a long-lived process
+    re-resolves after a box moves. The legacy-only fallback keeps an unmigrated
+    box available and prints one stderr line per process per base; the
+    installer's `migrate_legacy_settings_home` moves the box to the new name.
     """
     new = base / SETTINGS_DIR_NAME
     if new.exists():
         return new
     legacy = base / LEGACY_SETTINGS_DIR_NAME
     if legacy.exists():
+        key = str(legacy)
+        if key not in _LEGACY_FALLBACK_WARNED:
+            _LEGACY_FALLBACK_WARNED.add(key)
+            print(
+                f"coordinator: settings home is still the legacy {legacy}; "
+                f"run coordinator-install to migrate it to {new}",
+                file=sys.stderr,
+            )
         return legacy
     return new
+
+
+def _is_link(path: Path) -> bool:
+    """Whether *path* is a symlink or, on Windows, a junction."""
+    if path.is_symlink():
+        return True
+    isjunction = getattr(os.path, "isjunction", None)
+    return bool(isjunction and isjunction(str(path)))
+
+
+def _link_legacy_to_new(legacy: Path, new: Path) -> None:
+    if _is_windows():
+        import _winapi  # type: ignore[import-not-found]
+
+        _winapi.CreateJunction(str(new), str(legacy))
+    else:
+        os.symlink(SETTINGS_DIR_NAME, str(legacy), target_is_directory=True)
+
+
+def migrate_legacy_settings_home(base: Path) -> dict:
+    """Move `<base>/.coordinator-claude-settings` to the new name and leave a compat link at the legacy name.
+
+    Returns `{state, action, retired_to}` (plus `link_error` when the link step failed after the move):
+      new-only / absent -> no legacy entry; action `none`.
+      legacy-link       -> the legacy name already links somewhere; action `none`.
+      legacy-only       -> real legacy dir renamed to the new name, legacy name linked to it.
+      both-present      -> (an empty new dir is removed first and the legacy-only path runs) real legacy dir renamed to `<legacy>.retired-<UTC ts>`, legacy name linked to the new dir.
+    Never deletes: a retired directory keeps its content.
+    """
+    from datetime import datetime, timezone
+
+    new = base / SETTINGS_DIR_NAME
+    legacy = base / LEGACY_SETTINGS_DIR_NAME
+    result: dict = {"state": "new-only", "action": "none", "retired_to": None}
+    if not os.path.lexists(legacy):
+        if not os.path.lexists(new):
+            result["state"] = "absent"
+        return result
+    if _is_link(legacy):
+        result["state"] = "legacy-link"
+        return result
+    if not legacy.is_dir():
+        result["state"] = "legacy-not-a-directory"
+        return result
+    if new.is_dir() and not _is_link(new) and not any(new.iterdir()):
+        new.rmdir()
+    if not os.path.lexists(new):
+        os.rename(legacy, new)
+        result.update(state="legacy-only", action="renamed-to-new-and-linked")
+    else:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        retired = base / f"{LEGACY_SETTINGS_DIR_NAME}.retired-{stamp}"
+        n = 1
+        while os.path.lexists(retired):
+            n += 1
+            retired = base / f"{LEGACY_SETTINGS_DIR_NAME}.retired-{stamp}-{n}"
+        os.rename(legacy, retired)
+        result.update(state="both-present", action="retired-legacy-and-linked", retired_to=str(retired))
+    try:
+        _link_legacy_to_new(legacy, new)
+    except (OSError, ImportError, AttributeError) as exc:
+        result["link_error"] = str(exc)
+    return result
 
 
 def settings_home_basename() -> str:

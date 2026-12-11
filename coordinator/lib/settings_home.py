@@ -86,15 +86,27 @@ def home_dir() -> str:
 SETTINGS_DIR_NAME = ".agent-coordinator-settings"
 LEGACY_SETTINGS_DIR_NAME = ".coordinator-claude-settings"
 _CUTOVER_CHECK_COMMAND = "python3 -m coordinator_core.install.settings_home_cutover check"
+_LEGACY_FALLBACK_WARNED: set[str] = set()
 
 
 def default_settings_home(base: str) -> str:
-    """<base>/.agent-coordinator-settings if it exists, else the legacy directory if it exists, else the new one."""
+    """<base>/.agent-coordinator-settings if it exists, else the legacy directory if it exists, else the new one.
+
+    The legacy-only fallback keeps an unmigrated box available and prints one stderr line per process per base;
+    coordinator-install migrates the box to the new name.
+    """
     new = os.path.join(base, SETTINGS_DIR_NAME)
     if os.path.exists(new):
         return new
     legacy = os.path.join(base, LEGACY_SETTINGS_DIR_NAME)
     if os.path.exists(legacy):
+        if legacy not in _LEGACY_FALLBACK_WARNED:
+            _LEGACY_FALLBACK_WARNED.add(legacy)
+            print(
+                f"coordinator: settings home is still the legacy {legacy}; "
+                f"run coordinator-install to migrate it to {new}",
+                file=sys.stderr,
+            )
         return legacy
     return new
 

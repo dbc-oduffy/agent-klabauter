@@ -130,13 +130,92 @@ LEGACY_SETTINGS_DIR_NAME = ".coordinator-claude-settings"
 STATUS_LINE_CMD = f"~/{SETTINGS_DIR_NAME}/bin/{STATUS_LINE_SLOT}"
 
 
+_LEGACY_FALLBACK_WARNED: set[str] = set()
+
+
 def default_settings_home(base: Path) -> Path:
-    """`<base>/.agent-coordinator-settings` if it exists, else the legacy directory if it exists, else the new one."""
+    """`<base>/.agent-coordinator-settings` if it exists, else the legacy directory if it exists, else the new one.
+
+    The legacy-only fallback keeps an unmigrated box available and prints one stderr line per process per base;
+    `migrate_legacy_settings_home` moves the box to the new name."""
     new = base / SETTINGS_DIR_NAME
     if new.exists():
         return new
     legacy = base / LEGACY_SETTINGS_DIR_NAME
-    return legacy if legacy.exists() else new
+    if legacy.exists():
+        if str(legacy) not in _LEGACY_FALLBACK_WARNED:
+            _LEGACY_FALLBACK_WARNED.add(str(legacy))
+            print(f"coordinator: settings home is still the legacy {legacy}; "
+                  f"run coordinator-install to migrate it to {new}", file=sys.stderr)
+        return legacy
+    return new
+
+
+def migrate_legacy_settings_home(base: Path) -> dict:
+    """Mirror of `coordinator_core._settings_home.migrate_legacy_settings_home` (the installer never imports coordinator_core).
+
+    Returns `{state, action, retired_to}`: legacy-only renames to the new name and links the legacy name to it;
+    both-present (an empty new dir is removed first, taking the legacy-only path) renames the real legacy dir to `<legacy>.retired-<UTC ts>` and links; a link or absent legacy is a no-op."""
+    from datetime import datetime, timezone
+
+    new = base / SETTINGS_DIR_NAME
+    legacy = base / LEGACY_SETTINGS_DIR_NAME
+    result: dict = {"state": "new-only", "action": "none", "retired_to": None}
+    if not os.path.lexists(legacy):
+        if not os.path.lexists(new):
+            result["state"] = "absent"
+        return result
+    isjunction = getattr(os.path, "isjunction", None)
+    if legacy.is_symlink() or (isjunction and isjunction(str(legacy))):
+        result["state"] = "legacy-link"
+        return result
+    if not legacy.is_dir():
+        result["state"] = "legacy-not-a-directory"
+        return result
+    if new.is_dir() and not new.is_symlink() and not (isjunction and isjunction(str(new))) and not any(new.iterdir()):
+        new.rmdir()
+    if not os.path.lexists(new):
+        os.rename(legacy, new)
+        result.update(state="legacy-only", action="renamed-to-new-and-linked")
+    else:
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        retired = base / f"{LEGACY_SETTINGS_DIR_NAME}.retired-{stamp}"
+        n = 1
+        while os.path.lexists(retired):
+            n += 1
+            retired = base / f"{LEGACY_SETTINGS_DIR_NAME}.retired-{stamp}-{n}"
+        os.rename(legacy, retired)
+        result.update(state="both-present", action="retired-legacy-and-linked", retired_to=str(retired))
+    try:
+        if platform.system() == "Windows":
+            import _winapi  # type: ignore[import-not-found]
+            _winapi.CreateJunction(str(new), str(legacy))
+        else:
+            os.symlink(SETTINGS_DIR_NAME, str(legacy), target_is_directory=True)
+    except (OSError, ImportError, AttributeError) as exc:
+        result["link_error"] = str(exc)
+    return result
+
+
+def _migrate_settings_home_step() -> None:
+    """Run the migration for the default base, unless COORDINATOR_SETTINGS_HOME names an unrelated override; one loud line per action."""
+    base = Path(os.environ.get("CLAUDE_HOME") or Path.home())
+    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if env:
+        norm = os.path.normcase(os.path.normpath(env))
+        if norm not in {os.path.normcase(os.path.normpath(str(base / n))) for n in (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)}:
+            return
+    try:
+        res = migrate_legacy_settings_home(base)
+    except OSError as exc:
+        print(f"coordinator-install: settings-home migration FAILED: {exc}", file=sys.stderr)
+        return
+    if res["action"] != "none":
+        tail = f"; legacy content kept at {res['retired_to']}" if res["retired_to"] else ""
+        print(f"coordinator-install: settings-home {res['state']}: {res['action']} "
+              f"({base / LEGACY_SETTINGS_DIR_NAME} -> {base / SETTINGS_DIR_NAME}){tail}", file=sys.stderr)
+    if res.get("link_error"):
+        print(f"coordinator-install: compat link at {base / LEGACY_SETTINGS_DIR_NAME} FAILED: {res['link_error']}", file=sys.stderr)
 
 
 def status_line_cmd(config_dir: Path | None = None) -> str:
@@ -421,7 +500,11 @@ def _launch_class(rc: int, out: str) -> int:
 def _child_env(**extra: str) -> dict:
     """Environment for a spawned child: UTF-8 console I/O so a cp1252 default never breaks a child's print."""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", **extra)
-    env.setdefault("COORDINATOR_SETTINGS_HOME", str(settings_home()))
+    inherited = env.get("COORDINATOR_SETTINGS_HOME")
+    if not inherited:
+        env["COORDINATOR_SETTINGS_HOME"] = str(settings_home())
+    elif Path(inherited).name == LEGACY_SETTINGS_DIR_NAME:
+        env["COORDINATOR_SETTINGS_HOME"] = str(Path(inherited).with_name(SETTINGS_DIR_NAME))
     return env
 
 
@@ -3468,6 +3551,7 @@ def _main(argv: list[str] | None = None) -> int:
         plan = build_plan(args.permission_mode, tuple(dict.fromkeys(["claude", *(args.host or [])])))
         print(json.dumps(plan, indent=2))
         return 0
+    _migrate_settings_home_step()
     drift = check_manifest_drift() if manifest_found() and not planning else []
     if drift:
         root, source = plugin_root_source()

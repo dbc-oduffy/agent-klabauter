@@ -243,6 +243,85 @@ def test_enumeration_on_a_tmp_dir_alone_stays_scoped(repo: Path) -> None:
     assert ec.test_closure(repo, [], ["pytest", "pkg/tests/test_tmp.py"]).paths is not None
 
 
+PROBE = "docs/research/x/outputs/probe.py"
+GLOBBER = "from pathlib import Path\nFILES = list(Path(__file__).parent.glob('*'))\n"
+
+
+def test_unreachable_declared_enumerating_probe_rides_unscanned(repo: Path) -> None:
+    _write(repo, PROBE, GLOBBER)
+    _commit(repo, "probe")
+    c = ec.test_closure(repo, ["pkg/mod.py", PROBE], ["pytest", SEED])
+    assert c.paths is not None and PROBE in c.paths and c.note == ""
+
+
+def test_declared_enumerating_module_a_test_imports_still_forces_the_full_fill(repo: Path) -> None:
+    _write(repo, "pkg/walker.py", GLOBBER)
+    _write(repo, "pkg/tests/test_walk.py", "from pkg import walker\n")
+    _commit(repo, "walk")
+    c = ec.test_closure(repo, ["pkg/walker.py"], ["pytest", "pkg/tests/test_walk.py"])
+    assert c.paths is None and "pkg/walker.py" in c.note
+
+
+def test_reachable_conftest_glob_resolves_to_the_tracked_files_under_its_dir(repo: Path) -> None:
+    _write(repo, "pkg/tests/sub/conftest.py", GLOBBER)
+    _write(repo, "pkg/tests/sub/a.json", "{}")
+    _write(repo, "pkg/tests/sub/deep/b.json", "{}")
+    _write(repo, "other/outside.json", "{}")
+    _commit(repo, "conftest glob")
+    c = ec.test_closure(repo, [], ["pytest", SEED])
+    assert c.paths is not None and c.note == ""
+    assert {"pkg/tests/sub/a.json", "pkg/tests/sub/deep/b.json"} <= c.paths
+    assert "other/outside.json" not in c.paths
+
+
+def test_conftest_parent_walk_widens_the_resolved_directory(repo: Path) -> None:
+    _write(repo, "pkg/tests/sub/conftest.py", "from pathlib import Path\nX = list(Path(__file__).parent.parent.glob('*'))\n")
+    _write(repo, "pkg/tests/extra/helper.py", "X = 1\n")
+    _commit(repo, "walk up")
+    c = ec.test_closure(repo, [], ["pytest", SEED])
+    assert c.paths is not None and "pkg/tests/extra/helper.py" in c.paths
+    assert "pkg/unrelated.py" not in c.paths
+
+
+def test_conftest_dirname_chain_widens_like_a_parent_walk(repo: Path) -> None:
+    _write(
+        repo, "pkg/tests/sub/conftest.py",
+        "import os\nX = os.listdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))\n",
+    )
+    _write(repo, "pkg/tests/extra/helper.py", "X = 1\n")
+    _commit(repo, "dirname walk")
+    c = ec.test_closure(repo, [], ["pytest", SEED])
+    assert c.paths is not None and "pkg/tests/extra/helper.py" in c.paths
+    assert "pkg/unrelated.py" not in c.paths
+
+
+def test_conftest_walking_to_the_repo_root_stays_unproven(repo: Path) -> None:
+    _write(repo, "pkg/tests/sub/conftest.py", "from pathlib import Path\nX = list(Path(__file__).parents[3].glob('*'))\n")
+    _commit(repo, "root walk")
+    c = ec.test_closure(repo, [], ["pytest", SEED])
+    assert c.paths is None and "pkg/tests/sub/conftest.py" in c.note
+    assert ec.test_closure(repo, [], ["pytest", SEED], targeted_only=True).paths is not None
+
+
+def test_targeted_only_returns_paths_for_a_reachable_enumerating_module(repo: Path) -> None:
+    _write(repo, "pkg/walker.py", GLOBBER)
+    _write(repo, "pkg/tests/test_walk.py", "from pkg import walker\n")
+    _commit(repo, "walk")
+    c = ec.test_closure(repo, [], ["pytest", "pkg/tests/test_walk.py"], targeted_only=True)
+    assert c.paths is not None and "pkg/walker.py" in c.paths and "pkg/walker.py" in c.note
+
+
+def test_targeted_only_seeds_a_directory_argv_with_its_tracked_tests(repo: Path) -> None:
+    assert ec.test_closure(repo, [], ["pytest", "pkg/tests"]).paths is None
+    c = ec.test_closure(repo, [], ["pytest", "pkg/tests"], targeted_only=True)
+    assert c.paths is not None and {SEED, "pkg/tests/test_up.py", "pkg/tests/test_svc.py"} <= set(c.seeds)
+    assert "pkg/unrelated.py" not in c.paths
+
+
+def test_targeted_only_with_no_seed_stays_none(repo: Path) -> None:
+    assert ec.test_closure(repo, [], ["python", "-c", "pass"], targeted_only=True).paths is None
+
+
 def test_pytest_plugins_reads_a_bare_string_and_ignores_other_names() -> None:
     assert ec._pytest_plugins('pytest_plugins = "a.b"\nother = ["c.d"]\n') == ["a.b"]
     assert ec._pytest_plugins("x = 1\n") == []

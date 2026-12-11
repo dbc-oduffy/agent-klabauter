@@ -14,7 +14,10 @@ Invariants:
   - The tick thread spawns nothing and samples no load when nothing is owed; the weekly busy check
     (`store_hygiene._box_busy`, which may sleep a sampling gap) and all real work run in the child.
   - Daily is never gated on load here; while `pack_deletion_pause` holds, only daily is offered and
-    only when `store_hygiene.midx_upkeep_owed`.
+    only when `store_hygiene.midx_upkeep_owed` or the store is owed by threshold (the child then runs
+    the loose-batch leg alone, one batch, no pack deleted).
+  - A threshold crossing waits out THRESHOLD_COOLDOWN_S unless the last daily packed a full loose
+    batch (`store_hygiene.loose_batch_progressing`): a draining backlog relaunches each CHECK_INTERVAL_S.
   - The stamp is claimed (touched) at launch, so a slow child is not relaunched. A child that finds
     the box busy (weekly), the lock held or the run failed backdates the stamp to retry after `RETRY_S`, not a whole interval.
   - At most one child launch per tick; repos are staggered across ticks.
@@ -199,15 +202,19 @@ def _registered_repos(now_mono: float) -> list[Path]:
 
 
 def _due_tiers(common_dir: Path, now: float, paused: bool) -> list[str]:
-    """Tiers to launch. Paused: daily alone, and only when the MIDX is owed a rewrite (stat only)."""
-    if paused:
-        from coordinator_core.git import store_hygiene
+    """Tiers to launch. Paused: daily alone, when the MIDX is owed a rewrite or the store is owed by
+    threshold (stat only); the paused child runs only the light legs and one loose batch."""
+    from coordinator_core.git import store_hygiene
 
-        if _threshold_cooled(common_dir, now) and store_hygiene.midx_upkeep_owed(common_dir):
-            return ["daily"]
+    if paused:
+        if _threshold_cooled(common_dir, now) or store_hygiene.loose_batch_progressing(common_dir, now):
+            if store_hygiene.midx_upkeep_owed(common_dir) or _owed_by_threshold(common_dir):
+                return ["daily"]
         return []
+
     due = [t for t in TIERS if _owed(common_dir, t, now)]
-    if "daily" not in due and _threshold_cooled(common_dir, now) and _owed_by_threshold(common_dir):
+    cooled = _threshold_cooled(common_dir, now) or store_hygiene.loose_batch_progressing(common_dir, now)
+    if "daily" not in due and cooled and _owed_by_threshold(common_dir):
         due.insert(0, "daily")
     return due
 
@@ -216,8 +223,8 @@ def on_idle_tick(repos: Iterable[Path]) -> bool:
     """Launch the due tiers for at most one repo; True when a child was launched.
 
     Candidates are the served repos plus every store the pack reader opened (the registry). A
-    not-owed tick is a few stats and spawns nothing; a paused one (`pack_deletion_pause`) stats
-    only for MIDX upkeep and offers daily alone."""
+    not-owed tick is a few stats and spawns nothing; a paused one (`pack_deletion_pause`) offers
+    daily alone, for MIDX upkeep or a threshold crossing."""
     paused = pack_deletion_pause.paused()
     gate = _next_paused_check if paused else _next_check
     now_mono = time.monotonic()

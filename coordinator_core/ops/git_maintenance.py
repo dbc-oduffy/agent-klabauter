@@ -272,6 +272,11 @@ class MaintenanceResult:
     def rc(self) -> int:
         return 1 if self.errors else 0
 
+    @property
+    def loose_batch_full(self) -> bool:
+        """True when this run packed a whole loose batch, so more loose objects likely remain."""
+        return self.loose_packed >= _LOOSE_BATCH_OBJECTS
+
 
 @dataclass(frozen=True)
 class OrphanPackSweep:
@@ -487,9 +492,12 @@ def defer_reason(repo: Path, git_dir: Path) -> Optional[str]:
     return None
 
 
-def run_tier(repo: Path, tier: Optional[str], *, heavy: bool = True) -> MaintenanceResult:
+def run_tier(repo: Path, tier: Optional[str], *, heavy: bool = True, loose_only: bool = False) -> MaintenanceResult:
     """Run one tier. `heavy=False` applies to daily only: sweep, MIDX heal and MIDX write,
-    no batch leg and no commit-graph; it still runs while pack deletion is paused."""
+    no batch leg and no commit-graph; it still runs while pack deletion is paused.
+    `loose_only=True` (daily, `heavy=False`) adds the loose-batch leg to that light run: it
+    writes one new pack and unlinks only loose objects now in a pack, never a pack file, so it
+    runs while pack deletion is paused."""
     if tier not in _TIER_ARGV:
         result = MaintenanceResult(tier=tier)
         result.errors.append(f"unknown tier {tier!r} -- expected one of {', '.join(TIERS)}")
@@ -515,7 +523,7 @@ def run_tier(repo: Path, tier: Optional[str], *, heavy: bool = True) -> Maintena
     try:
         with fleet_maintenance_lock.hold(wait_s=0, holder_label=f"git-maintenance:{tier}"):
             with hold(common, wait_s=0, holder_label=f"git-maintenance:{tier}"):
-                return _run_tier_locked(repo, tier, result, git_dir, common, heavy=heavy)
+                return _run_tier_locked(repo, tier, result, git_dir, common, heavy=heavy, loose_only=loose_only)
     except (FleetMaintenanceBusy, FleetLockHomeUnresolved) as exc:
         result.deferred = f"fleet maintenance lock is held or unavailable -- another engine is mutating an object store ({exc})"
         return result
@@ -525,7 +533,8 @@ def run_tier(repo: Path, tier: Optional[str], *, heavy: bool = True) -> Maintena
 
 
 def _run_tier_locked(
-    repo: Path, tier: str, result: MaintenanceResult, git_dir: Path, common: Path, *, heavy: bool = True
+    repo: Path, tier: str, result: MaintenanceResult, git_dir: Path, common: Path, *, heavy: bool = True,
+    loose_only: bool = False,
 ) -> MaintenanceResult:
     if tier in _INDEX_READING_TIERS:
         reason = defer_reason(repo, git_dir)
@@ -567,7 +576,7 @@ def _run_tier_locked(
 
     legs: List[Tuple[str, ...]] = [_TIER_ARGV[tier]]
     if tier == "daily":
-        batch_ran = _daily_prelude(repo, common, result, heavy=heavy)
+        batch_ran = _daily_prelude(repo, common, result, heavy=heavy, loose_only=loose_only)
         if result.errors:
             return result
         legs = [] if batch_ran or not heavy else legs
@@ -597,12 +606,15 @@ def _run_tier_locked(
     return result
 
 
-def _daily_prelude(repo: Path, common: Path, result: MaintenanceResult, *, heavy: bool = True) -> bool:
+def _daily_prelude(
+    repo: Path, common: Path, result: MaintenanceResult, *, heavy: bool = True, loose_only: bool = False
+) -> bool:
     """Daily's legs before the commit-graph and MIDX writes; True when a batch leg ran.
 
     Reaps orphan pack-dir files, heals a MIDX naming a gone pack, then, when `heavy`, runs
     AT MOST ONE batch (small-pack consolidation, else the loose leg while the loose estimate
-    is over STALE_LOOSE_SLACK): two together exceed the 500 ms bar. A failure lands in
+    is over STALE_LOOSE_SLACK): two together exceed the 500 ms bar. `loose_only` (paused, light)
+    runs the loose leg alone: no consolidation, so no pack is deleted. A failure lands in
     `result.errors`. The caller holds the object-store lock."""
     result.pack_files_reaped = store_hygiene.sweep_orphan_pack_files(common)
     if store_hygiene.midx_names_missing_pack(common):
@@ -611,11 +623,12 @@ def _daily_prelude(repo: Path, common: Path, result: MaintenanceResult, *, heavy
             result.errors.append(f"stale multi-pack-index not removable: {midx}")
             return False
         result.midx_healed = True
-    if not heavy:
+    if not heavy and not loose_only:
         return False
-    result.packs_merged = store_hygiene.consolidate_pack_batch(common)
-    if result.packs_merged:
-        return True
+    if heavy:
+        result.packs_merged = store_hygiene.consolidate_pack_batch(common)
+        if result.packs_merged:
+            return True
     if store_hygiene.status(common).loose_estimate > store_hygiene.STALE_LOOSE_SLACK:
         result.loose_packed, error = _pack_loose_batch(repo, common)
         if error:

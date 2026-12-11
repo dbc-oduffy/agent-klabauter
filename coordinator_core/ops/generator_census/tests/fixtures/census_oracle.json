@@ -697,6 +697,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/hooks/em_submit_injection.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/em_submit_injection.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/hooks/guard_em_prefire_survey.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/hooks/guard_em_prefire_survey.py",
     "mutates": [],

@@ -40,6 +40,7 @@ def _claims(monkeypatch, holders) -> None:
     monkeypatch.setattr(claim_index, "lookup", lambda paths, cwd=None: found)
     monkeypatch.setattr(touch_record, "kind_blocks_a_peer_commit", lambda kind: True)
     monkeypatch.setattr(liveness, "session_live", lambda sid, cwd: True)
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd=None: (True, "pid"))
     monkeypatch.setattr(liveness, "session_abandoned", lambda sid, cwd: False)
 
 
@@ -72,6 +73,27 @@ def test_firing_sessions_includes_recorded_emitter_and_peer_claim_by_emitter_is_
     assert land_run._peer_held(tmp_path, ["a/x.py"], "driver", "r1", None, self_sessions=selves) == {}
     _claims(monkeypatch, ["lead-1", "sib"])
     assert land_run._peer_held(tmp_path, ["a/x.py"], "driver", "r1", None, self_sessions=selves) == {"a/x.py": ["sib"]}
+
+
+def test_a_session_that_resumed_the_run_is_its_own_hand_and_a_third_session_still_holds(tmp_path: Path) -> None:
+    import json
+
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    rdir = tmp_path / "state" / "warp" / "run-resumed"
+    rdir.mkdir(parents=True)
+    (rdir / "run-stage.json").write_text(
+        json.dumps({"stage": "commit", "session_id": "sess-b", "adopted_from": ["sess-a"], "driver_session_ids": ["sess-d"]}),
+        encoding="utf-8",
+    )
+    selves = land_run._firing_sessions(tmp_path, "run-resumed", "sess-fire")
+    assert {"sess-a", "sess-b", "sess-d", "sess-fire"} <= selves
+    unlanded = [("C1", "a/x.py", "peer-held")]
+    assert spl.sibling_held_product(unlanded, {"a/x.py": ["sess-b"]}, own_session="sess-fire", own_sessions=selves) == []
+    assert spl.sibling_held_product(unlanded, {"a/x.py": ["sess-b"]}, own_session="sess-fire") == [("C1", "a/x.py", ["sess-b"])]
+    assert spl.sibling_held_product(
+        unlanded, {"a/x.py": ["sess-b", "sess-c"]}, own_session="sess-fire", own_sessions=selves,
+    ) == [("C1", "a/x.py", ["sess-c"])]
 
 
 LANDED_RUN = "ask-20260101T000000-aaaaaa"

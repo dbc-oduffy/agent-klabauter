@@ -438,7 +438,7 @@ def _stub_fallback_stop(monkeypatch) -> list:
 
 @pytest.mark.parametrize(
     ("answered", "outcome", "calls_made", "stopped"),
-    [(True, pair_stop.RESTART_RESTARTED, 2, 0), (False, pair_stop.RESTART_COLD_FALLTHROUGH, 2, 1)],
+    [(True, pair_stop.RESTART_RESTARTED, 2, 0), (False, pair_stop.RESTART_COLD_FALLTHROUGH, 1, 1)],
 )
 def test_restart_hands_a_rotated_stamp_to_the_successor(
     tmp_path, monkeypatch, answered, outcome, calls_made, stopped
@@ -448,9 +448,9 @@ def test_restart_hands_a_rotated_stamp_to_the_successor(
     stops = _stub_fallback_stop(monkeypatch)
     calls: list = []
 
-    def _start(r, *, err=None, ready_budget_secs=None, old_stamp, new_stamp, old_source_head, new_source_head):
-        calls.append((r, old_stamp, new_stamp, ready_budget_secs))
-        if len(calls) <= (1 if answered else 2):
+    def _start(r, *, err=None, late_budget_secs=None, old_stamp, new_stamp, old_source_head, new_source_head):
+        calls.append((r, old_stamp, new_stamp, late_budget_secs))
+        if len(calls) <= 1:
             assert old_source_head == b"sha:abc\n"
             assert new_source_head != old_source_head and new_source_head.startswith(b"sha:abc+restart-")
         else:
@@ -463,28 +463,26 @@ def test_restart_hands_a_rotated_stamp_to_the_successor(
     assert len(calls) == calls_made and len(stops) == stopped
     _root, old, new, first_budget = calls[0]
     assert old == b"sha:abc\n" and new != old and new.startswith(b"sha:abc+restart-")
-    assert first_budget is None
+    assert first_budget == pair_stop.SUCCESSOR_RETRY_BUDGET_SECS
     if answered:
         _root2, old2, new2, _b = calls[1]
         assert old2 == new and new2 == b"sha:abc\n"
-    else:
-        assert calls[1][1:3] == (old, new) and calls[1][3] == pair_stop.SUCCESSOR_RETRY_BUDGET_SECS
 
 
 def test_restart_whose_settling_swap_never_answers_falls_through_cold(tmp_path, monkeypatch) -> None:
     root = _stamped_root(tmp_path, b"sha:abc\n")
     monkeypatch.setattr(pair_stop, "find_pair_processes", lambda *_a, **_k: [object()])
     stops = _stub_fallback_stop(monkeypatch)
-    answers = iter([True, False, False])
+    answers = iter([True, False])
     calls: list = []
 
-    def _start(r, *, err=None, ready_budget_secs=None, old_stamp, new_stamp, old_source_head, new_source_head):
+    def _start(r, *, err=None, late_budget_secs=None, old_stamp, new_stamp, old_source_head, new_source_head):
         calls.append(new_stamp)
         return next(answers)
 
     result = pair_stop.restart_warm_pair(root, start_successor=_start)
 
-    assert len(calls) == 3 and calls[1] == calls[2] == b"sha:abc\n"
+    assert len(calls) == 2 and calls[1] == b"sha:abc\n"
     assert result.outcome == pair_stop.RESTART_COLD_FALLTHROUGH and result.ok()
     assert stops == [root]
 

@@ -78,6 +78,8 @@ Bookkeeping hook ops (pcore-08, D1) — write .coordinator-local/coordinator-ses
 Bookkeeping hook op (W4b) — writes the PreCompact sentinel + state snapshot to tempdir:
     context_pressure_precompact — compaction sentinel + state file; MUTATING
     idle_compact_advisory       — UserPromptSubmit advisory naming a watcher-injected /compact
+    em_submit_injection         — UserPromptSubmit/PreToolUse advisory injecting the literal engine-ask
+                                  submit call for an unattended EM session; one session-hub marker; MUTATING
     ue_research_first           — SessionStart/UserPromptSubmit example-game-repo research-first nag; COMPUTE_ONLY
 
 Zero-tool-use detection ops (cross-repo coordinator-content-repo contract, Stage 1 write / Stage 2 read).
@@ -169,6 +171,7 @@ _EAGER_HOOK_MODULES: list[str] = [
     "coordinator_core.hooks.event_dispatch",
     "coordinator_core.hooks.context_pressure_precompact",
     "coordinator_core.hooks.idle_compact_advisory",
+    "coordinator_core.hooks.em_submit_injection",
     "coordinator_core.hooks.ue_research_first",
     "coordinator_core.hooks.postusefailure_cross_repo_memo_remediate",
     "coordinator_core.hooks.postuse_subagent_compaction_warning",

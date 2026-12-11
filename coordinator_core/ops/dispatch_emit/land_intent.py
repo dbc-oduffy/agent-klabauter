@@ -10,7 +10,7 @@ each and never raise; cold callers (no dispatch key) write nothing.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 KIND_LAND_RUN = "land_run"
 KIND_HALTED_RECORD_COMMIT = "halted_record_commit"
@@ -58,9 +58,11 @@ def mark(
     *,
     base: Optional[str] = None,
     expected_blobs: Optional[dict] = None,
+    unlanded_product: Optional[Sequence[str]] = None,
 ) -> None:
     """Advance this process's land record to `phase` (with `sha` once committed; `base` and
-    `expected_blobs` at "committing" so `resolve` can read the verdict off git). A no-op
+    `expected_blobs` at "committing" so `resolve` can read the verdict off git; `unlanded_product` names the
+    run's own product paths the commit set leaves out). A no-op
     when `record` wrote nothing; never raises."""
     global _held
     held = _held
@@ -80,6 +82,8 @@ def mark(
         advanced["base"] = base
     if expected_blobs:
         advanced["expected_blobs"] = {str(p): w for p, w in expected_blobs.items()}
+    if unlanded_product:
+        advanced["unlanded_product"] = sorted(str(p) for p in unlanded_product)
     if dispatch_ack.record_land_intent(journal, key, advanced):
         _held = (journal, key, advanced)
 

@@ -176,3 +176,24 @@ def test_peer_split_unreadable_records_stay_undetermined(repo, monkeypatch):
     split, _unsettled = hp.peer_split(repo, ME, [PATH], undetermined=undetermined, unattributable={})
 
     assert undetermined == [PATH] and split == {}
+
+
+def test_own_hunk_refusal_text_reaches_the_path_reason(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import own_hunk_stage
+
+    _undetermined_world(monkeypatch)
+    (repo / PATH).write_bytes(_text({3: "mine3"}))
+    _journal(repo, ME, "line3\n", "mine3\n")
+
+    def refuse(*a, **k):
+        raise own_hunk_stage.OwnHunkRefused(f"{PATH}: hunk (3, 1, 3, 1) is not a current difference from HEAD")
+
+    monkeypatch.setattr(hp, "_settled_blob", refuse)
+    undetermined: list = []
+    unattributable: dict = {}
+
+    hp.peer_split(repo, ME, [PATH], undetermined=undetermined, unattributable=unattributable)
+
+    assert undetermined == [PATH]
+    assert "is not a current difference from HEAD" in unattributable[PATH]
+    assert hp.attribute_run_hunks(repo, ME, PATH) == {"refused": unattributable[PATH]}

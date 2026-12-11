@@ -47,7 +47,7 @@ def _worktree_lines(root: Path, path: str) -> list[bytes]:
 
 def _hunks_of(path: str, head_lines: list[bytes], new_lines: list[bytes]) -> list[Hunk]:
     out: list[Hunk] = []
-    for _tag, i1, i2, j1, j2 in changed_opcodes(head_lines, new_lines):
+    for _tag, i1, i2, j1, j2 in hunk_ops(head_lines, new_lines):
         old_len, new_len = i2 - i1, j2 - j1
         out.append(
             Hunk(
@@ -59,6 +59,18 @@ def _hunks_of(path: str, head_lines: list[bytes], new_lines: list[bytes]) -> lis
             )
         )
     return out
+
+
+def hunk_ops(head_lines: list[bytes], new_lines: list[bytes]) -> list[tuple]:
+    """Changed opcodes `(tag, i1, i2, j1, j2)` of HEAD against the worktree; a changed middle past the match
+    bound is split at patience anchors, so edits near both ends of a long file stay separate hunks.
+    The one hunk-op source for `hunk_provenance` (`_hunk_ops`) and own-hunk staging."""
+    from coordinator_core.ops.dispatch_emit import run_hunk_claims as rhc
+
+    if not rhc.exceeds_match_bound(head_lines, new_lines):
+        return list(changed_opcodes(head_lines, new_lines))
+    ops, _coarse = rhc.anchored_opcodes(head_lines, new_lines, line_budget=rhc.MAX_DIFFLIB_LINES)
+    return [op for op in ops if op[0] != "equal"]
 
 
 def read_diff(root: Path, paths: Iterable[str]) -> dict[str, PathDiff]:

@@ -310,8 +310,27 @@ def _pending_cell(pending) -> str:
 _SHOW_ROLES = False
 
 
-def _role_cell(name, vendor) -> str:
-    """`em`/`agent` from session_role for a this-box agy row whose leg record names a conversation; `-` when no host evidence is on disk."""
+def _claude_row_role(name, box) -> str:
+    """`em`/`agent` from session_role over the registry entry (local or far mirror) that lists as `name`; `-` when no entry or no session id.
+
+    invariant: the evidence is the entry's own sessionId and worker marks, never the session name or this process's environment."""
+    entry = _claude_entry(name, box)
+    sid = entry.get("sessionId")
+    if not isinstance(sid, str) or not sid:
+        return "-"
+    role = _core_module("session_role")
+    payload = {"session_id": sid, "parent_session_id": entry.get("parent_session_id"), "agent_id": entry.get("agent_id")}
+    return role.classify("claude", role.evidence_for("claude", payload, {}))
+
+
+def _role_cell(name, vendor, box=None) -> str:
+    """`em`/`agent` from session_role: a Claude row from its registry entry (this-box or far mirror, `box` narrows the far lookup), a this-box agy row from the leg record's conversation; `-` when no host evidence is on disk."""
+    if vendor == "claude":
+        try:
+            return _claude_row_role(name, box)
+        except Exception as exc:
+            print(f"unimatrix-send: role lookup failed for {name}: {type(exc).__name__}: {exc}", file=sys.stderr)
+            return "-"
     if vendor != "agy":
         return "-"
     home = _sibling("unimatrix-roster.py", "unimatrix_roster_send").delivery_settings_home() / "unimatrix" / "agy-legs"
@@ -337,7 +356,7 @@ def _print_rows(rows) -> None:
     print("NAME\tBOX\tTHIS-BOX\tVENDOR\tSTATE\tALIVE\tPENDING" + ("\tROLE" if _SHOW_ROLES else ""))
     for name, box, this_box, vendor, state, alive, pending in rows:
         print(f"{name}\t{box}\t{this_box}\t{vendor}\t{state}\t{alive}\t{pending}"
-              + (f"\t{_role_cell(name, vendor)}" if _SHOW_ROLES else ""))
+              + (f"\t{_role_cell(name, vendor, box if box != '-' else None)}" if _SHOW_ROLES else ""))
 
 
 def _agy_alive(name) -> str:
@@ -409,7 +428,8 @@ LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to i
           "bridge's roster poll saw on its own box n seconds ago; unknown: no such evidence, "
           "never a read receipt; unverified: a far "
           "Mistral row with no fresh origin liveness stamp, not a live session; unreachable: an off-box row whose "
-          "own recent send missed with no registration, so a send returns unreachable naming a relay route.")
+          "own recent send missed with no registration, so a send returns unreachable naming a relay route; "
+          "unregistered: a name the router lists with no box, vendor or session row behind it, a dead entry, not a peer.")
 
 
 def _host_session_id(provider, prefix, name) -> "tuple[str, bool]":
@@ -951,10 +971,17 @@ def main(argv=None) -> int:
     p.add_argument("--gem", action="store_true", help="name the live Group EM and the command that reaches it")
     p.add_argument("--status", metavar="MSG_ID", help="furthest observed state of a message id or wire digest (handed to, queued, seen at hook, replied; unknown when nothing on this box proves it)")
     p.add_argument("--endpoint-dir", default=None)
+    p.add_argument("--broadcast-box", metavar="TEXT", default=None,
+                   help="EM-only, for box-wide outages only: send TEXT to every live session on this box, one receipt per recipient; rate-limited per sender, never crosses boxes")
     p.add_argument("text", nargs="*")
     a = p.parse_args(argv)
     global _SHOW_ROLES
     _SHOW_ROLES = bool(a.roles and a.list)
+    if a.broadcast_box is not None:
+        clash = [n for n, v in (("message text", a.text), ("--to", a.to), ("--list", a.list), ("--gem", a.gem),
+                                ("--status", a.status)) if v]
+        if clash:
+            p.error("--broadcast-box takes no text, --to, --list, --gem or --status; got " + ", ".join(clash))
     if a.status is not None:
         clash = [n for n, v in (("message text", a.text), ("--to", a.to), ("--list", a.list), ("--gem", a.gem)) if v]
         if clash:
@@ -966,66 +993,202 @@ def main(argv=None) -> int:
             p.error("--gem takes no text, --to or --list; got " + ", ".join(clash))
         return _print_gem()
     r = _router()
-    started = time.time() - 1  # one second of slack: the bridge stamps `at` on its own clock read, after ours
     ctl = r.endpoint_path(r.ROUTER_ENDPOINT_SEED, a.endpoint_dir)
+    if a.broadcast_box is not None:
+        return _broadcast_box(r, ctl, a.broadcast_box)
+    if a.list:
+        return _list_agents(r, ctl)
+    if a.to and a.text:
+        return _send_one(r, ctl, a.to, " ".join(a.text))
+    p.error("give --to NAME and the message text, or --list")
+
+
+def _print_unreachable(e, ctl) -> int:
+    """Print the router-unreachable lines for OSError `e`; always 1."""
+    print(f"unimatrix router not reachable: {_unreachable_why(e, ctl)}", file=sys.stderr)
+    if isinstance(e, (FileNotFoundError, ConnectionRefusedError)):
+        print(f"start it with: {_router_start_command()}", file=sys.stderr)
+    print(f"diagnose with: {_doctor_command()}", file=sys.stderr)
+    return 1
+
+
+def _resolve_roster(resp) -> "dict | None":
+    """The --list reply resolved into reachable names, router rows, owning boxes, printed names, peers and pending cells; None when the reply lacks 'reachable'."""
+    reachable = resp.get("reachable")
+    if not isinstance(reachable, list):
+        return None
+    agents = {row.get("name"): row for row in resp.get("agents", []) if isinstance(row, dict)}
+    local = _sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send").local_box()
+    snapshot = []
+
+    def entries() -> list:
+        snapshot or snapshot.append(_session_entries())
+        return snapshot[0]
+    def mirror_entry(name) -> "dict | None":
+        return next((e for e in entries() if e.get("name") == name), None) if "." in str(name) else None
+    agents = {name: _router_row_for(name, agents, entries, local) for name in reachable}
+    owners = {name: _owning_box(name, agents[name].get("box", "-"), local, mirror_entry(name))
+              for name in reachable}
+    return {"reachable": reachable, "agents": agents, "owners": owners, "local": local, "entries": entries,
+            "router_lists_agents": isinstance(resp.get("agents"), list),
+            "shown": _listed_claude_names(reachable, agents, owners),
+            "peers": set(resp.get("peers", [])),
+            "pend": resp.get("codex_pending") if isinstance(resp.get("codex_pending"), dict) else {}}
+
+
+def _list_agents(r, ctl) -> int:
+    """--list: print the roster rows; falls back to local session records when the router is unreachable."""
+    try:
+        resp = r.request_line(ctl, {"op": "list", "as": "cli"})
+    except OSError as e:
+        print(f"unimatrix router not reachable ({_unreachable_why(e, ctl)}); listing local session records, "
+              "not the router's roster", file=sys.stderr)
+        _list_from_sessions()
+        return 0
+    if not resp.get("ok"):
+        print(str(resp.get("error", "failed")), file=sys.stderr)
+        same_stem = [n for n in resp.get("same_stem") or () if isinstance(n, str) and n]
+        if same_stem:
+            print("live sessions sharing its stem (pick one with --to): " + ", ".join(same_stem), file=sys.stderr)
+        elif "same_stem" not in resp and resp.get("peers"):
+            print("agents: " + ", ".join(resp["peers"]), file=sys.stderr)
+        return 1
+    roster = _resolve_roster(resp)
+    if roster is None:
+        print("router list reply lacks 'reachable'; restart the router", file=sys.stderr)
+        return 1
+    agents, owners, shown, peers, pend, local, entries = (
+        roster[k] for k in ("agents", "owners", "shown", "peers", "pend", "local", "entries"))
+    reachable = roster["reachable"]
+    router_lists_agents = roster["router_lists_agents"]
+    _print_rows([(shown[name], owners[name],
+                  _yes_no(agents[name].get("this_box")) if owners[name] == agents[name].get("box", "-")
+                  else _yes_no(False),
+                  agents[name].get("vendor", "-"),
+                  "stale" if agents[name].get("stale") is True
+                  else "live" if agents[name].get("leg_mode") == "pending" and _agy_leg_served(name, agents[name])
+                  else "pending" if agents[name].get("leg_mode") == "pending"
+                  else "session" if agents[name].get("vendor") == "mistral"  # STATE shows the row kind; the ALIVE column carries liveness
+                  else "unreachable" if _listed_unreachable(name, agents[name], owners[name], local, peers, entries)
+                  else "queued-only" if name in peers and _grok_queued_only(name, agents[name], owners[name])
+                  else "ready" if name in peers
+                  else "unregistered" if router_lists_agents and not agents[name]
+                  else "mirror-only" if agents[name].get("mirror_only") is True else "session",
+                  _alive_cell({**agents[name], "name": name}),
+                  _pending_cell(pend.get(name))) for name in reachable])
+    _print_down_bridges()
+    print(LEGEND)
+    print("Send with unimatrix-send.py --to <listed-name> <message>.")
+    return 0
+
+
+def _caller_family(env) -> str:
+    """The host family the caller's environment names (claude, codex, agy), else ''."""
+    if env.get("CLAUDE_CODE_SESSION_ID") or env.get("CLAUDE_SESSION_ID"):
+        return "claude"
+    if env.get("CODEX_THREAD_ID"):
+        return "codex"
+    if env.get("ANTIGRAVITY_CONVERSATION_ID"):
+        return "agy"
+    return ""
+
+
+def _broadcast_box(r, ctl, text) -> int:
+    """--broadcast-box: send `text` to every live same-box session through _send_one; 0 iff every send returned 0.
+
+    Order: EM gate, rate window, roster, recipients, record the window slot, sends. The slot is spent only
+    once a roster with at least one recipient is in hand, so an unreachable router does not use it up."""
+    bc, role = _core_module("broadcast"), _core_module("session_role")
+    family = _caller_family(os.environ)
+    evidence = role.evidence_for(family, {}, os.environ) if family else {}
+    if not family or not bc.caller_is_em(family, evidence):
+        print("refused: --broadcast-box is EM-only", file=sys.stderr)
+        return 1
+    me = own_session_name()
+    sender = me or evidence.get("session_id")
+    if not sender:
+        print("refused: --broadcast-box cannot name its sender", file=sys.stderr)
+        return 1
+    ok, next_allowed = bc.check_rate(sender, time.time())
+    if not ok:
+        print(f"refused: --broadcast-box is rate-limited; next allowed at {next_allowed}", file=sys.stderr)
+        return 1
+    try:
+        resp = r.request_line(ctl, {"op": "list", "as": "cli"})
+    except OSError as e:
+        return _print_unreachable(e, ctl)
+    if not resp.get("ok"):
+        print(str(resp.get("error", "failed")), file=sys.stderr)
+        return 1
+    roster = _resolve_roster(resp)
+    if roster is None:
+        print("router list reply lacks 'reachable'; restart the router", file=sys.stderr)
+        return 1
+    rows = []
+    for name in roster["reachable"]:
+        row = roster["agents"][name]
+        owner = roster["owners"][name]
+        if name == me:
+            continue
+        rows.append({"name": roster["shown"][name], "box": owner,
+                     "this_box": row.get("this_box") is True and owner == row.get("box"),
+                     "stale": row.get("stale") is True, "alive": _alive_cell({**row, "name": name})})
+    recipients = bc.select_recipients(rows, roster["local"], me)
+    if not recipients:
+        print("no live same-box recipients")
+        return 0
+    try:
+        bc.record_broadcast(sender, time.time())
+    except OSError as exc:
+        print(f"warning: broadcast window not recorded: {exc}", file=sys.stderr)
+    rcs = [_send_one(r, ctl, to, text) for to in recipients]
+    return 0 if all(rc == 0 for rc in rcs) else 1
+
+
+def _send_one(r, ctl, to, text) -> int:
+    """Send `text` to `to` through the router and print the receipt line; returns the exit code."""
+    started = time.time() - 1  # one second of slack: the bridge stamps `at` on its own clock read, after ours
     # Resolved before the send: a misrouted mirror is unmirrored by the roster sync while the bridge
     # records its FAILED row, so a lookup after the router's reply finds no mirror and reads success.
-    to_mirror_name = _mirror_name(a.to) if a.to and not a.list else ""
+    to_mirror_name = _mirror_name(to)
     # trap: a send the router folds may unmirror the roster entry; the snapshot keeps it findable after the reply.
-    before_send = _session_entries() if a.to and a.text and not a.list and not to_mirror_name else []
-    if a.list:
-        req = {"op": "list", "as": "cli"}
-    elif a.to and a.text:
-        # The router binds the reply address before the Grok adapter queues the text.
-        try:
-            target = own_target()
-        except ValueError as exc:
-            print(f"undelivered: {a.to}: {exc}", file=sys.stderr)
-            return 1
-        req = {"op": "send", "to": a.to, "text": " ".join(a.text), "as_target": target, "as": "cli"}
-        if me := (own_session_name() or _vibe_route(target) or _muse_route(target)):
-            req["as_session"] = me
-        elif os.environ.get("COORDINATOR_PARENT_SESSION_ID") and (inherited := _parent_binding(os.environ, _session_entries())[0]):
-            req["as_session"], req["as_target"] = inherited, os.environ["COORDINATOR_PARENT_SESSION_ID"]
-        wr = _core_module("worker_records")
-        if (run_id := os.environ.get(wr.RUN_ENV)) and (row_id := os.environ.get(wr.ROW_ENV)):
-            req["run"], req["row"] = run_id, row_id
-    else:
-        p.error("give --to NAME and the message text, or --list")
+    before_send = _session_entries() if not to_mirror_name else []
+    # The router binds the reply address before the Grok adapter queues the text.
+    try:
+        target = own_target()
+    except ValueError as exc:
+        print(f"undelivered: {to}: {exc}", file=sys.stderr)
+        return 1
+    req = {"op": "send", "to": to, "text": text, "as_target": target, "as": "cli"}
+    if me := (own_session_name() or _vibe_route(target) or _muse_route(target)):
+        req["as_session"] = me
+    elif os.environ.get("COORDINATOR_PARENT_SESSION_ID") and (inherited := _parent_binding(os.environ, _session_entries())[0]):
+        req["as_session"], req["as_target"] = inherited, os.environ["COORDINATOR_PARENT_SESSION_ID"]
+    wr = _core_module("worker_records")
+    if (run_id := os.environ.get(wr.RUN_ENV)) and (row_id := os.environ.get(wr.ROW_ENV)):
+        req["run"], req["row"] = run_id, row_id
     try:
         resp = r.request_line(ctl, req)
     except OSError as e:
-        why = _unreachable_why(e, ctl)
-        if a.list:
-            print(f"unimatrix router not reachable ({why}); listing local session records, "
-                  "not the router's roster", file=sys.stderr)
-            _list_from_sessions()
-            return 0
-        print(f"unimatrix router not reachable: {why}", file=sys.stderr)
-        if isinstance(e, (FileNotFoundError, ConnectionRefusedError)):
-            print(f"start it with: {_router_start_command()}", file=sys.stderr)
-        print(f"diagnose with: {_doctor_command()}", file=sys.stderr)
-        return 1
+        return _print_unreachable(e, ctl)
     if not resp.get("ok"):
         error = str(resp.get("error", "failed"))
-        if not a.list and _core_module("delivery_reason").delivery_unconfirmed(
+        if _core_module("delivery_reason").delivery_unconfirmed(
             error, marked=resp.get("unconfirmed") is True,
         ):
             detail = error.removeprefix("not handed off: ").removeprefix("delivery failed: ")
-            print(f"delivery unconfirmed: {a.to}: {detail}; check before resending", file=sys.stderr)
+            print(f"delivery unconfirmed: {to}: {detail}; check before resending", file=sys.stderr)
             return 0
-        if resp.get("miss") is True and not a.list \
-                and (typed := _typed_off_box_miss(r, ctl, a.to, error)):
+        if resp.get("miss") is True and (typed := _typed_off_box_miss(r, ctl, to, error)):
             print(typed, file=sys.stderr)
             return 1
-        prefix = "" if a.list else f"undelivered: {a.to}: "
-        if not a.list and req.get("run") and req.get("row"):
+        if req.get("run") and req.get("row"):
             try:
                 _core_module("worker_records").write_refusal(req["run"], req["row"], error)
             except Exception as exc:
                 print(f"warning: send refusal not recorded for the worker row: {exc}", file=sys.stderr)
-        print(prefix + error, file=sys.stderr)
-        if (parent := os.environ.get("COORDINATOR_PARENT_SESSION_ID")) and not a.list \
+        print(f"undelivered: {to}: " + error, file=sys.stderr)
+        if (parent := os.environ.get("COORDINATOR_PARENT_SESSION_ID")) \
                 and "no unique live sender binding" in str(resp.get("error", "")):
             body = json.dumps({"phase": "REQUEST", "session_id": parent, "declared_peak_mb": "<MB>"}, separators=(",", ":"))
             print(f"next: coordinator-invoke groupem.admission_post '{body}' (replace \"<MB>\" with the integer peak)", file=sys.stderr)
@@ -1036,75 +1199,37 @@ def main(argv=None) -> int:
         elif "same_stem" not in resp and resp.get("peers"):
             print("agents: " + ", ".join(resp["peers"]), file=sys.stderr)
         return 1
-    if not a.list:
-        _clear_send_miss(a.to)
-    if a.list:
-        reachable = resp.get("reachable")
-        if not isinstance(reachable, list):
-            print("router list reply lacks 'reachable'; restart the router", file=sys.stderr)
-            return 1
-        agents = {row.get("name"): row for row in resp.get("agents", []) if isinstance(row, dict)}
-        peers = set(resp.get("peers", []))
-        pend = resp.get("codex_pending") if isinstance(resp.get("codex_pending"), dict) else {}
-        local = _sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_send").local_box()
-        snapshot = []
-
-        def entries() -> list:
-            snapshot or snapshot.append(_session_entries())
-            return snapshot[0]
-        def mirror_entry(name) -> "dict | None":
-            return next((e for e in entries() if e.get("name") == name), None) if "." in str(name) else None
-        agents = {name: _router_row_for(name, agents, entries, local) for name in reachable}
-        owners = {name: _owning_box(name, agents[name].get("box", "-"), local, mirror_entry(name))
-                  for name in reachable}
-        shown = _listed_claude_names(reachable, agents, owners)
-        _print_rows([(shown[name], owners[name],
-                      _yes_no(agents[name].get("this_box")) if owners[name] == agents[name].get("box", "-")
-                      else _yes_no(False),
-                      agents[name].get("vendor", "-"),
-                      "stale" if agents[name].get("stale") is True
-                      else "live" if agents[name].get("leg_mode") == "pending" and _agy_leg_served(name, agents[name])
-                      else "pending" if agents[name].get("leg_mode") == "pending"
-                      else "session" if agents[name].get("vendor") == "mistral"  # STATE shows the row kind; the ALIVE column carries liveness
-                      else "unreachable" if _listed_unreachable(name, agents[name], owners[name], local, peers, entries)
-                      else "queued-only" if name in peers and _grok_queued_only(name, agents[name], owners[name])
-                      else "ready" if name in peers
-                      else "mirror-only" if agents[name].get("mirror_only") is True else "session",
-                      _alive_cell({**agents[name], "name": name}),
-                      _pending_cell(pend.get(name))) for name in reachable])
-        _print_down_bridges()
-        print(LEGEND)
-        print("Send with unimatrix-send.py --to <listed-name> <message>.")
-    elif resp.get("queued") is True:
+    _clear_send_miss(to)
+    if resp.get("queued") is True:
         note = ""
         if resp.get("delivers_on") == "next-prompt":
             path = resp.get("custody") if isinstance(resp.get("custody"), str) and resp["custody"] else ""
             note = f" (delivers on the leg's next prompt; custody {path or 'not written'})"
         vibe_state = _core_module("adapters.vibe").message_status(resp.get("msg_id"))
         if vibe_state["state"] == "drained" and _core_module("observed_state").seen_rows(resp.get("msg_id")):
-            print(f"{_core_module('observed_state').render('seen')} for {a.to}: {resp['msg_id']} at {vibe_state.get('drained_at') or 'unknown time'}")
+            print(f"{_core_module('observed_state').render('seen')} for {to}: {resp['msg_id']} at {vibe_state.get('drained_at') or 'unknown time'}")
         elif vibe_state["state"] == "drained":
-            print(_sender_line("queued", a.to, resp) + f" (drained at {vibe_state.get('drained_at') or 'unknown time'}; no seen receipt yet)")
+            print(_sender_line("queued", to, resp) + f" (drained at {vibe_state.get('drained_at') or 'unknown time'}; no seen receipt yet)")
         elif vibe_state["state"] == "queued":
-            print(_sender_line("queued", a.to, resp))
+            print(_sender_line("queued", to, resp))
         elif _vibe_shaped_reply(resp):
-            print(_sender_line("queued", a.to, resp) + " (no spool or journal row found)")
-        elif _muse_target(resp) or _MUSE_ROUTE.match(a.to or ""):
-            print(_sender_line("queued", a.to, resp) + note)
+            print(_sender_line("queued", to, resp) + " (no spool or journal row found)")
+        elif _muse_target(resp) or _MUSE_ROUTE.match(to or ""):
+            print(_sender_line("queued", to, resp) + note)
         else:
-            print(f"queued for {a.to}: {resp.get('msg_id') or 'awaiting consumption'}{note}")
+            print(f"queued for {to}: {resp.get('msg_id') or 'awaiting consumption'}{note}")
     elif resp.get("injected") is True:
-        print(f"queued for {a.to}: {resp.get('msg_id')}")
+        print(f"queued for {to}: {resp.get('msg_id')}")
     elif resp.get("held") is True:
-        print(held_line(a.to, resp))
+        print(held_line(to, resp))
     elif resp.get("user_message_chunk") is True:
         print(f"user_message_chunk {resp.get('session_id')}")
     elif resp.get("reply"):
         print(resp["reply"])
     elif resp.get("written") is True or resp.get("msg_id"):
         resolved = resp.get("resolved_to")
-        shown = resolved if isinstance(resolved, str) and resolved else a.to
-        if shown != a.to and not to_mirror_name:
+        shown = resolved if isinstance(resolved, str) and resolved else to
+        if shown != to and not to_mirror_name:
             to_mirror_name = _mirror_name(shown, before_send)
         if resp.get("wire_digest") and resp.get("reached"):
             to_mirror_name = resp["reached"]
@@ -1155,7 +1280,7 @@ def main(argv=None) -> int:
         else:
             print(f"sent to {shown}" + _reached_note(resp) + _advisory_note(outcome))
     else:
-        print(f"unconfirmed: router gave no delivery receipt for {a.to}; the message may have reached it, "
+        print(f"unconfirmed: router gave no delivery receipt for {to}; the message may have reached it, "
               "check before resending", file=sys.stderr)
     return 0
 

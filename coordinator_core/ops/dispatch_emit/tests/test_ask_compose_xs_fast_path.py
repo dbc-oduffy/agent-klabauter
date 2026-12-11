@@ -205,6 +205,8 @@ def _drive_verify(
     # Extract just `_runVerify` through the `if (!_halted && ... _reviewReverify.unapplied...)` line, plus `_testResult`, `_falsifierResult`, `_ledger`
     reverify_rerun_end = script.index("\n", script.index("_reviewReverify.failing.length))) { _verify = await _runVerify(); }")) + 1
     core_verify = script[run_verify_start:reverify_rerun_end]
+    # The relay prompt names the composed script's shared body blocks: carry each one in.
+    prog += "".join(f"{ln}\n" for ln in re.findall(r"^const _BB\d+ = [^\n]*$", script, re.M))
     prog += core_verify + "\n"
     prog += (
         "async function _main() {\n"
@@ -223,6 +225,7 @@ def _drive_verify(
         "    falsifierResult: _falsifierResult,\n"
         "    lateFoldIds: _lateFold.ids,\n"
         "    halted: _halted,\n"
+        "    relayCalls: typeof _relayCalls === 'undefined' ? [] : _relayCalls.map((c) => ({ opts: c.opts, prompt: c.prompt })),\n"
         "  }));\n"
         "}\n"
         "_main();\n"
@@ -547,7 +550,17 @@ def test_commit_stage_call_gates_on_direct_run_unrestricted(monkeypatch, tmp_pat
 @pytest.mark.parametrize(
     "engine_js,why",
     [
-        ("const engineOp = undefined;\n", "engineOp unavailable"),
+        (
+            "const engineOp = undefined;\n"
+            "const agent = async () => { throw new Error('relay down'); };\n",
+            "relay down",
+        ),
+        (
+            "const engineOp = undefined;\n"
+            "const agent = async () => ({ error: 'denied by guard' });\n",
+            "denied by guard",
+        ),
+        ("const engineOp = undefined;\nconst agent = async () => null;\n", "no verdict"),
         ("const engineOp = async () => { throw new Error('op down'); };\n", "op down"),
         ("const engineOp = async () => ({ error: 'bad params' });\n", "bad params"),
     ],
@@ -561,3 +574,78 @@ def test_xs_verdict_op_failure_is_a_deterministic_not_met_never_the_verify_agent
     assert [i["status"] for i in out["verify"]["items"]] == ["not_met"]
     assert why in out["verify"]["items"][0]["evidence"]
     assert out["verify"]["judge"]["status"] == "not_met"
+
+
+_RELAY_AGENT_JS = (
+    "const engineOp = undefined;\n"
+    "const _cp = process.getBuiltinModule('child_process');\n"
+    "const _relayCalls = [];\n"
+    "const agent = async (prompt, opts) => {\n"
+    "  _relayCalls.push({ prompt: String(prompt), opts });\n"
+    "  const m = /dispatch\\.xs_verify_verdict '(\\{.*?\\})'/s.exec(String(prompt));\n"
+    "  if (!m) throw new Error('relay prompt carries no params: ' + String(prompt).slice(0, 200));\n"
+    f"  return JSON.parse(_cp.execFileSync({json.dumps(sys.executable)}, ['-c', {json.dumps(_OP_CALL)}], "
+    f"{{ input: m[1], cwd: {json.dumps(str(_REPO))}, windowsHide: true, "
+    f"env: {{ ...process.env, PYTHONPATH: {json.dumps(str(_REPO))} }} }}).toString());\n"
+    "};\n"
+)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("judged", [True, False])
+def test_xs_zero_doc_verify_with_no_engine_op_relays_the_verdict_through_one_op_relay_leg(monkeypatch, judged):
+    monkeypatch.setattr(
+        ask_compose, "_criterion_judge_brief", lambda *a, **kw: ("judge prompt", {"type": "object"}) if judged else None
+    )
+    script = _compose(monkeypatch, in_run_commit=True)
+    out = _drive_verify(script, judged=judged, engine_js=_RELAY_AGENT_JS)
+    assert out["halted"] is None
+    assert out["vAskCalls"] == 0
+    assert "vAsk" not in out["events"]
+    assert [i["status"] for i in out["verify"]["items"]] == ["met"]
+    assert "xs verdict op failed" not in out["verify"]["items"][0]["evidence"]
+    assert ("judge" in out["verify"]) is judged
+    assert len(out["relayCalls"]) == 1
+    call = out["relayCalls"][0]
+    assert call["opts"]["agentType"] == "coordinator:op-relay"
+    assert "dispatch.xs_verify_verdict" in call["prompt"]
+    assert '"owed_ids":["R1"]' in call["prompt"]
+    assert f'"judged":{str(judged).lower()}' in call["prompt"]
+
+
+@pytest.mark.spawns_process
+def test_xs_zero_doc_verify_with_engine_op_bound_never_relays(monkeypatch):
+    monkeypatch.setattr(ask_compose, "_criterion_judge_brief", lambda *a, **kw: None)
+    script = _compose(monkeypatch, in_run_commit=True)
+    out = _drive_verify(
+        script,
+        judged=False,
+        engine_js=_REAL_OP_JS + "const _relayCalls = []; const agent = async () => { _relayCalls.push({}); return null; };\n",
+    )
+    assert [i["status"] for i in out["verify"]["items"]] == ["met"]
+    assert out["relayCalls"] == []
+
+
+@pytest.mark.spawns_process
+def test_xs_relay_prompt_shell_escapes_an_apostrophe_in_the_params(monkeypatch):
+    monkeypatch.setattr(ask_compose, "_criterion_judge_brief", lambda *a, **kw: None)
+    script = _compose(monkeypatch, in_run_commit=True)
+    unquote = (
+        "  const m = /xs_verify_verdict ('(?:[^']|'\\\\'')*')/.exec(String(prompt));\n"
+        "  if (!m) throw new Error('relay prompt carries no quoted params');\n"
+        "  const _raw = m[1].slice(1, -1).replaceAll(\"'\\\\''\", \"'\");\n"
+        "  const _parsed = JSON.parse(_raw);\n"
+        "  return { fast: true, verify: { all_of_pm_ask: true, conflicts: [], late_rows: [], "
+        "items: [{ id: 'R1', status: 'met', observed: String(_parsed.missing) }] } };\n"
+        "};\n"
+    )
+    engine_js = (
+        "const engineOp = undefined;\n"
+        "const _relayCalls = [];\n"
+        "const agent = async (prompt, opts) => {\n"
+        "  _relayCalls.push({ prompt: String(prompt), opts });\n" + unquote
+    )
+    out = _drive_verify(script, judged=False, engine_js=engine_js, v_missing="it's a gap")
+    assert "xs verdict op failed" not in out["verify"]["items"][0].get("evidence", "")
+    assert out["verify"]["items"][0]["observed"] == "it's a gap"
+    assert "it'\\''s a gap" in out["relayCalls"][0]["prompt"]

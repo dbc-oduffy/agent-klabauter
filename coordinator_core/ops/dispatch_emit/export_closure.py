@@ -175,10 +175,32 @@ _ENUMERATES_RE = re.compile(r"\.(?:rglob|glob|iterdir|scandir)\(|os\.(?:listdir|
 _SOURCE_RELATIVE_RE = re.compile(r"__file__|\.parents\[|\.parent\.parent")
 
 
+_DIRNAME_WALK_RE = re.compile(r"((?:[\w.]*dirname\(\s*|[\w.]*(?:abspath|realpath)\(\s*)+)__file__")
+_FILE_WALK_RE = re.compile(r"__file__(?:\)|\.resolve\(\)\)?)*(\.parents\[(\d+)\]|(?:\.parent\b)+)")
+
+
+def _conftest_tree(text: str, conftest: str) -> str:
+    """The directory a conftest that enumerates source-relative reads, from the `.parent` / `.parents[n]`
+    walk or nested `os.path.dirname` chain off `__file__` (the widest walk wins; none named means the conftest's own directory). `""` is
+    the repo root, which is no narrower than a full fill."""
+    here = conftest.rpartition("/")[0]
+    up = 0
+    for m in _FILE_WALK_RE.finditer(text):
+        up = max(up, m.group(1).count(".parent") - 1 if m.group(2) is None else int(m.group(2)))
+    for m in _DIRNAME_WALK_RE.finditer(text):
+        up = max(up, m.group(1).count("dirname(") - 1)
+    parts = here.split("/") if here else []
+    if up >= len(parts):
+        return ""
+    return "/".join(parts[: len(parts) - up])
+
+
 def _data_reach(root: Path, py_paths: Collection[str], tracked: Collection[str]) -> tuple:
     """`(data, unproven)`: tracked non-Python files a closure module names by a string literal (a full
     tracked path, a path suffix, or a bare file name), and the first closure module that enumerates a
-    directory relative to its own source tree, whose reads no literal bounds.
+    directory relative to its own source tree, whose reads no literal bounds. A conftest that does is
+    resolved: every tracked file under the directory its `__file__` walk names joins `data`, unless
+    that directory is the repo root.
 
     Trap: the literal may be only the file name (`Path(__file__).parent.parent / "prompts" / "x.txt"`),
     so a name with an extension matches by basename; over-including only widens the mirror."""
@@ -205,8 +227,13 @@ def _data_reach(root: Path, py_paths: Collection[str], tracked: Collection[str])
             for p in by_base.get(base, ()):
                 if "/" not in lit or p == lit or p.endswith("/" + lit):
                     data.add(p)
-        if not unproven and _ENUMERATES_RE.search(text) and _SOURCE_RELATIVE_RE.search(text):
-            unproven = rel
+        if _ENUMERATES_RE.search(text) and _SOURCE_RELATIVE_RE.search(text):
+            tree = _conftest_tree(text, rel) if rel.rpartition("/")[2] == "conftest.py" else ""
+            if tree:
+                prefix = tree + "/"
+                data |= {p for p in tracked if p.startswith(prefix)}
+            elif not unproven:
+                unproven = rel
     return data, unproven
 
 
@@ -233,31 +260,58 @@ def _package_data(py_paths: Collection[str], tracked: Collection[str]) -> Set[st
     return out
 
 
-def test_closure(root: Path | str, declared: Sequence[str], argv: Sequence[str]) -> Closure:
+def _dir_tests(tracked: Collection[str], directories: Sequence[str]) -> List[str]:
+    """Tracked `test_*.py` / `*_test.py` files under each directory."""
+    prefixes = tuple(d.rstrip("/") + "/" for d in directories)
+    out: List[str] = []
+    for p in tracked:
+        name = p.rpartition("/")[2]
+        if p.startswith(prefixes) and (name.startswith("test_") and name.endswith(".py") or name.endswith("_test.py")):
+            out.append(p)
+    return out
+
+
+def test_closure(
+    root: Path | str, declared: Sequence[str], argv: Sequence[str], *, targeted_only: bool = False
+) -> Closure:
     """The closure of the test files `argv` and `declared` name, or `paths=None` with a note when no
-    test seed exists or `argv` names a directory (whose tests the closure cannot enumerate)."""
+    test seed exists or `argv` names a directory (whose tests the closure cannot enumerate).
+
+    Only modules a seed can reach are scanned for source-relative enumeration; a declared write no test
+    imports rides the mirror unscanned. `targeted_only` never answers `paths=None` for an unproven
+    module or a directory argv (it seeds the tracked test files under the directory); only a closure
+    with no seed at all stays `None`. A noted unproven module then lands in `note` beside the paths."""
     root = Path(root)
     tracked = test_reach._tracked(root)
     declared_rel = [_norm(d, root) for d in declared]
     argv_seeds, argv_dirs = _argv_seeds(root, argv, tracked)
     if argv_dirs:
-        return Closure(None, (), f"argv names a directory ({argv_dirs[0]}); full fill")
+        if not targeted_only:
+            return Closure(None, (), f"argv names a directory ({argv_dirs[0]}); full fill")
+        argv_seeds = [*argv_seeds, *_dir_tests(tracked, argv_dirs)]
     seeds = sorted(
         {*argv_seeds, *(d for d in declared_rel if d.endswith(".py") and PurePosixPath(d).name.startswith("test_")),
          *test_reach.seeds_for_landing(root, declared_rel)}
     )
     if not seeds:
         return Closure(None, (), "no test file in argv or declared writes; full fill")
-    paths: Set[str] = set(test_reach.reach_paths(root, seeds)) | set(declared_rel)
+    reachable: Set[str] = set(test_reach.reach_paths(root, seeds))
     for seed in seeds:
-        paths |= _conftest_chain(seed, tracked)
-    paths |= {name for name in ROOT_TEST_CONFIG if name in tracked}
-    paths |= _conftest_reach(root, {p for p in paths if p.rpartition("/")[2] == "conftest.py"}, tracked)
+        reachable |= _conftest_chain(seed, tracked)
+    reachable |= {name for name in ROOT_TEST_CONFIG if name in tracked}
+    reachable |= _conftest_reach(root, {p for p in reachable if p.rpartition("/")[2] == "conftest.py"}, tracked)
+    for rel in list(reachable):
+        reachable |= test_reach._package_inits(rel, tracked)
     # Trap: declared writes join without their package chain; a package dir missing its __init__.py
     # imports as a namespace package and `from pkg import sub` fails at collection (036bcf).
+    paths: Set[str] = reachable | set(declared_rel)
     for rel in list(paths):
         paths |= test_reach._package_inits(rel, tracked)
-    data, unproven = _data_reach(root, paths, tracked)
+    data, unproven = _data_reach(root, reachable, tracked)
+    note = ""
     if unproven:
-        return Closure(None, tuple(seeds), f"{unproven} enumerates files relative to its source tree; closure unproven, full fill")
-    return Closure(frozenset(paths | data | _package_data(paths, tracked)), tuple(seeds), "")
+        note = f"{unproven} enumerates files relative to its source tree; closure unproven, full fill"
+        if not targeted_only:
+            return Closure(None, tuple(seeds), note)
+        note = f"{unproven} enumerates files relative to its source tree; closure unproven, targeted only"
+    return Closure(frozenset(paths | data | _package_data(paths, tracked)), tuple(seeds), note)

@@ -1111,6 +1111,9 @@ def seal_receipt(result: dict, *, measured_rev: Optional[str], actual_head: Opti
     return result
 
 
+RETRY_DELAY_S = 4.0
+
+
 def _settle(result: dict, reds: list[str], cwd: str, base_sha: Optional[str], head_sha: Optional[str],
             base_export_out: Optional[str], left, exported: dict, run_cwd: Optional[str] = None) -> None:
     """Rerun `reds` alone (in `run_cwd`, default `cwd`) and measure them at `base_sha` from `cwd`, folding into
@@ -1118,10 +1121,24 @@ def _settle(result: dict, reds: list[str], cwd: str, base_sha: Optional[str], he
     far. Raises TimeoutExpired."""
     if not reds:
         return
+    t0 = time.monotonic()
     rc, lines = _pytest(list(reds), run_cwd or cwd, left())
     again = _reds(lines)
+    attempts = [{"attempt": 1, "nodes": list(reds), "failing": sorted(again), "exit_code": rc,
+                 "elapsed_s": round(time.monotonic() - t0, 3)}]
     if rc in (0, 1):
         result["passed_alone"].extend(n for n in reds if n not in again)
+    stuck = [n for n in reds if n in again] if rc in (0, 1) else []
+    if stuck and left() > RETRY_DELAY_S:
+        time.sleep(RETRY_DELAY_S)
+        t1 = time.monotonic()
+        rc2, lines2 = _pytest(stuck, run_cwd or cwd, left())
+        again2 = _reds(lines2)
+        attempts.append({"attempt": 2, "nodes": stuck, "failing": sorted(again2), "exit_code": rc2,
+                         "delay_s": RETRY_DELAY_S, "elapsed_s": round(time.monotonic() - t1, 3)})
+        if rc2 in (0, 1):
+            result["passed_alone"].extend(n for n in stuck if n not in again2)
+    result.setdefault("retry_attempts", []).extend(attempts)
     if not base_sha:
         return
     measured = reverify_base_measure.measure(base_sha, head_sha or _current_head(base_sha, cwd), list(reds), cwd,

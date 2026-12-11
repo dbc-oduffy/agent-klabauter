@@ -135,6 +135,17 @@ def test_a_far_mistral_row_with_a_fresh_origin_liveness_stamp_stays_reachable_an
     assert got["reachable"] is True and got["alive"] == "unknown"
 
 
+def test_a_roster_sighting_alone_does_not_stamp_a_mistral_row():
+    assert roster.far_live_fields({"vendor": "mistral"}, {"vendor": "mistral"}) == {}
+    assert roster.far_live_fields({"vendor": "vibe"}) == {}
+
+
+def test_an_unstamped_far_mistral_row_built_from_a_sighting_is_not_alive_unknown(tmp_path):
+    row = _far_mistral()
+    row.update(roster.far_live_fields(row, row))
+    assert _surfaces(tmp_path, row)["alive"] != "unknown"
+
+
 def _lock(vibe, sid, tmp_path):
     lock = vibe._active_dir() / f"{sid}.lock.json"
     lock.parent.mkdir(parents=True, exist_ok=True)

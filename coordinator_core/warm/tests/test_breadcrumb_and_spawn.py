@@ -943,3 +943,114 @@ def test_stop_without_keep_pids_still_takes_every_server(tmp_path: Path, monkeyp
     result = stop_mod.stop_warm_pair(root, psutil_module=world, ask_server=lambda p: True)
 
     assert result.ok() and sorted(pid for _a, pid in world.log) == [10, 20]
+
+
+# ---------------------------------------------------------------------------
+# wait_for_successor_answer: backoff and the rejected-breadcrumb skip
+# ---------------------------------------------------------------------------
+
+
+class _FakeClock:
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list = []
+
+    def clock(self) -> float:
+        return self.now
+
+    def sleep(self, secs: float) -> None:
+        self.sleeps.append(secs)
+        self.now += secs
+
+
+def _crumb(monkeypatch, record: dict) -> None:
+    monkeypatch.setattr(breadcrumb, "read_breadcrumb", lambda r=None: dict(record))
+
+
+def test_successor_wait_against_a_never_answering_live_successor_stays_under_150_probes(monkeypatch) -> None:
+    fake = _FakeClock()
+    _crumb(monkeypatch, {"pid": 2, "pipe": "p2", "stable_pid_start_epoch": "e"})
+    monkeypatch.setattr(breadcrumb, "stable_pid_alive", lambda pid, stored_start_epoch="": True)
+    probes: list = []
+
+    def request_probe(pipe: str, token: str) -> bool:
+        probes.append(pipe)
+        return False
+
+    found = breadcrumb.wait_for_successor_answer(
+        None, token="t", superseded_pid=1, max_secs=60.0,
+        request_probe=request_probe, sleep=fake.sleep, clock=fake.clock,
+    )
+
+    assert found is None
+    assert 30 <= len(probes) <= 150
+    assert max(fake.sleeps) <= breadcrumb.SUCCESSOR_POLL_BACKOFF_CAP_SECS
+    assert fake.sleeps[0] == breadcrumb.NEW_PAIR_POLL_SECS
+
+
+def test_successor_that_fails_the_warm_op_for_its_first_ticks_then_answers_is_accepted(monkeypatch) -> None:
+    fake = _FakeClock()
+    record = {"pid": 2, "pipe": "p2", "stable_pid_start_epoch": "e"}
+    _crumb(monkeypatch, record)
+    monkeypatch.setattr(breadcrumb, "stable_pid_alive", lambda pid, stored_start_epoch="": True)
+    calls = {"n": 0}
+
+    def request_probe(pipe: str, token: str) -> bool:
+        calls["n"] += 1
+        return calls["n"] > 7
+
+    found = breadcrumb.wait_for_successor_answer(
+        None, token="t", superseded_pid=1, max_secs=60.0,
+        request_probe=request_probe, sleep=fake.sleep, clock=fake.clock,
+    )
+
+    assert found == record
+    assert calls["n"] == 8, "a live pid that failed the warm op is asked again every tick"
+
+
+def test_unchanged_dead_breadcrumb_is_liveness_checked_once_and_a_new_one_is_rechecked(monkeypatch) -> None:
+    fake = _FakeClock()
+    current = {"rec": {"pid": 2, "pipe": "p2", "stable_pid_start_epoch": "e"}}
+    monkeypatch.setattr(breadcrumb, "read_breadcrumb", lambda r=None: dict(current["rec"]))
+    liveness: list = []
+
+    def alive(pid, stored_start_epoch=""):
+        liveness.append(pid)
+        return pid == 3
+
+    monkeypatch.setattr(breadcrumb, "stable_pid_alive", alive)
+    requests: list = []
+
+    def request_probe(pipe: str, token: str) -> bool:
+        requests.append(pipe)
+        return True
+
+    def sleep(secs: float) -> None:
+        fake.sleep(secs)
+        if len(fake.sleeps) == 5:
+            current["rec"] = {"pid": 3, "pipe": "p3", "stable_pid_start_epoch": "f"}
+
+    found = breadcrumb.wait_for_successor_answer(
+        None, token="t", superseded_pid=1, max_secs=60.0,
+        request_probe=request_probe, sleep=sleep, clock=fake.clock,
+    )
+
+    assert found is not None and found["pid"] == 3
+    assert liveness == [2, 3], "the rejected pid is not re-checked while its breadcrumb is unchanged"
+    assert requests == ["p3"], "a pid rejected by the liveness check never reaches the warm op"
+
+
+def test_new_pair_wait_default_keeps_the_fixed_poll_interval() -> None:
+    fake = _FakeClock()
+    assert breadcrumb.wait_for_new_pair_ready(
+        None, 0.5, ping=lambda: False, sleep=fake.sleep, clock=fake.clock
+    ) is False
+    assert fake.sleeps[:9] == [breadcrumb.NEW_PAIR_POLL_SECS] * 9
+
+
+def test_new_pair_wait_backoff_doubles_to_the_cap() -> None:
+    fake = _FakeClock()
+    breadcrumb.wait_for_new_pair_ready(
+        None, 5.0, ping=lambda: False, sleep=fake.sleep, clock=fake.clock, backoff_cap_secs=0.4
+    )
+    assert fake.sleeps[:5] == [0.05, 0.1, 0.2, 0.4, 0.4]

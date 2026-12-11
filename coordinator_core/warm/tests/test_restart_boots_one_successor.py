@@ -170,3 +170,118 @@ def test_windows_drain_refusal_thread_ends_when_the_client_never_writes(monkeypa
         assert not refusal.is_alive()
     finally:
         _winapi.CloseHandle(client_end)
+
+
+class _SwapHarness:
+    """Fakes the handover's collaborators: a successor spawned at clock t answers once the clock reaches
+    `t + boot_secs` and its process lives until reaped (`dies_after_first_wait` kills it at the first
+    wait's end instead). `waits` records each `wait_for_successor_answer` budget."""
+
+    def __init__(self, monkeypatch, tmp_path: Path, *, boot_secs: float, dies_after_first_wait: bool = False) -> None:
+        import contextlib
+
+        from coordinator_core.warm import client, front_door, handover, pair_stop, skew, supervisor
+
+        self.root = tmp_path / "swap-root"
+        entry = self.root / client.SERVER_ENTRY_SCRIPT
+        entry.parent.mkdir(parents=True)
+        entry.write_bytes(b"")
+        self.now = 0.0
+        self.boot_secs = boot_secs
+        self.dies_after_first_wait = dies_after_first_wait
+        self.spawned_at: list = []
+        self.alive: list = []
+        self.waits: list = []
+        self.reaps = 0
+        self.stops = 0
+
+        def _spawn(*_a, **_k) -> bool:
+            self.spawned_at.append(self.now)
+            self.alive.append(True)
+            return True
+
+        def _wait(_root, *, token, superseded_pid, max_secs, **_k):
+            self.waits.append(max_secs)
+            booted = self.spawned_at and self.alive[-1] and self.now + max_secs >= self.spawned_at[-1] + self.boot_secs
+            self.now += max_secs if not booted else max(0.0, self.spawned_at[-1] + self.boot_secs - self.now)
+            if self.dies_after_first_wait and len(self.waits) == 1:
+                self.alive[-1] = False
+            return {"pid": 4242, "pipe": "pipe-new"} if booted else None
+
+        def _find(*_a, **_k):
+            return [type("P", (), {"pid": 900 + i})() for i, up in enumerate(self.alive) if up]
+
+        def _reap(*_a, **_k):
+            self.reaps += 1
+            self.alive[:] = [False] * len(self.alive)
+            return ()
+
+        def _stop(*_a, **_k):
+            self.stops += 1
+            return pair_stop.PairStopResult(stopped=(), survivors=())
+
+        monkeypatch.setattr(breadcrumb, "wait_for_successor_answer", _wait)
+        monkeypatch.setattr(breadcrumb, "read_breadcrumb", lambda *_a, **_k: {})
+        monkeypatch.setattr(breadcrumb, "holder_successor_spawn", contextlib.nullcontext)
+        monkeypatch.setattr(client, "spawn_detached", _spawn)
+        monkeypatch.setattr(pair_stop, "find_pair_processes", _find)
+        monkeypatch.setattr(pair_stop, "reap_pairs_outside", _reap)
+        monkeypatch.setattr(pair_stop, "stop_warm_pair", _stop)
+        monkeypatch.setattr(supervisor, "ensure_listener", lambda *_a, **_k: None)
+        monkeypatch.setattr(front_door, "ensure_front_door", lambda *_a, **_k: {"pid": 1})
+        monkeypatch.setattr(handover, "_drain_fail_open_friction", lambda *_a, **_k: None)
+        monkeypatch.setattr(skew, "compute_client_token", lambda *_a, **_k: "tok")
+        self.handover = handover
+
+    def swap(self, **kw) -> bool:
+        import io
+
+        return self.handover.start_successor_pair_in_hold(
+            self.root, err=io.StringIO(), new_stamp=b"s\n", new_source_head=b"h\n", **kw
+        )
+
+
+def test_a_successor_answering_after_the_first_window_is_kept_and_never_respawned(tmp_path: Path, monkeypatch) -> None:
+    harness = _SwapHarness(monkeypatch, tmp_path, boot_secs=14.0)
+
+    answered = harness.swap(late_budget_secs=60.0)
+
+    assert answered is True
+    assert len(harness.spawned_at) == 1, "one spawn per swap: the late successor is waited on, not respawned"
+    assert harness.reaps == 0 and harness.stops == 1
+    assert harness.waits == [10.0, 50.0]
+
+
+def test_a_successor_that_died_in_the_first_window_is_respawned_once_under_the_whole_budget(
+    tmp_path: Path, monkeypatch
+) -> None:
+    harness = _SwapHarness(monkeypatch, tmp_path, boot_secs=14.0, dies_after_first_wait=True)
+
+    answered = harness.swap(late_budget_secs=60.0)
+
+    assert answered is True
+    assert len(harness.spawned_at) == 2 and harness.reaps == 1
+    assert harness.waits == [10.0, 60.0]
+
+
+def test_a_successor_silent_for_the_whole_budget_is_reaped_after_it_and_the_swap_fails(
+    tmp_path: Path, monkeypatch
+) -> None:
+    harness = _SwapHarness(monkeypatch, tmp_path, boot_secs=3600.0)
+
+    answered = harness.swap(late_budget_secs=60.0)
+
+    assert answered is False
+    assert len(harness.spawned_at) == 1 and harness.reaps == 1 and harness.stops == 0
+    assert harness.waits == [10.0, 50.0]
+
+
+def test_without_a_late_budget_the_first_window_alone_decides_and_the_silent_successor_is_reaped(
+    tmp_path: Path, monkeypatch
+) -> None:
+    harness = _SwapHarness(monkeypatch, tmp_path, boot_secs=14.0)
+
+    answered = harness.swap()
+
+    assert answered is False
+    assert harness.waits == [10.0] and harness.reaps == 1 and len(harness.spawned_at) == 1

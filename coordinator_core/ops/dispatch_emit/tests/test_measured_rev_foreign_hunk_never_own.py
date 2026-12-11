@@ -123,15 +123,23 @@ def _corrupt_journal(root) -> None:
     (rdir / own_edit_journal.JOURNAL_FILE).write_text("{not json\n", encoding="utf-8")
 
 
-def test_unreadable_provenance_with_no_owner_overlays_head_and_names_the_path(world, state):
+def test_unreadable_provenance_with_no_owner_and_no_journal_write_refuses_naming_the_path(world, state):
     state["baseline_raises"] = True
     _corrupt_journal(world)
     (world / PATH).write_bytes(BOTH)
+    with pytest.raises(mr.MeasuredRevRefused, match=PATH):
+        mr.measured_rev(RUN, [PATH], repo_root=world)
+
+
+def test_unheld_undetermined_path_with_a_journal_write_lands_whole(world, state):
+    state["baseline_raises"] = True
+    rdir = world / "state" / "warp" / RUN
+    own_edit_journal.append(rdir, PATH, "edit", "x\n", "y\n")
+    (world / PATH).write_bytes(BOTH)
     out = mr.measured_rev(RUN, [PATH], repo_root=world)
+    assert out["blobs"][PATH] == _git(world, "hash-object", PATH)
+    assert out.get("own_blobs", {}).get(PATH, out["blobs"][PATH]) != _git(world, "rev-parse", f"HEAD:{PATH}")
     assert out["unattributable_hunks"] == {PATH: "unreadable"}
-    assert out["overlay_sha"]
-    assert out["own_blobs"][PATH] == _git(world, "rev-parse", f"HEAD:{PATH}")
-    assert out["peer_hunks"][PATH]["owner"] == hp.UNKNOWN_OWNER
 
 
 def test_no_records_at_all_names_every_hunk_unattributable_with_no_refusal(world, state):

@@ -14,6 +14,8 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Iterator, Mapping, Optional, Sequence
 
+from coordinator_core.ops.dispatch_emit.own_hunk_stage import OwnHunkRefused
+
 FOREIGN_HUNK_UNPRODUCED = "foreign-hunk-unproduced"
 UNATTRIBUTABLE_LINES = "all (provenance unreadable)"
 UNKNOWN_OWNER = "unknown"
@@ -550,7 +552,6 @@ def _kept_blocks(root: Path, common: Path, path: str, head: list, blobs: Sequenc
     form. A blob that cannot be read or lifted contributes nothing."""
     from coordinator_core.git import git_objects
     from coordinator_core.ops.dispatch_emit import kept_work
-    from coordinator_core.ops.dispatch_emit import run_hunk_claims as rhc
 
     out: set = set()
     for blob in blobs:
@@ -559,7 +560,7 @@ def _kept_blocks(root: Path, common: Path, path: str, head: list, blobs: Sequenc
         if lifted is None:
             continue
         kept = lifted.splitlines(keepends=True)
-        for _tag, i1, i2, j1, j2 in rhc.changed_opcodes(head, kept):
+        for _tag, i1, i2, j1, j2 in _hunk_ops(head, kept):
             out.add((tuple(head[i1:i2]), tuple(kept[j1:j2])))
     return out
 
@@ -738,6 +739,10 @@ def _peer_split_paths(
                 attributed = attribute_run_hunks(root, run_id, path)
                 if attributed is None:
                     undetermined.append(path)
+                elif attributed.get("refused"):
+                    undetermined.append(path)
+                    if unattributable is not None:
+                        unattributable[path] = attributed["refused"]
                 elif attributed["unattributable"]:
                     split[path] = {"blob": attributed["blob"], "owner": UNKNOWN_OWNER, "lines": attributed["unattributable"]}
                     if unattributable is not None:
@@ -1119,19 +1124,18 @@ def _registry_unbaselined(
 def _hunk_ops(head: list, committed: list) -> list:
     """Changed opcodes of `head` against `committed`; a middle past the match bound is split at patience
     anchors, so edits near both ends of a long file stay separate hunks, not one first-to-last span."""
-    from coordinator_core.ops.dispatch_emit import run_hunk_claims as rhc
+    from coordinator_core.ops.dispatch_emit import own_hunk_stage
 
-    if not rhc.exceeds_match_bound(head, committed):
-        return rhc.changed_opcodes(head, committed)
-    ops, _coarse = rhc.anchored_opcodes(head, committed, line_budget=rhc.MAX_DIFFLIB_LINES)
-    return [op for op in ops if op[0] != "equal"]
+    return own_hunk_stage.hunk_ops(head, committed)
 
 
 def attribute_run_hunks(root: Path, run_id: str, path: str) -> Optional[dict]:
     """`{"blob", "own", "unattributable"}` for `path`'s worktree hunks against HEAD: `blob` is the sha of HEAD
     plus only the hunks `run_id` wrote (a block in its replayed own-edits journal or in a write-print blob),
     `own` and `unattributable` are `start,count` line spans of the worktree hunks it did and did not write
-    (empty when none). None when the worktree, HEAD or the run's records cannot be read. Zero spawn; never raises."""
+    (empty when none). `{"refused": <text>}` alone when own-hunk staging refused the path (`OwnHunkRefused`), so the
+    caller names the refusal as the path's reason. None when the worktree, HEAD or the run's records cannot be read.
+    Zero spawn; never raises."""
     try:
         from coordinator_core.git import git_objects
         from coordinator_core.git.git_dir import resolve_git_common_dir
@@ -1199,6 +1203,8 @@ def attribute_run_hunks(root: Path, run_id: str, path: str) -> Optional[dict]:
             "own": _line_spans(", ".join(own_ranges)),
             "unattributable": _line_spans(", ".join(other_ranges)),
         }
+    except OwnHunkRefused as exc:
+        return {"refused": str(exc)}
     except Exception:  # noqa: BLE001 -- unreadable evidence is None, never a verdict
         return None
 

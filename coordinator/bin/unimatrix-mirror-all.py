@@ -395,6 +395,7 @@ def sync_mux(clients, live, cfg, say):
         m["up_since"], m["retry_at"] = _now(), None
         for n in held:
             _STATE["retry_at"].pop(n, None)
+            _STATE["rc"].pop(n, None)
         say(f"mux client {proc.pid} -> {cfg.remote}: {len(held)} names")
     if proc is None and m["retry_at"] is not None:
         for n in held:
@@ -450,6 +451,7 @@ def sync_per_name(clients, live, cfg, say) -> None:
         p = _roster().spawn(inbox_cmd(d, name, log_dir, cfg.remote, cfg.key, cfg.tunnel_remote))
         clients[name] = (d["pid"], p)
         up_since[name] = _now()
+        _STATE["rc"].pop(name, None)
         say(f"mirror {name} pid {d['pid']} -> client {p.pid}")
     for name in [n for n in clients if n not in live]:
         missed = absent[name] = absent.get(name, 0) + 1
@@ -532,7 +534,7 @@ def _start_publish(cfg, commands, say) -> None:
 MIRROR_STATE_FILE = "unimatrix-mirror-state.json"
 
 
-def mirror_states(clients, live):
+def mirror_states(clients, live) -> dict:
     """name -> {state, rc, retry_at_epoch} for every live session and every client still held.
 
     State is host-refused (far box cannot host mirrors, never retried), up (client running),
@@ -545,7 +547,7 @@ def mirror_states(clients, live):
         retry = _STATE["retry_at"].get(name)
         if _STATE["unsupported"]:
             state = "host-refused"
-        elif c and c[1].poll() is None:
+        elif c and c[1].poll() is None and not rc:
             state = "up"
         elif retry is not None:
             state = "backoff"

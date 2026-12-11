@@ -152,8 +152,10 @@ def _plan_text(*rows: str) -> str:
     return f"---\ntitle: p\nstatus: executing\nregister_claims:\n  rows: [{claimed}]\n---\n\n# p\n"
 
 
-def test_resume_paused_recomposes_after_the_plan_gains_claims_and_reuses_an_unchanged_plan(repo: Path) -> None:
+def test_resume_paused_recomposes_after_the_plan_gains_claims_and_reuses_an_unchanged_plan(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    monkeypatch.setattr(hrr, "engine_sha", lambda: "e" * 40)
 
     sizing = yaml.safe_load((repo / REL).read_text(encoding="utf-8"))
     sizing["plan"] = PLAN_REL
@@ -177,6 +179,20 @@ def test_resume_paused_recomposes_after_the_plan_gains_claims_and_reuses_an_unch
     assert recomposed["exit_code"] == 0, recomposed
     assert "// kept marker" not in Path(recomposed["script_path"]).read_text(encoding="utf-8")
     assert hrr.read(rd, 1000)["fingerprint"]["plan_sha256"] == hrr._sha256_file(plan) != first_hash
+
+
+def test_resume_paused_records_the_resuming_session_as_a_driver_the_landing_counts_as_own(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    rd = _halt(repo)
+    _stub_compose(monkeypatch)
+    sess_a, sess_b = "sess-a", "sess-b"
+    (rd / "run-stage.json").write_text(json.dumps({"stage": "commit", "session_id": sess_a}), encoding="utf-8")
+    assert sess_b not in land_run._firing_sessions(repo, RUN, None)
+    reply = halt_pauses.resume_paused({"run_id": RUN, "session_id": sess_b}, repo)
+    assert reply["exit_code"] == 0, reply
+    assert json.loads((rd / "run-stage.json").read_text(encoding="utf-8"))["driver_session_ids"] == [sess_b]
+    assert {sess_a, sess_b} <= land_run._firing_sessions(repo, RUN, None)
 
 
 def test_resume_paused_on_a_tokenless_run_mints_escrows_and_hands_back_the_token(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

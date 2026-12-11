@@ -44,6 +44,18 @@ def _own_attributed(worktree_root: Path, run_id: str) -> set:
         return set()
 
 
+def _own_measured(worktree_root: Path, run_id: str, paths: list, live_run_ids: Optional[list]) -> list:
+    """``paths`` measured as dirt since the stage marker that this run can claim. Trap: with another run
+    live, a measured path is claimed only on own evidence (``write_baseline`` or own-edits journal or
+    write prints); otherwise a concurrent run's new file is swept into this run's ``post_checkpoint``."""
+    if not paths or not any(r != run_id for r in live_run_ids or ()):
+        return paths
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+
+    own = _own_attributed(worktree_root, run_id)
+    return [p for p in paths if p in own or run_write_prints._run_holds(worktree_root, run_id, p)]
+
+
 def _run_written(
     worktree_root: Path, session_id: Optional[str], run_id: str, live_run_ids: Optional[list] = None,
 ) -> list:

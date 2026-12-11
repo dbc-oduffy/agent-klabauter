@@ -445,5 +445,157 @@ def test_backdated_tier_is_owed_after_retry_delay_and_not_before(repo, tier) -> 
     assert mt._owed(common, tier, now + mt.RETRY_S + 120)
 
 
+def _daily_child(monkeypatch, packed: int, errors=()):
+    from coordinator_core.git import store_hygiene
+    from coordinator_core.ops import git_maintenance
+
+    monkeypatch.setattr(store_hygiene, "_box_busy", lambda: False)
+    monkeypatch.setattr(store_hygiene, "_owes_maintenance", lambda r, c: True)
+    monkeypatch.setattr(
+        git_maintenance, "run_tier",
+        lambda r, t, heavy=True, loose_only=False: SimpleNamespace(
+            rc=0, deferred=False, errors=list(errors), loose_packed=packed,
+            loose_batch_full=packed >= git_maintenance._LOOSE_BATCH_OBJECTS,
+        ),
+    )
+    return store_hygiene
+
+
+def test_a_full_loose_batch_lets_the_next_launch_skip_the_cooldown(repo, spawned, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import git_maintenance
+
+    common = repo / ".git"
+    store_hygiene = _daily_child(monkeypatch, git_maintenance._LOOSE_BATCH_OBJECTS)
+    _age(common, "daily", 60)
+    _age(common, "weekly", 60)
+    monkeypatch.setattr(store_hygiene, "owed_by_threshold", lambda c: True)
+    assert store_hygiene._run_daily_outcome(repo) == (0, False)
+    assert store_hygiene.loose_batch_progressing(common)
+    assert mt.on_idle_tick([repo]) is True  # inside the cooldown, yet launched
+    assert spawned == [(repo.resolve(), ["daily"])]
+
+
+def test_a_short_loose_batch_keeps_the_cooldown(repo, spawned, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import git_maintenance
+
+    common = repo / ".git"
+    store_hygiene = _daily_child(monkeypatch, git_maintenance._LOOSE_BATCH_OBJECTS)
+    store_hygiene._run_daily_outcome(repo)
+    assert store_hygiene.loose_batch_progressing(common)
+    _daily_child(monkeypatch, git_maintenance._LOOSE_BATCH_OBJECTS - 1)
+    store_hygiene._run_daily_outcome(repo)
+    assert not store_hygiene.loose_batch_progressing(common)
+    _age(common, "daily", 60)
+    _age(common, "weekly", 60)
+    monkeypatch.setattr(store_hygiene, "owed_by_threshold", lambda c: True)
+    assert mt.on_idle_tick([repo]) is False
+    assert spawned == []
+
+
+def test_a_stale_progress_marker_does_not_vouch(repo) -> None:
+    from coordinator_core.git import store_hygiene
+
+    common = repo / ".git"
+    store_hygiene._mark_loose_progress(common, True)
+    assert store_hygiene.loose_batch_progressing(common)
+    assert not store_hygiene.loose_batch_progressing(common, time.time() + store_hygiene.LOOSE_PROGRESS_FRESH_S + 5)
+
+
+def test_paused_tick_offers_daily_when_owed_by_threshold(repo, spawned, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.git import store_hygiene
+
+    common = repo / ".git"
+    _pause(monkeypatch)
+    _age(common, "daily", mt.DAILY_INTERVAL_S + 60)
+    _age(common, "weekly", mt.WEEKLY_INTERVAL_S + 60)
+    monkeypatch.setattr(store_hygiene, "midx_upkeep_owed", lambda c: False)
+    monkeypatch.setattr(store_hygiene, "owed_by_threshold", lambda c: True)
+    assert mt.on_idle_tick([repo]) is True
+    assert spawned == [(repo.resolve(), ["daily"])]
+
+
+def test_paused_tick_inside_the_cooldown_waits_unless_a_full_batch_just_ran(
+    repo, spawned, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.git import store_hygiene
+
+    common = repo / ".git"
+    _pause(monkeypatch)
+    _age(common, "daily", 60)
+    _age(common, "weekly", 60)
+    monkeypatch.setattr(store_hygiene, "midx_upkeep_owed", lambda c: False)
+    monkeypatch.setattr(store_hygiene, "owed_by_threshold", lambda c: True)
+    assert mt.on_idle_tick([repo]) is False
+    mt._next_paused_check.clear()
+    store_hygiene._mark_loose_progress(common, True)
+    assert mt.on_idle_tick([repo]) is True
+
+
+def test_paused_tick_runs_one_loose_batch_and_deletes_no_pack(repo, spawned, monkeypatch: pytest.MonkeyPatch) -> None:
+    import contextlib
+
+    from coordinator_core.git import fleet_maintenance_lock, store_hygiene
+    from coordinator_core.ops import git_maintenance
+
+    common = repo / ".git"
+    _pause(monkeypatch)
+    _store(common, packs=5, midx_packs=5)
+    packs_before = sorted(p.name for p in (common / "objects" / "pack").iterdir())
+    _age(common, "daily", mt.DAILY_INTERVAL_S + 60)
+    _age(common, "weekly", mt.WEEKLY_INTERVAL_S + 60)
+    monkeypatch.setattr(store_hygiene, "owed_by_threshold", lambda c: True)
+    monkeypatch.setattr(store_hygiene, "_box_busy", lambda: False)
+    monkeypatch.setattr(store_hygiene, "_owes_maintenance", lambda r, c: True)
+    monkeypatch.setattr(store_hygiene, "status", lambda c: SimpleNamespace(loose_estimate=200_000, pack_count=5))
+    monkeypatch.setattr(store_hygiene, "sweep_orphan_pack_files", lambda c: 0)
+    monkeypatch.setattr(store_hygiene, "midx_names_missing_pack", lambda c: False)
+
+    def _no_fold(c):
+        raise AssertionError("consolidation deletes packs; it must not run while paused")
+
+    batches: list[Path] = []
+    monkeypatch.setattr(store_hygiene, "consolidate_pack_batch", _no_fold)
+    monkeypatch.setattr(git_maintenance, "_pack_loose_batch", lambda r, c: batches.append(c) or (500, None))
+    monkeypatch.setattr(git_maintenance, "absolute_git_dir", lambda r: str(common))
+    monkeypatch.setattr(git_maintenance, "git_common_dir", lambda r: str(common))
+    monkeypatch.setattr(git_maintenance, "hold", lambda *a, **k: contextlib.nullcontext())
+    monkeypatch.setattr(fleet_maintenance_lock, "hold", lambda **kw: contextlib.nullcontext())
+    argvs: list[list[str]] = []
+    monkeypatch.setattr(
+        git_maintenance, "run_git", lambda argv, **kw: argvs.append(list(argv)) or SimpleNamespace(returncode=0, stderr="")
+    )
+    assert mt.on_idle_tick([repo]) is True
+    assert mt.run_due(repo, spawned[0][1]) == 0
+    assert batches == [common]
+    assert sorted(p.name for p in (common / "objects" / "pack").iterdir()) == packs_before
+    assert not any(a[:1] in (["gc"], ["repack"]) for a in argvs)
+    assert store_hygiene.loose_batch_progressing(common)
+
+
+def test_paused_busy_box_defers_the_loose_leg(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.git import store_hygiene
+    from coordinator_core.ops import git_maintenance
+
+    _pause(monkeypatch)
+    monkeypatch.setattr(store_hygiene, "_box_busy", lambda: True)
+    monkeypatch.setattr(store_hygiene, "_owes_maintenance", lambda r, c: True)
+    monkeypatch.setattr(store_hygiene, "midx_upkeep_owed", lambda c: False)
+    ran: list = []
+    monkeypatch.setattr(git_maintenance, "run_tier", lambda *a, **k: ran.append(k))
+    assert store_hygiene._run_daily_outcome(repo) == (0, True)
+    assert ran == []
+
+
+def test_unpaused_light_daily_without_loose_only_runs_no_loose_batch(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.git import store_hygiene
+    from coordinator_core.ops import git_maintenance
+
+    monkeypatch.setattr(store_hygiene, "sweep_orphan_pack_files", lambda c: 0)
+    monkeypatch.setattr(store_hygiene, "midx_names_missing_pack", lambda c: False)
+    monkeypatch.setattr(git_maintenance, "_pack_loose_batch", lambda r, c: pytest.fail("light daily must not pack"))
+    result = SimpleNamespace(pack_files_reaped=0, midx_healed=False, errors=[], packs_merged=0, loose_packed=0)
+    assert git_maintenance._daily_prelude(repo, repo / ".git", result, heavy=False) is False
+
+
 def test_main_rejects_bad_usage() -> None:
     assert mt.main(["--bogus"]) == 2

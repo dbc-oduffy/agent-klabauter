@@ -5500,6 +5500,40 @@ def uninstall_engine(repo_root: Path, uninstall_argv: list[str]) -> int:
     return orchestrate_uninstall(uninstall_argv)
 
 
+def migrate_legacy_settings_home_step() -> None:
+    """Move a legacy-only or both-present settings home to the new name before anything resolves `settings_home()`.
+
+    Skipped when COORDINATOR_SETTINGS_HOME names a path that is neither default directory."""
+    from coordinator_core._settings_home import (
+        LEGACY_SETTINGS_DIR_NAME,
+        SETTINGS_DIR_NAME,
+        migrate_legacy_settings_home,
+    )
+
+    try:
+        base = Path(os.environ.get("CLAUDE_HOME") or Path.home())
+    except RuntimeError as exc:
+        print(f"[ADVISORY] settings-home migration skipped: {exc}", file=sys.stderr)
+        return
+    env = os.environ.get("COORDINATOR_SETTINGS_HOME")
+    if env:
+        norm = os.path.normcase(os.path.normpath(env))
+        defaults = {os.path.normcase(os.path.normpath(str(base / n))) for n in (SETTINGS_DIR_NAME, LEGACY_SETTINGS_DIR_NAME)}
+        if norm not in defaults:
+            return
+    try:
+        res = migrate_legacy_settings_home(base)
+    except OSError as exc:
+        print(f"FAIL [settings-home] migration failed: {exc}", file=sys.stderr)
+        return
+    if res["action"] != "none":
+        tail = f"; legacy content kept at {res['retired_to']}" if res["retired_to"] else ""
+        print(f"MIGRATED [settings-home] {res['state']}: {base / LEGACY_SETTINGS_DIR_NAME} -> {base / SETTINGS_DIR_NAME}{tail}")
+        _note_change("settings-home", f"{res['action']} ({base / SETTINGS_DIR_NAME}){tail}")
+    if res.get("link_error"):
+        print(f"WARN [settings-home] compat link at {base / LEGACY_SETTINGS_DIR_NAME} failed: {res['link_error']}", file=sys.stderr)
+
+
 def ensure_settings_home_step_on_fresh_box(agent_klabauter_root_resolved: Path) -> None:
     """A box holding neither settings directory gets ~/.agent-coordinator-settings."""
     if str(agent_klabauter_root_resolved) not in sys.path:
@@ -6487,6 +6521,9 @@ def main(argv: list[str]) -> int:
     if args.enroll_runtime and (not args.hosts or any(h not in ENROLLABLE_RUNTIME_HOSTS for h in args.hosts)):
         print(_ENROLL_RUNTIME_ERROR, file=sys.stderr)
         return 1
+
+    if not (args.preflight or args.check):
+        migrate_legacy_settings_home_step()
 
     if args.preflight:
         return run_preflight()

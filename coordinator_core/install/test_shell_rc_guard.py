@@ -605,3 +605,38 @@ def test_superseded_and_current_blocks_together_collapse_to_one(tmp_path: Path, 
 
     text = rc.read_text()
     assert text.count(begin) == 1 and old_begin not in text
+
+
+def test_a_legacy_named_settings_home_bin_block_is_rewritten_in_every_rc_file_even_when_legacy_links_to_new(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.install import shell_rc_guard as mod
+
+    monkeypatch.setattr(mod.os, "name", "posix")
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    new = tmp_path / ".agent-coordinator-settings"
+    (new / "bin").mkdir(parents=True)
+    legacy = tmp_path / ".coordinator-claude-settings"
+    legacy.symlink_to(new, target_is_directory=True)
+    old_entry = str(legacy / "bin")
+    new_entry = str(new / "bin")
+    begin, end = mod._sentinel_markers("SETTINGS_HOME_BIN")
+    old_body = mod._build_path_entry_body(old_entry, "append")
+    rcs = mod.applicable_rc_files(tmp_path)
+    for rc in rcs:
+        rc.write_text(f"# keep\n{begin}\n{old_body}\n{end}\n")
+
+    result = mod.write_path_entry_guard_blocks(
+        path_entry=new_entry, sentinel_id="SETTINGS_HOME_BIN", position="append", home=tmp_path
+    )
+
+    assert result["modified"] is True
+    for rc in rcs:
+        text = rc.read_text()
+        assert ".coordinator-claude-settings" not in text and new_entry in text
+        assert text.count(begin) == 1 and "# keep" in text
+        assert result["results"][str(rc)]["stale_present"] is True
+    again = mod.write_path_entry_guard_blocks(
+        path_entry=new_entry, sentinel_id="SETTINGS_HOME_BIN", position="append", home=tmp_path
+    )
+    assert again["already_present"] is True and again["modified"] is False

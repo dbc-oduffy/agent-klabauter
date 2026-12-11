@@ -428,8 +428,35 @@ def _refire(repo, run=RUN, **params):
     stdout, stderr, code = _dispatch_argv(
         ["dispatch.ask_stage", json.dumps(args)], str(repo), allow_warm=False,
     )
-    assert code == 0, (stdout, stderr)
-    return json.loads(stdout)["result"]
+    result = json.loads(stdout)["result"]
+    assert code == (1 if "error" in result else 0), (code, stdout, stderr)
+    return result
+
+
+def test_dispatch_ask_stage_exits_1_on_error_reply_and_0_on_success(tmp_path):
+    def fire(repo):
+        args = {"run_id": RUN, "plan_path": PLAN_REL, "writes": ["docs/x/C1.md"], "only_rows": ["C1"]}
+        stdout, _stderr, code = _dispatch_argv(["dispatch.ask_stage", json.dumps(args)], str(repo), allow_warm=False)
+        return code, json.loads(stdout)["result"]
+
+    good = tmp_path / "good"
+    good.mkdir()
+    _plan(good)
+    _record(good, RUN, manifest=False)
+    code, reply = fire(good)
+    assert "error" not in reply, reply
+    assert code == 0
+
+    bad = tmp_path / "bad"
+    bad.mkdir()
+    _plan(bad)
+    blobs = _record(bad, KEPT_RUN)
+    (bad / HUNKS[1]).write_text("edited", encoding="utf-8")
+    assert resume_snapshot.write(bad, RUN, PLAN_REL, [], ["C1"], kept_run=KEPT_RUN)
+    write_run_scripts(bad, RUN)
+    code, reply = fire(bad)
+    assert reply["error"].startswith("kept-hunks-drifted:"), reply
+    assert code == 1
 
 
 def _repin_halt(repo, action):

@@ -25,6 +25,7 @@ from coordinator_core._settings_home import (
     LEGACY_SETTINGS_DIR_NAME,
     SETTINGS_DIR_NAME,
     default_settings_home,
+    migrate_legacy_settings_home,
     settings_home_basename,
     warn_legacy_settings_home_beside_new,
     ClaudeConfigDivergenceError,
@@ -692,3 +693,76 @@ def test_census_and_uninstall_resolvers_map_stale_legacy_override(tmp_path, monk
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(other))
     assert door_serving_census._settings_home_root() == other
     assert uninstall_legs._settings_home_from(str(tmp_path)) == str(other)
+
+
+def test_migrate_new_only_is_a_noop(tmp_path):
+    (tmp_path / SETTINGS_DIR_NAME).mkdir()
+    res = migrate_legacy_settings_home(tmp_path)
+    assert (res["state"], res["action"], res["retired_to"]) == ("new-only", "none", None)
+    assert not (tmp_path / LEGACY_SETTINGS_DIR_NAME).exists()
+
+
+@symlink_capability.requires_symlink_capability
+def test_migrate_legacy_only_renames_and_links(tmp_path):
+    legacy = tmp_path / LEGACY_SETTINGS_DIR_NAME
+    legacy.mkdir()
+    (legacy / "marker").write_text("x")
+    res = migrate_legacy_settings_home(tmp_path)
+    assert res["state"] == "legacy-only" and res["retired_to"] is None and "link_error" not in res
+    new = tmp_path / SETTINGS_DIR_NAME
+    assert new.is_dir() and not new.is_symlink() and (new / "marker").read_text() == "x"
+    assert legacy.is_symlink() and legacy.resolve() == new.resolve()
+
+
+@symlink_capability.requires_symlink_capability
+def test_migrate_both_present_retires_legacy_and_links(tmp_path):
+    new = tmp_path / SETTINGS_DIR_NAME
+    new.mkdir()
+    (new / "keep").write_text("new")
+    legacy = tmp_path / LEGACY_SETTINGS_DIR_NAME
+    legacy.mkdir()
+    (legacy / "old").write_text("old")
+    res = migrate_legacy_settings_home(tmp_path)
+    assert res["state"] == "both-present"
+    retired = Path(res["retired_to"])
+    assert retired.name.startswith(f"{LEGACY_SETTINGS_DIR_NAME}.retired-")
+    assert (retired / "old").read_text() == "old"
+    assert legacy.is_symlink() and legacy.resolve() == new.resolve()
+    assert (new / "keep").read_text() == "new" and not (new / "old").exists()
+    assert default_settings_home(tmp_path) == new
+
+
+@symlink_capability.requires_symlink_capability
+def test_migrate_both_present_with_empty_new_husk_takes_legacy_only_path(tmp_path):
+    new = tmp_path / SETTINGS_DIR_NAME
+    new.mkdir()
+    legacy = tmp_path / LEGACY_SETTINGS_DIR_NAME
+    legacy.mkdir()
+    (legacy / "live").write_text("live")
+    res = migrate_legacy_settings_home(tmp_path)
+    assert res["state"] == "legacy-only" and res["retired_to"] is None
+    assert (new / "live").read_text() == "live" and not new.is_symlink()
+    assert legacy.is_symlink() and not list(tmp_path.glob("*.retired-*"))
+
+
+@symlink_capability.requires_symlink_capability
+def test_migrate_legacy_already_a_link_is_a_noop(tmp_path):
+    new = tmp_path / SETTINGS_DIR_NAME
+    new.mkdir()
+    legacy = tmp_path / LEGACY_SETTINGS_DIR_NAME
+    legacy.symlink_to(new, target_is_directory=True)
+    res = migrate_legacy_settings_home(tmp_path)
+    assert (res["state"], res["action"], res["retired_to"]) == ("legacy-link", "none", None)
+    assert legacy.is_symlink()
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([LEGACY_SETTINGS_DIR_NAME, SETTINGS_DIR_NAME])
+
+
+def test_legacy_only_fallback_still_resolves_and_warns_once(tmp_path, capsys):
+    import coordinator_core._settings_home as _settings_home
+
+    _settings_home._LEGACY_FALLBACK_WARNED.clear()
+    (tmp_path / LEGACY_SETTINGS_DIR_NAME).mkdir()
+    assert default_settings_home(tmp_path) == tmp_path / LEGACY_SETTINGS_DIR_NAME
+    assert default_settings_home(tmp_path) == tmp_path / LEGACY_SETTINGS_DIR_NAME
+    err = capsys.readouterr().err
+    assert err.count("still the legacy") == 1 and "coordinator-install" in err

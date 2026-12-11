@@ -70,7 +70,7 @@ def holds_path(
 
 def sibling_held_product(
     unlanded: Iterable, peer_held: Mapping, *, root: Optional[Path] = None, own_session: Optional[str] = None,
-    own_run_id: Optional[str] = None, own_plan: Optional[str] = None,
+    own_run_id: Optional[str] = None, own_plan: Optional[str] = None, own_sessions: Iterable = (),
 ) -> list[tuple[str, str, list[str]]]:
     """Sorted ``(row, path, holders)`` for each ``peer-held`` unlanded triple, holders from ``peer_held``.
 
@@ -78,15 +78,17 @@ def sibling_held_product(
     this gate refuses a landing, so a shape bug must surface rather than let tests land without product.
 
     With ``own_session`` the landing session is never its own holder; with ``root`` a holder that is a
-    released run (``released_holder``) is dropped. A path whose every named holder was dropped is not held."""
+    released run (``released_holder``) is dropped; a holder in ``own_sessions`` (every session that fired or
+    resumed the run) is the run's own hand and is dropped. A path whose every named holder was dropped is not held."""
     out: set[tuple[str, str, tuple[str, ...]]] = set()
+    selves = {str(s) for s in own_sessions or ()}
     for row, path, reason in unlanded or ():
         if reason != _PEER_HELD:
             continue
         named = tuple(sorted(str(h) for h in (peer_held or {}).get(path, ()) or ()))
         holders = tuple(
             h for h in named
-            if h != own_session and h != own_run_id and not (
+            if h != own_session and h != own_run_id and h not in selves and not (
                 root is not None
                 and (released_holder(root, h, own_run_id, own_plan) or not holds_path(root, h, path, own_run_id, own_plan))
             )

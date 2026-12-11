@@ -92,6 +92,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "hooks.postuse_advisory_dispatch":        "coordinator_core.hooks.postuse_advisory_dispatch",
     "hooks.context_pressure_precompact":      "coordinator_core.hooks.context_pressure_precompact",
     "hooks.idle_compact_advisory":            "coordinator_core.hooks.idle_compact_advisory",
+    "hooks.em_submit_injection":              "coordinator_core.hooks.em_submit_injection",
     "hooks.holodeck_research_first_nag":      "coordinator_core.hooks.ue_research_first",
     "hooks.postusefailure_cross_repo_memo_remediate": "coordinator_core.hooks.postusefailure_cross_repo_memo_remediate",
     "hooks.postuse_subagent_compaction_warning": "coordinator_core.hooks.postuse_subagent_compaction_warning",
