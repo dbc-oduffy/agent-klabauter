@@ -63,22 +63,23 @@ def test_locate_trail_is_none_without_a_research_dir_and_refuses_an_unsafe_id(tm
 def test_repo_record_field_set_and_count() -> None:
     rec = _repo()
     assert list(rec) == [
-        "run_id", "sizing", "value_class", "tier", "destination", "output_class", "output_count", "paths",
+        "run_id", "sizing", "value_class", "tier", "destination", "permanence", "output_count", "paths",
     ]
     assert rec["output_count"] == 2
 
 
-def test_output_class_always_renders_working_after_audience():
+def test_permanence_always_renders_working_after_audience():
     lines = rt.render(_repo(audience="client")).splitlines()
-    assert lines.index('output_class: "working"') == lines.index('audience: "client"') + 1
+    assert lines.index('permanence: "working"') == lines.index('audience: "client"') + 1
     assert not any(line.startswith("promote_requested") for line in lines)
+    assert not any(line.startswith("output_class") for line in lines)
 
 
 def test_a_permanent_request_stamps_working_and_promote_requested():
-    rec = _repo(output_class="permanent")
-    assert rec["output_class"] == "working" and rec["promote_requested"] is True
+    rec = _repo(permanence="permanent")
+    assert rec["permanence"] == "working" and rec["promote_requested"] is True
     lines = rt.render(rec).splitlines()
-    assert lines.index("promote_requested: true") == lines.index('output_class: "working"') + 1
+    assert lines.index("promote_requested: true") == lines.index('permanence: "working"') + 1
 
 
 def test_promote_requested_flag_alone_is_kept_for_a_reclose():
@@ -86,9 +87,14 @@ def test_promote_requested_flag_alone_is_kept_for_a_reclose():
 
 
 @pytest.mark.parametrize("bad", ["other", "", "Working", None, 1])
-def test_invalid_output_class_is_refused(bad):
+def test_invalid_permanence_is_refused(bad):
     with pytest.raises(ValueError):
-        _repo(output_class=bad)
+        _repo(permanence=bad)
+
+
+def test_the_old_output_class_keyword_is_gone():
+    with pytest.raises(TypeError):
+        _repo(output_class="permanent")
 
 
 def test_non_bool_promote_requested_is_refused():

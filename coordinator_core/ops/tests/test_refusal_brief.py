@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 from coordinator_core.ops.refusal_brief import CEILING_BYTES, brief, size
 
 _KEYS = {"refused", "fact", "next", "record"}
@@ -67,7 +69,7 @@ def test_fact_without_a_sentence_end_is_cut_to_fit_with_an_ellipsis():
 def test_multibyte_text_is_measured_in_utf8_bytes():
     out = brief({"refused": "bad-request", "error": "é" * 600})
     assert size(out) <= CEILING_BYTES
-    assert size(out) == len(__import__("json").dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    assert size(out) == len(json.dumps(out, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
 
 
 def test_oversized_next_and_record_are_still_under_the_ceiling():

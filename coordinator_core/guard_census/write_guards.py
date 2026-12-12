@@ -15,7 +15,9 @@ from coordinator_core.guard_census import BLOCK, GUIDE, Row, enumerate_write_gua
 
 _REDIRECT = {
     "guard-doctrine-surface-edits": "route the CLAUDE.md change to the EM, who edits it or sends the owning repo a memo",
+    "bump-out-of-repo-tool-write": "send the owning repo a memo, or touch the write-bump marker to clear it",
     "block-drive-root-new-dir-write": "create the directory under the repo or scratch",
+    "refuse-session-child-running-custody": "detach the job, or list detached_job_pids that are not session children",
     "nudge-em-code-dispatch": "submit the ask via coordinator-invoke engine_ask.submit, or verify terminal engine-failure recovery",
 }
 

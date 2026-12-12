@@ -111,7 +111,7 @@ def test_green_result_leaves_met_row_met():
 def test_missing_or_non_integer_exit_is_red(bad):
     out = ag.demote_red(_items(), [_result(bad)])
     assert out[0]["status"] == "not_met"
-    assert out[0]["remaining"] == ["acceptance exit unreported: pytest a.py"]
+    assert out[0]["remaining"] == ['acceptance exit unreported: pytest a.py (EM: append evidence "acceptance-receipt: exit=<n> command=<command>")']
 
 
 def test_non_met_rows_and_input_are_untouched():
@@ -255,7 +255,7 @@ def test_red_message_appends_bounded_tail_and_no_tail_is_unchanged():
 
 def test_unreported_exit_stays_red_with_tail():
     out = ag.demote_red(_items(), [{**_result(...), "tail": "boom"}])
-    assert out[0]["remaining"] == ["acceptance exit unreported: pytest a.py -- boom"]
+    assert out[0]["remaining"] == ['acceptance exit unreported: pytest a.py (EM: append evidence "acceptance-receipt: exit=<n> command=<command>") -- boom']
 
 
 @pytest.mark.parametrize(

@@ -75,7 +75,7 @@ const _seamRelease = {{}}; const _seamHeldPlans = {{}}; const _seamGates = {{}};
 const _manifest = {{ wave_test_targets: {json.dumps(targets)} }};
 const _landedPaths = {json.dumps(landed or {})};
 const _verdicts = {json.dumps(verdicts)}; const spawned = []; const prompts = {{}};
-const log = () => {{}};
+const log = () => {{}}; const _testReuse = async () => null;
 async function agent(prompt, opts) {{
   spawned.push(opts.label); prompts[opts.label] = prompt;
   if (opts.label.startsWith('verify:wave-')) {{

@@ -115,6 +115,45 @@ def test_claude_ancestor_detected():
     assert sd.session_parented(proc_table=lambda: rows, platform="win32", pid=100) is True
 
 
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+@pytest.mark.parametrize("image", ["codex", "codex.exe", "codex.cmd", r"Tools\codex.exe", "Codex.EXE"])
+def test_codex_ancestor_is_a_session(image, platform):
+    rows = _chain("python.exe", image, "explorer.exe")
+    assert sd.session_parented(proc_table=lambda: rows, platform=platform, pid=100) is True
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_codex_ancestor_relaunches(tmp_path, monkeypatch, platform):
+    _patch_pid(monkeypatch)
+    popen = FakePopen()
+    rows = _chain("python.exe", "codex.exe", "explorer.exe")
+    rc, out, err = _ensure(tmp_path, rows, popen, platform=platform)
+    assert rc == 0 and err == ""
+    assert out.startswith("DETACHED guard pid=777")
+    kw = popen.calls[0][1]
+    if platform == "win32":
+        assert kw["creationflags"] & BREAKAWAY
+    else:
+        assert kw["start_new_session"] is True
+
+
+def test_custody_verdict_names_a_codex_child():
+    codex_rows = _chain("python.exe", "codex.exe", "explorer.exe")
+    assert sd.custody_verdict(100, proc_table=lambda: codex_rows, platform="win32") == "REFUSED session-child"
+    clear = _chain("python.exe", "explorer.exe")
+    assert sd.custody_verdict(100, proc_table=lambda: clear, platform="win32") == "NOT-A-CHILD"
+    claude = _chain("python.exe", "claude.exe", "explorer.exe")
+    assert sd.custody_verdict(100, proc_table=lambda: claude, platform="win32") == "NOT-A-CHILD"
+    near = _chain("python.exe", "codex.com", "explorer.exe")
+    assert sd.session_parented(proc_table=lambda: near, platform="win32", pid=100) is False
+    assert sd.custody_verdict(100, proc_table=lambda: near, platform="win32") == "NOT-A-CHILD"
+
+    def boom():
+        raise OSError("no table")
+
+    assert sd.custody_verdict(100, proc_table=boom, platform="win32") == "NOT-A-CHILD"
+
+
 def test_no_claude_ancestor():
     rows = _chain("python.exe", "cmd.exe", "explorer.exe")
     assert sd.session_parented(proc_table=lambda: rows, platform="win32", pid=100) is False

@@ -25,8 +25,16 @@ _STEP_LINE = re.compile(
 )
 _UNATTRIBUTED = re.compile(r"^  \[timing\] (?P<round>[^:]+): unattributed cpu_total=(?P<cpu>\d+\.\d{3}s|unavailable) spawns=\S+$")
 
-_ROUND_STEPS = [
+_PREFLIGHT_STEPS = [
+    "preflight_resolve",
+    "preflight_source",
     "engine_import_probe",
+    "preflight_commit_gates",
+    "preflight_field7",
+    "round_tempdir_setup",
+]
+_ROUND_STEPS = [
+    *_PREFLIGHT_STEPS,
     "real_run",
     "scan_secrets",
     "inverse_drift",
@@ -36,6 +44,8 @@ _ROUND_STEPS = [
     "commit",
     "engine_import_gate",
     "push",
+    "shadow_reap",
+    "round_tempdir_teardown",
     "total",
 ]
 
@@ -222,7 +232,7 @@ def test_a_failing_step_still_reports_itself_and_the_total(_stubbed, tmp_path, m
     assert rc == _stubbed._mod._EXIT_FAIL
 
     steps = [m["step"] for m in _step_lines(capsys.readouterr().err)]
-    assert steps == ["engine_import_probe", "real_run", "scan_secrets", "total"]
+    assert steps == [*_PREFLIGHT_STEPS, "real_run", "scan_secrets", "shadow_reap", "round_tempdir_teardown", "total"]
 
 
 def test_delegation_times_the_commit_clone_materialise(_stubbed, tmp_path, monkeypatch, capsys):

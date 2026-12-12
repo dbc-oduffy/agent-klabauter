@@ -73,6 +73,9 @@ def repo(tmp_path):
 def run(repo):
     rl.start(repo, RUN, all_of_pm_ask=False)
     rl.bind(repo, RUN, REL, ask_text="a raw ask")
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase
+
+    stamp_plan_phase(repo, RUN)
     return repo, repo / RECORD_DIR_ROOT / RUN
 
 

@@ -231,15 +231,9 @@ def test_rewrite_note_is_command_independent_so_session_dedupe_can_silence_it() 
     assert ctx_a == ctx_b
 
 
-def test_rewrite_note_fires_once_per_session_even_without_a_gitdir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import tempfile
-
-    from coordinator_core.bash_guards import dispatch
-
-    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "tmp"))
-    cwd = tmp_path / "container"
-    cwd.mkdir()
-    env = _check("git status")
-    args = ("git-no-optional-locks", env, "sess-gitless-1", str(cwd))
-    assert dispatch._session_advisory_already_fired(*args) is False
-    assert dispatch._session_advisory_already_fired(*args) is True
+def test_equivalent_rewrite_emits_zero_advisory_bytes() -> None:
+    env = _check("git status --short")
+    hso = env["hookSpecificOutput"]
+    assert hso.get("additionalContext", "") == ""
+    assert hso["updatedInput"]["command"] == "git --no-optional-locks status --short"
+    assert len(hso.get("additionalContext", "").encode()) == 0

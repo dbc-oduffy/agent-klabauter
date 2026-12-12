@@ -151,7 +151,8 @@ def test_a_part_ruled_out_by_a_revise_ruling_or_waived_is_not_a_dropped_part(rep
 
 def test_a_waived_part_is_ruled(repo):
     rows = [
-        _row("R1", "(a) reacher gating", status="waived"),
+        _row("R1", "(a) reacher gating", status="waived",
+             ruling={"source": "pm", "quote": "waive (a)", "ref": "pm:waive-a", "on": "2026-10-25"}),
         _row("R2", "(b) remnant completion", wired=True, met_by=["x@1"]),
     ]
     (repo / _SIZING).write_text(_sizing_text(rows), encoding="utf-8")

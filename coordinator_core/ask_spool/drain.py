@@ -171,6 +171,37 @@ def _stuck_at_minted(root: Path, run_id: str) -> bool:
     )
 
 
+def _run_not_live(root: Path, run_id: object) -> bool:
+    """True when the run's `halted.json` marker is still in force (any status but `resumed`), whatever its token's age.
+
+    A token a refire's own mint re-stamped after the halt holds nothing: such a run never supersedes or absorbs a refire."""
+    if not isinstance(run_id, str) or not run_id:
+        return False
+    try:
+        from coordinator_core.ops.dispatch_emit import halted_run
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        marker = halted_run.read_strict(record_dir(root, run_id))
+        return bool(marker) and marker.get("status") != halted_run.STATUS_RESUMED
+    except (OSError, ValueError):  # an unreadable or corrupt marker: unknown, the run holds
+        return False
+
+
+def _is_own_run(root: Path, sid: str, header: dict, run_id: object) -> bool:
+    """True when `run_id` is the run this very entry already names or stamped: a spool row never yields to its own run."""
+    if not isinstance(run_id, str) or not run_id:
+        return False
+    if run_id in (header.get("run_id"), header.get("coalesced_into")):
+        return True
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    try:
+        data = json.loads((root / RUN_DIR_ROOT / run_id / _SUBMISSION).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("spool_id") == sid
+
+
 def _live_token_run(root: Path, key: Optional[str], taken: set) -> Optional[str]:
     """The run still holding a live token for the entry's sizing or `run:` key, whatever its dir age.
 
@@ -185,7 +216,9 @@ def _live_token_run(root: Path, key: Optional[str], taken: set) -> Optional[str]
     try:
         for rec in run_token.live_records(root):
             rid = rec.get("run_id")
-            if rid in taken or run_token._predates_halt(root, rec) or (rid and _stuck_at_minted(root, rid)):
+            if rid in taken or run_token._predates_halt(root, rec) or _run_not_live(root, rid):
+                continue
+            if rid and _stuck_at_minted(root, rid):
                 continue
             if kind == "run" and rid == want:
                 return rid
@@ -215,6 +248,7 @@ def _any_ask_run(root: Path, ask: str) -> Optional[str]:
                 rec.get("ask_sha256") == want
                 and rec.get("run_id")
                 and not _predates_halt(root, rec)
+                and not _run_not_live(root, rec["run_id"])
                 and not _stuck_at_minted(root, rec["run_id"])
             ):
                 return rec["run_id"]
@@ -238,6 +272,7 @@ def _same_ask_run(root: Path, session: str, ask: Optional[str], spooled_at: floa
             minted = float(rec.get("minted_at") or 0)
             if (
                 not _predates_halt(root, rec)
+                and not _run_not_live(root, rec.get("run_id"))
                 and rec.get("ask_sha256") == want
                 and rec.get("session_id") == session
                 and rec.get("run_id") not in taken
@@ -283,7 +318,7 @@ def _find_run(
             by_sizing = run_id
     if exact_spool or "recovery_event" in header:
         return None, False
-    if by_sizing:
+    if by_sizing and not _run_not_live(root, by_sizing):
         return by_sizing, True
     live = _live_token_run(root, sizing_key, taken)
     if live:
@@ -2576,6 +2611,8 @@ def run(
                     superseded = _live_token_run(root, key, set())
                 elif scope is None and run_id is None and not key and _raw_ask_text(parsed):
                     superseded = _any_ask_run(root, _raw_ask_text(parsed))
+                if superseded and (_is_own_run(root, sid, header, superseded) or _run_not_live(root, superseded)):
+                    superseded = None
                 if superseded:
                     if not record.withdraw(
                         repo_root, sid, f"superseded by {superseded}", by="drain", superseded_by=superseded

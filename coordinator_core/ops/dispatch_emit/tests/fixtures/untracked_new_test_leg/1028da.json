@@ -1,0 +1,105 @@
+{
+  "run_id": "ask-20261211T163436-1028da",
+  "expect": "credited",
+  "new_test": "coordinator_core/hooks/tests/test_preuse_bash_ordinary_call_zero_bytes.py",
+  "leg_record_name": "test-leg.json",
+  "leg_record_dir": "state",
+  "collected_files": {
+    "coordinator_core/bash_guards/tests/test_block_illegal_filename_bash_arm.py": 85,
+    "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py": 3,
+    "coordinator_core/hooks/tests/test_preuse_bash_ordinary_call_zero_bytes.py": 19
+  },
+  "collected_files_note": "derived from the leg's pytest_phases[0].stdout PASSED/FAILED lines; the stdout is cut at 16384 chars, so 107 of the 257 nodes are visible and the counts are a lower bound",
+  "leg": {
+    "status": "fail",
+    "status_after": "fail",
+    "failing": [
+      "coordinator_core\\bash_guards\\tests\\test_guard_plumbing_and_loops.py::TestVerbatimHeadTailAlternativeIsRealAndEquivalent::test_unrecognized_generator_head",
+      "coordinator_core\\bash_guards\\tests\\test_guard_plumbing_and_loops.py::TestVerbatimHeadTailAlternativeIsRealAndEquivalent::test_unrecognized_generator_tail",
+      "coordinator_core\\bash_guards\\tests\\test_guard_plumbing_and_loops.py::TestVerbatimHeadTailAlternativeIsRealAndEquivalent::test_quoting_hazard_apostrophe_in_filename"
+    ],
+    "pre_existing": [
+      "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py::TestVerbatimHeadTailAlternativeIsRealAndEquivalent::test_quoting_hazard_apostrophe_in_filename",
+      "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py::TestVerbatimHeadTailAlternativeIsRealAndEquivalent::test_unrecognized_generator_head",
+      "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py::TestVerbatimHeadTailAlternativeIsRealAndEquivalent::test_unrecognized_generator_tail"
+    ],
+    "reverted": [],
+    "passed_alone": [],
+    "passed_at_base": [],
+    "diff_named": [],
+    "not_a_test": [],
+    "own_tree": {"at": "867070b3afe63e4efedd78bfea2881beeba44050", "overlaid": []},
+    "over_budget": false,
+    "pytest_exit_code": 1,
+    "tests_run": 257,
+    "tests_failed": 3,
+    "elapsed_s": 77.07,
+    "budget_s": 540.0,
+    "measured_at": "2026-12-12T00:14:32.273569+00:00",
+    "head_sha": "867070b3afe63e4efedd78bfea2881beeba44050"
+  },
+  "stale_rerun": {
+    "green": false,
+    "failing": [],
+    "detail": "the rerun went over budget",
+    "tests_run": 0,
+    "tests_failed": 0,
+    "writes": [
+      "coordinator_core/bash_guards/_platform_verdict.py",
+      "coordinator_core/bash_guards/block_illegal_filename.py",
+      "coordinator_core/bash_guards/guard_plumbing_and_loops.py",
+      "coordinator_core/bash_guards/tests/test_advisory_session_dedupe.py",
+      "coordinator_core/bash_guards/tests/test_block_illegal_filename_bash_arm.py",
+      "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py",
+      "coordinator_core/bash_guards/tests/test_plumbing_small_one_shot_threshold.py",
+      "coordinator_core/hooks/tests/test_preuse_bash_ordinary_call_zero_bytes.py"
+    ],
+    "started_at": "2026-12-11T23:33:23.236848+00:00",
+    "finished_at": "2026-12-11T23:36:32.061590+00:00",
+    "tests_ran_at": "2026-12-11T23:36:32.061590+00:00"
+  },
+  "evicted": {
+    "coordinator_core/hooks/tests/test_preuse_bash_ordinary_call_zero_bytes.py": {
+      "blob": "737904c7b93b44ca6c9f233afb4a5f5cc3ab5dcf",
+      "head": "737904c7b93b44ca6c9f233afb4a5f5cc3ab5dcf"
+    }
+  },
+  "withheld_own_delta": {
+    "paths": {
+      "coordinator_core/hooks/tests/test_preuse_bash_ordinary_call_zero_bytes.py": {"blob": "737904c7b93b44ca6c9f233afb4a5f5cc3ab5dcf"}
+    },
+    "unlandable": [
+      "coordinator_core/bash_guards/guard_plumbing_and_loops.py",
+      "coordinator_core/bash_guards/tests/test_advisory_session_dedupe.py",
+      "coordinator_core/bash_guards/tests/test_block_illegal_filename_bash_arm.py"
+    ]
+  },
+  "manifest": {
+    "review_declared_paths": [
+      "coordinator_core/bash_guards/guard_plumbing_and_loops.py",
+      "coordinator_core/bash_guards/_platform_verdict.py",
+      "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py",
+      "coordinator_core/bash_guards/tests/test_plumbing_small_one_shot_threshold.py",
+      "coordinator_core/bash_guards/tests/test_advisory_session_dedupe.py",
+      "coordinator_core/bash_guards/block_illegal_filename.py",
+      "coordinator_core/bash_guards/tests/test_block_illegal_filename_bash_arm.py",
+      "coordinator_core/hooks/tests/test_preuse_bash_ordinary_call_zero_bytes.py"
+    ],
+    "test_targets": [
+      "coordinator_core/bash_guards/tests/test_guard_plumbing_and_loops.py",
+      "coordinator_core/bash_guards/tests/test_plumbing_small_one_shot_threshold.py",
+      "coordinator_core/bash_guards/tests/test_advisory_session_dedupe.py",
+      "coordinator_core/bash_guards/tests/test_block_illegal_filename_bash_arm.py",
+      "coordinator_core/hooks/tests/test_preuse_bash_ordinary_call_zero_bytes.py"
+    ],
+    "write_baseline": {
+      "coordinator_core/hooks/tests/test_preuse_bash_ordinary_call_zero_bytes.py": null
+    }
+  },
+  "halt_reason": "ledger-unmet: R1 \"requirement text not in the verify item (read state/warp/ask-20261211T163436-1028da/requirements.md)\": evidence checked: root_read coordinator_core/hooks/preuse_bash_dispatch.py::_handler; evidence block_illegal_filename.py _mask_param_expansions and guard_plumbing_and_loops.py one-line _generic_advisory; new test_preuse_bash_ordinary_call_zero_bytes.py pins 0 bytes. Test leg: 257 run, 3 failed in TestVerbatimHeadTailAlternative, receipt lists them pre_existing.; remaining gap: the verdict named no remaining line (met without a test run after the last edit of its writes: tests_ran_at absent)",
+  "halt_reason_source": "halted.json history entry whose halted field is commit; commit 7c9e307928 lacks the new test",
+  "halt_reason_current": "review prep returned no slices (it failed, refused, or froze nothing); refusing to continue unreviewed. Re-run the review prep, then resume.",
+  "withheld_at_halt": {
+    "coordinator_core/hooks/tests/test_preuse_bash_ordinary_call_zero_bytes.py": "evicted-parked"
+  }
+}

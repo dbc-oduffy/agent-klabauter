@@ -359,3 +359,20 @@ def test_holderless_box_with_a_stale_remote_roster_still_spools_degraded(tmp_pat
                         lambda *a, **k: {"box-x": {"reachable": False, "sessions": [{"session_id": "r", "name": "group-em-1"}]}})
     r = admission_post.post("START", "s1", [os.getpid()], directory=tmp_path)
     assert r["degraded"] is True and r["reason"] == "no_box_holder" and r["spooled"] is True
+
+
+def test_request_start_end_carry_headless_and_render_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _holder(monkeypatch, {"session_id": "gem", "live": True})
+    admission_post.post("REQUEST", "s1", directory=tmp_path, declared_peak_mb=32, headless=False, render_reason="screenshot")
+    admission_post.post("START", "s1", directory=tmp_path, headless=False, render_reason="screenshot")
+    admission_post.post("END", "s1", directory=tmp_path, headless=False, render_reason="screenshot")
+    lines = _lines(tmp_path)
+    assert [line["phase"] for line in lines] == ["REQUEST", "START", "END"]
+    assert all(line["headless"] is False and line["render_reason"] == "screenshot" for line in lines)
+
+
+def test_unset_headless_and_blank_reason_omit_the_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _holder(monkeypatch, {"session_id": "gem", "live": True})
+    admission_post.post("START", "s1", directory=tmp_path, headless=None, render_reason="  ")
+    (line,) = _lines(tmp_path)
+    assert "headless" not in line and "render_reason" not in line

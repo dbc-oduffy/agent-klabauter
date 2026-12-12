@@ -187,10 +187,12 @@ def test_a_landed_run_is_not_halted(tmp_path: Path) -> None:
     assert _marker(tmp_path) is None and _notices(tmp_path) == []
 
 
-def test_unreadable_stage_and_no_record_dir_writes_nothing(tmp_path: Path) -> None:
+def test_unreadable_stage_and_no_record_dir_halts_driver_exited_unstaged(tmp_path: Path) -> None:
     path, record = _fire_record(tmp_path, "x")
     refresh_record(path, record)
-    assert not record_dir(tmp_path, RUN).exists() and _notices(tmp_path) == []
+    marker = _marker(tmp_path)
+    assert marker["status"] == "halted" and marker["halted"] == "driver_exited_unstaged"
+    assert marker["stage_reached"] == "none"
 
 
 def test_a_second_refresh_writes_nothing(tmp_path: Path) -> None:

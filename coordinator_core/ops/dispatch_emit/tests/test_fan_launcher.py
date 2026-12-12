@@ -815,35 +815,6 @@ def test_a_rerun_launcher_never_re_emits_a_refused_baked_reply_and_leaves_an_ok_
     assert calls == [f"{tmp_path.as_posix()}/scratch/warp/ask-r2.workflow.mjs"]
 
 
-def test_the_hook_retries_a_refused_deferred_write_once_before_baking_the_reply(tmp_path, monkeypatch):
-    from coordinator_core.hooks import submit_engine_ask as hook
-
-    child = _children("ask-r1")[0]
-    script = tmp_path / "scratch" / "warp" / "defer.mjs"
-    script.parent.mkdir(parents=True)
-    script.write_text("x", encoding="utf-8")
-    attempts = []
-
-    def flaky(root, params):
-        attempts.append(1)
-        if len(attempts) == 1:
-            raise OSError("transient")
-        return script
-
-    monkeypatch.setattr(hook, "_write_deferred_script", flaky)
-    reply = hook._deferred_child_reply(tmp_path, child, {"ask": True}, "note")
-    assert len(attempts) == 2
-    assert reply["run_id"] == "ask-r1" and reply["path"] == "scratch/warp/defer.mjs" and "error" not in reply
-
-    attempts.clear()
-
-    def broken(root, params):
-        attempts.append(1)
-        raise OSError("disk full")
-
-    monkeypatch.setattr(hook, "_write_deferred_script", broken)
-    assert hook._deferred_child_reply(tmp_path, child, {"ask": True}, "note") == {"error": "note"}
-    assert len(attempts) == 2  # one retry, no loop
 
 
 @pytest.mark.spawns_process

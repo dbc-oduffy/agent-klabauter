@@ -18,7 +18,7 @@ _HOSTS = ["codex", "grok", "agy", "mistral"]
 
 def _touch(path, text):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def _flat_source(base):

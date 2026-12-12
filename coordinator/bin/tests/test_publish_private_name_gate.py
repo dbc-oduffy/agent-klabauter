@@ -49,11 +49,58 @@ def test_default_publish_refuses_a_planted_name_in_a_row_output(tmp_path, monkey
     assert env.names("land_diff") == []
 
 
+def _run_both(env):
+    import contextlib
+    import io
+
+    err, out = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+        rc = env.publish_mod.main(["row-a"])
+    return rc, out.getvalue(), err.getvalue()
+
+
+def test_a_private_name_hit_refuses_landing_and_prints_no_push_or_landed_text(tmp_path, monkeypatch):
+    env = _live_gate_env(tmp_path, monkeypatch, f"see {_NAME} for details\n")
+    head_before = env.publish_mod._git_head(env.repo)
+    rc, out, err = _run_both(env)
+    combined = out + err
+
+    assert rc == 2
+    assert env.names("land_diff") == []
+    assert env.publish_mod._git_head(env.repo) == head_before
+    assert not (env.repo / "sub-a" / "payload.txt").exists()
+    assert "percolate-push" not in combined
+    assert "Next step: this round is committed locally" not in combined
+    assert "To publish" not in combined
+    assert "row-a: PUBLISHED" not in combined
+    assert "row-a: REFUSED" in out
+    assert "rows landed" not in combined
+    assert "no row landed" in combined
+
+
+def test_a_clean_round_still_prints_published_and_the_push_next_step(tmp_path, monkeypatch):
+    env = _live_gate_env(tmp_path, monkeypatch, "published\n")
+    rc, out, err = _run_both(env)
+
+    assert rc == 0, err
+    assert "row-a: PUBLISHED" in out
+    assert "percolate-push row-a" in out + err
+
+
+def test_the_private_name_gate_runs_before_every_other_end_of_run_gate(tmp_path, monkeypatch):
+    env = _q._setup(tmp_path, monkeypatch, True)
+    rc, err = _q._run(env)
+    assert rc == 0, err
+    assert [e[0] for _i, e in env.gate_events()][0] == _GATE
+
+
 def test_default_publish_passes_a_clean_row_output(tmp_path, monkeypatch):
     env = _live_gate_env(tmp_path, monkeypatch, "published\n")
     rc, err = _q._run(env)
     assert rc == 0, err
-    assert "private-name" not in err
+    assert "private-name gate FAILED" not in err
+    assert "private-name hit (" not in err
+    assert "private-name gate could not" not in err
 
 
 def test_the_gate_is_a_round_gate_the_quiesce_suite_counts():

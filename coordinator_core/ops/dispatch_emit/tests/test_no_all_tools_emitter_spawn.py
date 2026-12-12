@@ -167,7 +167,6 @@ def _rendered(tmp_path: Path, monkeypatch) -> dict[str, str]:
         "reverify": _reverify_script(rerun_tests=True),
         "reverify-no-rerun": _reverify_script(rerun_tests=False),
         "rejudge": _rejudge_script(),
-        "deferred-emit": deferred_emit_script.write_deferred_script(root, {"ask": "build it"}).read_text(encoding="utf-8"),
         "fan-launcher": _launcher_script(root),
         "grind": _grind_script(),
         "pipeline-chain": _typed_chain_script(tmp_path),

@@ -401,16 +401,18 @@ def _root_of(repo_root) -> Path:
     return base.parent if base.name == ".git" else base
 
 
-def _indeterminate_runs(base: Path) -> set:
-    """Predecessor run ids a spool entry's `recovery_event` names whose header carries `fire_indeterminate`."""
+def _refire_spool_facts(base: Path) -> tuple:
+    """`(indeterminate, children)` from the spool: predecessor run ids a `recovery_event` entry names whose header
+    carries `fire_indeterminate`, and `{predecessor: child_run_id}` for each such entry whose header names a minted run."""
     from coordinator_core.ask_spool import record as spool
 
     found: set = set()
+    children: dict = {}
     directory = spool.spool_dir(str(base))
     try:
         names = os.listdir(directory)
     except OSError:
-        return found
+        return found, children
     for name in names:
         if not name.endswith((spool.PENDING_SUFFIX, spool.CLAIMED_SUFFIX, spool.MINTED_SUFFIX)):
             continue
@@ -420,9 +422,25 @@ def _indeterminate_runs(base: Path) -> set:
         except (OSError, ValueError, AttributeError):
             continue
         predecessor = args.get("resume_run_id") if header.get("recovery_event") else None
-        if header.get("fire_indeterminate") and isinstance(predecessor, str):
+        if not isinstance(predecessor, str):
+            continue
+        if header.get("fire_indeterminate"):
             found.add(predecessor)
-    return found
+        child = header.get("run_id")
+        if isinstance(child, str) and child != predecessor and safe_id(child):
+            children[predecessor] = child
+    return found, children
+
+
+def _child_fire_cause(base: Path, child: str) -> Optional[str]:
+    """`"child run <id> fire <fire_id> <outcome>"` for the newest fire record naming `child`; None when it has none."""
+    from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
+
+    for _, record in fire_records_for_run(base, child):
+        fire_id, outcome = record.get("fire_id"), record.get("outcome")
+        if isinstance(fire_id, str) and safe_id(fire_id):
+            return f"child run {child} fire {fire_id} exited {outcome if isinstance(outcome, str) and outcome else 'unrecorded'}"
+    return None
 
 
 def _stale_refires(base: Path, state) -> dict:
@@ -455,13 +473,15 @@ def _stale_refires(base: Path, state) -> dict:
         due[run] = (attempt, int(now - queued_at))
     if not due:
         return {}
-    indeterminate = _indeterminate_runs(base)
-    return {
-        run: f"failed-refire: queued auto-refire attempt {attempt} "
-        + ("fire indeterminate" if run in indeterminate else "produced no successor fire id")
-        + f" after {age}s"
-        for run, (attempt, age) in due.items()
-    }
+    indeterminate, children = _refire_spool_facts(base)
+    causes = {}
+    for run, (attempt, age) in due.items():
+        if run in indeterminate:
+            what = "fire indeterminate"
+        else:
+            what = (_child_fire_cause(base, children[run]) if run in children else None) or "produced no successor fire id"
+        causes[run] = f"failed-refire: queued auto-refire attempt {attempt} {what} after {age}s"
+    return causes
 
 
 def paused_runs(root) -> dict:
@@ -488,8 +508,6 @@ def paused_runs(root) -> dict:
             queued.add(run)
         if isinstance(entry.get("status"), dict):
             waits[run] = entry["status"]
-    stale = _stale_refires(base, state)
-    queued -= stale.keys()
     rows = {}
     for pause in open_pauses(base):
         run = pause.run_id
@@ -511,15 +529,6 @@ def paused_runs(root) -> dict:
                 "run_id": run, "halted_at": "", "resume_command": resume_command_for(run),
                 **rows.get(run, {}), **details,
             }
-    for run, cause in stale.items():
-        if run in inactive:
-            continue
-        marker = record_dir(base, run) / halted_run.HALTED_FILE
-        rows[run] = {
-            "run_id": run, "halted_at": "", "resume_command": resume_command_for(run), "owner": "dispatch",
-            "evidence": (marker if marker.exists() else record_dir(base, run)).as_posix(),
-            **rows.get(run, {}), "cause": cause,
-        }
     pauses = sorted(rows.values(), key=lambda row: (row["halted_at"], row["run_id"]))
     return {"exit_code": 0, "applied": False, "count": len(pauses), "pauses": pauses}
 
@@ -656,6 +665,7 @@ def resume_paused(params: dict, root) -> dict:
             f"launch the script at {script} through the headless runner (the fresh-fire route), not the native "
             f"`Workflow(...)` call."
         )
+    halted_run.stamp_resume_requested(record_dir(base, run_id))
     return {**reply, **route}
 
 

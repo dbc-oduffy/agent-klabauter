@@ -1,7 +1,7 @@
 """Move a long-lived box memory guard out of the Claude Code session's process tree and job.
 
 Stdlib plus optional psutil (the `box_memory_host` contract); no `coordinator_core` import.
-`session_parented` asks whether a Claude Code process is an ancestor, `spawn_detached` starts a
+`session_parented` asks whether a Claude Code, Codex, or agy process is an ancestor, `spawn_detached` starts a
 command outside the session's tree and job, `ensure_detached` relaunches a guard through it or
 refuses with exit `CANNOT_DETACH_EXIT`.
 
@@ -27,6 +27,7 @@ _CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 _CLAUDE_IMAGES = frozenset({"claude", "claude.exe"})
 _NODE_IMAGES = frozenset({"node", "node.exe"})
 _AGY_IMAGES = frozenset({"agy", "agy.exe"})
+_CODEX_IMAGES = frozenset({"codex", "codex.exe", "codex.cmd"})
 _MAX_DEPTH = 64
 
 
@@ -68,8 +69,12 @@ def _is_agy(image: str, cmdline) -> bool:
     return Path(image.replace("\\", "/")).name.lower() in _AGY_IMAGES
 
 
+def _is_codex(image: str, cmdline) -> bool:
+    return Path(image.replace("\\", "/")).name.lower() in _CODEX_IMAGES
+
+
 def _is_session(image: str, cmdline) -> bool:
-    return _is_claude(image, cmdline) or _is_agy(image, cmdline)
+    return _is_claude(image, cmdline) or _is_agy(image, cmdline) or _is_codex(image, cmdline)
 
 
 def _win_ancestors_hit(rows, pid: int, cmdline, match=_is_session) -> bool:
@@ -112,7 +117,8 @@ def session_parented(
     *, proc_table=None, platform=None, pid=None, cmdline=None, env=None, match=_is_session, fake=True
 ) -> bool:
     """True when an agent session owns this process: agy env set, or a Claude Code process
-    (claude, or node running claude) or agy process is an ancestor (`match` narrows the image test).
+    (claude, or node running claude), a Codex process, or an agy process is an ancestor
+    (`match` narrows the image test).
 
     Windows walks the ppid chain over one process-table read; elsewhere psutil parents. Any read
     failure returns False: a guard runs inline rather than refuse on doubt.
@@ -135,6 +141,26 @@ def session_parented(
         return False
     except Exception:
         return False
+
+
+def custody_verdict(pid, *, proc_table=None, platform=None, cmdline=None) -> str:
+    """`REFUSED session-child` when a Codex image is an ancestor of `pid`, else `NOT-A-CHILD`.
+
+    A process-table read failure returns `NOT-A-CHILD`.
+    """
+    try:
+        hit = session_parented(
+            proc_table=proc_table,
+            platform=platform,
+            pid=pid,
+            cmdline=cmdline,
+            env={},
+            match=_is_codex,
+            fake=False,
+        )
+    except Exception:
+        return "NOT-A-CHILD"
+    return "REFUSED session-child" if hit else "NOT-A-CHILD"
 
 
 def _swap_pythonw(cmd: list[str]) -> list[str]:
@@ -225,7 +251,7 @@ def ensure_detached(
 ) -> int | None:
     """Return None to run inline, 0 after relaunching detached, or CANNOT_DETACH_EXIT.
 
-    Inline when the marker is set or no Claude Code or agy session owns the process. Otherwise relaunch
+    Inline when the marker is set or no Claude Code, Codex, or agy session owns the process. Otherwise relaunch
     `[sys.executable, script, *argv]` with the marker, print `DETACHED <prog> pid=N log=PATH`,
     and return 0; the caller must exit promptly. A failed strict spawn prints one remedy line.
     """

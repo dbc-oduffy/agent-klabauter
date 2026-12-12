@@ -29,19 +29,10 @@ def _clean_env(monkeypatch, tmp_path):
 
 
 def test_headless_em_note_contains_required_directives():
-    for token in (
-        "never override",
-        "4-turn native sequence",
-        "write_file",
-        "em-submit.json",
-        "omit session_id",
-        "fire_wait",
-        "WaitMsBeforeAsync: 10000",
-        "NotificationTimeoutSeconds: 3600",
-        "commit_sha",
-    ):
+    for token in ("engine_ask.submit", "em-submit.json", "ask_source", "fire_wait"):
         assert token in pretool.HEADLESS_EM_NOTE
     assert "git show --stat" not in pretool.HEADLESS_EM_NOTE
+    assert len(pretool.HEADLESS_EM_NOTE.encode("utf-8")) <= 300
     assert sessionstart.HEADLESS_EM_NOTE == pretool.HEADLESS_EM_NOTE
 
 

@@ -34,6 +34,16 @@ def adopt_call(run_id: str, repo_root) -> str:
     return f"coordinator-invoke {OP_NAME} '{params}'"
 
 
+def resume_call(run_id: str) -> str:
+    """The two-step resume of a halted run holding an emitted script: `dispatch.resume_paused`, then `workflow.fire`."""
+    from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+
+    return (
+        f"{resume_command_for(run_id)}, then coordinator-invoke workflow.fire with script_path from its reply "
+        "and args = its fire_args whole"
+    )
+
+
 def run_dir_of(repo_root: Path, run_id: str) -> Optional[Path]:
     """The existing run dir for `run_id`: state/warp first, then scratch/warp; None when absent or unsafe."""
     if not isinstance(run_id, str) or not safe_id(run_id):
@@ -198,7 +208,7 @@ def adopt_orphaned_run(root: Path, run_id: str, session_id: str, *, dry_run: boo
     """Adopt `run_id` under `session_id` when `orphan_verdict` says orphaned; the handler's body, callable without IPC.
 
     Reply shape as `_handler`. Unless `dry_run`, writes `halted.json` first, then `run-stage.json`."""
-    from coordinator_core.ops.dispatch_emit import halt_refire
+    from coordinator_core.ops.dispatch_emit import halt_refire, halt_resume_build
     from coordinator_core.ops.dispatch_emit.ask_contract import adopt_run_stage_at
     from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
 
@@ -216,11 +226,18 @@ def adopt_orphaned_run(root: Path, run_id: str, session_id: str, *, dry_run: boo
     if not isinstance(sizing_rel, str) or not sizing_rel:
         return {"ok": False, "run_id": run_id, "reason": "no-sizing"}
     halted, stage, plan_rel = _resume_point(root, run_dir)
-    call = f'Workflow({{name: "coordinator:engine-ask", args: {{"sizing": {json.dumps(sizing_rel)}}}}})'
-    next_action = halt_refire.refire_next_action(
-        call=call, run_id=run_id, sizing=sizing_rel, halted=halted, stage=stage,
-        detail=f"Adopted from dead session {verdict['recorded_session']}; resumes at stage {stage}.",
-    )
+    detail = f"Adopted from dead session {verdict['recorded_session']}; resumes at stage {stage}."
+    if (run_dir / halt_resume_build.COMPOSED_SCRIPT_FILE).is_file():
+        next_action = halt_refire.exit_next_action(
+            reason=f"{detail} The run already holds an emitted resume script, so a same-sizing engine-ask "
+            "submit refuses (no unstarted host-emitted root).",
+            route=halt_refire.ROUTE_RESUME, call=resume_call(run_id),
+        )
+    else:
+        call = f'Workflow({{name: "coordinator:engine-ask", args: {{"sizing": {json.dumps(sizing_rel)}}}}})'
+        next_action = halt_refire.refire_next_action(
+            call=call, run_id=run_id, sizing=sizing_rel, halted=halted, stage=stage, detail=detail,
+        )
     adopted_from = [verdict["recorded_session"]] if verdict["recorded_session"] else []
     reply = {
         "ok": True, "run_id": run_id, "adopted_from": adopted_from, "resume_stage": stage,

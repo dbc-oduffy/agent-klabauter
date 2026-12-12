@@ -45,8 +45,8 @@ def _owe(repo, *ids) -> None:
 def test_each_open_leg_is_named_on_every_source(repo, source) -> None:
     _owe(repo, "C1", "C2")
     ctx = _run(repo, source)
-    assert "OWED run1 C1 (em-performed)" in ctx
-    assert "OWED run1 C2 (em-performed)" in ctx
+    assert "OWED LEGS: 2 open" in ctx and "state/owed-legs/" in ctx
+    assert "run1" not in ctx and "em-performed" not in ctx
 
 
 def test_nothing_added_when_none_open(repo) -> None:
@@ -59,8 +59,7 @@ def test_discharged_leg_is_dropped(repo) -> None:
         _plan_text("coded"), encoding="utf-8",
     )
     ctx = _run(repo)
-    assert "run1 C1 " not in ctx
-    assert "OWED run1 C2" in ctx
+    assert "OWED LEGS: 1 open" in ctx
 
 
 def test_no_repo_root_adds_nothing(tmp_path: Path) -> None:
@@ -84,4 +83,5 @@ def test_hundred_rows_read_under_budget(repo) -> None:
 
     timing = in_process_time_ms(_call)
     assert timing["process_time_ms"] < 500.0, timing["process_time_ms"]
-    assert out["text"].count("OWED run1") == 100
+    assert "OWED LEGS: 100 open" in out["text"]
+    assert len(out["text"].encode("utf-8")) <= 300

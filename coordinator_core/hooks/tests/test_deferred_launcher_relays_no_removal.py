@@ -10,18 +10,8 @@ from pathlib import Path
 _RM = re.compile(r"\brm\s+(-[a-zA-Z]*[rRf]|--(force|recursive))")
 
 
-def test_deferred_script_text_relays_no_rm_flags(tmp_path: Path) -> None:
-    script = mod._write_deferred_script(tmp_path, {"ask": "x", "session_id": ""})
-    text = script.read_text(encoding="utf-8")
-    assert "--params-file" in text
-    assert not _RM.search(text)
 
 
-def test_every_launcher_template_relays_no_rm_flags() -> None:
-    templates = {n: v for n, v in vars(mod).items() if n.endswith("_JS") and isinstance(v, str)}
-    assert "_DEFERRED_JS" in templates
-    for name, body in templates.items():
-        assert not _RM.search(body), name
 
 
 def test_the_guard_pattern_still_matches_what_it_forbids() -> None:

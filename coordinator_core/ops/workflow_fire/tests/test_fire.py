@@ -1260,3 +1260,74 @@ def test_headless_owner_liveness_follows_the_driver_birth_rules(extra, live):
     from coordinator_core.ops.workflow_fire import notify
 
     assert notify._headless_owner_live({"pid": os.getpid(), **extra}) is live
+
+
+_UNSTAGED_RUN = "warp-2026-12-11-never-staged-0a1b2c-20261211T000000-aaaaaa"
+
+
+def _unstaged_fire(repo, monkeypatch, **extra):
+    """A fire whose dead driver left a clean terminal envelope and no run-stage; `_commit` is stubbed and no real halt commit spawns."""
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halted_run
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(Path(repo) / "settings"))
+    monkeypatch.setattr(halted_run, "_schedule_resume_build", lambda *_a, **_k: None)
+    commits: list = []
+    monkeypatch.setattr(failed_fire_halt, "_commit", lambda *a, **k: commits.append(a[1]) or {"committed": True, "sha": "abc"})
+    monkeypatch.setattr(fire, "_pid_alive", lambda pid: False)
+    log = Path(repo) / "fire.log"
+    log.write_text(_CLEAN_ENVELOPE, encoding="utf-8")
+    record = {"fire_id": "u" * 32, "state": "running", "pid": 999999, "execution_started": True, "log_path": str(log),
+              "repo_root": str(repo), "run_id": _UNSTAGED_RUN, "script_path": str(Path(repo) / "s.mjs"), "sha256": "x",
+              "reserved_at": 1.0, "started_at": 1.0, "caller_session_id": "caller-session-1", **extra}
+    fire._write_record(fire._record_path(fire._registry_dir(str(repo)), record["fire_id"]), record)
+    return record, commits
+
+
+def test_never_staged_clean_exit_refreshed_twice_writes_one_unstaged_halt(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halt_refire, halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    record, commits = _unstaged_fire(repo, monkeypatch)
+    first = fire.fire_status(record["fire_id"], cwd=str(repo))
+    failed_fire_halt.join_commits()
+    marker_path = record_dir(Path(repo), _UNSTAGED_RUN) / halted_run.HALTED_FILE
+    written = marker_path.read_bytes()
+    second = fire.fire_status(record["fire_id"], cwd=str(repo))
+    failed_fire_halt.join_commits()
+
+    marker = json.loads(written)
+    assert marker["halted"] == "driver_exited_unstaged" and marker["stage_reached"] == "none"
+    assert marker["owner_session"] == "caller-session-1" and marker["exit_receipt"]["fire_id"] == record["fire_id"]
+    assert marker.get("sizing_rel") or marker["sizing_rel_absent_reason"]
+    assert halt_refire.is_exit_next_action(marker["next_action"]) or halt_refire.is_refire_next_action(marker["next_action"])
+    assert first["outcome"] == second["outcome"] == "not_landed"
+    assert first["unlanded_halt"]["runs"] == [_UNSTAGED_RUN] == second["unlanded_halt"]["runs"]
+    assert second["unlanded_halt"]["at"] == first["unlanded_halt"]["at"]
+    assert marker_path.read_bytes() == written
+    assert commits == [_UNSTAGED_RUN]
+
+
+def test_a_failed_driver_envelope_still_halts_run_failed_not_unstaged(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    record, _commits = _unstaged_fire(repo, monkeypatch)
+    Path(record["log_path"]).write_text('{"is_error":true,"subtype":"error_during_execution","type":"result"}\n', encoding="utf-8")
+    refreshed = fire.fire_status(record["fire_id"], cwd=str(repo))
+    failed_fire_halt.join_commits()
+    marker = halted_run._read(record_dir(Path(repo), _UNSTAGED_RUN))
+    assert refreshed["outcome"] == "failed"
+    assert marker is None or marker["halted"] != "driver_exited_unstaged"
+
+
+def test_a_headless_fire_never_classifies_not_landed_so_it_takes_no_unstaged_halt(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    record, commits = _unstaged_fire(repo, monkeypatch, executor="headless", state="exited", exit_code=0,
+                                     outcome="clean", outcome_basis="headless workflow returned and terminal action accepted",
+                                     _annotation_version=fire._ANNOTATION_VERSION)
+    refreshed = fire.fire_status(record["fire_id"], cwd=str(repo))
+    failed_fire_halt.join_commits()
+    assert refreshed["outcome"] == "clean" and "unlanded_halt" not in refreshed
+    assert halted_run._read(record_dir(Path(repo), _UNSTAGED_RUN)) is None and commits == []

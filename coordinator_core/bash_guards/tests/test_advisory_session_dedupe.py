@@ -366,11 +366,11 @@ class TestRealBuilderRoundTrip:
         payload = {"session_id": "round-trip-sess"}
         env_a = _em_generic_advisory(
             "for-loop", "for f in *.py; do wc -l $f; done", "a single in-process pass",
-            "python3 -c '...'", payload,
+            "python3 -c '...'",
         )
         env_b = _em_generic_advisory(
             "for-loop", "for f in *.txt; do cat $f; done", "a single in-process pass",
-            "python3 -c '...'", payload,
+            "python3 -c '...'",
         )
 
         key_a = _advisory_dedupe.advisory_dedupe_key("guard-plumbing-and-loops", env_a)
@@ -383,11 +383,11 @@ class TestRealBuilderRoundTrip:
         payload = {"session_id": "round-trip-sess"}
         env_for_loop = _em_generic_advisory(
             "for-loop", "for f in *.py; do wc -l $f; done", "a single in-process pass",
-            "python3 -c '...'", payload,
+            "python3 -c '...'",
         )
         env_while_read = _em_generic_advisory(
             "while-read-loop", "while read -r line; do echo $line; done < f",
-            "a single in-process pass", "python3 -c '...'", payload,
+            "a single in-process pass", "python3 -c '...'",
         )
 
         key_for_loop = _advisory_dedupe.advisory_dedupe_key("guard-plumbing-and-loops", env_for_loop)
@@ -756,3 +756,74 @@ class TestGateOncePerSession:
 
         assert first == _ADVISORY_ENVELOPE
         assert "additionalContext" not in second.get("hookSpecificOutput", {})
+
+
+class TestSpawnAdvisoryIsOneLineOncePerSession:
+    """The real plumbing guard through the real dispatcher: a misbehaving loop advises on
+    one line, a second same-kind firing in the session carries no text."""
+
+    _LOOP_A = "for f in *.txt; do rm $f; done"
+    _LOOP_B = "for f in *.log; do wc -l $f; done"
+
+    def _run(self, cmd: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_id: str) -> dict:
+        import json
+
+        monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
+        return dispatch.evaluate_payload_json(
+            json.dumps(_payload(cmd, session_id=session_id, cwd=str(tmp_path)))
+        )
+
+    def test_first_fire_is_one_line_second_fire_is_zero_bytes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first = self._run(self._LOOP_A, tmp_path, monkeypatch, "sess-oneline")
+        ctx = first["hookSpecificOutput"]["additionalContext"]
+        assert "BASH-SPAWN ADVISORY" in ctx
+        assert len(ctx.strip().splitlines()) == 1
+
+        second = self._run(self._LOOP_B, tmp_path, monkeypatch, "sess-oneline")
+        assert second.get("hookSpecificOutput", {}).get("additionalContext", "") == ""
+
+    def test_a_new_session_hears_the_advisory_again(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        self._run(self._LOOP_A, tmp_path, monkeypatch, "sess-one")
+        again = self._run(self._LOOP_A, tmp_path, monkeypatch, "sess-two")
+        assert "BASH-SPAWN ADVISORY" in again["hookSpecificOutput"]["additionalContext"]
+
+
+class TestEquivalentRewriteIsSilentAndGrepAdvisesOnce:
+    """N4: --no-optional-locks is equivalent, so it emits 0 bytes. A grep rewrite
+    changes what runs, so it emits one line on the first fire and nothing on the second."""
+
+    def _run(self, cmd: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, session_id: str) -> dict:
+        import json
+
+        monkeypatch.setattr(dispatch, "_resolve_gitdir_for_dedupe", lambda cwd: tmp_path)
+        return dispatch.evaluate_payload_json(
+            json.dumps(_payload(cmd, session_id=session_id, cwd=str(tmp_path)))
+        )
+
+    def test_git_status_short_emits_zero_advisory_bytes(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        out = self._run("git status --short", tmp_path, monkeypatch, "sess-git-silent")
+        hso = out["hookSpecificOutput"]
+        assert hso.get("additionalContext", "") == ""
+        assert "--no-optional-locks" in hso["updatedInput"]["command"]
+        again = self._run("git diff", tmp_path, monkeypatch, "sess-git-silent")
+        assert again["hookSpecificOutput"].get("additionalContext", "") == ""
+        assert "--no-optional-locks" in again["hookSpecificOutput"]["updatedInput"]["command"]
+
+    def test_grep_shape_advises_one_line_once_per_session(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        first = self._run("grep -rn foo src", tmp_path, monkeypatch, "sess-grep-once")
+        ctx = first["hookSpecificOutput"]["additionalContext"]
+        assert ctx == (
+            "Auto-rewritten: 'grep' via Bash uses Python re; "
+            "GNU and BSD grep differ on anchored alternation."
+        )
+        assert "\n" not in ctx
+        assert "override keys" not in ctx
+        assert len(ctx.encode()) < 160
+        second = self._run("grep -rn bar src", tmp_path, monkeypatch, "sess-grep-once")
+        assert second.get("hookSpecificOutput", {}).get("additionalContext", "") == ""

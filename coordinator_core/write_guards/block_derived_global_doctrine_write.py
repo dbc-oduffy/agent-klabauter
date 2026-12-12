@@ -3,8 +3,9 @@ guard for a direct write to the DERIVED live global-doctrine copy
 (``~/.claude/CLAUDE.md``).
 
 Purpose (the failure this closes): of the four ``CLAUDE.md``-class surfaces,
-global doctrine is AUTHORED at ``global-doctrine/CLAUDE.md`` in the coordinator-content-repo
-repo; ``coordinator/hooks/scripts/derive-global-doctrine-live-copy.py`` (a
+global doctrine is AUTHORED at ``global-doctrine/AGENTS.md`` (legacy
+``CLAUDE.md`` while AGENTS.md is absent) in the coordinator-content-repo repo; files directly
+under ``<settings_home()>/global-doctrine/`` are the derived live copy; ``coordinator/hooks/scripts/derive-global-doctrine-live-copy.py`` (a
 PostToolUse hook, coordinator-content-repo repo) re-derives ``~/.claude/CLAUDE.md`` from it
 on every matching write to the authoring copy. There is no ``--plugin-dir``-
 style live resolution for the derived copy the way there is for
@@ -210,9 +211,24 @@ def _derived_rules_dirs() -> List[str]:
     return list(dict.fromkeys(dirs))
 
 
+_LIVE_SURFACE_PREFIX = "live/"
+
+
+def _live_copy_dir() -> Optional[str]:
+    """Normalized ``<settings_home()>/global-doctrine/`` prefix (trailing slash), the
+    refreshed live copy the host slots render from; None when the settings home is unresolvable."""
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        return _normalize(str(settings_home()).rstrip("/\\") + "/global-doctrine/")
+    except Exception:
+        return None
+
+
 def _derived_surface(file_path: str) -> Optional[str]:
-    """Authoring-relative name of the derived surface ``file_path`` is, else
-    ``None``: ``CLAUDE.md`` or ``rules/<file>.md`` (direct children only)."""
+    """Name of the derived surface ``file_path`` is, else ``None``: ``CLAUDE.md``,
+    ``rules/<file>.md`` (direct children of the live rules dir), or
+    ``live/<file>.md`` (direct children of ``<settings_home()>/global-doctrine/``)."""
     if not file_path:
         return None
 
@@ -225,6 +241,11 @@ def _derived_surface(file_path: str) -> Optional[str]:
     normalized = _normalize(expanded)
     if normalized in _derived_live_target_suffixes():
         return "CLAUDE.md"
+    live_dir = _live_copy_dir()
+    if live_dir and normalized.startswith(live_dir):
+        name = normalized[len(live_dir):]
+        if name.endswith(".md") and "/" not in name and name != ".md":
+            return _LIVE_SURFACE_PREFIX + expanded.replace("\\", "/").rsplit("/", 1)[-1]
     for prefix in _derived_rules_dirs():
         if normalized.startswith(prefix):
             name = normalized[len(prefix):]
@@ -235,17 +256,35 @@ def _derived_surface(file_path: str) -> Optional[str]:
 
 
 def _is_derived_live_copy(file_path: str) -> bool:
-    """The derived ``CLAUDE.md`` only; ``edit_admitted`` in
-    ``guard_doctrine_surface_edits`` relies on live ``rules/`` files being
+    """The derived ``CLAUDE.md`` or a file directly under the settings-home live copy;
+    ``edit_admitted`` in ``guard_doctrine_surface_edits`` relies on live ``rules/`` files being
     admitted for its own gate."""
-    return _derived_surface(file_path) == "CLAUDE.md"
+    surface = _derived_surface(file_path)
+    return surface == "CLAUDE.md" or (surface is not None and surface.startswith(_LIVE_SURFACE_PREFIX))
+
+
+def _authoring_name(root: Optional[str]) -> str:
+    """The doctrine source file name under ``<root>/global-doctrine``: AGENTS.md first, legacy
+    CLAUDE.md when only that exists, AGENTS.md when neither is readable."""
+    if root:
+        try:
+            from pathlib import Path
+
+            from coordinator_core.install.host_doctrine_slots import doctrine_source_file
+
+            found = doctrine_source_file(Path(root) / "global-doctrine")
+            if found is not None:
+                return found.name
+        except Exception:
+            pass
+    return "AGENTS.md"
 
 
 def _authoring_path() -> Optional[str]:
     root = registry_get("repos.content_root")
     if not root:
         return None
-    return root.replace("\\", "/").rstrip("/") + "/global-doctrine/CLAUDE.md"
+    return root.replace("\\", "/").rstrip("/") + "/global-doctrine/" + _authoring_name(root)
 
 
 def _is_dev_install() -> bool:
@@ -263,7 +302,7 @@ def _deny_reason(payload: Optional[Dict[str, Any]] = None) -> str:
     _note = operator_override_note(_OVERRIDE_ENV_VAR, payload=payload)
     return (
         "BLOCKED: derived copy; edits are overwritten, no error.\n"
-        "Edit instead: `<repos.content_root>/global-doctrine/CLAUDE.md`"
+        f"Edit instead: `<repos.content_root>/global-doctrine/{_authoring_name(registry_get('repos.content_root'))}`"
         + ("\n\n" + _note if _note else "")
     )
 
@@ -288,7 +327,9 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         return None
 
     what = "The derived global-doctrine copy is re-derived from its authoring copy, so this edit may be overwritten."
-    if surface != "CLAUDE.md":
+    if surface == "CLAUDE.md" or surface.startswith(_LIVE_SURFACE_PREFIX):
+        what += f" Author it at global-doctrine/{_authoring_name(registry_get('repos.content_root'))}."
+    else:
         what += f" Author it at global-doctrine/{surface}."
 
     denial = {

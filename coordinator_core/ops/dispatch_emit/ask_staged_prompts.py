@@ -16,6 +16,7 @@ import hashlib
 import re
 from typing import Callable
 
+from coordinator_core.ops.dispatch_emit.land_run_contract import OP_NAME as LAND_RUN_OP
 from coordinator_core.ops.dispatch_emit.prompt_fragments import _scan, _scan_literals, string_end
 from coordinator_core.ops.workflow_fire.worker_preamble import bind_engine_commands, needs_binding
 from coordinator_core.ops.workflow_scaffold import _js_string_literal
@@ -134,6 +135,17 @@ def _last_sentence_start(text: str) -> int:
         return line_start
     cut = text.rfind(_SENTENCE_BOUNDARY, line_start)
     return line_start if cut < 0 else cut + len(_SENTENCE_BOUNDARY)
+
+
+_LAND_RUN_COMMAND = re.compile(rf"^coordinator-invoke {re.escape(LAND_RUN_OP)} --params-file ", re.M)
+
+
+def _before_land_run_command(text: str, lead: int, tail: int) -> int:
+    """``tail`` cut back to the start of the line holding the land_run command, so the command and what follows
+    it stay inline beside the params carrier instead of moving into a staged file; ``tail`` when the command
+    is not in ``text[lead:tail]``."""
+    m = _LAND_RUN_COMMAND.search(text, lead, tail)
+    return tail if m is None else m.start()
 
 
 def _literal_runs(js: str, literals: list[tuple[int, int]] | None = None) -> list[list[tuple[int, int]]]:
@@ -372,6 +384,7 @@ def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_S
         if not is_prompt_prose(text):
             continue
         lead, tail = _code_span_edges(js, run, text)
+        tail = _before_land_run_command(text, lead, tail)
         if lead == 0 and js[max(0, run[0][0] - len(_JOIN)) : run[0][0]] == _JOIN:
             lead = len(text[:tail]) - len(text[:tail].lstrip())
         body = text[lead:tail]
@@ -402,6 +415,7 @@ def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_S
                 tail = max(lead, tail)
             elif b < te - 1 and not text.endswith("\n") and "\n" in text:
                 tail = text.rfind("\n") + 1
+            tail = _before_land_run_command(text, lead, tail)
             if lead == 0 and a > ts + 1:
                 lead = len(text[:tail]) - len(text[:tail].lstrip())
             body = text[lead:tail]

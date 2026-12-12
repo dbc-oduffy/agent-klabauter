@@ -358,6 +358,15 @@ def test_rules_written_at_table_path_and_unknown_surface_reported(plugin, tmp_pa
     assert json.loads((out / "UNMAPPED.json").read_text(encoding="utf-8"))["unmapped"] == report["unmapped"]
 
 
+@pytest.mark.parametrize("host", ["codex", "grok"])
+def test_empty_host_rules_item_names_agents_md_when_it_is_the_source(plugin, tmp_path: Path, host) -> None:
+    doctrine = plugin.parent / "global-doctrine"
+    (doctrine / "CLAUDE.md").unlink()
+    (doctrine / "AGENTS.md").write_bytes(b"# doctrine\r\n")
+    report = gen.generate(plugin, tmp_path / "out", host)
+    assert {u["source"] for u in report["unmapped"] if u["kind"] == "rules"} == {"global-doctrine/AGENTS.md"}
+
+
 def test_oversize_skill_is_reported_and_not_written(plugin, tmp_path: Path) -> None:
     (plugin / "skills" / "big").mkdir()
     (plugin / "skills" / "big" / "SKILL.md").write_bytes(b"---\nname: big\n---\n" + b"x" * 24001)

@@ -1,9 +1,11 @@
 """coordinator_core.hooks.derive_global_doctrine_live_copy — PostToolUse
 (Write|Edit|MultiEdit|Bash|PowerShell) AND SessionStart op: re-derive the live global
-CLAUDE.md copy, the live `~/.claude/rules/*.md` mirror, AND the in-plugin
+`~/.claude/CLAUDE.md` copy, the live `~/.claude/rules/*.md` mirror, AND the in-plugin
 published copy under `coordinator/templates/global-doctrine/`, whenever
 their TRACKED sources (in the coordinator-claude doctrine-plane repo) may
-have changed.
+have changed. The tracked doctrine source is `global-doctrine/AGENTS.md`
+(legacy `CLAUDE.md` only when AGENTS.md is absent); the published copy keeps
+the source's own name and the retired templates `CLAUDE.md` is never written.
 
 Arrival note (W4-C5, `docs/plans/2026-09-18-doe-holds-no-scripts.md`): ported
 from coordinator-content-repo `coordinator/hooks/scripts/derive-global-doctrine-live-copy.py`
@@ -105,8 +107,28 @@ def _resolve_doctrine_repo_root() -> Optional[Path]:
     return None
 
 
-def _tracked_path(repo_root: Path) -> Path:
-    return repo_root / "global-doctrine" / "CLAUDE.md"
+def _tracked_dir(repo_root: Path) -> Path:
+    return repo_root / "global-doctrine"
+
+
+def _tracked_path(repo_root: Path) -> Optional[Path]:
+    """The tracked doctrine source file (AGENTS.md first, legacy CLAUDE.md), or None when neither exists."""
+    from coordinator_core.install.host_doctrine_slots import doctrine_source_file
+
+    return doctrine_source_file(_tracked_dir(repo_root))
+
+
+def _is_tracked_source_name(path: Path, repo_root: Path) -> bool:
+    """True when `path` is `global-doctrine/<a source name>`, whichever name exists on disk."""
+    try:
+        base = _tracked_dir(repo_root).resolve()
+    except Exception:
+        base = _tracked_dir(repo_root)
+    if path.parent != base:
+        return False
+    from coordinator_core.install.host_doctrine_slots import SOURCE_NAMES
+
+    return path.name in SOURCE_NAMES
 
 
 def _live_path() -> Path:
@@ -127,8 +149,8 @@ def _display_path(path: Path, repo_root: Optional[Path] = None) -> str:
     return str(path)
 
 
-def _published_path(repo_root: Path) -> Path:
-    return repo_root / "coordinator" / "templates" / "global-doctrine" / "CLAUDE.md"
+def _published_path(repo_root: Path, tracked: Path) -> Path:
+    return repo_root / "coordinator" / "templates" / "global-doctrine" / tracked.name
 
 
 def _published_rules_dir(repo_root: Path) -> Path:
@@ -353,9 +375,9 @@ def evaluate(payload: dict) -> "Optional[Message]":
         if prune_failed:
             notes.append(f"could not delete retired rules {', '.join(prune_failed)}")
         tracked = _tracked_path(repo_root)
-        if tracked.is_file():
+        if tracked is not None:
             _derive_live_copy(tracked, _live_path(), notes)
-            _derive_live_copy(tracked, _published_path(repo_root), notes, repo_root)
+            _derive_live_copy(tracked, _published_path(repo_root, tracked), notes, repo_root)
         for rules_tracked in _tracked_rules_files(repo_root):
             rules_live = _live_rules_dir() / rules_tracked.name
             _derive_live_copy(rules_tracked, rules_live, notes)
@@ -372,15 +394,11 @@ def evaluate(payload: dict) -> "Optional[Message]":
         except Exception:
             return None
 
-        tracked = _tracked_path(repo_root)
-        try:
-            tracked_resolved = tracked.resolve()
-        except Exception:
-            tracked_resolved = tracked
-
-        if resolved == tracked_resolved:
-            _derive_live_copy(tracked, _live_path(), notes)
-            _derive_live_copy(tracked, _published_path(repo_root), notes, repo_root)
+        if _is_tracked_source_name(resolved, repo_root):
+            tracked = _tracked_path(repo_root)
+            if tracked is not None:
+                _derive_live_copy(tracked, _live_path(), notes)
+                _derive_live_copy(tracked, _published_path(repo_root, tracked), notes, repo_root)
         else:
             rules_dir = _tracked_rules_dir(repo_root)
             try:

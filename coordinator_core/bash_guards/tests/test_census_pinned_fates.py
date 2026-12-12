@@ -116,10 +116,16 @@ def test_ff_only_pull_of_a_non_mirror_peer_still_routes(repos, monkeypatch: pyte
     assert _bump(repos, f"git -C {_posix(repos['foreign'])} pull --ff-only origin candidate") is not None
 
 
-def test_bump_guard_never_denies_at_any_level() -> None:
-    assert deny_registry.guard_deny_class("bump-foreign-repo-write") is None
+def test_foreign_repo_bump_guard_is_cross_repo_and_its_deny_survives_the_level() -> None:
+    assert deny_registry.guard_deny_class("bump-foreign-repo-write") == "cross-repo"
     envelope = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
-    assert not _denies(machine_profile.apply_guard_level("bump-foreign-repo-write", envelope))
+    assert _denies(machine_profile.apply_guard_level("bump-foreign-repo-write", envelope))
+
+
+def test_outside_repo_bump_guard_never_denies_at_any_level() -> None:
+    assert deny_registry.guard_deny_class("bump-outside-repo-write") is None
+    envelope = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+    assert not _denies(machine_profile.apply_guard_level("bump-outside-repo-write", envelope))
 
 
 # --- remote delete, variable-held pytest paths: shapes, not irreversible acts ----------------------

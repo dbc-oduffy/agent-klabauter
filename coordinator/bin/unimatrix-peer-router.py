@@ -3048,7 +3048,7 @@ class Router:
             box["last_send_at"] = now
             held = sorted(box["held"], key=lambda m: m["received"])
             if not held:
-                break
+                continue
             box["held"] = []
             for m in held:
                 if "flushed" in m:
@@ -3056,6 +3056,8 @@ class Router:
                 self.log("HANDED-ON-SEND", name, m["id"], f"latency_s={now - m['received']:.1f}")
             ids = [m["id"] for m in held]
             self._handed.update({m["id"]: (name, m) for m in held})
+            for stale in list(self._handed)[:-BOX_HISTORY_BOUND]:
+                del self._handed[stale]
             self._journal_codex(name, ids, "injected", {i: {"outcome": HANDED_ON_SEND} for i in ids})
             box.pop("aged_while_sending", None)
             box.pop("aged_while_sending_at", None)
@@ -3087,6 +3089,10 @@ class Router:
                 gone = self.undelivered.pop(i)
                 if not gone["reported"]:
                     self.log("UNDELIVERED-EVICTED", gone["to"], i, f"from={sender}")
+        for i in list(self.undelivered)[:max(0, len(self.undelivered) - UNDELIVERED_BOUND * 8)]:
+            gone = self.undelivered.pop(i)
+            if not gone["reported"]:
+                self.log("UNDELIVERED-EVICTED", gone["to"], i, f"from={gone['sender']}")
 
     async def _resend(self, req) -> dict:
         """Op resend: re-enter `turn()` once with the kept text of an undelivered id; refuses an unknown or already re-sent id, a `from` that is not its original sender, and an id whose echo landed."""
@@ -3698,10 +3704,13 @@ class Router:
         return out
 
     def codex_pending(self, peer) -> dict:
-        """What the Codex peer's outbox holds: messages queued or held and not yet echoed, the oldest's age, failures."""
+        """What the Codex peer's outbox holds: messages queued or held and not yet echoed, the oldest's age, failures.
+
+        invariant: a message already handed to the peer (an echoed inflight item, a held message whose `flushed` is set) is never counted."""
         box = self.outbox.get(peer) or {}
         inflight = box.get("inflight")
-        msgs = (inflight["msgs"] if inflight else []) + box.get("held", [])
+        held = [m for m in box.get("held", []) if not ("flushed" in m and m["flushed"].is_set())]
+        msgs = (inflight["msgs"] if inflight and not inflight["echoed"] else []) + held
         oldest = min((m["received"] for m in msgs), default=None)
         out = {"pending": len(msgs), "oldest_age_s": round(time.time() - oldest, 1) if oldest else 0.0,
                "failed": list(box.get("failed", []))}
@@ -3713,7 +3722,7 @@ class Router:
         if box.get("aged_while_sending") and fresh and box.get("last_send_at"):
             out["aged_while_sending"] = {"ids": list(box["aged_while_sending"]),
                                          "last_send_age_s": round(time.time() - box["last_send_at"], 1)}
-        bounds = [m["deliver_by"] for m in box.get("held", []) if "deliver_by" in m]
+        bounds = [m["deliver_by"] for m in held if "deliver_by" in m]
         if bounds:
             by = max(bounds)
             out["deliver_by"] = by
@@ -4880,13 +4889,15 @@ class Router:
         the name), and `unimatrixProjectedAlias` when the minted name came from the memo. `record` first remembers
         each derived row's name so a later retitle maps back. invariant: the registry file's `name` is never written."""
         contract = _contract()
-        memo = contract.record_minted(self.state_dir, [r for r in rows if not any(r.get(k) for k in _MIRROR_MARKERS)]) if record else None
+        roster = _roster()
+        memo = (contract.record_minted(self.state_dir, [r for r in rows if not any(r.get(k) for k in _MIRROR_MARKERS)
+                                                        and not roster.claude_worker(r)]) if record else None)
         if not any(_is_retitled_claude(r) for r in rows):
             return rows
         memo = contract.read_minted_memo(self.state_dir) if memo is None else memo
         out = []
         for row in rows:
-            if _is_retitled_claude(row):
+            if _is_retitled_claude(row) and not roster.claude_worker(row):
                 minted = contract.minted_name(row, memo)
                 if minted and minted != row.get("name"):
                     projected = contract.minted_name(row)

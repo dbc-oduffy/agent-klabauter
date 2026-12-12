@@ -443,9 +443,13 @@ def test_roadmap_no_ready_halt_appends_pulled_reasons(repo):
     assert "for (const p of (_pb?.pulled ?? [])) _pulled.push(p);" in script
     assert script.index("_pulled.push") < script.index("plan-blitz reported no ready plan")
     assert "'plan-blitz reported no ready plan' + (_pulled ?? [])" in script
+    assert "const _errored = [];" in script
+    assert "for (const e of (_pb?.errored ?? [])) _errored.push(e);" in script
+    assert script.index("_errored.push") < script.index("plan-blitz reported no ready plan")
+    assert "(_errored ?? []).filter((e) => e)" in script
 
 
-def _eval_no_ready(pulled_json: str) -> str:
+def _eval_no_ready(pulled_json: str, errored_json: str = "[]") -> str:
     import shutil
 
     from coordinator_core.ops.dispatch_emit.ask_roadmap import roadmap_stage_lines
@@ -459,10 +463,23 @@ def _eval_no_ready(pulled_json: str) -> str:
     line = next(ln for ln in lines if "!_ready.length" in ln)
     expr = line.split("reason: ", 1)[1].split(", sizing: _sizingRel", 1)[0]
     done = subprocess.run(
-        [node, "-"], input=f"const _pulled = {pulled_json}; process.stdout.write({expr});",
+        [node, "-"],
+        input=f"const _pulled = {pulled_json}; const _errored = {errored_json}; process.stdout.write({expr});",
         capture_output=True, text=True, check=True, timeout=30, **no_console_creationflags(),
     )
     return done.stdout
+
+
+@pytest.mark.cadence
+@pytest.mark.spawns_process
+def test_roadmap_no_ready_halt_names_an_errored_readiness_op():
+    errored = json.dumps(
+        [{"opError": "Not run. The guard refused...\nmore", "opErrorStage": "review-host", "readinessAttempts": 2}]
+    )
+    assert _eval_no_ready("[]", errored) == (
+        "plan-blitz reported no ready plan: plan.readiness_verdict errored after 2 attempt(s) (review-host):"
+        " Not run. The guard refused...; dispatch.ask_stage did not run"
+    )
 
 
 @pytest.mark.cadence

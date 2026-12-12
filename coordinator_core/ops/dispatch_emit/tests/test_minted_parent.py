@@ -338,6 +338,12 @@ def test_a_hook_minted_run_is_noticed_at_601s_halted_past_1800s_and_closed_by_th
     halted_run.write_halt_marker(record_dir(repo, rid), halted=ABANDONED_AT_MINTED, sizing_rel=None)
     mp.reap_orphans(repo, later)
     marker = halted_run._read(record_dir(repo, rid))
+    assert marker is not None and marker["status"] == "halted"
+    child = record_dir(repo, "warp-resume-" + rid)
+    child.mkdir(parents=True)
+    (child / "run.json").write_text(json.dumps({"resumed_from": rid}), encoding="utf-8")
+    mp.reap_orphans(repo, later)
+    marker = halted_run._read(record_dir(repo, rid))
     assert marker is not None and marker["status"] == "closed"
     assert _notices(repo) == []
 

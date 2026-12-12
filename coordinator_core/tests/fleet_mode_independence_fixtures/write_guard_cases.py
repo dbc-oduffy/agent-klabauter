@@ -85,6 +85,19 @@ FIXTURES[_WG + "block_goals_log_hand_write"] = _fixtures(
     allow=[_case(lambda r, mp: _payload("Write", r / "state/goals.md", r, content="x"), _OV_GOALS)],
 )
 
+# --- refuse_session_child_running_custody ---
+def _refuse_running_custody(r: Path, mp: pytest.MonkeyPatch, *, force: bool) -> dict:
+    if force:
+        mp.setenv("COORDINATOR_CUSTODY_FORCE_REFUSED", "1")
+    text = "job is running\n" if force else "---\ndetached_job_pids: [2147483647]\n---\njob is running\n"
+    return _payload("Write", r / "state/handoffs/running.md", r, content=text)
+
+
+FIXTURES[_WG + "refuse_session_child_running_custody"] = _fixtures(
+    deny=[lambda r, mp: _refuse_running_custody(r, mp, force=True)],
+    allow=[lambda r, mp: _refuse_running_custody(r, mp, force=False)],
+)
+
 # --- block_hand_authored_handoff_creation ---
 _OV_HANDOFF = "COORDINATOR_OVERRIDE_HAND_HANDOFF_WRITE"
 FIXTURES[_WG + "block_hand_authored_handoff_creation"] = _fixtures(

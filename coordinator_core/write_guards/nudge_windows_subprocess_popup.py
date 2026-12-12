@@ -442,13 +442,12 @@ def _strip_triple_quoted_strings(content: str) -> str:
 #: cue-window block so it stays an exempt command span, not authored prose
 #: — naming the create-then-hide caveat and pointing back at the primitive
 #: as the preferred route.
-_REASON = """OFFER: this console-subprocess call pops a window under headless Windows Bash. Use instead:
-  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
-  no_console_creationflags()
-  .ps1: -WindowStyle Hidden is create-then-hide, may still flash; no reliable
-  PowerShell suppression exists -- prefer spawning via the primitive above.
-
-Escape: `# popup-intentional-last-resort` or `# popup-safe-env-suppressed`."""
+_REASON = (
+    "OFFER: this console-subprocess call pops a window under headless Windows Bash. "
+    'Use instead: creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) or '
+    "no_console_creationflags(); .ps1: -WindowStyle Hidden. "
+    "Escape: `# popup-intentional-last-resort`."
+)
 
 
 def _extract_file_path(payload: Dict[str, Any]) -> str:

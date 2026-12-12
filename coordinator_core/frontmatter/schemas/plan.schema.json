@@ -1369,7 +1369,20 @@
               "type": "string",
               "minLength": 1
             },
-            "description": "Seams this part writes; one no part consumes is reported, never refused."
+            "description": "Seams this part writes; on a plan created on or after 2026-12-12 one no other part consumes (and not listed in `produced_for_external`) is refused with `unconsumed-produces`."
+          },
+          "produced_for_external": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "description": "Entries in `produces` read by a consumer outside this plan's parts; exempt from `unconsumed-produces`."
+          },
+          "consumer_test": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Repo-relative test file of a part that consumes another part's `produces`; it must exist and name the consumed entry, else the engine refuses with `consumer-test-missing`."
           }
         },
         "allOf": [

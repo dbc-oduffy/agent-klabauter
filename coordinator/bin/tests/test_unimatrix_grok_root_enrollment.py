@@ -60,7 +60,7 @@ def test_worker_wrapper_runs_grok_without_a_listener_or_peer_state(tmp_path, mon
         pid = os.getpid()
         def wait(self):
             return 7
-    monkeypatch.setattr(subprocess, "Popen", lambda argv: calls.append(argv) or Child())
+    monkeypatch.setattr(subprocess, "Popen", lambda argv, **kw: calls.append(argv) or Child())
     assert wrapper.run_interactive([]) == 7 and len(calls) == 1
     assert grok.record_launch(tmp_path, '{"session_id":"worker"}', str(tmp_path)) is None
     assert list(tmp_path.iterdir()) == []

@@ -152,7 +152,7 @@ def test_reach_budget_with_no_run_minted_spools_and_the_late_emit_mints_nothing(
     assert not list((repo / "state" / "warp").glob("*/run-stage.json"))
 
 
-def test_refire_of_a_halted_run_that_outruns_the_budget_is_refused_not_spooled(tmp_path, monkeypatch):
+def test_refire_of_a_halted_run_that_outruns_the_budget_cold_fires_not_spooled(tmp_path, monkeypatch):
     # A spool of a refire drains into a second launch of the run the retry already resumes.
     sizing_rel = "state/sizings/2026-10-29-resume-fixture.yaml"
     plan_rel = "docs/plans/2026-10-29-resume-fixture.md"
@@ -183,8 +183,8 @@ def test_refire_of_a_halted_run_that_outruns_the_budget_is_refused_not_spooled(t
     finally:
         release.set()
     hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "deny", env
-    assert halted_id in hso["permissionDecisionReason"]
+    assert hso["permissionDecision"] == "allow", env
+    assert hso["permissionDecisionReason"].startswith(f"STARTED COLD: refire of {halted_id}")
     assert "SPOOLED as" not in hso["permissionDecisionReason"]
     assert _spooled(root) == []
 

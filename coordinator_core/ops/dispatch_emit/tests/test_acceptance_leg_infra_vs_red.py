@@ -63,6 +63,7 @@ def _run(report: str, *, test_passed: bool = False) -> dict:
     )
     harness = (
         "const _runId = 'run-1'; const _USAGE_LIMIT_RE = /nomatch/; const log = () => {};\n"
+        "const _testReuse = async () => null;\n"
         f"const _manifest = {{ test_targets: ['pkg/tests/test_x.py'] }}; const _testResult = {test_result}; let _halted = null;\n"
         f"const _stubLeg = async () => ({report});\n"
         "let _ledger = { items: [{ id: 'R1', status: 'met' }] };\n"

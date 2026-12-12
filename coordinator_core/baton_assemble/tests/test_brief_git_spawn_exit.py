@@ -64,6 +64,7 @@ def _seed_dirty_repo(tmp_path: Path) -> Path:
 def _normalise(text: str, root: Path) -> str:
     for form in {str(root), root.as_posix(), str(root).replace("\\", "\\\\")}:
         text = text.replace(form, "<ROOT>")
+    text = re.sub(r"(handoffs/)\d{4}-\d{2}/", r"\1", text)
     return _DATE_RE.sub("<DATE>", text)
 
 

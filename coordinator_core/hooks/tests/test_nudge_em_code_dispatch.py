@@ -386,7 +386,7 @@ def test_gradient_nags_then_denies_an_undirected_em_product_write_in_every_sizin
         assert _is_hard_deny(op(_payload()))
         return
     results = [op(_payload()) for _ in range(4)]
-    assert all(_is_advisory(r) for r in results[:3]) and _is_hard_deny(results[3])
+    assert _is_advisory(results[0]) and results[1:3] == [{}, {}] and _is_hard_deny(results[3])
 
 
 @pytest.mark.usefixtures("_git_root")

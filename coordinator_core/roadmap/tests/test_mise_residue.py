@@ -399,7 +399,7 @@ def test_spine_repairs_keys_only_the_five_classes_in_input_order():
 
 
 # Step 0: the class strings the gate really produces (mise-prep-run._failing_classes shape).
-_FM = ("census: []\ncapabilities: []\nprime_exit_criterion:\n  statement: s\n"
+_FM = ("census: []\ncapabilities: []\nprime_exit_criterion:\n  statement: \"`coordinator-invoke x` runs; `python -m pytest tests/t.py` passes\"\n"
        "  derived_from: state/sizings/x.yaml\n")
 _CENSUS_FM = _FM.replace("census: []", "census:\n  - question: q\n    command: python -c 'print(1)'\n    result: '1'")
 _ROW_T = "- id: C0\n  title: t\n  change_kind: {ck}\n  surface: src/a.py\n  writes: {w}\n  {x}disposition: open\n  body: |\n    {b}\n"

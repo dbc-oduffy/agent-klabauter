@@ -90,7 +90,7 @@ def test_write_that_loses_a_key_is_refused_without_a_declared_removal(reg):
     mod = _load_impl()
     path = reg / "registry.local.toml"
     before = path.read_bytes()
-    new = before.decode("utf-8").replace("band = 'ue'\n", "")
+    new = path.read_text(encoding="utf-8").replace("band = 'ue'\n", "")
     assert mod._write_registry_file(str(path), new, False) != 0
     assert path.read_bytes() == before
 

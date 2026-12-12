@@ -112,6 +112,85 @@ def test_live_fire_refuses_and_writes_nothing(repo, monkeypatch):
     assert _sizing_status(repo) == "routed"
 
 
+def _write_fire(repo: Path, **record) -> None:
+    from coordinator_core.session_hub_path import hub_for_common
+
+    registry = hub_for_common(repo / ".git") / "workflow-fires"
+    registry.mkdir(parents=True, exist_ok=True)
+    body = {"fire_id": "f1", "run_id": RUN, "log_path": str(repo / "none.log"), **record}
+    (registry / "f1.json").write_text(json.dumps(body), encoding="utf-8")
+
+
+def test_stale_pending_fire_cancels(repo):
+    import time
+
+    rd = _run(repo)
+    _write_fire(repo, state="pending", reserved_at=time.time() - 86400)
+    reply = _cancel(repo)
+    assert reply["ok"] is True
+    assert (rd / halted_run.HALTED_FILE).exists()
+
+
+def test_fresh_pending_fire_refuses(repo):
+    import time
+
+    rd = _run(repo)
+    _write_fire(repo, state="pending", reserved_at=time.time())
+    reply = _cancel(repo)
+    assert reply["ok"] is False and "live fire" in reply["error"]
+    assert not (rd / halted_run.HALTED_FILE).exists()
+
+
+def test_dead_pid_running_fire_cancels(repo, monkeypatch):
+    from coordinator_core.ops.workflow_fire import fire
+
+    _run(repo)
+    monkeypatch.setattr(fire, "_pid_alive", lambda pid: False)
+    _write_fire(repo, state="running", pid=4242, pid_birth=1.0)
+    assert _cancel(repo)["ok"] is True
+
+
+def test_live_pid_running_fire_refuses(repo, monkeypatch):
+    from coordinator_core.ops.workflow_fire import fire
+
+    rd = _run(repo)
+    monkeypatch.setattr(fire, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(fire, "_birth_matches", lambda pid, birth: True)
+    _write_fire(repo, state="running", pid=4242, pid_birth=1.0)
+    reply = _cancel(repo)
+    assert reply["ok"] is False and "live fire" in reply["error"]
+    assert not (rd / halted_run.HALTED_FILE).exists()
+
+
+def test_running_fire_without_pid_birth_reads_dead(repo, monkeypatch):
+    from coordinator_core.ops.workflow_fire import fire
+
+    _run(repo)
+    monkeypatch.setattr(fire, "_pid_alive", lambda pid: True)
+    _write_fire(repo, state="running", pid=4242)
+    assert _cancel(repo)["ok"] is True
+
+
+def test_running_fire_without_pid_counts_live(repo):
+    rd = _run(repo)
+    _write_fire(repo, state="running")
+    reply = _cancel(repo)
+    assert reply["ok"] is False and "live fire" in reply["error"]
+    assert not (rd / halted_run.HALTED_FILE).exists()
+
+
+def test_fire_live_never_writes_the_record(repo, monkeypatch):
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.session_hub_path import hub_for_common
+
+    monkeypatch.setattr(fire, "_pid_alive", lambda pid: False)
+    _write_fire(repo, state="running", pid=4242, pid_birth=1.0)
+    path = hub_for_common(repo / ".git") / "workflow-fires" / "f1.json"
+    before = path.read_bytes()
+    assert halted_run.fire_live(repo, RUN) is False
+    assert path.read_bytes() == before
+
+
 def test_withheld_paths_refuse(repo):
     rd = _run(repo, marker={"status": halted_run.STATUS_HALTED, "halted": "research_belt", "run_artifacts": {"withheld": {"src/a.py": "kept"}}}, stage="halted")
     reply = _cancel(repo)

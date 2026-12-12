@@ -4,9 +4,10 @@ files the command names (up to MAX_LANE_BYTES read in total), under the repo roo
 fetched once with `read_at_ref`; the evaluator itself never spawns.
 
 Grammar (shlex, posix): stage := [git] grep FLAGS (PATTERN | (-e PATTERN)+) [REF --] FILE, REF only
-with `git`; FLAGS = c (or n, which implies c) plus at most one of E or F (a line counts when any -e
-pattern matches); command := stage (("&&" | ";") stage)*; expect := N | >=N | <=N | >N | <N |
-"N then M [then K ...]". Anything else is NOT_EVALUABLE."""
+with `git`; FLAGS = c (or n, which implies c) plus at most one of E or F, and optionally h / --no-filename
+(a no-op; never alone). A line counts when any -e pattern matches; command := stage
+(("&&" | ";") stage)*; expect := N | >=N | <=N | >N | <N | "N then M [then K ...]", or for a
+single git-ref stage git's own printed `<ref>:<path>:N`. Anything else is NOT_EVALUABLE."""
 
 import functools
 import re
@@ -15,11 +16,11 @@ from pathlib import Path, PurePosixPath
 from typing import Dict, Iterable, Iterator, List, Mapping, Optional, Tuple
 
 GRAMMAR: str = (
-    '[git] grep -c [-E|-F] (PATTERN | -e PATTERN ...) [REF --] FILE [&&|; grep ...]; '
+    '[git] grep -c [-E|-F] [-h|--no-filename] (PATTERN | -e PATTERN ...) [REF --] FILE [&&|; grep ...]; '
     'plain form `grep -c [-F|-E] PAT FILE`, git form `git grep -c [-F|-E] PAT HEAD -- FILE` '
     '(a git grep always ends `REF -- FILE`); absence of a path: the same command on that path '
     'with expect 0 (a missing path counts 0); '
-    'expect N|>=N|<=N|>N|<N|"N then M"'
+    'expect N|>=N|<=N|>N|<N|"N then M" (a single git stage also takes git\'s printed REF:FILE:N)'
 )
 
 # Total bytes one check may read across its stages; past it the check is NOT_EVALUABLE, never a hang.
@@ -110,10 +111,14 @@ def _parse_stage(words: List[str]) -> Stage:
                 raise _NotEvaluable("-e needs a pattern")
             patterns.append(rest.pop(0))
             continue
+        if flag == "--no-filename":
+            continue
         body = flag[1:]
-        if not body or not set(body) <= set("cEFni"):
+        if not body or body.startswith("-") or not set(body) <= set("cEFnih"):
             raise _NotEvaluable(f"unsupported grep flag {flag!r}")
         flags.extend(body)
+    # -h only hides the filename; a single-file count prints no filename either way.
+    flags = [f for f in flags if f != "h"]
     if flags.count("n") > 1:
         raise _NotEvaluable("flags must include c once, with at most one of E or F")
     if "n" in flags:
@@ -377,6 +382,20 @@ def _parse_expect(expect: str) -> List[Tuple[str, int]]:
     return out
 
 
+def _git_printed_expect(stages: List[Stage], expect: str) -> str:
+    """`N` for an expect of git's own printed `<ref>:<path>:N`, when the command is one git-ref
+    stage and ref and path are that stage's; any other expect is returned unchanged."""
+    if len(stages) != 1 or stages[0][3] is None:
+        return expect
+    _mode, _patterns, path, ref = stages[0]
+    prefixes = {f"{ref}:{path}:", f"{ref}:{_rel(path)}:"}
+    text = str(expect).strip()
+    for prefix in prefixes:
+        if text.startswith(prefix) and re.fullmatch(r"\d+", text[len(prefix):]):
+            return text[len(prefix):]
+    return expect
+
+
 def _holds(op: str, want: int, got: int) -> bool:
     return {
         "==": got == want, ">=": got >= want, "<=": got <= want, ">": got > want, "<": got < want
@@ -445,7 +464,7 @@ def evaluate(
     file at <ref>" in a MISMATCH detail); a key absent from blobs -> NOT_EVALUABLE "base ref <ref> unreadable"."""
     try:
         stages = _parse_stages(command)
-        wants = _parse_expect(expect)
+        wants = _parse_expect(_git_printed_expect(stages, expect))
         plan = [
             ([_compile(m, p) for p in ps], _resolve(f, Path(repo_root)), ref or base_ref, _rel(f))
             for m, ps, f, ref in stages

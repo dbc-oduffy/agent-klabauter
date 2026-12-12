@@ -353,3 +353,111 @@ def test_base_ref_skips_reanchor(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     broken = _base_anchor(expect="2")
     (v,) = ap.anchor_verdicts([broken], [], [], "p", tmp_path, base_ref=sha)
     assert v["verdict"] == "CONTRADICTED" and not v["observed"].startswith(ap.REANCHORED)
+
+
+SIZING_REL = "state/sizings/2026-12-01-premise-sizing.yaml"
+
+
+def _seed_runs(root: Path, newer_asks: int) -> str:
+    """`newer_asks` run dirs naming another sizing, newer than one run of SIZING_REL that carries a marker."""
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import BASE_REF_FILE, RECORD_DIR_ROOT
+
+    warp = root / RECORD_DIR_ROOT
+    own = warp / "ask-20261201T000000-bbbbbb"
+    own.mkdir(parents=True)
+    (own / "run.json").write_text(json.dumps({"sizing_rel": SIZING_REL}))
+    (own / BASE_REF_FILE).write_text(json.dumps({"base_ref": "c" * 40}))
+    for i in range(1, newer_asks + 1):
+        other = warp / f"ask-20261201T0000{i:02d}-aaaaaa"
+        other.mkdir()
+        (other / "run.json").write_text(json.dumps({"sizing_rel": "state/sizings/2026-12-01-other.yaml"}))
+    return "c" * 40
+
+
+def test_direct_reader_resolves_the_same_base_ref_without_a_worker_thread_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+    from coordinator_core.ops.dispatch_emit.ask_contract import premise_ref, read_json_object_direct
+
+    want = _seed_runs(tmp_path, 12)
+    assert premise_ref(tmp_path, SIZING_REL) == want
+
+    def poisoned(*a, **k):
+        raise AssertionError("a worker-thread bounded read ran")
+
+    monkeypatch.setattr(halt_resume_record, "bounded_read", poisoned)
+    assert premise_ref(tmp_path, SIZING_REL, read_json_object_direct) == want
+    with pytest.raises(AssertionError):
+        premise_ref(tmp_path, SIZING_REL)
+
+
+def test_direct_reader_yields_the_recorded_run_base_when_no_marker_and_head_when_no_run(tmp_path: Path) -> None:
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import BASE_REF_FILE, RECORD_DIR_ROOT, premise_ref, read_json_object_direct
+
+    _seed_runs(tmp_path, 3)
+    own = tmp_path / RECORD_DIR_ROOT / "ask-20261201T000000-bbbbbb"
+    (own / BASE_REF_FILE).unlink()
+    (own / "run.json").write_text(json.dumps({"sizing_rel": SIZING_REL, "run_base_sha": "d" * 40}))
+    assert premise_ref(tmp_path, SIZING_REL, read_json_object_direct) == premise_ref(tmp_path, SIZING_REL) == "d" * 40
+    assert premise_ref(tmp_path, "state/sizings/2026-12-01-unknown.yaml", read_json_object_direct) == "HEAD"
+
+
+def test_direct_reader_refuses_absent_oversize_and_non_object_files(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import JSON_READ_MAX_BYTES
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_json_object_direct
+
+    good = tmp_path / "good.json"
+    good.write_text('{"a": 1}')
+    assert read_json_object_direct(good) == {"a": 1}
+    assert read_json_object_direct(tmp_path / "absent.json") is None
+    (tmp_path / "list.json").write_text("[1]")
+    assert read_json_object_direct(tmp_path / "list.json") is None
+    (tmp_path / "bad.json").write_text("{")
+    assert read_json_object_direct(tmp_path / "bad.json") is None
+    big = tmp_path / "big.json"
+    big.write_text('{"k": "' + "x" * JSON_READ_MAX_BYTES + '"}')
+    assert read_json_object_direct(big) is None
+    edge = tmp_path / "edge.json"
+    pad = JSON_READ_MAX_BYTES - len('{"k": ""}')
+    edge.write_text('{"k": "' + "x" * pad + '"}')
+    assert edge.stat().st_size == JSON_READ_MAX_BYTES
+    assert read_json_object_direct(edge) == {"k": "x" * pad}
+
+
+def test_direct_reader_requests_no_more_than_the_files_own_size(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import builtins
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_json_object_direct
+
+    small = tmp_path / "small.json"
+    small.write_text('{"a": 1}')
+    wanted: list[int] = []
+    real_open = builtins.open
+
+    class _Spy:
+        def __init__(self, handle):
+            self._handle = handle
+
+        def read(self, size=-1):
+            wanted.append(size)
+            return self._handle.read(size)
+
+        def __getattr__(self, name):
+            return getattr(self._handle, name)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return self._handle.__exit__(*exc)
+
+    def spy_open(file, *args, **kwargs):
+        handle = real_open(file, *args, **kwargs)
+        return _Spy(handle) if str(file) == str(small) else handle
+
+    monkeypatch.setattr(builtins, "open", spy_open)
+    assert read_json_object_direct(small) == {"a": 1}
+    assert wanted and max(wanted) <= small.stat().st_size + 1

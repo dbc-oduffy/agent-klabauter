@@ -26,7 +26,7 @@ def env(tmp_path: Path, monkeypatch):
     repo = tmp_path / "repo"
     (repo / "global-doctrine" / "rules").mkdir(parents=True)
     (repo / ".coordinator-dev-repo").write_text("", encoding="utf-8")
-    (repo / "global-doctrine" / "CLAUDE.md").write_text("doctrine", encoding="utf-8")
+    (repo / "global-doctrine" / "AGENTS.md").write_text("doctrine", encoding="utf-8")
     (repo / "global-doctrine" / "rules" / "rules.md").write_text("r", encoding="utf-8")
     live_rules = tmp_path / "home" / "rules"
     live_rules.mkdir(parents=True)

@@ -681,6 +681,26 @@ def _manifest_writes(record_dir: Path, row_id: str) -> Optional[list]:
     return None
 
 
+def manifest_write_scope(record_dir: Path, row_id: str) -> Optional[tuple]:
+    """``(writes, writes_under)``, each normalised, from the run's ``manifest.json`` row ``row_id``; None when
+    the manifest or row is absent or the row declares neither list. A ``writes_under`` entry that
+    normalises to the repo root is dropped."""
+    try:
+        rows = json.loads((Path(record_dir) / "manifest.json").read_text(encoding="utf-8")).get("rows")
+    except (OSError, ValueError, AttributeError):
+        return None
+    for r in rows if isinstance(rows, list) else ():
+        if not (isinstance(r, dict) and r.get("id") == row_id):
+            continue
+        w, u = r.get("writes"), r.get("writes_under")
+        if not (isinstance(w, list) or isinstance(u, list)):
+            return None
+        writes = [k for k in (_norm(x) for x in (w if isinstance(w, list) else ())) if k is not None]
+        under = [k for k in (_norm(x) for x in (u if isinstance(u, list) else ())) if k]
+        return writes, under
+    return None
+
+
 def declared_writes(record_dir: Path, root: Path, row_id: str) -> Optional[list]:
     """The row's declared ``writes``: the halted run's plan spine, else its own ``manifest.json``
     (a halt marker that names no plan); None when neither names the row."""

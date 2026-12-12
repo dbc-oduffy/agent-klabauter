@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import pytest
@@ -43,7 +44,7 @@ def _halt(root: Path, *, sizing: str = SIZING, persist: bool = True) -> str:
     print_ = fingerprint(root, PATH)
     if persist:
         persist_raw(common_dir_for(root), (root / PATH).read_bytes())
-    halted_withheld_index.add_run(root, "pred", [PATH], sizing_rel=sizing, prints={PATH: print_}, at_ns=1)
+    halted_withheld_index.add_run(root, "pred", [PATH], sizing_rel=sizing, prints={PATH: print_}, at_ns=time.time_ns())
     (root / halted_withheld_index.INDEX_DIR / halted_withheld_index.SENTINEL).write_bytes(b"")
     return print_
 

@@ -198,13 +198,13 @@ class TestHeadTailPlumbing:
         out = _enveloped(guard.check)(_payload(_HEAD_TAIL_UNSERVED_CMD), host_is_windows=True)
         ctx = _advisory_context(out)
         assert "head-tail-plumbing" in ctx
-        assert guard._pl_python3_invocation() in ctx
+        assert len(ctx.strip().splitlines()) == 1
 
     def test_advises_on_macos(self) -> None:
         out = _enveloped(guard.check)(_payload(_HEAD_TAIL_UNSERVED_CMD), host_is_windows=False)
         ctx = _advisory_context(out)
         assert "head-tail-plumbing" in ctx
-        assert guard._pl_python3_invocation() in ctx
+        assert len(ctx.strip().splitlines()) == 1
 
     @pytest.mark.parametrize("host_is_windows", [True, False])
     @pytest.mark.parametrize("cmd", _HEAD_TAIL_SINGLE_PROCESS_CMDS)
@@ -247,7 +247,8 @@ class TestHeadTailPlumbing:
         # bare key string was stale against that doctrine.
         out = _enveloped(guard.check)(_payload(_HEAD_TAIL_CMD), host_is_windows=True)
         ctx = _advisory_context(out)
-        assert OVERRIDE_KEYS_DOC in ctx
+        assert OVERRIDE_KEYS_DOC not in ctx
+        assert "Example:" in ctx
 
 
 class TestSeamConfirmedOutletMessageShape:
@@ -291,13 +292,9 @@ class TestSeamConfirmedOutletMessageShape:
         # Example) still applies to the doc pointer.
         out = _enveloped(guard.check)(_payload(_HEAD_TAIL_CMD), host_is_windows=True)
         ctx = _advisory_context(out)
-        use_line = next(
-            line for line in ctx.splitlines() if "use the seam-confirmed" in line
-        )
-        assert OVERRIDE_KEYS_DOC not in use_line
-        example_idx = ctx.index("Example:")
-        override_idx = ctx.index(OVERRIDE_KEYS_DOC)
-        assert override_idx > example_idx
+        assert OVERRIDE_KEYS_DOC not in ctx
+        assert "use the seam-confirmed single-process rewrite" in ctx
+        assert "Example:" in ctx
 
     def test_advisory_summary_reads_sensibly_on_macos_too(self) -> None:
         out = _enveloped(guard.check)(_payload(_HEAD_TAIL_CMD), host_is_windows=False)
@@ -324,13 +321,13 @@ class TestForLoopWrappingFindExec:
         assert "permissionDecisionReason" not in hso
         ctx = hso["additionalContext"]
         assert "for-loop" in ctx
-        assert "subprocess per iteration" in ctx
+        assert "forks per iteration" in ctx
 
     def test_advises_on_macos_too(self) -> None:
         out = _enveloped(guard.check)(_payload(_FOR_LOOP_FIND_EXEC_CMD), host_is_windows=False)
         ctx = _advisory_context(out)
         assert "for-loop" in ctx
-        assert "subprocess per iteration" in ctx
+        assert "forks per iteration" in ctx
 
 
 class TestForLoopBareGlobStaysAdvisoryOnly:
@@ -344,7 +341,7 @@ class TestForLoopBareGlobStaysAdvisoryOnly:
         out = _enveloped(guard.check)(_payload(_FOR_LOOP_BARE_GLOB_CMD), host_is_windows=True)
         ctx = _advisory_context(out)
         assert "for-loop" in ctx
-        assert "subprocess per iteration" in ctx
+        assert "forks per iteration" in ctx
 
     def test_advises_on_macos_too(self) -> None:
         out = _enveloped(guard.check)(_payload(_FOR_LOOP_BARE_GLOB_CMD), host_is_windows=False)
@@ -356,16 +353,23 @@ class TestForLoopBareGlobStaysAdvisoryOnly:
         architecturally capped at a generic skeleton, decided explicitly
         (see `_FOR_LOOP_GENERIC_SUMMARY`'s own comment block) rather than
         promoted -- this pins that the example still names itself as a
-        template ("do the per-item work") and never claims a concrete,
+        template (a bare `...` body) and never claims a concrete,
         command-specific translation exists for the actual glob/body in
         front of it."""
         out = _enveloped(guard.check)(_payload(_FOR_LOOP_BARE_GLOB_CMD), host_is_windows=True)
         ctx = _advisory_context(out)
         assert "glob.glob" in ctx
-        assert "do the per-item work in-process" in ctx
-        example_line = next(line for line in ctx.splitlines() if "glob.glob" in line)
+        assert "one in-process python3 loop" in ctx
+        example_line = ctx[ctx.index(" Example: ") :]
         assert 'rm "$f"' not in example_line
         assert "..." in example_line or "'..." in ctx
+
+    def test_advisory_names_the_matched_fragment_cut_to_sixty_chars(self) -> None:
+        long_cmd = "for f in *.txt; do " + "wc -l $f; " * 12 + "done"
+        ctx = _advisory_context(_enveloped(guard.check)(_payload(long_cmd), host_is_windows=True))
+        assert "for f in *.txt; do wc -l $f; wc -l $f;" in ctx
+        assert long_cmd not in ctx
+        assert len(ctx.strip().splitlines()) == 1
 
     def test_example_names_the_resolved_interpreter_not_a_bare_literal(self) -> None:
         out = _enveloped(guard.check)(_payload(_FOR_LOOP_BARE_GLOB_CMD), host_is_windows=True)
@@ -402,7 +406,8 @@ class TestWhileReadLoop:
         # escape hatch is named via a doc pointer, never the bare key.
         out = _enveloped(guard.check)(_payload(_WHILE_READ_CMD), host_is_windows=True)
         ctx = _advisory_context(out)
-        assert OVERRIDE_KEYS_DOC in ctx
+        assert OVERRIDE_KEYS_DOC not in ctx
+        assert len(ctx.strip().splitlines()) == 1
 
     def test_example_names_the_resolved_interpreter_not_a_bare_literal(self) -> None:
         out = _enveloped(guard.check)(_payload(_WHILE_READ_CMD), host_is_windows=True)

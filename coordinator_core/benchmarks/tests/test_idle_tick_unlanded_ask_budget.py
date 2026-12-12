@@ -30,7 +30,12 @@ def test_fixture_seeds_sizing_less_halted_and_quiet_asks(tmp_path: Path) -> None
     assert not list((tmp_path / "repo").rglob("run.json"))
 
 
-def test_measured_tick_notices_every_ask_and_bills_each_snapshot_build(tmp_path: Path) -> None:
+def test_measured_tick_notices_every_ask_and_bills_each_snapshot_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.warm import recovery_roots
+
+    monkeypatch.setattr(recovery_roots, "eligible", lambda root, registered: True)
     row = bench.measure(tmp_path, SMALL)
 
     assert row.notices == SMALL

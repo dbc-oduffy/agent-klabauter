@@ -3012,7 +3012,7 @@ def cc_invoke(
             _pf.write(params_json)
         argv = [
             sys.executable, "-m", "coordinator_core.invoke", op,
-            "--params-file", _params_path,
+            "--params-file", _params_path, "--full-reply",
         ]
         if _should_pass_repo(op, agent_klabauter_root):
             argv += ["--repo", repo_root]
@@ -3167,7 +3167,7 @@ def cc_invoke_bare(
             _pf.write(params_json)
         _argv = [
             sys.executable, "-m", "coordinator_core.invoke", op,
-            "--bare", "--params-file", _params_path,
+            "--bare", "--params-file", _params_path, "--full-reply",
         ]
         if _should_pass_repo(op, agent_klabauter_root):
             _argv += ["--repo", repo_root]

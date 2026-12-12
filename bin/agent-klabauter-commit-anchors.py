@@ -146,6 +146,7 @@ def _invoke_commit_anchors(
                 "commit.anchors",
                 params_json,
                 "--repo", repo_root,
+                "--full-reply",
             ],
             capture_output=True,
             text=True,

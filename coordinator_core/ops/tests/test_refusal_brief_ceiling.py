@@ -64,6 +64,30 @@ def test_ledger_unmet_reply_is_under_the_ceiling() -> None:
     assert brief["record"] == f"state/warp/{RUN_ID}"
 
 
+def test_a_brief_that_returns_the_full_reply_fails_the_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    message = "ledger unmet: " + "; ".join(f"R{i} has no passing check ({'x' * 80})" for i in range(60))
+    reply = {"refused": "ledger-unmet", "error": message, "accountable_run": RUN_ID}
+    monkeypatch.setattr(refusal_brief, "brief", lambda r, record=None: r)
+    with pytest.raises(AssertionError):
+        _assert_brief(refusal_brief.brief(reply))
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        {"refused": "bad-request", "reason": "r", "next_action": "Details follow. " * 150},
+        {"halted_by": {"halted": "test_infra_failure", "run_id": RUN_ID, "detail": "d" * 200,
+                       "next_action": {"call": "c" * 800}}, "halt_commit": {"error": "z" * 1500}},
+    ],
+)
+def test_a_full_reply_brief_fails_the_ceiling_for_the_other_kinds(
+    monkeypatch: pytest.MonkeyPatch, reply: dict
+) -> None:
+    monkeypatch.setattr(refusal_brief, "brief", lambda r, record=None: r)
+    with pytest.raises(AssertionError):
+        _assert_brief(refusal_brief.brief(reply))
+
+
 def test_test_infra_failure_halt_is_under_the_ceiling() -> None:
     detail = "review reverify ran zero tests (collection_error): " + "ImportError " * 40
     envelope = halt_refire.refire_next_action(

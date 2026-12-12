@@ -885,6 +885,16 @@ def test_a_plain_local_row_is_not_a_mirror(monkeypatch: pytest.MonkeyPatch) -> N
     assert us._mirror_name("grp") == ""
 
 
+def test_a_live_local_name_is_not_retargeted_to_a_far_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(us, "_session_entries", lambda: [
+        {"name": "grok-example-retrieval-repo", "pid": 7},
+        {"name": "grok-example-retrieval-repo.mac-mini-lan", "unimatrixFarName": "grok-example-retrieval-repo",
+         "unimatrixRemote": "mac-mini", "pid": 8},
+    ])
+    assert us._mirror_name("grok-example-retrieval-repo") == ""
+    assert us._mirror_name("grok-example-retrieval-repo.mac-mini-lan") == "grok-example-retrieval-repo.mac-mini-lan"
+
+
 def test_short_machine_a_alias_uses_canonical_delivery_receipt(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(us, "_session_entries", lambda: [
         {"name": "grp.machine-a.local", "unimatrixFarName": "grp", "unimatrixBox": "machine-a", "pid": 7}

@@ -11,7 +11,6 @@ import pytest
 
 from coordinator_core import warp_live, workflow_watch
 from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, returned_halt
-from coordinator_core.ops.dispatch_emit.deferred_emit_script import write_deferred_script
 from coordinator_core.ops.dispatch_emit.fan_launcher import DEFERRED_EMIT_KEY, LaunchChild, write_launcher
 from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
 from coordinator_core.ops.dispatch_emit.pipeline_compose import compose_chain_script
@@ -220,7 +219,7 @@ def _emit_reply(run_id: str) -> dict:
     return {"run_id": run_id, "path": path, "fire_args": {}, "receipt_verdict": {"verdict": "MATCH", "path": path}}
 
 
-@pytest.mark.parametrize("outer", ["fan", "deferred"])
+@pytest.mark.parametrize("outer", ["fan"])
 @pytest.mark.parametrize("chained", [False, True])
 @pytest.mark.parametrize("mode", ["research-close", "exit-code", "commitment", "emit", "clean"])
 def test_outer_workflow_reports_and_records_nested_refusals(tmp_path, outer, chained, mode):
@@ -233,8 +232,6 @@ def test_outer_workflow_reports_and_records_nested_refusals(tmp_path, outer, cha
     if outer == "fan":
         children = [LaunchChild(child, "", {}) for child in (run_id, sibling_id)]
         script = write_launcher(tmp_path, "ask-parent", children, None, [emit, _emit_reply(sibling_id)])
-    else:
-        script = write_deferred_script(tmp_path, {"preminted_run_id": run_id})
     for child in (run_id, sibling_id) if outer == "fan" else (run_id,):
         warp_live.record_submission(
             tmp_path, child, session_id=None, transcript_path=None, script_path=str(script), sizing_rel=None,
@@ -290,7 +287,7 @@ def test_returned_refusal_adds_evidence_to_an_already_recorded_halt(tmp_path):
     assert json.loads(marker.read_text(encoding="utf-8")) == {**before, **evidence}
 
 
-@pytest.mark.parametrize(("outer", "leg"), [("fan", "chain-emit"), ("fan", "emit"), ("deferred", "chain-emit")])
+@pytest.mark.parametrize(("outer", "leg"), [("fan", "chain-emit"), ("fan", "emit")])
 def test_a_relay_refusal_without_a_script_path_lands_on_the_refusing_run(tmp_path, outer, leg):
     run_id, sibling_id = "ask-refused", "ask-first-clean"
     refusal = {"path": "", "run_id": "", "fire_args": {}, "exit_code": 7, "committed": False, "reply": "emit refused"}
@@ -301,8 +298,6 @@ def test_a_relay_refusal_without_a_script_path_lands_on_the_refusing_run(tmp_pat
     if outer == "fan":
         children = [LaunchChild(child, "", {}) for child in (sibling_id, run_id)]
         script = write_launcher(tmp_path, "ask-parent", children, None, [_emit_reply(sibling_id), emit])
-    else:
-        script = write_deferred_script(tmp_path, {"preminted_run_id": run_id})
     for child in (sibling_id, run_id) if outer == "fan" else (run_id,):
         warp_live.record_submission(
             tmp_path, child, session_id=None, transcript_path=None, script_path=str(script), sizing_rel=None,

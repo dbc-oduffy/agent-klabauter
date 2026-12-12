@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Iterator, Optional
 
-from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit import run_dir_stat_cache, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, WALL_START_FIELD
 from coordinator_core.ops.dispatch_emit.run_dir_stat_cache import record_dir
@@ -108,6 +108,79 @@ def record_sizing_rel(repo_root: Path, run_id: str) -> str:
         return ""
     value = _read_json(run_json).get("sizing_rel")
     return _norm(value) if isinstance(value, str) else ""
+
+
+_JOURNAL_SIZING_HEAD_BYTES = 1024 * 1024
+_JOURNAL_SIZING_MAX_WF_DIRS = 16
+
+
+def _journal_gate_sizing(path: Path, run_id: str, *, trusted: bool) -> str:
+    """The last `sizing_path` a gate `result` event of the journal at `path` names, "" when none.
+    An untrusted journal counts only when one of its `result.run_id` values is `run_id`."""
+    try:
+        with open(path, "rb") as handle:
+            text = handle.read(_JOURNAL_SIZING_HEAD_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    owned = trusted
+    found = ""
+    for raw in text.split("\n"):
+        if '"result"' not in raw or not (('"sizing_path"' in raw) or ('"run_id"' in raw)):
+            continue
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            continue
+        result = event.get("result") if isinstance(event, dict) else None
+        if not isinstance(result, dict):
+            continue
+        if result.get("run_id") == run_id:
+            owned = True
+        named = result.get("sizing_path")
+        if isinstance(named, str) and named.strip():
+            found = named
+    return _norm(found) if owned and found else ""
+
+
+def journal_gate_sizing_rel(repo_root: Path, run_id: str, session_id: str = "") -> str:
+    """The sizing the run's workflow journal gate result named, "" when absent, unreadable, absolute,
+    outside `repo_root` or not a file. Reads the headless fire journals recorded for `run_id`, then the
+    `wf_*` journals of `session_id` (and each fire's driver session) that own `run_id`; never raises."""
+    try:
+        root = Path(repo_root)
+        journals: list = []
+        sessions: list = [session_id] if session_id else []
+        from coordinator_core.ops.dispatch_emit import staged_stall
+
+        for _, record in staged_stall.fire_records_for_run(root, run_id):
+            home = record.get("artifact_dir")
+            given = record.get("journal_path") or (Path(str(home)) / "journal.jsonl" if home else None)
+            if given:
+                journals.append((Path(str(given)), True))
+            driver = record.get("driver_session_id")
+            if isinstance(driver, str) and driver and driver not in sessions:
+                sessions.append(driver)
+        from coordinator_core.usage import run_locate
+
+        for sid in sessions:
+            session_dir = run_locate.session_dir_for(sid)
+            if session_dir is None:
+                continue
+            wf_root = session_dir / "subagents" / "workflows"
+            with os.scandir(wf_root) as it:
+                wfs = [Path(e.path) for e in it if e.name.startswith("wf_") and e.is_dir()]
+            wfs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+            journals.extend((wf / "journal.jsonl", False) for wf in wfs[:_JOURNAL_SIZING_MAX_WF_DIRS])
+        for path, trusted in journals:
+            named = _journal_gate_sizing(path, run_id, trusted=trusted)
+            if not named or Path(named).is_absolute() or re.match(r"^[A-Za-z]:", named):
+                continue
+            found = contained_path(root / named, [root])
+            if found is not None and found.is_file():
+                return named
+    except Exception:  # noqa: BLE001 -- a journal that cannot be read names no sizing
+        return ""
+    return ""
 
 
 def run_records(repo_root: Path) -> Iterator[RunRecord]:

@@ -760,6 +760,12 @@ def _fleet(record_dir):
     return nomination.fleet_holder(record_dir, now=_NOW, local_id="box-me")
 
 
+def test_fleet_holder_names_a_vendor_prefixed_group_em(record_dir) -> None:
+    _publish(record_dir, "box-win", [_gem_row("sid-grok", "grok-group-em"), _gem_row("sid-other", "coordinator-content-repo-em")])
+    out = _fleet(record_dir)
+    assert out["session_id"] == "sid-grok" and out["peer_name"] == "grok-group-em"
+
+
 def test_fleet_holder_names_the_remote_gem_when_the_local_holder_is_not_live(
     repo_root, record_dir, monkeypatch: pytest.MonkeyPatch
 ) -> None:

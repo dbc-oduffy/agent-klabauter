@@ -66,7 +66,8 @@ def _router(tmp_path, monkeypatch, stale=False, vendor="codex"):
 async def _serve_face(r, tmp_path):
     (tmp_path / "sessions").mkdir(exist_ok=True)
     endpoint = r.endpoint_of(NAME)
-    os.makedirs(os.path.dirname(endpoint), exist_ok=True)
+    if not pr._transport().is_pipe(endpoint):
+        os.makedirs(os.path.dirname(endpoint), exist_ok=True)
     reg = pr.Registration(NAME, endpoint, tmp_path / "sessions", vendor=r.peers[NAME]["vendor"], peer=r.peers[NAME],
                           owner_start="s")
     reg.write()
@@ -76,6 +77,14 @@ async def _serve_face(r, tmp_path):
 
 def _send_like_claude_code(endpoint, reg, frame, wait_s=5.0):
     """Write the frame and a newline, half-close, read until the server closes; return (bytes read, seconds to close)."""
+    payload = json.dumps({"type": "auth", "token": reg.token}).encode() + b"\n" + json.dumps(frame).encode() + b"\n"
+    if pr._transport().is_pipe(endpoint):
+        start = time.monotonic()
+        try:
+            data = pr._transport().pipe_exchange(endpoint, payload, wait_s)
+        except (OSError, TimeoutError):
+            return b"", None
+        return data, time.monotonic() - start
     s = socket.socket(socket.AF_UNIX)
     s.settimeout(wait_s)
     try:

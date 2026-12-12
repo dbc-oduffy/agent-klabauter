@@ -75,25 +75,7 @@ def _deferred_two_hops(first_started: str, chain_runs: list) -> dict:
     return json.loads(out.stdout)
 
 
-@pytest.mark.spawns_process
-def test_a_deferred_second_hop_naming_the_asks_first_leg_run_resumes_it_once():
-    first = "scratch/warp/warp-s-20261208T114000-abc123.workflow.mjs"
-    out = _deferred_two_hops(first, ["ask-r1", "warp-s-20261208T114000-abc123"])
-    text = json.dumps(out["r"])
-    assert "not a fresh run id" not in text, text
-    assert out["started"] == ["scratch/warp/ask-r1.workflow.mjs", "scratch/warp/warp-s-20261208T114000-abc123.workflow.mjs"]
 
 
-@pytest.mark.spawns_process
-def test_a_deferred_hop_naming_the_run_the_first_hop_started_still_fails_by_name():
-    first = "scratch/warp/warp-s-20261208T114000-abc123.workflow.mjs"
-    out = _deferred_two_hops(first, ["ask-r1", "ask-r1"])
-    assert "not a fresh run id" in json.dumps(out["r"])
-    assert out["started"] == ["scratch/warp/ask-r1.workflow.mjs"]
 
 
-@pytest.mark.spawns_process
-def test_a_deferred_first_hop_naming_the_first_leg_run_is_still_refused_not_resumed():
-    out = _deferred_two_hops("scratch/warp/ask-r1.workflow.mjs", ["ask-r1"])
-    assert "not a fresh run id" in json.dumps(out["r"])
-    assert out["started"] == []

@@ -1088,20 +1088,6 @@ def test_a_valid_source_on_a_sizing_submission_is_admitted_and_dropped(tmp_path:
     assert "ask_source" not in emit.calls[0][0]
 
 
-def test_op_door_answers_the_wrapped_payload(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    root = _repo(tmp_path)
-    emit = _Emit()
-    monkeypatch.setattr(mod, "_default_emit", emit)
-    out = mod._handler({"payload": _payload(root, {"ask": "a"})})
-    hso = _hso(out)
-    assert hso["permissionDecision"] == "allow"
-    assert emit.calls == []  # a plain ask premints and defers its emit into the run
-    run_id = re.search(r"run (ask-\S+?),", hso["permissionDecisionReason"]).group(1)
-    assert run_token._record_path(root, run_id).is_file()  # the premint marker
-    script = Path(hso["updatedInput"]["scriptPath"])
-    body = script.read_text(encoding="utf-8")
-    params_file = Path(json.loads(re.search(r"^const PARAMS_FILE = (.*);$", body, re.M).group(1)))
-    assert json.loads(params_file.read_text(encoding="utf-8"))["preminted_run_id"] == run_id  # the deferred emit adopts the minted id
 
 
 # --- warp_live: liveness ends with the harness's terminal notification --------------------
@@ -1850,42 +1836,8 @@ def test_an_open_context_memo_carries_no_advisory(tmp_path: Path) -> None:
     assert "may already be done" not in hso["additionalContext"]
 
 
-def test_default_launch_defers_every_child_to_the_launcher_and_never_emits_in_the_hook(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.ops.dispatch_emit.fan_launcher import LaunchChild
-
-    children = [
-        LaunchChild(run_id=f"ask-r{i}", sizing_rel=f"state/sizings/ask-r{i}.yaml",
-                    emit_params={"ask": True, "sizing_path": f"state/sizings/ask-r{i}.yaml"})
-        for i in (1, 2, 3)
-    ]
-    seen: list = []
-    monkeypatch.setattr(mod, "_default_emit", lambda params, repo_root: seen.append(params) or {})
-    script = mod._default_launch(tmp_path, "ask-parent", children, None)
-    assert seen == []
-    text = script.read_text(encoding="utf-8")
-    assert text.count("Not emitted in the hook") == 3
-    assert len(list((tmp_path / "scratch" / "warp").glob("*.workflow.mjs"))) == 4  # three deferred emits plus the launcher
 
 
-def test_default_launch_names_a_child_whose_deferred_script_cannot_be_written(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.ops.dispatch_emit.fan_launcher import LaunchChild
-
-    children = [
-        LaunchChild(run_id=f"ask-r{i}", sizing_rel=f"state/sizings/ask-r{i}.yaml",
-                    emit_params={"ask": True, "sizing_path": f"state/sizings/ask-r{i}.yaml"})
-        for i in (1, 2)
-    ]
-    real = mod._write_deferred_script
-
-    def write(root, params) -> Path:
-        if params["sizing_path"].endswith("ask-r1.yaml"):
-            raise OSError("disk full")
-        return real(root, params)
-
-    monkeypatch.setattr(mod, "_write_deferred_script", write)
-    text = mod._default_launch(tmp_path, "ask-parent", children, None).read_text(encoding="utf-8")
-    assert text.count("Not emitted in the hook") == 2
-    assert len(list((tmp_path / "scratch" / "warp").glob("*.workflow.mjs"))) == 2  # one deferred emit plus the launcher
 
 
 def test_default_launch_script_starts_every_ready_child_and_names_an_unstarted_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1922,20 +1874,8 @@ def _deferred_params(root: Path, em_context: str, monkeypatch) -> dict:
     return json.loads(Path(json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1))).read_text(encoding="utf-8"))
 
 
-def test_submit_engine_ask_deferred_long_brief_rides_a_repo_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.ops.dispatch_emit import ask_brief
-
-    root = _repo(tmp_path)
-    params = _deferred_params(root, "context line. " * (mod.DEFERRED_BRIEF_INLINE_MAX // 8), monkeypatch)
-    assert "ask_brief" not in params
-    loaded = ask_brief.load_em_brief(root, brief=None, brief_file=params["ask_brief_file"])
-    assert "context line." in loaded.text
 
 
-def test_submit_engine_ask_deferred_short_brief_stays_inline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    params = _deferred_params(_repo(tmp_path), "short context", monkeypatch)
-    assert "short context" in params["ask_brief"]
-    assert "ask_brief_file" not in params
 
 
 _REFIRE_CONTEXT = "partials on the wip branch; sibling 07ab10 owns the other files"
@@ -1953,22 +1893,6 @@ def _minted_overrun_refire(root: Path, monkeypatch):
     return out, rd
 
 
-def test_a_refire_hands_its_emit_to_the_launcher_and_persists_em_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The launcher child emits the resumed run (no emit in the hook); the em_context rides that
-    deferred emit and is already in the run's notes before any script runs."""
-    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
-
-    root = _repo(tmp_path)
-    out, rd = _minted_overrun_refire(root, monkeypatch)
-    assert _hso(out)["permissionDecision"] == "allow", out
-    launcher = Path(_hso(out)["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
-    assert '"error"' not in launcher and "defer-" in launcher
-    (deferred,) = (root / "scratch" / "warp").glob("defer-*.workflow.mjs")
-    carried = deferred.read_text(encoding="utf-8") + "".join(
-        b.read_text(encoding="utf-8") for b in (root / "scratch" / "warp").glob("defer-*") if b.suffix in (".md", ".json")
-    )
-    assert _REFIRE_CONTEXT in carried
-    assert any(_REFIRE_CONTEXT in n for n in rl.read_notes(rd))
 
 
 def test_a_repeat_refire_does_not_duplicate_the_persisted_em_context(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2032,24 +1956,8 @@ def _refire_listings(monkeypatch, tmp_path) -> list:
     return calls
 
 
-def test_a_premintable_ask_no_premint_holds_lists_no_run_tokens_before_the_answer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    root = _repo(tmp_path)
-    calls = _refire_listings(monkeypatch, tmp_path)
-    env = mod.evaluate(_payload(root, {"ask": "build the thing", "source": "relayed"}))
-    assert _hso(env)["permissionDecision"] == "allow"
-    assert calls == []
-    assert mod._ask_holder_pointer(root, "build the thing").read_text(encoding="utf-8").startswith("ask-")
 
 
-def test_a_refire_of_a_premint_held_ask_still_runs_the_refire_join_and_a_stale_pointer_is_dropped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    root = _repo(tmp_path)
-    calls = _refire_listings(monkeypatch, tmp_path)
-    mod.evaluate(_payload(root, {"ask": "build the thing", "source": "relayed"}))
-    pointer = mod._ask_holder_pointer(root, "build the thing")
-    first = pointer.read_text(encoding="utf-8")
-    mod.evaluate(_payload(root, {"ask": "Build  the THING", "source": "relayed"}))
-    assert len(calls) == 1
-    assert pointer.read_text(encoding="utf-8") == first  # the join dropped the holderless pointer; the unlaunched premint is reused and re-pointed
 
 
 def test_an_ask_with_a_brief_file_keeps_the_refire_join_listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

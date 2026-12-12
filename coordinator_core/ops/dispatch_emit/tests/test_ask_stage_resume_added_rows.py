@@ -78,18 +78,21 @@ def test_added_em_row_appears_owed(tmp_path: Path) -> None:
     assert [o["id"] for o in reply["owed"]] == ["E9"]
 
 
-def test_without_snapshot_only_rows_is_an_exact_set(tmp_path: Path) -> None:
+def test_without_snapshot_only_rows_pulls_in_open_predecessors(tmp_path: Path) -> None:
     _plan(tmp_path, _replanned())
     reply = _stage(tmp_path, ["C21"])
-    assert [r["id"] for r in reply["rows"]] == ["C21"]
-    assert reply["rows"][0]["wave"] == 0
+    rows = {r["id"]: r for r in reply["rows"]}
+    assert set(rows) == {"C20", "C21", "C22", "C23"}
+    assert rows["C20"]["wave"] == 0
+    assert rows["C21"]["wave"] > rows["C22"]["wave"] > rows["C20"]["wave"]
+    assert rows["C21"]["wave"] > rows["C23"]["wave"]
 
 
 def test_snapshot_for_another_plan_is_ignored(tmp_path: Path) -> None:
     _plan(tmp_path, _replanned())
     resume_snapshot.write(tmp_path, RUN, "docs/plans/other.md", ["C20"], ["C21"])
     reply = _stage(tmp_path, ["C21"])
-    assert [r["id"] for r in reply["rows"]] == ["C21"]
+    assert {r["id"] for r in reply["rows"]} == {"C20", "C21", "C22", "C23"}
 
 
 def test_only_rows_id_missing_from_plan_still_refuses(tmp_path: Path) -> None:

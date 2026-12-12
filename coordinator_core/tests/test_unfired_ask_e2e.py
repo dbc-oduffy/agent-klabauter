@@ -27,6 +27,7 @@ from coordinator_core.ops.dispatch_emit import (
     stranded_wait,
     unlanded_ask,
 )
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.session_hub_path import hub_for_common
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -89,9 +90,10 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list:
 
 
 @pytest.fixture
-def repo(tmp_path: Path, box: list) -> Path:
+def repo(tmp_path: Path, box: list, monkeypatch: pytest.MonkeyPatch) -> Path:
     root = tmp_path / "repo"
-    (root / ".git").mkdir(parents=True)
+    write_checkout_head(root)
+    monkeypatch.setattr(stranded_wait.recovery_roots, "registered_roots", lambda: frozenset({root.resolve()}))
     _plan(root)
     _sizing(root)
     return root

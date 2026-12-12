@@ -64,6 +64,22 @@ def read_chain(root: Path, run_id: str) -> dict[str, str]:
     return read([record_dir(Path(root), rid) for rid in reversed(chain)])
 
 
+def carry(root: Path, from_run: str, to_run: str) -> list[str]:
+    """Append to ``to_run``'s own file each chunk ``from_run``'s chain accepts that it lacks; the chunk ids appended. Idempotent."""
+    from datetime import datetime, timezone
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if from_run == to_run:
+        return []
+    held = read([record_dir(Path(root), to_run)])
+    missing = [{"chunk": c, "reason": r} for c, r in read_chain(root, from_run).items() if c not in held]
+    if not missing:
+        return []
+    record(record_dir(Path(root), to_run), missing, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    return [e["chunk"] for e in missing]
+
+
 def read(record_dirs: Iterable[Path]) -> dict[str, str]:
     """``{chunk: reason}`` across the dirs; later line wins per chunk; never raises."""
     merged: dict[str, str] = {}

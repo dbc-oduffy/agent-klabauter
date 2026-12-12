@@ -23,6 +23,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 HALT_RUN_FAILED = "run_failed"
 #: A launcher-child script answered `stage_pending` to a driver that never ran its staged twin (a fire with no launcher).
 HALT_STAGE_PENDING_UNRESOLVED = "stage_pending_unresolved"
+HALT_DRIVER_EXITED_UNSTAGED = "driver_exited_unstaged"
 _REASON_MAX = 600
 #: A record already halted, or closed out by a landing, is never overwritten by a later failed fire.
 _KEEP_STATUSES = (halted_run.STATUS_HALTED, halted_run.STATUS_LANDED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED)

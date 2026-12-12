@@ -177,6 +177,7 @@ Functions:
 from __future__ import annotations
 import sys
 
+import configparser
 import difflib
 import json
 import logging
@@ -874,6 +875,38 @@ def mirror_source_owner(
     return source_id if marked else None
 
 
+def _clone_origin_dir(clone: Path) -> Optional[Path]:
+    """The local checkout `clone`'s `origin` remote names, read from `.git/config` (no spawn); None
+    when it is absent, not a path, or not an existing git checkout."""
+    parser = configparser.RawConfigParser(strict=False)
+    try:
+        parser.read(clone / ".git" / "config", encoding="utf-8")
+        url = parser.get('remote "origin"', "url")
+    except (OSError, configparser.Error):
+        return None
+    origin = Path(url.strip())
+    try:
+        return origin if origin.is_dir() and (origin / ".git").exists() else None
+    except OSError:
+        return None
+
+
+def owner_source_checkout(path: Path) -> Path:
+    """`path`, or the source checkout it was cloned from when `path` is a transient clean-mirror
+    clone (`<temp>/clean-mirror/<key>/<repo>` beside its `state.json`): a clone is never a
+    receiver's home, the checkout it mirrors is."""
+    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import MIRROR_DIRNAME
+
+    try:
+        holder = Path(path).resolve().parent
+        transient = holder.parent.name == MIRROR_DIRNAME and (holder / "state.json").is_file()
+    except OSError:
+        return path
+    if not transient:
+        return path
+    return _clone_origin_dir(Path(path)) or path
+
+
 def explicit_git_repo_path(receiver: str) -> Optional[Path]:
     """The git repo root named by `receiver` when it is a path, else None.
 
@@ -997,6 +1030,7 @@ def resolve_receiver_inbox(
         return routed if routed[0] is not None else _group_em_target()
     if publish_mirror_path_match(receiver_repo_path):
         return _group_em_target()
+    receiver_repo_path = owner_source_checkout(receiver_repo_path)
     if not _is_never_inbox_mirror_path(receiver_repo_path) and (
         receiver_checkout_defect(receiver_repo_path) == _CHECKOUT_DEFECT_NO_CHECKOUT
     ):
@@ -1298,14 +1332,17 @@ def never_inbox_mirror_refusal(
         return None
     if not _is_never_inbox_mirror_path(receiver_repo_path):
         return None
+    owner = reroute_owner(receiver_em_id) or mirror_source_owner(receiver_em_id, receiver_repo_path)
     doctrine_em_id = _reachable_doctrine_em_id()
-    if doctrine_em_id is None:
+    if owner is not None and owner.strip().lower() != receiver_em_id.strip().lower():
+        lead = f"Send it to its owner, {owner}"
+    elif doctrine_em_id is None:
         # Naming an id that resolves to the mirror again is a bounce; say what is missing instead.
         lead = "no doctrine receiver resolves to a working tree on this box (register repos.content_root)"
     else:
         lead = f"Send coordinator/doctrine topics to {doctrine_em_id}"
     return (
-        f"memo: {receiver_em_id!r} resolves to a publish mirror, which has no inbox.\n"
+        "memo: the receiver resolves to a publish mirror, which has no inbox.\n"
         f"  {lead}.\n"
         f"  {PR_COMMENT_FALLBACK}"
     )

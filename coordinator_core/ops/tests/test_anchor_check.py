@@ -1,6 +1,7 @@
 """Pure tests for ops/_anchor_check.py."""
 
 import os
+import re
 import subprocess
 
 import pytest
@@ -445,3 +446,52 @@ def test_fast_path_agrees_with_decoded_path_on_non_ascii(root):
     assert evaluate("grep -c -e a.b -e zzz u8.txt", "2", root)["state"] == "MATCH"
     assert evaluate("grep -c ab u8.txt", "1", root)["state"] == "MATCH"
     assert evaluate("grep -c x u.txt", "2", root)["state"] == "MATCH"
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    ["grep -h -c foo a.txt", "grep -hc foo a.txt", "grep -ch foo a.txt", "grep --no-filename -c foo a.txt",
+     "grep -c --no-filename foo a.txt"],
+)
+def test_no_filename_flag_is_a_noop_in_the_tree(root, cmd):
+    assert evaluate(cmd, "3", root)["state"] == "MATCH"
+    assert evaluate(cmd, "2", root)["state"] == "MISMATCH"
+
+
+@pytest.mark.parametrize(
+    "cmd", ["git grep -h -c foo HEAD -- a.txt", "git grep -hc foo HEAD -- a.txt",
+            "git grep --no-filename -c foo HEAD -- a.txt"],
+)
+def test_no_filename_flag_is_a_noop_at_a_ref(root, cmd):
+    blobs = {("HEAD", "a.txt"): (root / "a.txt").read_bytes()}
+    assert evaluate(cmd, "3", root, None, blobs)["state"] == "MATCH"
+
+
+@pytest.mark.parametrize(
+    "cmd", ["grep -h foo a.txt", "grep --no-filename foo a.txt", "grep -l foo a.txt", "grep -cl foo a.txt",
+            "grep -ca foo a.txt", "grep -co foo a.txt", "grep -c --nope foo a.txt"],
+)
+def test_h_alone_and_other_flags_still_refused(root, cmd):
+    assert _anchor_check.evaluable(cmd) is not None
+
+
+def test_git_printed_expect_matches_only_its_own_ref_and_path(root):
+    cmd = "git grep -c foo abc123 -- a.txt"
+    blobs = {("abc123", "a.txt"): (root / "a.txt").read_bytes()}
+    assert evaluate(cmd, "abc123:a.txt:3", root, None, blobs)["state"] == "MATCH"
+    assert evaluate(cmd, "abc123:a.txt:2", root, None, blobs)["state"] == "MISMATCH"
+    assert evaluate(cmd, "abc123:b.txt:3", root, None, blobs)["state"] == "NOT_EVALUABLE"
+    assert evaluate(cmd, "other:a.txt:3", root, None, blobs)["state"] == "NOT_EVALUABLE"
+    assert evaluate("grep -c foo a.txt", "abc123:a.txt:3", root)["state"] == "NOT_EVALUABLE"
+
+
+def test_every_flag_token_in_grammar_is_evaluable():
+    tokens = set(re.findall(r"(?<![\w-])--?[A-Za-z][A-Za-z-]*", _anchor_check.GRAMMAR))
+    assert {"-c", "-h", "--no-filename", "-E", "-F", "-e"} <= tokens
+    for tok in tokens:
+        cmd = (
+            "grep -c -e P a.txt" if tok == "-e"
+            else "grep -c P a.txt" if tok == "-c"
+            else f"grep -c {tok} P a.txt"
+        )
+        assert _anchor_check.evaluable(cmd) is None, (tok, _anchor_check.evaluable(cmd))

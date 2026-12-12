@@ -190,6 +190,8 @@ Port of: regenerate-orientation-cache.sh (DoE 60489ea9, 2026-07-16)
 
 from __future__ import annotations
 
+from coordinator_core.timestamps import with_age as _with_age
+
 import json
 import os
 import re
@@ -1608,7 +1610,7 @@ class _OrientationCacheLock:
             return "no holder recorded"
         return (
             f"holder pid={holder.get('pid')} session={holder.get('session') or 'unknown'} "
-            f"acquired_at={holder.get('acquired_at')}"
+            f"acquired_at={_with_age(holder.get('acquired_at'))}"
         )
 
     def __enter__(self) -> "_OrientationCacheLock":

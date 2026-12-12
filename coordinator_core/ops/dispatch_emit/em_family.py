@@ -89,9 +89,8 @@ def _registered_family(session_id: str) -> Optional[str]:
 
 
 MIXED_MARKERS_REFUSAL = (
-    "mixed-host-markers: the environment carries both Claude (CLAUDECODE / CLAUDE_CODE_SESSION_ID) and Codex "
-    "(CODEX_THREAD_ID / CODEX_SESSION_ID) markers and no birth-verified registration names the caller's family; "
-    "register the session natively or pass caller and backend explicitly from an unmixed environment."
+    "mixed-host-markers: the environment carries both Claude and Codex session markers and no birth-verified "
+    "registration names the caller's family; register the session natively or pass caller and backend explicitly."
 )
 
 

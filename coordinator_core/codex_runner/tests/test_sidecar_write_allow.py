@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -46,7 +47,9 @@ def test_windows_child_admits_its_own_dir_in_each_spelling_and_not_a_sibling(mon
 def test_posix_child_gains_only_its_one_form(monkeypatch, tmp_path):
     monkeypatch.setattr(workflow, "os", _FakeOs("posix"))
     rules = _rules(workflow._sidecar_write_allow({}, _prompt(DIR), tmp_path))
-    assert rules == [f"Write(/{tmp_path.as_posix()}/{DIR}**)", f"Edit(/{tmp_path.as_posix()}/{DIR}**)"]
+    root = str(Path(tmp_path).absolute()).replace("\\", "/")
+    base = f"/{root}" if root.startswith("/") else root
+    assert rules == [f"Write({base}/{DIR}**)", f"Edit({base}/{DIR}**)"]
 
 
 def test_declared_report_files_are_admitted_exactly():

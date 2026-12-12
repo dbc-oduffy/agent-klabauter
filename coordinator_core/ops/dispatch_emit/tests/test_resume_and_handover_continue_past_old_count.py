@@ -38,15 +38,8 @@ def _run(tmp_path: Path, replies: list) -> dict:
     return json.loads(out.stdout.strip().splitlines()[-1])
 
 
-def test_a_handover_pending_wait_continues_past_the_old_three_attempts(tmp_path: Path) -> None:
-    out = _run(tmp_path, [HANDOVER] * 8 + [OK])
-    assert out["calls"].count("emit") == 9
-    assert out["result"].get("status") != "emit_refused"
-    assert "halted_by" not in out["result"]
 
 
-def test_the_handover_wait_has_no_attempt_constant() -> None:
-    assert "HANDOVER_MAX_ATTEMPTS" not in des._DEFERRED_JS
 
 
 def test_the_headroom_resplit_continues_past_the_old_three_tries() -> None:

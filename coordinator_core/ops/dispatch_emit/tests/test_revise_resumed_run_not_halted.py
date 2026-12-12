@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
@@ -29,8 +30,11 @@ def repo(tmp_path: Path) -> Path:
 def _fire(root: Path, run_id: str, state: str = "pending") -> None:
     registry = hub_for_common(root / ".git") / "workflow-fires"
     registry.mkdir(parents=True, exist_ok=True)
+    from coordinator_core.ops.workflow_fire.fire import _pid_birth
+
     (registry / f"{'f' * 32}.json").write_text(
-        json.dumps({"fire_id": "f" * 32, "run_id": run_id, "state": state, "pid": os.getpid()}), encoding="utf-8"
+        json.dumps({"fire_id": "f" * 32, "run_id": run_id, "state": state, "pid": os.getpid(), "pid_birth": _pid_birth(os.getpid()), "reserved_at": time.time()}),
+        encoding="utf-8",
     )
 
 

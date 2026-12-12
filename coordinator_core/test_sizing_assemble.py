@@ -1285,7 +1285,7 @@ def test_sizing_object_schema_version_and_bump_class() -> None:
     # Moved 1.52.0 -> 1.58.0: 1.53.0 enum-value-additive (`research.value_class` `deep` -> `unblock`, `deep` joins `research.depth`);
     # 1.54.0 optional `research.audience`; 1.55.0 optional top-level `family`; 1.56.0 `mistral` and 1.57.0 `muse` join `family`;
     # 1.58.0 nested-field-additive: `unreal` joins `research.question_targets[].source`, optional `question_targets[].need` [optional, required],
-    # optional `research.output_class`.
+    # optional `research.permanence` (first spelled `output_class`).
     assert schema["x-schema-version"] == "1.58.0"
     # NEGATIVE SPEC: `x-bump-class` is asserted ABSENT, not equal to
     # `nested-field-additive` — and absent is the PERMANENT answer for this

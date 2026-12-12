@@ -773,7 +773,7 @@ def test_a_scout_reply_without_exit_code_is_redispatched_once_then_halts_distinc
     assert script.count("label: 'size-retry'") == 1
     assert "you did not run sizing-assemble" in script
     assert script.index("label: 'size-retry'") < script.index("if (!_scoutAssembled) { _halted")
-    assert "(_assembleProven(_scoutedFirst) || _execRefused(_scoutedFirst) || _scoutRefused(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(_noShellCall(_scoutedFirst) ? { exec_status: undefined } : {}), ...(await " in script
+    assert "(_assembleProven(_scoutedFirst) || _execRefused(_scoutedFirst) || _scoutRefused(_scoutedFirst) || _scoutNeedsContext(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(_noShellCall(_scoutedFirst) ? { exec_status: undefined } : {}), ...(await " in script
     assert "_scoutHasValues(_scoutedFirst) ? (" in script
     assert script.index("const _assembleProven") < script.index("label: 'size-retry'")
     assert "if (!_scoutAssembled) { _halted" in script

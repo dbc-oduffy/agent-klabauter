@@ -202,6 +202,41 @@ def _reverify_at(
     return None if epoch is None else datetime.fromtimestamp(epoch, tz=timezone.utc)
 
 
+def _inline_tests_at(inline_review: Optional[Mapping]) -> Optional[datetime]:
+    """Finish time (UTC) of the run's own green inline test leg, from the `inline_review.tests` record it left.
+
+    The leg is the `tests.test_leg` block (`status` pass, `run` > 0, `failed` 0) the clean-overlay fold keeps when
+    the overlay verdict is inconclusive, else `tests` itself (`status` pass, `tests_run` > 0, `tests_failed` 0). A
+    timeout, or a clean-overlay verdict that was red (`overlay.exit_code` 1), vouches for nothing. The stamp is the
+    record's own `tests_ran_at`, `measured_at` or `finished_at`, else the mtime of the test-runner `sidecar` it
+    names; None with none of those."""
+    tests = inline_review.get("tests") if isinstance(inline_review, Mapping) else None
+    if not isinstance(tests, Mapping) or tests.get("timeout"):
+        return None
+    overlay = tests.get("overlay")
+    if isinstance(overlay, Mapping) and overlay.get("exit_code") == 1:
+        return None
+    leg = tests.get("test_leg")
+    if isinstance(leg, Mapping):
+        status, ran, failed = leg.get("status"), leg.get("run"), leg.get("failed")
+    else:
+        status, ran, failed = tests.get("status"), tests.get("tests_run"), tests.get("tests_failed")
+    if status != "pass" or failed != 0 or isinstance(ran, bool) or not isinstance(ran, int) or ran <= 0:
+        return None
+    for source in (leg, tests):
+        for key in (TESTS_RAN_AT_KEY, "measured_at", "finished_at"):
+            stamp = _parse_aware(source.get(key)) if isinstance(source, Mapping) else None
+            if stamp is not None:
+                return stamp
+    sidecar = tests.get("sidecar")
+    if isinstance(sidecar, str) and sidecar.strip():
+        try:
+            return datetime.fromtimestamp(Path(sidecar).stat().st_mtime, tz=timezone.utc)
+        except OSError:
+            return None
+    return None
+
+
 _LEG_RECORD_NAMES = ("test-leg.json", "halt-reverify-tests.json", "reverify-tests.json")
 
 
@@ -215,13 +250,55 @@ def _green_record(record: object) -> bool:
     return isinstance(ran, int) and not isinstance(ran, bool) and ran > 0
 
 
+def _node_ids(value: object) -> Optional[set]:
+    """The `/`-normalised node ids of a `failing` or `pre_existing` list (strings or `{nodeid|id}` mappings); None when unreadable."""
+    if value in (None, ""):
+        return set()
+    if not isinstance(value, (list, tuple, set)):
+        return None
+    out = set()
+    for entry in value:
+        if isinstance(entry, Mapping):
+            entry = entry.get("nodeid", entry.get("id"))
+        if not isinstance(entry, str) or not entry.strip():
+            return None
+        out.add(entry.strip().replace("\\", "/"))
+    return out
+
+
+def leg_credit(record: object) -> bool:
+    """True for a leg record that ran tests, in budget, and whose red nodes (if any) are all `pre_existing`.
+
+    A clean record is `_green_record`. A red one is credited only when `failing` is non-empty, every failing node
+    is listed in `pre_existing` and none in `unverified_at_base`; an absent or unreadable `pre_existing` credits nothing.
+    This answers for the failures only: that the leg collected a given write is read from the `covered_writes` that
+    `stamp_green_leg` stamps."""
+    if _green_record(record):
+        return True
+    if not isinstance(record, Mapping) or record.get("over_budget"):
+        return False
+    if record.get("status_after", record.get("status")) != "fail":
+        return False
+    ran = record.get("tests_run")
+    if not isinstance(ran, int) or isinstance(ran, bool) or ran <= 0:
+        return False
+    failing, known = _node_ids(record.get("failing")), _node_ids(record.get("pre_existing"))
+    if not failing or known is None:
+        return False
+    unverified = record.get("unverified_at_base")
+    unverified_ids = _node_ids(list(unverified) if isinstance(unverified, Mapping) else unverified)
+    if unverified_ids is None or failing & unverified_ids:
+        return False
+    return failing <= known
+
+
 def stamp_green_leg(record: Mapping, repo_root: Path, paths: Sequence[str]) -> dict:
-    """`record` as a copy; a green one (`_green_record`) also carries `tests_ran_at` (now, UTC), `covered_writes`
+    """`record` as a copy; a credited one (`leg_credit`) also carries `tests_ran_at` (now, UTC), `covered_writes`
     (the files that exist among `paths`) and `tested_blobs` (`{path: check-in blob sha}` for each).
 
-    A red, errored, zero-run or over-budget record is returned without a stamp: it vouches for nothing."""
+    A red-beyond-`pre_existing`, errored, zero-run or over-budget record is returned without a stamp: it vouches for nothing."""
     out = dict(record)
-    if not _green_record(out):
+    if not leg_credit(out):
         return out
     from coordinator_core.git import commit
 
@@ -236,31 +313,99 @@ def stamp_green_leg(record: Mapping, repo_root: Path, paths: Sequence[str]) -> d
     return out
 
 
-def _recorded_run_at(repo_root: Path, run_id: Optional[str]) -> Optional[datetime]:
-    """Newest `tests_ran_at` (else `measured_at`) over the run's green leg records, None when none vouches.
+def _covers(record: Mapping, repo_root: Path, newest_write: Optional[str]) -> bool:
+    """True when the record's stamped `covered_writes` names `newest_write` (a repo-relative or absolute path)."""
+    covered = record.get("covered_writes")
+    if not newest_write or not isinstance(covered, list):
+        return False
+    rel = newest_write
+    if os.path.isabs(rel):
+        try:
+            rel = os.path.relpath(rel, repo_root)
+        except ValueError:
+            return False
+    return rel.replace("\\", "/") in {str(c).replace("\\", "/") for c in covered}
+
+
+def _recorded_run_at(
+    repo_root: Path, run_id: Optional[str], newest_write: Optional[str] = None
+) -> Optional[datetime]:
+    """Newest `tests_ran_at` (else `measured_at`) over the run's credited leg records, None when none vouches.
 
     Reads `test-leg.json`, `halt-reverify-tests.json` and `reverify-tests.json` of the run and of its
-    `leg_source_run` ancestor. A red, errored, zero-run, over-budget or unreadable record counts for nothing."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, safe_id
+    `leg_source_run` ancestor, under both its record dir and `scratch/warp/<run>`. A green record counts as
+    stamped; one red only on `pre_existing` nodes (`leg_credit`) counts when it carries `tests_ran_at` and its
+    `covered_writes` names `newest_write`. A red-beyond-`pre_existing`, errored, zero-run, over-budget or
+    unreadable record counts for nothing."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir, safe_id
 
     stamps: list = []
+    root = Path(repo_root)
     for rid in dict.fromkeys((run_id, leg_source_run(repo_root, run_id))):
         if not (isinstance(rid, str) and safe_id(rid)):
             continue
         try:
-            rdir = record_dir(Path(repo_root), rid)
+            rdirs = list(dict.fromkeys((record_dir(root, rid), root / RUN_DIR_ROOT / rid)))
         except ValueError:
             continue
-        for name in _LEG_RECORD_NAMES:
-            try:
-                record = json.loads((rdir / name).read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if _green_record(record):
-                stamp = _parse_aware(record.get(TESTS_RAN_AT_KEY)) or _parse_aware(record.get("measured_at"))
+        for rdir in rdirs:
+            for name in _LEG_RECORD_NAMES:
+                try:
+                    record = json.loads((rdir / name).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if _green_record(record):
+                    stamp = _parse_aware(record.get(TESTS_RAN_AT_KEY)) or _parse_aware(record.get("measured_at"))
+                elif leg_credit(record) and _covers(record, root, newest_write):
+                    stamp = _parse_aware(record.get(TESTS_RAN_AT_KEY))
+                else:
+                    continue
                 if stamp is not None:
                     stamps.append(stamp)
     return max(stamps, default=None)
+
+
+def _tested_blobs(repo_root: Path, run_id: Optional[str]) -> dict:
+    """`{path: {blob sha, ...}}` from the `tested_blobs` of the run's credited leg records (`leg_credit`).
+
+    Reads the same records, run chain and dirs as `_recorded_run_at`; an unreadable or uncredited record adds nothing."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir, safe_id
+
+    out: dict = {}
+    root = Path(repo_root)
+    for rid in dict.fromkeys((run_id, leg_source_run(repo_root, run_id))):
+        if not (isinstance(rid, str) and safe_id(rid)):
+            continue
+        try:
+            rdirs = list(dict.fromkeys((record_dir(root, rid), root / RUN_DIR_ROOT / rid)))
+        except ValueError:
+            continue
+        for rdir in rdirs:
+            for name in _LEG_RECORD_NAMES:
+                try:
+                    record = json.loads((rdir / name).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                blobs = record.get("tested_blobs") if leg_credit(record) else None
+                if not isinstance(blobs, Mapping):
+                    continue
+                for rel, sha in blobs.items():
+                    if isinstance(rel, str) and isinstance(sha, str) and sha:
+                        out.setdefault(rel.replace("\\", "/"), set()).add(sha)
+    return out
+
+
+def _not_in_tested_blobs(repo_root: Path, run_id: Optional[str], newer: Sequence[str]) -> list:
+    """The files of `newer` whose current check-in blob no credited leg record tested; an unreadable hash stays in."""
+    if not newer:
+        return []
+    from coordinator_core.git import commit
+
+    tested = _tested_blobs(repo_root, run_id)
+    return [
+        rel for rel in newer
+        if rel not in tested or commit.checkin_blob_sha(Path(repo_root), rel) not in tested[rel]
+    ]
 
 
 def _net_writes(repo_root: Path, writes: Sequence[str]) -> list:
@@ -291,11 +436,15 @@ def stale_tests_refusal(
     """Refusal reason when no test run is stamped at or after the content of the row's writes; None otherwise.
 
     The stamp is the latest of the item's `tests_ran_at`, the `run_id` run's test-leg `measured_at`, the finish
-    of a green `inline_review` re-verify, and the `tests_ran_at` of any green `test-leg.json`,
-    `halt-reverify-tests.json` or `reverify-tests.json` of the run or its resume-chain leg ancestor
-    (red, errored, zero-run or unstamped ones count for nothing).
-    A write whose mtime is past the stamp still passes while its bytes equal the run's measured-rev
-    record (a peer's touch is not an edit); content that differs from it is refused. None also when no
+    of a green `inline_review` re-verify, and a credited leg record (`test-leg.json`, `halt-reverify-tests.json`
+    or `reverify-tests.json`) of the run or its resume-chain leg ancestor. A green record counts from its
+    `tests_ran_at` or `measured_at`. A `pre_existing`-only red counts when it carries `tests_ran_at` and its
+    `covered_writes` names the newest write. Any other red, and an errored, zero-run, over-budget or unstamped
+    record, counts for nothing.
+    A write whose mtime is past the stamp still passes while its check-in blob equals the `tested_blobs` entry of
+    a credited leg record (an identical-bytes rewrite is not an edit), or the run's measured-rev record when a
+    test-leg `measured_at` exists (a peer's touch is not an edit); content that differs, or that no credited
+    record names, is refused. A missing hash is never a match. None also when no
     write exists or every write's bytes equal HEAD (a no-net restore). A naive stamp is refused, never assumed UTC.
     """
     newest = _newest_write(repo_root, _net_writes(repo_root, writes))
@@ -307,8 +456,9 @@ def stale_tests_refusal(
     leg_at = _leg_measured_at(repo_root, run_id)
     leg_run = leg_source_run(repo_root, run_id)
     reverify_at = _reverify_at(repo_root, inline_review, run_id)
-    recorded_at = _recorded_run_at(repo_root, run_id)
-    stamp = max((s for s in (ran, leg_at, reverify_at, recorded_at) if s is not None), default=None)
+    recorded_at = _recorded_run_at(repo_root, run_id, newest[1])
+    inline_at = _inline_tests_at(inline_review)
+    stamp = max((s for s in (ran, leg_at, reverify_at, recorded_at, inline_at) if s is not None), default=None)
     if stamp is None:
         shown = "absent" if raw in (None, "") else f"unusable ({raw!r})"
         return (
@@ -317,13 +467,16 @@ def stale_tests_refusal(
         )
     if stamp >= edited:
         return None
+    newer = _files_newer(repo_root, writes, stamp.timestamp())
+    untested = _not_in_tested_blobs(repo_root, run_id, newer)
+    if newer and not untested:
+        return None
     if leg_at is None:
         return (
             f"{STALE_TESTS_REASON}: newest write {newest[1]} edited {edited.isoformat()}, "
             f"{TESTS_RAN_AT_KEY} {stamp.isoformat()}"
         )
-    newer = _files_newer(repo_root, writes, stamp.timestamp())
-    changed = _changed_since_leg(repo_root, leg_run, leg_at, newer) if newer else None
+    changed = _changed_since_leg(repo_root, leg_run, leg_at, untested) if untested else None
     if changed is None:
         return None
     return (

@@ -83,9 +83,10 @@ def test_muse_launch_args_deduplicates_leading_exec() -> None:
     without_exec = hel._muse_launch_args(["--prompt", "hi"], {})
     with_exec = hel._muse_launch_args(["exec", "--prompt", "hi"], {})
     assert without_exec[0] == "exec"
-    assert "exec" not in with_exec
-    combined = ["muse", *with_exec, "exec", "--prompt", "hi"]
-    assert combined.count("exec") == 1
+    assert with_exec[0] == "exec"
+    assert with_exec.count("exec") == 1
+    assert without_exec.count("exec") == 1
+    assert with_exec[-2:] == ["--prompt", "hi"]
 
 
 def test_muse_launch_includes_settings_bin_on_path(

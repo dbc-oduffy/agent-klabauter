@@ -339,24 +339,27 @@ def test_assert_em_role_missing_plugin_root_still_returns_envelope(monkeypatch: 
     assert result["hookSpecificOutput"]["hookEventName"] == "SessionStart"
 
 
-def test_assert_em_role_delivers_plugin_snippet(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_assert_em_role_points_at_role_doc_without_inlining(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     plugin_root = tmp_path / "plugin"
     (plugin_root / "snippets").mkdir(parents=True)
     (plugin_root / "snippets" / "agent-role-em.md").write_text(
-        "You are the EM.", encoding="utf-8"
+        "ROLE BODY NOT INLINED", encoding="utf-8"
     )
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))
     result = assert_em_role._handler({"payload": {"cwd": str(tmp_path)}})
-    assert "You are the EM." in result["hookSpecificOutput"]["additionalContext"]
+    context = result["hookSpecificOutput"]["additionalContext"]
+    assert "You are the EM" in context
+    assert "docs/wiki/em-resources.md" in context
+    assert "ROLE BODY NOT INLINED" not in context
 
 
-def test_assert_em_role_missing_plugin_snippet_banners(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_assert_em_role_missing_plugin_snippet_adds_no_banner(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     plugin_root = tmp_path / "plugin"
     plugin_root.mkdir()
     monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))
     result = assert_em_role._handler({"payload": {"cwd": str(tmp_path)}})
     context = result["hookSpecificOutput"]["additionalContext"]
-    assert "agent-role-em.md MISSING" in context
+    assert "MISSING" not in context
 
 
 def test_assert_em_role_repo_slot_is_silent_when_absent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -448,7 +451,7 @@ def test_sessionstart_dispatch_all_six_legs_land_in_output(monkeypatch: pytest.M
     assert "cron" in context
     assert "leg-project-orientation" in context
     assert "leg-settings-integrity" in context
-    assert "leg-kill-switch" in context
+    assert "Hook kill switch is set; detail:" in context and "leg-kill-switch" not in context
 
 
 def test_sessionstart_dispatch_sync_leg_wrapping_mismatch_is_isolated(monkeypatch: pytest.MonkeyPatch) -> None:

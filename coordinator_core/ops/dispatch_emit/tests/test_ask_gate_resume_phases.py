@@ -18,7 +18,7 @@ def _no_bind(monkeypatch):
     monkeypatch.setattr(ask_gate, "_bind_run", lambda *a, **k: None)
 
 
-def _halt(repo, kind, *, plan_gate=None):
+def _halt(repo, kind, *, plan_gate=None, keep_chunks=True):
     _put(repo, tshirt="S", route="spec-dispatch")
     _plan(repo, rows=[("C1", "coded"), ("C2", "open"), ("C3", "open")])
     record = repo / RECORD_DIR_ROOT / RUN
@@ -26,9 +26,10 @@ def _halt(repo, kind, *, plan_gate=None):
     target = repo / "some" / "C2.py"
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"print('c2')\n")
-    kept_work.write(
-        record, kept_work.kept_chunks(repo, {"some/C2.py": "C2"}, {"some/C2.py": "halt-record-only"}), plan_gate
+    chunks = (
+        kept_work.kept_chunks(repo, {"some/C2.py": "C2"}, {"some/C2.py": "halt-record-only"}) if keep_chunks else []
     )
+    kept_work.write(record, chunks, plan_gate)
     return record
 
 
@@ -57,14 +58,22 @@ def test_a_fresh_run_carries_no_resume_phases(repo):  # noqa: F811
 
 def test_plan_credit_rides_only_the_plan_gate_ready_check(repo, monkeypatch):  # noqa: F811
     gate_record = {"plan": PLAN_REL, "plan_sha256": "0" * 64, "reviews": [], "coverage": None}
-    _halt(repo, "review_blocked", plan_gate=gate_record)
+    _halt(repo, "refusal", plan_gate=gate_record, keep_chunks=False)
     monkeypatch.setattr(ask_gate, "_plan_gate_resume_ready", lambda *a: False)
     refused = _reply(repo)["resume_phases"]
     assert "plan" not in refused["reuse"] and "plan_review" not in refused["reuse"]
     monkeypatch.setattr(ask_gate, "_plan_gate_resume_ready", lambda *a: True)
     credited = _reply(repo)["resume_phases"]
-    assert {"plan", "plan_review", "execute"} <= set(credited["reuse"])
+    assert {"plan", "plan_review"} <= set(credited["reuse"])
     assert credited["verdicts"]["plan"]["plan"] == PLAN_REL
+
+
+def test_an_execute_phase_halt_credits_the_plan_without_the_ready_check(repo, monkeypatch):  # noqa: F811
+    gate_record = {"plan": PLAN_REL, "plan_sha256": "0" * 64, "reviews": [], "coverage": None}
+    _halt(repo, "review_blocked", plan_gate=gate_record)
+    monkeypatch.setattr(ask_gate, "_plan_gate_resume_ready", lambda *a: False)
+    reuse = _reply(repo)["resume_phases"]["reuse"]
+    assert {"plan", "plan_review", "execute"} <= set(reuse)
 
 
 def test_a_revise_note_invalidates_criterion_and_commit_only(repo):  # noqa: F811

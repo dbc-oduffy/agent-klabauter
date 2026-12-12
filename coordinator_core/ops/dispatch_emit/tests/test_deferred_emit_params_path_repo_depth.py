@@ -17,38 +17,10 @@ def _baked_params_file(script: Path) -> str:
     return json.loads(match.group(1))
 
 
-def test_a_relative_root_bakes_the_absolute_params_file_found_from_the_parent_cwd(tmp_path: Path, monkeypatch) -> None:
-    repo = tmp_path / "ladder-sandboxes" / "w-aef9322d3331"
-    repo.mkdir(parents=True)
-    monkeypatch.chdir(repo)
-
-    script = des.write_deferred_script(Path("."), {"ask_brief": "x"})
-
-    monkeypatch.chdir(repo.parent)
-    params_file = _baked_params_file(script)
-    assert os.path.isabs(params_file)
-    assert Path(params_file).is_file()
-    assert Path(params_file).parent == Path(os.path.abspath(repo)) / "scratch" / "warp"
-    assert not (repo.parent / "scratch").exists()
-    expect = json.loads(Path(params_file).read_text(encoding="utf-8"))[relay_argv.EXPECT_KEY]
-    assert expect["params_file"] == params_file
-    assert relay_argv.verify(json.loads(Path(params_file).read_text(encoding="utf-8")), params_file, repo.parent) is None
 
 
-def test_a_relative_root_makes_target_root_absolute(tmp_path: Path, monkeypatch) -> None:
-    repo = tmp_path / "a" / "b" / "repo"
-    repo.mkdir(parents=True)
-    monkeypatch.chdir(repo)
-
-    script = des.write_deferred_script(Path("."), {"ask_brief": "x"})
-
-    written = json.loads(Path(_baked_params_file(script)).read_text(encoding="utf-8"))
-    assert written["target_root"] == Path(os.path.abspath(repo)).as_posix()
 
 
-def test_an_absolute_root_is_unchanged(tmp_path: Path) -> None:
-    script = des.write_deferred_script(tmp_path, {"ask_brief": "x"})
-    assert Path(_baked_params_file(script)).parent == tmp_path / "scratch" / "warp"
 
 
 def test_the_hand_off_spill_and_its_spawn_argv_name_the_same_absolute_root_from_the_parent_cwd(tmp_path: Path, monkeypatch) -> None:

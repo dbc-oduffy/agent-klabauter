@@ -18,7 +18,7 @@ def test_refusal_reason_members():
     assert {m.value for m in c.RefusalReason} == {
         "bad_row", "not_live", "unreadable_frontmatter", "claimed", "continued",
         "live_successor", "evidence_stale", "predicate_refused",
-        "no_deliverable_id", "no_evidence_sha", "write_failed",
+        "no_deliverable_id", "no_evidence_sha", "derived_artifact", "write_failed",
     }
 
 

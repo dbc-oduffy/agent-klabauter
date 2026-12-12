@@ -36,7 +36,8 @@ def test_halted_run_yields_an_advisory_not_a_deny(repo) -> None:
     _halt(repo)
     result = _leg(repo)
     text = result["hookSpecificOutput"]["additionalContext"]
-    assert "PAUSED RUNS" in text and halt_pauses.resume_command_for(RUN) in text
+    assert "PAUSED RUNS" in text and "dispatch.paused_runs" in text
+    assert halt_pauses.resume_command_for(RUN) not in text and len(text.encode("utf-8")) <= 300
     assert result["hookSpecificOutput"].get("permissionDecision") != "deny"
 
 

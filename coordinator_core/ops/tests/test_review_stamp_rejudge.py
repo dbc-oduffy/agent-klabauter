@@ -495,3 +495,22 @@ def test_rejudge_record_carries_the_judges_row_verdicts(tmp_path):
     )
     fm = yaml.safe_load((tmp_path / rel).read_text(encoding="utf-8").split("---\n")[1])
     assert fm["criterion"]["register_rows"] == [_ROW]
+
+
+def test_rejudge_judge_is_bound_to_return_a_verdict_per_claimed_register_row(tmp_path):
+    from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
+
+    p = _register_bearing(tmp_path, None)
+    kw = rd._rejudge_judge_kwargs({}, str(p), None, "abc", tmp_path, False, None)
+    assert "register rows r1" in kw["prompt_head"]
+    assert kw["ledger_schema"]["required"] == ["register_rows"]
+    assert [r["id"] for r in kw["evidence"].rows] == ["r1"]
+
+
+def test_rejudge_judge_demands_no_register_rows_of_a_plan_claiming_none(tmp_path):
+    from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
+
+    p = _plan(tmp_path, "not_met")
+    kw = rd._rejudge_judge_kwargs({}, str(p), None, "abc", tmp_path, False, None)
+    assert "register_rows" not in kw["prompt_head"]
+    assert "required" not in kw["ledger_schema"]

@@ -98,7 +98,7 @@ def test_body_exit_list_is_gated() -> None:
 
 
 def test_prime_exit_refuses_body_item() -> None:
-    fm = {"prime_exit_criterion": {"statement": "the gate refuses X", "derived_from": "state/sizings/x.yaml"}}
+    fm = {"prime_exit_criterion": {"statement": "`coordinator-invoke prep-gate` refuses X; `python -m pytest coordinator_core/roadmap/tests/test_post_stamp_clause.py` passes", "derived_from": "state/sizings/x.yaml"}}
     assert pg._prime_exit(fm, None, _BODY)["kind"] == "prime-exit-post-stamp"
     assert pg._prime_exit(fm, None, None)["status"] == "PASS"
 
@@ -108,7 +108,7 @@ def test_prime_exit_refuses_suite_tier() -> None:
     v = pg._prime_exit(fm)
     assert v["kind"] == "prime-exit-suite-tier" and "tests covering touched files pass" in v["detail"]
     body = "## Exit criteria\n\n1. The gate refuses X.\n2. The full suite passes.\n"
-    fm["prime_exit_criterion"]["statement"] = "the gate refuses X"
+    fm["prime_exit_criterion"]["statement"] = "`coordinator-invoke prep-gate` refuses X; `python -m pytest coordinator_core/roadmap/tests/test_post_stamp_clause.py` passes"
     v = pg._prime_exit(fm, None, body)
     assert v["kind"] == "prime-exit-suite-tier" and "body exit criterion 2" in v["detail"]
     assert pg._prime_exit(fm, None, body.replace("The full suite", "Tests covering touched files"))["status"] == "PASS"

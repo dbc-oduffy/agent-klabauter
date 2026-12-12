@@ -92,7 +92,7 @@ def approver_for(interaction_mode: object) -> str:
     return _PM_APPROVER if interaction_mode == "hands-on" else _APM_APPROVER
 
 
-ROADMAP_DECLS = ("  let _rb = null;", "  const _ready = [];", "  const _unfired = [];", "  const _pulled = [];")
+ROADMAP_DECLS = ("  let _rb = null;", "  const _ready = [];", "  const _unfired = [];", "  const _pulled = [];", "  const _errored = [];")
 
 #: `stage` of a halt raised by the roadmap arm's plan-blitz waves.
 PLAN_BLITZ_STAGE = "plan-blitz"
@@ -100,13 +100,23 @@ PLAN_BLITZ_STAGE = "plan-blitz"
 NO_READY_LITERAL ="plan-blitz reported no ready plan"
 
 
-def no_ready_reason_js(pulled_js: str) -> str:
+def no_ready_reason_js(pulled_js: str, errored_js: Optional[str] = None) -> str:
     """JS expression: the no-ready literal, then `: ` and the string `reason` of each entry of
-    `pulled_js` joined by `; `; the bare literal when none carries one. When a pulled reason is a
-    stage-task hijack (`hijack_test_js`), the expression is `stage-task-hijacked: ...: <that reason>`."""
+    `pulled_js` joined by `; `, followed (when `errored_js` is given) by one clause per errored entry
+    naming the readiness op that errored and the ask stage that did not run; the bare literal when
+    nothing carries one. When a pulled reason is a stage-task hijack (`hijack_test_js`), the expression
+    is `stage-task-hijacked: ...: <that reason>` (errored entries are never scanned for it)."""
     reasons = f"({pulled_js} ?? []).map((p) => p && p.reason).filter((r) => typeof r === 'string' && r)"
     hijacked = f"(r) => {hijack_test_js('r')}"
-    plain = f"('{NO_READY_LITERAL}' + {reasons}.reduce((a, r) => a ? a + '; ' + r : ': ' + r, ''))"
+    all_reasons = reasons
+    if errored_js:
+        clauses = (
+            f"({errored_js} ?? []).filter((e) => e).map((e) => 'plan.readiness_verdict errored after '"
+            " + (e.readinessAttempts ?? '?') + ' attempt(s) (' + (e.opErrorStage ?? 'unknown stage') + '): '"
+            " + (String(e.opError ?? '').split('\\n')[0] || '(no error text)') + '; dispatch.ask_stage did not run')"
+        )
+        all_reasons = f"{reasons}.concat({clauses})"
+    plain = f"('{NO_READY_LITERAL}' + {all_reasons}.reduce((a, r) => a ? a + '; ' + r : ': ' + r, ''))"
     return (
         f"((_t) => {reasons}.some(_t) ? '{HIJACK_HALT_REASON}: plan-blitz agent declined its task for a relayed/user line: '"
         f" + {reasons}.find(_t) : {plain})({hijacked})"
@@ -375,6 +385,7 @@ def roadmap_stage_lines(
         + plan_halt("'plan-blitz surfaced items to the PM'") + " _halted.surfaced = _pb.surfacedToPm; break; }",
         "    for (const r of (_pb?.ready ?? [])) _ready.push({ wave: w.index, planPath: (r && typeof r === 'object') ? r.planPath : r });",
         "    for (const p of (_pb?.pulled ?? [])) _pulled.push(p);",
+        "    for (const e of (_pb?.errored ?? [])) _errored.push(e);",
         "  }",
         "  for (const w of _waves.slice(_ran)) {",
         "    for (const b of (w.batons ?? [])) {",
@@ -382,7 +393,7 @@ def roadmap_stage_lines(
         "      _unf(w, _b && String(_b), _p, 'wave-not-run');",
         "    }",
         "  }",
-        "  if (!_halted && !_ready.length) { " + plan_halt(no_ready_reason_js("_pulled")) + " }",
+        "  if (!_halted && !_ready.length) { " + plan_halt(no_ready_reason_js("_pulled", "_errored")) + " }",
         "  }",
         *_seam_fix_lines(repo_root, run_id, halt),
         f"  if (!_halted) {{ _nextAction = {roadmap_next_action_js(script_path, interaction_mode)}; }}",

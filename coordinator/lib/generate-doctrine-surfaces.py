@@ -8,7 +8,8 @@ path-directed, against the file it names. A citation naming
 `~/.claude/CLAUDE.md` — a derived artifact with no in-repo file of its own —
 resolves to nothing the gate can check, so it is recorded QUALIFIED and
 skipped rather than genuinely verified. Only this repo knows that its
-in-repo canonical for that derived path is `global-doctrine/CLAUDE.md`.
+in-repo canonical for that derived path is `global-doctrine/AGENTS.md`
+(legacy `global-doctrine/CLAUDE.md` while AGENTS.md is absent).
 Supplying that mapping, plus the full set of doctrine homes this repo owns,
 upgrades those citations from QUALIFIED to real OK/DEAD verdicts.
 
@@ -21,7 +22,7 @@ fails the pytest tier (which gates merge and percolate) the moment the
 committed file drifts from what this generator produces now.
 
 `aliases` carries only mappings that genuinely cannot be derived from a tree
-walk — see `ALIASES` below for the one entry and why it's there.
+walk — see `_aliases` below for the one entry and why it's there.
 
 No section headings are ever emitted here. The consumer extracts headings
 live from the files this manifest names; snapshotting them here would rot
@@ -49,14 +50,26 @@ MANIFEST_BASENAME = "doctrine-surfaces.json"
 #: form names a path that does not exist in this repo at all — it names a
 #: DERIVED artifact (a hook-rendered file living outside this repo's own
 #: tree) whose in-repo canonical source lives here under a different path.
-#: `~/.claude/CLAUDE.md` is re-derived from `global-doctrine/CLAUDE.md` by a
-#: hook (see this repo's own CLAUDE.md, "Four `CLAUDE.md`-class surfaces");
-#: the path-directed resolver has no way to discover that relationship on
-#: its own, so it is supplied here explicitly. Do not add entries the
-#: path-directed resolver already handles by walking the tree.
-ALIASES = {
-    "~/.claude/CLAUDE.md": "global-doctrine/CLAUDE.md",
-}
+#: `~/.claude/CLAUDE.md` is re-derived from the global doctrine source
+#: (`global-doctrine/AGENTS.md`, legacy `global-doctrine/CLAUDE.md` when
+#: AGENTS.md is absent) by a hook (see this repo's own CLAUDE.md, "Four
+#: `CLAUDE.md`-class surfaces"); the path-directed resolver has no way to
+#: discover that relationship on its own, so `_aliases` supplies it. Do not
+#: add entries the path-directed resolver already handles by walking the tree.
+GLOBAL_SOURCE_NAMES = ("AGENTS.md", "CLAUDE.md")
+GLOBAL_ALIAS_KEY = "~/.claude/CLAUDE.md"
+
+
+def _global_source(repo_root: Path) -> str | None:
+    """Repo-relative path of the global doctrine source file (AGENTS.md first), or None."""
+    for name in GLOBAL_SOURCE_NAMES:
+        if (repo_root / "global-doctrine" / name).is_file():
+            return f"global-doctrine/{name}"
+    return None
+
+
+def _aliases(repo_root: Path) -> dict:
+    return {GLOBAL_ALIAS_KEY: _global_source(repo_root) or f"global-doctrine/{GLOBAL_SOURCE_NAMES[0]}"}
 
 
 def _repo_root() -> Path:
@@ -91,9 +104,9 @@ def compute_surfaces(repo_root: Path) -> list[str]:
     not exist as of this generator's authoring, but doctrine evolves."""
     surfaces: list[str] = []
 
-    global_claude_md = repo_root / "global-doctrine" / "CLAUDE.md"
-    if global_claude_md.is_file():
-        surfaces.append("global-doctrine/CLAUDE.md")
+    global_source = _global_source(repo_root)
+    if global_source is not None:
+        surfaces.append(global_source)
 
     coordinator_claude_md = repo_root / "coordinator" / "CLAUDE.md"
     if coordinator_claude_md.is_file():
@@ -116,7 +129,7 @@ def build_manifest(repo_root: Path) -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
         "surfaces": compute_surfaces(repo_root),
-        "aliases": dict(ALIASES),
+        "aliases": _aliases(repo_root),
     }
 
 

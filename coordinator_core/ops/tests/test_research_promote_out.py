@@ -30,13 +30,15 @@ def _git(repo: Path, *args: str) -> str:
 def _write(repo: Path, rel: str, text: str) -> None:
     p = repo / rel
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(text, encoding="utf-8")
+    p.write_bytes(text.encode("utf-8"))
 
 
-def _declare(repo: Path, permanent_root: str | None = "docs/reference/research") -> None:
+def _declare(repo: Path, permanent_root: str | None = "docs/reference/research", **per_audience) -> None:
     data = {"working_root": "docs/research"}
     if permanent_root is not None:
-        data["permanent_root"] = permanent_root
+        data["permanent_root"] = {"client": permanent_root, "internal": permanent_root}
+    if per_audience:
+        data["permanent_root"] = per_audience
     _write(repo, ".coordinator/research-roots.json", json.dumps(data))
 
 
@@ -48,7 +50,7 @@ def repo(tmp_path: Path) -> Path:
     (r / ".git" / "info" / "exclude").write_text(".coordinator-local/\n")
     _declare(r)
     _write(r, f"{_RUN_DIR}/trail.yaml", 'run_id: "r1"\nsizing: null\nvalue_class: "tier"\ntier: "corpus"\n'
-           'destination: "repo"\noutput_class: "working"\noutput_count: 2\npaths: []\n')
+           'destination: "repo"\naudience: "internal"\npermanence: "working"\noutput_count: 2\npaths: []\n')
     _write(r, f"{_RUN_DIR}/synthesis.md", "synthesis body\n")
     _write(r, f"{_RUN_DIR}/outputs/seg/extra.md", "extra body\n")
     _write(r, f"{_RUN_DIR}/workdir/scratch.md", "never promoted\n")
@@ -249,3 +251,68 @@ def test_nothing_to_commit_reports_not_committed(repo, monkeypatch):
     out = _promote(repo)
     assert out["exit_code"] == 0 and out["committed"] is False, out
     assert out["sha"] == _head(repo)
+
+
+def _set_trail_audience(repo: Path, audience: str | None) -> None:
+    p = repo / _RUN_DIR / "trail.yaml"
+    text = p.read_text().replace('audience: "internal"\n', "")
+    if audience is not None:
+        text = text.replace('destination: "repo"\n', f'destination: "repo"\naudience: "{audience}"\n')
+    p.write_text(text)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "audience")
+
+
+def test_the_trail_audience_picks_its_own_permanent_root(repo):
+    _declare(repo, client="corpus/research", internal="docs/internal-ref")
+    _set_trail_audience(repo, "client")
+    out = _promote(repo)
+    assert out["exit_code"] == 0 and out["target"] == "corpus/research/topic/2026-12-01-topic", out
+    assert (repo / out["target"] / "synthesis.md").is_file()
+    assert not (repo / "docs/internal-ref").exists()
+
+
+def test_an_undeclared_audience_root_is_refused_naming_the_key_before_any_write(repo):
+    _declare(repo, internal="docs/internal-ref")
+    _set_trail_audience(repo, "client")
+    head = _head(repo)
+    out = _promote(repo)
+    assert out["exit_code"] == 1 and "permanent_root.client" in out["error"], out
+    assert _head(repo) == head and not (repo / "docs/internal-ref").exists()
+
+
+def test_a_trail_with_no_audience_is_refused(repo):
+    _set_trail_audience(repo, None)
+    head = _head(repo)
+    out = _promote(repo)
+    assert out["exit_code"] == 1 and "audience" in out["error"], out
+    assert _head(repo) == head and not (repo / "docs/reference").exists()
+
+
+def test_a_legacy_string_permanent_root_is_refused(repo):
+    _write(repo, ".coordinator/research-roots.json",
+           json.dumps({"working_root": "docs/research", "permanent_root": "docs/reference/research"}))
+    out = _promote(repo)
+    assert out["exit_code"] == 1 and "permanent_root" in out["error"] and "{client, internal}" in out["error"]
+    assert not (repo / "docs/reference").exists()
+
+
+def test_a_permanent_root_equal_to_the_working_root_writes_provenance_in_place(repo):
+    _declare(repo, internal="docs/research")
+    out = _promote(repo)
+    assert out["exit_code"] == 0 and out["committed"] is True and out["target"] == _RUN_DIR, out
+    prov = (repo / _RUN_DIR / "provenance.yaml").read_text().splitlines()
+    assert 'source_run_id: "r1"' in prov
+    assert (repo / _RUN_DIR / "synthesis.md").read_text() == "synthesis body\n"
+    assert _git(repo, "status", "--porcelain", "--", "docs/research") == ""
+
+
+def test_promote_landed_records_the_review_ref_without_a_receipt(repo):
+    from coordinator_core.ops.research_promote_out import promote_landed
+
+    head = _head(repo)
+    out = promote_landed(repo, "r1", "research.close", "")
+    assert out["exit_code"] == 0 and out["committed"] is True and out["source_sha"] == head, out
+    assert 'review_ref: "research.close"' in (repo / _TARGET / "provenance.yaml").read_text().splitlines()
+    refused = _promote(repo, run_id="r1", review_ref="research.close")
+    assert refused["exit_code"] == 1 and "review_ref" in refused["error"], refused

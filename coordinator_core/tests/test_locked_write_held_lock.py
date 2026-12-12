@@ -532,7 +532,10 @@ def _make_fake_install(root: Path) -> Path:
     pkg = root / "coordinator_core"
     pkg.mkdir(parents=True, exist_ok=True)
     (pkg / "__init__.py").write_text("", encoding="utf-8")
-    for name in ("locked_write.py", "timestamps.py", "bounded_io.py", "atomic_append.py"):
+    for name in (
+        "locked_write.py", "timestamps.py", "bounded_io.py", "atomic_append.py",
+        "run_scratch.py", "_settings_home.py",
+    ):
         source = Path(_PROJECT_ROOT) / "coordinator_core" / name
         (pkg / name).write_text(source.read_text(encoding="utf-8"), encoding="utf-8")
     return root
@@ -860,3 +863,155 @@ def test_preprovisioned_sidecar_needs_no_parent_creation(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "mkdir", restricted_mkdir)
     with held_lock(target, lock_dir=lock_dir):
         pass
+
+
+# --- proven-dead holder reclaim -------------------------------------------------------------
+
+
+def _dead_pid() -> int:
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "pass"], creationflags=_NO_WINDOW,
+    )
+    proc.wait()
+    return proc.pid
+
+
+def _plant_holder(lock_dir: Path, target: Path, record: dict):
+    """Hold the sidecar's kernel lock on a fd of this process and write *record* as its holder."""
+    import json
+
+    from coordinator_core import locked_write as lw
+
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / f"{lw._lock_key(target)}.lock"
+    fd = lw._os_open(str(lock_path), os.O_CREAT | os.O_RDWR, True)
+    assert lw._plat_try_lock(fd)
+    os.lseek(fd, lw._METADATA_OFFSET, os.SEEK_SET)
+    os.write(fd, json.dumps(record).encode("utf-8"))
+    return fd, lock_path
+
+
+def _release_planted(fd: int) -> None:
+    from coordinator_core import locked_write as lw
+
+    try:
+        lw._plat_unlock(fd)
+    finally:
+        os.close(fd)
+
+
+class TestProvenDeadHolderReclaim:
+    def test_procstart_is_recorded_for_the_live_holder(self, tmp_path):
+        from coordinator_core import locked_write as lw, run_scratch
+
+        target = tmp_path / "repo"
+        lock_dir = tmp_path / "locks"
+        with held_lock(target, lock_dir=lock_dir, holder_label="x"):
+            record, _ = lw._read_holder(lock_dir / f"{lw._lock_key(target)}.lock")
+        assert record["pid"] == os.getpid()
+        assert record["procStart"] == run_scratch.proc_start(os.getpid())
+
+    def test_proven_dead_truth_table(self, monkeypatch):
+        from coordinator_core import locked_write as lw, run_scratch
+
+        alive = {1: True, 2: False}
+        starts = {1: "S1"}
+        monkeypatch.setattr(run_scratch, "pid_alive", lambda pid: alive[pid])
+        monkeypatch.setattr(run_scratch, "proc_start", lambda pid: starts.get(pid))
+        dead = lw._holder_proven_dead
+        assert dead({"pid": 2}) is True  # dead pid
+        assert dead({"pid": 1, "procStart": "OLD"}) is True  # reused pid
+        assert dead({"pid": 1, "procStart": "S1"}) is False  # same process
+        assert dead({"pid": 1}) is False  # live pid, no procStart
+        assert dead({"pid": 1, "procStart": ""}) is False
+        starts.pop(1)
+        assert dead({"pid": 1, "procStart": "OLD"}) is False  # unreadable start is not proof
+        assert dead({"pid": "2"}) is False  # non-int pid
+        assert dead({"pid": True}) is False
+        assert dead({}) is False
+        assert dead(None) is False  # unreadable record
+
+    def test_dead_pid_holder_is_reclaimed_at_once(self, tmp_path):
+        target, lock_dir = tmp_path / "repo", tmp_path / "locks"
+        fd, _ = _plant_holder(lock_dir, target, {"pid": _dead_pid(), "holder": "gone"})
+        try:
+            started = time.monotonic()
+            with held_lock(target, lock_dir=lock_dir, timeout=8.0):
+                pass
+            assert time.monotonic() - started < 4.0
+        finally:
+            _release_planted(fd)
+
+    def test_reused_pid_holder_is_reclaimed_at_once(self, tmp_path):
+        from coordinator_core import run_scratch
+
+        if run_scratch.proc_start(os.getpid()) is None:
+            pytest.skip("proc_start unreadable on this platform")
+        target, lock_dir = tmp_path / "repo", tmp_path / "locks"
+        fd, _ = _plant_holder(
+            lock_dir, target, {"pid": os.getpid(), "procStart": "forged", "holder": "old"}
+        )
+        try:
+            started = time.monotonic()
+            with held_lock(target, lock_dir=lock_dir, timeout=8.0):
+                pass
+            assert time.monotonic() - started < 4.0
+        finally:
+            _release_planted(fd)
+
+    def test_live_holder_with_matching_procstart_still_times_out(self, tmp_path):
+        from coordinator_core import run_scratch
+
+        target, lock_dir = tmp_path / "repo", tmp_path / "locks"
+        fd, lock_path = _plant_holder(
+            lock_dir, target,
+            {"pid": os.getpid(), "procStart": run_scratch.proc_start(os.getpid()), "holder": "me"},
+        )
+        try:
+            with pytest.raises(LockTimeout):
+                with held_lock(target, lock_dir=lock_dir, timeout=0.3):
+                    pass
+            assert lock_path.exists()
+        finally:
+            _release_planted(fd)
+
+    def test_live_holder_without_procstart_still_times_out(self, tmp_path):
+        target, lock_dir = tmp_path / "repo", tmp_path / "locks"
+        fd, _ = _plant_holder(lock_dir, target, {"pid": os.getpid(), "holder": "legacy"})
+        try:
+            with pytest.raises(LockTimeout):
+                with held_lock(target, lock_dir=lock_dir, timeout=0.3):
+                    pass
+        finally:
+            _release_planted(fd)
+
+    def test_replaced_sidecar_is_revalidated_and_retried(self, tmp_path, monkeypatch):
+        from coordinator_core import locked_write as lw
+
+        real = lw._sidecar_replaced
+        calls = []
+
+        def replaced_once(fd, lock_path):
+            calls.append(1)
+            return True if len(calls) == 1 else real(fd, lock_path)
+
+        monkeypatch.setattr(lw, "_sidecar_replaced", replaced_once)
+        with held_lock(tmp_path / "repo", lock_dir=tmp_path / "locks", timeout=5.0):
+            pass
+        assert len(calls) == 2
+
+    def test_refused_unlink_falls_back_to_the_wait_and_says_so(self, tmp_path, monkeypatch):
+        target, lock_dir = tmp_path / "repo", tmp_path / "locks"
+        fd, _ = _plant_holder(lock_dir, target, {"pid": _dead_pid(), "holder": "gone"})
+
+        def refuse(path, *args, **kwargs):
+            raise PermissionError(path)
+
+        monkeypatch.setattr(os, "unlink", refuse)
+        try:
+            with pytest.raises(LockTimeout, match="sidecar unlink refused"):
+                with held_lock(target, lock_dir=lock_dir, timeout=0.3):
+                    pass
+        finally:
+            monkeypatch.undo()
+            _release_planted(fd)

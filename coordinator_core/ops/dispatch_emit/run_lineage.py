@@ -158,6 +158,7 @@ def abandoned_successor_original(root: Path, sizing_rel: str) -> Optional[tuple[
 def carry_over(root: Path, predecessor: str, successor: str) -> dict:
     """Re-apply the predecessor's ledger (notes, register rows, `credit.jsonl` credit_chunks, `order.jsonl` order_rows) onto `successor` when it lacks them; `{predecessor, successor, carried, reason, copied}`. `carried` is False with a `reason` when nothing could be applied; never raises."""
     from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+    from coordinator_core.ops.dispatch_emit import run_accept_partial
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.run_credit import CREDIT_FILE
     from coordinator_core.ops.dispatch_emit.run_order import ORDER_FILE
@@ -176,8 +177,8 @@ def carry_over(root: Path, predecessor: str, successor: str) -> dict:
     copied: list[str] = []
     try:
         copied.extend(rl.carry_register(root, predecessor, successor))
-        if not copied and rl.read_run(sd) is None:
-            copied.extend(str(e["id"]) for e in rl.carry_notes(root, [predecessor], successor))
+        copied.extend(str(e["id"]) for e in rl.carry_notes(root, [predecessor], successor))
+        copied.extend(f"accept_partial:{c}" for c in run_accept_partial.carry(root, predecessor, successor))
     except (OSError, ValueError, rl.LedgerRefused) as exc:
         out["reason"] = f"register carry refused: {exc}"
     for fname in (CREDIT_FILE, ORDER_FILE):
@@ -204,6 +205,69 @@ def sizing_hexes(sizing_rels: Iterable[str]) -> set[str]:
         if re.fullmatch(r"[0-9a-f]{6}", tail):
             out.add(tail)
     return out
+
+
+def _recorded_sizings(rec: dict) -> set[str]:
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    rels = (rec.get("sizing_rel"), *(rec.get(rl.EARLIER_SIZINGS_FIELD) or ()))
+    return {str(r).replace("\\", "/") for r in rels if r and isinstance(r, (str, Path))}
+
+
+def run_lineage_ids(root: Path, run_id: str) -> frozenset:
+    """`run_id` plus every run it shares a `resumed_from` lineage with: its recorded ancestors (staged warp id -> ask id)
+    and its descendants (ask id -> the warp run expanded from it), `CARRIED_HOP_CAP` hops each way. A descendant is a
+    record dir named for this lineage's sizing stem or 6-hex token whose run.json `resumed_from` is a member or whose
+    sizing is a member's; never a read of every run dir. An unsafe id or an unreadable record adds nothing; never raises."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    def record(rid: str) -> dict:
+        try:
+            return rl.read_run(record_dir(Path(root), rid)) or {}
+        except (OSError, ValueError):
+            return {}
+
+    def compute() -> frozenset:
+        members = [run_id]
+        cur = run_id
+        for _ in range(rl.CARRIED_HOP_CAP):
+            prev = record(cur).get(rl.RESUMED_FROM_FIELD)
+            if not isinstance(prev, str) or not prev or prev in members:
+                break
+            members.append(prev)
+            cur = prev
+        try:
+            names = [p.name for p in record_dir(Path(root), run_id).parent.iterdir()]
+        except (OSError, ValueError):
+            return frozenset(members)
+        sizings = set().union(*(_recorded_sizings(record(m)) for m in members))
+        stems = {PurePosixPath(s).stem for s in sizings}
+        tokens = sizing_hexes(sizings) | {
+            t for m in members for t in m.split("-") if re.fullmatch(r"[0-9a-f]{6}", t)
+        }
+        later = min((_stamp(m) for m in members if _stamp(m)), default="")
+        pending = [
+            n for n in sorted(names)
+            if n not in members and safe_id(n) and (not _stamp(n) or _stamp(n) > later)
+            and (any(n.startswith(f"warp-{s}-") for s in stems) or tokens & set(n.split("-")))
+        ]
+        for _ in range(rl.CARRIED_HOP_CAP):
+            grew = [
+                n for n in pending
+                if record(n).get(rl.RESUMED_FROM_FIELD) in members or (_recorded_sizings(record(n)) & sizings)
+            ]
+            if not grew:
+                break
+            members.extend(grew)
+            pending = [n for n in pending if n not in grew]
+        return frozenset(members)
+
+    try:
+        return call_io_scope.memo("run-lineage-ids", f"{root}\0{run_id}", compute)
+    except (OSError, ValueError, TypeError):
+        return frozenset({run_id})
 
 
 def lineage_kin(root: Path, run_id: str) -> tuple[str, ...]:

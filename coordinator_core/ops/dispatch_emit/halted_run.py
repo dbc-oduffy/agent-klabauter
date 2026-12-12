@@ -902,8 +902,11 @@ def write_halt_marker(
     nested_refusal: Optional[dict] = None,
     ruling_locations: Optional[list] = None,
     fire_id: Optional[str] = None,
+    extra: Optional[dict] = None,
 ) -> Path:
     """Write the `halted` marker into `record_dir` (created if absent); return its path.
+
+    `extra` fields land beside the payload's own keys and never replace one.
 
     `fire_id` lands as `fire_id` when given. A prior halted marker with a different `halted` cause, or a different
     known fire id, moves into the `history` list (oldest first, capped); the same fire and cause keeps the prior
@@ -998,7 +1001,11 @@ def write_halt_marker(
         payload.update(nested_refusal_fields(nested_refusal))
     elif prior.get("status") == STATUS_HALTED and prior.get("halted") == halted and not is_new_halt(prior, halted, fire_id):
         payload.update(nested_refusal_fields(prior))
+    if extra:
+        payload.update({k: v for k, v in extra.items() if k not in payload})
     target = _write(Path(record_dir), payload)
+    if prior.get("status") != STATUS_HALTED or is_new_halt(prior, halted, fire_id):
+        _clear_resume_stamp(Path(record_dir))
     if splits and splits != prior.get(HALT_LIVE_BREAKAGE_FIELD) and (_alert_sender_set() or own_repo(root)):
         alert_live_gem(root, Path(record_dir).name, splits)
     if marker_only:
@@ -1961,9 +1968,12 @@ def fire_record_matches_run(record: object, run_id: str) -> bool:
     return False
 
 
-def fire_live(repo_root: Path, run_id: str) -> bool:
+def fire_live(repo_root: Path, run_id: str, since: Optional[float] = None) -> bool:
     """True when a headless fire record naming `run_id` is pending or running with a live driver pid.
 
+    `since` (epoch seconds) skips records reserved before it, so only a fire started after that moment counts;
+    a record with no numeric `reserved_at` is kept (unknown). Only a `since` call judges through
+    `fire_record_attached`; without it the pid-alive check applies.
     One registry listing, at most `_MAX_FIRE_RECORDS` small reads; a registry that cannot be read counts as
     live (unknown is never a verdict that strands a run). Never spawns."""
     from coordinator_core.session_hub_path import hub_for_common
@@ -1985,13 +1995,93 @@ def fire_live(repo_root: Path, run_id: str) -> bool:
             continue
         if not fire_record_matches_run(record, run_id):
             continue
-        if record.get("state") not in ("pending", "running"):
-            continue
-        from coordinator_core.ops.workflow_fire.fire import _pid_alive
+        if since is None:
+            from coordinator_core.ops.workflow_fire.fire import _pid_alive
 
-        if record.get("state") == "pending" or _pid_alive(record.get("pid")):
+            if record.get("state") in ("pending", "running") and (
+                record.get("state") == "pending" or _pid_alive(record.get("pid"))
+            ):
+                return True
+            continue
+        reserved = record.get("reserved_at")
+        if isinstance(reserved, (int, float)) and reserved < since:
+            continue
+        if fire_record_attached(record):
             return True
     return False
+
+
+RESUME_REQUESTED_FILE = "resume-requested-at.txt"
+
+
+def stamp_resume_requested(record_dir: Path) -> bool:
+    """Record in `RESUME_REQUESTED_FILE` the epoch second `dispatch.resume_paused` handed out the resume
+    command; False and no write when no halted marker is present. The marker stays `halted` until a fire
+    started after this stamp is live (`supersede_if_resume_fire_live`). A trap: the stamp lives beside the
+    marker, never in it, because rewriting `halted.json` makes the run's minted token predate the halt."""
+    import time
+
+    marker = _read(Path(record_dir))
+    if marker is None or marker.get("status") != STATUS_HALTED:
+        return False
+    try:
+        (Path(record_dir) / RESUME_REQUESTED_FILE).write_text(repr(time.time()), encoding="ascii")
+    except OSError:
+        return False
+    return True
+
+
+def _clear_resume_stamp(record_dir: Path) -> None:
+    """Drop a resume stamp left by an earlier resume; a fresh halt starts with none."""
+    try:
+        (Path(record_dir) / RESUME_REQUESTED_FILE).unlink()
+    except OSError:
+        pass
+
+
+def _resume_requested_at(record_dir: Path) -> Optional[float]:
+    try:
+        return float((Path(record_dir) / RESUME_REQUESTED_FILE).read_text(encoding="ascii").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def supersede_if_resume_fire_live(repo_root: Path, run_id: str) -> bool:
+    """Rewrite a `halted` marker as `resumed` when it carries a resume stamp and a fire reserved at or after
+    that stamp is pending or running; True then. A halted marker with no stamp, or whose only live fire
+    predates the stamp, is left halted (False, no write)."""
+    if not isinstance(run_id, str) or not safe_id(run_id):
+        return False
+    rd = Path(repo_root) / RECORD_DIR_ROOT / run_id
+    marker = _read(rd)
+    if marker is None or marker.get("status") != STATUS_HALTED:
+        return False
+    stamp = _resume_requested_at(rd)
+    if stamp is None or not fire_live(repo_root, run_id, since=stamp):
+        return False
+    superseded = mark_resumed(rd)
+    if superseded:
+        try:
+            (rd / RESUME_REQUESTED_FILE).unlink()
+        except OSError:
+            pass
+    return superseded
+
+
+def fire_record_attached(record: dict) -> bool:
+    """True when a fire record is pending or running after `fire._refresh_record_state` reclaims stale state.
+
+    Read-only: the refreshed copy is never written back. A record the refresh cannot judge (a running record
+    with no `pid`) counts as attached, since unknown never strands a run."""
+    from coordinator_core.ops.workflow_fire import fire
+
+    if record.get("state") not in ("pending", "running"):
+        return False
+    try:
+        fresh = fire._refresh_record_state(record)
+    except (KeyError, TypeError):
+        return True
+    return fresh.get("state") in ("pending", "running")
 
 
 def rehalt_if_resumer_dead(repo_root: Path, run_id: str, reason: str) -> bool:

@@ -855,7 +855,10 @@ def _admit_local(
             # A host without `admission_lock` (older box_memory_host) degrades to no lock, not a refusal.
             lock = getattr(host, "admission_lock", None) if register_pid is not None else None
             with (lock(adm_path) if lock is not None else contextlib.nullcontext()):
-                reserved = host.reserved_bytes(adm_path)
+                # trap: process headroom older than 10 minutes is not subtracted.
+                # A host without that split (tests) uses the full ledger.
+                decider = getattr(host, "decision_reserved_bytes", None)
+                reserved = decider(adm_path) if decider is not None else host.reserved_bytes(adm_path)
                 status = dataclasses.replace(
                     status,
                     avail_phys=max(0, status.avail_phys - reserved),

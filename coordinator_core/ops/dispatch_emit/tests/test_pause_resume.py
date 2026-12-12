@@ -61,6 +61,7 @@ def test_every_cause_cleared_value_names_a_predicate() -> None:
     assert set(hrc.CAUSE_CLEARED.values()) <= set(pause_resume._PREDICATES)
     assert set(pause_resume._PREDICATES) == {
         "head-moved", "co-tenant-gone", "retest-green", "usage-window-reset", "human-answer-recorded",
+        "mirror-slot-free",
     }
 
 

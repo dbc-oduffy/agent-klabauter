@@ -128,11 +128,20 @@ def test_resumed_run_is_live_and_cancellable(tmp_path):
     assert json.loads((d / hr.HALTED_FILE).read_text(encoding="utf-8"))["halted"] == "cancelled"
 
 
-def test_run_bound_to_no_sizing_is_refused(tmp_path):
+def test_run_bound_to_no_sizing_is_cancelled(tmp_path):
     root = _root(tmp_path)
     d = _run_dir(root)
-    assert "no sizing" in _cancel(root)["error"]
-    assert not (d / hr.HALTED_FILE).exists()
+    assert idx.claim(root, RUN, ["a.py"]) == {}
+    reply = _cancel(root)
+    assert reply["ok"] is True and reply["halted"] == "cancelled" and reply["sizing"] is None
+    assert reply["released"] is True and "error" not in reply
+    marker = json.loads((d / hr.HALTED_FILE).read_text(encoding="utf-8"))
+    assert marker["status"] == hr.STATUS_HALTED and marker["halted"] == run_cancel.CANCELLED
+    assert marker["sizing_rel"] is None and "next_action" not in marker
+    assert RUN not in idx.read(root, 1000)
+    assert run_cancel.cancelled_refusal(d) is not None
+    again = _cancel(root)
+    assert again["ok"] is True and again["already_cancelled"] is True
 
 
 def test_strict_params_refuse_unknown_keys_and_missing_run_id(tmp_path):

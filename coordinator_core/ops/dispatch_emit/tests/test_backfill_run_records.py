@@ -69,6 +69,17 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
+def _unrecordable(root: Path) -> set:
+    """Files no commit takes: the live run's, and each ended run's nested prompt (only top-level records land)."""
+    return {f"{RECORD_DIR_ROOT}/{r}/prompts/p.md" for r in (*ENDED, LIVE)}
+
+
+def _drop_unrecordable_files(root: Path) -> None:
+    """Leave each ended run only its allowlisted record, so a committed run owes nothing further."""
+    for run in ENDED:
+        (root / RECORD_DIR_ROOT / run / "prompts" / "p.md").unlink()
+
+
 def test_ended_runs_commit_in_ceil_batches_and_the_live_run_stays_untracked(repo) -> None:
     before = _commits(repo)
 
@@ -80,10 +91,11 @@ def test_ended_runs_commit_in_ceil_batches_and_the_live_run_stays_untracked(repo
     assert sorted(r for c in out["committed"] for r in c["runs"]) == sorted(ENDED)
     assert out["remaining"] == 0
     assert out["complete"] is False
-    assert _untracked(repo) == {f"{RECORD_DIR_ROOT}/{LIVE}/prompts/p.md"}
+    assert _untracked(repo) == _unrecordable(repo)
 
 
 def test_a_second_call_is_a_no_op_reply_and_complete(repo) -> None:
+    _drop_unrecordable_files(repo)
     brr._handler({"repo_root": str(repo), "max_batches": 5})
     before = _commits(repo)
 
@@ -103,6 +115,7 @@ def test_complete_stays_false_while_the_scan_has_not_covered_every_run_dir(repo,
 
 
 def test_max_batches_bounds_a_call_and_reports_what_remains(repo, monkeypatch) -> None:
+    _drop_unrecordable_files(repo)
     monkeypatch.setattr(brr, "BATCH_RUNS", 1)
 
     first = brr._handler({"repo_root": str(repo), "max_batches": 2})
@@ -129,8 +142,8 @@ def test_an_orphan_written_after_a_live_run_started_waits(repo) -> None:
 def test_an_orphan_older_than_every_live_run_is_committed(repo) -> None:
     old = time.time() - 7200
     orphan = repo / RECORD_DIR_ROOT / ORPHAN_AFTER_LIVE
-    _write(repo, f"{RECORD_DIR_ROOT}/{ORPHAN_AFTER_LIVE}/prompts/p.md", "orphan\n")
-    os.utime(orphan / "prompts" / "p.md", (old, old))
+    _write(repo, f"{RECORD_DIR_ROOT}/{ORPHAN_AFTER_LIVE}/kept.json", "{}\n")
+    os.utime(orphan / "kept.json", (old, old))
 
     out = brr._handler({"repo_root": str(repo), "max_batches": 5})
 
@@ -161,30 +174,83 @@ def test_a_batch_is_bounded_by_files_and_an_oversized_run_rides_alone() -> None:
 
 
 def test_an_oversized_run_commits_in_capped_units_across_calls(repo, monkeypatch) -> None:
-    monkeypatch.setattr(brr, "BATCH_FILES", 3)
+    monkeypatch.setattr(brr, "BATCH_FILES", 1)
     run = ENDED[0]
-    for i in range(7):
-        _write(repo, f"{RECORD_DIR_ROOT}/{run}/bulk/f{i}.md", f"{i}\n")
+    for name in ("kept.json", "returns.json"):
+        _write(repo, f"{RECORD_DIR_ROOT}/{run}/{name}", "{}\n")
 
     first = brr._handler({"repo_root": str(repo), "max_batches": 1})
 
-    assert len(first["committed"][0]["paths"]) <= 3
+    assert len(first["committed"][0]["paths"]) <= 1
     assert first["remaining"] >= 1
     while True:
         out = brr._handler({"repo_root": str(repo), "max_batches": 1})
-        assert all(len(c["paths"]) <= 3 for c in out["committed"])
+        assert all(len(c["paths"]) <= 1 for c in out["committed"])
         if out["complete"]:
             break
-    assert _untracked(repo) == {f"{RECORD_DIR_ROOT}/{LIVE}/prompts/p.md"}
+    assert _untracked(repo) == _unrecordable(repo)
 
 
 def test_a_max_batches_above_the_cap_is_clamped(repo, monkeypatch) -> None:
+    _drop_unrecordable_files(repo)
     monkeypatch.setattr(brr, "BATCH_RUNS", 1)
     monkeypatch.setattr(brr, "MAX_BATCHES", 2)
 
     out = brr._handler({"repo_root": str(repo), "max_batches": 99})
 
     assert len(out["committed"]) == 2 and out["remaining"] == 1
+
+
+def test_record_dir_resolves_once_per_run_id_within_one_call(repo, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    seen: list = []
+    real = ask_contract._record_dir
+
+    def counting(repo_root, run_id):
+        seen.append(run_id)
+        return real(repo_root, run_id)
+
+    monkeypatch.setattr(ask_contract, "_record_dir", counting)
+
+    out = brr._handler({"repo_root": str(repo), "max_batches": 1})
+
+    assert out["ok"] is True and out["committed"]
+    assert seen
+    # one memo per scope: the call scope plus one nested scope per batch
+    assert max(seen.count(r) for r in set(seen)) <= 1 + len(out["committed"]), seen
+
+
+def test_remaining_falls_across_consecutive_single_batch_calls(repo, monkeypatch) -> None:
+    _drop_unrecordable_files(repo)
+    monkeypatch.setattr(brr, "BATCH_RUNS", 1)
+    monkeypatch.setattr(brr, "WINDOW_RUNS", 1)
+
+    first = brr._handler({"repo_root": str(repo), "max_batches": 1})
+    second = brr._handler({"repo_root": str(repo), "max_batches": 1})
+
+    assert first["committed"] and second["committed"]
+    assert second["remaining"] < first["remaining"]
+
+
+def test_a_scan_past_the_deadline_stops_after_one_window_and_still_commits(repo, monkeypatch) -> None:
+    monkeypatch.setattr(brr, "WINDOW_RUNS", 1)
+    monkeypatch.setattr(brr, "BATCH_RUNS", 1)
+    ticks = iter([0.0] + [brr.SCAN_DEADLINE_S + 1.0] * 50)
+    monkeypatch.setattr(brr, "_now", lambda: next(ticks))
+    windows: list = []
+    real_ended = brr._ended
+
+    def spy(root, run_id, starts, floor):
+        windows.append(run_id)
+        return real_ended(root, run_id, starts, floor)
+
+    monkeypatch.setattr(brr, "_ended", spy)
+
+    out = brr._handler({"repo_root": str(repo), "max_batches": 1})
+
+    assert out["ok"] is True and len(out["committed"]) == 1
+    assert len(set(windows)) == 1
 
 
 def test_an_interrupted_call_resumes_without_skipping_a_run(repo, monkeypatch) -> None:
@@ -205,16 +271,31 @@ def test_an_interrupted_call_resumes_without_skipping_a_run(repo, monkeypatch) -
     while not (out := brr._handler({"repo_root": str(repo), "max_batches": 3}))["complete"]:
         assert out["ok"] is True
 
-    assert _untracked(repo) == {f"{RECORD_DIR_ROOT}/{LIVE}/prompts/p.md"}
+    assert _untracked(repo) == _unrecordable(repo)
 
 
-def test_a_deeply_nested_record_is_committed(repo) -> None:
+def test_a_deeply_nested_file_is_never_committed_but_the_run_record_is(repo) -> None:
     deep = "/".join(f"d{i}" for i in range(5))
-    _write(repo, f"{RECORD_DIR_ROOT}/{ENDED[0]}/{deep}/leaf.md", "leaf\n")
+    leaf = f"{RECORD_DIR_ROOT}/{ENDED[0]}/{deep}/leaf.md"
+    _write(repo, leaf, "leaf\n")
 
     out = brr._handler({"repo_root": str(repo), "max_batches": 5})
 
-    assert f"{RECORD_DIR_ROOT}/{ENDED[0]}/{deep}/leaf.md" in {p for c in out["committed"] for p in c["paths"]}
+    paths = {p for c in out["committed"] for p in c["paths"]}
+    assert leaf not in paths and leaf in _untracked(repo)
+    assert f"{RECORD_DIR_ROOT}/{ENDED[0]}/halted.json" in paths
+
+
+def test_a_failed_listing_marks_every_run_a_hit_so_nothing_is_skipped(repo, monkeypatch) -> None:
+    from coordinator_core.git import run as git_run
+
+    class _Failed:
+        returncode = 1
+        stdout_bytes = b""
+
+    monkeypatch.setattr(git_run, "run_git", lambda *a, **k: _Failed())
+
+    assert brr._window_hits(repo, ["a", "b"]) == {"a", "b"}
 
 
 def test_a_cut_listing_cannot_prove_an_orphan_inactive(repo, monkeypatch) -> None:

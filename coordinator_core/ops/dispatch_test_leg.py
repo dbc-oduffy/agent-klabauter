@@ -243,7 +243,8 @@ def _manifest_run_id(plan_file: Path, doc: object = None) -> Optional[str]:
 def _record_matched_head_leg(
     plan_file: Path, result: dict, root: Path, targets: "list[str]",
 ) -> dict:
-    """Write the run's `test-leg.json` (the record `_worker_leg_record` reads) from the matched-head `result`.
+    """Write the run's `test-leg.json` (the record `_worker_leg_record` reads) from the scoped-leg `result`.
+    The leg measures the working tree as it stands; it does not check the tree against HEAD.
 
     A green `result` is stamped with `tests_ran_at`, `covered_writes` and `tested_blobs` (the targets and the
     manifest's `review_declared_paths`), and the record is also written into the run's record dir when that
@@ -339,12 +340,16 @@ def _test_leg(params: dict, repo_root: Optional[Path] = None) -> dict:
         else:
             leg_reason = leg["reason"]
     if judged is None:
-        if not targets:
-            why = "the plan names no test targets to measure"
-        elif leg_reason:
-            why = f"the scoped test leg did not complete ({leg_reason})"
+        if record is None:
+            why = "no recorded test verdict newer than the run base"
         else:
-            why = "the scoped test leg measured no pass or fail"
+            why = "the recorded test verdict carries no measurement"
+        if not targets:
+            why += "; the plan names no test targets to measure"
+        elif leg_reason:
+            why += f"; the scoped test leg did not complete ({leg_reason})"
+        else:
+            why += "; the scoped test leg measured no pass or fail"
         raise _measure_refusal(plan_id, targets, why)
     verdict, findings, note = judged
     return {

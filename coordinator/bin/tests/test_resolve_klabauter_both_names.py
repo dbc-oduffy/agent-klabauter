@@ -51,9 +51,9 @@ def test_live_path_tuple_matches_ladder_for_both_names():
 
 def test_shim_carries_no_ladder_copy():
     for name in ("_resolve_agent_klabauter.py", "_resolve_claude_klabauter.py"):
-        text = (_BIN / name).read_text(encoding="utf-8")
-        assert "COORDINATOR_ENGINE_ROOT" not in text
-        assert "registry" not in text.lower()
+        code = (_BIN / name).read_text(encoding="utf-8")
+        assert "COORDINATOR_ENGINE_ROOT" not in code
+        assert "registry" not in code.lower()
 
 
 def test_missing_ladder_raises(monkeypatch, tmp_path):

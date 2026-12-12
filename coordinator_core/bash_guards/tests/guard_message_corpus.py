@@ -3005,6 +3005,21 @@ def _wg_hand_authored_handoff_creation_fire(
     }
 
 
+def _wg_refuse_session_child_running_custody_fire(
+    scratch_dir: Path, mp: pytest.MonkeyPatch
+) -> Dict[str, Any]:
+    """Fires `refuse_session_child_running_custody.check` with the writer forced refused."""
+    mp.setenv("COORDINATOR_CUSTODY_FORCE_REFUSED", "1")
+    return {
+        "tool_name": "Write",
+        "cwd": str(scratch_dir),
+        "tool_input": {
+            "file_path": str(scratch_dir / "state" / "handoffs" / "running.md"),
+            "content": "job is running\n",
+        },
+    }
+
+
 def _wg_home_dir_memo_delivery_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, Any]:
     mp.setenv("HOME", str(scratch_dir))
     mp.setenv("USERPROFILE", str(scratch_dir))
@@ -3760,6 +3775,13 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
         _wg_hand_authored_handoff_creation_fire,
     ),
     WriteGuardRow("block_hand_authored_handoff_creation", "control", False, _wg_benign),
+    WriteGuardRow(
+        "refuse_session_child_running_custody",
+        "fire",
+        True,
+        _wg_refuse_session_child_running_custody_fire,
+    ),
+    WriteGuardRow("refuse_session_child_running_custody", "control", False, _wg_benign),
     WriteGuardRow(
         "block_hand_authored_sidecar_creation",
         "fire",

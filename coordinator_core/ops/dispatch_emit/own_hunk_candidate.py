@@ -174,6 +174,16 @@ def printed_blobs(record_dir: Path) -> dict:
     return run_write_prints.stat_cached(Path(record_dir) / run_write_prints.PRINTS_FILE, parse) or {}
 
 
+def _lineage_ids(root: Path, run_id: str) -> frozenset:
+    """`run_id` plus its warp/ask lineage members; their records are the run's own, never a peer's."""
+    from coordinator_core.ops.dispatch_emit import run_lineage
+
+    try:
+        return frozenset(run_lineage.run_lineage_ids(Path(root), run_id)) | {run_id}
+    except (OSError, ValueError, TypeError):  # unreadable lineage: the run alone
+        return frozenset({run_id})
+
+
 def _peer_dirs(root: Path, run_id: str, path: str) -> dict:
     """`{run id: record dir}` of the most recent other runs (`stranded_sibling.recent_run_dirs` bounds
     them) plus the halted runs holding hunks of `path`, less each peer that landed or whose recorded delta
@@ -187,10 +197,11 @@ def _peer_dirs(root: Path, run_id: str, path: str) -> dict:
     recent = call_io_scope.memo(
         "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
     )
-    dirs = dict(recent)
+    own = _lineage_ids(root, run_id)
+    dirs = {name: rdir for name, rdir in recent if name not in own}
     try:
         for name in co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=run_id):
-            if name != run_id and (base / name).is_dir():
+            if name not in own and (base / name).is_dir():
                 dirs.setdefault(name, base / name)
     except Exception:  # noqa: BLE001 -- no halted attribution: the recent runs stand
         pass
@@ -302,9 +313,15 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
     if rhc.exceeds_match_bound(head_keys, tree_keys):
         return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
     common = resolve_git_common_dir(root)
-    lineage, printed = _record_parts(record_dir(root, run_id), path)
+    lineage: set = set()
+    printed: set = set()
+    for member in sorted(_lineage_ids(root, run_id)):
+        kept_shas, last_print = _record_parts(record_dir(root, member), path)
+        lineage |= kept_shas
+        if last_print:
+            printed.add(last_print)
     lineage_blocks = _blocks(root, common, path, head_keys, sorted(lineage))
-    own_blocks = lineage_blocks | _blocks(root, common, path, head_keys, [printed] if printed else [])
+    own_blocks = lineage_blocks | _blocks(root, common, path, head_keys, sorted(printed))
     owns_path = declared if declared is not None else _declares(root, run_id, path)
     peer_dirs = _peer_dirs(root, run_id, path)
     peers = _peer_owners(root, common, run_id, path, head_keys, peer_dirs)

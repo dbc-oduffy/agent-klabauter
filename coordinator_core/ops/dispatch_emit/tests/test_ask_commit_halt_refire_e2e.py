@@ -101,7 +101,7 @@ def _second_run(root) -> str:
     return run_token.mint(root, RUN2, SCRIPT2, session_id=_SID, sizing_rel=SIZING)
 
 
-def _commit(root, token: str, inline_review: dict) -> dict:
+def _commit(root, token: str, inline_review: dict, ledger_verdict: dict | None = None) -> dict:
     # The review floor counts wave reviews whose sidecar exists; the recorded verdict carries only counts.
     sidecar = root / ".git" / "wave-review-sidecar.md"
     sidecar.write_text("verdict\n", encoding="utf-8")
@@ -112,7 +112,8 @@ def _commit(root, token: str, inline_review: dict) -> dict:
     return terminal_commit._handler(
         {
             "script_path": SCRIPT2, "run_id": RUN2, "run_token": token, "incomplete_chunks": [],
-            "inline_review": inline_review, "session_id": _SID, "ledger_verdict": _MET,
+            "inline_review": inline_review, "session_id": _SID,
+            "ledger_verdict": _MET if ledger_verdict is None else ledger_verdict,
         },
         repo_root=root / ".git",
     )
@@ -155,8 +156,30 @@ def test_commit_halted_run_refires_and_the_new_run_lands_the_residual_reviewer_e
 def test_a_closed_run_does_not_resume_again(halted, monkeypatch: pytest.MonkeyPatch) -> None:
     _write(halted, RESIDUE, "b = 2  # reworded by the reviewer\n")
     inline_review = gate(halted, SIZING).resume_ledger["inline_review"]
+    # trap: apply_verdict re-runs a wired command and demotes the row when it cannot. `wc` is absent
+    # on Windows, so the seeded register row stays partial and sizing.ship refuses.
+    command, observed = "git rev-parse --is-inside-work-tree", "true"
+    doc = yaml.safe_load((halted / SIZING).read_text(encoding="utf-8"))
+    rows = ((doc.get("requirement_register") or {}).get("rows") or [])
+    judged = [
+        {
+            "id": row["id"], "claim": "this-plan", "status": "met", "wired": True,
+            "surface": row.get("surface") or "internal", "observed_ref": "a.py",
+            "command": command, "observed": observed,
+        }
+        for row in rows
+        if isinstance(row, dict) and row.get("id")
+    ]
+    if judged:
+        inline_review = {
+            **inline_review,
+            "criterion": {"status": "met", "observation": "a.py exists at HEAD", "register_rows": judged},
+        }
+    ledger = {
+        "items": [{**item, "command": command, "observed": observed} for item in _MET["items"]],
+    }
     monkeypatch.setattr(review_edits, "review_writes", lambda root, sid, since: {RESIDUE: "reviewer"})
-    assert _commit(halted, _second_run(halted), inline_review)["committed"] is True
+    assert _commit(halted, _second_run(halted), inline_review, ledger)["committed"] is True
 
     later = gate(halted, SIZING)
 

@@ -29,6 +29,9 @@ def _repo(tmp_path):
     (tmp_path / REL).write_text(yaml.safe_dump(sizing, sort_keys=False), encoding="utf-8")
     rl.start(tmp_path, RUN)
     rl.bind(tmp_path, RUN, REL, ask_text="a raw ask")
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase
+
+    stamp_plan_phase(tmp_path, RUN)
     return tmp_path
 
 
@@ -154,7 +157,11 @@ def test_a_real_own_token_past_the_grace_with_no_launch_is_not_live(tmp_path: Pa
     root = _repo(tmp_path)
     monkeypatch.setattr(rl, "_token_owner_witnessed", lambda _r, _id: True)
     run_token.mint(root, RUN, "s.mjs", session_id="sess-real")
-    assert _revise(root)["run_live"] is True
+    stage_path = record_dir(root, RUN) / "run-stage.json"
+    stage = json.loads(stage_path.read_text(encoding="utf-8"))
+    stage.pop("plan_started_at", None)
+    stage_path.write_text(json.dumps(stage), encoding="utf-8")
+    assert _revise(root)["run_live"] is False
     token = run_token._record_path(root, RUN)
     record = json.loads(token.read_text(encoding="utf-8"))
     record["minted_at"] = record["minted_at"] - warp_live.MINTED_RUNNER_GRACE_SECONDS - 60

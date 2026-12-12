@@ -69,9 +69,6 @@ def test_direct_start_rewrite_never_points_at_the_raw_run_script(repo):
     assert "args" not in env["hookSpecificOutput"]["updatedInput"]  # the args ride the script's own workflow() start
 
 
-def test_generated_minted_start_script_carries_the_stage_loop(repo):
-    text = mod._write_minted_start_script(repo, [RUN_ID]).read_text(encoding="utf-8")
-    assert "_startLoop" in text and STAGE_PENDING_KEY in text and text.count("await workflow(") == 2  # both loop branches
 
 
 @pytest.mark.spawns_process
@@ -130,16 +127,5 @@ def test_minted_run_start_script_answers_stage_pending_with_the_staged_twin(repo
     assert got["out"] == {"done": True}
 
 
-@pytest.mark.spawns_process
-def test_minted_start_script_answers_stage_pending_with_the_staged_twin(repo, tmp_path):
-    script = mod._write_minted_start_script(repo, [RUN_ID])
-    got = _node(script, tmp_path, [{"ok": True, "script_path": RUN_REL}], [_pending(), {"done": True}])
-    assert [s["scriptPath"] for s in _starts(got)] == [f"{repo.as_posix()}/{RUN_REL}", _twin(repo)]
-    assert got["out"] == {"done": True}
 
 
-@pytest.mark.spawns_process
-def test_minted_start_script_does_not_return_a_repeated_pending_to_the_em(repo, tmp_path):
-    script = mod._write_minted_start_script(repo, [RUN_ID])
-    got = _node(script, tmp_path, [{"ok": True, "script_path": RUN_REL}], [_pending(), _pending()])
-    assert got["out"]["status"] == "failed" and got["out"]["run_id"] == RUN_ID and STAGE_PENDING_KEY not in got["out"]

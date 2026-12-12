@@ -51,17 +51,16 @@ def test_leg_is_registered_for_compact_only() -> None:
 def test_present_injects_promise_axes_path_and_last_check_status(repo) -> None:
     path = _write_objective(repo)
     text = sd._leg_objective_resume(_payload(repo, "compact"))
-    assert "ship the thing" in text
-    assert str(path) in text
-    assert "a1 [pass]" in text
-    assert "a2 [not_met]" in text
+    assert "ship the thing" not in text
+    assert path.name in text and "1/2 axes pass" in text
+    assert len(text.encode("utf-8")) <= 300
 
 
 def test_present_without_loop_marks_axes_unchecked(repo) -> None:
     path = _write_objective(repo)
     (path.parent / "objective-loop.jsonl").unlink()
     text = sd._leg_objective_resume(_payload(repo, "compact"))
-    assert "a1 [unchecked]" in text
+    assert "0/2 axes pass" in text
 
 
 def test_absent_file_injects_nothing(repo) -> None:
@@ -88,6 +87,6 @@ def test_handler_injects_on_compact_not_on_other_sources(repo, monkeypatch: pyte
         res = asyncio.run(sd._handler({"payload": _payload(repo, source)}))
         return res.get("hookSpecificOutput", {}).get("additionalContext", "")
 
-    assert "ship the thing" in run("compact")
+    assert "DURABLE OBJECTIVE" in run("compact")
     for source in ("startup", "resume", "clear", "fork"):
-        assert "ship the thing" not in run(source)
+        assert "DURABLE OBJECTIVE" not in run(source)

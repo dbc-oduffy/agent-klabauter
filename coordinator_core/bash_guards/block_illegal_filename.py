@@ -231,6 +231,45 @@ def _mask_invoke_params(cmd: str) -> str:
     return "".join(out)
 
 
+def _mask_param_expansions(cmd: str) -> str:
+    """Replace every brace-balanced ``${...}`` parameter expansion outside single
+    quotes with ``$_``: its ':' (``${r: -6}``, ``${x:-d}``) is shell syntax, never part of
+    the file name the expansion produces. An unterminated ``${`` is left as written."""
+    out: List[str] = []
+    i, n = 0, len(cmd)
+    in_single = False
+    in_double = False
+    while i < n:
+        ch = cmd[i]
+        if in_single:
+            in_single = ch != "'"
+        elif ch == "\\" and i + 1 < n:
+            out.append(cmd[i : i + 2])
+            i += 2
+            continue
+        elif ch == '"':
+            in_double = not in_double
+        elif ch == "'" and not in_double:
+            in_single = True
+        elif ch == "$" and cmd.startswith("${", i):
+            depth, j = 0, i + 1
+            while j < n:
+                if cmd[j] == "{":
+                    depth += 1
+                elif cmd[j] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        break
+                j += 1
+            if j < n:
+                out.append("$_")
+                i = j + 1
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _tokenize_quote_aware(cmd: str) -> List[str]:
     """Whitespace tokenizer that keeps a quoted span (and any spaces inside
     it) glued to its token instead of splitting on the spaces within it —
@@ -584,6 +623,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
         cmd = _strip_heredocs(cmd)
         cmd = _mask_invoke_params(cmd)
+        cmd = _mask_param_expansions(cmd)
 
         # Strip double- then single-quoted spans to build CMD_FOR_SCAN. Order
         # matters: double-quoted spans first, so an apostrophe inside a

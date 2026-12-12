@@ -744,6 +744,41 @@ def _accepted_plan_hit(repo_root: Path, sizing: dict, sizing_rel: str) -> Option
     for hit in found.exact:
         if hit.kind == "plan" and hit.plan_status in ACCEPTED_PLAN_STATUSES:
             return hit.path
+    return _reverse_edge_plan(repo_root, sizing, sizing_rel)
+
+
+def _reverse_edge_plan(repo_root: Path, sizing: dict, sizing_rel: str) -> Optional[str]:
+    """Repo-relative path of the plan plan-blitz would target for the sizing's baton id, when that plan is in an
+    accepted status and its `sizing_object:` names the sizing; the last in sorted path order, else None.
+
+    Reads the baton named by the sizing and globs `docs/plans` for that id in process: no git spawn, no plan-tree scan.
+    A sizing without a readable `baton:` yields None.
+    """
+    from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
+    from coordinator_core.ops.dispatch_emit.extant_work import ACCEPTED_PLAN_STATUSES
+
+    def fold(p: object) -> str:
+        return str(p or "").strip().replace("\\", "/")
+
+    def fm(path: Path, key: str) -> Optional[str]:
+        try:
+            split = split_frontmatter(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return read_fm_field_unquoted(split.fm_text, key) if split else None
+
+    root = Path(repo_root)
+    baton = fold(sizing.get("baton"))
+    if not baton or baton.startswith("/") or ":" in baton or ".." in baton.split("/"):
+        return None
+    baton_id = fold(fm(root / baton, "id"))
+    if not baton_id or "/" in baton_id or any(c in baton_id for c in "*?[]"):
+        return None
+    plans = root / "docs" / "plans"
+    want = fold(sizing_rel)
+    for path in sorted({*plans.glob(f"*-{baton_id}.md"), *plans.glob(f"*/*-{baton_id}.md")}, reverse=True):
+        if fold(fm(path, "sizing_object")) == want and fold(fm(path, "status")) in ACCEPTED_PLAN_STATUSES:
+            return path.relative_to(root).as_posix()
     return None
 
 

@@ -191,6 +191,7 @@ HARD_DENY_NAMES = [
     "nudge_improvement_queue_write",
     "nudge_prose_queue_creation",
     "p4_checkout_before_edit",
+    "refuse_session_child_running_custody",
     "validate_frontmatter_schema_deny",
 ]
 

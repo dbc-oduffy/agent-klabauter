@@ -288,48 +288,10 @@ def _stalled_lookup_refire(tmp_path, monkeypatch):
     return hook.evaluate(json.loads(_payload(halted)), emit=emit), seen
 
 
-def test_a_stalled_halted_lookup_with_no_hint_is_a_deferred_emit_not_a_refusal(tmp_path, monkeypatch):
-    env, seen = _stalled_lookup_refire(tmp_path, monkeypatch)
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    assert "Re-submit once" not in json.dumps(env)
-    assert seen == []
-    assert "deferred emit defer-" in hso["permissionDecisionReason"]
 
 
-def test_a_stalled_lookup_whose_deferred_script_cannot_be_written_still_never_refuses(tmp_path, monkeypatch):
-    from coordinator_core.hooks import submit_engine_ask as hook
-
-    def unwritable(root, params):
-        raise OSError("read-only")
-
-    monkeypatch.setattr(hook, "_write_deferred_script", unwritable)
-    env, seen = _stalled_lookup_refire(tmp_path, monkeypatch)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
-    assert "Re-submit once" not in json.dumps(env)
-    assert len(seen) == 1
 
 
-def test_a_stalled_emitted_run_lookup_is_a_deferred_emit_not_a_refusal(tmp_path, monkeypatch):
-    from coordinator_core.hooks import submit_engine_ask as hook
-    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
-    from coordinator_core.ops.dispatch_emit import halted_run
-
-    halted = _halted_repo(tmp_path, "alpha")
-    monkeypatch.setattr(halted_run, "halted_run_to_resume", lambda *a, **k: None)
-    monkeypatch.setattr(hook, "_unmarked_emitted_run", lambda *a, **k: hrr.STALLED)
-    seen: list = []
-
-    def emit(params, root):
-        seen.append(params)
-        return {"path": str(root / "run.js"), "run_id": "r1", "fire_args": {}}
-
-    env = hook.evaluate(json.loads(_payload(halted)), emit=emit)
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    assert "Re-submit once" not in json.dumps(env)
-    assert seen == []
-    assert "deferred emit defer-" in hso["permissionDecisionReason"]
 
 
 def _other_halts(root: Path, count: int) -> None:
@@ -447,31 +409,6 @@ def test_launcher_failure_is_a_named_deny(tmp_path):
     assert hso["permissionDecision"] == "deny" and "no launcher today" in hso["permissionDecisionReason"], hso
 
 
-def test_real_launcher_script_carries_every_child_and_maps_each_result(tmp_path, monkeypatch):
-    """The written launcher (not a stub) names both children and resolves every settled slot to a run entry,
-    so a child absent from a completion result was dropped after the script, not omitted by it."""
-    from coordinator_core.hooks import submit_engine_ask as hook
-    from coordinator_core.ops.dispatch_emit.fan_launcher import LAUNCHER_CHILD_EMIT_PARAM, LaunchChild
-
-    ready = _two_children(tmp_path)
-    children = [LaunchChild(run_id=r.run_id, sizing_rel=r.slice_sizing, emit_params={"sizing": r.slice_sizing}) for r in ready]
-    emitted_params: list = []
-
-    def fake_emit(params, repo_root):
-        emitted_params.append(params)
-        rid = ready[len(emitted_params) - 1].run_id
-        return {"path": f"scratch/warp/{rid}.workflow.mjs", "run_id": rid, "fire_args": {"repoRoot": "/r"}}
-
-    monkeypatch.setattr(hook, "_default_emit", fake_emit)
-    script = hook._default_launch(tmp_path, "ask-parent-20261028T000000-aaaaaa", children, _SESSION)
-    assert emitted_params == []  # the hook pays no per-child emit; the launcher child emits
-    deferred = sorted((tmp_path / "scratch" / "warp").glob("defer-*.workflow.mjs"))
-    assert len(deferred) == len(ready)
-    sent = [json.loads(f.read_text(encoding="utf-8")) for f in (tmp_path / "scratch" / "warp").glob("defer-params-*.json") if ".headless" not in f.name]
-    assert len(sent) == len(ready) and all(p[LAUNCHER_CHILD_EMIT_PARAM] is True for p in sent)
-    text = script.read_text(encoding="utf-8")
-    assert all(r.run_id in text for r in ready)
-    assert "CHILDREN.map((child, i)" in text and "child threw" in text
 
 
 def _spent_budget_launch(tmp_path, monkeypatch):
@@ -498,27 +435,8 @@ def _params_file_text(root) -> str:
     return files[0].read_text(encoding="utf-8")
 
 
-def test_a_launcher_started_deferred_emit_never_nests_workflow_and_the_launcher_starts_what_it_emits(tmp_path, monkeypatch):
-    from coordinator_core.ops.dispatch_emit.fan_launcher import DEFERRED_EMIT_KEY
-
-    launcher, child = _spent_budget_launch(tmp_path, monkeypatch)
-    assert "workflow(" not in child
-    assert f"{DEFERRED_EMIT_KEY}: {{ path: scriptPath" in child
-    assert "launcher_child" in _params_file_text(tmp_path)
-    assert f"result.{DEFERRED_EMIT_KEY}" in launcher
-    starts = launcher.count("await workflow({ scriptPath: scriptPath")
-    part_reads = launcher.count("await workflow({ scriptPath: REPO_ROOT + '/' + ph.path })")
-    assert starts == 2 and part_reads == 1 and launcher.count("await workflow(") == starts + part_reads
 
 
-def test_a_standalone_deferred_emit_still_starts_the_run_itself(tmp_path):
-    from coordinator_core.hooks import submit_engine_ask as hook
-    from coordinator_core.ops.dispatch_emit.fan_launcher import DEFERRED_EMIT_KEY
-
-    script = hook._write_deferred_script(tmp_path, {"ask": "x"}).read_text(encoding="utf-8")
-    assert "await workflow({ scriptPath: path, args: callArgs })" in script
-    assert "launcher_child" in script
-    assert DEFERRED_EMIT_KEY not in script
 
 
 # A run that stopped at plan-blitz leaves run.json bound to its sizing but, historically, no halted.json.
@@ -915,14 +833,6 @@ def _assert_receipted(script: Path) -> None:
     assert json.loads(receipt.read_text(encoding="utf-8"))["sha256"] == hashlib.sha256(script.read_bytes()).hexdigest()
 
 
-def test_the_overrun_start_script_the_hook_answers_with_has_a_receipt(tmp_path):
-    from coordinator_core.hooks import submit_engine_ask as hook
-
-    ids = ["ask-20261111T070706-7fffa2", "ask-20261111T070707-7fffa3"]
-    envelope = hook._minted_start_envelope(tmp_path, ids, time.monotonic() + 5.0)
-    hso = envelope["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", envelope
-    _assert_receipted(Path(hso["updatedInput"]["scriptPath"]))
 
 
 def test_the_direct_start_and_multi_root_scripts_have_receipts(tmp_path):
@@ -932,16 +842,6 @@ def test_the_direct_start_and_multi_root_scripts_have_receipts(tmp_path):
     _assert_receipted(hook._write_multi_root_script(tmp_path, [tmp_path / "a.mjs"]))
 
 
-def test_an_unwritable_receipt_never_fails_the_script_write(tmp_path, monkeypatch):
-    from coordinator_core.hooks import submit_engine_ask as hook
-    from coordinator_core.ops.dispatch_emit import emission_receipt
-
-    def boom(*args, **kwargs):
-        raise OSError("read-only")
-
-    monkeypatch.setattr(emission_receipt, "_write_emission_receipt", boom)
-    script = hook._write_minted_start_script(tmp_path, ["ask-20261111T070706-7fffa2"])
-    assert script.is_file() and not script.with_name(script.name + ".emitted.json").exists()
 
 
 _MINTED_ID = "ask-20261208T043057-888e1b"
@@ -1025,39 +925,8 @@ def test_an_immediate_deliberate_mint_names_the_halted_run_as_predecessor(refire
     assert predecessor_run(hso) == HALTED_ID
 
 
-def test_an_over_budget_deliberate_mint_names_the_predecessor_and_carries_its_notes(refire_root, monkeypatch):
-    from coordinator_core.hooks import submit_engine_ask as hook
-    from coordinator_core.hooks._engine_ask_gates import predecessor_run, successor_run
-    from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import HALTED_ID
-
-    root, _, envelopes = refire_root
-
-    def overran(emit, params, root_, *args, **kwargs):
-        (Path(root_) / RECORD_DIR_ROOT / _MINTED_ID).mkdir(parents=True, exist_ok=True)
-        raise hook._EmitOverran("spent", minted=True, run_ids=[_MINTED_ID])
-
-    monkeypatch.setattr(hook, "_emit_within_budget", overran)
-    reply = _submit_refire(root, fresh=True)
-    assert "refused" not in reply, reply
-    envelope = envelopes[-1]
-    hso = envelope["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow"
-    assert successor_run(hso) == _MINTED_ID
-    assert predecessor_run(hso) == HALTED_ID
-    assert "keep the second row small" in hso["permissionDecisionReason"]
-    assert any("keep the second row small" in str(n.get("note")) for n in rl.carried_notes(root, _MINTED_ID))
 
 
-def test_a_same_id_resume_after_revise_carries_no_predecessor(refire_root):
-    from coordinator_core.hooks._engine_ask_gates import PREDECESSOR_RUN_KEY, successor_run
-    from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import HALTED_ID
-
-    root, minted, envelopes = refire_root
-    reply = _submit_refire(root)
-    assert "refused" not in reply, reply
-    hso = envelopes[-1]["hookSpecificOutput"]
-    assert minted == [] and successor_run(hso) == HALTED_ID
-    assert PREDECESSOR_RUN_KEY not in hso
 
 
 def test_an_over_budget_mint_that_retired_nothing_names_no_predecessor(tmp_path):
@@ -1083,18 +952,6 @@ def test_release_recompose_if_keeps_a_claim_replaced_by_a_concurrent_refire(tmp_
     assert hrr.claim_stamp(tmp_path) == 200.0
 
 
-@pytest.mark.parametrize("running", [False, True])
-def test_an_old_legacy_claim_is_stale_only_when_no_builder_process_runs(tmp_path, monkeypatch, running):
-    from coordinator_core.hooks import submit_engine_ask as sea
-    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
-
-    rd = tmp_path / "rd"
-    rd.mkdir()
-    (rd / hrr.BUILDING_FILE).write_text(repr(time.time() - 3600), encoding="utf-8")
-    monkeypatch.setattr(sea, "_recompose_builder_running", lambda run_id: running)
-    assert sea._recompose_claim_stale(rd, "run-x") is (not running)
-
-
 def _stranded_root(tmp_path, monkeypatch, shape):
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.tests import _stranded_run_fixture as fixture
@@ -1106,20 +963,6 @@ def _stranded_root(tmp_path, monkeypatch, shape):
     return root, fixture.RUN
 
 
-def test_a_stranded_halt_that_resumes_is_routed_to_the_resume_script_not_to_start(tmp_path, monkeypatch):
-    from coordinator_core.hooks import submit_engine_ask as sea
-    from coordinator_core.ops.dispatch_emit import halt_pauses
-
-    root, run_id = _stranded_root(tmp_path, monkeypatch, "superseded-no-evidence")
-    script = root / "resume.workflow.mjs"
-    monkeypatch.setattr(
-        halt_pauses, "resume_paused",
-        lambda params, r: {"exit_code": 0, "script_path": str(script), "fire_args": {"repoRoot": str(root)}},
-    )
-    assert sea._stranded_abandon_deny(root, run_id) is None
-    envelope = sea._direct_start(root, run_id, time.monotonic() + 5)
-    assert envelope is not None
-    assert str(script) in json.dumps(envelope) and "resumed from its resume script" in json.dumps(envelope)
 
 
 def test_a_stranded_halt_that_cannot_resume_is_denied_naming_the_abandon_call_never_start(tmp_path, monkeypatch):

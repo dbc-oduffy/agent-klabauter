@@ -12,6 +12,10 @@ pytestmark = pytest.mark.complete
 _REAL_RENDER_PEER = ui.render_peer_doctrine
 
 
+def _fwd(text):
+    return str(text).replace("\\", "/")
+
+
 def _fake_pythons(tmp_path):
     names = []
     for name in ("seed", "check", "pin"):
@@ -37,8 +41,8 @@ def test_send_renders_pin_not_caller(tmp_path, monkeypatch, pinned):
         monkeypatch.setattr(sys, "executable", exe)
         blocks.append(ui.render_peer_doctrine(tmp_path))
     assert blocks[0] == blocks[1]
-    assert pin in blocks[0]
-    assert first not in blocks[0] and second not in blocks[0]
+    assert _fwd(pin) in _fwd(blocks[0])
+    assert _fwd(first) not in _fwd(blocks[0]) and _fwd(second) not in _fwd(blocks[0])
 
 
 def test_changed_pin_changes_the_block(tmp_path, monkeypatch, pinned):
@@ -73,8 +77,8 @@ def test_grok_codex_agy_commands_ignore_the_caller(tmp_path, monkeypatch, pinned
         seen.append((str(ui.grok_hook_entry(dest)), str(ui._grok_sessionstart_entry()),
                      ui.render_codex_exec_rule(dest), str(ui.agy_absolute_allow_rules(dest))))
     assert seen[0] == seen[1]
-    assert pin in seen[0][0] and pin in seen[0][2]
-    assert first not in "".join(seen[0])
+    assert _fwd(pin) in _fwd(seen[0][0]) and _fwd(pin) in _fwd(seen[0][2])
+    assert _fwd(first) not in _fwd("".join(seen[0]))
 
 
 @pytest.mark.parametrize("host", ["grok", "agy", "vibe"])
@@ -138,7 +142,7 @@ def test_vibe_generated_hooks_ignore_the_caller(tmp_path, monkeypatch, pinned):
         monkeypatch.setattr(ui, "_console_python", lambda exe=exe: exe)
         seen.append(ui._vibe_generated_hooks(tmp_path / "dest"))
     assert seen[0] == seen[1]
-    assert pin in seen[0] and pinned[0] not in seen[0]
+    assert _fwd(pin) in _fwd(seen[0]) and _fwd(pinned[0]) not in _fwd(seen[0])
 
 
 def test_codex_hook_events_ignore_the_caller(tmp_path, monkeypatch, pinned):
@@ -149,4 +153,4 @@ def test_codex_hook_events_ignore_the_caller(tmp_path, monkeypatch, pinned):
         monkeypatch.setattr(ui, "_console_python", lambda exe=exe: exe)
         seen.append(str(ui.codex_hook_events(tmp_path / "dest", None, pin)))
     assert seen[0] == seen[1]
-    assert pin in seen[0] and pinned[0] not in seen[0]
+    assert _fwd(pin) in _fwd(seen[0]) and _fwd(pinned[0]) not in _fwd(seen[0])

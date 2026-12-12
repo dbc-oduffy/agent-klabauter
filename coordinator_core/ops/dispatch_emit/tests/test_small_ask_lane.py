@@ -10,7 +10,7 @@ from coordinator_core.ops.dispatch_emit.small_ask_lane import one_module_footpri
 
 
 def test_policy_constants() -> None:
-    assert lane.S_PLAN_AUTHOR_MODEL == "sonnet"
+    assert lane.S_PLAN_AUTHOR_TIER == "sonnet"
     assert lane.SMALL_ARM_CODE_REVIEWERS == 1
 
 

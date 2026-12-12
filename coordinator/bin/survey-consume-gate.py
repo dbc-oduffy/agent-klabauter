@@ -115,7 +115,7 @@ def _invoke_op(agent_klabauter_root: str, op: str, params: dict[str, Any]) -> tu
     import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
     from python_interp import python_argv
 
-    argv = python_argv("-m", "coordinator_core.invoke", op, "--params-file", "-", "--bare")
+    argv = python_argv("-m", "coordinator_core.invoke", op, "--params-file", "-", "--bare", "--full-reply")
     if argv is None:
         return 1, None, f"subprocess invocation of {op} failed: no console Python interpreter resolvable"
     try:

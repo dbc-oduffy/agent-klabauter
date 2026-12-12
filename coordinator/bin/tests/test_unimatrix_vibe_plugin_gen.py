@@ -120,6 +120,23 @@ def test_vibe_manifest_carries_the_mistral_extension_and_rules_are_plain_agents_
     assert rules.startswith("# doctrine\n") and "trigger" not in rules
 
 
+def test_vibe_rules_resolve_agents_md_first_and_fall_back_to_legacy_claude_md(plugin, tmp_path: Path) -> None:
+    doctrine = plugin.parent / "global-doctrine"
+    (doctrine / "AGENTS.md").write_bytes(b"# agents doctrine\n")
+    gen.generate(plugin, tmp_path / "out-agents", "vibe")
+    assert (tmp_path / "out-agents" / "AGENTS.md").read_text(encoding="utf-8").startswith("# agents doctrine\n")
+
+    (doctrine / "AGENTS.md").unlink()
+    gen.generate(plugin, tmp_path / "out-legacy", "vibe")
+    assert (tmp_path / "out-legacy" / "AGENTS.md").read_text(encoding="utf-8").startswith("# doctrine\n")
+
+
+def test_plugin_gen_doctrine_names_equal_the_slot_module_tuple() -> None:
+    from coordinator_core.install import host_doctrine_slots as hds
+
+    assert gen.DOCTRINE_NAMES == hds.SOURCE_NAMES
+
+
 def test_vibe_hook_cap_is_reported(plugin, tmp_path: Path) -> None:
     groups = [{"matcher": "Bash", "hooks": [{"type": "command", "command": _door_cmd(f"h{i}")}]} for i in range(140)]
     (plugin / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": groups}}), encoding="utf-8")

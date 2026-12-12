@@ -167,6 +167,8 @@ class LandDeadlineExceeded(BaseException):
         #: None when unknown or no budget was bound.
         self.left_secs = left_secs
         self.receipt = leg_receipt() if _LEGS.get() else None
+        #: The budget of the scope this was raised in (None outside a scope or when unbounded).
+        self.budget_secs = _SCOPE_BUDGET.get()
 
     @property
     def spent_by(self) -> str:
@@ -235,9 +237,11 @@ def scope(budget_secs: Optional[float] = None) -> Iterator[None]:
     entered_token = _REVERIFY_ENTERED.set([False])
     caps_token = _STEP_CAPS.set({})
     held_token = _HELD_BACK.set([0.0])
+    budget_token = _SCOPE_BUDGET.set(budget)
     try:
         yield
     finally:
+        _SCOPE_BUDGET.reset(budget_token)
         _HELD_BACK.reset(held_token)
         _STEP_CAPS.reset(caps_token)
         _REVERIFY_ENTERED.reset(entered_token)
@@ -400,13 +404,20 @@ def parked_fields(exc: LandDeadlineExceeded) -> dict:
     spent += f", spent by {exc.spent_by}" if exc.spent_by else ""
     receipt = receipt_fields(exc)
     fields.update(receipt)
+    defect = budget_defect(exc)
+    if defect is not None:
+        fields["budget_defect"] = defect
     fields["error"] = (
+        f"{_defect_prefix(defect)}"
         f"land-deadline: step {exc.leg} did not finish inside its deadline{spent}"
         f"{_overrun_phrase(receipt['overrun'])}; parked, not started: "
         "nothing committed, nothing verified past that step. Re-send the landing."
     )
     return fields
 
+
+#: The innermost scope's budget seconds; None outside a scope or when unbounded.
+_SCOPE_BUDGET: ContextVar[Optional[float]] = ContextVar("land_run_scope_budget", default=None)
 
 #: Per-scope `{step name: seconds the step was given on entry}`; None outside a scope.
 _STEP_CAPS: ContextVar[Optional[dict]] = ContextVar("land_run_step_caps", default=None)
@@ -463,6 +474,49 @@ def _overrun(rows: list, exc: LandDeadlineExceeded) -> dict:
     row = next((r for r in rows if r["leg"] == spent), None)
     return {"step": spent, "cap_secs": None, "measured_secs": None if row is None else row["elapsed_secs"],
             "delta_secs": None}
+
+
+#: Name prefixes of the land's own gates: `land_run.script_read`, `land_run.integrity` and every
+#: `land_run._integrity.*` leg (prefix match, so a sub-leg under one of them is a gate too).
+GATE_LEGS = ("land_run.script_read", "land_run.integrity", "land_run._integrity")
+
+
+def is_gate_leg(leg: str) -> bool:
+    """True when `leg` is one of the land's own gates (`GATE_LEGS`, matched as a name or a dotted prefix)."""
+    return any(leg == gate or leg.startswith(gate + ".") for gate in GATE_LEGS)
+
+
+def budget_defect(exc: LandDeadlineExceeded) -> Optional[dict]:
+    """`{gate, measured_secs, budget_secs, caller_left_secs}` when a land gate spent this halt's budget,
+    else None. The gate is the halt's overrun step (the capped step furthest past its cap, else `spent_by`);
+    `caller_left_secs` is the dispatcher's remaining window now (None when unbound)."""
+    rows = exc.receipt if exc.receipt is not None else _receipt_from_legs(exc.legs)
+    overrun = _overrun(rows, exc)
+    gate = overrun.get("step") or ""
+    if not is_gate_leg(gate):
+        return None
+    from coordinator_core import dispatch_abandon
+
+    left = dispatch_abandon.remaining()
+    return {
+        "gate": gate,
+        "measured_secs": overrun["measured_secs"],
+        "budget_secs": LAND_BUDGET_SECS if exc.budget_secs is None else exc.budget_secs,
+        "caller_left_secs": None if left is None else round(left, 3),
+    }
+
+
+def _defect_prefix(defect: Optional[dict]) -> str:
+    """The `land-budget-defect:` lead of a halt error naming the consuming gate; empty without a defect."""
+    if defect is None:
+        return ""
+    measured, left = defect["measured_secs"], defect["caller_left_secs"]
+    spent = "an unmeasured time" if measured is None else "%.2fs" % measured
+    window = "unbounded" if left is None else "%.2fs" % left
+    return (
+        f"land-budget-defect: gate {defect['gate']} consumed {spent} of the {defect['budget_secs']:g}s land budget "
+        f"(caller window left {window}); "
+    )
 
 
 def receipt_fields(exc: LandDeadlineExceeded) -> dict:
@@ -609,16 +663,21 @@ def leg_costs() -> list:
 
 
 def halt_reply(exc: LandDeadlineExceeded) -> dict:
-    """The named halt a deadline-ended landing answers: nothing committed, safe to re-fire."""
+    """The named halt a deadline-ended landing answers: nothing committed, safe to re-fire. A halt a land
+    gate (`GATE_LEGS`) spent the budget of answers `budget_defect` and an error starting
+    `land-budget-defect:`; `refused` stays `REFUSED`."""
     receipt = receipt_fields(exc)
+    defect = budget_defect(exc)
     return {
         "committed": False,
         "sha": None,
         "error": (
+            f"{_defect_prefix(defect)}"
             f"land-deadline: leg {exc.leg} did not start inside the land_run budget"
             f"{_overrun_phrase(receipt['overrun'])}; "
             "nothing committed, nothing verified past that leg. Re-fire the landing."
         ),
+        **({} if defect is None else {"budget_defect": defect}),
         **receipt,
         "refused": REFUSED,
         "leg": exc.leg,

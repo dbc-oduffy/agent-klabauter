@@ -59,6 +59,8 @@ Negative-spec:
 
 from __future__ import annotations
 
+from coordinator_core.timestamps import with_age as _with_age
+
 import os
 import posixpath
 import re
@@ -847,7 +849,7 @@ def _reachability_findings(pset, ctx) -> list:
     for click in result.get("click_paths", ()):
         if click.get("verdict") == "broken":
             findings.append(_finding(first, UNREACHABLE, True,
-                                     f"click path for role {click.get('role')} is broken: {click.get('broken_at')}"))
+                                     f"click path for role {click.get('role')} is broken: {_with_age(click.get('broken_at'))}"))
     return findings
 
 

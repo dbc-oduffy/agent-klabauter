@@ -28,6 +28,7 @@ class RefusalReason(str, Enum):
     PREDICATE_REFUSED = "predicate_refused"
     NO_DELIVERABLE_ID = "no_deliverable_id"
     NO_EVIDENCE_SHA = "no_evidence_sha"
+    DERIVED_ARTIFACT = "derived_artifact"
     WRITE_FAILED = "write_failed"
 
 

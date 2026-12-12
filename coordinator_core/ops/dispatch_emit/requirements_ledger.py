@@ -5449,9 +5449,11 @@ def _run_never_started(root: Path, run_id: str) -> bool:
 
 def _resumer_driving(root: Path, run_id: str, dir_: Path, halted_run) -> bool:
     """True when the run's marker is `resumed` and a live headless fire executes it: the resume is driving
-    the run, so it is live, not halted. Registry and marker reads only; a marker that is not `resumed`
-    answers False."""
+    the run, so it is live, not halted. A `halted` marker stamped by `dispatch.resume_paused` whose resume
+    fire is now live is superseded to `resumed` first. Registry and marker reads; any other marker answers False."""
     marker = halted_run._read(dir_)
+    if bool(marker) and marker.get("status") == halted_run.STATUS_HALTED:
+        return halted_run.supersede_if_resume_fire_live(root, run_id)
     return bool(marker) and marker.get("status") == halted_run.STATUS_RESUMED and halted_run.fire_live(root, run_id)
 
 
@@ -5637,3 +5639,14 @@ def _refire(
             if halted else "run finished: nothing reads this revision until a refire."
         ),
     }
+
+def fold_retractions(entries: "Iterable[dict]") -> list[dict]:
+    """`entries` oldest first, one per (note, at); the entry kept for a key is the first seen, or the
+    first retracted copy when any copy is retracted, so a live origin never shadows a retraction."""
+    kept: dict[tuple[str, str], dict] = {}
+    for e in sorted(entries, key=lambda e: e["at"]):
+        key = (e["note"], e["at"])
+        held = kept.get(key)
+        if held is None or (held["retracted"] is None and e["retracted"] is not None):
+            kept[key] = e
+    return list(kept.values())

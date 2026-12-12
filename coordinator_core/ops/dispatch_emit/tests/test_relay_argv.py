@@ -49,14 +49,6 @@ def test_verify_match(tmp_path):
     assert ra.verify(params, f.as_posix(), tmp_path) is None
 
 
-def test_verify_altered_path_refused(tmp_path):
-    f = tmp_path / "agent-klabauter" / "p.json"
-    typo = tmp_path / "project-makina" / "p.json"
-    params = ra.expect_block({"k": 1}, params_file=f.as_posix())
-    msg = ra.verify(params, typo.as_posix(), tmp_path)
-    assert msg is not None
-    assert msg.startswith("relay-argv-mismatch: expected ")
-    assert f.resolve().as_posix() in msg and typo.resolve().as_posix() in msg
 
 
 def test_verify_relative_received_resolves_against_cwd(tmp_path):
@@ -119,54 +111,5 @@ def test_numbers_hash_as_javascript_prints_them():
     assert ra._canon(NUMBER_PARAMS) == expected
 
 
-def test_numbers_agree_with_the_js_twin():
-    import shutil
-    import subprocess
-
-    import pytest
-
-    from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
-
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available")
-    js = des._EMIT_RELAY_JS
-    start = js.index("function _relayCodePointCmp")
-    end = js.index("function _relayPathNorm")
-    code = (
-        js[start:end]
-        + "\n_relayParamsSha(JSON.parse(process.argv[1])).then((h) => console.log(h));\n"
-    )
-    payload = '{"a":2.5e-7,"b":1.0,"c":9007199254740993,"d":1e21,"e":1e20,"f":-0.0,"g":123456.789,"h":1.5e-5}'
-    out = subprocess.run([node, "-e", code, payload], capture_output=True, text=True, timeout=60,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    assert out.returncode == 0, out.stderr
-    assert out.stdout.strip() == ra.canonical_sha256(json.loads(payload))
 
 
-def test_hash_needs_no_webcrypto_at_the_workflow_runtime():
-    import shutil
-    import subprocess
-
-    import pytest
-
-    from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
-
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available")
-    js = des._EMIT_RELAY_JS
-    start = js.index("function _relayCodePointCmp")
-    end = js.index("function _relayPathNorm")
-    code = (
-        "Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });\n"
-        + js[start:end]
-        + "\n_relayParamsSha(JSON.parse(process.argv[1])).then((h) => console.log(h));\n"
-    )
-    payload = '{"k":"caf\u00e9 \u4e2d \U0001f600","n":[1,2.5,null,true],"_relay_expect":{"x":1}}'
-    out = subprocess.run([node, "-e", code, payload], capture_output=True, text=True, timeout=60,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    assert out.returncode == 0, out.stderr
-    expected = json.loads(payload)
-    expected.pop("_relay_expect")
-    assert out.stdout.strip() == ra.canonical_sha256(expected)

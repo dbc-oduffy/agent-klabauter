@@ -167,6 +167,7 @@ from coordinator_core import machine_profile
 from coordinator_core._hook_envelope import COORDINATOR_PROVENANCE_MARKER
 from coordinator_core.bash_guards._helpers import COMMAND_LINE_LABEL, operator_override_note
 from coordinator_core.bash_guards.dispatch import GuardBand
+from coordinator_core._settings_home import SETTINGS_DIR_NAME, settings_home_basename
 from coordinator_core.guard_routes.keys import ROUTE_KEY_PATTERN, route_key, route_line
 
 #: The cap on a guard's OWN prose, measured with the mandatory
@@ -460,7 +461,19 @@ _OVERRIDE_NOTE_TAIL = operator_override_note(
 )
 
 
-_ROUTE_LINE_TAIL_RE = re.compile(re.escape(route_line("namex")).replace(re.escape(route_key("namex")), ROUTE_KEY_PATTERN))
+def _route_leaf() -> str:
+    """Settings-home leaf name as the route line prints it on this box."""
+    try:
+        return settings_home_basename()
+    except ValueError:
+        return SETTINGS_DIR_NAME
+
+
+_ROUTE_LINE_TAIL_RE = re.compile(
+    re.escape(route_line("namex"))
+    .replace(re.escape(route_key("namex")), ROUTE_KEY_PATTERN)
+    .replace(re.escape(_route_leaf()), r"[^/\s]+")
+)
 
 
 def _tail_bytes(text: str) -> int:

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.agent_pipe import notice_ledger
-from coordinator_core.ops.dispatch_emit import halt_pauses, halt_resume_build, halted_run, staged_stall
+from coordinator_core.ops.dispatch_emit import halt_pauses, halt_resume_build, halt_resume_record, halted_run, staged_stall
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.workflow_fire import native_route
 from coordinator_core.ops.workflow_fire.notify import FROM_IDENTITY
@@ -88,10 +88,11 @@ def test_resume_paused_hands_a_claude_em_the_native_workflow_call(repo: Path, mo
     _compose(monkeypatch)
     monkeypatch.setattr(halted_run, "halted_run_named", lambda base, run_id, sizing: run_id)
     monkeypatch.setattr(native_route, "resolve", lambda *a: native_route.NativeRoute(native_route.NATIVE, "claude", "t"))
+    monkeypatch.setattr(halt_pauses, "_journaled_provider_hash", lambda base, run_id: halt_resume_record.provider_prompt_sha256())
     reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
     assert reply["exit_code"] == 0, reply
     assert reply["native"] is True and reply["native_call"].startswith('Workflow({"scriptPath": ')
-    assert reply["script_path"] in reply["native_call"]
+    assert json.dumps(reply["script_path"])[1:-1] in reply["native_call"]
     assert native_route.NO_NATIVE_PATH not in reply
 
 

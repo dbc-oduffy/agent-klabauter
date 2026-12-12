@@ -409,3 +409,51 @@ def test_a_name_missing_at_head_from_a_peer_dirty_package_init_still_raises(tmp_
 
     with pytest.raises(cov.CoTenantDependency):
         cov._check_overlay_imports(root, [TEST], run_id=RUN)
+
+
+_NEWER_HEAD = b"A = 1\nC = 3\n"
+
+
+def _land_newer_head(root):
+    (root / MOD).write_bytes(_NEWER_HEAD)
+    _git(root, "add", MOD)
+    _git(root, "commit", "-q", "-m", "newer bytes land")
+
+
+def _age_record(record, seconds):
+    import os
+    import time
+
+    then = time.time() - seconds
+    for entry in [record / "evicted.json", *(record / "withheld-blobs").iterdir()]:
+        os.utime(entry, (then, then))
+
+
+def test_a_recorded_blob_withheld_before_head_moved_past_it_is_not_overlaid(tmp_path):
+    root = _world(tmp_path)
+    _park_evicted(root, RUN)
+    _age_record(_record_dir(root, RUN), 3600)
+    _land_newer_head(root)
+
+    assert cov.own_recorded_overrides(root, RUN, {MOD}) == {}
+    _, overrides = cov.own_delta(root, RUN, [TEST])
+    assert MOD not in overrides
+
+
+def test_a_recorded_blob_withheld_after_the_head_it_was_cut_against_is_still_overlaid(tmp_path):
+    root = _world(tmp_path)
+    _land_newer_head(root)
+    _park_evicted(root, RUN)
+    _age_record(_record_dir(root, RUN), -3600)
+
+    assert cov.own_recorded_overrides(root, RUN, {MOD}) == {MOD: _OWN}
+
+
+def test_a_stale_check_that_cannot_read_git_log_never_raises(tmp_path, monkeypatch):
+    root = _world(tmp_path)
+    _park_evicted(root, RUN)
+    _age_record(_record_dir(root, RUN), 3600)
+    _land_newer_head(root)
+    monkeypatch.setattr(cov, "run_git", lambda *_a, **_k: (_ for _ in ()).throw(OSError("git gone")))
+
+    assert cov.own_recorded_overrides(root, RUN, {MOD}) == {}

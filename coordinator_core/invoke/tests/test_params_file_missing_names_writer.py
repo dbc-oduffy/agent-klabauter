@@ -10,7 +10,8 @@ import pytest
 
 
 def _message(stderr: str) -> str:
-    return json.loads(stderr.strip())["error"]["message"]
+    payload = [ln for ln in stderr.splitlines() if ln.startswith("{")][-1]
+    return json.loads(payload)["error"]["message"]
 
 
 def test_missing_canonical_path_names_the_writer(tmp_path: Path) -> None:

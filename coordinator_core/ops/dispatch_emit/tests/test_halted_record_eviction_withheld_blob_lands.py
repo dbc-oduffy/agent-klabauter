@@ -15,6 +15,7 @@ from coordinator_core.ops.dispatch_emit.halted_record_eviction import (
     plan_tree_eviction,
     recorded_blobs,
 )
+from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stamp_green_leg
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -25,7 +26,10 @@ GREEN = {"status": "pass", "status_after": "pass", "tests_run": 3, "failing": []
 def _root(tmp_path: Path) -> Path:
     root = tmp_path / "root"
     (root / REC).mkdir(parents=True)
-    subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+    subprocess.run(
+        ["git", "init", "-q"], cwd=root, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
     return root
 
 
@@ -121,3 +125,100 @@ def test_a_red_legs_tested_blobs_vouch_for_nothing(tmp_path):
     assert recorded_blobs(root, REC) == {}
     ev, paths, _ = _plan(root, ["a.txt"])
     assert ev is not None and paths != ["a.txt"]
+
+
+def _scratch_leg(root: Path, name: str, doc: dict) -> None:
+    d = root / "scratch" / "warp" / Path(REC).name
+    d.mkdir(parents=True, exist_ok=True)
+    (d / name).write_text(json.dumps(doc), encoding="utf-8")
+
+
+def test_an_untracked_test_in_the_scratch_halt_reverify_leg_lands(tmp_path):
+    root = _root(tmp_path)
+    t = _write(root, "test_new.py", b"def test_x():\n    assert True\n")
+    _scratch_leg(root, "halt-reverify-tests.json",
+                 {**GREEN, "tests_ran_at": "2026-12-11T00:00:00+00:00", "tested_blobs": {"test_new.py": t}})
+    assert recorded_blobs(root, REC) == {"test_new.py": t}
+    ev, paths, withheld = _plan(root, ["test_new.py"])
+    assert ev is None and paths == ["test_new.py"] and withheld == {}
+
+
+def test_a_byte_mismatched_untracked_test_is_still_parked_with_a_scratch_leg(tmp_path):
+    root = _root(tmp_path)
+    _write(root, "test_new.py", b"edited after the leg\n")
+    _scratch_leg(root, "halt-reverify-tests.json",
+                 {**GREEN, "tests_ran_at": "2026-12-11T00:00:00+00:00",
+                  "tested_blobs": {"test_new.py": kept_work.blob_sha(b"what the leg ran\n")}})
+    ev, paths, withheld = _plan(root, ["test_new.py"])
+    assert ev is not None and withheld["test_new.py"] == EVICTED_PARKED and "test_new.py" not in paths
+
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "untracked_new_test_leg"
+_NEW_BYTES = b"def test_new():\n    assert True\n"
+
+
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(
+        ["git", *args], cwd=root, check=True, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def _repro(name: str) -> dict:
+    return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
+
+
+def _place_stamped_leg(root: Path, case: dict, new_bytes: bytes) -> str:
+    """Write the new test and the files the leg collected, then stamp that leg where the run left it."""
+    new = case["new_test"]
+    for rel, data in ((new, new_bytes), *((p, b"x = 1\n") for p in case["collected_files"] if p != new)):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    run = case["run_id"]
+    (root / "state" / "warp" / run).mkdir(parents=True, exist_ok=True)
+    covered = [p.replace("\\", "/") for p in case["collected_files"]]
+    leg = stamp_green_leg(case["leg"], root, covered)
+    dest = root / case["leg_record_dir"] / "warp" / run
+    dest.mkdir(parents=True, exist_ok=True)
+    (dest / case["leg_record_name"]).write_text(json.dumps(leg), encoding="utf-8")
+    return f"state/warp/{run}"
+
+
+def _land_new(root: Path, rec: str, new: str):
+    withheld = {new: "run-dirt-uncommitted"}
+    paths: list = []
+    ev = plan_tree_eviction(root, rec, [new], {new}, [new], withheld, paths)
+    return ev, paths, withheld
+
+
+@pytest.mark.parametrize("name", ["1028da", "1b4762", "1817ee"])
+def test_repro_records_land_only_when_the_credited_leg_blob_matches(tmp_path, name):
+    case = _repro(name)
+    root = tmp_path / "root"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _git(root, "config", "core.autocrlf", "false")
+    rec = _place_stamped_leg(root, case, _NEW_BYTES)
+    new = case["new_test"]
+    ev, paths, withheld = _land_new(root, rec, new)
+    blobs = recorded_blobs(root, rec)
+    if case["expect"] == "credited":
+        assert blobs.get(new) == kept_work.blob_sha(_NEW_BYTES)
+        assert ev is None and paths == [new] and new not in withheld
+    else:
+        assert blobs.get(new) != kept_work.blob_sha(_NEW_BYTES)
+        assert ev is not None and withheld[new] == EVICTED_PARKED and new not in paths
+
+
+def test_1028da_bytes_that_differ_from_the_credited_blob_stay_parked(tmp_path):
+    case = _repro("1028da")
+    root = tmp_path / "root"
+    root.mkdir()
+    _git(root, "init", "-q")
+    _git(root, "config", "core.autocrlf", "false")
+    rec = _place_stamped_leg(root, case, _NEW_BYTES)
+    new = case["new_test"]
+    (root / new).write_bytes(b"edited after the leg\n")
+    ev, paths, withheld = _land_new(root, rec, new)
+    assert ev is not None and withheld[new] == EVICTED_PARKED and new not in paths

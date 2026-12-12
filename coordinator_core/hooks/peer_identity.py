@@ -86,33 +86,22 @@ def _live_entries() -> List[Dict[str, Any]]:
     return list(stamped.values())
 
 
-def _fmt(rows: list) -> str:
-    return ", ".join(f"{r['name']} ({r['box']})" for r in rows) if rows else "none"
-
-
 def identity_text(payload: Dict[str, Any]) -> Optional[str]:
-    """`You are <name> on <box>` plus the same-box / other-box peer split, else None on any failure."""
+    """`You are <name> on <box>` plus the command that lists peers, else None on any failure."""
     try:
         contract = _sibling("unimatrix-peer-contract.py", "unimatrix_peer_contract_identity")
         box = contract.local_box() or ""
         sid = payload.get("session_id")
         sid = sid if isinstance(sid, str) else ""
         name = roster_name(sid)
-        entries = _live_entries()
-        me = contract.self_row(entries, sid, box)
+        me = contract.self_row(_live_entries(), sid, box)
         if me is not None:
             box = me["box"] or box
-        rows = [contract.agent_row(e, box) for e in entries]
-        same, other = contract.split_by_box(rows, box, self_name=name)
         box_text = box or _BOX_UNRECORDED
         if name:
             head = f"PEER IDENTITY: You are {name} on {box_text}."
         else:
             head = f"PEER IDENTITY: {_NAME_UNRECORDED}; box {box_text}."
-        return (
-            f"{head} Outbound SendMessage text is stamped with this name and box automatically.\n"
-            f"Peers on this box: {_fmt(same)}\n"
-            f"Peers on other boxes: {_fmt(other)}"
-        )
+        return f"{head} SendMessage text is stamped with this name and box. Peers: unimatrix-roster."
     except Exception:
         return None

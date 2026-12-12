@@ -162,18 +162,24 @@ def _assert_notes_text_carries(notes_text, what):
 
 def _fix_legs(seen, notes_path, tail):
     staged = seen["kw"].get("staged_out") or {}
-    sentence = notes_sentence(str(notes_path))
+    sentence = notes_sentence(notes_path.as_posix())
     return {k: v for k, v in staged.items() if sentence in v and tail in v}
 
 
 def _executor_prompt(seen):
     script = seen["script"]
-    cut = script.index("-- read it completely, then execute it as written.")
-    staged_id = re.search(r"_readStagedPrompt\('(p-[0-9a-f]+)'\)", script[cut:]).group(1)
-    return seen["kw"]["staged_out"][staged_id]
+    line = next((ln for ln in script.splitlines() if "const _rowPrompt = (r) =>" in ln), None)
+    assert line is not None, "the workflow script carries no `const _rowPrompt = (r) =>` line"
+    staged = seen["kw"]["staged_out"]
+    return "".join(staged[i] for i in re.findall(r"_readStagedPrompt\('(p-[0-9a-f]+)'\)", line))
 
 
 def test_a_refired_halted_run_briefs_executor_and_halt_fix_legs_with_the_note(repo, monkeypatch):  # noqa: F811
+    path = repo / REL
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["estimate"]["tshirt"] = "S"
+    doc["route"] = "spec-dispatch"
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     seen = _spy_texts(monkeypatch)
     _halt(repo, ASK, BASE)
     _seed_notes(repo, ASK)

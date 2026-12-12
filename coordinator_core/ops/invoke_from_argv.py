@@ -333,11 +333,43 @@ def _load_entrypoint_main(script: Path, entrypoint: str) -> Callable[[Optional[l
     NOT add `<bin>/lib` itself. That stays the lib package's own job, so
     there is one bootstrap, not two competing ones.
 
+    A `main` parked by `preload_entrypoint` on THIS thread for THIS script is
+    handed back once, without a second exec; every other call execs afresh.
+
     Raises `ValueError` (never caught by this function itself) when the
     module cannot be loaded from `script`, or loads but defines no callable
     `main`.
     """
+    parked = getattr(_PRELOADED, "slot", None)
+    _PRELOADED.slot = None
+    if parked is not None and parked[0] == (str(script), entrypoint):
+        return parked[1]
+    return _exec_entrypoint_main(script, entrypoint)
+
+
+#: `str(script) -> (mtime_ns, size)` of the source as of its last successful
+#: exec in this process. Answers `entrypoint_is_loaded` only; it never lets a
+#: dispatch skip its own exec.
+_EXEC_STAMPS: dict[str, tuple[int, int]] = {}
+
+#: Per-thread hand-off from `preload_entrypoint` to the same dispatch's
+#: `_load_entrypoint_main`: `slot = ((str(script), entrypoint), main_fn)`.
+_PRELOADED = threading.local()
+
+
+def _stat_key(script: Path) -> Optional[tuple[int, int]]:
+    try:
+        stat = script.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def _exec_entrypoint_main(script: Path, entrypoint: str) -> Callable[[Optional[list]], int]:
+    """The exec half of `_load_entrypoint_main`: always runs the script's
+    module body, stamping `_EXEC_STAMPS` after a successful exec."""
     ensure_bin_lib_bound(str(_ENGINE_ROOT / "coordinator" / "bin"))
+    stamp = _stat_key(script)
     module_name = f"_invoke_from_argv_entrypoint_{entrypoint.replace('-', '_')}"
     spec = importlib.util.spec_from_file_location(module_name, script)
     if spec is None or spec.loader is None:
@@ -356,6 +388,8 @@ def _load_entrypoint_main(script: Path, entrypoint: str) -> Callable[[Optional[l
     except BaseException:
         sys.modules.pop(module_name, None)
         raise
+    if stamp is not None:
+        _EXEC_STAMPS[str(script)] = stamp
 
     main_fn = getattr(module, "main", None)
     if not callable(main_fn):
@@ -364,6 +398,69 @@ def _load_entrypoint_main(script: Path, entrypoint: str) -> Callable[[Optional[l
             f"callable main(argv) -> int"
         )
     return cast(Callable[[Optional[list]], int], main_fn)
+
+
+def _preload_target(params: object) -> Optional[tuple[Path, str]]:
+    """`(script, entrypoint)` for a params dict naming an allowlisted,
+    existing entrypoint the pool does not refuse; None for anything else."""
+    if not isinstance(params, dict):
+        return None
+    entrypoint = params.get("entrypoint")
+    if not isinstance(entrypoint, str) or not entrypoint:
+        return None
+    argv = params.get("argv")
+    if isinstance(argv, list) and argv and (entrypoint, argv[0]) in _POOL_REFUSED_VERBS:
+        return None
+    try:
+        return _resolve_entrypoint_script(entrypoint), entrypoint
+    except ValueError:
+        return None
+
+
+def entrypoint_is_loaded(params: dict) -> bool:
+    """True when this process already execed the entrypoint `params` names at
+    the script's current `(mtime_ns, size)`, so a re-exec only hits
+    `sys.modules`-cached imports. False for an unresolvable, non-allowlisted,
+    never-execed or since-changed entrypoint. Never raises."""
+    try:
+        target = _preload_target(params)
+        if target is None:
+            return False
+        script = target[0]
+        stamp = _stat_key(script)
+        return stamp is not None and _EXEC_STAMPS.get(str(script)) == stamp
+    except Exception:
+        return False
+
+
+def preload_entrypoint(params: dict) -> None:
+    """Execs the entrypoint `params` names and parks its `main` for the SAME
+    thread's next `_load_entrypoint_main`, which consumes it once; that
+    dispatch then execs once, and every later dispatch re-execs the script.
+    A slot an earlier preload left unconsumed is cleared first. A bad argv, a
+    non-allowlisted or unresolvable entrypoint, or a failing module body is a
+    no-op: the handler's own load reports it. Never raises.
+    """
+    _PRELOADED.slot = None
+    try:
+        target = _preload_target(params)
+        if target is None:
+            return
+        script, entrypoint = target
+        previous_sys_path = list(sys.path)
+        try:
+            lib_dir = str(script.parent / "lib")
+            if lib_dir not in sys.path and os.path.isdir(lib_dir):
+                sys.path.insert(0, lib_dir)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(
+                io.StringIO()
+            ):
+                main_fn = _exec_entrypoint_main(script, entrypoint)
+        finally:
+            sys.path[:] = previous_sys_path
+        _PRELOADED.slot = ((str(script), entrypoint), main_fn)
+    except (Exception, SystemExit):
+        _PRELOADED.slot = None
 
 
 #: `(mtime_ns, size) -> shape` per script path. The shape is a property of

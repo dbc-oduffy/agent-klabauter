@@ -81,6 +81,7 @@ def _demote(report: str, *, items: list | None = None) -> list:
     harness = (
         "const _runId = 'run-1'; const _manifest = { review_declared_paths: [] }; const _USAGE_LIMIT_RE = /nomatch/;\n"
         "const log = () => {};\n"
+        "const _testReuse = async () => null;\n"
         f"const _stubLeg = async () => ({report});\n"
         f"let _ledger = {{ items: {json.dumps(items or [{'id': 'R1', 'status': 'met'}, {'id': 'R2', 'status': 'met'}])} }};\n"
         f"{decls}\n"
@@ -128,7 +129,8 @@ def test_a_green_acceptance_exit_leaves_the_row_met() -> None:
 def test_a_missing_or_unreported_exit_fails_closed(report: str) -> None:
     items = _by_id(_demote(report))
     assert items["R1"]["status"] == "not_met"
-    assert items["R1"]["remaining"] == [f"acceptance exit unreported: {_COMMAND}"]
+    assert items["R1"]["remaining"] == [
+        f'acceptance exit unreported: {_COMMAND} (EM: append evidence "acceptance-receipt: exit=<n> command=<command>")']
 
 
 def test_a_row_the_judge_did_not_call_met_is_left_alone() -> None:

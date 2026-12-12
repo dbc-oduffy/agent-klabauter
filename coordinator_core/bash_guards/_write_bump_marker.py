@@ -497,7 +497,7 @@ def clear_line(gitdir: Path, session_id: str) -> str:
     return f"touch {marker_path(gitdir, session_id).as_posix()}"
 
 
-def marker_present(gitdir: Optional[Path], session_id: str) -> bool:
+def marker_present(gitdir: Optional[Path], session_id: str, *, cross_repo: bool = False) -> bool:
     """True iff the resolved `gitdir` contains an entry whose basename
     STARTS WITH this session's marker basename (see module docstring,
     "BASENAME MATCHING ON READ IS BY PREFIX").
@@ -513,9 +513,11 @@ def marker_present(gitdir: Optional[Path], session_id: str) -> bool:
     Under ``machine_profile.out_of_repo_write_blocked()`` no marker clears
     anything: returns ``False`` before any filesystem read, so
     ``bump_is_cleared`` and every guard call site re-deny. This is the one
-    sanctioned exception to the fail-open direction above.
+    sanctioned exception to the fail-open direction above. ``cross_repo=True``
+    is the foreign-tracked-repo shape (class ``cross-repo``), where the marker
+    is the key that clears the author-mode deny.
     """
-    if out_of_repo_write_blocked():
+    if out_of_repo_write_blocked() and not cross_repo:
         return False
     if gitdir is None or not session_id:
         return False
@@ -575,18 +577,21 @@ def bump_is_cleared(
     session_id: str,
     git_root: Optional[str] = None,
     agent_id: str = "",
+    *,
+    cross_repo: bool = False,
 ) -> bool:
     """Convenience composition of the above for a guard that just wants one
     call: True iff a marker matching the effective session id (see
     `effective_session_id`) is present in `cwd`'s resolved gitdir. Fail-open
     at every step -- an unresolvable session id or gitdir returns `False`
     ("not cleared, guard should re-bump per its own logic"), never raises.
+    `cross_repo` is passed through to `marker_present`.
     """
     effective_sid = effective_session_id(session_id, git_root, agent_id)
     if not effective_sid:
         return False
     gitdir = resolve_gitdir(cwd)
-    return marker_present(gitdir, effective_sid)
+    return marker_present(gitdir, effective_sid, cross_repo=cross_repo)
 
 
 def sweep_stale_markers(gitdir: Optional[Path], ended_session_ids) -> int:

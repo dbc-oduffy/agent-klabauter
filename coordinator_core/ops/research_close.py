@@ -81,6 +81,17 @@ own trail; the first run's dir is untouched. A run id whose trail already sits a
 (a later-day run dir, or the legacy ``docs/research/trail/<run_id>.yaml``,
 found by ``_research_trail.locate_trail``) is refused.
 
+Permanent runs: a sizing whose ``research.permanence`` is ``permanent`` (or a landed trail carrying
+``promote_requested: true``) needs an audience; before any write the audience's root is resolved
+through ``_research_roots.Roots.permanent_for``, and an undeclared root, an unreadable declaration
+or a missing audience refuses the close (``research roots refused: ...`` naming the key) with the
+sizing byte-identical and nothing committed. After the close commit,
+``research_promote_out.promote_landed(worktree, run_id, "research.close", session_id)`` lands the
+run in that root with ``provenance.yaml`` and the reply carries ``promoted`` (``sha``, ``target``,
+``source_sha``); no embedding or reindex call is made. A promotion failure replies ``exit_code`` 1,
+``ok`` false, the close commit under ``committed_close`` and the cause under ``promote_error``; a
+re-run promotes without re-committing the close.
+
 ``group_runs`` (optional list of safe run ids, must include ``run_id``; per-group research fan-out):
 with a ``sizing``, the research block is dropped after this run's trail is written and only when
 every listed sibling's trail file (run-dir or legacy path) is on disk; otherwise the sizing is left untouched and the reply
@@ -431,8 +442,8 @@ def _web_only_research(scratch: Path, sizing_path: Optional[Path]) -> bool:
     return seen
 
 
-def _sizing_output_class(sizing_path: Path) -> object:
-    """The sizing's ``research.output_class`` as written (validated by ``_research_trail.record``),
+def _sizing_permanence(sizing_path: Path) -> object:
+    """The sizing's ``research.permanence`` as written (validated by ``_research_trail.record``),
     None when the file is unreadable, not a mapping, or carries no such key. Must run before the
     research block is dropped."""
     import yaml
@@ -442,7 +453,7 @@ def _sizing_output_class(sizing_path: Path) -> object:
     except (OSError, UnicodeDecodeError, yaml.YAMLError):
         return None
     block = data.get("research") if isinstance(data, dict) else None
-    return block.get("output_class") if isinstance(block, dict) else None
+    return block.get("permanence") if isinstance(block, dict) else None
 
 
 def _landed_promote_requested(trail_path: Path) -> bool:
@@ -743,14 +754,9 @@ def _close_archived(
     dest_dir = archive_root / run_rel
     if not local:
         try:
-            permanent = _research_roots.resolve(worktree).permanent_root
+            _research_roots.resolve(worktree)
         except _research_roots.ResearchRootsError as exc:
-            return _err(f"research roots refused: {exc}")
-        if permanent and (run_dir_rel == permanent or run_dir_rel.startswith(permanent + "/")):
-            return _err(
-                f"run dir {run_dir_rel!r} sits under permanent_root {permanent!r}; research.close "
-                "lands working output only, use research.promote_out"
-            )
+            return _err(f"research roots refused: {exc}", key=exc.key)
     if contained_path(dest_dir, [archive_root]) is None:
         return _err(f"destination escapes {str(archive_root)!r}: {str(dest_dir)!r}")
     peer_files: list[str] = []
@@ -800,7 +806,7 @@ def _close_archived(
                 paths=rel_paths,
                 output_count=len(sources),
                 audience=meta.get("audience"),
-                output_class=meta.get("output_class") or "working",
+                permanence=meta.get("permanence") or "working",
                 promote_requested=landed_promote,
             )
         )
@@ -808,6 +814,20 @@ def _close_archived(
             trail_text += f"required_outputs: {json.dumps(required)}\n"
     except ValueError as exc:
         return _err(f"trail record refused: {exc}")
+    promote_run = meta.get("permanence") == "permanent" or landed_promote
+    if promote_run:
+        if local:
+            return _err("a permanent research run cannot be local-only: its outputs are not in the repo")
+        promote_audience = meta.get("audience")
+        if promote_audience is None:
+            return _err(
+                "a permanent research run needs an audience (client or internal) on the sizing's "
+                "research block to pick its permanent root"
+            )
+        try:
+            _research_roots.resolve(worktree).permanent_for(promote_audience)
+        except _research_roots.ResearchRootsError as exc:
+            return _err(f"research roots refused: {exc}", key=exc.key)
     trail_path = worktree / trail_rel
     trail_bytes = trail_text.encode("utf-8")
     prior_credit = None
@@ -985,6 +1005,28 @@ def _close_archived(
     if pm_decisions:
         shared.update(exit_code=1, deliverable=False, pm_decisions=pm_decisions)
         shared.setdefault("halted", "pm_decision_required")
+    if promote_run and shared.get("exit_code") == 0:
+        from coordinator_core.ops import research_promote_out
+
+        promoted = research_promote_out.promote_landed(
+            worktree, run_id, "research.close", meta.get("session_id") or ""
+        )
+        if promoted.get("exit_code") != 0:
+            return {
+                **shared,
+                "exit_code": 1,
+                "ok": False,
+                "committed": False,
+                "deliverable": False,
+                "error": f"research.close landed the run but promotion failed: {promoted.get('error')}",
+                "committed_close": sha or "",
+                "promote_error": promoted.get("error"),
+            }
+        shared["promoted"] = {
+            "sha": promoted.get("sha"),
+            "target": promoted.get("target"),
+            "source_sha": promoted.get("source_sha"),
+        }
     if local:
         return {
             **shared,
@@ -1642,6 +1684,7 @@ def _close_sync(worktree: Path, params: dict) -> dict:
         if topic is None:
             topic = _SPIKE_TOPIC
     open_claims = 0
+    fully_grounded = False
     if tier == "scouts":
         report = _research_grounding.GROUNDING_REPORT
         grounding, carry = _grounding_state(scratch)
@@ -1656,6 +1699,7 @@ def _close_sync(worktree: Path, params: dict) -> dict:
                 any(f.startswith("invented:") for f in found)
                 and not _research_grounding.fresh_grader_current(carry)
             )
+            fully_grounded = not found and not stale_grader
             if found or stale_grader:
                 message = f"run is not deliverable: {report}: " + "; ".join(found)
                 extra: dict = {}
@@ -1697,7 +1741,7 @@ def _close_sync(worktree: Path, params: dict) -> dict:
             return _err(f"group_runs must include this run_id {run_id!r}: {group_runs!r}")
     sizing_rel = None
     audience = None
-    output_class = None
+    permanence = None
     sized = None
     if sizing is not None:
         sized = contained_path(worktree / sizing, [worktree])
@@ -1707,10 +1751,10 @@ def _close_sync(worktree: Path, params: dict) -> dict:
             return _err(f"sizing is not on disk: {sizing!r}")
         sizing_rel = os.path.normpath(sizing).replace("\\", "/")
         audience = _sizing_audience(sized)
-        output_class = _sizing_output_class(sized)
+        permanence = _sizing_permanence(sized)
     meta = {
         "tier": tier, "value_class": value_class, "sizing": sizing, "sizing_rel": sizing_rel,
-        "audience": audience, "output_class": output_class,
+        "audience": audience, "permanence": permanence,
         "group_runs": group_runs, "topic": topic, "spike_verdict": spike_verdict,
         "required_outputs": [*(params.get("require_outputs") or ()), *(require_segment_outputs or ())],
         "session_id": str(params.get("session_id") or "") or resolve_current_session_id(worktree),
@@ -1719,6 +1763,11 @@ def _close_sync(worktree: Path, params: dict) -> dict:
         worktree, run_id, meta["session_id"], halted_segments, gate_segment_dirs, scratch_raw,
         web_only=_web_only_research(scratch, sized))
     halted_by = rag_verdict.get("halted_by") if rag_verdict else None
+    cadence_gap = None
+    from coordinator_core.ops.dispatch_emit import rag_use
+
+    if halted_by and fully_grounded and halted_by.get("halted") == rag_use.HALT_PROJECT_RAG_CADENCE:
+        cadence_gap, halted_by = halted_by, None
     if halted_by:
         _stamp_rag_use(worktree, run_id, rag_verdict)
         halt = {
@@ -1736,6 +1785,8 @@ def _close_sync(worktree: Path, params: dict) -> dict:
     )
     if open_claims and result.get("exit_code") == 0:
         result["open"] = open_claims
+    if cadence_gap is not None:
+        result["cadence_gap"] = cadence_gap
     if result.get("committed") is True and result.get("exit_code") == 0 and not result.get("halted"):
         if rag_verdict:
             result["rag_use"] = rag_verdict
@@ -1838,6 +1889,8 @@ async def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     five verdict counts); when a ``digest-*.md`` is newer than ``grounding.md`` that refusal also
     adds ``next_action: {op: "research.reground", params: {run_id, scratch_dir}}`` (absolute
     ``scratch_dir``).
+    A fully grounded scouts run whose rag gate halts ``example_retrieval_repo_cadence`` still closes: the reply
+    carries ``cadence_gap`` (the halt verdict) beside the committed result; any other halt keeps its return.
     ``halted_segments`` is echoed in every reply when the param was given.
     """
     if repo_root is None:

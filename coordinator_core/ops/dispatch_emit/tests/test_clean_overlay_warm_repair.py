@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 import tempfile
+import threading
 from contextlib import contextmanager
 
 import pytest
@@ -23,6 +24,34 @@ MISSING = sorted(["docs/more/unrelated2.txt", "docs/unrelated.txt", "pkg/other.p
 def _isolated_system_temp(tmp_path, monkeypatch):
     (tmp_path / "systemp").mkdir()
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "systemp"))
+
+
+@contextmanager
+def _thread_slot(root, label="peer"):
+    """Another thread holding one pool slot of `root` for the scope (one thread holds one slot); yields its slot holder."""
+    taken, release, out = threading.Event(), threading.Event(), {}
+
+    def run():
+        try:
+            with cov._mirror_lock(root, label) as mroot:
+                out["slot"] = mroot
+                taken.set()
+                release.wait(60)
+        except Exception as exc:  # noqa: BLE001
+            out["error"] = exc
+            taken.set()
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    assert taken.wait(60)
+    if "error" in out:
+        thread.join(60)
+        raise out["error"]
+    try:
+        yield out["slot"]
+    finally:
+        release.set()
+        thread.join(60)
 
 
 def _git(root, *args):
@@ -414,13 +443,13 @@ def test_slots_are_taken_warm_full_then_warm_scoped_then_cold_stable_by_number(t
     full_late = _slot_state(root, 3, "a" * 40, scoped=False)
     order = []
 
-    with cov._mirror_lock(root) as first:
+    with _thread_slot(root) as first:
         order.append(first)
-        with cov._mirror_lock(root) as second:
+        with _thread_slot(root) as second:
             order.append(second)
-            with cov._mirror_lock(root) as third:
+            with _thread_slot(root) as third:
                 order.append(third)
-                with cov._mirror_lock(root) as fourth:
+                with _thread_slot(root) as fourth:
                     order.append(fourth)
 
     assert order == [full, full_late, scoped, cold]

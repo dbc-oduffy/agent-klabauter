@@ -326,7 +326,6 @@ def fire_in_flight(repo_root: Path, run_id: str, cutoff: float) -> bool:
     inside such a fire and leaves no workflow journal under its own session. One registry listing and at
     most `halted_run._MAX_FIRE_RECORDS` record reads; an unreadable registry counts as in flight. The registry
     walk mirrors `halted_run.fire_live`; keep the two in step."""
-    from coordinator_core.ops.workflow_fire.fire import _pid_alive
     from coordinator_core.session_hub_path import hub_for_common
 
     if native_handoff_attached(repo_root, run_id):
@@ -348,7 +347,7 @@ def fire_in_flight(repo_root: Path, run_id: str, cutoff: float) -> bool:
             continue
         if not halted_run.fire_record_matches_run(record, run_id):
             continue
-        if record.get("state") == "pending" or (record.get("state") == "running" and _pid_alive(record.get("pid"))):
+        if halted_run.fire_record_attached(record):
             return True
         log_path = record.get("log_path")
         try:

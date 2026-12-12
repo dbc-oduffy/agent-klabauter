@@ -91,14 +91,15 @@ Negative-spec:
     explicitly permitted not to exist (see held_lock's docstring); an
     existence-based check would reject the primary real caller, whose
     ``target`` is a destination repo root that may not be present yet.
-  - Do NOT add a timestamp-based force-steal to held_lock. The OS already
-    releases the underlying flock on holder process death (verified by
-    TestCrashSafety in test_locked_write.py); the only thing that can go stale
-    is the informational holder-metadata blob written into the sidecar, and
-    that is naturally overwritten by the next successful acquirer. A
-    time-based steal would race a legitimately long-held lock (a full
-    klabauter publish runs ~10 minutes) and defeat the "fail loud, don't wait
-    forever" goal held_lock exists for.
+  - Do NOT add a timestamp-based force-steal to held_lock. A time-based steal
+    would race a legitimately long-held lock (a full klabauter publish runs
+    ~10 minutes) and defeat the "fail loud, don't wait forever" goal held_lock
+    exists for. The sanctioned exception is a proven-death reclaim: the OS
+    releases the flock on holder death only when no surviving process keeps the
+    fd (an inherited fd on POSIX, a lingering handle on win32), so when the
+    recorded holder's pid is gone or its ``procStart`` changed (a reused pid),
+    held_lock unlinks and recreates the sidecar under the ``<sidecar>.meta``
+    guard lock. Fail-closed: any doubt keeps the wait.
 
 Holder metadata (for held_lock's fail-loud timeout message): on acquire, any
 stale metadata already in the sidecar is cleared FIRST, then this process's
@@ -680,6 +681,47 @@ def _sidecar_denial_message(path: str, exc: BaseException) -> str:
     )
 
 
+def _os_open(path: str, flags: int, share_delete: bool = False) -> int:
+    """``os.open(path, flags, 0o600)``; with ``share_delete`` on win32, a CreateFileW open that
+    also grants FILE_SHARE_DELETE so a surviving holder's open handle does not refuse an unlink.
+
+    The CRT open grants no FILE_SHARE_DELETE, so without this a reclaimer's `os.unlink` of a
+    sidecar another process still has open is refused. Opens read-write (the flock backend never
+    needs write-only on win32); creation follows O_CREAT.
+    """
+    if not share_delete or os.name != "nt":
+        return os.open(path, flags, 0o600)
+    # Function-local — see `_lock_key`'s note on this module's cold-start budget.
+    import ctypes
+    import msvcrt
+    from ctypes import wintypes
+
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE,
+    ]
+    writable = bool(flags & (os.O_WRONLY | os.O_RDWR))
+    access, share_all = (0xC0000000 if writable else 0x80000000), 0x7
+    open_existing, open_always, attr_normal = 3, 4, 0x80
+    handle = k32.CreateFileW(
+        path, access, share_all, None,
+        open_always if flags & os.O_CREAT else open_existing, attr_normal, None,
+    )
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        err = ctypes.get_last_error()
+        raise ctypes.WinError(err)
+    try:
+        return msvcrt.open_osfhandle(
+            handle, (os.O_RDWR if writable else os.O_RDONLY) | getattr(os, "O_BINARY", 0)
+        )
+    except BaseException:
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle(handle)
+        raise
+
+
 def _open_sidecar_bounded(
     make_dir: "Callable[[], Path]",
     filename: str,
@@ -687,8 +729,11 @@ def _open_sidecar_bounded(
     timeout: float,
     denial_final: bool = False,
     deadline: "float | None" = None,
+    share_delete: bool = False,
 ) -> int:
     """mkdir + open the lock sidecar on a daemon thread; return the fd.
+
+    ``share_delete`` opens with FILE_SHARE_DELETE on win32 (see `_os_open`).
 
     Raises LockTimeout past ``deadline`` (default ``SIDECAR_OPEN_DEADLINE_SECS``): nothing has been read,
     mutated or written, so the refusal is exact. "filesystem stalled" means the open itself never
@@ -713,7 +758,7 @@ def _open_sidecar_bounded(
         sleep_for = 0.005
         while True:
             try:
-                fd = os.open(str(make_dir() / filename), flags, 0o600)
+                fd = _os_open(str(make_dir() / filename), flags, share_delete)
                 break
             except PermissionError as exc:
                 if _FCNTL_AVAILABLE or box.get("abandoned"):
@@ -1063,9 +1108,12 @@ def _write_holder_metadata(lock_fd: int, holder_label: str) -> None:
     import json
     from datetime import datetime, timezone
 
+    from coordinator_core import run_scratch
+
     payload = json.dumps(
         {
             "pid": os.getpid(),
+            "procStart": run_scratch.proc_start(os.getpid()),
             "holder": holder_label,
             "acquired_at": datetime.now(timezone.utc).isoformat(),
         }
@@ -1097,7 +1145,7 @@ def _read_holder(lock_path: Path) -> "tuple[dict | None, str]":
     failure mode.
     """
     try:
-        fd = os.open(str(lock_path), os.O_RDONLY)
+        fd = _os_open(str(lock_path), os.O_RDONLY, True)
     except OSError:
         return None, "holder unknown"
     try:
@@ -1118,6 +1166,111 @@ def _read_holder(lock_path: Path) -> "tuple[dict | None, str]":
     except (ValueError, KeyError, UnicodeDecodeError, TypeError):
         return None, "holder unknown (corrupt lock metadata)"
     return data, ""
+
+
+def _holder_proven_dead(record: "dict | None") -> bool:
+    """True only on proof the recorded holder is gone; any doubt is False (fail-closed).
+
+    Proof is an int pid that `run_scratch.pid_alive` reports dead, or a live pid whose
+    `run_scratch.proc_start` is a non-empty string differing from a non-empty recorded
+    ``procStart``. An unreadable record, a missing ``procStart`` on a live pid, or an
+    unreadable start is not proof. Mirrors `coordinator/bin/_unimatrix/proc.py::holder_proven_dead`.
+    """
+    if not isinstance(record, dict):
+        return False
+    pid = record.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool):
+        return False
+    # Function-local — see `_lock_key`'s note on this module's cold-start budget.
+    from coordinator_core import run_scratch
+
+    if not run_scratch.pid_alive(pid):
+        return True
+    recorded = record.get("procStart")
+    if not isinstance(recorded, str) or not recorded:
+        return False
+    try:
+        current = run_scratch.proc_start(pid)
+    except OSError:
+        return False
+    return isinstance(current, str) and bool(current) and current != recorded
+
+
+_GUARD_WAIT_SECS = 0.25
+"""Bounded try for the ``<sidecar>.meta`` guard; live code holds it for microseconds."""
+
+
+def _guard_acquire(meta_path: Path, wait: float) -> "tuple[int | None, str]":
+    """Lock the ``<sidecar>.meta`` guard: ``(fd, "held")``, ``(None, "busy")`` or ``(None, "unavailable")``.
+
+    "unavailable" means the guard file cannot be opened at all (a restricted caller sharing a
+    provisioned sidecar): the caller then runs unguarded and never reclaims.
+    """
+    try:
+        fd = os.open(str(meta_path), os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return None, "unavailable"
+    try:
+        _acquire_flock(fd, wait)
+    except LockTimeout:
+        os.close(fd)
+        return None, "busy"
+    except OSError:
+        os.close(fd)
+        return None, "unavailable"
+    return fd, "held"
+
+
+def _guard_release(fd: "int | None") -> None:
+    """Unlock and close a guard fd from `_guard_acquire`; a None fd is a no-op."""
+    if fd is None:
+        return
+    try:
+        _plat_unlock(fd)
+    finally:
+        os.close(fd)
+
+
+def _reclaim_dead_holder(
+    lock_path: Path, meta_path: Path, fd_box: "list[int]", reopen: "Callable[[], int]"
+) -> "tuple[str, bool]":
+    """Replace the sidecar of a proven-dead holder: ``(note, reclaimed)``.
+
+    ``fd_box[0]`` is the caller's open sidecar fd (-1 when none). Under the guard, reads the
+    record; when proven dead, closes that fd, unlinks the sidecar and reopens (recreating it)
+    via *reopen*, storing the new fd in ``fd_box[0]``. ``reclaimed`` is True only when the unlink
+    landed; a refused unlink (PermissionError) reopens the same file and returns a note for the
+    timeout message. Guard not obtained, or holder not proven dead: nothing changes.
+    """
+    guard_fd, _status = _guard_acquire(meta_path, _GUARD_WAIT_SECS)
+    if guard_fd is None:
+        return "", False
+    try:
+        record, _ = _read_holder(lock_path)
+        if not _holder_proven_dead(record):
+            return "", False
+        os.close(fd_box[0])
+        fd_box[0] = -1
+        try:
+            os.unlink(str(lock_path))
+            reclaimed, note = True, ""
+        except FileNotFoundError:
+            reclaimed, note = True, ""
+        except PermissionError:
+            reclaimed, note = False, "recorded holder is dead; sidecar unlink refused"
+        fd_box[0] = reopen()
+        return note, reclaimed
+    finally:
+        _guard_release(guard_fd)
+
+
+def _sidecar_replaced(fd: int, lock_path: Path) -> bool:
+    """True when *fd* no longer names the file at *lock_path* (a reclaimer replaced it)."""
+    try:
+        held, current = os.fstat(fd), os.stat(str(lock_path))
+    except OSError:
+        return True
+    return (held.st_dev, held.st_ino) != (current.st_dev, current.st_ino)
 
 
 def _describe_holder(lock_path: Path) -> str:
@@ -1259,34 +1412,76 @@ def _held_lock_gen(
         return lock_dir
 
     _open_flags = os.O_CREAT | (os.O_WRONLY if _FCNTL_AVAILABLE else os.O_RDWR)
-    lock_fd = _open_sidecar_bounded(_mkdir_lock_dir, f"{key}.lock", _open_flags, timeout)
-    try:
-        try:
-            _acquire_flock(lock_fd, timeout)
-        except LockTimeout:
-            record, _ = _read_holder(lock_path)
-            raise LockTimeout(
-                f"Could not acquire lock for {target} within {timeout}s "
-                f"(held by: {_describe_holder(lock_path)})",
-                holder=record,
-            ) from None
+    meta_path = lock_path.with_name(lock_path.name + ".meta")
+    deadline = time.monotonic() + timeout
 
-        # Lock held from here through the caller's scope.
-        # Clear any stale metadata (e.g. left
-        # behind by a killed prior holder whose release-side clear never
-        # ran) before writing this holder's own, so a concurrent
-        # _describe_holder read in the narrow window between the two calls
-        # can only ever see "holder unknown", never a dead PID reported as
-        # the live holder. See module docstring's "Holder metadata" section.
-        _clear_holder_metadata(lock_fd)
-        _write_holder_metadata(lock_fd, holder_label)
+    def _open_sidecar() -> int:
+        return _open_sidecar_bounded(
+            _mkdir_lock_dir, f"{key}.lock", _open_flags, timeout, share_delete=True
+        )
+
+    fd_box = [-1]
+    try:
+        fd_box[0] = _open_sidecar()
+        while True:
+            note = ""
+            if not _plat_try_lock(fd_box[0]):
+                note, _ = _reclaim_dead_holder(lock_path, meta_path, fd_box, _open_sidecar)
+                if not _plat_try_lock(fd_box[0]):
+                    try:
+                        _acquire_flock(fd_box[0], max(0.0, deadline - time.monotonic()))
+                    except LockTimeout:
+                        late_note, _ = _reclaim_dead_holder(
+                            lock_path, meta_path, fd_box, _open_sidecar
+                        )
+                        note = note or late_note
+                        if not _plat_try_lock(fd_box[0]):
+                            record, _ = _read_holder(lock_path)
+                            raise LockTimeout(
+                                f"Could not acquire lock for {target} within {timeout}s "
+                                f"(held by: {_describe_holder(lock_path)})"
+                                + (f"; {note}" if note else ""),
+                                holder=record,
+                            ) from None
+
+            # Lock held. The meta guard serialises this clear + write + inode check against a
+            # reclaimer's read + unlink, so a dead pid in the record under the guard means no live
+            # holder has passed its re-validation. Clearing first means a concurrent
+            # _describe_holder read sees "holder unknown", never a dead PID as the live holder.
+            guard_fd, guard_status = _guard_acquire(
+                meta_path, max(_GUARD_WAIT_SECS, deadline - time.monotonic())
+            )
+            if guard_status == "busy":
+                raise LockTimeout(
+                    f"Could not acquire lock for {target} within {timeout}s "
+                    f"(sidecar metadata guard {meta_path} busy)"
+                )
+            try:
+                _clear_holder_metadata(fd_box[0])
+                _write_holder_metadata(fd_box[0], holder_label)
+                replaced = _sidecar_replaced(fd_box[0], lock_path)
+            finally:
+                _guard_release(guard_fd)
+            if not replaced:
+                break
+            # A reclaimer replaced the file under this acquirer: retry on the new one.
+            os.close(fd_box[0])
+            fd_box[0] = -1
+            if time.monotonic() >= deadline:
+                raise LockTimeout(
+                    f"Could not acquire lock for {target} within {timeout}s "
+                    f"(sidecar replaced by a reclaim while acquiring)"
+                )
+            fd_box[0] = _open_sidecar()
+
         try:
             yield
         finally:
-            _clear_holder_metadata(lock_fd)
-            _plat_unlock(lock_fd)
+            _clear_holder_metadata(fd_box[0])
+            _plat_unlock(fd_box[0])
     finally:
-        os.close(lock_fd)
+        if fd_box[0] >= 0:
+            os.close(fd_box[0])
 
 
 held_lock.__doc__ = _held_lock_gen.__doc__

@@ -171,7 +171,9 @@ def test_a_transitively_held_row_is_also_exempt_from_writes_undeclared(tmp_path:
         ),
     )
     report = _gate(tmp_path, path)
-    assert report["classes"]["SPINE"]["status"] == "PASS", report["classes"]["SPINE"]
+    spine = report["classes"]["SPINE"]
+    assert spine["kind"] == pg.CODE_EDIT_WRITES_UNDECLARED_KIND, spine
+    assert "C2" in spine["detail"] and "C1" not in spine["detail"].split("(")[0], spine
 
 
 def test_the_writes_undeclared_detail_names_the_epistemic_premise_spelling(tmp_path: Path) -> None:

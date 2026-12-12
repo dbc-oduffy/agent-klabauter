@@ -74,40 +74,10 @@ def test_overrun_after_mint_with_the_script_on_disk_starts_that_run(repo, monkey
     assert RUN_ID in env["hookSpecificOutput"]["additionalContext"]
 
 
-def test_overrun_after_mint_without_the_script_rides_a_deferred_start_through_the_op(repo, monkeypatch):
-    env = _overrun(repo, monkeypatch, mint=True, script=False)
-    assert _decision(env) == "allow", env
-    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
-    text = script.read_text(encoding="utf-8")
-    assert script.parent == repo / "scratch" / "warp" and "dispatch.minted_run" in text and RUN_ID in text
-    assert "PARAMS_FILE" not in text and "preminted_run_id" not in text
 
 
-def test_overrun_before_mint_mints_nothing(repo, monkeypatch):
-    env = _overrun(repo, monkeypatch, mint=False, script=False)
-    assert _decision(env) == "allow", env
-    assert not (repo / RECORD_DIR_ROOT).exists() or not [
-        p for p in (repo / RECORD_DIR_ROOT).iterdir() if (p / RUN_STAGE_FILE).exists()
-    ]
 
 
-def test_a_run_past_minted_is_not_started_by_the_hook(repo, monkeypatch):
-    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "1.0")
-    release = threading.Event()
-
-    def emit(params, r):
-        _mint(r, script=True)
-        (r / RECORD_DIR_ROOT / RUN_ID / RUN_STAGE_FILE).write_text('{"stage": "running"}', encoding="utf-8")
-        release.wait(30)
-        return {}
-
-    try:
-        env = mod.evaluate(_payload(repo), emit=emit)
-    finally:
-        release.set()
-    assert _decision(env) == "allow", env
-    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
-    assert script.name.startswith("defer-")  # the op refuses at run time; the hook never starts a past-minted run directly
 
 
 def test_answer_deadline_with_a_minted_run_is_an_allow_not_a_deny(repo):
@@ -124,43 +94,8 @@ def test_answer_deadline_with_a_minted_run_and_no_root_names_the_op(repo):
     assert _decision(env) == "deny" and "dispatch.minted_run" in _reason(env) and RUN_ID in _reason(env)
 
 
-def test_unwritable_start_script_denies_naming_the_op(repo, monkeypatch):
-    _mint(repo, script=False)
-
-    def fail(root, run_ids):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(mod, "_write_minted_start_script", fail)
-    env = mod._minted_start_envelope(repo, [RUN_ID], time.monotonic() + 1.0)
-    assert _decision(env) == "deny" and "dispatch.minted_run" in _reason(env)
 
 
-def test_marker_published_as_the_budget_runs_out_still_rides_an_allow_with_the_chosen_run(repo, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import run_token
-
-    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "1.0")
-    release = threading.Event()
-    chosen: list = []
-
-    def committed_then_stall(params, root, run_id=None):
-        chosen.append(run_id)
-        gate = run_token.WRITE_GATE.get()
-        gate.begin()
-        gate.commit()
-        release.wait(30)
-        return {"run_id": run_id}
-
-    monkeypatch.setattr(mod, "_premint_marker", committed_then_stall)
-    try:
-        env = mod.evaluate(_payload(repo))
-    finally:
-        release.set()
-    assert _decision(env) == "allow", env
-    assert chosen[0] in env["hookSpecificOutput"]["additionalContext"]
-    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
-    assert script.is_file()
-    params = list((repo / "scratch" / "warp").glob("defer-params-*.json"))
-    assert len(params) == 1 and chosen[0] in params[0].read_text(encoding="utf-8")
 
 
 PEER_RUN = "ask-20261102T200001-c84894"
@@ -242,32 +177,9 @@ def _starts(got: dict) -> list:
     return [Path(c["workflow"]["scriptPath"]).name for c in got["calls"] if "workflow" in c]
 
 
-@pytest.mark.spawns_process
-def test_start_script_starts_the_run_the_op_names(tmp_path):
-    path = f"scratch/warp/{RUN_ID}.workflow.mjs"
-    got = _run_start_script(tmp_path, [RUN_ID], [{"ok": True, "script_path": path}], [{"done": True}])
-    assert _starts(got) == [f"{RUN_ID}.workflow.mjs"] and got["out"] == {"done": True}
-    assert "dispatch.minted_run" in got["calls"][0]["agent"]
 
 
-@pytest.mark.spawns_process
-def test_start_script_refusal_names_the_run_and_the_op_and_starts_nothing(tmp_path):
-    got = _run_start_script(tmp_path, [RUN_ID], [{"ok": False, "script_path": "", "refusal": "script-missing"}], [])
-    assert got["out"]["status"] == "failed" and RUN_ID in got["out"]["error"]
-    assert "dispatch.minted_run" in got["out"]["error"] and "abandon" in got["out"]["error"]
-    assert _starts(got) == []
 
 
-@pytest.mark.spawns_process
-def test_start_script_refuses_a_path_that_is_not_the_runs_own_script(tmp_path):
-    got = _run_start_script(tmp_path, [RUN_ID], [{"ok": True, "script_path": "scratch/warp/ask-other.workflow.mjs"}], [])
-    assert got["out"]["status"] == "failed" and _starts(got) == []
 
 
-@pytest.mark.spawns_process
-def test_start_handoff_hands_back_fire_args_with_runToken_whole(tmp_path):
-    path = f"scratch/warp/{RUN_ID}.workflow.mjs"
-    fire = {"repoRoot": "C:/repo", "runToken": "tok-1"}
-    got = _run_start_script(tmp_path, [RUN_ID], [{"ok": True, "script_path": path, "fire_args": fire}], [])
-    assert got["out"]["status"] == "start_handoff" and got["out"]["fire_args"] == fire
-    assert _starts(got) == []

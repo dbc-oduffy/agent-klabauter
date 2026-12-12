@@ -413,3 +413,39 @@ def test_a_candidate_repeated_elsewhere_in_the_command_is_advised_not_rewritten(
     cmd = "echo 2026-10-09T12:17:36.log; echo x > 2026-10-09T12:17:36.log"
     out = _enveloped(m.check)(_payload(cmd))
     assert out is not None and _rewritten(cmd) is None
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "mv a ${r: -6}",
+        "mv a dir/${r: -6}.log",
+        'echo x > "$d/${r: -6}.log"',
+        "echo x > out/${r: -6}.log",
+        "python3 build.py --out ${r: -6}.txt 2> /dev/null",
+        "python3 build.py --out out/${r: -6}.txt 2> /dev/null",
+        'python3 build.py --out "out/${r: -6}.txt" 2> /dev/null',
+        "mv a ${r:0:6}.txt",
+        "mv a out/${x:-a:b}.txt",
+        "mv a out/${x:-${y:-z}}.txt",
+        'echo x > "it\'s ${r: -6}.log"',
+    ],
+)
+def test_a_colon_inside_a_parameter_expansion_is_not_a_filename_colon(cmd):
+    assert not _fires(cmd)
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "mv a a:b.txt",
+        "echo x > out/a:b.txt",
+        "python3 build.py --out out/a:b.txt 2> /dev/null",
+        "mv a out/${r}:b.txt",
+        "mv a out/${r: -6}:b.txt",
+        "echo x > 'out/${r: -6}.log'",
+        "mv a out/${r: -6",
+    ],
+)
+def test_a_literal_colon_filename_still_advises(cmd):
+    assert _fires(cmd)

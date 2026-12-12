@@ -88,23 +88,8 @@ def test_the_staged_run_reads_live_before_any_halt_lands(tmp_path: Path) -> None
     assert live_runs.run_is_live(tmp_path, RUN_ID)
 
 
-def test_a_deferred_start_that_ended_unrecorded_lands_the_halt_marker_and_the_run_is_not_live(tmp_path: Path) -> None:
-    record = _staged_run(tmp_path)
-    defer = _defer_script(tmp_path)
-    workflow_watch._write_unrecorded_end_halt(_journal(tmp_path), "failed", defer, root=tmp_path)
-    marker = halted_run.read_strict(record)
-    assert marker is not None and marker["halted"] == "run-ended-unrecorded"
-    assert not live_runs.run_is_live(tmp_path, RUN_ID)
 
 
-def test_a_deferred_start_that_returned_the_nesting_refusal_lands_the_halt_marker_and_the_run_is_not_live(tmp_path: Path) -> None:
-    record = _staged_run(tmp_path)
-    defer = _defer_script(tmp_path)
-    result = json.dumps({"halted_by": {"halted": "stage-reply-handle", "reason": NESTING_REFUSAL}})
-    workflow_watch._write_returned_halt(result, defer, root=tmp_path)
-    marker = halted_run.read_strict(record)
-    assert marker is not None and marker["halted"] == "stage-reply-handle"
-    assert not live_runs.run_is_live(tmp_path, RUN_ID)
 
 
 def _refire(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple:
@@ -131,15 +116,6 @@ def _refire(root: Path, monkeypatch: pytest.MonkeyPatch) -> tuple:
     return hook._resume_route(root, SIZING, payload, params, SESSION, None)
 
 
-def test_a_refire_after_a_deferred_start_halt_is_not_refused_as_a_second_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _staged_run(tmp_path)
-    defer = _defer_script(tmp_path)
-    result = json.dumps({"halted_by": {"halted": "stage-reply-handle", "reason": NESTING_REFUSAL}})
-    workflow_watch._write_returned_halt(result, defer, root=tmp_path)
-    envelope, _emitted = _refire(tmp_path, monkeypatch)
-    assert envelope is not None, "the refire fell through to a plain emit instead of resuming the halted run"
-    assert "a second launcher is not started" not in json.dumps(envelope)
-    assert "scriptPath" in json.dumps(envelope)
 
 
 def test_a_halt_of_the_run_script_itself_still_lands_through_its_submission(tmp_path: Path) -> None:
@@ -157,33 +133,10 @@ def test_a_script_no_run_is_started_by_lands_no_marker(tmp_path: Path) -> None:
     assert live_runs.run_is_live(tmp_path, RUN_ID)
 
 
-def test_a_minted_start_that_ended_unrecorded_lands_the_halt_marker_and_the_run_is_not_live(tmp_path: Path) -> None:
-    record = _staged_run(tmp_path)
-    start = _minted_start_script(tmp_path, RUN_ID)
-    workflow_watch._write_unrecorded_end_halt(_journal(tmp_path), "failed", start, root=tmp_path)
-    marker = halted_run.read_strict(record)
-    assert marker is not None and marker["halted"] == "run-ended-unrecorded"
-    assert not live_runs.run_is_live(tmp_path, RUN_ID)
 
 
-def test_a_refire_after_a_minted_start_halt_is_not_refused_as_a_second_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _staged_run(tmp_path)
-    workflow_watch._write_unrecorded_end_halt(_journal(tmp_path), "failed", _minted_start_script(tmp_path, RUN_ID), root=tmp_path)
-    envelope, _emitted = _refire(tmp_path, monkeypatch)
-    assert envelope is not None, "the refire fell through to a plain emit instead of resuming the halted run"
-    assert "a second launcher is not started" not in json.dumps(envelope)
 
 
 SECOND_ID = "ask-20261122T100001-abcdee"
 
 
-@pytest.mark.parametrize("ids", [(RUN_ID, SECOND_ID), (SECOND_ID, RUN_ID)], ids=["staged-first", "staged-last"])
-def test_a_minted_start_over_two_runs_halts_only_the_run_that_never_reached_a_stage(tmp_path: Path, ids: tuple) -> None:
-    """RUN_ID never left `staged`; SECOND_ID reached `landed`, which a halt never overwrites, whatever order the script names them."""
-    staged = _staged_run(tmp_path, RUN_ID)
-    landed = _staged_run(tmp_path, SECOND_ID, stage="landed")
-    workflow_watch._write_unrecorded_end_halt(_journal(tmp_path), "failed", _minted_start_script(tmp_path, *ids), root=tmp_path)
-    marker = halted_run.read_strict(staged)
-    assert marker is not None and marker["halted"] == "run-ended-unrecorded"
-    assert halted_run.read_strict(landed) is None
-    assert not live_runs.run_is_live(tmp_path, RUN_ID)

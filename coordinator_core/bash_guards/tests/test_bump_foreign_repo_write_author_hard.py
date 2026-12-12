@@ -1,7 +1,9 @@
 """bump_foreign_repo_write under `coordinator.feature.out_of_repo_write_block`:
-a marker and a lowered level open nothing, sanctioned destinations and the
-engine routes (cross-repo-memo, Group EM scoped commit) still pass, and the
-flag off keeps consumer behaviour. Everything lives under tmp_path.
+a write into another git-tracked repo is denied on author mode unless the
+session's marker (the key) is present or the cwd is a Group EM or general-work
+session; a lowered level opens nothing; sanctioned destinations and the engine
+routes (cross-repo-memo, Group EM scoped commit) still pass; the flag off is
+advisory only. Everything lives under tmp_path.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ from coordinator_core.bash_guards._write_bump_message import CROSS_REPO_WARN_RIS
 from coordinator_core.bash_guards._write_bump_marker import marker_basename, resolve_gitdir
 from coordinator_core.bash_guards.tests.test_bump_foreign_repo_write import (
     _posix,
+    _repo_template,  # noqa: F401 -- module-scoped autouse fixture reused
     _reset_git_root_cache,  # noqa: F401 -- autouse fixture reused
     _set_anchor,
     repos,  # noqa: F401 -- reused fixture
@@ -49,23 +52,28 @@ def _marker(repos, sid: str = SID) -> None:  # noqa: F811
     (resolve_gitdir(str(repos["foreign"])) / marker_basename(sid)).touch()
 
 
-def _run(repos, cmd, sid: str = SID, payload=None):  # noqa: F811
-    return _enveloped(guard.check_bump_foreign_repo_write)(cmd, sid, str(repos["anchor"]), payload or {})
+def _run(repos, cmd, sid: str = SID, payload=None, cwd=None):  # noqa: F811
+    return _enveloped(guard.check_bump_foreign_repo_write)(
+        cmd, sid, cwd or str(repos["anchor"]), payload or {}
+    )
 
 
 _ADVISORY = "Advisory: " + CROSS_REPO_WARN_RISK
 
 
 def _reason(result) -> str:
-    # Advisory-by-ruling (307ea22403 DR-475; b17ec35251): the deny reason is now one nudge line.
     return result["hookSpecificOutput"]["additionalContext"]
 
 
+def _is_deny(result) -> bool:
+    return result is not None and result["hookSpecificOutput"].get("permissionDecision") == "deny"
+
+
 def _armed(monkeypatch, repos):  # noqa: F811
+    """Author mode on, level lowered to warn, no key: the denying state."""
     _set_anchor(monkeypatch, repos, SID)
     _flag(monkeypatch, "on")
     _level_warn(monkeypatch)
-    _marker(repos)
 
 
 @pytest.mark.parametrize(
@@ -76,24 +84,55 @@ def _armed(monkeypatch, repos):  # noqa: F811
         "python - <<'PY'\nopen({dst!r}, 'w').write('x')\nPY",
     ],
 )
-def test_peer_repo_write_denied_despite_marker_and_warn(repos, monkeypatch, template):  # noqa: F811
+def test_peer_repo_write_denied_on_author_mode_despite_warn(repos, monkeypatch, template):  # noqa: F811
     _armed(monkeypatch, repos)
     cmd = template.format(src=_posix(repos["anchor"] / "README.md"), dst=_posix(repos["foreign"] / "out.txt"))
 
-    result = _run(repos, cmd)
+    assert _is_deny(_run(repos, cmd))
+
+
+@pytest.mark.parametrize(
+    "template",
+    ["cp {src} {dst}", "echo hi > {dst}"],
+)
+def test_marker_key_clears_the_author_mode_deny(repos, monkeypatch, template):  # noqa: F811
+    _armed(monkeypatch, repos)
+    _marker(repos)
+    cmd = template.format(src=_posix(repos["anchor"] / "README.md"), dst=_posix(repos["foreign"] / "out.txt"))
+
+    assert _run(repos, cmd) is None
+
+
+def test_key_for_another_session_does_not_clear(repos, monkeypatch):  # noqa: F811
+    _armed(monkeypatch, repos)
+    _marker(repos, sid="some-other-session")
+
+    assert _is_deny(_run(repos, f"echo hi > {_posix(repos['foreign'] / 'out.txt')}"))
+
+
+def test_group_em_or_general_work_cwd_is_advisory_only(repos, monkeypatch):  # noqa: F811
+    _armed(monkeypatch, repos)
+    monkeypatch.setattr(guard, "_cwd_is_exempt_session", lambda _cwd: True)
+
+    result = _run(repos, f"echo hi > {_posix(repos['foreign'] / 'out.txt')}")
 
     assert result is not None
+    assert not _is_deny(result)
     assert _reason(result) == _ADVISORY
+
+
+def test_non_exempt_cwd_is_denied_through_the_real_exemption_predicate(repos, monkeypatch):  # noqa: F811
+    _armed(monkeypatch, repos)
+
+    assert guard._cwd_is_exempt_session(str(repos["anchor"])) is False
+    assert _is_deny(_run(repos, f"echo hi > {_posix(repos['foreign'] / 'out.txt')}"))
 
 
 def test_read_only_peer_gitdir_is_still_denied(repos, monkeypatch):  # noqa: F811
     _armed(monkeypatch, repos)
     monkeypatch.setattr(guard, "marker_gitdir_is_writable", lambda _g: False)
 
-    result = _run(repos, f"echo hi > {_posix(repos['foreign'] / 'out.txt')}")
-
-    assert result is not None
-    assert _reason(result) == _ADVISORY
+    assert _is_deny(_run(repos, f"echo hi > {_posix(repos['foreign'] / 'out.txt')}"))
 
 
 def test_read_only_peer_gitdir_passes_with_flag_off(repos, monkeypatch):  # noqa: F811
@@ -104,14 +143,21 @@ def test_read_only_peer_gitdir_passes_with_flag_off(repos, monkeypatch):  # noqa
     assert _run(repos, f"echo hi > {_posix(repos['foreign'] / 'out.txt')}") is None
 
 
-def test_subagent_is_denied_with_its_share_dir_named(repos, monkeypatch):  # noqa: F811
+def test_subagent_is_denied(repos, monkeypatch):  # noqa: F811
     _armed(monkeypatch, repos)
     cmd = f"echo hi > {_posix(repos['foreign'] / 'out.txt')}"
 
-    result = _run(repos, cmd, payload={"agent_id": "a1b2c3d4e5f6a7b8"})
+    assert _is_deny(_run(repos, cmd, payload={"agent_id": "a1b2c3d4e5f6a7b8"}))
 
-    assert result is not None
-    assert _reason(result) == _ADVISORY
+
+def test_powershell_write_into_peer_repo_is_denied_and_key_clears(repos, monkeypatch):  # noqa: F811
+    _armed(monkeypatch, repos)
+    cmd = f"Set-Content -Path '{_posix(repos['foreign'] / 'out.txt')}' -Value x"
+    payload = {"tool_name": "PowerShell"}
+
+    assert _is_deny(_run(repos, cmd, payload=payload))
+    _marker(repos)
+    assert _run(repos, cmd, payload=payload) is None
 
 
 def test_cross_repo_memo_invocation_passes(repos, monkeypatch):  # noqa: F811
@@ -154,6 +200,16 @@ def test_own_repo_write_passes_under_flag(repos, monkeypatch):  # noqa: F811
     assert _run(repos, f"echo hi > {_posix(repos['anchor'] / 'own.txt')}") is None
 
 
+def test_non_repo_folder_target_is_not_this_guards_deny(repos, monkeypatch, tmp_path):  # noqa: F811
+    _armed(monkeypatch, repos)
+    plain = tmp_path / "plain-folder"
+    plain.mkdir()
+
+    result = _run(repos, f"echo hi > {_posix(plain / 'out.txt')}")
+
+    assert not _is_deny(result)
+
+
 def _mirror(monkeypatch, session_em: str) -> None:
     """Make `foreign` the publish mirror owned by `owner-em`; the session is `session_em`."""
     from coordinator_core import machine_resolver
@@ -186,10 +242,7 @@ def test_owner_hand_edit_in_its_mirror_stays_denied(repos, monkeypatch):  # noqa
     _armed(monkeypatch, repos)
     _mirror(monkeypatch, "owner-em")
 
-    result = _run(repos, f"echo x > {_posix(repos['foreign'] / 'foo.py')}")
-
-    assert result is not None
-    assert _reason(result) == _ADVISORY
+    assert _is_deny(_run(repos, f"echo x > {_posix(repos['foreign'] / 'foo.py')}"))
 
 
 @pytest.mark.parametrize("verb", ["push origin candidate", "pull origin candidate", "merge origin/candidate"])
@@ -197,10 +250,7 @@ def test_non_owner_mirror_sync_and_owner_non_ff_merge_are_denied(repos, monkeypa
     _armed(monkeypatch, repos)
     _mirror(monkeypatch, "someone-else-em" if not verb.startswith("merge") else "owner-em")
 
-    result = _run(repos, f"git -C {_posix(repos['foreign'])} {verb}")
-
-    assert result is not None
-    assert _reason(result) == _ADVISORY
+    assert _is_deny(_run(repos, f"git -C {_posix(repos['foreign'])} {verb}"))
 
 
 def test_mirror_reads_are_admitted_for_a_non_owner(repos, monkeypatch):  # noqa: F811
@@ -214,12 +264,10 @@ def test_mirror_reads_are_admitted_for_a_non_owner(repos, monkeypatch):  # noqa:
 def test_owner_sync_verb_is_not_exempt_for_a_non_mirror_peer(repos, monkeypatch):  # noqa: F811
     _armed(monkeypatch, repos)
 
-    result = _run(repos, f"git -C {_posix(repos['foreign'])} push origin x")
-
-    assert result is not None
+    assert _is_deny(_run(repos, f"git -C {_posix(repos['foreign'])} push origin x"))
 
 
-def test_flag_off_owner_sync_keeps_the_marker_message(repos, monkeypatch):  # noqa: F811
+def test_flag_off_owner_sync_is_advisory_only(repos, monkeypatch):  # noqa: F811
     _set_anchor(monkeypatch, repos, SID)
     _flag(monkeypatch, "off")
     _mirror(monkeypatch, "owner-em")
@@ -227,14 +275,16 @@ def test_flag_off_owner_sync_keeps_the_marker_message(repos, monkeypatch):  # no
     result = _run(repos, f"git -C {_posix(repos['foreign'])} push origin candidate")
 
     assert result is not None
+    assert not _is_deny(result)
     assert _reason(result) == _ADVISORY
 
 
-def test_flag_off_message_is_the_marker_message(repos, monkeypatch):  # noqa: F811
+def test_flag_off_write_is_advisory_only(repos, monkeypatch):  # noqa: F811
     _set_anchor(monkeypatch, repos, SID)
     _flag(monkeypatch, "off")
 
     result = _run(repos, f"echo hi > {_posix(repos['foreign'] / 'out.txt')}")
 
     assert result is not None
+    assert not _is_deny(result)
     assert _reason(result) == _ADVISORY

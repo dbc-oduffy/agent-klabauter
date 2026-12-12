@@ -1,0 +1,14 @@
+{
+ "case": "non_python",
+ "envelope": {},
+ "event": {
+  "cwd": "Z:/nonexistent-cwd-for-parity",
+  "hook_event_name": "PostToolUse",
+  "session_id": "s1",
+  "tool_input": {
+   "file_path": "Z:/nonexistent/notes.txt"
+  },
+  "tool_name": "Write"
+ },
+ "script": "postuse-declaration-gate.py"
+}

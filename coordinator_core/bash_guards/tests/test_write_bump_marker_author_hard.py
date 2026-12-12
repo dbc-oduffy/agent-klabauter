@@ -29,6 +29,13 @@ def test_marker_not_present_under_flag(monkeypatch: pytest.MonkeyPatch, tmp_path
     assert marker.marker_present(gitdir, "sess-1") is False
 
 
+def test_marker_present_under_flag_for_the_cross_repo_shape(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    gitdir = _gitdir_with_marker(tmp_path)
+    _set_flag(monkeypatch, "on")
+    assert marker.marker_present(gitdir, "sess-1", cross_repo=True) is True
+    assert marker.marker_present(gitdir, "sess-other", cross_repo=True) is False
+
+
 def test_marker_present_with_flag_off(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     gitdir = _gitdir_with_marker(tmp_path)
     _set_flag(monkeypatch, "off")
@@ -52,6 +59,7 @@ def test_bump_is_cleared_false_under_flag(monkeypatch: pytest.MonkeyPatch, tmp_p
     assert marker.bump_is_cleared(str(tmp_path), "sess-1") is True
     _set_flag(monkeypatch, "on")
     assert marker.bump_is_cleared(str(tmp_path), "sess-1") is False
+    assert marker.bump_is_cleared(str(tmp_path), "sess-1", cross_repo=True) is True
 
 
 def test_sweep_unchanged_under_flag(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

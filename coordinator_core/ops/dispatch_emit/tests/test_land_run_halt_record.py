@@ -50,9 +50,22 @@ def repo(tmp_path):
     return tmp_path
 
 
+@pytest.fixture
+def frozen_marker_head(monkeypatch):
+    """The halt marker stamps HEAD, which a landing moves: freeze that one read so a repeat landing can find nothing new."""
+    from types import SimpleNamespace
+
+    from coordinator_core.git import git_state
+    from coordinator_core.ops.dispatch_emit import test_leg_freshness
+
+    frozen = SimpleNamespace(**{n: getattr(git_state, n) for n in dir(git_state) if not n.startswith("__")})
+    frozen.head_sha = lambda *_a, **_k: "0" * 40
+    monkeypatch.setattr(test_leg_freshness, "git_state", frozen)
+
+
 def _record(root: Path, run_id: str = RUN, names=("ask.md", "run.json")) -> None:
     for name in names:
-        _write(root, f"{RECORD_DIR_ROOT}/{run_id}/{name}", f"{name}\n")
+        _write(root, f"{RECORD_DIR_ROOT}/{run_id}/{name}", "{}\n" if name == "run.json" else f"{name}\n")
 
 
 def _chunks(root: Path, chunks: dict) -> None:
@@ -71,6 +84,11 @@ def _call(root: Path, halted: dict | None = None, **extra) -> dict:
     return land_run_halt.land(root, root, params)
 
 
+def _sha(out: dict) -> str:
+    """The halt commit's sha: ``sha`` when the run landed, ``halt_commit.sha`` when the commit holds the records only."""
+    return out["sha"] or out["halt_commit"]["sha"]
+
+
 def _names(root: Path, sha: str) -> list:
     return _git(root, "show", "--name-only", "--format=", sha).split()
 
@@ -85,9 +103,7 @@ def test_record_dir_lands_with_the_halt_in_the_message(repo):
     out = _call(repo, {"halted": "refusal", "reason": "estimate L needs a PM touchpoint"})
 
     assert out["committed"] is True, out
-    assert sorted(_names(repo, out["sha"])) == sorted(
-        f"{RECORD_DIR_ROOT}/{RUN}/{n}" for n in ("ask.md", "run.json", "halted.json", "run-stage.json")
-    )
+    assert _names(repo, out["sha"]) == [f"{RECORD_DIR_ROOT}/{RUN}/halted.json"]
     message = _message(repo)
     assert "Halted-By: refusal" in message and "Halt-Reason: estimate L needs a PM touchpoint" in message
     assert _git(repo, "diff", "--cached", "--name-only") == ""
@@ -107,23 +123,26 @@ def test_peer_held_path_is_withheld_whole(repo, monkeypatch):
 
     assert out["withheld"] == {"other.py": "peer-held", "done.py": land_run_halt.HALT_RECORD_ONLY}
     assert out["peer_held_by"] == [{"session": "peer-sid", "paths": ["other.py"]}]
-    names = _names(repo, out["sha"])
+    names = _names(repo, _sha(out))
     assert "done.py" not in names and "other.py" not in names
 
 
-def test_token_is_released_not_spent_and_a_repeat_answers_already_landed(repo):
+def test_token_is_released_not_spent_and_a_repeat_answers_already_landed(repo, frozen_marker_head):
     _record(repo)
     _write(repo, "run.mjs", "// script\n")
     token = run_token.mint(repo, RUN, "run.mjs")
+    _call(repo)  # the first landing records the ask's provenance into the marker
 
     first = _call(repo, run_token=token)
     assert first["committed"] is True, first
-    assert run_token.admits(repo, RUN, token, "run.mjs")
+    assert run_token.halt_admits(repo, RUN, token, "run.mjs")
+    assert run_token.spent_receipt(repo, RUN, token, "run.mjs") is None
 
     again = _call(repo, run_token=token)
     assert again["committed"] is True and again["already_landed"] is True
     assert again["sha"] == first["sha"]
-    assert run_token.admits(repo, RUN, token, "run.mjs")
+    assert run_token.halt_admits(repo, RUN, token, "run.mjs")
+    assert run_token.spent_receipt(repo, RUN, token, "run.mjs") is None
 
 
 def test_a_wrong_token_is_refused_before_any_write(repo):
@@ -145,7 +164,7 @@ def test_a_not_run_verdict_withholds_record_only_and_records_not_run(repo):
 
     assert out["withheld"] == {"done.py": land_run_halt.HALT_RECORD_ONLY}
     assert "targeted-tests-failed" not in out["withheld"].values()
-    assert "done.py" not in _names(repo, out["sha"])
+    assert "done.py" not in _names(repo, _sha(out))
 
 
 def _marker(root: Path) -> dict:
@@ -160,12 +179,130 @@ def test_a_commit_halt_records_the_refusal_text_as_the_marker_reason(repo):
     assert _marker(repo)["reason"] == "terminal_commit params file was never written"
 
 
-def test_a_refusal_halt_still_records_no_marker_reason(repo):
+SESSION = "7f441137-d197-47b2-9b8f-5740218c6b21"
+JOURNAL_SIZING = "state/sizings/2026-12/2026-12-11-journal-named-5cbe17.yaml"
+
+
+def _journal(tmp_path: Path, monkeypatch, sizing_path: str, owner: str = RUN) -> None:
+    wf = tmp_path / "projects" / "slug" / SESSION / "subagents" / "workflows" / "wf_1"
+    wf.mkdir(parents=True)
+    events = [
+        {"type": "started", "agentId": "a1", "label": "gate"},
+        {"type": "result", "agentId": "a1", "result": {"run_id": owner, "sizing_path": sizing_path}},
+    ]
+    (wf / "journal.jsonl").write_text("\n".join(json.dumps(e) for e in events) + "\n", encoding="utf-8")
+    from coordinator_core.usage import run_locate
+
+    root = tmp_path / "projects"
+    monkeypatch.setattr(run_locate, "session_dir_for", lambda sid, r=None: run_locate.Path(root / "slug" / sid))
+
+
+def test_a_run_json_without_sizing_takes_the_journal_gate_sizing(repo, tmp_path_factory, monkeypatch):
+    _record(repo)
+    _write(repo, JOURNAL_SIZING, "name: x\n")
+    _journal(tmp_path_factory.mktemp("journal"), monkeypatch, JOURNAL_SIZING)
+
+    _call(repo, {"halted": "refusal", "reason": "r"}, session_id=SESSION)
+
+    assert _marker(repo)["sizing_rel"] == JOURNAL_SIZING
+
+
+@pytest.mark.parametrize("named", ["state/sizings/missing.yaml", "../escape.yaml", "C:/abs/s.yaml", "/abs/s.yaml"])
+def test_an_unreadable_or_uncontained_journal_sizing_records_none(repo, tmp_path_factory, monkeypatch, named):
+    _record(repo)
+    _journal(tmp_path_factory.mktemp("journal"), monkeypatch, named)
+
+    _call(repo, {"halted": "refusal", "reason": "r"}, session_id=SESSION)
+
+    assert not _marker(repo).get("sizing_rel")
+
+
+def test_a_journal_owned_by_another_run_names_no_sizing(repo, tmp_path_factory, monkeypatch):
+    _record(repo)
+    _write(repo, JOURNAL_SIZING, "name: x\n")
+    _journal(tmp_path_factory.mktemp("journal"), monkeypatch, JOURNAL_SIZING, owner=PEER_RUN)
+
+    _call(repo, {"halted": "refusal", "reason": "r"}, session_id=SESSION)
+
+    assert not _marker(repo).get("sizing_rel")
+
+
+def test_a_headless_fire_journal_names_the_sizing_without_a_run_id_in_its_result(repo, tmp_path_factory, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import staged_stall
+
+    _record(repo)
+    _write(repo, JOURNAL_SIZING, "name: x\n")
+    fire = tmp_path_factory.mktemp("fire")
+    event = {"type": "result", "agentId": "a1", "result": {"sizing_path": JOURNAL_SIZING}}
+    (fire / "journal.jsonl").write_text(json.dumps(event) + "\n", encoding="utf-8")
+    monkeypatch.setattr(staged_stall, "fire_records_for_run", lambda root, run_id: [(fire / "rec.json", {"artifact_dir": str(fire)})])
+
+    _call(repo, {"halted": "refusal", "reason": "r"})
+
+    assert _marker(repo)["sizing_rel"] == JOURNAL_SIZING
+
+
+def test_a_fire_record_journal_path_is_read_before_its_artifact_dir(repo, tmp_path_factory, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import staged_stall
+
+    _record(repo)
+    _write(repo, JOURNAL_SIZING, "name: x\n")
+    fire = tmp_path_factory.mktemp("fire")
+    event = {"type": "result", "agentId": "a1", "result": {"sizing_path": JOURNAL_SIZING}}
+    named = fire / "named.jsonl"
+    named.write_text(json.dumps(event) + "\n", encoding="utf-8")
+    record = {"journal_path": str(named), "artifact_dir": str(fire / "absent")}
+    monkeypatch.setattr(staged_stall, "fire_records_for_run", lambda root, run_id: [(fire / "rec.json", record)])
+
+    _call(repo, {"halted": "refusal", "reason": "r"})
+
+    assert _marker(repo)["sizing_rel"] == JOURNAL_SIZING
+
+
+def test_a_fire_records_driver_session_journal_owning_the_run_names_the_sizing(repo, tmp_path_factory, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import staged_stall
+
+    _record(repo)
+    _write(repo, JOURNAL_SIZING, "name: x\n")
+    _journal(tmp_path_factory.mktemp("journal"), monkeypatch, JOURNAL_SIZING)
+    monkeypatch.setattr(
+        staged_stall, "fire_records_for_run", lambda root, run_id: [(Path("rec.json"), {"driver_session_id": SESSION})]
+    )
+
+    _call(repo, {"halted": "refusal", "reason": "r"})
+
+    assert _marker(repo)["sizing_rel"] == JOURNAL_SIZING
+
+
+def test_a_session_journal_without_the_run_id_is_not_trusted(repo, tmp_path_factory, monkeypatch):
+    _record(repo)
+    _write(repo, JOURNAL_SIZING, "name: x\n")
+    _journal(tmp_path_factory.mktemp("journal"), monkeypatch, JOURNAL_SIZING, owner="")
+
+    _call(repo, {"halted": "refusal", "reason": "r"}, session_id=SESSION)
+
+    assert not _marker(repo).get("sizing_rel")
+
+
+def test_a_run_json_sizing_outranks_the_journal(repo, tmp_path_factory, monkeypatch):
+    own = "state/sizings/2026-12/2026-12-11-own-aaaaaa.yaml"
+    _record(repo)
+    _write(repo, own, "name: own\n")
+    _write(repo, JOURNAL_SIZING, "name: x\n")
+    _write(repo, f"{RECORD_DIR_ROOT}/{RUN}/run.json", json.dumps({"sizing_rel": own}))
+    _journal(tmp_path_factory.mktemp("journal"), monkeypatch, JOURNAL_SIZING)
+
+    _call(repo, {"halted": "refusal", "reason": "r"}, session_id=SESSION)
+
+    assert _marker(repo)["sizing_rel"] == own
+
+
+def test_a_refusal_halt_records_its_reason_on_the_marker(repo):
     _record(repo)
 
     _call(repo, {"halted": "refusal", "reason": "estimate L needs a PM touchpoint"})
 
-    assert "reason" not in _marker(repo)
+    assert _marker(repo)["reason"] == "estimate L needs a PM touchpoint"
 
 
 def test_a_halt_other_than_ledger_check_lands_the_record_only(repo):
@@ -175,7 +312,7 @@ def test_a_halt_other_than_ledger_check_lands_the_record_only(repo):
     out = _call(repo, {"halted": "refusal", "reason": "x"})
 
     assert out["withheld"] == {"done.py": land_run_halt.HALT_RECORD_ONLY}
-    assert "done.py" not in _names(repo, out["sha"])
+    assert "done.py" not in _names(repo, _sha(out))
     assert halted_run.halted_withheld(repo / RECORD_DIR_ROOT / RUN) == {"done.py": land_run_halt.HALT_RECORD_ONLY}
 
 
@@ -202,7 +339,7 @@ def test_a_live_peer_runs_undeclared_dirt_is_neither_landed_nor_listed(repo):
 
     out = _call(repo, LEDGER, **PASSING)
 
-    names = _names(repo, out["sha"])
+    names = _names(repo, _sha(out))
     assert "docs/plans/peer.md" not in names
     assert not any(n.startswith(f"{RECORD_DIR_ROOT}/{PEER_RUN}/") for n in names)
     assert "done.py" not in names and out["withheld"]["done.py"] == land_run_halt.HALT_RECORD_ONLY
@@ -235,13 +372,14 @@ def test_run_withhold_keeps_a_dirty_declared_path_out_of_the_halt_commit(repo):
     out = _call(repo, LEDGER, **PASSING)
 
     assert out["withheld"] == {"peer_owned.py": "owned by peer run d238dc", "done.py": land_run_halt.HALT_RECORD_ONLY}
-    names = _names(repo, out["sha"])
+    names = _names(repo, _sha(out))
     assert "done.py" not in names and "peer_owned.py" not in names
 
 
-def test_nothing_changed_commits_nothing(repo):
+def test_nothing_changed_commits_nothing(repo, frozen_marker_head):
     _record(repo)
     _call(repo, {"halted": "refusal", "reason": "x"})
+    _call(repo, {"halted": "refusal", "reason": "x"})  # the first landing records the ask's provenance into the marker
     head = _git(repo, "rev-parse", "HEAD")
 
     out = _call(repo, {"halted": "refusal", "reason": "x"})

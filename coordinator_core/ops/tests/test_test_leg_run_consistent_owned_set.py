@@ -1,4 +1,4 @@
-"""test_leg_run at the review leg's own flags (--repo-root, --run-id, --out, no --base-sha) measures every run-owned path at its current blob as one set, records pytest's -rA tail on a body-less red, and classes a red that passes in place as a leg-infrastructure fault."""
+"""test_leg_run at the review leg's own flags (--repo-root, --run-id, --out, no --base-sha) measures every run-owned path at its current blob as one set, records pytest's -rA tail on a body-less red, and reports a red that passes in place as passed with a `mirror_disagreed` note."""
 from __future__ import annotations
 
 import json
@@ -184,7 +184,7 @@ def _drop_from_mirror(monkeypatch, rel):
     monkeypatch.setattr(cov, "_prepare", prepare)
 
 
-def test_a_red_caused_only_by_the_mirror_that_passes_in_place_is_a_leg_infra_fault_not_a_failing_test(
+def test_a_red_caused_only_by_the_mirror_that_passes_in_place_is_reported_passed_with_a_mirror_disagreed_note(
         run_repo, tmp_path, monkeypatch):
     root = run_repo
     _put(root, DATA, "x")
@@ -195,11 +195,12 @@ def test_a_red_caused_only_by_the_mirror_that_passes_in_place_is_a_leg_infra_fau
 
     receipt = _leg(root, tmp_path / "o.json")
 
-    assert node in receipt["leg_infra_fault"], receipt
+    assert node in receipt["mirror_disagreed"], receipt
     assert node not in receipt["failing"], receipt
     assert all(d["node_id"] != node for d in receipt["failing_detail"]), receipt["failing_detail"]
-    assert receipt["leg_type"] == "test_infra", receipt
-    assert receipt["status"] != "pass", receipt
+    assert not receipt.get("leg_infra_fault"), receipt
+    assert receipt.get("leg_type") != "test_infra", receipt
+    assert receipt["status"] == "pass" and receipt["status_after"] == "pass", receipt
 
 
 def test_the_same_test_with_a_faithful_mirror_passes_with_no_leg_infra_fault(run_repo, tmp_path):

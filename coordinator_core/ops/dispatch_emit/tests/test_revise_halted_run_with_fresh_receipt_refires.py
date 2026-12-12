@@ -103,6 +103,9 @@ def test_halted_note_stores_without_widening_and_add_paths_widens_the_named_file
 
 
 def test_live_run_with_a_citing_note_stays_live_and_unwidened(run):
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase
+
+    stamp_plan_phase(run, RUN)
     reply = rl._handler({"run_id": RUN, "note": f"The landed_paths wiring touches {OTHER} and {TEST}."}, repo_root=run)
     assert reply["run_live"] is True
     assert "footprint_widened" not in reply

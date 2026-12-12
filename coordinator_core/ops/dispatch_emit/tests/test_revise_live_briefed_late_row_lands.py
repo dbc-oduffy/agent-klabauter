@@ -74,6 +74,9 @@ def repo(_bare_repo, monkeypatch):
     _put(_bare_repo, tshirt="M", route="plan", accepted=ACCEPTED, plan=PLAN_REL)
     rl.start(_bare_repo, RUN)
     rl.bind(_bare_repo, RUN, REL, ask_text="the first ask")
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase
+
+    stamp_plan_phase(_bare_repo, RUN)
     return _bare_repo
 
 

@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import subprocess
 import sys
@@ -12,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.git.content_hash import eol_folded_sha256
 from coordinator_core.ops.dispatch_emit import cli_write_claim, terminal_commit, write_baseline
 from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
 from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
@@ -137,10 +137,10 @@ def test_a_claimed_cli_write_lands_at_the_recorded_sha(repo):
     data = _run_cli(repo)
     claim = _claim(repo)
     assert claim["ok"] is True, claim
-    assert claim["sha256"] == hashlib.sha256(data).hexdigest()
+    assert claim["sha256"] == eol_folded_sha256(data)
     out = _land(repo)
     assert out["committed"] is True, out
-    assert _head_bytes(repo) == data
+    assert eol_folded_sha256(_head_bytes(repo)) == eol_folded_sha256(data)
     recorded = json.loads((repo / "scratch" / "warp" / RUN / "cli_writes.json").read_text(encoding="utf-8"))
     assert [(e["row"], e["path"], e["sha256"]) for e in recorded] == [(ROW, DECLARED, claim["sha256"])]
 

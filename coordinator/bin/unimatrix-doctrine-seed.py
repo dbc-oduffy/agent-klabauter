@@ -42,7 +42,8 @@ SEND_STATES = (
     "receiver-written receipt; a router, relay, bridge or Codex event never proves it. Any other word for a send's "
     "outcome claims more than was observed. Check with `unimatrix-send.py --status <msg_id>`."
 )
-DOCTRINE_SOURCES = ("global-doctrine/CLAUDE.md", "global-doctrine/rules/rules.md")
+DOCTRINE_SOURCES = ("global-doctrine/rules/rules.md",)
+SOURCE_NAMES = ("AGENTS.md", "CLAUDE.md")
 
 
 def main(argv) -> int:
@@ -188,9 +189,12 @@ def unseed_block(path, begin, end) -> str:
 
 
 def render_coordinator_doctrine(plugin_root, cap_bytes) -> str:
-    """Return the managed block of global-doctrine CLAUDE.md then rules.md; ValueError above cap_bytes UTF-8 bytes."""
+    """Return the managed block of global-doctrine AGENTS.md (legacy CLAUDE.md when absent) then rules.md; ValueError above cap_bytes UTF-8 bytes."""
     root = Path(plugin_root)
-    return render_doctrine_block(*((root / rel).read_text(encoding="utf-8") for rel in DOCTRINE_SOURCES), cap_bytes)
+    base = root / "global-doctrine"
+    doctrine = next((base / name for name in SOURCE_NAMES if (base / name).is_file()), base / SOURCE_NAMES[0])
+    return render_doctrine_block(doctrine.read_text(encoding="utf-8"),
+                                 *((root / rel).read_text(encoding="utf-8") for rel in DOCTRINE_SOURCES), cap_bytes)
 
 
 def render_doctrine_block(claude_text, rules_text, cap_bytes) -> str:

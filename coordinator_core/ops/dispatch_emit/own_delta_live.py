@@ -3,12 +3,15 @@
 ``derive_own_delta`` answers "what bytes are this run's own change to this path now" for the paths a caller
 names from the run's own records. Rules, first match decides: (1) a path absent from the run's base tree
 (its record dir's base sha, resumed chain included) and present in the worktree is a new file whose whole LF
-worktree image is the run's own, whichever leg wrote it; (2) journaled edits replay onto HEAD, the worktree's
+worktree image is the run's own, whichever leg wrote it; (1b) for a path the caller also names in ``declared``,
+the earliest chain base's bytes diffed to the worktree and merged onto HEAD, less the hunks that were dirty
+when the chain's first stage began (``foreign_at_baseline``) and the hunks a peer claims, whichever leg wrote
+it; (2) journaled edits replay onto HEAD, the worktree's
 bytes winning for the blocks those edits touched (and for the whole file when the journal opens with a
 whole-file write); (3) the write baseline's pre->post merge onto HEAD; (4) the recorded
-``withheld-own-delta.json`` blob, only while its added lines are still in the worktree. Rules (3) and (4) first
-subtract the hunks other live or paused runs claim (``own_delta_peer_claims``) and refuse when a peer's claim
-is unreadable or overlaps the run's own hunk.
+``withheld-own-delta.json`` blob, only while its added lines are still in the worktree. Rules (1b), (3) and (4)
+first subtract the hunks other live or paused runs claim (``own_delta_peer_claims``) and refuse when a peer's
+claim is unreadable or overlaps the run's own hunk.
 
 Invariants: a path the caller does not name is never read; the tree is never scanned for untracked files, so a
 peer's new file stays out; one batched HEAD read per call and no process spawn; never raises, every failure is
@@ -26,6 +29,7 @@ SOURCE_NEW_FILE = "new-file"
 SOURCE_JOURNAL = "journal"
 SOURCE_BASELINE = "baseline"
 SOURCE_RECORDED = "recorded"
+SOURCE_BASE_DIFF = "base-diff"
 
 
 @dataclass(frozen=True)
@@ -54,7 +58,7 @@ def _lf(text: str) -> bytes:
 class _Run:
     """Per-call reads shared by every path: HEAD, baseline, journal, base-absence and the recorded blob map."""
 
-    def __init__(self, root: Path, run_id: str, paths: List[str]) -> None:
+    def __init__(self, root: Path, run_id: str, paths: List[str], declared: frozenset = frozenset()) -> None:
         from coordinator_core.authoring_leaks import HeadView
         from coordinator_core.git.git_dir import resolve_git_common_dir
         from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, own_edit_journal
@@ -70,25 +74,38 @@ class _Run:
         except ValueError:
             self.rdir = None
         self.journal = own_edit_journal.entries(self.rdir) if self.rdir is not None else {}
+        self.declared = declared
+        self.chain: List[Tuple[str, str]] = []
+        self.bases = self._chain_bases()
         self.base_absent = self._base_absent(paths)
         self._recorded: Optional[Dict[str, str]] = None
         self.claim_cache: dict = {}
 
-    def _base_absent(self, paths: List[str]) -> set:
-        """The ``paths`` present in none of the chain's base trees; empty when no base resolves or one is unreadable."""
-        from coordinator_core.ops.dispatch_emit import landing_halted_view, land_run
+    def _chain_bases(self) -> List[str]:
+        """The distinct base shas of the run chain, nearest run first; ``self.chain`` keeps every resolved ``(run id, base)``
+        pair, so ``chain[-1]`` is the earliest attempt."""
+        from coordinator_core.ops.dispatch_emit import land_run
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
         ids = land_run._chain_run_ids(self.root, self.run_id) or [self.run_id]
-        bases = []
+        bases: List[str] = []
         for rid in ids:
             try:
-                from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-
                 base = land_run._chain_run_base(record_dir(self.root, rid))
             except ValueError:
                 continue
-            if base is not None and base not in bases:
+            if base is None:
+                continue
+            self.chain.append((rid, base))
+            if base not in bases:
                 bases.append(base)
+        return bases
+
+    def _base_absent(self, paths: List[str]) -> set:
+        """The ``paths`` present in none of the chain's base trees; empty when no base resolves or one is unreadable."""
+        from coordinator_core.ops.dispatch_emit import landing_halted_view
+
+        bases = self.bases
         if not bases:
             return set()
         present: set = set()
@@ -260,6 +277,76 @@ def _baseline_image(
     return (merged, "") if merged is not None else (None, "a peer hunk collides with the run's")
 
 
+def _foreign_at_chain_start(run: _Run, rid: str, path: str, head_raw: Optional[bytes]) -> Tuple[Optional[bytes], str]:
+    """``(LF image of the path as it was dirty when the chain's first stage began, "")``; ``(None, "")`` when the
+    path was clean then; ``(None, reason)`` when that stage's record cannot say."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+
+    try:
+        doc = json.loads((record_dir(run.root, rid) / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None, "the chain's first stage record is unreadable"
+    if not isinstance(doc, dict):
+        return None, "the chain's first stage record is unreadable"
+    marker = doc.get("foreign_at_baseline")
+    sha = marker.get(path) if isinstance(marker, dict) else None
+    if sha is None:
+        return None, ""
+    got = read_object(run.common, sha) if isinstance(sha, str) else None
+    image = _image_form(run.root, path, got[1], head_raw) if got is not None and got[0] == "blob" else None
+    if image is None:
+        return None, "the dirt the path carried when the chain began is unreadable"
+    return image, ""
+
+
+def _base_diff_image(run: _Run, path: str, head_raw: Optional[bytes], worktree: bytes) -> Tuple[Optional[bytes], str]:
+    """HEAD's LF bytes plus the change from the earliest chain base to the worktree, less the hunks that were dirty
+    when the chain began and the hunks a peer claims; ``(None, reason)`` when no such image is provable."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.git.own_delta_merge import apply_own_delta
+    from coordinator_core.ops.dispatch_emit import landing_halted_view
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+    from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import _added_blocks, occurrence_spans, peer_claims
+
+    if not run.chain:
+        return None, "no run base resolves"
+    if head_raw is None:
+        return None, "the path is absent from HEAD"
+    rid, base = run.chain[-1]
+    found = landing_halted_view.tree_entries(run.root, base, [path])
+    entry = found.get(path) if found is not None else None
+    if entry is None:
+        return None, "the run base tree is unreadable or lacks the path"
+    got = read_object(run.common, entry[1])
+    if got is None or got[0] != "blob":
+        return None, "the run base blob is unreadable"
+    pre, post, tip = (_image_form(run.root, path, raw, head_raw) for raw in (got[1], worktree, head_raw))
+    if pre is None or post is None or tip is None:
+        return None, "an image has no LF form"
+    if pre == post:
+        return None, "the worktree equals the run base"
+    claims = peer_claims(run.root, run.run_id, path, tip, post, cache=run.claim_cache)
+    if claims.unreadable or claims.deleted:
+        return None, _unreadable_reason(claims)
+    spans = list(claims.spans)
+    foreign, why = _foreign_at_chain_start(run, rid, path, head_raw)
+    if why:
+        return None, why
+    if foreign is not None:
+        for block in _added_blocks(pre, foreign):
+            spans.extend((start, end, "the chain-start dirt") for start, end in occurrence_spans(post, block))
+    if spans:
+        post, why = _subtract_peer_spans(pre, post, spans)
+        if post is None:
+            return None, why
+        if post == pre:
+            return None, "the worktree's changes over the run base are all peer or chain-start hunks"
+    merged = apply_own_delta(pre, post, tip)
+    return (merged, "") if merged is not None else (None, "a peer hunk collides with the run's")
+
+
 def _recorded_peer_refusal(run: _Run, path: str, head_image: bytes, recorded: bytes, worktree: bytes) -> str:
     """The reason a recorded blob is refused over a peer's claim (unreadable claims, or an added block touching a peer span); '' when clear."""
     from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import occurrence_spans, peer_claims
@@ -302,6 +389,11 @@ def _derive_one(run: _Run, path: str) -> OwnDelta:
             if image is not None:
                 return OwnDelta(path, image, SOURCE_NEW_FILE)
             reasons.append("the new file has no LF form")
+        if path in run.declared:
+            image, why = _base_diff_image(run, path, head_raw, worktree)
+            if image is not None:
+                return OwnDelta(path, image, SOURCE_BASE_DIFF)
+            reasons.append(why)
         journaled = run.journal.get(path)
         if journaled:
             wt_image = _image_form(run.root, path, worktree, head_raw)
@@ -333,17 +425,19 @@ def _derive_one(run: _Run, path: str) -> OwnDelta:
     return OwnDelta(path, None, SOURCE_RECORDED, "; ".join(dict.fromkeys(r for r in reasons if r)))
 
 
-def derive_own_delta(root: Path, run_id: str, paths: Iterable[str]) -> Dict[str, OwnDelta]:
+def derive_own_delta(root: Path, run_id: str, paths: Iterable[str], declared: Iterable[str] = ()) -> Dict[str, OwnDelta]:
     """``{path: OwnDelta}`` for each named path, keyed by its repo-relative posix form.
 
     Only the named paths are read; a base-absent path is the run's own new file only because the caller named
-    it from the run's own records. Never raises: a failed read is an ``OwnDelta`` with ``image=None``."""
+    it from the run's own records. ``declared`` names the paths the run declared it writes: only those get the
+    ``base-diff`` rule. Never raises: a failed read is an ``OwnDelta`` with ``image=None``."""
     wanted = list(dict.fromkeys(_norm(p) for p in paths if isinstance(p, str) and p))
     if not wanted:
         return {}
     root = Path(root)
+    declared_set = frozenset(_norm(p) for p in declared if isinstance(p, str) and p)
     try:
-        run = _Run(root, run_id, wanted)
+        run = _Run(root, run_id, wanted, declared_set)
     except Exception as exc:  # noqa: BLE001 -- an unreadable HEAD or record names no own delta
         return {p: OwnDelta(p, None, SOURCE_RECORDED, f"own delta unavailable: {type(exc).__name__}: {exc}") for p in wanted}
     out: Dict[str, OwnDelta] = {}

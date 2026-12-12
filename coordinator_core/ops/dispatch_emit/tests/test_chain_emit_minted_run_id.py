@@ -57,27 +57,12 @@ def _relay(path: str, run_id: str) -> dict:
     return _drive({"ask_brief": "x"}, {"path": path, "run_id": run_id, "fire_args": {}})
 
 
-def test_the_e2c488_failure_text_reproduces_for_an_unusable_path_and_no_run_id() -> None:
-    out = _relay("/r/scratch/warp/chained.mjs", "")
-    assert out["started"] == []
-    assert 'chain emit path run id "" is not a fresh run id' in out["result"]["error"]
 
 
-def test_a_path_without_a_run_id_starts_under_the_minted_run_id() -> None:
-    out = _relay("/r/scratch/warp/chained.mjs", _MINTED)
-    assert out["started"] == ["/r/scratch/warp/chained.mjs"]
-    assert out["result"]["chained_from"] == _ASK
 
 
-def test_the_path_basename_stays_the_trusted_run_id_over_a_relayed_ask_id() -> None:
-    out = _relay(f"/r/scratch/warp/{_MINTED}.workflow.mjs", _ASK)
-    assert out["started"] == [f"/r/scratch/warp/{_MINTED}.workflow.mjs"]
 
 
-def test_a_minted_run_id_equal_to_the_asks_own_is_still_refused() -> None:
-    out = _relay("/r/scratch/warp/chained.mjs", _ASK)
-    assert out["started"] == []
-    assert "is not a fresh run id" in out["result"]["error"]
 
 
 def _verify_verdict(receipt_verdict: dict) -> dict:
@@ -106,65 +91,25 @@ _MISMATCH = {"path": _VERIFIED_PATH, "sha256": "cd" * 32, "verdict": "MISMATCH",
              "detail": "receipt sha256 " + "ab" * 32 + " != script sha256 " + "cd" * 32}
 
 
-def test_a_match_verdict_starts_the_run_with_no_agent_leg() -> None:
-    out = _verify_verdict(_GOOD)
-    assert out["v"] == {"path": _VERIFIED_PATH}
-    assert out["calls"] == 0
 
 
-def test_a_mismatch_verdict_is_refused_at_once_without_a_reread() -> None:
-    out = _verify_verdict(_MISMATCH)
-    assert "emit receipt sha mismatch" in out["v"]["error"] and "path" not in out["v"]
-    assert out["calls"] == 0
 
 
-def test_a_match_verdict_for_another_path_is_refused() -> None:
-    other = {"path": "/r/scratch/warp/other-run.workflow.mjs", "sha256": "ab" * 32, "verdict": "MATCH"}
-    out = _verify_verdict(other)
-    assert "path" not in out["v"] and "MATCH is for /r/scratch/warp/other-run.workflow.mjs" in out["v"]["error"]
-    assert out["calls"] == 0
 
 
-def test_a_reply_without_a_receipt_verdict_is_refused() -> None:
-    out = _verify_verdict(None)
-    assert "path" not in out["v"] and "no receipt_verdict" in out["v"]["error"]
 
 
 _HANDOFF_MD = "/r/state/handoffs/2026-11/2026-11-09-x-ccbb6a.md"
 
 
-def test_a_handoff_md_path_is_never_started_and_the_hop_emits_its_own_run() -> None:
-    chained = f"/r/scratch/warp/{_MINTED}.workflow.mjs"
-    out = _drive({"path": _HANDOFF_MD, "run_id": "h", "fire_args": {}, "ask_brief": "x"},
-                 {"path": chained, "run_id": _MINTED, "fire_args": {}})
-    assert out["started"] == [chained]
-    assert out["result"]["chained_from"] == _ASK
 
 
-def test_a_non_script_path_from_the_chain_emit_is_refused_unstarted() -> None:
-    out = _relay(_HANDOFF_MD, _MINTED)
-    assert out["started"] == []
-    assert "non-script path" in out["result"]["error"]
 
 
-def test_a_handoff_naming_the_asks_own_script_mints_a_fresh_chained_run() -> None:
-    chained = f"/r/scratch/warp/{_MINTED}.workflow.mjs"
-    out = _drive({"path": _ASK_PATH, "run_id": _ASK, "fire_args": {}, "ask_brief": "x"},
-                 {"path": chained, "run_id": _MINTED, "fire_args": {}})
-    assert out["started"] == [chained]
-    assert out["result"]["chained_from"] == _ASK
 
 
-def test_a_handoff_naming_the_asks_own_script_is_refused_when_the_fresh_emit_names_it_again() -> None:
-    out = _drive({"path": _ASK_PATH, "run_id": _ASK, "fire_args": {}},
-                 {"path": _ASK_PATH, "run_id": _ASK, "fire_args": {}})
-    assert out["started"] == []
-    assert "is not a fresh run id" in out["result"]["error"]
 
 
-def test_the_handoff_run_id_is_used_when_the_gate_agent_already_emitted() -> None:
-    out = _drive({"path": "/r/scratch/warp/chained.mjs", "run_id": _MINTED, "fire_args": {}})
-    assert out["started"] == ["/r/scratch/warp/chained.mjs"]
 
 
 _SIZING = "state/sizings/2026-11-14-slice.yaml"

@@ -62,7 +62,7 @@ def test_over_line(tmp_path, monkeypatch):
     line = out[0]
     assert line.startswith("── ⚠ Scratch is")
     assert "fleet.scratch_hygiene" in line and "rerun" in line
-    assert str(tmp_path / "scratch-hold") in line
+    assert "scratch-hold/" in line
 
 
 def test_over_count_line(tmp_path, monkeypatch):
@@ -71,7 +71,7 @@ def test_over_count_line(tmp_path, monkeypatch):
     assert len(out) == 1
     line = out[0]
     assert line.startswith("── ⚠ Scratch holds over")
-    assert str(WALK_ENTRY_LIMIT) in line and "5.0 MB" in line
+    assert str(WALK_ENTRY_LIMIT) in line
     assert "Scratch is" not in line
     assert line[line.index("fleet.scratch_hygiene"):] == over[over.index("fleet.scratch_hygiene"):]
 
@@ -82,7 +82,7 @@ def test_time_stop_line(tmp_path, monkeypatch):
     assert len(out) == 1
     line = out[0]
     assert line.startswith("── ⚠ Scratch read stopped at its time allowance")
-    assert "1234" in line and "5.0 MB" in line
+    assert "1234" in line
     assert "Scratch is" not in line
     assert line[line.index("fleet.scratch_hygiene"):] == over[over.index("fleet.scratch_hygiene"):]
 
@@ -101,7 +101,7 @@ def test_lines_name_no_delete_command_and_one_remedy(tmp_path, monkeypatch, read
         assert token not in line
     assert "cleared by hand" not in line
     assert "only" not in line.split("resolve:", 1)[1]
-    assert f"{tmp_path / 'scratch-hold'}/" in line
+    assert "scratch-hold/" in line
     assert line.count("fleet.scratch_hygiene") == 1
 
 

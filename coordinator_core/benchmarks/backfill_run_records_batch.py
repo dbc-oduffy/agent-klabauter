@@ -4,7 +4,14 @@ Fixture: a fresh repo under `paths.scratch_root` (unset is a refusal naming the 
 commit and N synthetic run dirs, `state/warp/<run_id>/`, of FILES_PER_RUN untracked files each. One
 `commit_v2._handler` call names every file of the N dirs. `process_ms` is this process's
 `time.process_time()` across the call plus every descendant (`commit_leg_profile._ChildMeter`);
-`spawns` counts `subprocess.Popen` constructions inside the call. Wall clock is never recorded.
+`spawns` counts `subprocess.Popen` constructions inside the call. Wall clock is never recorded in the
+commit-size mode.
+
+`--handler-dirs N` adds a handler-scale mode: N untracked run dirs (2 files each) plus ~20 live run
+tokens, then `--handler-calls K` calls of `dispatch.backfill_run_records` (`max_batches=1`), one JSON line
+each: `{call, elapsed_s, process_ms, ok, remaining, committed}`. There `elapsed_s` IS wall clock
+(`time.monotonic`), because the handler's 30 s warm budget is wall-clock. `--keep-fixture` prints
+`{"fixture": <path>}` and keeps the repo; `--profile-first` prints a cProfile top-15 before the calls.
 
     python coordinator_core/benchmarks/backfill_run_records_batch.py [--sizes 1,10,50]
 
@@ -42,6 +49,8 @@ FILES_PER_RUN = 50
 WITNESS_DIRS = 600
 WITNESS_FILES_PER_RUN = 52
 BAR_MS = 500.0
+HANDLER_FILES_PER_RUN = 2
+HANDLER_LIVE_TOKENS = 20
 SCRATCH_KEY = "paths.scratch_root"
 
 
@@ -195,6 +204,74 @@ def run_full_path(parent: Path, run_dirs: int, window: int, files_per_run: int) 
         FILES_PER_RUN = saved
 
 
+def mint_live_tokens(repo: Path, count: int) -> int:
+    """Mint `count` live run tokens so `run_token.live_records` is non-empty; returns how many it lists."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    for _ in range(count):
+        run_token.mint(repo, run_token.new_ask_run_id(), "s.mjs", session_id=SELF)
+    return len(list(run_token.live_records(repo)))
+
+
+def run_handler_calls(repo: Path, calls: int) -> list:
+    """`calls` `dispatch.backfill_run_records` handler calls (`max_batches=1`) against `repo`, one result dict each."""
+    from coordinator_core.ops.dispatch_emit import backfill_run_records
+
+    out = []
+    for n in range(1, calls + 1):
+        t0 = time.monotonic()
+        reply, meas = _metered(lambda: backfill_run_records._handler({"repo_root": str(repo), "max_batches": 1}))
+        out.append(
+            {
+                "call": n,
+                "elapsed_s": round(time.monotonic() - t0, 3),
+                "process_ms": meas["process_ms"],
+                "ok": reply.get("ok") is True,
+                "remaining": reply.get("remaining"),
+                "committed": len(reply.get("committed") or ()),
+            }
+        )
+    return out
+
+
+def profile_first_call(repo: Path, top: int = 15) -> str:
+    """cProfile of one handler call against `repo`: the top `top` entries by cumulative time, as text."""
+    import cProfile
+    import io
+    import pstats
+
+    from coordinator_core.ops.dispatch_emit import backfill_run_records
+
+    prof = cProfile.Profile()
+    prof.runcall(backfill_run_records._handler, {"repo_root": str(repo), "max_batches": 1})
+    buf = io.StringIO()
+    pstats.Stats(prof, stream=buf).sort_stats("cumulative").print_stats(top)
+    return buf.getvalue()
+
+
+def run_handler_mode(parent: Path, run_dirs: int, calls: int, keep: bool, profile: bool) -> list:
+    """Handler-scale mode: `run_dirs` untracked run dirs (2 files each) plus ~20 live tokens, then K handler calls."""
+    global FILES_PER_RUN
+    saved, FILES_PER_RUN = FILES_PER_RUN, HANDLER_FILES_PER_RUN
+    try:
+        repo, _params = build_fixture(parent, run_dirs)
+    finally:
+        FILES_PER_RUN = saved
+    try:
+        mint_live_tokens(repo, HANDLER_LIVE_TOKENS)
+        if profile:
+            print(profile_first_call(repo))
+        results = run_handler_calls(repo, calls)
+        for res in results:
+            print(json.dumps(res, sort_keys=True))
+        if keep:
+            print(json.dumps({"fixture": str(repo)}))
+        return results
+    finally:
+        if not keep:
+            shutil.rmtree(repo, ignore_errors=True)
+
+
 def run_size(parent: Path, run_dirs: int) -> dict:
     repo, params = build_fixture(parent, run_dirs)
     res = measure(repo, params)
@@ -214,6 +291,10 @@ def main(argv: list | None = None) -> int:
     ap.add_argument("--witness-dirs", type=int, default=WITNESS_DIRS, help="full-path fixture run dirs; 0 skips")
     ap.add_argument("--witness-files", type=int, default=WITNESS_FILES_PER_RUN)
     ap.add_argument("--window", type=int, default=0, help="run dirs per batch for the full path; 0 = largest under bar")
+    ap.add_argument("--handler-dirs", type=int, default=0, help="handler-scale run dirs; 0 skips")
+    ap.add_argument("--handler-calls", type=int, default=3, help="backfill handler calls in handler-scale mode")
+    ap.add_argument("--keep-fixture", action="store_true", help="print {fixture: path} and keep the handler-scale repo")
+    ap.add_argument("--profile-first", action="store_true", help="cProfile the first handler call (top 15 cumulative)")
     args = ap.parse_args(argv)
     sizes = [int(s) for s in args.sizes.split(",") if s]
     try:
@@ -239,8 +320,11 @@ def main(argv: list | None = None) -> int:
                 full = run_full_path(base, args.witness_dirs, window, args.witness_files)
                 for res in full:
                     print(json.dumps(res, sort_keys=True))
+            if args.handler_dirs:
+                run_handler_mode(base, args.handler_dirs, args.handler_calls, args.keep_fixture, args.profile_first)
     finally:
-        shutil.rmtree(base, ignore_errors=True)
+        if not (args.handler_dirs and args.keep_fixture):
+            shutil.rmtree(base, ignore_errors=True)
     ok_full = [r["strategy"] for r in full if r["committed"] and r["under_bar"]]
     print(json.dumps({"largest_under_bar": largest_under_bar(results), "bar_ms": BAR_MS}))
     print(json.dumps({"full_path_strategies_under_bar": ok_full, "window": window}))

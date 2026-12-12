@@ -69,40 +69,34 @@ def _assert_in_repo_alternative(reason: str, own: Path) -> None:
 
 
 @pytest.mark.parametrize("tool", ["Write", "Edit"])
-def test_no_repo_directory_outside_the_repo_is_denied_with_marker_and_warn(
+def test_no_repo_directory_outside_the_repo_only_warns_for_every_caller(
     tmp_path, monkeypatch, tool
 ):
     sid = "sess-hard-norepo"
     own = _session(tmp_path, monkeypatch, sid)
-    gitdir = marker.resolve_gitdir(str(own))
-    (gitdir / marker.marker_basename(sid)).touch()
-    monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", "warn")
-    machine_profile.reset_cache()
     outside = tmp_path / "stray-dir"
     outside.mkdir()
 
-    reason = _reason(guard.check(_payload(tool, outside / "x.txt", sid, own)))
-
-    _assert_in_repo_alternative(reason, own)
-    assert "scratch" in reason
+    for agent_id in ("", "abcdef123456789012"):
+        out = guard.check(_payload(tool, outside / "x.txt", sid, own, agent_id=agent_id))
+        assert out is not None
+        hso = out["hookSpecificOutput"]
+        assert hso["permissionDecision"] == "allow"
+        assert hso["additionalContext"].startswith("Advisory: ")
 
 
 @pytest.mark.parametrize("tool", ["Write", "Edit"])
-def test_peer_repo_is_denied_with_marker_and_warn_and_names_cross_repo_memo(
+def test_peer_repo_is_denied_without_the_key_and_cleared_by_it(
     tmp_path, monkeypatch, tool
 ):
     sid = "sess-hard-peer"
     own = _session(tmp_path, monkeypatch, sid)
     peer = _repo(tmp_path, "peer-repo")
-    for gd in (marker.resolve_gitdir(str(own)), marker.resolve_gitdir(str(peer))):
-        (gd / marker.marker_basename(sid)).touch()
-    monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", "warn")
-    machine_profile.reset_cache()
 
-    reason = _reason(guard.check(_payload(tool, peer / "n.txt", sid, own)))
-
-    _assert_in_repo_alternative(reason, own)
-    assert "cross-repo-memo" in reason
+    _reason(guard.check(_payload(tool, peer / "n.txt", sid, own)))
+    # The key lives in the target repo's git dir.
+    (marker.resolve_gitdir(str(peer)) / marker.marker_basename(sid)).touch()
+    assert guard.check(_payload(tool, peer / "n.txt", sid, own)) is None
 
 
 def test_unwritable_marker_gitdir_no_longer_opens_the_door(tmp_path, monkeypatch):
@@ -117,11 +111,10 @@ def test_unwritable_marker_gitdir_no_longer_opens_the_door(tmp_path, monkeypatch
 def test_subagent_is_denied_with_its_share_dir_named(tmp_path, monkeypatch):
     sid = "sess-hard-subagent"
     own = _session(tmp_path, monkeypatch, sid)
-    outside = tmp_path / "stray-dir"
-    outside.mkdir()
+    peer = _repo(tmp_path, "peer-repo")
 
     reason = _reason(
-        guard.check(_payload("Write", outside / "x.txt", sid, own, agent_id="abcdef123456789012"))
+        guard.check(_payload("Write", peer / "x.txt", sid, own, agent_id="abcdef123456789012"))
     )
 
     share = machinery_paths.share_dir(str(own), _sanitize_segment(sid))
@@ -155,6 +148,7 @@ def test_allowlist_is_the_set_the_passing_cases_below_cover():
         "session-share-dir",
         "lessons-outbox",
         "declared-run-output-root",
+        "session-repo-scratch",
     )
 
 

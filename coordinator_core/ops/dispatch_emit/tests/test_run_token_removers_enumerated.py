@@ -30,11 +30,9 @@ _ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
     ("warp_live.py", "_record_live"): (
         1, "launch this mint submitted has terminal evidence (run ended)"),
     ("hooks/submit_engine_ask.py", "_evaluate"): (
-        2, "unlaunched run refused at submission, or the emit of this call's own run failed"),
+        3, "unlaunched run refused at submission, the emit of this call's own run failed, or a stale unlaunched run of the same sizing is retired"),
     ("hooks/submit_engine_ask.py", "_runner_less_run"): (
         1, "token of the sizing whose run dir never landed, past the mint grace (never launched)"),
-    ("hooks/submit_engine_ask.py", "_premint_deferred_envelope"): (
-        1, "premint's deferred script could not be written, so the run never started"),
     ("ops/dispatch_emit/abandoned_runs.py", "_handler"): (
         1, "reaped idle run with no live holder (abandoned)"),
     ("ops/dispatch_emit/op.py", "_abandon_run"): (
@@ -46,7 +44,7 @@ _ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
     ("ops/dispatch_emit/minted_run.py", "_clear_dirless_mint"): (
         1, "abandon of a mint whose run dir never landed (never launched)"),
     ("ops/dispatch_emit/ask_stage.py", "_refuse_live_write_overlap"): (
-        1, "write-overlap refusal ending this run; reached only when a blocker is not a live engine run or the wait expired"),
+        2,"write-overlap refusal ending this run; reached only when a blocker is not a live engine run or the wait expired"),
     ("ops/dispatch_emit/ask_stage.py", "_end_refused_run"): (
         1, "a refused stage ends its run; an escrowed launcher-child token is kept for its parked script"),
     ("ops/dispatch_emit/terminal_commit.py", "_settle_token"): (
@@ -67,6 +65,30 @@ _ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
         1, "every child run of the parent ask's sizing is over and the parent is unclaimed (not mid terminal-commit)"),
     ("ops/dispatch_emit/release_run_token.py", "_handler"): (
         1, "sanctioned peer release of an unclaimed record"),
+    ("ask_spool/minted_bound.py", "_clear_minted"): (
+        1, "minted run past its bound that never started (never launched)"),
+    ("hooks/submit_bug_blitz.py", "_evaluate_body"): (
+        1, "this call's own mint, whose continuation record failed to write (never launched)"),
+    ("hooks/submit_engine_ask.py", "_retire_changed_sizing_run"): (
+        1, "unlaunched run past the mint grace whose sizing changed (never launched)"),
+    ("ops/dispatch_emit/ask_stage.py", "_park_on_submission_blockers"): (
+        1, "wait cycle or expired wait refused this run's stage (run ended by refusal)"),
+    ("ops/dispatch_emit/ask_stage.py", "_retire_minted_shells"): (
+        1, "never-staged minted shell superseded by this run's successor (never launched)"),
+    ("ops/dispatch_emit/halted_run.py", "_void_refire_supersede"): (
+        1, "never-launched successor of a voided refire (never started)"),
+    ("ops/dispatch_emit/halted_run_landed.py", "_release_stage_waiters"): (
+        1, "run whose halted record landed; its parked waiters are released or superseded first"),
+    ("ops/dispatch_emit/halted_run_landed.py", "_retire_successors"): (
+        1, "refire successor superseded because its predecessor landed (never reached a landable state)"),
+    ("ops/dispatch_emit/minted_run.py", "_recompose"): (
+        1, "held unfired token retired so the emit rewrites the script; a failed emit restores it (wake=False)"),
+    ("ops/dispatch_emit/minted_run.py", "reconcile_deferred_abandon"): (
+        1, "deferred abandon of a minted-only run whose halt marker already landed"),
+    ("ops/dispatch_emit/op.py", "_resent_live_emit"): (
+        2, "unfired never-staged holder whose requirements drifted or whose script was emitted under another engine (never launched)"),
+    ("ops/dispatch_emit/run_cancel_terminal.py", "_cancel"): (
+        1, "run cancelled to a closed terminal marker (run ended; wake=False)"),
 }
 
 
@@ -167,7 +189,7 @@ def test_only_consume_and_discard_wake_parked_stages():
             for n in ast.walk(fn)
         )
     }
-    assert callers == {"consume", "discard"}
+    assert callers == {"consume", "discard", "note_halt_landing"}
 
 
 SCRIPT = "scratch/warp/x.mjs"
@@ -301,7 +323,7 @@ def test_a_failing_spool_never_fails_the_removal_or_the_other_waiters(repo, monk
     with caplog.at_level("WARNING"):
         run_token.consume(repo, "blocker")
     assert len(calls) == 2 and len(_spooled(repo)) == 1
-    assert "stage resume of w1 after blocker ended failed" in caplog.text
+    assert "stage-wait w1 refire spool write failed" in caplog.text
 
 
 def test_waiter_without_a_sizing_retires_its_token_and_spools_nothing(repo, caplog):

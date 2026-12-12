@@ -837,9 +837,10 @@ def test_the_servers_own_session_env_is_restored_after_the_call(tmp_path: Path, 
         server_env={"CLAUDE_CODE_SESSION_ID": _SERVER_OWNER_SID},
     )
 
+    from coordinator_core.session.core import SESSION_ENV_PRECEDENCE
+
     assert after == {
-        "COORDINATOR_SESSION_ID": None,
-        "CLAUDE_SESSION_ID": None,
+        **{name: None for name in SESSION_ENV_PRECEDENCE},
         "CLAUDE_CODE_SESSION_ID": _SERVER_OWNER_SID,
     }
 
@@ -873,3 +874,164 @@ def test_loader_leaves_no_sys_modules_entry_when_the_body_raises(tmp_path: Path)
     assert "_invoke_from_argv_entrypoint_boom_entry" not in sys.modules, (
         "a failed exec must not leave a half-initialised module registered"
     )
+
+
+# --- preload_entrypoint / entrypoint_is_loaded seam -------------------------
+
+_PRELOAD_NAME = "fake-preload-entry"
+_PRELOAD_MODULE = "_invoke_from_argv_entrypoint_fake_preload_entry"
+
+
+@pytest.fixture
+def preload_entry(tmp_path: Path):
+    """An allowlisted entrypoint whose module body counts its own execs in
+    `builtins._PRELOAD_EXECS`."""
+    import builtins
+
+    bin_dir = tmp_path / "coordinator" / "bin"
+    bin_dir.mkdir(parents=True)
+    script = bin_dir / f"{_PRELOAD_NAME}.py"
+    script.write_text(
+        "import builtins\n"
+        "builtins._PRELOAD_EXECS = getattr(builtins, '_PRELOAD_EXECS', 0) + 1\n"
+        "\n"
+        "\n"
+        "def main(argv=None):\n"
+        "    return 0\n",
+        encoding="utf-8",
+    )
+    builtins._PRELOAD_EXECS = 0
+    invoke_from_argv._EXEC_STAMPS.pop(str(script), None)
+    invoke_from_argv._PRELOADED.slot = None
+    params = {"argv": [], "cwd": str(tmp_path), "entrypoint": _PRELOAD_NAME}
+    with mock.patch.object(invoke_from_argv, "_ENGINE_ROOT", tmp_path), mock.patch.object(
+        invoke_from_argv, "_WARM_ENTRYPOINT_ALLOWLIST", frozenset({_PRELOAD_NAME})
+    ):
+        try:
+            yield script, params
+        finally:
+            invoke_from_argv._EXEC_STAMPS.pop(str(script), None)
+            invoke_from_argv._PRELOADED.slot = None
+            sys.modules.pop(_PRELOAD_MODULE, None)
+            del builtins._PRELOAD_EXECS
+
+
+def test_preload_execs_once_and_the_same_threads_load_consumes_it(preload_entry) -> None:
+    import builtins
+
+    script, params = preload_entry
+    invoke_from_argv.preload_entrypoint(params)
+    assert builtins._PRELOAD_EXECS == 1
+    main_fn = invoke_from_argv._load_entrypoint_main(script, _PRELOAD_NAME)
+    assert main_fn([]) == 0
+    assert builtins._PRELOAD_EXECS == 1, "the dispatch that preloaded must not exec a second time"
+
+
+def test_a_second_load_without_preload_reexecs_the_script(preload_entry) -> None:
+    import builtins
+
+    script, params = preload_entry
+    invoke_from_argv.preload_entrypoint(params)
+    invoke_from_argv._load_entrypoint_main(script, _PRELOAD_NAME)
+    invoke_from_argv._load_entrypoint_main(script, _PRELOAD_NAME)
+    assert builtins._PRELOAD_EXECS == 2, "a later dispatch re-execs: no persistent already-loaded skip"
+    invoke_from_argv._load_entrypoint_main(script, _PRELOAD_NAME)
+    assert builtins._PRELOAD_EXECS == 3
+
+
+def test_a_parked_main_is_not_visible_to_another_thread(preload_entry) -> None:
+    import builtins
+
+    script, params = preload_entry
+    invoke_from_argv.preload_entrypoint(params)
+    other: list = []
+    t = threading.Thread(
+        target=lambda: other.append(invoke_from_argv._load_entrypoint_main(script, _PRELOAD_NAME))
+    )
+    t.start()
+    t.join()
+    assert builtins._PRELOAD_EXECS == 2, "the other thread execs for itself"
+    invoke_from_argv._load_entrypoint_main(script, _PRELOAD_NAME)
+    assert builtins._PRELOAD_EXECS == 2, "this thread's parked main is still its own"
+
+
+def test_an_unconsumed_slot_is_cleared_by_the_next_preload(preload_entry) -> None:
+    import builtins
+
+    script, params = preload_entry
+    invoke_from_argv.preload_entrypoint(params)
+    invoke_from_argv.preload_entrypoint({"entrypoint": "not-on-the-allowlist"})
+    assert invoke_from_argv._PRELOADED.slot is None
+    invoke_from_argv._load_entrypoint_main(script, _PRELOAD_NAME)
+    assert builtins._PRELOAD_EXECS == 2, "the cleared slot cannot satisfy the load"
+
+
+def test_entrypoint_is_loaded_tracks_exec_and_script_change(preload_entry) -> None:
+    script, params = preload_entry
+    assert invoke_from_argv.entrypoint_is_loaded(params) is False
+    invoke_from_argv.preload_entrypoint(params)
+    assert invoke_from_argv.entrypoint_is_loaded(params) is True
+    script.write_text(script.read_text(encoding="utf-8") + "\n# edited, new size\n", encoding="utf-8")
+    assert invoke_from_argv.entrypoint_is_loaded(params) is False
+    invoke_from_argv._load_entrypoint_main(script, _PRELOAD_NAME)  # consumes the parked main
+    assert invoke_from_argv.entrypoint_is_loaded(params) is False
+    invoke_from_argv._load_entrypoint_main(script, _PRELOAD_NAME)  # a real re-exec at the new stat
+    assert invoke_from_argv.entrypoint_is_loaded(params) is True
+
+
+def test_a_plain_load_stamps_the_entrypoint_as_loaded(preload_entry) -> None:
+    script, params = preload_entry
+    invoke_from_argv._load_entrypoint_main(script, _PRELOAD_NAME)
+    assert invoke_from_argv.entrypoint_is_loaded(params) is True
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        None,
+        "nope",
+        {},
+        {"entrypoint": ""},
+        {"entrypoint": 7},
+        {"entrypoint": "not-on-the-allowlist"},
+        {"entrypoint": _PRELOAD_NAME + "-missing"},
+    ],
+)
+def test_preload_and_is_loaded_never_raise_on_bad_params(preload_entry, params) -> None:
+    invoke_from_argv.preload_entrypoint(params)
+    assert invoke_from_argv.entrypoint_is_loaded(params) is False
+
+
+@pytest.mark.parametrize("argv", ["not-a-list", [3], None])
+def test_a_malformed_argv_never_raises_in_preload(preload_entry, argv) -> None:
+    _script, params = preload_entry
+    bad = {**params, "argv": argv}
+    invoke_from_argv.preload_entrypoint(bad)
+    invoke_from_argv.entrypoint_is_loaded(bad)
+
+
+def test_preload_refuses_what_the_pool_refuses_and_still_allows_the_allowlisted(preload_entry) -> None:
+    import builtins
+
+    _script, params = preload_entry
+    refused = (_PRELOAD_NAME, "apply")
+    with mock.patch.object(invoke_from_argv, "_POOL_REFUSED_VERBS", frozenset({refused})):
+        invoke_from_argv.preload_entrypoint({**params, "argv": ["apply"]})
+        assert builtins._PRELOAD_EXECS == 0
+        assert invoke_from_argv.entrypoint_is_loaded({**params, "argv": ["apply"]}) is False
+        invoke_from_argv.preload_entrypoint({**params, "argv": ["other"]})
+        assert builtins._PRELOAD_EXECS == 1
+
+
+def test_preload_swallows_a_raising_or_exiting_module_body(tmp_path: Path) -> None:
+    bin_dir = tmp_path / "coordinator" / "bin"
+    bin_dir.mkdir(parents=True)
+    for name, body in (("pre-boom", "raise RuntimeError('boom')\n"), ("pre-exit", "import sys\nsys.exit(3)\n")):
+        (bin_dir / f"{name}.py").write_text(body, encoding="utf-8")
+        with mock.patch.object(invoke_from_argv, "_ENGINE_ROOT", tmp_path), mock.patch.object(
+            invoke_from_argv, "_WARM_ENTRYPOINT_ALLOWLIST", frozenset({name})
+        ):
+            params = {"entrypoint": name, "argv": [], "cwd": str(tmp_path)}
+            invoke_from_argv.preload_entrypoint(params)
+            assert invoke_from_argv._PRELOADED.slot is None
+            assert invoke_from_argv.entrypoint_is_loaded(params) is False

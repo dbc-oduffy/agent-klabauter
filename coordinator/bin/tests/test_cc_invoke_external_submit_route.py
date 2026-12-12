@@ -54,6 +54,7 @@ def _invoke(op: str, params: dict, repo: Path, tmp_path: Path, **env_extra: str)
             "--repo",
             str(repo),
             "--allow-unstamped-dispatch",
+            "--full-reply",
         ],
         env=_envelope_free_env(**env_extra),
         capture_output=True,

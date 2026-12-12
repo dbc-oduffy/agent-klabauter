@@ -28,6 +28,9 @@ def _repo(tmp_path, tshirt):
     (tmp_path / REL).write_text(yaml.safe_dump(sizing, sort_keys=False), encoding="utf-8")
     rl.start(tmp_path, RUN)
     rl.bind(tmp_path, RUN, REL, ask_text="a raw ask")
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase
+
+    stamp_plan_phase(tmp_path, RUN)
     return tmp_path
 
 

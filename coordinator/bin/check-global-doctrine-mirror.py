@@ -108,15 +108,14 @@ Negative-spec (hard-won):
     - Does NOT warn or error when `global-doctrine/` is absent -- that is
       the expected state on every OSS install; see silent-skip contract.
     - DOES report drift for a mirrored pair that is absent on BOTH sides --
-      unconditionally, for every pair in `_MIRRORED_FILES`. There used to be
+      unconditionally, for every pair `_mirrored_files()` returns. There used to be
       a both-sides-absent skip carved out for `CLAUDE.local.md`, reasoning
       it was "not in play on this machine"; that framing was wrong -- the
       pair was deliberately RETIRED (commit 60b24123d, 2026-07-31: content
       folded into `CLAUDE.md`, both copies deleted, 364 citations
       repointed), not merely dormant. A retired pair does not belong in a
       live pair list at all, so `CLAUDE.local.md` was removed from
-      `_MIRRORED_FILES` instead of being allowlisted -- see the comment
-      there. That removal is what lets both-sides-absent stay loud for
+      the mirrored pairs instead of being allowlisted. That removal is what lets both-sides-absent stay loud for
       every remaining pair, above all `CLAUDE.md`: the one file this probe
       exists to protect (see the opening paragraph) must never silently
       report OK if both copies vanish (a second clobber, a bad `rm`, a
@@ -144,9 +143,17 @@ import sys
 
 PROG = "check-global-doctrine-mirror.py"
 
-_MIRRORED_FILES = [
-    ("CLAUDE.md", "CLAUDE.md"),
-]
+_SOURCE_NAMES = ("AGENTS.md", "CLAUDE.md")
+
+
+def _mirrored_files(mirror_dir: str) -> "list[tuple[str, str]]":
+    """(authoring name, `~/.claude` name) pairs. The doctrine source resolves
+    AGENTS.md first, legacy CLAUDE.md when AGENTS.md is absent; its live copy
+    is always `~/.claude/CLAUDE.md`."""
+    for name in _SOURCE_NAMES:
+        if os.path.isfile(os.path.join(mirror_dir, name)):
+            return [(name, "CLAUDE.md")]
+    return [(_SOURCE_NAMES[0], "CLAUDE.md")]
 
 _DIFF_EXCERPT_LINES = 20
 
@@ -243,7 +250,7 @@ def _compare(mirror_dir: str, claude_home: str) -> int:
     counterpart. Returns 0 if all match, 1 if any drift is found."""
     drifted = False
     compared = 0
-    for mirror_name, live_name in _MIRRORED_FILES:
+    for mirror_name, live_name in _mirrored_files(mirror_dir):
         mirror_path = os.path.join(mirror_dir, mirror_name)
         live_path = os.path.join(claude_home, live_name)
 
@@ -329,7 +336,7 @@ def _sync(mirror_dir: str, claude_home: str) -> int:
     cannot see (a cold re-install that clobbered `~/.claude`, an out-of-band
     edit, a machine where the hook did not fire)."""
     updated = []
-    for mirror_name, live_name in _MIRRORED_FILES:
+    for mirror_name, live_name in _mirrored_files(mirror_dir):
         mirror_path = os.path.join(mirror_dir, mirror_name)
         live_path = os.path.join(claude_home, live_name)
 

@@ -68,17 +68,20 @@ def test_refusal_with_no_incomplete_chunk_keeps_terminal_commit_and_review():
     assert got["halted"]["plan"] == "p.md" and got["halted"]["sizing"] == "s.yaml"
 
 
+def test_futile_ledger_unmet_refusal_is_closed_in_run_as_already_landed():
+    script = _script()
+    start = script.index("_commit.refused === 'ledger-unmet' && _commit.refire_futile === true) {")
+    block = script[start:script.index("'ledger-row-judgeable'", start)]
+    assert "dispatch.record_halted_run_landed" in block and "in_run" in block
+    assert "_commit = { committed: true, sha: _futileSha, already_landed: true" in block
+
+
 @pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
 @pytest.mark.spawns_process
-def test_futile_ledger_unmet_refusal_routes_to_the_landed_close():
+def test_futile_refusal_the_close_did_not_discharge_halts_without_a_refire_exit():
     got = _drive(_line(_ELSE_PREFIX), commit={"refused": "ledger-unmet", "refire_futile": True})
-    na = got["halted"]["next_action"]
-    assert na["kind"] == "exit" and na["route"] == "landed"
-    assert na["call"] == "dispatch.record_halted_run_landed {run_id: r, sha: <landing sha>}"
-    assert "refire" not in na["call"]
-    assert "already at HEAD" not in na["reason"]
-    assert halt_refire.is_exit_next_action(na)
-    assert not halt_refire.is_refire_next_action(na)
+    assert got["halted"]["halted"] == "commit" and "next_action" not in got["halted"]
+    assert got["na"]["kind"] == "terminal_commit" and got["na"]["params"]["halted"] == got["halted"]
 
 
 _FINALISE = """
@@ -109,9 +112,7 @@ def _finalised(commit: dict) -> dict:
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node absent")
 @pytest.mark.spawns_process
-def test_futile_exit_survives_the_refire_envelope_and_a_plain_refusal_still_refires():
-    kept = _finalised({"refused": "ledger-unmet", "refire_futile": True})["next_action"]
-    assert halt_refire.is_exit_next_action(kept) and kept["route"] == "landed"
+def test_a_plain_refusal_still_refires_through_the_refire_envelope():
     plain = _finalised({"refused": "ledger-unmet", "refire_futile": None})["next_action"]
     assert halt_refire.is_refire_next_action(plain)
 

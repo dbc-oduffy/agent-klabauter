@@ -59,8 +59,29 @@ def test_peer_name_suffix_is_one_box_across_hostname_spellings(monkeypatch: pyte
 
 
 def test_peer_name_is_short_and_ordinal_past_the_first() -> None:
-    assert pg.peer_name(SID, "/nowhere/myrepo") == "grok-myrepo"
-    assert pg.peer_name(SID, "/nowhere/myrepo", 2) == "grok-myrepo-2"
+    assert pg.peer_name(SID, "/nowhere/myrepo") == f"grok-myrepo.{box()}"
+    assert pg.peer_name(SID, "/nowhere/myrepo", 2) == f"grok-myrepo-2.{box()}"
+    assert pg.peer_name(SID, "/nowhere/myrepo", 2, box_fn=lambda: "Mac-mini") == "grok-myrepo-2.Mac-mini"
+
+
+def test_two_boxes_with_one_repo_get_distinct_names(tmp_path: Path) -> None:
+    repo = tmp_path / "myrepo"
+    (repo / ".git").mkdir(parents=True)
+    home = registry(tmp_path, [{"session_id": SID, "pid": 1, "cwd": str(repo)}])
+    here = pg.discover_peers(home, pid_alive=lambda pid: True, box_fn=lambda: "boxa")
+    there = pg.discover_peers(home, pid_alive=lambda pid: True, box_fn=lambda: "boxb")
+    assert [p["name"] for p in here] == ["grok-myrepo.boxa"]
+    assert [p["name"] for p in there] == ["grok-myrepo.boxb"]
+    assert here[0]["name"] != there[0]["name"]
+
+
+def test_a_bare_held_name_is_adopted_with_the_box_suffix(tmp_path: Path) -> None:
+    repo = tmp_path / "myrepo"
+    repo.mkdir()
+    home = registry(tmp_path, [{"session_id": SID, "pid": 1, "cwd": str(repo)}])
+    for held in ("grok-myrepo-2", "grok-myrepo-2.boxa"):
+        (peer,) = pg.discover_peers(home, pid_alive=lambda pid: True, box_fn=lambda: "boxa", held_names={SID: held})
+        assert peer["name"] == "grok-myrepo-2.boxa" and "grok-myrepo-2" in peer["aliases"]
 
 
 def test_live_entry_yields_named_grok_peer(tmp_path: Path) -> None:
@@ -70,8 +91,8 @@ def test_live_entry_yields_named_grok_peer(tmp_path: Path) -> None:
     sub.mkdir()
     home = registry(tmp_path, [{"session_id": SID, "pid": 4242, "cwd": str(sub), "opened_at": "x"}])
     peers = pg.discover_peers(home, pid_alive=lambda pid: pid == 4242)
-    assert peers == [{"name": "grok-myrepo", "vendor": "grok", "target": SID, "cwd": str(sub), "pid": 4242,
-                      "aliases": [f"grok-myrepo-01a1c000-on-{box()}"]}]
+    assert peers == [{"name": f"grok-myrepo.{box()}", "vendor": "grok", "target": SID, "cwd": str(sub), "pid": 4242,
+                      "aliases": ["grok-myrepo", f"grok-myrepo-01a1c000-on-{box()}"]}]
 
 
 def test_two_live_rows_in_one_repo_are_ordered_by_process_birth(tmp_path: Path, monkeypatch) -> None:
@@ -83,7 +104,7 @@ def test_two_live_rows_in_one_repo_are_ordered_by_process_birth(tmp_path: Path, 
     starts = {11: "900", 22: "100"}
     monkeypatch.setattr(pg._proc(), "proc_start", lambda pid: starts[pid])
     peers = {p["target"]: p["name"] for p in pg.discover_peers(home, pid_alive=lambda pid: True)}
-    assert peers == {other: "grok-myrepo", SID: "grok-myrepo-2"}
+    assert peers == {other: f"grok-myrepo.{box()}", SID: f"grok-myrepo-2.{box()}"}
 
 
 def test_unreadable_process_start_sorts_last_and_is_not_dropped(tmp_path: Path, monkeypatch) -> None:
@@ -100,7 +121,7 @@ def test_unreadable_process_start_sorts_last_and_is_not_dropped(tmp_path: Path, 
 
     monkeypatch.setattr(pg._proc(), "proc_start", start)
     peers = {p["target"]: p["name"] for p in pg.discover_peers(home, pid_alive=lambda pid: True)}
-    assert peers == {other: "grok-myrepo", SID: "grok-myrepo-2"}
+    assert peers == {other: f"grok-myrepo.{box()}", SID: f"grok-myrepo-2.{box()}"}
 
 
 def test_rows_in_different_repos_each_take_the_bare_name(tmp_path: Path) -> None:
@@ -110,7 +131,7 @@ def test_rows_in_different_repos_each_take_the_bare_name(tmp_path: Path) -> None
     home = registry(tmp_path, [{"session_id": SID, "pid": 1, "cwd": str(tmp_path / "alpha")},
                                {"session_id": other, "pid": 2, "cwd": str(tmp_path / "beta")}])
     names = sorted(p["name"] for p in pg.discover_peers(home, pid_alive=lambda pid: True))
-    assert names == ["grok-alpha", "grok-beta"]
+    assert names == [f"grok-alpha.{box()}", f"grok-beta.{box()}"]
 
 
 def test_dead_pid_yields_no_peer(tmp_path: Path) -> None:
@@ -131,9 +152,9 @@ def test_absent_registry_yields_no_peers(tmp_path: Path) -> None:
 
 def test_taken_name_and_target_are_skipped(tmp_path: Path) -> None:
     home = registry(tmp_path, [{"session_id": SID, "pid": 1, "cwd": str(tmp_path)}])
-    name = pg.peer_name(SID, str(tmp_path))
-    assert [p["name"] for p in pg.discover_peers(home, lambda p: True, taken_names={name})] == [name + "-2"]
-    assert [p["name"] for p in pg.discover_peers(home, lambda p: True, taken_names={name, name + "-2"})] == [name + "-3"]
+    name, second, third = (pg.peer_name(SID, str(tmp_path), n) for n in (1, 2, 3))
+    assert [p["name"] for p in pg.discover_peers(home, lambda p: True, taken_names={name})] == [second]
+    assert [p["name"] for p in pg.discover_peers(home, lambda p: True, taken_names={name, second})] == [third]
     assert pg.discover_peers(home, lambda p: True, taken_targets={SID}) == []
 
 
@@ -143,11 +164,11 @@ def test_surviving_grok_keeps_its_allocated_name_when_a_new_sibling_arrives(tmp_
     other = "01a1c000-0000-7000-8000-00000000d1d1"
     home = registry(tmp_path, [{"session_id": SID, "pid": 11, "cwd": str(repo)},
                                {"session_id": other, "pid": 22, "cwd": str(repo)}])
-    held = {SID: "grok-myrepo-2"}
+    held = {SID: f"grok-myrepo-2.{box()}"}
     rows = pg.discover_peers(home, pid_alive=lambda pid: True, held_names=held)
-    assert {p["target"]: p["name"] for p in rows} == {SID: "grok-myrepo-2", other: "grok-myrepo"}
+    assert {p["target"]: p["name"] for p in rows} == {SID: f"grok-myrepo-2.{box()}", other: f"grok-myrepo.{box()}"}
     rows = pg.discover_peers(home, pid_alive=lambda pid: pid == 22, held_names=held)
-    assert {p["target"]: p["name"] for p in rows} == {other: "grok-myrepo"}
+    assert {p["target"]: p["name"] for p in rows} == {other: f"grok-myrepo.{box()}"}
 
 
 def test_grok_home_honours_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

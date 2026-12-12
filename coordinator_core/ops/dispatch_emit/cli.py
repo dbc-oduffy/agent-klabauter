@@ -661,6 +661,19 @@ def _build_parser() -> argparse.ArgumentParser:
         "every git checkout; research.close commits nothing (vendor code that may enter no repo)",
     )
     parser.add_argument(
+        "--permanence",
+        choices=("working", "permanent"),
+        default=None,
+        help="research route: permanent asks research.close to promote the run into the repo's "
+        "permanent_root.<audience> (needs --audience or a sizing research.audience); working is the default",
+    )
+    parser.add_argument(
+        "--audience",
+        choices=("client", "internal"),
+        default=None,
+        help="research route: the audience whose permanent_root a permanent run lands under",
+    )
+    parser.add_argument(
         "--from-sizing",
         dest="from_sizing",
         default=None,
@@ -1862,6 +1875,10 @@ def _main(argv: "list[str]") -> int:
     if args.local_only and not is_research_route:
         print("emit-dispatch-workflow: ERROR — --local-only requires --from-sizing or --research", file=sys.stderr)
         return EXIT_USAGE
+    for flag, given in (("--permanence", args.permanence), ("--audience", args.audience)):
+        if given is not None and not is_research_route:
+            print(f"emit-dispatch-workflow: ERROR — {flag} requires --from-sizing or --research", file=sys.stderr)
+            return EXIT_USAGE
     pipeline_only = [
         flag
         for flag, value in (
@@ -2234,6 +2251,10 @@ def _main(argv: "list[str]") -> int:
             params["scratch_dir"] = args.scratch_dir
         if args.local_only:
             params["local_only"] = True
+        if args.permanence is not None:
+            params["permanence"] = args.permanence
+        if args.audience is not None:
+            params["audience"] = args.audience
         if args.slug:
             params["topic_slug"] = args.slug
         if args.context:

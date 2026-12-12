@@ -302,8 +302,22 @@ def stub_env(tmp_path, monkeypatch):
     # lands in the sandbox, never the developer's real registry. (`settings_home`
     # was already created above, ahead of the substrate stub install, since
     # `_make_stub_substrate_run` needs `settings_bin_dir` to exist under it.)
+    # MACHINE_LOCAL_REGISTRY_DIR is the CLI's rung-1 override, so it survives a
+    # test body's later delenv of COORDINATOR_SETTINGS_HOME/CLAUDE_HOME/HOME and the
+    # spawned seed can never resolve the live registry.
+    # An EMPTY dir, not sandbox_registry_dir's live-seeded copy: the install resolves
+    # repos.agent_klabauter through the registry, so a live copy would redirect it at the real repo.
+    registry_dir = tmp_path / "ml-registry"
+    registry_dir.mkdir()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(registry_dir))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
-    return {**paths, "call_log": call_log, "settings_bin": settings_bin_dir, "receipts": receipts}
+    return {
+        **paths,
+        "call_log": call_log,
+        "settings_bin": settings_bin_dir,
+        "receipts": receipts,
+        "registry_dir": registry_dir,
+    }
 
 
 def _log_lines(call_log: Path):

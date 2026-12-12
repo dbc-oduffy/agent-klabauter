@@ -17,7 +17,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
-from coordinator_core.ops.dispatch_emit.tests.test_clean_overlay_mirror_slot_pool import _thread_slot
+from coordinator_core.ops.dispatch_emit.tests.test_clean_overlay_warm_repair import _thread_slot
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import RUN2, halted  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git, _write, repo  # noqa: F401

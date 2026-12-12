@@ -469,6 +469,21 @@ _JUDGED_FILES_PROMPT = (
 )
 
 
+def _register_rows_demand(evidence: Any) -> Tuple[str, dict]:
+    """`(prompt clause, ledger schema)` binding a judge to return one `register_rows` verdict per claimed
+    register row in `evidence`; `("", _JUDGED_FILES_SCHEMA)` when the plan claims none."""
+    ids = [str(r.get("id")) for r in (getattr(evidence, "rows", None) or []) if isinstance(r, dict) and r.get("id")]
+    if not ids:
+        return "", _JUDGED_FILES_SCHEMA
+    clause = (
+        "\nThis plan claims register rows " + ", ".join(ids) + ". Return `register_rows` with one verdict "
+        "per claimed row, each `claim` this-plan; a result that omits a claimed row leaves it unjudged "
+        "and the stamp cannot mint.\n"
+    )
+    schema = {**_JUDGED_FILES_SCHEMA, "required": ["register_rows"]}
+    return clause, schema
+
+
 def _head_sha(repo_root: Path) -> str:
     proc = run_git(["rev-parse", "HEAD"], cwd=str(repo_root), timeout=30)
     if proc.returncode != 0:
@@ -1423,6 +1438,8 @@ def _rejudge_judge_kwargs(
     """The judge-call keywords the rejudge script and the Agent-tool brief both render from; `prime`
     is the one `_rejudge_prime_run` result the caller also renders its prime phase from."""
     prime_clause = _PRIME_RUN_JUDGE_CLAUSE if prime else ""
+    evidence = _register_evidence(plan_path, repo_root)
+    rows_clause, ledger_schema = _register_rows_demand(evidence)
     return {
         "stage_schemas": stage_schemas,
         "plan_path": plan_path,
@@ -1431,12 +1448,13 @@ def _rejudge_judge_kwargs(
         "criterion": resolve_operative_criterion_for_plan(plan_path, repo_root),
         "prompt_head": _JUDGE_NOW_HEAD.format(head_sha=head_sha)
         + _JUDGED_FILES_PROMPT
+        + rows_clause
         + prime_clause
         + owner_repo_clause(_engine_rows(plan_path, repo_root), {}),
         "host_degraded": host_degraded,
-        "ledger_schema": _JUDGED_FILES_SCHEMA,
+        "ledger_schema": ledger_schema,
         "evidence_path": _row_evidence_path(plan_path, repo_root),
-        "evidence": _register_evidence(plan_path, repo_root),
+        "evidence": evidence,
         "em_owned_rows": _em_owned_rows(plan_path, repo_root),
         "coverage_report": _coverage_report(plan_path, repo_root),
         "pm_verbatims": _plan_pm_verbatims(plan_path, repo_root),

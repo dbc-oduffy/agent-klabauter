@@ -117,5 +117,46 @@ def test_other_halt_kinds_keep_the_prose(repo, tmp_path, monkeypatch):
     assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo (example_retrieval_repo_unused)"
 
 
+_CADENCE = {"halted": "example_retrieval_repo_cadence", "agents": [_agent("readers:1", 1)]}
+_CLEARING = "## digest-a.md\n- **grounded** a holds\n## Contradictions\n- **real** sources disagree\n"
+
+
+def _scouts_close(repo: Path, tmp_path: Path, monkeypatch, grounding: str, halted_by: dict) -> dict:
+    scratch = tmp_path / "scratch-run"
+    scratch.mkdir(exist_ok=True)
+    (scratch / "digest-a.md").write_text("alpha\n", encoding="utf-8")
+    (scratch / "grounding.md").write_text(grounding, encoding="utf-8")
+    stamps: list = []
+    monkeypatch.setattr(
+        research_close, "_rag_gate", lambda *_a, **_k: {"halted_by": halted_by, "per_worker": []})
+    monkeypatch.setattr(research_close, "_stamp_rag_use", lambda *a, **_k: stamps.append(a))
+    params = {"scratch_dir": str(scratch), "tier": "scouts", "run_id": RUN, "topic_slug": "topic", "session_id": "s"}
+    out = asyncio.run(_handler(params, repo / ".git"))
+    out["_stamps"] = stamps
+    return out
+
+
+def test_grounded_scouts_run_on_a_cadence_halt_closes_and_reports_the_gap(repo, tmp_path, monkeypatch):
+    out = _scouts_close(repo, tmp_path, monkeypatch, _CLEARING, _CADENCE)
+    assert out["exit_code"] == 0 and out["committed"] is True, out
+    assert out["cadence_gap"] == _CADENCE and "halted" not in out
+    assert [Path(p).name for p in out["paths"]] == ["synthesis.md"]
+    assert (repo / out["paths"][0]).read_text(encoding="utf-8").startswith("alpha")
+    assert len(out["_stamps"]) == 1
+
+
+def test_ungrounded_scouts_run_on_a_cadence_halt_keeps_the_halt(repo, tmp_path, monkeypatch):
+    out = _scouts_close(repo, tmp_path, monkeypatch, _CLEARING + "- **ungrounded** nobody backs this\n", _CADENCE)
+    assert out["committed"] is False and "cadence_gap" not in out
+    assert out["exit_code"] == 1 and "grounding.md" in out["error"]
+
+
+def test_grounded_scouts_run_on_another_halt_kind_keeps_the_halt(repo, tmp_path, monkeypatch):
+    out = _scouts_close(
+        repo, tmp_path, monkeypatch, _CLEARING, {"halted": "example_retrieval_repo_unused", "agents": [_agent("readers:1", 0)]})
+    assert out["committed"] is False and out["halted"] == "example_retrieval_repo_unused" and "cadence_gap" not in out
+    assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo (example_retrieval_repo_unused)"
+
+
 def test_cadence_is_classed_mechanical():
     assert is_mechanical("example_retrieval_repo_cadence") is True

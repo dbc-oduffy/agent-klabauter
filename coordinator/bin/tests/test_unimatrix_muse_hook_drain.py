@@ -447,8 +447,8 @@ def test_roster_names_the_row_by_muses_own_name_and_keeps_both_former_addresses(
     hook(root, "SessionStart")
     _registered(sid, REGISTERED)
     _index(muse, [(sid, None, "swift-auriga")])
-    assert muse.discover_peers() == [{"name": "swift-auriga", "vendor": "muse", "target": sid,
-                                      "aliases": [REGISTERED, f"muse-{sid}"]}]
+    assert muse.discover_peers() == [{"name": REGISTERED, "vendor": "muse", "target": sid,
+                                      "aliases": [f"muse-{sid}", "swift-auriga"]}]
     assert muse.sid_for_name("swift-auriga") == muse.sid_for_name(REGISTERED) == muse.sid_for_name(f"muse-{sid}") == sid
     _index(muse, [])
     assert muse.discover_peers()[0]["name"] == REGISTERED
@@ -536,5 +536,5 @@ def test_the_announced_name_is_the_roster_name(root, engine):
         return {"address_version": 1, "name": REGISTERED}
     engine[1].register_current = register
     (out,) = announce(root, engine, "UserPromptSubmit")
-    assert "Your Unimatrix session name is swift-auriga." in out["hookSpecificOutput"]["additionalContext"]
-    assert muse.discover_peers()[0]["name"] == "swift-auriga"
+    assert f"Your Unimatrix session name is {REGISTERED}." in out["hookSpecificOutput"]["additionalContext"]
+    assert muse.discover_peers()[0]["name"] == REGISTERED

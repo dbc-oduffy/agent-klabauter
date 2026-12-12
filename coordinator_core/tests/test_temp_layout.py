@@ -847,8 +847,10 @@ def test_publisher_paths_follow_box_configuration(tmp_path, monkeypatch):
     assert temp_layout.publish_engine_export_base() == tmp_path / "scratch" / "agent-klabauter-publish-engine"
     assert temp_layout.legacy_publish_engine_export_base() == temp_layout.fleet_temp_root() / "agent-klabauter-publish-engine"
     assert temp_layout.publish_gate_state_base() == tmp_path / "build" / "agent-klabauter-publish-gate"
+    assert temp_layout.publish_transform_memo_base() == tmp_path / "build" / "agent-klabauter-publish-transform-memo"
     monkeypatch.delenv("MACHINE_LOCAL_PATHS_BUILD_ROOT")
     assert temp_layout.publish_gate_state_base() is None
+    assert temp_layout.publish_transform_memo_base() is None
     monkeypatch.delenv("MACHINE_LOCAL_PATHS_SCRATCH_ROOT")
     assert temp_layout.publish_engine_export_base() == temp_layout.legacy_publish_engine_export_base()
 

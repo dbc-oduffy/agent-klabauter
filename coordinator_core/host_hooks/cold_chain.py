@@ -24,7 +24,7 @@ ADVISORY_SHELL_GUARDS = (BRANCH_GUARD,)
 # Coarse on purpose: which of these commands creates a branch is the guard's own parse, never restated here.
 _BRANCH_VERBS = frozenset({"branch", "checkout", "switch"})
 # Must hold every deny-class write guard id (a write_guards module named by the id); advisory write guards run warm only.
-PATCH_DENY_GUARDS = ("block-drive-root-new-dir-write",)
+PATCH_DENY_GUARDS = ("block-drive-root-new-dir-write", "refuse-session-child-running-custody")
 
 #: Irreversible-class Bash dispatch guards with no spawn-free, in-budget cold form: guard -> why. They run warm only,
 #: and the ratchet reads this mapping so none is ever silently absent from the table.

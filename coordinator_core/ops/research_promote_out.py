@@ -1,8 +1,8 @@
 """coordinator_core.ops.research_promote_out -- JSON-RPC "research.promote_out" op.
 
-Purpose: the only writer into a repo's declared ``permanent_root``. Copies one closed run's
+Purpose: the only writer into a repo's declared ``permanent_root.<audience>``. Copies one closed run's
 ``synthesis.md`` and ``outputs/`` (never ``workdir/``) from ``docs/research/<topic>/<run dir>/``
-to ``<permanent_root>/<topic>/<run dir>/``, writes ``provenance.yaml`` there
+to ``<permanent_root.audience>/<topic>/<run dir>/``, writes ``provenance.yaml`` there
 (``source_run_id``, ``source_trail``, ``source_sha``, ``review_ref``, ``promoted_at``) and makes
 one ``commit_paths`` call over the copies and the provenance record.
 
@@ -11,8 +11,8 @@ at HEAD whose frontmatter carries a ``review_receipt`` mapping naming ``run_id``
 mapping, or ``verdict: yes`` on the receipt), ``session_id`` (optional, trailer attribution).
 
 Refusals (``exit_code`` 1, ``committed`` false, nothing written): no ``review_ref`` or one that is
-not a tracked receipt; ``.coordinator/research-roots.json:permanent_root`` undeclared; no trail
-for the run, a legacy-layout or local-only trail; a source file untracked or differing from HEAD,
+not a tracked receipt; ``.coordinator/research-roots.json:permanent_root.<audience>`` undeclared
+for the trail's audience, or a trail with no audience; no trail for the run, a legacy-layout or local-only trail; a source file untracked or differing from HEAD,
 so ``source_sha`` (``head_sha`` read before the copy) describes the promoted bytes; a target file
 holding different bytes, or a target run dir already promoted from another run.
 
@@ -25,6 +25,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import hashlib
+import json
 import re
 from functools import partial
 from pathlib import Path
@@ -121,14 +122,37 @@ def _provenance(run_id: str, trail_rel: str, sha: str, review_ref: str, promoted
     return ("\n".join(lines) + "\n").encode("utf-8")
 
 
+def _trail_audience(trail_text: str) -> Optional[str]:
+    """The ``audience`` value of a rendered trail record, or None when it carries none."""
+    for line in trail_text.splitlines():
+        if line.startswith("audience: "):
+            try:
+                value = json.loads(line[len("audience: "):])
+            except ValueError:
+                return None
+            return value if isinstance(value, str) else None
+    return None
+
+
 def _promote_sync(worktree: Path, run_id: str, review_ref: str, session_id: str) -> dict:
     if not review_ref:
         return _err("missing required param: review_ref (a tracked review receipt)")
-    try:
-        roots = _research_roots.resolve(worktree)
-        permanent = roots.require_permanent()
-    except _research_roots.ResearchRootsError as exc:
-        return _err(str(exc))
+    return promote_landed(worktree, run_id, review_ref, session_id, verify_receipt=True)
+
+
+def promote_landed(
+    worktree: Path, run_id: str, review_ref: str, session_id: str, *, verify_receipt: bool = False
+) -> dict:
+    """Copy a landed run's ``synthesis.md`` and ``outputs/`` into the trail audience's permanent root.
+
+    Resolves the target through ``Roots.permanent_for(<trail audience>)`` before any write; a trail
+    with no audience, or an undeclared root, returns ``_err`` naming the key. ``review_ref`` is
+    recorded in ``provenance.yaml``; it is checked as a tracked review receipt only when
+    ``verify_receipt`` is true (the ``research.promote_out`` op). One ``commit_paths`` call lands the
+    copies and the provenance record; when the root equals the working root the copies are already
+    tracked and only ``provenance.yaml`` is new. Returns the op's reply dict (``exit_code`` 0 with
+    ``sha``, ``source_sha``, ``target``; ``exit_code`` 1 with ``error``).
+    """
     trail_rel = _research_trail.locate_trail(worktree, run_id)
     if trail_rel is None:
         return _err(f"no trail record for run_id {run_id!r}; close the run first")
@@ -137,6 +161,13 @@ def _promote_sync(worktree: Path, run_id: str, review_ref: str, session_id: str)
     trail_text = (worktree / trail_rel).read_text(encoding="utf-8")
     if 'destination: "local-only"' in trail_text.splitlines():
         return _err(f"run {run_id!r} is local-only: its outputs are not in the repo: {trail_rel}")
+    audience = _trail_audience(trail_text)
+    if audience is None:
+        return _err(f"run {run_id!r} trail carries no audience (client or internal): {trail_rel}")
+    try:
+        permanent = _research_roots.resolve(worktree).permanent_for(audience)
+    except _research_roots.ResearchRootsError as exc:
+        return _err(str(exc))
     run_dir = (worktree / trail_rel).parent
     sources = _sources(run_dir)
     if not sources:
@@ -146,10 +177,11 @@ def _promote_sync(worktree: Path, run_id: str, review_ref: str, session_id: str)
     if head is None:
         return _err("repository has no HEAD commit")
     rel = {p: p.relative_to(worktree).as_posix() for p in sources}
-    tracked = head_blobs(worktree, [*rel.values(), review_ref])
-    refusal = _receipt_refusal(worktree, review_ref, tracked, run_id)
-    if refusal:
-        return _err(refusal, review_ref=review_ref)
+    tracked = head_blobs(worktree, [*rel.values(), review_ref] if verify_receipt else list(rel.values()))
+    if verify_receipt:
+        refusal = _receipt_refusal(worktree, review_ref, tracked, run_id)
+        if refusal:
+            return _err(refusal, review_ref=review_ref)
 
     payload: dict[Path, bytes] = {}
     for src, src_rel in rel.items():

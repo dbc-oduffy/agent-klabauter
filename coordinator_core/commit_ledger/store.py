@@ -294,8 +294,9 @@ def _entry_line(
     sidecar_path: Optional[str] = None,
     closes: Optional[List[str]] = None,
     reverts_sha: Optional[str] = None,
+    provenance: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
-    entry = {
+    entry: Dict[str, Any] = {
         "sha": sha,
         "kind": kind,
         "weight_basis": weight_basis,
@@ -321,6 +322,8 @@ def _entry_line(
         entry["closes"] = list(closes)
     if reverts_sha:
         entry["reverts_sha"] = reverts_sha
+    if provenance:
+        entry["provenance"] = list(provenance)
     return json.dumps(entry, sort_keys=True) + "\n"
 
 
@@ -335,8 +338,12 @@ def append_entry(
     sidecar_path: Optional[str] = None,
     closes: Optional[List[str]] = None,
     reverts_sha: Optional[str] = None,
+    provenance: Optional[List[Dict[str, Any]]] = None,
 ) -> bool:
-    """Append one commit entry to ``handoff_id``'s ledger. Pure append — NO
+    """Append one commit entry to ``handoff_id``'s ledger. ``provenance`` is an
+    optional list of per-derived-artifact trail dicts (``artifact``,
+    ``manifest_digest``, ``receipt_digest``, ``inputs``, ``consumes``), written
+    verbatim and omitted from the row when empty. Pure append — NO
     read-modify-write: a duplicate ``sha`` (a retry of a commit that landed
     despite a reported failure) is safe to re-append and is deduplicated at
     READ time (see :func:`read_entries`), never by rewriting this file.
@@ -383,7 +390,7 @@ def append_entry(
         return False
 
     line = _entry_line(
-        sha, kind, weight_basis, reviewed_by, agent_id, sidecar_path, closes, reverts_sha
+        sha, kind, weight_basis, reviewed_by, agent_id, sidecar_path, closes, reverts_sha, provenance
     )
 
     def _append() -> None:

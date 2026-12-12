@@ -127,7 +127,10 @@ def test_em_speaking_guard_returns_a_typed_record(name, kind, tmp_path, monkeypa
     fired, _ = _fire(name, monkeypatch, tmp_path)
     assert isinstance(fired, AlternativeRecord)
     assert fired.verdict_kind == kind
-    assert fired.em_text
+    if name == "locks":
+        assert fired.em_text == ""
+    else:
+        assert fired.em_text
 
 
 @pytest.mark.parametrize("name, kind", _EM_SPEAKING)

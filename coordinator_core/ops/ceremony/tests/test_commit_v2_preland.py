@@ -31,6 +31,7 @@ KEPT_PHASES = {
     "apply_missing_trailers",
     "skill_weight_check",
     "publish_allowlist_drift",
+    "derived_artifact",
     "split_process_paths",
     "land.product",
     "release_committed_claims",

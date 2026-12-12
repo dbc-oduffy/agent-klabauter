@@ -1354,9 +1354,47 @@ def prune_superseded_inbound(far_rows, remote, say):
         say(f"unlist pushed mirror {d.get('name')} session {d.get('sessionId')}: the far box lists another session under that name")
 
 
+def child_inbound_mirrors() -> list:
+    """(entry path, entry) of each pushed mirror on this box that `claude_worker` proves is a child session.
+
+    Only relay-pushed mirrors (`unimatrixMirror`, no far-socket field) are ours to drop; a harness-written
+    `<pid>.json` never carries `unimatrixMirror`, so a child's own entry is never touched here."""
+    sess = sessions_dir()
+    try:
+        files = os.listdir(sess)
+    except OSError:
+        return []
+    found = []
+    for f in files:
+        path = os.path.join(sess, f)
+        try:
+            d = read_session_json(path)
+        except (OSError, ValueError):
+            continue
+        if (f.endswith(".json") and isinstance(d, dict) and d.get("unimatrixMirror") is True
+                and not d.get(FAR_SOCKET_FIELD) and not d.get("unimatrixReplyInbox")
+                and claude_worker(d, remote=True)):
+            found.append((path, d))
+    return found
+
+
+def prune_child_inbound_mirrors(say) -> None:
+    """Drop the registry entry and key of each pushed mirror of a child session, so no listing reads it; `say` logs each drop."""
+    for path, d in child_inbound_mirrors():
+        keys = [os.path.join(os.path.dirname(path), key_name(d["pid"], d["messagingSocketPath"]))] \
+            if isinstance(d.get("pid"), int) and isinstance(d.get("messagingSocketPath"), str) else []
+        for p in [path, *keys]:
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+        say(f"unlist pushed mirror {d.get('name')} session {d.get('sessionId')}: a child session is never a peer.")
+
+
 def far_rows(fetched, remote, skip, say, keep=()) -> dict:
     """The far rows worth mirroring after the superseded pushed mirrors of this box are dropped."""
     prune_superseded_inbound(fetched, remote, say)
+    prune_child_inbound_mirrors(say)  # a pushed mirror of a child session is never kept
     inbound = inbound_names() - other_box_only_names(remote)
     return mirrorable(fetched, skip, inbound, keep)
 

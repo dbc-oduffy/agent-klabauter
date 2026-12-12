@@ -176,12 +176,11 @@ def test_long_reply_advisory_only_when_shaping_off(shaping_env, monkeypatch):
     hso = result["hookSpecificOutput"]
     assert "updatedToolOutput" not in hso
     assert "decision" not in result
-    assert "We want your opinions and feedback" in hso["additionalContext"]
-    assert "easy to share and act on" in hso["additionalContext"]
+    assert len(hso["additionalContext"].encode("utf-8")) <= 300
     assert "the full text is in your sidecar at " + SIDECAR_REL in hso["additionalContext"]
     assert SIDECAR_REL in hso["additionalContext"]
     assert "detail line 3" in sidecar.read_text(encoding="utf-8")
-    assert terse_reply.ADVISORY_TEXT.split("{")[0] in hso["additionalContext"]
+    assert apd.ADVISORY_TEXT.split("{")[0] in hso["additionalContext"]
 
 
 def test_long_reply_is_shaped_when_shaping_on(shaping_env, monkeypatch):
@@ -271,7 +270,7 @@ def test_failed_persist_never_drops_the_reply(shaping_env, monkeypatch):
     result = asyncio.run(apd._handler(_agent_payload(LONG_BODY + "\n" + STRUCTURED), str(tmp_path)))
 
     assert "updatedToolOutput" not in result["hookSpecificOutput"]
-    assert "We want your opinions and feedback" in result["hookSpecificOutput"]["additionalContext"]
+    assert "the full text is in your sidecar at" in result["hookSpecificOutput"]["additionalContext"]
 
 
 def test_response_without_a_text_field_is_left_alone(shaping_env, monkeypatch):

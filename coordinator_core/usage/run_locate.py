@@ -41,6 +41,25 @@ def session_dir_for(session_id: str, root: Optional[Path] = None) -> Optional[Pa
     return hits[0] if len(hits) == 1 else None
 
 
+def codex_sessions_root(env: Optional[dict] = None) -> Path:
+    """Codex session store: `$CODEX_HOME/sessions`, else `~/.codex/sessions`."""
+    env = os.environ if env is None else env
+    base = env.get("CODEX_HOME")
+    return (Path(base) if base else Path.home() / ".codex") / "sessions"
+
+
+def codex_session_file(session_id: str, root: Optional[Path] = None) -> Optional[Path]:
+    """The one `rollout-*-<session_id>.jsonl` under the Codex session store; None when absent or ambiguous."""
+    if not session_id or Path(session_id).name != session_id or any(c in session_id for c in "*?[]"):
+        return None
+    root = codex_sessions_root() if root is None else Path(root)
+    try:
+        hits = list(root.glob(f"*/*/*/rollout-*-{session_id}.jsonl"))
+    except OSError:
+        return None
+    return hits[0] if len(hits) == 1 and hits[0].is_file() else None
+
+
 def _unsettled_agent_ids(journal: Path) -> set:
     started, settled = set(), set()
     try:

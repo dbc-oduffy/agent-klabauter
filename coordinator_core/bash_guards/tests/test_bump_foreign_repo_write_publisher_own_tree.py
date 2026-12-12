@@ -9,10 +9,11 @@ import pytest
 
 from coordinator_core import machine_profile
 from coordinator_core.bash_guards import bump_foreign_repo_write as guard
-from coordinator_core.bash_guards._write_bump_message import CROSS_REPO_WARN_RISK
 from coordinator_core.bash_guards.tests.test_bump_foreign_repo_write import (
     _init_repo,
     _posix,
+    _commit_advisory_off,  # noqa: F401 -- autouse fixture reused
+    _repo_template,  # noqa: F401 -- module-scoped autouse fixture reused
     _reset_git_root_cache,  # noqa: F401 -- autouse fixture reused
     _set_anchor,
     repos,  # noqa: F401 -- reused fixture
@@ -34,7 +35,7 @@ def _row(name: str, dest_sigil: str, source: str = "dist/klabauter-toplevel") ->
 
 
 def _setup(monkeypatch, tmp_path, repos, *, rows, mirror_root=None, portable: bool = True) -> None:  # noqa: F811
-    """Anchor repo carries the portable rows; the registry maps `agent_klabauter` to `mirror_root`."""
+    """Anchor repo carries the portable rows; the registry's `repos.agent_klabauter` is `mirror_root`."""
     _set_anchor(monkeypatch, repos, SID)
     monkeypatch.setenv(FLAG_ENV, "on")
     machine_profile.reset_cache()
@@ -46,7 +47,7 @@ def _setup(monkeypatch, tmp_path, repos, *, rows, mirror_root=None, portable: bo
     reg_dir.mkdir()
     target = mirror_root if mirror_root is not None else repos["foreign"]
     (reg_dir / "registry.local.toml").write_text(
-        "[publish.mirrors.agent_klabauter]\npath = '%s'\n" % _posix(target), encoding="utf-8"
+        "[repos]\nagent_klabauter = '%s'\n" % _posix(target), encoding="utf-8"
     )
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
 
@@ -56,11 +57,10 @@ def _run(repos, cmd):  # noqa: F811
 
 
 def _reason(result) -> str:
-    # Advisory-by-ruling (307ea22403 DR-475; b17ec35251): the deny reason is now one nudge line.
-    return result["hookSpecificOutput"]["additionalContext"]
+    return result["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-OWN_ROW = [_row("klabauter-top", "publish-mirror:agent_klabauter")]
+OWN_ROW = [_row("klabauter-top", "repo:agent_klabauter")]
 
 
 def test_git_apply_into_own_row_tree_is_allowed(repos, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:  # noqa: F811
@@ -93,7 +93,7 @@ def test_same_tree_from_a_non_publisher_command_is_denied(repos, monkeypatch: py
     result = _run(repos, template.format(m=_posix(repos["foreign"])))
 
     assert result is not None
-    assert _reason(result) == "Advisory: " + CROSS_REPO_WARN_RISK
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 @pytest.mark.parametrize(
@@ -108,7 +108,7 @@ def test_another_foreign_repo_is_denied(repos, monkeypatch: pytest.MonkeyPatch, 
     result = _run(repos, template.format(o=_posix(other)))
 
     assert result is not None
-    assert _reason(result) == "Advisory: " + CROSS_REPO_WARN_RISK
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 @pytest.mark.parametrize(
@@ -123,11 +123,11 @@ def test_tree_that_is_no_rows_destination_is_denied(repos, monkeypatch: pytest.M
     result = _run(repos, template.format(m=_posix(repos["foreign"])))
 
     assert result is not None
-    assert _reason(result) == "Advisory: " + CROSS_REPO_WARN_RISK
+    assert result["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_row_whose_source_is_another_repo_is_denied(repos, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:  # noqa: F811
-    rows = [_row("klabauter-top", "publish-mirror:agent_klabauter", source="plugin-source:other/bin")]
+    rows = [_row("klabauter-top", "repo:agent_klabauter", source="plugin-source:other/bin")]
     _setup(monkeypatch, tmp_path, repos, rows=rows)
 
     result = _run(repos, f"git -C {_posix(repos['foreign'])} apply patch.diff")

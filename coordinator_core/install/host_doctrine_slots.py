@@ -1,8 +1,9 @@
 """Global doctrine in each host's own slot, from one live copy under the settings home.
 
-The live copy is `<settings home>/global-doctrine/` (CLAUDE.md, rules/rules.md, and doctrine.md, the
-rendered managed block). Codex, agy, Mistral (Vibe) and Muse take the managed block merged into their
-global instruction file, every byte outside the markers kept; Grok takes a symlink to doctrine.md (a
+The live copy is `<settings home>/global-doctrine/` (AGENTS.md, rules/rules.md, and doctrine.md, the
+rendered managed block); the source holds AGENTS.md, or the legacy CLAUDE.md when it has no AGENTS.md,
+and a stale live CLAUDE.md is removed once AGENTS.md is written. Codex, agy, Mistral (Vibe) and Muse
+take the managed block merged into their global instruction file, every byte outside the markers kept; Grok takes a symlink to doctrine.md (a
 copy where the symlink is refused). The block writers are the ones in unimatrix-doctrine-seed.py,
 loaded by path.
 """
@@ -26,6 +27,7 @@ DOCTRINE_FILE = "doctrine.md"
 GROK_SLOT_NAME = "coordinator-global-doctrine.md"
 _SEED_PATH = Path(__file__).resolve().parents[2] / "coordinator" / "bin" / "unimatrix-doctrine-seed.py"
 _OFF_VALUES = ("false", "0", "no", "off")
+SOURCE_NAMES: tuple[str, ...] = ("AGENTS.md", "CLAUDE.md")
 _seed_module = None
 
 
@@ -60,15 +62,21 @@ def live_dir(settings_home) -> Path:
     return Path(settings_home) / LIVE_DIRNAME
 
 
+def doctrine_source_file(directory) -> Optional[Path]:
+    """The first of SOURCE_NAMES (AGENTS.md, then legacy CLAUDE.md) that is a file in `directory`, else None."""
+    base = Path(directory)
+    return next((base / name for name in SOURCE_NAMES if (base / name).is_file()), None)
+
+
 def resolve_source(coord_root) -> Optional[Path]:
-    """The directory holding CLAUDE.md and rules/: the DoE authoring tree beside a dev-repo marker, then
-    templates/global-doctrine, then global-doctrine; None when none holds CLAUDE.md."""
+    """The directory holding AGENTS.md (or legacy CLAUDE.md) and rules/: the DoE authoring tree beside a
+    dev-repo marker, then templates/global-doctrine, then global-doctrine; None when none holds either name."""
     root = Path(coord_root)
     candidates = []
     if (root.parent / ".coordinator-dev-repo").exists():
         candidates.append(root.parent / LIVE_DIRNAME)
     candidates += [root / "templates" / LIVE_DIRNAME, root / LIVE_DIRNAME]
-    return next((c for c in candidates if (c / "CLAUDE.md").is_file()), None)
+    return next((c for c in candidates if doctrine_source_file(c) is not None), None)
 
 
 def _refused(path, what: str) -> Optional[str]:
@@ -90,25 +98,26 @@ def _read_or_none(path: Path) -> Optional[bytes]:
 
 
 def refresh_live_copy(source, settings_home, check: bool = False) -> list:
-    """Replace CLAUDE.md, rules/rules.md and doctrine.md under the live dir from `source`, one atomic replace
-    per file; returns (name, present|written|would-write) pairs. A missing or empty source raises
-    DoctrineSourceError and leaves the live copy as it was."""
+    """Replace AGENTS.md, rules/rules.md and doctrine.md under the live dir from `source` (its AGENTS.md, else
+    legacy CLAUDE.md), one atomic replace per file; returns (name, present|written|would-write) pairs, plus
+    ("CLAUDE.md", removed|would-remove) when a stale live CLAUDE.md is unlinked after AGENTS.md is in place.
+    A missing or empty source raises DoctrineSourceError and leaves the live copy as it was."""
     src = Path(source)
     texts = []
-    for rel in ("CLAUDE.md", "rules/rules.md"):
+    for path_in in (doctrine_source_file(src) or src / SOURCE_NAMES[0], src / "rules" / "rules.md"):
         try:
-            raw = (src / rel).read_bytes()
+            raw = path_in.read_bytes()
         except OSError as exc:
-            raise DoctrineSourceError(f"doctrine source unreadable: {src / rel}: {exc}") from exc
+            raise DoctrineSourceError(f"doctrine source unreadable: {path_in}: {exc}") from exc
         if not raw.strip():
-            raise DoctrineSourceError(f"doctrine source is empty: {src / rel}")
+            raise DoctrineSourceError(f"doctrine source is empty: {path_in}")
         try:
             texts.append(raw.decode("utf-8"))
         except UnicodeDecodeError as exc:
-            raise DoctrineSourceError(f"doctrine source is not UTF-8: {src / rel}: {exc}") from exc
+            raise DoctrineSourceError(f"doctrine source is not UTF-8: {path_in}: {exc}") from exc
     seed = _seed()
     wanted = {
-        "CLAUDE.md": texts[0],
+        "AGENTS.md": texts[0],
         "rules/rules.md": texts[1],
         DOCTRINE_FILE: seed.render_doctrine_block(texts[0], texts[1], sys.maxsize),
     }
@@ -125,6 +134,14 @@ def refresh_live_copy(source, settings_home, check: bool = False) -> list:
                 raise OSError(blocked)
             seed._write_rules(path, text)
         results.append((name, "would-write" if check else "written"))
+    stale = live / "CLAUDE.md"
+    if os.path.lexists(stale):
+        if not check:
+            blocked = _refused(stale, "global doctrine live copy stale CLAUDE.md removal")
+            if blocked:
+                raise OSError(blocked)
+            stale.unlink()
+        results.append(("CLAUDE.md", "would-remove" if check else "removed"))
     return results
 
 
@@ -171,6 +188,7 @@ def _grok_scan_on(grok_dir: Path, env: Optional[Mapping[str, str]]) -> bool:
 
 
 def _claude_covers(claude_dir: Path, claude_raw: bytes, rules_raw: bytes) -> bool:
+    """True when ~/.claude/CLAUDE.md carries the live doctrine bytes and rules/rules.md the live rules."""
     return (_read_or_none(claude_dir / "CLAUDE.md") == claude_raw
             and _read_or_none(claude_dir / "rules" / "rules.md") == rules_raw)
 
@@ -286,7 +304,9 @@ def apply_slots(hosts: Iterable[str], settings_home, home=None, env: Optional[Ma
     `paths` overrides a host's slot path. check=True writes nothing."""
     hosts = list(hosts)
     live = live_dir(settings_home)
-    claude_raw, rules_raw = _read_or_none(live / "CLAUDE.md"), _read_or_none(live / "rules" / "rules.md")
+    doctrine_file = doctrine_source_file(live)
+    claude_raw = _read_or_none(doctrine_file) if doctrine_file else None
+    rules_raw = _read_or_none(live / "rules" / "rules.md")
     results = []
     for host in hosts:
         if host not in HOSTS:
@@ -357,7 +377,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
     clauses=(
         StaticClause(
             entries=(
-                WriteSurfaceEntry(kind="file-path", path="<settings home>/global-doctrine/{CLAUDE.md,rules/rules.md,doctrine.md}", reason="refresh_live_copy: atomic per-file replace from the doctrine source"),
+                WriteSurfaceEntry(kind="file-path", path="<settings home>/global-doctrine/{AGENTS.md,rules/rules.md,doctrine.md}", reason="refresh_live_copy: atomic per-file replace from the doctrine source (AGENTS.md, else legacy CLAUDE.md); a stale live CLAUDE.md is unlinked"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.codex/AGENTS.md (or $CODEX_HOME, or a nonblank AGENTS.override.md)", reason="apply_slots: merges the managed doctrine block; text outside the markers kept"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.gemini/GEMINI.md", reason="apply_slots: merges the managed doctrine block; text outside the markers kept"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.vibe/AGENTS.md (or $VIBE_HOME/AGENTS.md)", reason="apply_slots: merges the managed doctrine block; text outside the markers kept"),

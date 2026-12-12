@@ -34,7 +34,7 @@ def _mutation_allowed(monkeypatch):
 def box(tmp_path):
     source = tmp_path / "source"
     (source / "rules").mkdir(parents=True)
-    (source / "CLAUDE.md").write_text(CLAUDE_V1, encoding="utf-8", newline="")
+    (source / "AGENTS.md").write_text(CLAUDE_V1, encoding="utf-8", newline="")
     (source / "rules" / "rules.md").write_text(RULES_V1, encoding="utf-8", newline="")
     home, settings = tmp_path / "home", tmp_path / "settings"
     home.mkdir()
@@ -68,8 +68,8 @@ def _by_host(results):
 
 
 def test_live_copy_holds_three_files_and_is_idempotent(box):
-    assert {n for n, s in _refresh(box)} == {"CLAUDE.md", "rules/rules.md", "doctrine.md"}
-    assert (box["live"] / "CLAUDE.md").read_text(encoding="utf-8") == CLAUDE_V1
+    assert {n for n, s in _refresh(box)} == {"AGENTS.md", "rules/rules.md", "doctrine.md"}
+    assert (box["live"] / "AGENTS.md").read_text(encoding="utf-8") == CLAUDE_V1
     assert (box["live"] / "doctrine.md").read_text(encoding="utf-8").startswith(B + "\n")
     assert {s for _, s in _refresh(box)} == {"present"}
 
@@ -89,7 +89,7 @@ def test_check_writes_nothing(box):
 def test_empty_or_missing_source_raises_and_live_copy_stays(box, empty):
     _refresh(box)
     before = (box["live"] / "doctrine.md").read_bytes()
-    (box["source"] / "CLAUDE.md").write_text(empty, encoding="utf-8")
+    (box["source"] / "AGENTS.md").write_text(empty, encoding="utf-8")
     with pytest.raises(hds.DoctrineSourceError):
         _refresh(box)
     shutil.rmtree(box["source"])
@@ -155,7 +155,7 @@ def test_user_bytes_kept_across_absent_existing_rerun_change_and_remove(box, hos
     assert _outside(path) == user
     assert _apply(box, [host])[0].status == "present"
 
-    (box["source"] / "CLAUDE.md").write_text("# Doctrine\n\nLine two.\n", encoding="utf-8", newline="")
+    (box["source"] / "AGENTS.md").write_text("# Doctrine\n\nLine two.\n", encoding="utf-8", newline="")
     _refresh(box)
     assert _apply(box, [host])[0].status == "updated"
     text = path.read_bytes().decode("utf-8", errors="surrogateescape")
@@ -228,11 +228,11 @@ def test_slot_linked_into_the_live_copy_is_refused(box, host):
     _refresh(box)
     path = _slot(box, host)
     path.parent.mkdir(parents=True)
-    path.symlink_to(box["live"] / "CLAUDE.md")
-    before = (box["live"] / "CLAUDE.md").read_bytes()
+    path.symlink_to(box["live"] / "AGENTS.md")
+    before = (box["live"] / "AGENTS.md").read_bytes()
     assert _apply(box, [host])[0].status == "refused"
     assert _remove(box, [host])[0].status == "refused"
-    assert (box["live"] / "CLAUDE.md").read_bytes() == before
+    assert (box["live"] / "AGENTS.md").read_bytes() == before
 
 
 def test_codex_prefers_a_nonblank_override(box):
@@ -261,7 +261,7 @@ def test_env_homes_move_the_slots(box, tmp_path):
 def test_caps_and_unknown_caps(box):
     _refresh(box)
     big = "x" * 30000
-    (box["source"] / "CLAUDE.md").write_text(big, encoding="utf-8")
+    (box["source"] / "AGENTS.md").write_text(big, encoding="utf-8")
     _refresh(box)
     by = _by_host(_apply(box, ["codex", "agy", "mistral", "muse"]))
     assert by["codex"].status == "created"
@@ -317,7 +317,7 @@ def test_grok_links_to_the_live_doctrine_and_follows_refresh(box):
     path = _slot(box, "grok")
     assert (result.status, result.mode) == ("created", "link")
     assert path.is_symlink() and os.path.realpath(path) == os.path.realpath(box["live"] / "doctrine.md")
-    (box["source"] / "CLAUDE.md").write_text("# Doctrine\n\nLine two.\n", encoding="utf-8")
+    (box["source"] / "AGENTS.md").write_text("# Doctrine\n\nLine two.\n", encoding="utf-8")
     _refresh(box)
     assert "Line two." in path.read_text(encoding="utf-8")
     assert _apply(box, ["grok"])[0].status == "present"
@@ -338,7 +338,7 @@ def test_grok_symlink_refused_falls_back_to_a_copy(box, monkeypatch):
     assert path.is_file() and not path.is_symlink()
     assert path.read_bytes() == (box["live"] / "doctrine.md").read_bytes()
     assert _apply(box, ["grok"])[0].status == "present"
-    (box["source"] / "CLAUDE.md").write_text("# Doctrine\n\nLine two.\n", encoding="utf-8")
+    (box["source"] / "AGENTS.md").write_text("# Doctrine\n\nLine two.\n", encoding="utf-8")
     _refresh(box)
     assert _apply(box, ["grok"])[0].status == "updated"
     assert "Line two." in path.read_text(encoding="utf-8")
@@ -379,7 +379,7 @@ def test_grok_half_marker_file_is_left(box):
 def _claude_covers(box):
     claude = box["home"] / ".claude"
     (claude / "rules").mkdir(parents=True)
-    (claude / "CLAUDE.md").write_bytes((box["live"] / "CLAUDE.md").read_bytes())
+    (claude / "CLAUDE.md").write_bytes((box["live"] / "AGENTS.md").read_bytes())
     (claude / "rules" / "rules.md").write_bytes((box["live"] / "rules" / "rules.md").read_bytes())
 
 
@@ -445,7 +445,86 @@ def test_grok_slot_dir_inside_the_live_copy_is_refused(box):
     (box["home"] / ".grok").mkdir()
     (box["home"] / ".grok" / "rules").symlink_to(box["live"], target_is_directory=True)
     assert _apply(box, ["grok"])[0].status == "refused"
-    assert sorted(p.name for p in box["live"].iterdir()) == ["CLAUDE.md", "doctrine.md", "rules"]
+    assert sorted(p.name for p in box["live"].iterdir()) == ["AGENTS.md", "doctrine.md", "rules"]
+
+
+def test_source_names_prefer_agents_and_mirror_the_seed_module():
+    assert hds.SOURCE_NAMES == ("AGENTS.md", "CLAUDE.md") == seed.SOURCE_NAMES
+
+
+def test_doctrine_source_file_prefers_agents_then_falls_back(tmp_path):
+    assert hds.doctrine_source_file(tmp_path) is None
+    (tmp_path / "CLAUDE.md").write_text("legacy")
+    assert hds.doctrine_source_file(tmp_path) == tmp_path / "CLAUDE.md"
+    (tmp_path / "AGENTS.md").write_text("new")
+    assert hds.doctrine_source_file(tmp_path) == tmp_path / "AGENTS.md"
+
+
+def test_resolve_source_accepts_either_name(tmp_path):
+    root = tmp_path / "plugin"
+    flat = root / "global-doctrine"
+    flat.mkdir(parents=True)
+    (flat / "AGENTS.md").write_text("x")
+    assert hds.resolve_source(root) == flat
+
+
+def test_legacy_claude_source_still_refreshes_into_live_agents(box):
+    (box["source"] / "AGENTS.md").unlink()
+    (box["source"] / "CLAUDE.md").write_text(CLAUDE_V1, encoding="utf-8", newline="")
+    assert {n for n, s in _refresh(box)} == {"AGENTS.md", "rules/rules.md", "doctrine.md"}
+    assert (box["live"] / "AGENTS.md").read_text(encoding="utf-8") == CLAUDE_V1
+    assert not (box["live"] / "CLAUDE.md").exists()
+
+
+def test_agents_wins_over_a_legacy_claude_beside_it(box):
+    (box["source"] / "CLAUDE.md").write_text("# Legacy\n", encoding="utf-8")
+    _refresh(box)
+    assert (box["live"] / "AGENTS.md").read_text(encoding="utf-8") == CLAUDE_V1
+
+
+def test_stale_live_claude_is_removed_after_agents_is_written(box):
+    _refresh(box)
+    stale = box["live"] / "CLAUDE.md"
+    stale.write_text("old doctrine\n", encoding="utf-8")
+    assert ("CLAUDE.md", "would-remove") in _refresh(box, check=True)
+    assert stale.exists()
+    assert ("CLAUDE.md", "removed") in _refresh(box)
+    assert not stale.exists() and (box["live"] / "AGENTS.md").is_file()
+    assert "CLAUDE.md" not in {n for n, _ in _refresh(box)}
+
+
+def test_stale_live_claude_stays_when_the_source_is_refused(box):
+    _refresh(box)
+    stale = box["live"] / "CLAUDE.md"
+    stale.write_text("old doctrine\n", encoding="utf-8")
+    (box["source"] / "AGENTS.md").write_text("", encoding="utf-8")
+    with pytest.raises(hds.DoctrineSourceError):
+        _refresh(box)
+    assert stale.exists()
+
+
+def test_stale_live_claude_removal_honours_the_machine_mutation_switch(box, monkeypatch):
+    _refresh(box)
+    stale = box["live"] / "CLAUDE.md"
+    stale.write_text("old doctrine\n", encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_DISABLE_MACHINE_MUTATION", "1")
+    with pytest.raises(OSError):
+        _refresh(box)
+    assert stale.exists()
+
+
+def test_apply_slots_renders_the_codex_block_from_live_agents(box):
+    _refresh(box)
+    assert _apply(box, ["codex"])[0].status == "created"
+    text = _slot(box, "codex").read_text(encoding="utf-8")
+    assert "Line one." in text and "Rule alpha." in text
+
+
+def test_apply_slots_falls_back_to_a_legacy_live_claude(box):
+    _refresh(box)
+    (box["live"] / "AGENTS.md").rename(box["live"] / "CLAUDE.md")
+    assert _apply(box, ["codex"])[0].status == "created"
+    assert "Line one." in _slot(box, "codex").read_text(encoding="utf-8")
 
 
 def test_write_surface_is_declared():

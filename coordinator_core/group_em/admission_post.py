@@ -116,11 +116,16 @@ def post(
     require_holder: bool = True,
     declared_peak_mb: Optional[float] = None,
     slot_id: Optional[str] = None,
+    headless: Optional[bool] = None,
+    render_reason: Optional[str] = None,
 ) -> dict:
     """Append one admission line for the box Group EM; return a structured reply.
 
     ``slot_id`` (the id of the placement grant being started) is echoed on START lines only,
     as ``slot_id``; an absent or non-string value omits the field.
+
+    ``headless`` (bool) and a non-empty ``render_reason`` are written on REQUEST, START and END
+    lines. ``headless`` None and a blank ``render_reason`` omit those fields.
 
     ``posted`` is False with ``reason`` ``bad_phase``, ``bad_peak`` (REQUEST without a valid
     ``declared_peak_mb``), ``no_box_holder`` (record absent) or ``box_holder_denied:*`` (record
@@ -178,6 +183,10 @@ def post(
         line["declared_peak_mb"] = peak
     if phase == "START" and isinstance(slot_id, str) and slot_id:
         line["slot_id"] = slot_id[:MAX_TEXT]
+    if type(headless) is bool:
+        line["headless"] = headless
+    if isinstance(render_reason, str) and render_reason.strip():
+        line["render_reason"] = render_reason.strip()[:MAX_TEXT]
     if spool:
         from coordinator_core.group_em import admission_spool
 

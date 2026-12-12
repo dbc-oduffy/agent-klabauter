@@ -559,6 +559,7 @@ from coordinator_core.session import machinery_paths
 from coordinator_core.subagent_sandbox.engine import resolve_effective_types
 from coordinator_core.subagent_sandbox.provision_report import _sanitize_segment
 from coordinator_core.write_guards._case_fold_path import casefold_path
+from coordinator_core.write_guards._drive_root import _cwd_is_exempt_session
 from coordinator_core.write_guards._gem_doctrine_carve_out import doctrine_root_of
 from coordinator_core.write_guards._repo_root import resolve_repo_root
 from coordinator_core.bash_guards._write_bump_stand_down import (
@@ -910,7 +911,11 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if translated_file_path is None:
             return None
 
-        if doctrine_root_of(translated_file_path) is not None:
+        if doctrine_root_of(translated_file_path) is not None and (
+            target_gitdir is None
+            or own_gitdir is None
+            or _same_gitdir(own_gitdir, target_gitdir)
+        ):
             return None
 
         own_git_root = _resolve_git_root(anchor)
@@ -955,6 +960,16 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             own_gitdir, target_gitdir
         )
 
+        # Cross-repo shape: the target sits in a git repo other than the
+        # session's. Only this shape, on author mode, outside a G-EM /
+        # general-work cwd, denies; every other bump shape advises.
+        cross_repo_shape = target_gitdir is not None
+        denies = (
+            cross_repo_shape
+            and blocked
+            and not _cwd_is_exempt_session(payload_cwd)
+        )
+
         raw_agent_id = payload.get("agent_id") or ""
         canonical_agent_id, _agent_type, _subagent_type = resolve_effective_types(
             payload, own_git_root
@@ -977,12 +992,12 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         workspace_key = external_workspace_containing(target_dir or file_path)
         if (
             effective_sid
-            and not blocked
+            and (denies or not blocked)
             and not subagent_at_publish
             and workspace_key is None
             and (
-                marker_present(marker_gitdir, effective_sid)
-                or marker_present(legacy_marker_gitdir, effective_sid)
+                marker_present(marker_gitdir, effective_sid, cross_repo=denies)
+                or marker_present(legacy_marker_gitdir, effective_sid, cross_repo=denies)
             )
         ):
             return None
@@ -998,7 +1013,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if agent_class == AGENT_CLASS_SUBAGENT:
             sandbox_root = _resolve_sandbox_root(own_git_root or target_repo, session_id)
 
-        if not blocked and (
+        if not (blocked and cross_repo_shape) and (
             marker_gitdir is None or not marker_gitdir_is_writable(marker_gitdir)
         ):
             # Nothing to compose a clear line against, OR the marker
@@ -1021,7 +1036,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             destination_owner = workspace_key
 
         raw_target = file_path if file_path != target_repo else ""
-        if blocked:
+        if blocked and not denies:
             message = render_out_of_repo_refusal(
                 target_repo,
                 session_repo,
@@ -1083,7 +1098,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
             return None
 
         return apply_cross_repo_level(
-            "bump-out-of-repo-tool-write",
+            "bump-out-of-repo-tool-write" if denies else "bump-outside-repo-write",
             {
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",

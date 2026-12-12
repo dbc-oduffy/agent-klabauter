@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
@@ -73,3 +74,29 @@ def test_dispatch_emit_reply_carries_the_verdict_beside_the_receipt_path(tmp_pat
     assert reply["receipt_verdict"]["verdict"] == "MATCH"
     assert reply["receipt_verdict"]["sha256"] == reply["sha256"]
     assert reply["receipt_verdict"]["path"].endswith("emitted.mjs")
+    assert reply["receipt_verdict"]["path"] == Path(reply["path"]).as_posix()
+
+
+def test_every_verdict_names_an_absolute_script_path_even_for_a_relative_or_missing_script(tmp_path, monkeypatch):
+    script = _script(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    for target, expected in ((Path(script.name), "MATCH"), (Path("gone.workflow.mjs"), "MISSING")):
+        verdict = verify_fire_receipt(target)
+        assert verdict["verdict"] == expected
+        assert verdict["path"] == (tmp_path / target.name).as_posix()
+        assert Path(verdict["path"]).is_absolute()
+
+
+def test_a_reemit_with_a_repo_relative_output_path_still_carries_an_absolute_matching_verdict_path(tmp_path, monkeypatch):
+    for var in SESSION_ENV_PRECEDENCE:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
+    plan_path = _write_fixture_plan(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    reply = _dispatch_emit({"plan_path": str(plan_path), "output_path": "rel/again.mjs"}, tmp_path)
+    verdict = reply["receipt_verdict"]
+    assert verdict["verdict"] == "MATCH"
+    assert verdict["path"] and Path(verdict["path"]).is_absolute()
+    assert Path(verdict["path"]).name == "again.mjs"
+    assert Path(verdict["path"]).read_bytes() and Path(verdict["path"]).exists()

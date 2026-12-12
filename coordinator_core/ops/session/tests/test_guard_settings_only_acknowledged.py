@@ -63,13 +63,14 @@ def test_unacknowledged_settings_only_still_raises(tmp_path: Path, monkeypatch: 
     config_dir, only = _fixture(tmp_path, monkeypatch)
     report = gsi.detect_hook_delivery_duplication(config_dir)
     assert report.settings_only_scripts == [str(only.resolve())]
-    assert "declared ONLY in settings.json" in gsi.evaluate_hook_delivery_duplication(config_dir)
+    assert "declared ONLY in settings.json" in gsi.format_hook_delivery_banner(report)
 
 
 def test_allowlisted_basename_is_exempt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     config_dir, _ = _fixture(tmp_path, monkeypatch, ack="other.py\nnudge.py")
-    assert gsi.detect_hook_delivery_duplication(config_dir).settings_only_scripts == []
-    assert "declared ONLY in settings.json" not in gsi.evaluate_hook_delivery_duplication(config_dir)
+    report = gsi.detect_hook_delivery_duplication(config_dir)
+    assert report.settings_only_scripts == []
+    assert "declared ONLY in settings.json" not in gsi.format_hook_delivery_banner(report)
 
 
 def test_allowlist_does_not_exempt_a_different_basename(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

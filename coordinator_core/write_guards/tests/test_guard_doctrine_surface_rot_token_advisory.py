@@ -23,7 +23,7 @@ def _make_repo(root) -> None:
 
 @pytest.fixture(autouse=True)
 def _sentinel_open(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(guard, "sentinel_present", lambda cwd: True)
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): True)
 
 
 def _no_gate(monkeypatch) -> None:

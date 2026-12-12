@@ -140,31 +140,7 @@ def _with_reader(root: Path) -> None:
     )
 
 
-def test_a_preminted_run_holding_its_own_reader_starts_in_this_call(repo):
-    _with_reader(repo)
-    env = mod._premint_deferred_envelope(repo, {"ask": "build the thing", "session_id": SESSION}, RUN_ID)
-    assert _decision(env) == "allow", env
-    updated = env["hookSpecificOutput"]["updatedInput"]
-    assert updated["scriptPath"] == str(repo / RUN_REL) and updated["args"]["repoRoot"] == repo.as_posix()
-    assert not list((repo / "scratch" / "warp").glob("defer-*.workflow.mjs"))  # no script returning start_handoff
 
 
-def test_a_preminted_run_with_no_reader_still_rides_the_deferred_emit(repo):
-    _mint(repo, script=True)
-    (repo / RUN_REL).write_text("export const meta = {}\nreturn { stage: 'done', args };\n", encoding="utf-8")
-    env = mod._premint_deferred_envelope(repo, {"ask": "build the thing", "session_id": SESSION}, RUN_ID)
-    assert Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]).name.startswith("defer-")
-
-    fresh = "ask-20261102T200007-dddddd"  # no script on disk: nothing is read before the answer
-    env = mod._premint_deferred_envelope(repo, {"ask": "build the thing", "session_id": SESSION}, fresh)
-    assert Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]).name.startswith("defer-")
 
 
-def test_the_reply_that_rides_a_start_script_says_a_reader_run_returns_start_handoff(repo):
-    _mint(repo, script=False)  # minted, no script on disk: the start script is the only way to start it
-    env = mod._minted_start_envelope(repo, [RUN_ID], time.monotonic() + 1.0)
-    assert _decision(env) == "allow", env
-    reason = env["hookSpecificOutput"]["permissionDecisionReason"]
-    context = env["hookSpecificOutput"]["additionalContext"]
-    assert "start_handoff" in context and "Workflow({scriptPath: script_path, args: fire_args})" in context
-    assert RUN_ID in context or RUN_ID in reason

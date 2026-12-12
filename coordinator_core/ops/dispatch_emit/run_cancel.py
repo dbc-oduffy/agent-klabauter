@@ -27,6 +27,9 @@ _PARAMS = (
 )
 
 _DEFAULT_DETAIL = "cancelled by workflow.cancel; fire the sizing fresh"
+_UNBOUND_DETAIL = (
+    "cancelled by workflow.cancel; the run is bound to no sizing, so no refire resumes it"
+)
 
 
 def cancelled_refusal(record_dir: Path) -> Optional[str]:
@@ -49,10 +52,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "workflow.cancel": params `run_id` (str, required), `reason` (str, optional).
 
     Marks the live run cancelled in `state/warp/<run_id>/halted.json` (`halted: "cancelled"`, with a
-    `next_action`), then drops it from the live-run index and releases its claims. Replies
-    `{ok, run_id, halted, sizing, already_cancelled, stopped, released}`, plus `fire_still_running`
+    `next_action` when the run is bound to a sizing), then drops it from the live-run index and
+    releases its claims. Replies `{ok, run_id, halted, sizing, already_cancelled, stopped, released}`, plus `fire_still_running`
     (pids) with `released=false` when a verified fire process survives the stop. A run with no record dir, one whose
-    marker is landed, closed or superseded, or one bound to no sizing replies `{"error": str}`;
+    marker is landed, closed or superseded replies `{"error": str}`. A run bound to no sizing is
+    cancelled the same way with `sizing: null` and a marker carrying no refire `next_action`;
     cancelling an already-cancelled run is an ok that changes nothing but the index.
     """
     if repo_root is None:
@@ -77,9 +81,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     sizing_rel = halted_run.bound_sizing_rel(root, run_id)
     if status == halted_run.STATUS_HALTED and (marker or {}).get("halted") == CANCELLED:
         return _release(root, run_id, sizing_rel, already_cancelled=True)
-    if sizing_rel is None:
-        return {"error": f"workflow.cancel: run {run_id} is bound to no sizing, so a fresh fire could not bind it"}
-    detail = (params.get("reason") or "").strip() or _DEFAULT_DETAIL
+    detail = (params.get("reason") or "").strip() or (_DEFAULT_DETAIL if sizing_rel else _UNBOUND_DETAIL)
     prior = marker or {}
     halted_run.write_halt_marker(
         record_dir,
@@ -89,7 +91,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         run_base_sha=prior.get(halted_run.HALT_RUN_BASE_FIELD),
         held_rows=prior.get(halted_run.HALT_HELD_ROWS_FIELD),
         reason=detail,
-        next_action=refire_next_action_for(CANCELLED, run_id=run_id, sizing_rel=sizing_rel, detail=detail),
+        next_action=(
+            None if sizing_rel is None
+            else refire_next_action_for(CANCELLED, run_id=run_id, sizing_rel=sizing_rel, detail=detail)
+        ),
     )
     return _release(root, run_id, sizing_rel, already_cancelled=False)
 

@@ -251,6 +251,8 @@ Negative-spec:
 """
 from __future__ import annotations
 
+from coordinator_core.timestamps import with_age as _with_age
+
 import copy
 import importlib.util
 import inspect
@@ -2996,7 +2998,7 @@ def _compute_review_receipt_gate(
             blocks=True,
             detail=(
                 f"review sidecar(s) for session {sid!r} were swept by {sweepers} "
-                f"at {swept_at}: {paths} — a swept review is not credited as "
+                f"at {_with_age(swept_at)}: {paths} — a swept review is not credited as "
                 "a run; re-dispatch a reviewer (CLOSE_RECEIPT_REVIEWERS)"
             ),
         )

@@ -41,9 +41,10 @@ def _run(repo: Path, source: str) -> str:
 def test_halted_run_is_surfaced_with_its_resume_command_on_every_source(repo, source) -> None:
     _halt(repo)
     ctx = _run(repo, source)
-    assert "PAUSED RUNS" in ctx
-    assert RUN in ctx
-    assert halt_pauses.resume_command_for(RUN) in ctx
+    assert "PAUSED RUNS: 1 open" in ctx
+    assert halt_pauses.PAUSED_RUNS_OP in ctx
+    assert RUN not in ctx and halt_pauses.resume_command_for(RUN) not in ctx
+    assert len(ctx.removeprefix("[coordinator] ").encode("utf-8")) <= 300
 
 
 def test_nothing_surfaced_when_no_pause_is_open(repo) -> None:
@@ -60,8 +61,8 @@ def test_resumed_run_drops_out(repo) -> None:
 def test_publish_swap_pause_is_surfaced_in_the_same_block(repo) -> None:
     warm_paused.write_paused(repo, run_id="wf-swap1", script_path="/x/s.mjs", args={})
     ctx = _run(repo, "startup")
-    assert "PAUSED RUNS" in ctx
-    assert "wf-swap1 [publish-swap]" in ctx
+    assert "PAUSED RUNS: 1 open" in ctx
+    assert "wf-swap1" not in ctx
     warm_paused.mark_resumed(repo, "wf-swap1")
     assert _run(repo, "startup") == ""
 
@@ -69,7 +70,7 @@ def test_publish_swap_pause_is_surfaced_in_the_same_block(repo) -> None:
 def test_unreadable_marker_still_surfaces(repo) -> None:
     rd = _halt(repo)
     (rd / halted_run.HALTED_FILE).write_text("{not json", encoding="utf-8")
-    assert halt_pauses.UNREADABLE_KIND in _run(repo, "resume")
+    assert "PAUSED RUNS: 1 open" in _run(repo, "resume")
 
 
 def test_failing_pause_read_does_not_break_the_other_legs(repo, monkeypatch) -> None:
@@ -78,7 +79,7 @@ def test_failing_pause_read_does_not_break_the_other_legs(repo, monkeypatch) -> 
 
     monkeypatch.setattr(halt_pauses, "open_pauses", boom)
     out = _run(repo, "startup")
-    assert "PAUSED RUNS: listing failed (halted runs: RuntimeError: x)" in out
+    assert "PAUSED RUNS: 0 open; listing failed for a source" in out
     json.dumps(out)
 
 

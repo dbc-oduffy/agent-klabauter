@@ -798,7 +798,8 @@ def test_default_cpu_budget_is_physical_minus_reserve_floor_one(monkeypatch: pyt
     monkeypatch.undo()  # drop the autouse roomy budget
     monkeypatch.delenv(host._CORE_RESERVE_ENV, raising=False)
     monkeypatch.setattr(host, "physical_cores", lambda: 24)
-    assert host.default_cpu_budget() == 24 - host.CONTROL_PLANE_CORE_RESERVE
+    assert host.CONTROL_PLANE_CORE_RESERVE == 1
+    assert host.default_cpu_budget() == 23
     monkeypatch.setenv(host._CORE_RESERVE_ENV, "6")
     assert host.default_cpu_budget() == 18
     monkeypatch.setattr(host, "physical_cores", lambda: 1)
@@ -892,3 +893,90 @@ def test_register_command_create_time_override_is_stamped(tmp_path) -> None:
     adm = tmp_path / "adm.jsonl"
     host.register_command(adm, "k", 7, 2.0, create_time_fn=lambda p: 1.0, create_time=555.0)
     assert json.loads(adm.read_text().splitlines()[0])["create_time"] == 555.0
+
+
+def _aged_kw(age_s: float, base: float = 1000.0):
+    return dict(rss_fn=lambda p: 0.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe",
+                create_time_fn=lambda p: base - 10.0, now_fn=lambda: base + age_s)
+
+
+def _ledger_row(adm: Path, ts, pid: int = 5, peak_mb: int = 60 * 1024, **extra) -> None:
+    import json
+
+    row = {"phase": "START", "session_id": "s", "run": f"k:{pid}", "pids": [pid],
+           "declared_peak_mb": peak_mb, "create_time": 990.0, "command": "python.exe", **extra}
+    if ts is not None:
+        row["ts"] = ts
+    adm.write_text(json.dumps(row) + "\n", encoding="utf-8")
+
+
+def test_aged_live_reservation_does_not_zero_admission(tmp_path: Path) -> None:
+    adm = tmp_path / "admission.jsonl"
+    _ledger_row(adm, 1000.0)
+    status = host.MemoryStatus(60 * GIB, 128 * GIB, 0, 400 * GIB)
+    kw = _aged_kw(3600.0)
+    assert host.reserved_bytes(adm, **kw) == 60 * GIB
+    assert host.decision_reserved_bytes(adm, **kw) == 0
+    verdict, reserved = host.admit_and_register(adm, "new", 9, 1.0, status, **kw)
+    assert reserved == 0 and verdict.admit
+
+
+def test_young_live_reservation_still_subtracts(tmp_path: Path) -> None:
+    adm = tmp_path / "admission.jsonl"
+    _ledger_row(adm, 1000.0)
+    assert host.decision_reserved_bytes(adm, **_aged_kw(600.0)) == 60 * GIB
+    assert host.decision_reserved_bytes(adm, **_aged_kw(601.0)) == 0
+    status = host.MemoryStatus(60 * GIB, 128 * GIB, 0, 400 * GIB)
+    verdict, reserved = host.admit_and_register(adm, "new", 9, 1.0, status, **_aged_kw(60.0))
+    assert reserved == 60 * GIB and not verdict.admit
+
+
+@pytest.mark.parametrize("ts", [None, "soon", True])
+def test_missing_or_non_numeric_ts_counts_toward_admission(tmp_path: Path, ts) -> None:
+    adm = tmp_path / "admission.jsonl"
+    _ledger_row(adm, ts)
+    assert host.decision_reserved_bytes(adm, **_aged_kw(60.0)) == 60 * GIB
+
+
+def test_slot_grant_counts_regardless_of_age(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, expires=500.0 + 200 * 60)
+    assert host.decision_reserved_bytes(adm, now_fn=lambda: 500.0 + 3 * 3600) == 19 * GIB
+
+
+def test_credit_own_path_ignores_aged_foreign_reservation(tmp_path: Path) -> None:
+    adm = tmp_path / "admission.jsonl"
+    _ledger_row(adm, 1000.0)
+    status = host.MemoryStatus(60 * GIB, 128 * GIB, 0, 400 * GIB)
+    verdict, reserved = host.admit_and_register(adm, "new", 9, 1.0, status, credit_own=True, **_aged_kw(3600.0))
+    assert reserved == 0 and verdict.admit
+
+
+def test_parent_pool_credit_is_zero_when_parent_row_aged_out(tmp_path: Path) -> None:
+    import json
+
+    adm = tmp_path / "admission.jsonl"
+    base = {"phase": "START", "create_time": 990.0, "command": "python.exe"}
+    parent = {**base, "session_id": "p", "run": "pp", "pids": [500], "declared_peak_mb": 8192, "ts": 1000.0}
+    other = {**base, "session_id": "o", "run": "oo", "pids": [7], "declared_peak_mb": 10240, "ts": 4500.0}
+    adm.write_text("".join(json.dumps(r) + "\n" for r in (parent, other)), encoding="utf-8")
+    status = host.MemoryStatus(60 * GIB, 128 * GIB, 0, 400 * GIB)
+    sel = lambda: {"kind": "parent-pool", "session_id": "c", "run": "cc", "pool_session_id": "p",  # noqa: E731
+                   "pool_run": "pp", "validate_parent_peak": lambda capacity: None}
+    _, reserved, info = host.admit_selected_reservation(adm, 4.0, status, sel, **_aged_kw(3600.0))
+    assert info["credited_bytes"] == 0 and reserved == 10 * GIB
+    _, young_reserved, young = host.admit_selected_reservation(adm, 4.0, status, sel, **_aged_kw(60.0))
+    assert young["credited_bytes"] == 4 * GIB and young_reserved == 14 * GIB
+
+
+def test_selected_reservation_aged_live_row_does_not_zero_admission(tmp_path: Path) -> None:
+    adm = tmp_path / "admission.jsonl"
+    _ledger_row(adm, 1000.0)
+    status = host.MemoryStatus(60 * GIB, 128 * GIB, 0, 400 * GIB)
+    sel = lambda: {"kind": "own-grant", "session_id": "g", "run": "r",  # noqa: E731
+                   "grant": {"grantee_session_id": "g", "run": "r", "issuer_session_id": "i", "declared_peak_mb": 1024}}
+    verdict, reserved, _ = host.admit_selected_reservation(adm, 1.0, status, sel, **_aged_kw(3600.0))
+    assert verdict.admit and reserved == 0
+    adm.write_text("", encoding="utf-8")
+    _ledger_row(adm, 1000.0)
+    young, young_reserved, _ = host.admit_selected_reservation(adm, 1.0, status, sel, **_aged_kw(60.0))
+    assert young_reserved == 60 * GIB and not young.admit

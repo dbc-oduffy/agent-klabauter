@@ -55,8 +55,11 @@ def _mint(root) -> None:
 def _fire(root, *, state="running", pid=None) -> None:
     registry = hub_for_common(root / ".git") / "workflow-fires"
     registry.mkdir(parents=True, exist_ok=True)
+    from coordinator_core.ops.workflow_fire.fire import _pid_birth
+
+    use = os.getpid() if pid is None else pid
     (registry / "f1.json").write_text(
-        json.dumps({"fire_id": "f1", "run_id": RUN, "state": state, "pid": os.getpid() if pid is None else pid}),
+        json.dumps({"fire_id": "f1", "run_id": RUN, "state": state, "pid": use, "pid_birth": _pid_birth(use)}),
         encoding="utf-8",
     )
 

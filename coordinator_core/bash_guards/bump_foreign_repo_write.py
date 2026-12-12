@@ -256,6 +256,7 @@ from coordinator_core.git.repo_root import show_toplevel as _show_toplevel
 from coordinator_core.session import machinery_paths
 from coordinator_core.trusted_root_guard import _settings_home_dir_from_env
 from coordinator_core.write_guards._case_fold_path import casefold_path
+from coordinator_core.write_guards._drive_root import _cwd_is_exempt_session
 
 _DASH_C_ATTACHED_RE = re.compile(r"^-C(.+)$")
 
@@ -793,10 +794,17 @@ def _git_invocation_is_write(subcommand: str, args: List[str]) -> bool:
         return True
 
 
-def _levelled_deny(guard_name: str, reason: str, **level_kwargs: Any) -> Any:
+_ADVISORY_LEVEL_NAME = "bump-foreign-repo-write-advisory"
+
+
+def _levelled_deny(
+    guard_name: str, reason: str, *, advisory: bool = False, **level_kwargs: Any
+) -> Any:
     """The deny record for ``reason``; a non-strict guard level returns the levelled envelope.
 
     The EM text is ``reason`` verbatim, so the EM render is the legacy envelope byte for byte.
+    ``advisory`` resolves the level under an unregistered name, so the deny becomes one
+    advisory line: the shape for a target that is not a denied cross-repo write.
     """
     from coordinator_core.guard_messages.alternative_record import (
         AdaptableOffer,
@@ -823,7 +831,9 @@ def _levelled_deny(guard_name: str, reason: str, **level_kwargs: Any) -> Any:
         ),
     )
     envelope = render(record, Audience.EM)
-    leveled = apply_cross_repo_level(guard_name, envelope, **level_kwargs)
+    leveled = apply_cross_repo_level(
+        _ADVISORY_LEVEL_NAME if advisory else guard_name, envelope, **level_kwargs
+    )
     return record if leveled == envelope else leveled
 
 
@@ -1863,9 +1873,17 @@ def _evaluate_foreign_repo_candidate(
             gem_refusal = False
 
     if not gem_refusal and bump_is_cleared(
-        marker_probe, session_id, git_root=session_root_for_marker, agent_id=agent_id
+        marker_probe,
+        session_id,
+        git_root=session_root_for_marker,
+        agent_id=agent_id,
+        cross_repo=True,
     ):
         return None
+
+    # The deny is for a foreign tracked repo on author mode only; a G-EM or
+    # general-work session, or author mode off, gets the advisory line.
+    denies = blocked and not _cwd_is_exempt_session(cwd)
 
     marker_gitdir = resolve_gitdir(marker_probe)
     if not blocked and (marker_gitdir is None or not marker_gitdir_is_writable(marker_gitdir)):
@@ -1998,6 +2016,7 @@ def _evaluate_foreign_repo_candidate(
     return _levelled_deny(
         "bump-foreign-repo-write",
         message,
+        advisory=not denies,
         gitdir=marker_gitdir or target_gitdir,
         session_id=effective_sid,
     )

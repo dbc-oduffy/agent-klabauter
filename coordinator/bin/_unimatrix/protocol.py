@@ -125,11 +125,18 @@ def _folder_hex_projection(row) -> str:
     return address if safe_alias(address) else ""
 
 
+def _process_key(row) -> str:
+    """Memo key `proc:<pid>@<cwd>` of the live process a session row belongs to, else "" (a resume keeps both)."""
+    pid, cwd = row.get("pid"), str(row.get("cwd") or "")
+    return f"proc:{pid}@{cwd}" if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 and cwd else ""
+
+
 def minted_name(row, memo=None) -> str:
     """The Unimatrix roster name of a session row: a Claude row's minted `<repo>-<id>`, any other row's own name.
 
     A Claude row with nameSource `derived` or absent keeps `name`. Any other nameSource (auto, user, a title) means
-    `name` is a display title: the answer is `memo[sessionId]` (the derived name seen earlier), else the
+    `name` is a display title: the answer is `memo[sessionId]` (the derived name seen earlier), else the same name
+    remembered for the row's live process (a resume brings a new sessionId in the same process), else the
     `<folder>-<4 hex of sessionId>` projection, else `name` when neither is available.
 
     invariant: the harness owns the registry `name` and this never writes it; the Unimatrix roster name of a
@@ -140,9 +147,10 @@ def minted_name(row, memo=None) -> str:
     name = name if isinstance(name, str) else ""
     if not _is_claude_row(row) or row.get("nameSource") in (None, "derived"):
         return name
-    remembered = memo.get(str(row.get("sessionId") or "")) if isinstance(memo, dict) else None
-    if isinstance(remembered, str) and safe_alias(remembered):
-        return remembered
+    for key in (str(row.get("sessionId") or ""), _process_key(row)):
+        remembered = memo.get(key) if isinstance(memo, dict) and key else None
+        if isinstance(remembered, str) and safe_alias(remembered):
+            return remembered
     return _folder_hex_projection(row) or name
 
 
@@ -183,10 +191,13 @@ def record_minted(state_dir, rows) -> dict:
         if not _is_claude_row(row) or row.get("nameSource") not in (None, "derived"):
             continue
         sid, name = row.get("sessionId"), row.get("name")
-        if isinstance(sid, str) and sid and isinstance(name, str) and safe_alias(name) and memo.get(sid) != name:
-            memo.pop(sid, None)
-            memo[sid] = name
-            changed = True
+        if not (isinstance(name, str) and safe_alias(name)):
+            continue
+        for key in (sid if isinstance(sid, str) else "", _process_key(row)):
+            if key and memo.get(key) != name:
+                memo.pop(key, None)
+                memo[key] = name
+                changed = True
     while len(memo) > MINTED_MEMO_MAX_ENTRIES:
         del memo[next(iter(memo))]
         changed = True

@@ -191,8 +191,7 @@ def identity_context(name, degraded=None) -> str:
     head = f"Your Unimatrix session name is {name}"
     if degraded:
         head += f" (raw routable address; registration degraded: {degraded})"
-    return (f"{head}. Other agents reach you with --to {name}. To message an agent: "
-            f"{send} --to <name> '<message>'. To list peers: {send} --list.")
+    return f"{head}. Send: {send} --to <name> '<message>' (--list lists peers)."
 
 
 def live_sender(env=None, *, parent_of=None) -> str | None:

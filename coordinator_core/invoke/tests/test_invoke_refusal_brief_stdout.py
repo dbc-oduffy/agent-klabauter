@@ -50,3 +50,47 @@ def test_run_scoped_refusal_writes_into_the_run_record_dir(tmp_path: Path) -> No
 def test_non_refusal_and_unparseable_stdout_pass_through(stdout: str, tmp_path: Path) -> None:
     assert cli._project_refusal_stdout(stdout, ["op"], str(tmp_path)) == stdout
     assert not (tmp_path / ".coordinator-local").exists()
+
+
+def test_enveloped_refusal_is_projected_and_full_envelope_persisted(tmp_path: Path) -> None:
+    reply = {"refused": "bad-request", "reason": "session_id is required " * 100}
+    stdout = json.dumps({"jsonrpc": "2.0", "id": 1, "result": reply})
+    brief = json.loads(cli._project_refusal_stdout(stdout, ["engine_ask.submit", "{}"], str(tmp_path)))
+    assert set(brief) == {"refused", "fact", "next", "record"}
+    assert refusal_brief.size(brief) < refusal_brief.CEILING_BYTES
+    assert (tmp_path / brief["record"]).read_text(encoding="utf-8") == stdout
+
+
+def test_enveloped_non_refusal_passes_through(tmp_path: Path) -> None:
+    stdout = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"ok": True, "refused": ["a"]}})
+    assert cli._project_refusal_stdout(stdout, ["op"], str(tmp_path)) == stdout
+
+
+def _run_main(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture, argv: list, stdout: str) -> str:
+    seen: list = []
+
+    def fake(a, cwd, **kw):
+        seen.append(list(a))
+        return stdout, "", 0
+
+    monkeypatch.setattr(cli, "_dispatch_argv", fake)
+    monkeypatch.setattr(cli.os, "_exit", lambda code: None)
+    monkeypatch.setattr(cli.sys, "argv", ["coordinator-invoke", *argv])
+    cli.main()
+    assert "--full-reply" not in seen[0]
+    return capsys.readouterr().out
+
+
+def test_main_projects_a_refusal_by_default(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    stdout = json.dumps({"refused": "bad-request", "reason": "x" * 3000})
+    out = _run_main(monkeypatch, capsys, ["engine_ask.submit", "{}"], stdout)
+    assert set(json.loads(out)) == {"refused", "fact", "next", "record"}
+    assert len(out.encode()) < refusal_brief.CEILING_BYTES
+
+
+def test_main_full_reply_flag_passes_a_refusal_through_byte_identical(monkeypatch, capsys, tmp_path) -> None:
+    monkeypatch.chdir(tmp_path)
+    stdout = json.dumps({"refused": "bad-request", "reason": "x" * 3000})
+    out = _run_main(monkeypatch, capsys, ["engine_ask.submit", "{}", "--full-reply"], stdout)
+    assert out == stdout

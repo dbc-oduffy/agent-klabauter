@@ -57,6 +57,9 @@ _SCHEMA_PATH = (
 )
 
 
+_SCHEMA_POINTER = "coordinator_core/frontmatter/schemas/sizing-object.schema.json"
+
+
 def _load_schema() -> Optional[dict]:
     try:
         return json.loads(_SCHEMA_PATH.read_text(encoding="utf-8"))
@@ -148,19 +151,17 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         if not errors:
             return None
 
-        parts = []
-        for err in errors:
-            field = err.get("field") or "(unknown)"
-            hint = f" (expected: {err['hint']})" if err.get("hint") else ""
-            parts.append(f"{field}: {err.get('error')}{hint}")
-        message = "; ".join(parts)
-
+        fields = [str(err.get("field") or "(unknown)") for err in errors]
+        others = fields[1:4]
+        extra = ""
+        if others:
+            hidden = len(fields) - 1 - len(others)
+            extra = "; also " + ", ".join(others) + (f" (+{hidden} more)" if hidden > 0 else "")
         note = operator_override_note(_OVERRIDE_ENV_VAR, payload=payload)
         reason = (
-            "[sizing-object schema] refused: "
-            f"{message}. Expected `pm_resolution` shape: "
-            "pm_resolution: {decided_on: <YYYY-MM-DD>, <question>: <answer>}."
-            + ("\n\n" + note if note else "")
+            f"[sizing-object schema] refused: {fields[0]}: {errors[0].get('error')}{extra}. "
+            f"Schema: {_SCHEMA_POINTER}."
+            + ("\n" + note if note else "")
         )
 
         return {

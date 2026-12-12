@@ -15,11 +15,15 @@ Axes:
   peer_hunk_gate.co_declared_peer_holds      every call of that function inside the op, summed
                                              (`attribution.calls` is the per-call split)
   peer_hunk_gate.sibling_spine               every `_sibling_spines` call inside the op, summed
+  reverify_park                              one `dispatch.land_run` driven to a mismatch, with a
+                                             spawn that launches nothing; `attribution` carries
+                                             `parked`, `queued_for_resume`, `leg_record_outcome`
   land_run.receipts                          the `land_run.receipts` mark to the next leg mark (also the
                                              `leg:land_run.receipts` row); `--claims N` scales its fixture
 
-`spine_parses` counts yaml loads of a sizing or a plan spine body. `--attribute` adds a cProfile
-top-20 per span to `attribution`.
+`spine_parses` counts yaml loads of a sizing or a plan spine body. The two `peer_hunk_gate` axes
+always carry a cProfile top-20 in `attribution.top_functions`. `--attribute` adds a cProfile
+top-20 per other span.
 
     python coordinator_core/benchmarks/land_run_leg_budget_profile.py [--siblings N] [--tracked N]
         [--chain N] [--claims N] [--json] [--attribute]
@@ -33,8 +37,19 @@ Rows then add one `leg:<name>` row per `land_deadline.check` leg name in the sou
 (`census_legs`) or reached: `process_time_ms`, `spawns` and `reads` run from that leg's check to the next
 check (summed over repeat calls); an unreached census leg is `attribution.not_reached`. `--attribute`
 then profiles per leg (cProfile top-20 in each leg row), not per `read_to_integrity` span.
+The same command appends the `reverify_park` row from a second `dispatch.land_run` on its own fixture.
 
     python coordinator_core/benchmarks/land_run_leg_budget_profile.py --live-siblings 6 [--json]
+
+`--script-read-bar [--cold-engine]` lands a 372559-byte ask-run script (the 1028da size) and stops at the
+`land_run.dirty_scan` mark. Two rows: `leg:land_run.script_read` (the `land_deadline` ledger: thread CPU
+`process_time_ms`, `child_cpu_ms` recorded and not added, spawns, one entry per attempt) and
+`land_run.script_read-span` (the whole span from the script_read check to the dirty_scan mark: this process
+plus descendants, with per-step, import and spawn-site attribution and one entry per attempt). A git argv
+spawned inside the span is remeasured once with `process_time.single_invocation_tree_process_time` and
+stored on the span as `git_callees`. `--cold-engine` runs the measured land in a fresh `sys.executable`
+child that has imported `land_run` and nothing the span imports function-locally; without it the land is
+warmed once first. `run_script_read_bar(workdir, cold=...)` is the same call for a test.
 
 `build_halted_shape_fixture(tmp_path, stack)` builds the d26504 landing shape (7 product `.py` under
 `coordinator_core/ops/dispatch_emit` plus a `docs/research` `.md`, peer-dirty paths alongside).
@@ -60,6 +75,7 @@ import shutil
 import subprocess
 import sys
 import time
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
@@ -89,6 +105,7 @@ from coordinator_core.benchmarks.land_run_slow_disk_profile import (  # noqa: E4
     _git,
     _call_land,
     _outcome,
+    _site_of,
     _write,
     build_land_fixture,
 )
@@ -100,13 +117,26 @@ WHOLE_OP = "dispatch.land_run"
 LEG_SCRIPT_READ = "land_run.script_read"
 LEG_INTEGRITY = "land_run.integrity"
 LEG_COMMIT = "land_run.commit"
+LEG_DIRTY_SCAN = "land_run.dirty_scan"  # the mark that closes the script_read span
 LEG_RECEIPTS = "land_run.receipts"  # a `land_deadline.mark`, not a `check`: `_install` meters both
+SCRIPT_READ_BAR_BYTES = 372559  # the emitted script of live record ask-20261211T163436-1028da
+SCRIPT_READ_BAR_MS = 200.0
+SCRIPT_READ_BAR_SPAWNS = 1
+AXIS_SCRIPT_READ_LEG = "leg:" + LEG_SCRIPT_READ
+AXIS_SCRIPT_READ_SPAN = "land_run.script_read-span"
+BAR_SIZING = "state/sizings/2026-12/script-read-bar.yaml"
+BAR_DLV = "dlv-script-read-bar-000000"
 AXIS_RECEIPTS = LEG_RECEIPTS
 FOREIGN_CLAIM_CLASSES = ("memo-claims", "plan-claims", "row-claims")
 CLAIM_BATON = "claim-baton.md"
 AXIS_READ_TO_INTEGRITY = "land_run.script_read-to-integrity"
 AXIS_HOLDS = "peer_hunk_gate.co_declared_peer_holds"
 AXIS_SPINE = "peer_hunk_gate.sibling_spine"
+AXIS_REVERIFY_PARK = "reverify_park"
+REVERIFY_REACH = "x/fixtures/data.json"
+REVERIFY_SEED = "t/x.py"
+PARK_TRACKED = 4
+PARK_CHAIN = 1
 SIZING_MARK = "sizing_profile_mark: 1"
 LEG_AXIS_PREFIX = "leg:"
 RESULT_MARK = "LEG-PROFILE-RESULT "
@@ -160,6 +190,7 @@ class AxisRow:
     spine_parses: int = 0
     attribution: dict = field(default_factory=dict)
     reads: int = 0
+    child_cpu_ms: float = 0.0
 
 
 def sibling_run_id(i: int) -> str:
@@ -221,7 +252,8 @@ def add_claims(root: Path, count: int) -> int:
 
 class SpineParseCounter:
     """Counts yaml loads whose text is a sizing (carries `SIZING_MARK`) or a plan spine body (a
-    list of `- id:` rows); a load of anything else is not counted."""
+    list of `- id:` rows, or one row's `writes:` fragment, which the wanted-bound spine read loads
+    per row); a load of anything else is not counted."""
 
     def __init__(self) -> None:
         self.sizing = 0
@@ -235,17 +267,23 @@ class SpineParseCounter:
         text = stream if isinstance(stream, str) else (stream.decode("utf-8", "replace") if isinstance(stream, bytes) else "")
         if SIZING_MARK in text:
             self.sizing += 1
-        elif text.lstrip().startswith("- id:"):
+        elif text.lstrip().startswith(("- id:", "writes:")):
             self.plan += 1
 
 
 class Profiler:
     """Marks at every `land_deadline.check`, per-call timing of the two gate functions, and counters."""
 
-    def __init__(self, attribute: bool, stop_before_commit: bool = False, per_leg: bool = False) -> None:
+    def __init__(self, attribute: bool, stop_before_commit: bool = False, per_leg: bool = False, stop_at: str = "") -> None:
         self.attribute = attribute
         self.stop_before_commit = stop_before_commit
         self.per_leg = per_leg
+        self.stop_at = stop_at
+        self.in_span = False
+        self.spawn_sites: dict = {}
+        self.git_cmds: list = []
+        self.own_marks: list = []
+        self.ledger_legs: list = []
         self.commit_leg_reached = False
         self.start_ms = 0.0
         self.meter = _ChildMeter()
@@ -280,6 +318,16 @@ class Profiler:
 
     def mark(self, leg: str) -> None:
         self.marks.append((leg, self.tree_ms(), self.spawns, _ReadCounter.count))
+        self.own_marks.append((leg, time.process_time() * 1000.0))
+        if leg == LEG_SCRIPT_READ:
+            self.in_span = True
+        elif leg == LEG_DIRTY_SCAN:
+            self.in_span = False
+            from coordinator_core.ops.dispatch_emit import land_deadline
+
+            self.ledger_legs = land_deadline.leg_costs()
+        if leg and leg == self.stop_at:
+            raise StopBeforeCommit(leg)
         if self.per_leg:
             self._profile_off()
             self._profile_on(LEG_AXIS_PREFIX + leg)
@@ -319,14 +367,22 @@ class Profiler:
         def wrapper(*a, **k):
             t0, s0, r0 = self.tree_ms(), self.spawns, _ReadCounter.count
             p0 = self.parses.total
-            nested = self._active is not None
-            if not nested:
-                self._profile_on(axis)
+            # invariant: one sys.setprofile slot. Suspend the open span so this axis keeps its own top-20.
+            outer = self._active
+            if outer is not None:
+                outer.disable()
+                self._active = None
+            prof = self.profiles.setdefault(axis, cProfile.Profile(time.process_time))
+            prof.enable()
+            self._active = prof
             try:
                 return fn(*a, **k)
             finally:
-                if not nested:
-                    self._profile_off()
+                prof.disable()
+                self._active = None
+                if outer is not None:
+                    outer.enable()
+                    self._active = outer
                 self.calls[axis].append(
                     {"process_time_ms": round(self.tree_ms() - t0, 3), "spawns": self.spawns - s0,
                      "spine_parses": self.parses.total - p0, "reads": _ReadCounter.count - r0}
@@ -395,8 +451,16 @@ def _install(profiler: Profiler) -> "Callable[[], None]":
             profiler.parses.see(stream)
         return real_load(stream, *a, **k)
 
-    def popen_init(self, *a, **k):
+    def popen_init(self, *a, **k) -> None:
         profiler.spawns += 1
+        if profiler.in_span:
+            argv = a[0] if a else k.get("args")
+            cmd = _git_command(argv)
+            sub = f" git {cmd[1]}" if cmd is not None and len(cmd) > 1 else ""
+            if cmd is not None:
+                profiler.git_cmds.append(cmd)
+            site = _site_of(traceback.extract_stack(limit=40)[:-1]) + sub
+            profiler.spawn_sites[site] = profiler.spawn_sites.get(site, 0) + 1
         return real_init(self, *a, **k)
 
     land_deadline.check = check
@@ -659,7 +723,107 @@ def run_live(workdir: Path, live: int, siblings: int, tracked: int, chain: int, 
         row.attribution["siblings"] = siblings
         row.attribution["live_siblings"] = live
     rows[0].attribution["live_sibling_outcomes"] = outcomes
+    rows.append(reverify_park_row(workdir / "park"))
     return rows
+
+
+def _no_launch_spawn(*_args, **_kwargs) -> bool:
+    """A spawn the reverify step treats as launched. It starts no child."""
+    return True
+
+
+def _halted_json_rels(root: Path) -> set:
+    found = set()
+    for dirpath, dirnames, filenames in os.walk(root):
+        if ".git" in dirnames:
+            dirnames.remove(".git")
+        if "halted.json" in filenames:
+            found.add(Path(dirpath, "halted.json").resolve().relative_to(root.resolve()).as_posix())
+    return found
+
+
+def _leg_outcome(root: Path, run_id: str) -> str | None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.land_leg_record import FILE_NAME
+
+    path = record_dir(root, run_id) / FILE_NAME
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    outcome = doc.get("outcome") if isinstance(doc, dict) else None
+    return outcome if isinstance(outcome, str) else None
+
+
+def reverify_park_replay(root: Path, base: str, *, spawn: Callable | None = None) -> dict:
+    """Drive `dispatch.land_run` at default params to a mismatch verdict.
+
+    `spawn` is the reverify launch (`reverify_park_probe.replay`'s shape). The default returns
+    success and starts nothing, so the step parks in-process. The reply's park fields and the
+    land-legs record's `outcome` are what the row reports. `halted_json_on_park` is whether this
+    call created a `halted.json` (the product park path, not a later warp commit stage).
+    """
+    from coordinator_core.benchmarks.land_run_slow_disk_profile import PATH_P, RUN_ID
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+    from coordinator_core.ops.dispatch_emit import land_resume, land_run
+    from coordinator_core.ops.dispatch_emit import measured_rev as mr
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    launch = spawn or _no_launch_spawn
+    measured = mr.measured_rev(RUN_ID, [PATH_P], repo_root=root)
+    record_path = measured_rev_record_path(root, RUN_ID)
+    record = json.loads(record_path.read_text(encoding="utf-8"))
+    record["reach_dirt"] = {REVERIFY_REACH: "0" * 40}
+    record_path.write_text(json.dumps(record), encoding="utf-8", newline="\n")
+    cov.write_verdict(
+        root, RUN_ID, {**measured, "blobs": {"x": "0" * 40}},
+        cov.OverlayVerdict("green", "stale", (REVERIFY_SEED,), argv=("pytest t/x.py",)),
+    )
+    real_reverify = cov.reverify_on_mismatch
+    real_queue = land_resume.queue_dir
+    queue = root / "land-resume"
+
+    def injected(root_, run, measured_, stale, **kw):
+        kw.setdefault("spawn", launch)
+        return real_reverify(root_, run, measured_, stale, **kw)
+
+    cov.reverify_on_mismatch = injected
+    land_resume.queue_dir = lambda root=None: queue
+    before = _halted_json_rels(root)
+    cpu0 = time.process_time()
+    try:
+        reply = _call_land(root, base)
+    finally:
+        cov.reverify_on_mismatch = real_reverify
+        land_resume.queue_dir = real_queue
+    elapsed_ms = round((time.process_time() - cpu0) * 1000.0, 3)
+    halted = reply.get("refused") == "halt-write-indeterminate" if isinstance(reply, dict) else False
+    created = sorted(_halted_json_rels(root) - before)
+    return {
+        "parked": bool(isinstance(reply, dict) and reply.get("parked") is True),
+        "queued_for_resume": bool(isinstance(reply, dict) and reply.get("queued_for_resume") is True),
+        "leg_record_outcome": _leg_outcome(root, RUN_ID),
+        "halted_json_on_park": bool(created),
+        "halted_json_paths": created,
+        "halt_write_indeterminate": halted,
+        "refused": reply.get("refused") if isinstance(reply, dict) else None,
+        "process_time_ms": elapsed_ms,
+        "error": (str(reply.get("error"))[:300] if isinstance(reply, dict) else str(reply)[:300]),
+    }
+
+
+def reverify_park_row(workdir: Path) -> AxisRow:
+    """The `reverify_park` axis: one mismatch `dispatch.land_run` on a fresh fixture under `workdir`."""
+    declare_benchmark_origin()
+    _bind_session()
+    with ExitStack() as stack:
+        root, base = build_land_fixture(workdir, mode="clean", tracked=PARK_TRACKED, chain=PARK_CHAIN, stack=stack)
+        stack.enter_context(_siblings_live())
+        fields = reverify_park_replay(root, base)
+    fields["excepted"] = True
+    return AxisRow(AXIS_REVERIFY_PARK, fields.pop("process_time_ms"), 0, 0, fields)
 
 
 def _result_stderr(procs: dict, tags: list) -> str:
@@ -881,6 +1045,422 @@ def run_real_record(run_id: str, source_root: Path, attribute: bool, halted_scal
     return rows
 
 
+#: (module, attribute) pairs wrapped inside the script_read span: each call's process time and spawns are one attribution row.
+STEP_TARGETS = (
+    ("coordinator_core.ops.dispatch_emit.commit_request", "parse_manifest_marker"),
+    ("coordinator_core.ops.dispatch_emit.commit_request", "parse_marker"),
+    ("coordinator_core.ops.dispatch_emit.commit_request", "plan_deliverable_id"),
+    ("coordinator_core.git.git_state", "head_branch"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_recovery_chunks"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_credit_absent_siblings"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_reconcile_prep"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_read_rel"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_close_kind"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_end_belt"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_ledger_gate"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_stamp_ancestry_gate"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_objective_gate"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_cited_sizing"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_stage_returns"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_grade"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_partial_chunks"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_credited_absent_chunks"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_read_credits"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_own_prefix_files"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "inherited_scope"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_widen_unguarded_breach"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_measured_record"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_run_record_paths"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_recorded_post_checkpoint"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_revise_widened_writes"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_stamp_usage"),
+    ("coordinator_core.ops.dispatch_emit.land_run", "_within_handoffs_home"),
+    ("coordinator_core.ops.dispatch_emit.review_floor", "floor_code_paths"),
+    ("coordinator_core.ops.dispatch_emit.review_floor", "verdict_count"),
+    ("coordinator_core.ops.dispatch_emit.upstream_behind", "check"),
+    ("coordinator_core.ops.dispatch_emit.run_artifacts", "candidate_paths"),
+    ("coordinator_core.ops.dispatch_emit.terminal_commit_ledger", "_ledger_departures"),
+    ("coordinator_core.ops.workflow_fire.finalizer", "review_owner"),
+    ("coordinator_core.ops.review_mint.wave_bookkeeping", "bookkeep_wave"),
+    ("coordinator_core.ops.review_mint.wave_bookkeeping", "landing_run_diff"),
+)
+
+
+class StepMeter:
+    """Wraps each `STEP_TARGETS` function so a call inside the script_read span records its process time
+    and spawns (inclusive; `nested` when another step was already open). A module not yet imported is
+    wrapped the moment `ImportMeter` sees it load, so a cold engine's first import stays a cold import."""
+
+    def __init__(self, prof: "Profiler") -> None:
+        self.prof = prof
+        self.rows: list = []
+        self.depth = 0
+        self.pending = list(STEP_TARGETS)
+        self.originals: list = []
+
+    def _wrap(self, label: str, fn: "Callable") -> "Callable":
+        prof = self.prof
+
+        def wrapper(*a, **k) -> object:
+            if not prof.in_span:
+                return fn(*a, **k)
+            t0, s0 = prof.tree_ms(), prof.spawns
+            nested = self.depth > 0
+            self.depth += 1
+            try:
+                return fn(*a, **k)
+            finally:
+                self.depth -= 1
+                self.rows.append({"step": label, "process_time_ms": round(prof.tree_ms() - t0, 3),
+                                  "spawns": prof.spawns - s0, "nested": nested})
+
+        wrapper.__wrapped__ = fn
+        return wrapper
+
+    def patch_loaded(self) -> None:
+        """Wrap every pending target whose module is in `sys.modules`."""
+        still = []
+        for mod_name, attr in self.pending:
+            mod = sys.modules.get(mod_name)
+            fn = getattr(mod, attr, None) if mod is not None else None
+            if fn is None or not callable(fn):
+                still.append((mod_name, attr))
+                continue
+            self.originals.append((mod, attr, fn))
+            setattr(mod, attr, self._wrap(f"{mod_name.rsplit('.', 1)[-1]}.{attr}", fn))
+        self.pending = still
+
+    def install(self) -> "Callable[[], None]":
+        self.patch_loaded()
+
+        def undo() -> None:
+            for mod, attr, fn in reversed(self.originals):
+                setattr(mod, attr, fn)
+
+        return undo
+
+    def table(self) -> list:
+        """One row per step name: calls, summed inclusive process ms and spawns, and the outermost-call
+        subtotal (`outer_ms`), sorted by `outer_ms` descending."""
+        by_step: dict = {}
+        for r in self.rows:
+            e = by_step.setdefault(r["step"], {"step": r["step"], "calls": 0, "process_time_ms": 0.0, "spawns": 0, "outer_ms": 0.0, "outer_spawns": 0})
+            e["calls"] += 1
+            e["process_time_ms"] = round(e["process_time_ms"] + r["process_time_ms"], 3)
+            e["spawns"] += r["spawns"]
+            if not r["nested"]:
+                e["outer_ms"] = round(e["outer_ms"] + r["process_time_ms"], 3)
+                e["outer_spawns"] += r["spawns"]
+        return sorted(by_step.values(), key=lambda e: -e["outer_ms"])
+
+    def outer_totals(self) -> tuple:
+        """`(process_ms, spawns)` of the outermost step calls: what the steps explain of the span."""
+        outer = [r for r in self.rows if not r["nested"]]
+        return round(sum(r["process_time_ms"] for r in outer), 3), sum(r["spawns"] for r in outer)
+
+
+class ImportMeter:
+    """Times each outermost `import` inside the span that loaded a module (a cold load); warm imports cost nothing recorded."""
+
+    def __init__(self, prof: "Profiler", steps: StepMeter) -> None:
+        self.prof = prof
+        self.steps = steps
+        self.rows: list = []
+        self.depth = 0
+        self.real = None
+
+    def _imp(self, name, *a, **k) -> object:
+        if not self.prof.in_span or self.depth:
+            try:
+                return self.real(name, *a, **k)
+            finally:
+                if self.steps.pending:
+                    self.steps.patch_loaded()
+        before, t0 = len(sys.modules), time.process_time()
+        self.depth += 1
+        try:
+            return self.real(name, *a, **k)
+        finally:
+            self.depth -= 1
+            if len(sys.modules) > before:
+                self.rows.append({"module": name, "process_time_ms": round((time.process_time() - t0) * 1000.0, 3),
+                                  "new_modules": len(sys.modules) - before})
+            if self.steps.pending:
+                self.steps.patch_loaded()
+
+    def install(self) -> "Callable[[], None]":
+        import builtins
+
+        self.real = builtins.__import__
+        builtins.__import__ = self._imp
+
+        def undo() -> None:
+            builtins.__import__ = self.real
+
+        return undo
+
+    def summary(self) -> dict:
+        top = sorted(self.rows, key=lambda r: -r["process_time_ms"])[:12]
+        return {"cold_imports": len(self.rows), "process_time_ms": round(sum(r["process_time_ms"] for r in self.rows), 3),
+                "new_modules": sum(r["new_modules"] for r in self.rows), "top": top}
+
+
+def _git_command(argv: object) -> list | None:
+    """The argv when it is a git executable, else None."""
+    if isinstance(argv, (list, tuple)) and argv:
+        head = str(argv[0]).replace("\\", "/").rsplit("/", 1)[-1].lower()
+        if head in ("git", "git.exe"):
+            return [str(part) for part in argv]
+    return None
+
+
+def _git_tree_costs(root: Path, cmds: list) -> list:
+    """One `single_invocation_tree_process_time` per distinct git argv, cwd `root`."""
+    from coordinator_core.benchmarks.process_time import single_invocation_tree_process_time
+
+    out, seen = [], set()
+    for cmd in cmds:
+        key = tuple(cmd)
+        if key in seen:
+            continue
+        seen.add(key)
+        try:
+            measured = single_invocation_tree_process_time(list(cmd), cwd=str(root))
+        except OSError as exc:
+            out.append({"argv": list(cmd), "process_time_ms": None, "error": str(exc)})
+            continue
+        out.append({
+            "argv": list(cmd),
+            "process_time_ms": measured["process_time_ms"],
+            "procs": measured["procs"],
+            "rc": measured["rc"],
+        })
+    return out
+
+
+def bar_script_text(manifest_rel: str, size: int = SCRIPT_READ_BAR_BYTES) -> str:
+    """An emitted-shape workflow script of exactly `size` bytes (ASCII): a header, the ask-run manifest
+    marker naming `manifest_rel`, then agent-call lines and one closing comment line that makes up the remainder."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER
+
+    head = f"// emitted\n{ASK_MANIFEST_MARKER}{manifest_rel}\n"
+    lines = [head]
+    need = size - len(head)
+    i = 0
+    while True:
+        line = f"  const out{i:06d} = await agent('row C{i % 97}', {{ model: 'sonnet', brief: 'scratch/warp/run/briefs/C{i % 97}.md', tag: 'step-{i:06d}' }});\n"
+        left = need - len(line)
+        if left < 0 or 0 < left < 3:
+            break
+        lines.append(line)
+        need = left
+        i += 1
+    if need >= 3:
+        lines.append("//" + "p" * (need - 3) + "\n")
+    return "".join(lines)
+
+
+def build_script_read_bar_fixture(tmp_path: Path, stack: ExitStack) -> dict:
+    """The 1028da landing shape up to the `land_run.dirty_scan` mark: a clean checkpointed landing plus an
+    ask run (record dir with manifest, run.json and bound requirements ledger; marker file under
+    `scratch/warp`; a `SCRIPT_READ_BAR_BYTES` script naming the manifest) and a review-bearing
+    `inline_review`, so the span is reached and not refused `unreviewed`.
+    Returns `{root, base, run_id, script, params}`."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, StageManifest
+    from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+    from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
+
+    root, base = build_land_fixture(tmp_path, mode="clean", tracked=20, chain=3, stack=stack)
+    for key, value in (("branch.main.remote", "origin"), ("branch.main.merge", "refs/heads/main"), ("remote.origin.url", str(tmp_path / "clean"))):
+        _git(["config", key, value], root)
+    _git(["update-ref", "refs/remotes/origin/main", base], root)  # HEAD is ahead of its upstream, as a live landing's is
+    run_id = f"ask-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-1028da"
+    manifest_rel = f"{RECORD_DIR_ROOT}/{run_id}/manifest.json"
+    marker_rel = f"{RUN_DIR_ROOT}/{run_id}/commit-request.txt"
+    request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t", paths=(PATH_P,)),), plan_path=PLAN)
+    _write(root, marker_rel, render_marker(request) + "\n")
+    manifest = StageManifest(run_dir=f"{RUN_DIR_ROOT}/{run_id}", rows=(), review_declared_paths=(), marker_path=marker_rel)
+    _write(root, manifest_rel, json.dumps(manifest.to_json()))
+    _write(
+        root, BAR_SIZING,
+        "schema: sizing-object\nintent: Script-read bar fixture, verbatim.\nestimate:\n  tshirt: S\n  provisional: true\n"
+        "route: spec-dispatch\ndetents: []\nfork: null\nxl_exit: null\nstatus: routed\n"
+        "premise:\n  provenance: read\n  evidence: fixture\npm_verbatims:\n- turn: 1\n  text: ship p.py\n",
+    )
+    rl.start(root, run_id, all_of_pm_ask=False)
+    rl.bind(root, run_id, BAR_SIZING)
+    text = bar_script_text(manifest_rel)
+    _write(root, SCRIPT, text)
+    review = {**reviewed(), "prep": {"run_base_sha": base}}
+    params = {
+        "script_path": SCRIPT, "incomplete_chunks": [], "inline_review": review, "session_id": SELF,
+        "run_id": run_id, "run_base_sha": base,
+        "ledger_verdict": {"items": [{"id": "R1", "status": "met", "met_by": PATH_P, "wired": True}]},
+    }
+    return {"root": root, "base": base, "run_id": run_id, "script": SCRIPT, "params": params}
+
+
+def _spans(prof: Profiler) -> list:
+    """Each `script_read` mark to the next `dirty_scan` mark, per attempt: tree ms, own-process ms, spawns."""
+    out, opened = [], None
+    for (leg, ms, spawns, _r), (_leg, own) in zip(prof.marks, prof.own_marks):
+        if leg == LEG_SCRIPT_READ:
+            opened = (ms, own, spawns)
+        elif leg == LEG_DIRTY_SCAN and opened is not None:
+            out.append({"process_time_ms": round(ms - opened[0], 3), "child_cpu_ms": round(max(0.0, (ms - opened[0]) - (own - opened[1])), 3),
+                        "spawns": spawns - opened[2]})
+            opened = None
+    return out
+
+
+def _script_micro(root: Path, script_rel: str) -> dict:
+    """Process ms of the standalone reads the span's text scans do: the read itself (outside the leg), one
+    `parse_manifest_marker`, and the `splitlines` + `startswith` pass."""
+    from coordinator_core.ops.dispatch_emit.commit_request import MARKER_PREFIX, parse_manifest_marker
+
+    t0 = time.process_time()
+    text = (root / script_rel).read_text(encoding="utf-8")
+    t1 = time.process_time()
+    parse_manifest_marker(text)
+    t2 = time.process_time()
+    any(ln.startswith(MARKER_PREFIX) for ln in text.splitlines())
+    t3 = time.process_time()
+    return {"script_bytes": len(text.encode("utf-8")), "read_text_ms": round((t1 - t0) * 1000.0, 3),
+            "parse_manifest_marker_ms": round((t2 - t1) * 1000.0, 3), "splitlines_scan_ms": round((t3 - t2) * 1000.0, 3)}
+
+
+def _land_to_dirty_scan(root: Path, params: dict) -> tuple:
+    """One `land_run._handler` over `params`, stopped at the `land_run.dirty_scan` mark. Returns
+    `(profiler, steps, imports, result_or_none, error)`."""
+    from unittest import mock
+
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    prof = Profiler(False, stop_at=LEG_DIRTY_SCAN)
+    steps = StepMeter(prof)
+    imports = ImportMeter(prof, steps)
+    undo = _install(prof)
+    undo_steps = steps.install()
+    undo_imports = imports.install()
+    result, error = None, ""
+    prof.meter.start()
+    prof.start_ms = prof.tree_ms()
+    arm_read_counter()
+    try:
+        with mock.patch.object(land_run, "_launch_close_job", lambda *a, **k: True):
+            result = land_run._handler(dict(params), repo_root=root / ".git")
+    except StopBeforeCommit:
+        error = ""
+    except BaseException as exc:  # noqa: BLE001 -- a raised op is a row, not a crash of the harness
+        error = type(exc).__name__
+    finally:
+        disarm_read_counter()
+        undo_imports()
+        undo_steps()
+        undo()
+        prof.meter.stop_ms()
+    return prof, steps, imports, result, error
+
+
+def measure_script_read(root: Path, params: dict, *, engine: str, warmup: bool) -> list:
+    """The `leg:land_run.script_read` row (the land_deadline ledger) and the `land_run.script_read-span` row
+    (the whole span, with per-step, import, spawn-site and standalone-read attribution), landing once at
+    `dirty_scan`. `warmup` lands once first and discards it. Both rows say `reached` False when the landing
+    refused or raised before the span closed."""
+    if warmup:
+        _land_to_dirty_scan(root, params)
+    preloaded = len(sys.modules)
+    prof, steps, imports, result, error = _land_to_dirty_scan(root, params)
+    attempts = _spans(prof)
+    reached = bool(attempts)
+    worst = max(attempts, key=lambda a: a["process_time_ms"]) if attempts else {"process_time_ms": 0.0, "child_cpu_ms": 0.0, "spawns": 0}
+    script_legs = [e for e in prof.ledger_legs if e.get("leg") == LEG_SCRIPT_READ]
+    worst_leg = max(script_legs, key=lambda e: float(e.get("process_time_ms") or 0.0)) if script_legs else {}
+    leg_attempts = [
+        {"process_time_ms": float(e.get("process_time_ms") or 0.0), "child_cpu_ms": float(e.get("child_cpu_ms") or 0.0),
+         "spawns": int(e.get("spawns") or 0)}
+        for e in script_legs
+    ]
+    outcome = error and f"raised:{error}" or (_outcome(result) if result is not None else "stopped_at_dirty_scan")
+    outer_ms, outer_spawns = steps.outer_totals()
+    common = {"engine": engine, "reached": reached, "outcome": outcome, "preloaded_modules": preloaded,
+              "error": (result or {}).get("error", "") if isinstance(result, dict) else ""}
+    leg_row = AxisRow(
+        AXIS_SCRIPT_READ_LEG, float(worst_leg.get("process_time_ms", 0.0)), int(worst_leg.get("spawns", 0)), 0,
+        {**common, "source": "land_deadline.leg_costs", "bytes_read": worst_leg.get("bytes_read", 0),
+         "measured": bool(script_legs), "attempts": leg_attempts},
+        0, float(worst_leg.get("child_cpu_ms", 0.0)),
+    )
+    span_row = AxisRow(
+        AXIS_SCRIPT_READ_SPAN, worst["process_time_ms"], worst["spawns"], 0,
+        {**common, "attempts": attempts, "steps": steps.table(), "steps_outer_ms": outer_ms, "steps_outer_spawns": outer_spawns,
+         "unattributed_ms": round(worst["process_time_ms"] - outer_ms, 3), "imports": imports.summary(),
+         "spawn_sites": dict(sorted(prof.spawn_sites.items(), key=lambda kv: -kv[1])),
+         "git_callees": _git_tree_costs(root, prof.git_cmds),
+         "micro": _script_micro(root, params["script_path"]), "measured": reached},
+        0, 0.0,  # process_time_ms is already tree time; the descendants' share is in attempts[].child_cpu_ms
+    )
+    return [leg_row, span_row]
+
+
+def _bar_worker(root: Path, params_file: Path) -> int:
+    """The cold-engine child: the engine's own module (`land_run`) loaded, nothing the span imports function-locally, then one land."""
+    declare_benchmark_origin()
+    _bind_session()
+    from coordinator_core.ops.dispatch_emit import land_run  # noqa: F401
+
+    params = json.loads(params_file.read_text(encoding="utf-8"))
+    rows = measure_script_read(root, params, engine="cold", warmup=False)
+    print(RESULT_MARK + json.dumps([asdict(r) for r in rows]))
+    return 0
+
+
+def run_script_read_bar(workdir: Path, *, cold: bool) -> list:
+    """Build the 1028da-size fixture under `workdir` and measure the script_read leg and span: in a fresh
+    `sys.executable` child when `cold`, else in this process after one discarded warm-up landing."""
+    declare_benchmark_origin()
+    _bind_session()
+    with fixture_settings_home(workdir), ExitStack() as stack:
+        fx = build_script_read_bar_fixture(workdir, stack)
+        if not cold:
+            return measure_script_read(fx["root"], fx["params"], engine="warm", warmup=True)
+        params_file = workdir / "bar-params.json"
+        params_file.write_text(json.dumps(fx["params"]), encoding="utf-8")
+        proc = subprocess.run(
+            [sys.executable, str(Path(__file__).resolve()), "--bar-worker", "--worker-root", str(fx["root"]), "--worker-params", str(params_file)],
+            capture_output=True, text=True, timeout=WORKER_WAIT_SECS, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        for line in reversed(proc.stdout.splitlines()):
+            if line.startswith(RESULT_MARK):
+                return [AxisRow(**r) for r in json.loads(line[len(RESULT_MARK):])]
+        raise RuntimeError(f"cold-engine child rc={proc.returncode} printed no result: {proc.stderr.strip()[-600:]}")
+
+
+def bar_verdict(rows: list) -> list:
+    """Why the rows are over the bar: one line per breach of `SCRIPT_READ_BAR_MS` on `process_time_ms`
+    (child CPU is not added), `SCRIPT_READ_BAR_SPAWNS`, a git callee's tree CPU, or a span the landing
+    never closed. Empty when every row is inside. Each attempt is judged on its own, not summed."""
+    out = []
+    for r in rows:
+        if r.attribution.get("reached") is False:
+            out.append(f"{r.axis}: span not reached ({r.attribution.get('outcome')}: {r.attribution.get('error')})")
+            continue
+        if r.process_time_ms > SCRIPT_READ_BAR_MS:
+            out.append(f"{r.axis}: {r.process_time_ms:.1f}ms process_time_ms over {SCRIPT_READ_BAR_MS:.0f}ms")
+        if r.spawns > SCRIPT_READ_BAR_SPAWNS:
+            out.append(f"{r.axis}: {r.spawns} spawns over {SCRIPT_READ_BAR_SPAWNS}")
+        for i, a in enumerate(r.attribution.get("attempts", [])):
+            if a["process_time_ms"] > SCRIPT_READ_BAR_MS or a["spawns"] > SCRIPT_READ_BAR_SPAWNS:
+                out.append(f"{r.axis}: attempt {i} {a['process_time_ms']:.1f}ms {a['spawns']} spawns")
+        for callee in r.attribution.get("git_callees") or []:
+            ms = callee.get("process_time_ms")
+            shown = " ".join(str(part) for part in (callee.get("argv") or [])[:3])
+            if not isinstance(ms, (int, float)) or ms > SCRIPT_READ_BAR_MS:
+                out.append(f"{r.axis}: git {shown} tree {ms}ms over {SCRIPT_READ_BAR_MS:.0f}ms")
+    return out
+
+
 def render(rows: list) -> str:
     out = [f"{'axis':42} {'proc_ms':>9} {'spawns':>6} {'reads':>6} {'parses':>6}  note"]
     for r in rows:
@@ -895,6 +1475,14 @@ def render(rows: list) -> str:
     for r in rows:
         for leg in r.attribution.get("legs", []):
             out.append(f"  leg {leg['leg']:42} -> {leg['to']:40} {leg['process_time_ms']:9.1f}ms {leg['spawns']:4d} spawns {leg['reads']:5d} reads")
+    for r in rows:
+        for s in r.attribution.get("steps", []):
+            out.append(f"  [{r.axis}] step {s['step']:52} {s['outer_ms']:9.1f}ms outer {s['process_time_ms']:9.1f}ms incl {s['spawns']:3d} spawns {s['calls']:3d}x")
+        if "imports" in r.attribution:
+            imp = r.attribution["imports"]
+            out.append(f"  [{r.axis}] imports {imp['process_time_ms']:.1f}ms over {imp['cold_imports']} cold loads, {imp['new_modules']} modules; unattributed {r.attribution['unattributed_ms']:.1f}ms")
+        for site, n in r.attribution.get("spawn_sites", {}).items():
+            out.append(f"  [{r.axis}] spawn x{n} at {site}")
     for r in rows:
         for f in r.attribution.get("top_functions", []):
             out.append(f"  [{r.axis}] {f['cum_ms']:8.1f} cum {f['self_ms']:8.1f} self {f['calls']:6d}x {f['fn']}")
@@ -919,7 +1507,28 @@ def main(argv: list) -> int:
     ap.add_argument("--source-repo", default=str(_REPO), help="repo whose HEAD and run record --real-record clones")
     ap.add_argument("--halted-scale", type=int, default=1, metavar="K", help="with --real-record: multiply the clone's in-window halted runs K-fold")
     ap.add_argument("--cold-parse", action="store_true", help="with --real-record: skip seeding the parse-verdict cache (the landing parses every changed .py)")
+    ap.add_argument("--script-read-bar", action="store_true", help="land a 372559-byte ask-run script and report the script_read leg and its whole span against the 200ms/1-spawn bar")
+    ap.add_argument("--cold-engine", action="store_true", help="with --script-read-bar: measure in a fresh interpreter child (every function-local import paid)")
+    ap.add_argument("--bar-worker", action="store_true", help=argparse.SUPPRESS)
+    ap.add_argument("--worker-params", default=None, help=argparse.SUPPRESS)
     args = ap.parse_args(argv)
+    if args.bar_worker:
+        return _bar_worker(Path(args.worker_root), Path(args.worker_params))
+    if args.script_read_bar:
+        from coordinator_core.temp_layout import make_managed_temp_dir
+
+        workdir = make_managed_temp_dir(prefix="lrsr-") if args.dir is None else Path(args.dir)
+        try:
+            rows = run_script_read_bar(workdir, cold=args.cold_engine)
+        finally:
+            from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+
+            rmtree_or_raise(workdir, label="land-run-script-read-bar")
+        print(json.dumps([asdict(r) for r in rows], indent=1) if args.json else render(rows))
+        breaches = bar_verdict(rows)
+        for line in breaches:
+            print(f"OVER-BAR: {line}", file=sys.stderr)
+        return 1 if breaches else 0
     if args.worker:
         return _worker(args.worker, Path(args.worker_root), args.worker_base, Path(args.worker_sync), args.attribute)
     siblings = args.siblings if args.siblings is not None else (0 if args.live_siblings else DEFAULT_SIBLINGS)

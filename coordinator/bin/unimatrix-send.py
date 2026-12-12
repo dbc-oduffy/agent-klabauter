@@ -105,8 +105,15 @@ def _mirror_name(name, entries=None) -> str:
     `entries` is a prior `_session_entries()` snapshot; None reads the sessions dir now."""
     contract = _core_module("protocol")
     live = list(_session_entries() if entries is None else entries)
-    mirrors = [e for e in live
-               if any(e.get(f) for f in _MIRROR_FIELDS) or (e.get("unimatrixBox") and e.get("unimatrixFarName"))]
+
+    def _is_mirror(entry) -> bool:
+        return any(entry.get(f) for f in _MIRROR_FIELDS) or bool(entry.get("unimatrixBox") and entry.get("unimatrixFarName"))
+
+    # A live local session of this exact name is the delivery. A far mirror that
+    # also lists the bare name must not turn that send into a far-ack wait.
+    if any(e.get("name") == name and not _is_mirror(e) for e in live):
+        return ""
+    mirrors = [e for e in live if _is_mirror(e)]
     exact = next((e["name"] for e in mirrors if name in contract.mirror_addresses(e)), "")
     if exact:
         return exact
@@ -655,7 +662,7 @@ def _router_row_for(name, agents, entries, local) -> dict:
     protocol = _core_module("protocol")
     memo = _minted_memo()
     for entry in entries():
-        if entry.get("name") != name:
+        if entry.get("name") != name and protocol.minted_name(entry, memo) != name:  # an auto-titled EM is keyed by its minted name
             continue
         for known in (None, memo):
             hit = agents.get(protocol.agent_row(entry, local, known).get("name"))

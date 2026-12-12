@@ -124,7 +124,8 @@ def test_approval_is_looked_up_in_the_operands_repo(name, repo, tmp_path_factory
     elsewhere = tmp_path_factory.mktemp("elsewhere")
     (elsewhere / ".git").mkdir()
     (repo / ".git" / SENTINEL_BASENAME).write_text("")
-    cmd = f"rm {repo / name}"
+    # trap: shlex consumes `\`, so str(WindowsPath) no longer ends in the doctrine basename.
+    cmd = f"rm {(repo / name).as_posix()}"
     result = g.check(_payload(cmd, elsewhere), None)
     assert result is not None and "permissionDecision" not in result["hookSpecificOutput"]
     (repo / ".git" / SENTINEL_BASENAME).unlink()

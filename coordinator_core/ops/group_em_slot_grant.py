@@ -38,6 +38,9 @@ def _groupem_slot_grant(params: dict, repo_root: Optional[Path] = None) -> dict:
         declared_peak_mb (number) -- required for issue.
         note (str) -- required for issue.
         ttl_minutes (int, optional) -- issue only; defaults to the module default.
+        test_slot (bool, optional) -- issue only; default false leaves non-test slots unchanged.
+        headless (bool, optional) -- issue only; True declares a headless test slot.
+        render_reason (str, optional) -- issue only; required when test_slot is true and headless is not True.
 
     Returns:
         {"ok": True, "reason", "record"} or {"ok": False, "reason"} on refusal,
@@ -57,6 +60,9 @@ def _groupem_slot_grant(params: dict, repo_root: Optional[Path] = None) -> dict:
             kwargs = {}
             if "ttl_minutes" in p:
                 kwargs["ttl_minutes"] = p["ttl_minutes"]
+            for key in ("test_slot", "headless", "render_reason"):
+                if key in p:
+                    kwargs[key] = p[key]
             res = slot_grant.issue_slot_grant(
                 grantee, run, p.get("declared_peak_mb"), p.get("note", ""), **kwargs
             )

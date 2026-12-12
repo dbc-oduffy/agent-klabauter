@@ -81,11 +81,14 @@ def test_mirror_reconciliation_keeps_inflight_misroute_and_repairs_disk_state(tm
             inflight = route.misrouted
             entry[seen] = now
             assert (await r._sync_mirrors(request))["ok"]
+            assert writes == [] and path.stat().st_mtime_ns == before
+            assert route.entry[seen] == now and route.misrouted is inflight
+
             inflight.set()
             assert (await r._sync_mirrors(request))["ok"]
-            assert route.misrouted.is_set()
-            assert writes == [] and path.stat().st_mtime_ns == before
-            assert route.entry[seen] == now
+            route, = r.mirror_routes.values()
+            assert route.misrouted is not inflight and not route.misrouted.is_set()
+            inflight = route.misrouted
 
             for bad in ({**route.entry, seen: 1}, {**route.entry, "procStart": "wrong-owner"}, None):
                 if bad is None:

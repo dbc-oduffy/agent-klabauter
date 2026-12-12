@@ -22,18 +22,18 @@ def _em_section() -> str:
 def test_em_watches_a_submitted_run_to_exit_and_never_hand_does_it_in_parallel():
     em = _em_section()
     assert "coordinator-invoke workflow.fire_wait '{\"fire_id\": \"<fire_id>\"}'" in em
-    assert "workflow.fire_status" not in em
+    assert "Check `workflow.fire_status` on the same ID." in em
     assert "`state` is `exited`" in em
     assert "On timeout, keep watching that fire." in em
-    assert "Never work in parallel with a live run." in em
+    assert "never work in parallel with a live run." in em
 
 
 def test_explicit_pm_routing_precedes_the_live_run_and_xs_defaults():
     em = _em_section()
     override = em.index("An explicit PM direction overrides this routing")
     assert "use agents or to do it yourself instead of the engine, do so now" in em
-    default = em.index("Without one, never hand-do work while a run of the same ask is live")
-    revise = em.index("send any changes through `workflow.revise`", default)
+    default = em.index("Without one, follow any live run for the same ask")
+    revise = em.index("send changes through `workflow.revise`", default)
     assert override < default < revise < em.index("{SKILLS_ROOT}/../contract/xs-stop-rule.json")
 
 
@@ -64,15 +64,15 @@ def test_the_em_section_opens_with_the_worker_condition_before_any_em_rule():
 
 def test_halted_work_can_be_resumed_or_completed_with_verification_and_failure_reporting():
     flat = re.sub(r"\s+", " ", _em_section())
-    assert "report the failure and use `workflow.revise` or its `owed_next_action` to resume or refire" in flat
-    assert "do the work yourself: a halted run holds nothing" in flat
+    assert "report the failure and follow the authorized recovery from `workflow.revise` or `owed_next_action`" in flat
+    assert "a halted run holds nothing" in flat
     assert "Verify what you land and report the failure to the engine maintainer." in flat
     assert "reports what ran, what failed and the `owed_next_action` without ending on a question" in flat
 
 
 def test_repeated_halt_requires_verified_delivery_and_reporting_both_runs():
     flat = re.sub(r"\s+", " ", _em_section())
-    assert "If the revised run or refire also halts, do the work yourself, verify it and report both runs and what landed." in flat
+    assert "If the revised run or refire also halts, follow authorized recovery, verify it and report both runs and what landed." in flat
 
 
 def test_the_em_section_states_the_launchers_open_run_exit_code():
@@ -91,6 +91,5 @@ def test_the_em_section_applies_only_under_the_headless_em_token_or_an_interacti
 
 def test_confident_xs_states_the_bounds_and_does_not_send_the_model_to_open_them():
     em = _em_section()
-    assert "at most 2 files and 30 lines" in em
-    assert "Do not open that file, the sizing skill, or the EM wiki" in em
-    assert "not required before a confident XS edit" in em
+    assert "The XS scope limits are in `{SKILLS_ROOT}/../contract/xs-stop-rule.json`." in em
+    assert "new XS asks go through `engine_ask.submit`" in em

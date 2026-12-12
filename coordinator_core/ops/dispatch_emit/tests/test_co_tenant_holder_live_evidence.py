@@ -56,7 +56,9 @@ def _old_halt_marker(repo: Path, run_id: str = HOLDER) -> None:
 def _live_fire(repo: Path, run_id: str = HOLDER) -> None:
     registry = hub_for_common(repo / ".git") / "workflow-fires"
     registry.mkdir(parents=True, exist_ok=True)
-    record = {"run_id": run_id, "state": "running", "pid": os.getpid()}
+    from coordinator_core.ops.workflow_fire.fire import _pid_birth
+
+    record = {"run_id": run_id, "state": "running", "pid": os.getpid(), "pid_birth": _pid_birth(os.getpid())}
     (registry / "fire-live.json").write_text(json.dumps(record), encoding="utf-8")
 
 

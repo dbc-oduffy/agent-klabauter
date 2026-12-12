@@ -18,6 +18,9 @@ from coordinator_core.ops.dispatch_emit.clean_overlay_verify import EXPORT_INFRA
 
 __all__ = [
     "DEMOTE_RED_JS",
+    "EM_RECEIPT_PREFIX",
+    "em_receipt_credits",
+    "parse_em_receipt",
     "FLUSH_FAILURE_EXIT",
     "INFRA_STAGES",
     "TAIL_CHARS",
@@ -140,6 +143,9 @@ def _bounded_tail(result: Mapping[str, Any]) -> str:
     return f" -- {tail[-TAIL_CHARS:]}" if tail else ""
 
 
+_EM_DISCHARGE_HINT = ' (EM: append evidence "acceptance-receipt: exit=<n> command=<command>")'
+
+
 def demote_red(verdicts: list, results: list) -> list:
     """A copy of `verdicts` where every `met` item named in a red result's `register_rows` becomes
     `not_met` with `remaining: ["acceptance exit <n>: <command>"]`, ` -- <tail>` appended when the
@@ -167,7 +173,8 @@ def demote_red(verdicts: list, results: list) -> list:
             infra.append((regs, f"acceptance {stage} infra exit {code}: {result.get('command')}{_bounded_tail(result)}"))
             continue
         shown = "unreported" if code is None else str(code)
-        red.append((regs, f"acceptance exit {shown}: {result.get('command')}{_bounded_tail(result)}"))
+        hint = _EM_DISCHARGE_HINT if code is None else ""
+        red.append((regs, f"acceptance exit {shown}: {result.get('command')}{hint}{_bounded_tail(result)}"))
     out = []
     for item in verdicts:
         if isinstance(item, Mapping) and item.get("status") == "met":
@@ -190,7 +197,83 @@ def demote_red(verdicts: list, results: list) -> list:
     return out
 
 
+EM_RECEIPT_PREFIX = "acceptance-receipt:"
+_EM_RECEIPT_RE = re.compile(re.escape(EM_RECEIPT_PREFIX) + r"[ \t]*exit=(-?\d+)[ \t]+command=(\S.*)", re.DOTALL)
+
+
+def parse_em_receipt(text: Any) -> Optional[dict]:
+    """`{exit, command}` for the one-line `acceptance-receipt: exit=<n> command=<command verbatim>`
+    form; None for any other text (free-text evidence is never a receipt)."""
+    if not isinstance(text, str):
+        return None
+    stripped = text.strip()
+    if "\n" in stripped:
+        return None
+    match = _EM_RECEIPT_RE.fullmatch(stripped)
+    if not match:
+        return None
+    return {"exit": int(match.group(1)), "command": match.group(2).strip()}
+
+
+_QUIET_FLAGS = frozenset({"-q", "--quiet"})
+
+
+def _normalised(command: Any) -> str:
+    """The command with whitespace collapsed, one leading `with-suite-mutex` token and any bare
+    `-q`/`--quiet` dropped: the two forms that change neither which tests run nor the exit."""
+    if not isinstance(command, str):
+        return ""
+    tokens = command.split()
+    if tokens and tokens[0] == "with-suite-mutex":
+        tokens = tokens[1:]
+    return " ".join(t for t in tokens if t not in _QUIET_FLAGS)
+
+
+def em_receipt_credits(rows: Iterable[Mapping[str, Any]], evidence: Mapping[str, Any], last_write_at: Any) -> dict:
+    """`{row_id: {exit: 0, recorded_at, command}}` for each row `{row_id, command}` whose `evidence`
+    entries (`{row_id: [{recorded_at, text}]}`) hold a receipt with exit 0, the row's command
+    (whitespace-normalised) and a `recorded_at` strictly after `last_write_at` (datetime or ISO text,
+    compared as aware datetimes). A missing or unparsable `last_write_at` credits nothing. The newest
+    qualifying receipt wins."""
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import _parse_aware
+
+    floor = last_write_at if hasattr(last_write_at, "tzinfo") else _parse_aware(last_write_at)
+    if floor is None or floor.tzinfo is None or not isinstance(evidence, Mapping):
+        return {}
+    credits: dict = {}
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        row_id = row.get("row_id")
+        wanted = _normalised(row.get("command"))
+        entries = evidence.get(row_id)
+        if not wanted or not isinstance(entries, list):
+            continue
+        best = None
+        for entry in entries:
+            if not isinstance(entry, Mapping):
+                continue
+            receipt = parse_em_receipt(entry.get("text"))
+            moment = _parse_aware(entry.get("recorded_at"))
+            if receipt is None or moment is None or receipt["exit"] != 0 or moment <= floor:
+                continue
+            if _normalised(receipt["command"]) != wanted:
+                continue
+            if best is None or moment > best[0]:
+                best = (moment, entry.get("recorded_at"), receipt["command"])
+        if best is not None:
+            credits[row_id] = {"exit": 0, "recorded_at": best[1], "command": best[2]}
+    return credits
+
+
 _ACCEPT_HELPERS_JS = """\
+const _creditEmReceipts = (results, credits) => (results ?? []).map((r) => {
+  if (!r || typeof r !== 'object' || Number.isInteger(r.exit) || !credits || typeof credits !== 'object') return r;
+  if (!Object.prototype.hasOwnProperty.call(credits, r.row_id)) return r;
+  const c = credits[r.row_id];
+  if (!c || c.exit !== 0) return r;
+  return { ...r, exit: 0, em_receipt: { recorded_at: c.recorded_at, command: c.command }, tail: 'credited EM receipt recorded ' + c.recorded_at };
+});
 const _acceptTail = (r) => (r.tail == null ? '' : String(r.tail).replace(/\\r\\n/g, '\\n'));
 const _acceptStage = (r) => {
   if (!r || typeof r !== 'object' || !Number.isInteger(r.exit) || r.exit !== %(run_exit)s) return 'test';
@@ -229,7 +312,7 @@ const _demoteRed = (verdicts, results) => {
       infra.push([regs, 'acceptance ' + stage + ' infra exit ' + String(r.exit) + ': ' + String(r.command) + _acceptBoundedTail(r)]);
       continue;
     }
-    red.push([regs, 'acceptance exit ' + (ok ? String(r.exit) : 'unreported') + ': ' + String(r.command) + _acceptBoundedTail(r)]);
+    red.push([regs, 'acceptance exit ' + (ok ? String(r.exit) : 'unreported') + ': ' + String(r.command) + (ok ? '' : ' (EM: append evidence "acceptance-receipt: exit=<n> command=<command>")') + _acceptBoundedTail(r)]);
   }
   return (verdicts ?? []).map((item) => {
     if (item && typeof item === 'object' && item.status === 'met') {

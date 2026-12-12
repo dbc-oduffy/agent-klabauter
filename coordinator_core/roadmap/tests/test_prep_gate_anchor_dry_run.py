@@ -41,7 +41,8 @@ def _anchor(tmp_path: Path, command: str, expect: str = "1") -> dict:
 
 def test_anchor_sits_after_capabilities_before_schema():
     order = pg.CLASS_ORDER
-    assert order[order.index("CAPABILITIES") + 1 : order.index("CAPABILITIES") + 3] == ("ANCHOR", "SCHEMA")
+    assert order[order.index("ANCHOR") - 1 : order.index("ANCHOR") + 2] == ("SOURCE_PIN", "ANCHOR", "SCHEMA")
+    assert order.index("CAPABILITIES") < order.index("ANCHOR")
 
 
 def test_elided_pattern_against_true_text_is_malformed_and_mechanical(tmp_path):

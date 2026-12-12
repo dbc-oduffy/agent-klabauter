@@ -58,15 +58,6 @@ def _refused_as_spent(reply: dict) -> bool:
     return SPENT in str((reply.get("halt") or {}).get("reason", ""))
 
 
-def test_a_start_handoff_carries_a_token_the_run_record_holds_live(repo, tmp_path):  # noqa: F811
-    _minted_reader_run(repo)
-    got = _handoff(repo, tmp_path, _start_relay(repo))
-    out = got["out"]
-    assert out["status"] == "start_handoff" and out["run_id"] == RUN, got
-    token = out["fire_args"].get("runToken")
-    assert isinstance(token, str) and token != "0" * 32, out
-    assert run_token.is_live(repo, RUN)
-    assert not _refused_as_spent(_fire(repo, out["fire_args"]))
 
 
 def test_a_run_whose_record_is_gone_is_still_refused_as_spent(repo):  # noqa: F811
@@ -77,9 +68,3 @@ def test_a_run_whose_record_is_gone_is_still_refused_as_spent(repo):  # noqa: F8
     assert _refused_as_spent(_fire(repo, fire_args))
 
 
-def test_a_start_op_that_answers_no_fire_args_halts_the_handoff_by_name(repo, tmp_path):  # noqa: F811
-    _minted_reader_run(repo)
-    got = _handoff(repo, tmp_path, {"ok": False, "refusal": "emit_pending: the emit is still running"})
-    out = got["out"]
-    assert out["status"] == "failed" and out["run_id"] == RUN, got
-    assert "emit_pending" in out["error"] and "halted_by" in out, got

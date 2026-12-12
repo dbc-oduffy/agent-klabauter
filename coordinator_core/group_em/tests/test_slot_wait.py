@@ -92,3 +92,24 @@ def test_never_raises(tmp_path, monkeypatch):
     monkeypatch.setattr(slot_wait.slot_grant, "check_slot_grant", boom)
     r = _wait(tmp_path, _Clock())
     assert r["admitted"] is False and r["reason"].startswith("error:")
+
+
+def test_request_line_carries_headless_and_render_reason(tmp_path, monkeypatch):
+    _holder(monkeypatch, {"session_id": "gem", "live": True})
+    monkeypatch.setattr(slot_wait.slot_grant, "check_slot_grant", lambda *a, **k: (True, {"slot_id": "s"}))
+    result = slot_wait.request_and_wait(
+        "s1", "run1", 4096, directory=tmp_path, sleep=_Clock().sleep, clock=_Clock().clock,
+        headless=True, render_reason="screenshot",
+    )
+    assert result["admitted"] is True
+    (line,) = _lines(tmp_path)
+    assert line["phase"] == "REQUEST"
+    assert line["headless"] is True and line["render_reason"] == "screenshot"
+
+
+def test_request_line_omits_headless_when_unset(tmp_path, monkeypatch):
+    _holder(monkeypatch, {"session_id": "gem", "live": True})
+    monkeypatch.setattr(slot_wait.slot_grant, "check_slot_grant", lambda *a, **k: (True, {"slot_id": "s"}))
+    _wait(tmp_path, _Clock())
+    (line,) = _lines(tmp_path)
+    assert "headless" not in line and "render_reason" not in line

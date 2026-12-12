@@ -36,12 +36,16 @@ def _wired_part(pid: str = "good") -> str:
     )
 
 
-def _plan(tmp_path: Path, wiring_block: str) -> Path:
+def _plan(tmp_path: Path, wiring_block: str, created: str = "2026-07-01") -> Path:
     _init_repo(tmp_path)
     (tmp_path / "built.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "test_consumer.py").write_text("assert read('out.json')\n", encoding="utf-8")
     sha = _land_the_shipping_chunk(tmp_path)
+    if created > "2026-09-28":
+        # An authorization before the review-stamp cutoff keeps the plan out of that gate.
+        wiring_block = "execution_authorized_at: '2026-01-01T00:00:00Z'\n" + wiring_block
     plan = _seed_goal_plan(
-        tmp_path, goal_frontmatter=wiring_block, shipping_sha=sha, created="2026-07-01"
+        tmp_path, goal_frontmatter=wiring_block, shipping_sha=sha, created=created
     )
     # Evidence must name the HEAD the stamp sees, which the seeding commit just made.
     text = plan.read_text(encoding="utf-8").replace(_HEAD, _head_sha(tmp_path))
@@ -117,6 +121,60 @@ def test_all_wired_stamps(tmp_path):
 
 def test_absent_wiring_is_legacy_pass(tmp_path):
     plan = _plan(tmp_path, "")
+    assert _stamp(plan) in (0, 2)
+    assert "status: implemented" in plan.read_text(encoding="utf-8")
+
+
+_PRODUCER = (
+    "  - id: prod\n    status: wired\n    built_path: built.py\n"
+    f"    produces: [out.json]\n    runs_evidence: [{_entry()}]\n"
+)
+_CONSUMER = (
+    "  - id: cons\n    status: wired\n    built_path: built.py\n"
+    "    consumes: [out.json]\n    consumer_test: test_consumer.py\n"
+    f"    runs_evidence: [{_entry()}]\n"
+)
+_POST_CUTOVER = "2026-12-12"
+
+
+def test_producer_without_consumer_refuses_naming_entry(tmp_path, capsys):
+    plan = _plan(tmp_path, "wiring:\n" + _PRODUCER, created=_POST_CUTOVER)
+    assert _stamp(plan) != 0
+    assert "unconsumed-produces: out.json" in capsys.readouterr().err
+    assert "status: implemented" not in plan.read_text(encoding="utf-8")
+
+
+def test_producer_with_wired_consumer_and_consumer_test_stamps(tmp_path):
+    plan = _plan(tmp_path, "wiring:\n" + _PRODUCER + _CONSUMER, created=_POST_CUTOVER)
+    assert _stamp(plan) in (0, 2)
+    assert "status: implemented" in plan.read_text(encoding="utf-8")
+
+
+def test_removing_the_consumer_part_refuses_again(tmp_path, capsys):
+    plan = _plan(tmp_path, "wiring:\n" + _PRODUCER + _CONSUMER, created=_POST_CUTOVER)
+    text = plan.read_text(encoding="utf-8")
+    assert _CONSUMER.replace(_HEAD, _head_sha(tmp_path)) in text
+    plan.write_text(text.replace(_CONSUMER.replace(_HEAD, _head_sha(tmp_path)), ""), encoding="utf-8")
+    assert _stamp(plan) != 0
+    assert "unconsumed-produces: out.json" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    "consumer",
+    [
+        _CONSUMER.replace("    consumer_test: test_consumer.py\n", ""),
+        _CONSUMER.replace("test_consumer.py", "test_missing.py"),
+    ],
+)
+def test_consumer_without_existing_consumer_test_refuses(tmp_path, capsys, consumer):
+    plan = _plan(tmp_path, "wiring:\n" + _PRODUCER + consumer, created=_POST_CUTOVER)
+    assert _stamp(plan) != 0
+    assert "consumer-test-missing: out.json" in capsys.readouterr().err
+    assert "status: implemented" not in plan.read_text(encoding="utf-8")
+
+
+def test_pre_cutover_producer_only_plan_still_stamps(tmp_path):
+    plan = _plan(tmp_path, "wiring:\n" + _PRODUCER, created="2026-12-11")
     assert _stamp(plan) in (0, 2)
     assert "status: implemented" in plan.read_text(encoding="utf-8")
 

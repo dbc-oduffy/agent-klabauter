@@ -123,6 +123,7 @@ def test_mirror_refused(registry) -> None:
     assert isinstance(refusal, WireRefusal)
     assert "resolves to a publish mirror, which has no inbox." in refusal.message
     assert "engine/klabauter" not in refusal.message
+    assert "coordinator-claude-em" not in refusal.message
 
 
 def test_klabauter_mirror_reroutes_to_its_source_not_a_refusal(registry) -> None:
@@ -138,6 +139,45 @@ def test_klabauter_mirror_reroutes_to_its_source_not_a_refusal(registry) -> None
     assert isinstance(target, ReceiverTarget), target
     assert target.receiver_repo_path == source
     assert target.inbox_dir == source / "cross-repo" / "inbox"
+
+
+def _register_owner_clone(registry, *, with_state: bool) -> tuple[Path, Path]:
+    """Register the klabauter source id at a clean-mirror-shaped clone of `source-tree`."""
+    source = _make_repo(registry["tmp"], "source-tree")
+    holder = registry["tmp"] / "clean-mirror" / "abcd1234"
+    clone = _make_repo(holder, "source-tree")
+    (clone / ".git" / "config").write_text(
+        f'[remote "origin"]\n\turl = {source}\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n',
+        encoding="utf-8",
+    )
+    if with_state:
+        (holder / "state.json").write_text("{}", encoding="utf-8")
+    key = mirror_source_owner("agent-klabauter-em")[: -len("-em")].replace("-", "_")
+    local = registry["tmp"] / "claude-home" / ".agent-coordinator-settings" / "machine-local" / "registry.local.toml"
+    local.write_text(
+        local.read_text(encoding="utf-8")
+        + f'"repos.{key}" = {json.dumps(str(clone))}\n'
+        + f'"repos.claude_klabauter" = {json.dumps(str(registry["klabauter"]))}\n',
+        encoding="utf-8",
+    )
+    return source, clone
+
+
+@pytest.mark.parametrize("to", ["agent-klabauter-em", "claude-klabauter-em"])
+def test_klabauter_memo_lands_in_the_owner_source_not_its_transient_clone(registry, to) -> None:
+    source, _ = _register_owner_clone(registry, with_state=True)
+    target = resolve_receiver(to)
+    assert isinstance(target, ReceiverTarget), target
+    assert target.receiver_repo_path == source
+    assert target.inbox_dir == source / "cross-repo" / "inbox"
+    assert target.rerouted_from == to
+
+
+def test_a_clone_outside_a_clean_mirror_holder_is_still_the_receiver(registry) -> None:
+    _, clone = _register_owner_clone(registry, with_state=False)
+    target = resolve_receiver("agent-klabauter-em")
+    assert isinstance(target, ReceiverTarget), target
+    assert target.receiver_repo_path == clone
 
 
 def test_undeliverable_checkout_refused(registry) -> None:

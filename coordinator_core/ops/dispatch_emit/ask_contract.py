@@ -435,13 +435,33 @@ def write_base_ref_marker(dir_: Path, ref: str, sender: object = None) -> dict:
     return marker
 
 
-def read_base_ref(dir_: Path) -> Optional[str]:
-    """The non-blank `base_ref` of `dir_`'s `BASE_REF_FILE`; None when absent or malformed."""
-    ref = (_read_json_object(Path(dir_) / BASE_REF_FILE) or {}).get("base_ref")
+def read_json_object_direct(path: Path) -> dict | None:
+    """The JSON object in `path`, read on the calling thread; None when absent, unreadable, over
+    `JSON_READ_MAX_BYTES`, malformed or not an object. For a caller whose own deadline already
+    bounds a stalled read: `_read_json_object` hands every read to a worker thread, which costs
+    a GIL handoff per file. Reads at most the file's own size: a `read(JSON_READ_MAX_BYTES + 1)`
+    allocates the whole cap per call."""
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import JSON_READ_MAX_BYTES
+
+    try:
+        with open(path, "rb") as handle:
+            size = os.fstat(handle.fileno()).st_size
+            if size > JSON_READ_MAX_BYTES:
+                return None
+            data = handle.read(size + 1)
+    except OSError:
+        return None
+    return None if len(data) > JSON_READ_MAX_BYTES else _json_object_from_bytes(data)
+
+
+def read_base_ref(dir_: Path, reader=None) -> Optional[str]:
+    """The non-blank `base_ref` of `dir_`'s `BASE_REF_FILE`; None when absent or malformed.
+    `reader` replaces the bounded `_read_json_object`."""
+    ref = ((reader or _read_json_object)(Path(dir_) / BASE_REF_FILE) or {}).get("base_ref")
     return ref.strip() if isinstance(ref, str) and ref.strip() else None
 
 
-def run_base_ref(root: Path, sizing_rel: object) -> Optional[str]:
+def run_base_ref(root: Path, sizing_rel: object, reader=None) -> Optional[str]:
     """The base ref ruled for `sizing_rel`: the `read_base_ref` of the newest run of that sizing that
     carries a marker, any status (an in-flight run a revise reached, or a refire's predecessor), walking
     past newer marker-less runs so a second refire keeps the ruling. When no run carries a marker, the
@@ -449,9 +469,11 @@ def run_base_ref(root: Path, sizing_rel: object) -> Optional[str]:
     checks premises at the base its predecessor began from, not the tree holding the run's own fix. Runs
     are the `ask-<stamp>` and `warp-<stem>-<stamp>` dirs under `RECORD_DIR_ROOT` whose run.json (else
     halted.json) names the sizing. One directory listing, file reads only, no git spawn; None when no
-    run carries a marker or a recorded base."""
+    run carries a marker or a recorded base. `reader` replaces the bounded `_read_json_object` for
+    every file read (`read_json_object_direct`)."""
     if not isinstance(sizing_rel, str) or not sizing_rel.strip():
         return None
+    read = reader or _read_json_object
     norm = PurePosixPath(sizing_rel.strip().replace("\\", "/")).as_posix()
     stem = PurePosixPath(norm).stem
     dated = re.match(r"(\d{4})-(\d{2})-(\d{2})", stem)
@@ -474,17 +496,16 @@ def run_base_ref(root: Path, sizing_rel: object) -> Optional[str]:
     for _, name in sorted(stamped, reverse=True):
         if not safe_id(name):
             continue
-        ref = read_base_ref(warp / name)
-        if ref is None and recorded is not None:
-            continue
         for marker in ("run.json", "halted.json"):
-            record = _read_json_object(warp / name / marker) or {}
+            record = read(warp / name / marker) or {}
             named = record.get("sizing_rel")
             if isinstance(named, str):
                 if PurePosixPath(named.replace("\\", "/")).as_posix() == norm:
+                    ref = read_base_ref(warp / name, reader)
                     if ref is not None:
                         return ref
-                    recorded = _recorded_run_base(warp / name, record)
+                    if recorded is None:
+                        recorded = _recorded_run_base(warp / name, record, reader)
                 break
     return recorded
 
@@ -492,16 +513,16 @@ def run_base_ref(root: Path, sizing_rel: object) -> Optional[str]:
 UNCOMMITTED_NOT_LANDED = "uncommitted, not landed"
 
 
-def premise_ref(root: Path, sizing_rel: object) -> str:
+def premise_ref(root: Path, sizing_rel: object, reader=None) -> str:
     """The ref a premise check resolves against: `run_base_ref`, else "HEAD". Invariant: a premise check
     never treats the live tree as landed; a claim only the working tree satisfies is
     `UNCOMMITTED_NOT_LANDED`. No git spawn; the consumer's cat-file batch resolves "HEAD"."""
-    return run_base_ref(root, sizing_rel) or "HEAD"
+    return run_base_ref(root, sizing_rel, reader) or "HEAD"
 
 
-def _recorded_run_base(dir_: Path, run_record: dict) -> Optional[str]:
+def _recorded_run_base(dir_: Path, run_record: dict, reader=None) -> Optional[str]:
     """The full-sha `run_base_sha` of a run's `run.json` record, else of its `halted.json`; None when neither names one."""
-    for record in (run_record, _read_json_object(dir_ / "halted.json") or {}):
+    for record in (run_record, (reader or _read_json_object)(dir_ / "halted.json") or {}):
         base = record.get("run_base_sha")
         if isinstance(base, str) and _FULL_SHA_RE.fullmatch(base):
             return base

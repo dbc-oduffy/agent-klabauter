@@ -727,9 +727,37 @@ def _holdings(path, rss_fn, alive_fn, create_time_fn, image_fn, now_fn) -> list[
                 image = None
             out.append({
                 "session_id": line.get("session_id"), "run": line.get("run"), "pid": pid,
-                "image": image, "bytes": int(held * 1024 * 1024),
+                "image": image, "bytes": int(held * 1024 * 1024), "ts": line.get("ts"),
             })
     return out
+
+
+_HEADROOM_WINDOW_S = 600
+
+
+def _counts_toward_admission(row: dict, now: float) -> bool:
+    """Slot grants (no pid) always count; a live process's headroom counts only while its row is within the window.
+
+    A missing or non-numeric ``ts`` counts (fail-closed).
+    """
+    if row.get("pid") is None:
+        return True
+    ts = row.get("ts")
+    if isinstance(ts, bool) or not isinstance(ts, (int, float)):
+        return True
+    return now - ts <= _HEADROOM_WINDOW_S
+
+
+def decision_reserved_bytes(
+    path, rss_fn=tree_rss_mb, alive_fn=pid_alive, create_time_fn=pid_create_time,
+    image_fn=pid_image, now_fn=None,
+) -> int:
+    """Bytes admission subtracts from OS available memory: ``reserved_bytes`` restricted to rows ``_counts_toward_admission``."""
+    import time
+
+    now = now_fn() if now_fn else time.time()
+    rows = _holdings(path, rss_fn, alive_fn, create_time_fn, image_fn, lambda: now)
+    return sum(r["bytes"] for r in rows if _counts_toward_admission(r, now))
 
 
 def reserved_bytes(
@@ -744,6 +772,9 @@ def reserved_bytes(
     does not hold (see ``_pid_holds``: dead, recycled, unstamped and stale or without ``ts``, or
     an image that is not the declared command), an unreadable file or an unreadable RSS
     contributes 0. Reads only the last 1 MiB of the file.
+
+    This is the all-rows sum. Admission does not use it: it subtracts only reservations inside
+    the headroom window (aged live-pid reservations are excluded; slot grants always count).
     """
     import time
 
@@ -751,7 +782,7 @@ def reserved_bytes(
     return sum(r["bytes"] for r in rows)
 
 
-CONTROL_PLANE_CORE_RESERVE = 2
+CONTROL_PLANE_CORE_RESERVE = 1
 _CORE_RESERVE_ENV = "COORDINATOR_ADMISSION_CORE_RESERVE"
 
 
@@ -859,7 +890,8 @@ def top_holders(
     import time
 
     rows = _holdings(path, rss_fn, alive_fn, create_time_fn, image_fn, now_fn or time.time)
-    return sorted(rows, key=lambda r: r["bytes"], reverse=True)[:limit]
+    top = sorted(rows, key=lambda r: r["bytes"], reverse=True)[:limit]
+    return [{k: v for k, v in r.items() if k != "ts"} for r in top]
 
 
 def compact_admission(
@@ -1207,9 +1239,10 @@ def admit_and_register(
                 reserved_kwargs.get("image_fn", pid_image), reserved_kwargs.get("now_fn") or time.time)
             own_run = f"{key}:{pid}"
             own_rows = [r for r in rows if r["pid"] == pid and r.get("run") == own_run]
-            reserved = sum(r["bytes"] for r in rows if r not in own_rows)
+            now = (reserved_kwargs.get("now_fn") or time.time)()
+            reserved = sum(r["bytes"] for r in rows if r not in own_rows and _counts_toward_admission(r, now))
         else:
-            reserved = reserved_bytes(admission_path, **reserved_kwargs)
+            reserved = decision_reserved_bytes(admission_path, **reserved_kwargs)
         adjusted = dataclasses.replace(
             status,
             avail_phys=max(0, status.avail_phys - reserved),
@@ -1228,7 +1261,7 @@ def admit_and_register(
     return verdict, reserved
 
 
-def _parent_pool_credit(admission_path, rows, selection, peak_mb, pid, reserved_kwargs):
+def _parent_pool_credit(admission_path, rows, selection, peak_mb, pid, reserved_kwargs) -> tuple[int, dict]:
     """Check active linked allocations independently of RSS reads, under admission_lock."""
     import math
     import time
@@ -1281,7 +1314,8 @@ def _parent_pool_credit(admission_path, rows, selection, peak_mb, pid, reserved_
     parent_rows = [row for row in rows if (row["session_id"], row["run"]) == parent_key and row["pid"] is not None]
     if len(parent_rows) != 1:
         raise ValueError("parent pool reservation/RSS evidence is missing or ambiguous")
-    return min(parent_rows[0]["bytes"], int(peak_mb * 1024**2)), {
+    counted = _counts_toward_admission(parent_rows[0], now())
+    return min(parent_rows[0]["bytes"], int(peak_mb * 1024**2)) if counted else 0, {
         "pool_session_id": parent_key[0], "pool_run": parent_key[1],
         "pool_peak_mb": capacity, "allocated_peak_mb": allocated + peak_mb,
         "remaining_peak_mb": capacity - allocated - peak_mb,
@@ -1326,7 +1360,8 @@ def admit_selected_reservation(
             credit = min(sum(row["bytes"] for row in credit_rows), int(grant["declared_peak_mb"] * 1024**2))
         else:
             credit, extra = _parent_pool_credit(admission_path, rows, selection, peak_gib * 1024, pid, reserved_kwargs)
-        reserved = sum(row["bytes"] for row in rows) - credit
+        now = (reserved_kwargs.get("now_fn") or time.time)()
+        reserved = max(0, sum(row["bytes"] for row in rows if _counts_toward_admission(row, now)) - credit)
         adjusted = dataclasses.replace(status, avail_phys=max(0, status.avail_phys - reserved),
                                        commit_used=status.commit_used + reserved)
         verdict = admit(int(peak_gib * GIB), adjusted, cushion_pct=cushion_pct, commit_limit=commit_limit)

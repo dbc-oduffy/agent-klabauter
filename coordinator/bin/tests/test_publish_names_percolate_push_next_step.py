@@ -119,6 +119,7 @@ def _wire_common_fakes(
         def enumerate_gate_entrypoints(self, repo_root):
             return ()
 
+    monkeypatch.setattr(publish, "_clone_round_mirrors", lambda keys, setup_dir: None)
     monkeypatch.setattr(publish, "_import_agent_klabauter_percolate", lambda: _FakeAgentKlabauter())
     monkeypatch.setattr(publish, "assert_percolate_store_ready", lambda engine_agent_klabauter, path: {})
     monkeypatch.setattr(publish, "locate_percolate_store", lambda setup_dir: tmp_path / "store.yaml")
@@ -179,6 +180,24 @@ def test_clean_round_names_percolate_push_with_resolved_target(monkeypatch, tmp_
     assert "percolate-push" in combined
 
 
+def test_failed_end_of_run_gate_prints_no_next_step_and_no_landed_text(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    _wire_common_fakes(monkeypatch, tmp_path)
+    monkeypatch.setattr(publish, "dispatch_end_of_run_function_gate", lambda *a, **k: False)
+
+    rc = publish.main([_ROW_NAMES[0]])
+    captured = capsys.readouterr()
+    combined = captured.out + captured.err
+
+    assert rc == 2
+    assert "Next step:" not in combined
+    assert "percolate-push" not in combined
+    assert "To publish" not in combined
+    assert "row-a: PUBLISHED" not in combined
+    assert "row-a: REFUSED" in combined
+    assert "rows landed" not in combined
+
+
 def test_dry_run_does_not_print_next_step(monkeypatch, tmp_path, capsys):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     _wire_common_fakes(monkeypatch, tmp_path)
@@ -221,7 +240,7 @@ def test_mirror_rows_collapse_to_one_line_naming_the_mirror_key(
     captured = capsys.readouterr()
     combined = captured.out + captured.err
 
-    assert rc == 0
+    assert rc == 0, combined[-3000:]
     next_step_lines = [ln for ln in combined.splitlines() if "Next step:" in ln]
     assert len(next_step_lines) == 1, next_step_lines
     # The token must be a REGISTERED ROW NAME, never the mirror key: mirror

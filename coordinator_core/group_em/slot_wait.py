@@ -28,6 +28,8 @@ def request_and_wait(
     directory: Optional[Path] = None,
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
+    headless: Optional[bool] = None,
+    render_reason: Optional[str] = None,
 ) -> dict:
     """Return ``{"admitted": bool, "reason": str}`` (plus ``slot_id`` when ``granted``):
     may the step declared at ``declared_peak_mb`` start?
@@ -37,6 +39,7 @@ def request_and_wait(
     ``post_failed:<reason>``, ``error:<exc>``. Only ``admitted`` True permits the step. The
     wait bound is not a memory budget; start any step cap timer after this returns.
     No engine step calls this yet: the only caller is the ``slot-admit`` CLI.
+    ``headless`` and ``render_reason`` are copied onto the REQUEST line when that line is posted.
     """
     try:
         peak = admission_post.valid_peak_mb(declared_peak_mb)
@@ -47,7 +50,8 @@ def request_and_wait(
         if not (_safe_sid(session_id) and _safe_sid(run)):
             return {"admitted": False, "reason": "bad_run"}
         posted = admission_post.post(
-            "REQUEST", session_id, run=run, directory=directory, declared_peak_mb=peak
+            "REQUEST", session_id, run=run, directory=directory, declared_peak_mb=peak,
+            headless=headless, render_reason=render_reason,
         )
         if not posted.get("posted"):
             reason = str(posted.get("reason") or "unknown")

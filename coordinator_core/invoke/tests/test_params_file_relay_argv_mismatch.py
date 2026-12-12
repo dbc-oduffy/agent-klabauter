@@ -12,7 +12,8 @@ _NAME = "defer-params-fecda3310fac.json"
 
 
 def _message(stderr: str) -> str:
-    return json.loads(stderr.strip())["error"]["message"]
+    payload = [ln for ln in stderr.splitlines() if ln.startswith("{")][-1]
+    return json.loads(payload)["error"]["message"]
 
 
 def _write(path: Path, params: dict, expect_file: str | None) -> None:
@@ -45,7 +46,8 @@ def test_altered_path_is_refused_naming_both_and_never_dispatched(tmp_path: Path
     assert stdout == ""
     message = _message(stderr)
     assert "relay-argv-mismatch" in message
-    assert real.resolve().as_posix() in message and other.resolve().as_posix() in message
+    assert relay_argv.normalise_path(str(real), tmp_path) in message
+    assert relay_argv.normalise_path(str(other), tmp_path) in message
     assert "relay_argv" not in stdout
 
 

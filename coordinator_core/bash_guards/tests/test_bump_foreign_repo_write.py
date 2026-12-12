@@ -39,7 +39,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core import publish_round
+from coordinator_core import machine_profile, publish_round
 from coordinator_core.bash_guards import bump_foreign_repo_write as guard
 from coordinator_core.bash_guards import _command_tokenizer
 from coordinator_core.bash_guards._dialect import Dialect
@@ -61,20 +61,6 @@ from coordinator_core.guard_messages.testing import envelope_of
 def _enveloped(check):
     return lambda *args, **kwargs: envelope_of(check(*args, **kwargs))
 
-
-@pytest.fixture(autouse=True)
-def _verdict_visible(request, monkeypatch):
-    """The guard is demoted (absent from `deny_registry`), so `apply_guard_level` drops its
-    verdict. These tests judge the verdict logic itself; `test_demoted_*` runs unpatched."""
-    if request.node.name.startswith("test_demoted_"):
-        return
-    from coordinator_core import machine_profile
-
-    monkeypatch.setattr(
-        machine_profile,
-        "FLOOR_GUARDS",
-        machine_profile.FLOOR_GUARDS | {"bump-foreign-repo-write"},
-    )
 
 pytestmark = [
     pytest.mark.spawns_process,
@@ -126,6 +112,27 @@ def _commit_advisory_off(monkeypatch):
     """Bump-machinery tests probe the deny path with `git commit`; cross-repo
     commits otherwise warn (pinned in test_bump_foreign_repo_write_nested_scratch_clone)."""
     monkeypatch.setattr(guard, "_CROSS_REPO_ADVISORY_VERBS", frozenset())
+
+
+_BUMP_COPY: list[str] = []
+
+
+@pytest.fixture(autouse=True)
+def _capture_bump_copy(monkeypatch):
+    """Record the bump text each verdict is built from; with author mode off the
+    verdict is an advisory line, so the destination-class copy is read here."""
+    _BUMP_COPY.clear()
+    real = guard._levelled_deny
+
+    def spy(guard_name, reason, **kwargs):
+        _BUMP_COPY.append(reason)
+        return real(guard_name, reason, **kwargs)
+
+    monkeypatch.setattr(guard, "_levelled_deny", spy)
+
+
+def _bump_copy(result) -> str:
+    return result["hookSpecificOutput"].get("permissionDecisionReason") or _BUMP_COPY[-1]
 
 
 @pytest.fixture()
@@ -1321,7 +1328,7 @@ def test_ac3_publish_destination_write_renders_publish_class_copy_naming_owner(r
     result = _enveloped(guard.check_bump_foreign_repo_write)(cmd, "sess-ac3-publish", str(repos["anchor"]), {})
 
     assert result is not None
-    reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = _bump_copy(result)
     assert "claude-central-em" in reason
     assert "is publish mirror" in reason
     assert "repos you don't own" not in reason
@@ -1350,7 +1357,7 @@ def test_ac1_ordinary_foreign_repo_keeps_todays_foreign_class_copy(repos, monkey
     result = _enveloped(guard.check_bump_foreign_repo_write)(cmd, "sess-ac1-foreign-class", str(repos["anchor"]), {})
 
     assert result is not None
-    reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = _bump_copy(result)
     assert "report to the EM that dispatched you" not in reason
     assert "check with your PM" in reason
     assert "report to your EM" in reason
@@ -1391,7 +1398,7 @@ def test_one_command_publish_ac_unauthorized_push_into_publish_mirror_bumps(
     )
 
     assert result is not None
-    reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = _bump_copy(result)
     assert "claude-central-em" in reason
     assert "is publish mirror" in reason
 
@@ -1414,7 +1421,7 @@ def test_one_command_publish_ac_cd_into_publish_mirror_then_push_bumps(
     )
 
     assert result is not None
-    reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = _bump_copy(result)
     assert "claude-central-em" in reason
     assert "is publish mirror" in reason
 
@@ -1471,7 +1478,7 @@ def test_percolate_push_memo_git_push_into_publish_mirror_names_percolate_push(
     )
 
     assert result is not None
-    reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = _bump_copy(result)
     assert "percolate-push <target>" in reason
     assert "is publish mirror" in reason
     assert "Publish-Repo Content Authoring" not in reason
@@ -1495,7 +1502,7 @@ def test_percolate_push_memo_content_authoring_write_still_cites_doctrine(
     )
 
     assert result is not None
-    reason = result["hookSpecificOutput"]["permissionDecisionReason"]
+    reason = _bump_copy(result)
     assert "Publish-Repo Content Authoring" in reason
     assert "percolate-push" not in reason
 
@@ -1941,6 +1948,8 @@ def test_c2_ac5_backslash_spelled_target_bumps_same_as_forward_slash(monkeypatch
         pytest.skip("Windows-only: backslash-spelled absolute paths are not this platform's shape")
 
     _set_anchor(monkeypatch, repos, "sess-c2-ac5")
+    monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_FEATURE_OUT_OF_REPO_WRITE_BLOCK", "on")
+    machine_profile.reset_cache()
     forward = _posix(repos["foreign"] / "out.txt")
     backward = str(repos["foreign"] / "out.txt")
 
@@ -2394,18 +2403,20 @@ def _consumer(monkeypatch):
     machine_profile.reset_cache()
 
 
-def test_demoted_verdict_is_advisory_allow_at_every_guard_level(repos, monkeypatch):
+def test_verdict_is_advisory_with_author_mode_off_and_deny_with_it_on_at_every_guard_level(repos, monkeypatch):
     from coordinator_core import deny_registry, machine_profile
 
-    assert "bump-foreign-repo-write" not in deny_registry.GUARD_DENY_CLASS
+    assert deny_registry.GUARD_DENY_CLASS["bump-foreign-repo-write"] == "cross-repo"
     _set_anchor(monkeypatch, repos, "sess-warn-1")
     cmd = f"git -C {_posix(repos['foreign'])} commit --allow-empty -m x"
-    for level in ("warn", "off", "strict"):
-        monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", level)
-        machine_profile.reset_cache()
-        out = _enveloped(guard.check_bump_foreign_repo_write)(cmd, "sess-warn-1", str(repos["anchor"]), {})
-        assert out["hookSpecificOutput"]["permissionDecision"] == "allow", level
-        assert out["guardLevel"] == "log", level
+    for flag, decision, recorded in (("off", "allow", "log"), ("on", "deny", None)):
+        for level in ("warn", "off", "strict"):
+            monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_FEATURE_OUT_OF_REPO_WRITE_BLOCK", flag)
+            monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", level)
+            machine_profile.reset_cache()
+            out = _enveloped(guard.check_bump_foreign_repo_write)(cmd, "sess-warn-1", str(repos["anchor"]), {})
+            assert out["hookSpecificOutput"]["permissionDecision"] == decision, (flag, level)
+            assert out.get("guardLevel") == recorded, (flag, level)
 
 
 def test_demoted_cross_repo_verdict_text_is_fact_plus_route(tmp_path):

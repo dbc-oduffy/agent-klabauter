@@ -66,3 +66,76 @@ def test_a_replace_past_the_bound_with_no_shared_line_is_coarse_and_a_long_pure_
 
     assert ohc.is_coarse_span(*replace[1:])
     assert insert[0] == "insert" and not ohc.is_coarse_span(*insert[1:])
+
+
+LINEAGE_FILE = "pkg/shared.py"
+WARP_RUN = "warp-2026-12-11-lineage-aaaaaa-20261211T100000-111111"
+ASK_RUN = "ask-20261211T090000-aaaaaa"
+STRANGER = "ask-20261209T172456-9d8afa"
+
+
+def _lineage_body(**edits: str) -> bytes:
+    rows = [f"x_{i} = {i}" for i in range(1, 61)]
+    for line, text in edits.items():
+        rows[int(line[1:]) - 1] = text
+    return ("\n".join(rows) + "\n").encode("utf-8")
+
+
+@pytest.fixture
+def lineage_repo(tmp_path, monkeypatch):
+    import subprocess
+
+    from coordinator_core.win_portability import no_console_creationflags
+
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    root = tmp_path / "repo"
+    (root / "pkg").mkdir(parents=True)
+
+    def git(*args, data=None):
+        return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
+                              **no_console_creationflags()).stdout.decode().strip()
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    git("config", "core.autocrlf", "false")
+    (root / LINEAGE_FILE).write_bytes(_lineage_body())
+    git("add", ".")
+    git("commit", "-q", "-m", "seed")
+    return root, git
+
+
+def _keep(git, root, run_id, data):
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    sha = git("hash-object", "-w", "--stdin", data=data)
+    rdir = root / RECORD_DIR_ROOT / run_id
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "kept.json").write_text(json.dumps({"chunks": {"C1": {"paths": {LINEAGE_FILE: sha}}}}), encoding="utf-8")
+    return rdir
+
+
+@pytest.mark.spawns_process
+def test_a_lineage_member_record_is_own_and_a_stranger_record_stays_foreign(lineage_repo):
+    import json
+
+    root, git = lineage_repo
+    hunk = _lineage_body(x30="x_30 = 'HUNK'")
+    _keep(git, root, ASK_RUN, hunk)
+    (_keep(git, root, WARP_RUN, _lineage_body())).joinpath("run.json").write_text(
+        json.dumps({"resumed_from": ASK_RUN}), encoding="utf-8")
+
+    own = ohc.candidate(root, WARP_RUN, LINEAGE_FILE, _lineage_body(), hunk, declared=False)
+
+    assert own["excluded"] == [] and own["bytes"] == hunk
+    assert ASK_RUN not in ohc._peer_dirs(root, WARP_RUN, LINEAGE_FILE)
+
+    _keep(git, root, STRANGER, _lineage_body(x40="x_40 = 'OTHER'"))
+    tree = _lineage_body(x30="x_30 = 'HUNK'", x40="x_40 = 'OTHER'")
+
+    res = ohc.candidate(root, WARP_RUN, LINEAGE_FILE, _lineage_body(), tree, declared=False)
+
+    assert [e["owner"] for e in res["excluded"]] == [STRANGER]
+    assert STRANGER in ohc._peer_dirs(root, WARP_RUN, LINEAGE_FILE)

@@ -1201,17 +1201,10 @@ def _live_carried_notes(root: Path, run_id: str, prior: Optional[str]) -> list[d
     (note, at). The refire's run.json `resumed_from` is unwritten at compose time, so `prior` is
     walked explicitly."""
     from coordinator_core.ops.dispatch_emit import run_notes
-    from coordinator_core.ops.dispatch_emit.requirements_ledger import carried_notes
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import carried_notes, fold_retractions
 
     entries = carried_notes(root, run_id) + (carried_notes(root, prior) if prior else [])
-    seen: set[tuple[str, str]] = set()
-    out: list[dict] = []
-    for e in sorted(run_notes.live(entries), key=lambda e: e["at"]):
-        key = (e["note"], e["at"])
-        if key not in seen:
-            seen.add(key)
-            out.append(e)
-    return out
+    return run_notes.live(fold_retractions(entries))
 
 
 def _inherited_note_id(note: dict, run_id: str) -> str:
@@ -2213,11 +2206,15 @@ def _research_route_setup(
     except ResearchRouteIneligible as ineligible:
         from coordinator_core.ops.dispatch_emit.sizing_fire import SizingHandBack
 
+        from coordinator_core.sizing_route_table import _BASE_ROUTE_BY_TSHIRT
+
         why = "; ".join(ineligible.reasons)
+        tshirt = (loaded_sizing.get("estimate") or {}).get("tshirt") if isinstance(loaded_sizing.get("estimate"), dict) else None
+        eligible_route = _BASE_ROUTE_BY_TSHIRT.get(str(tshirt), ineligible.eligible_route)
         step = (
-            f"sizing-assemble --amend-route {sizing_rel} --route {ineligible.eligible_route}"
+            f"sizing-assemble --amend-route {sizing_rel} --route {eligible_route}"
             if sizing_rel
-            else f"route this ask to {ineligible.eligible_route}"
+            else f"route this ask to {eligible_route}"
         )
         raise SizingHandBack(f"research route ineligible: {why}. next_action: {step}") from ineligible
     missing_sources = research_emit.missing_source_segments(shape, pairs)
@@ -2869,7 +2866,16 @@ def _abandon_run(params: dict, repo_root: Optional[Path]) -> dict:
         kept = _kw.read(rdir)
         return bool(kept["chunks"] or kept[_kw.POST_CHECKPOINT_KEY])
 
-    live = shell or chained or minted_only or (
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt as _ffh
+
+    marker = _hr._read(rdir) or {}
+    unstaged = (
+        not shell and not chained and not minted_only and rdir.is_dir()
+        and marker.get("status") == _hr.STATUS_HALTED
+        and marker.get("halted") == _ffh.HALT_DRIVER_EXITED_UNSTAGED
+        and not _rt.is_live(root, run_id)
+    )
+    live = shell or chained or minted_only or unstaged or (
         owned
         and rdir.is_dir()
         and (_hr.read_strict_run(rdir) or {}).get("status") != _hr.STATUS_CLOSED
@@ -2883,6 +2889,7 @@ def _abandon_run(params: dict, repo_root: Optional[Path]) -> dict:
                     "refire-start-failed" if shell
                     else "chained-child-never-started" if chained
                     else "minted-only-run-abandoned" if minted_only
+                    else "driver-exited-unstaged-run-abandoned" if unstaged
                     else "stalled-run-abandoned"
                 ),
                 "at": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
@@ -3057,6 +3064,11 @@ def _dispatch_emit(
     _research_ready: Optional[tuple] = None,
     _tagged_row_ids: Optional[frozenset[str]] = None,
 ) -> dict:
+    from coordinator_core.session.caller_env import effective_caller_env
+    from coordinator_core.session.engine_fire_caller import engine_fire_refusal
+
+    if refusal := engine_fire_refusal("dispatch.emit", effective_caller_env()):
+        return {"error": refusal}
     carry_id = None
     if isinstance(params, dict) and ("_bind_chain_carry" in params or "_chain_carry" in params):
         params = dict(params)

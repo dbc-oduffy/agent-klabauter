@@ -62,68 +62,22 @@ def _refused(error: str = _REFUSAL) -> dict:
     return {"path": "", "run_id": "", "fire_args": {}, "error": error}
 
 
-def test_a_refused_chain_emit_relay_ends_halted_with_the_refusal_verbatim():
-    out = _drive({"ask_brief": "x"}, _refused())
-    assert out["started"] == []
-    result = out["result"]
-    assert result["status"] == "failed"
-    assert _REFUSAL in result["error"]
-    assert _REFUSAL in result["halted_by"]["halted"]
-    assert result["halted_by"]["halted"] == result["halted_by"]["reason"] == result["error"]
 
 
-def test_the_chain_emit_relay_prompt_carries_the_full_command():
-    out = _drive({"ask_brief": "x"}, _refused())
-    assert len(out["prompts"]) == 1
-    prompt = out["prompts"][0]
-    assert f"{_invoke_command()} {_EMIT_OP} '{{" in prompt
-    assert _EMIT_OP == "dispatch.emit" and "coordinator-invoke" in _invoke_command()
-    assert "<<" not in prompt
 
 
-def test_a_relay_that_returned_no_path_ends_halted():
-    out = _drive({"ask_brief": "x"}, {"path": "", "run_id": "", "fire_args": {}})
-    assert out["started"] == []
-    assert "returned no script path" in out["result"]["halted_by"]["halted"]
 
 
-def test_a_non_script_chain_path_ends_halted():
-    out = _drive({"ask_brief": "x"}, {"path": "/r/state/handoffs/x.md", "run_id": _MINTED, "fire_args": {}})
-    assert out["started"] == []
-    assert "non-script path" in out["result"]["halted_by"]["halted"]
 
 
-def test_a_chain_path_run_id_equal_to_the_asks_own_ends_halted():
-    out = _drive({"ask_brief": "x"}, {"path": "/r/scratch/warp/chained.mjs", "run_id": _ASK, "fire_args": {}})
-    assert out["started"] == []
-    assert "is not a fresh run id" in out["result"]["halted_by"]["halted"]
 
 
-def test_a_failed_ask_run_start_ends_halted():
-    out = _drive({}, None, first={"ok": False, "error": "stage_pending after 3 stage rounds"})
-    assert out["result"]["status"] == "failed"
-    assert out["result"]["halted_by"]["halted"] == "stage_pending after 3 stage rounds"
 
 
-def test_a_handoff_emit_error_ends_halted_without_asking_the_relay():
-    out = _drive({"error": "emit failed upstream", "ask_brief": "x"}, None)
-    assert out["prompts"] == []
-    assert "emit failed upstream" in out["result"]["halted_by"]["halted"]
 
 
-def test_the_script_halts_under_the_engines_halted_record_key():
-    from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM
-
-    assert f"halted_by: {{ halted: r.error" in des._EMIT_RELAY_JS
-    assert HALTED_RECORD_PARAM == "halted_by"
 
 
-def test_a_successful_chain_returns_without_halted_by():
-    chained = f"/r/scratch/warp/{_MINTED}.workflow.mjs"
-    out = _drive({"ask_brief": "x"}, {"path": chained, "run_id": _MINTED, "fire_args": {}})
-    assert out["started"] == [chained]
-    assert "halted_by" not in out["result"]
-    assert out["result"]["chained_from"] == _ASK
 
 
 def _deferred(reply: dict | None) -> dict:
@@ -149,19 +103,8 @@ def _deferred(reply: dict | None) -> dict:
     return json.loads(out.stdout)
 
 
-def test_a_refused_deferred_emit_ends_halted_with_the_refusal():
-    out = _deferred(_refused())
-    assert out["status"] == "emit_refused"
-    assert out["halted_by"]["halted"] == _REFUSAL
 
 
-def test_a_minted_but_unverified_deferred_emit_ends_halted():
-    reply = {"path": f"/r/scratch/warp/{_MINTED}.workflow.mjs", "run_id": _MINTED, "fire_args": {}}
-    out = _deferred(reply)
-    assert out["status"] == "minted_not_started"
-    assert "dispatch.minted_run start " + _MINTED in out["halted_by"]["halted"]
-    assert "no receipt_verdict on the emit reply" in out["halted_by"]["halted"]
-    assert out["halted_by"]["halted"] == out["error"]
 
 
 @pytest.mark.parametrize("variant", [{}, {"research": True}, {"stop_after": "plan"}])

@@ -24,11 +24,18 @@ def _resumed_run(root: Path) -> Path:
     return rd
 
 
+def _pid_birth(pid: int):
+    from coordinator_core.ops.workflow_fire.fire import _pid_birth
+
+    return _pid_birth(pid) if pid else None
+
+
 def _fire(root: Path, fire_id: str, state: str, pid: int = 0) -> None:
     registry = hub_for_common(root / ".git") / "workflow-fires"
     registry.mkdir(parents=True, exist_ok=True)
     (registry / f"{fire_id}.json").write_text(
-        json.dumps({"fire_id": fire_id, "run_id": RUN, "state": state, "pid": pid}), encoding="utf-8"
+        json.dumps({"fire_id": fire_id, "run_id": RUN, "state": state, "pid": pid, "pid_birth": _pid_birth(pid), "reserved_at": __import__("time").time()}),
+        encoding="utf-8",
     )
 
 

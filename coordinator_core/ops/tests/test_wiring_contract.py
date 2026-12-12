@@ -341,14 +341,67 @@ def test_consumes_external_is_exempt(tmp_path: Path) -> None:
     assert wc.refusal(fm, tmp_path, H) is None
 
 
-def test_unconsumed_produces_is_reported_never_refused(tmp_path: Path) -> None:
+def _gated(fm: dict, created: str = "2026-12-12") -> dict:
+    return {**fm, "created": created}
+
+
+def test_unconsumed_produces_is_refused_naming_part_and_entry(tmp_path: Path) -> None:
+    fm = _gated(_seam(tmp_path, ("A", {"produces": ["out"]})))
+    assert wc.unconsumed_produces(fm) == [("A", "out")]
+    msg = wc.refusal(fm, tmp_path, H)
+    assert "wiring: A not_built (unconsumed-produces: out)" in msg
+
+
+def test_unconsumed_produces_skipped_before_cutover_or_without_created(tmp_path: Path) -> None:
     fm = _seam(tmp_path, ("A", {"produces": ["out"]}))
     assert wc.refusal(fm, tmp_path, H) is None
-    assert wc.unconsumed_produces(fm) == [("A", "out")]
+    assert wc.refusal(_gated(fm, "2026-12-11"), tmp_path, H) is None
+
+
+def test_created_as_yaml_date_object_is_gated(tmp_path: Path) -> None:
+    import datetime
+
+    fm = _gated(_seam(tmp_path, ("A", {"produces": ["out"]})), datetime.date(2026, 12, 12))
+    assert "unconsumed-produces" in wc.refusal(fm, tmp_path, H)
+
+
+def test_produced_for_external_exempts_the_entry(tmp_path: Path) -> None:
+    fm = _gated(_seam(tmp_path, ("A", {"produces": ["out", "other"], "produced_for_external": ["out"]})))
+    msg = wc.refusal(fm, tmp_path, H)
+    assert "other" in msg and "out)" not in msg
+
+
+def test_consumer_test_must_exist_and_name_the_entry(tmp_path: Path) -> None:
+    seam = (("A", {"produces": ["out"]}), ("B", {"consumes": ["out"]}))
+    assert "consumer-test-missing: out" in wc.refusal(_gated(_seam(tmp_path, *seam)), tmp_path, H)
+    missing = _seam(tmp_path, seam[0], ("B", {"consumes": ["out"], "consumer_test": "t/nope.py"}))
+    assert "consumer-test-missing: out" in wc.refusal(_gated(missing), tmp_path, H)
+    (tmp_path / "t").mkdir()
+    (tmp_path / "t" / "test_b.py").write_text("assert 'unrelated'\n", encoding="utf-8")
+    wrong = _seam(tmp_path, seam[0], ("B", {"consumes": ["out"], "consumer_test": "t/test_b.py"}))
+    assert "consumer-test-missing: out" in wc.refusal(_gated(wrong), tmp_path, H)
+    (tmp_path / "t" / "test_b.py").write_text("assert read('out')\n", encoding="utf-8")
+    assert wc.refusal(_gated(wrong), tmp_path, H) is None
+
+
+@pytest.mark.parametrize("bad", ["../x.py", "/abs/x.py"])
+def test_consumer_test_outside_repo_does_not_count(tmp_path: Path, bad: str) -> None:
+    fm = _seam(
+        tmp_path, ("A", {"produces": ["out"]}), ("B", {"consumes": ["out"], "consumer_test": bad})
+    )
+    assert "consumer-test-missing" in wc.refusal(_gated(fm), tmp_path, H)
+
+
+@pytest.mark.parametrize(
+    "key, value", [("consumer_test", ["x"]), ("produced_for_external", "x"), ("produced_for_external", [1])]
+)
+def test_malformed_producer_gate_keys_refuse(tmp_path: Path, key, value) -> None:
+    v = _one(tmp_path, **{key: value})
+    assert v["status"] == "malformed" and key in v["reason"]
 
 
 def test_legacy_parts_without_seam_keys_unchanged(tmp_path: Path) -> None:
-    fm = _seam(tmp_path, ("A", {}), ("B", {}))
+    fm = _gated(_seam(tmp_path, ("A", {}), ("B", {})))
     assert wc.refusal(fm, tmp_path, H) is None
     assert wc.unfed_consumes(fm) == [] and wc.unconsumed_produces(fm) == []
 

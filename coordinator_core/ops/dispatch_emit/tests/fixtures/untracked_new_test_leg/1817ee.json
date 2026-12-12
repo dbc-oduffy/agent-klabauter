@@ -1,0 +1,90 @@
+{
+  "run_id": "warp-2026-12-11-prep-repair-keeps-valid-git-grep-anchor-1817ee-20261211T223944-3e7678",
+  "expect": "fail-closed",
+  "expect_note": "the leg ran 31 nodes of test_plan_stamp_prepped.py and test_replay_anchor_grep_h_da59a5.py and none of the run's own new test, so no leg collected the newest write",
+  "new_test": "coordinator_core/ops/tests/test_replay_git_grep_anchor_untouched_1817ee.py",
+  "leg_record_name": "halt-reverify-tests.json",
+  "leg_record_dir": "scratch",
+  "collected_files": {
+    "coordinator_core/ops/tests/test_plan_stamp_prepped.py": 29,
+    "coordinator_core/ops/tests/test_replay_anchor_grep_h_da59a5.py": 2
+  },
+  "collected_files_note": "derived from the leg's pytest_phases[0].stdout PASSED/FAILED lines; all 31 run nodes are visible, none belongs to the new test (3 test functions at the worktree)",
+  "leg": {
+    "status": "fail",
+    "status_after": "fail",
+    "failing": [
+      "coordinator_core\\ops\\tests\\test_plan_stamp_prepped.py::test_a_commit_in_owner_repo_gate_stamps_with_its_row_withheld",
+      "coordinator_core\\ops\\tests\\test_plan_stamp_prepped.py::test_withheld_rows_land_in_findings_as_ids",
+      "coordinator_core\\ops\\tests\\test_replay_anchor_grep_h_da59a5.py::test_unevaluable_anchor_routes_to_a_mechanical_repair"
+    ],
+    "pre_existing": [
+      "coordinator_core/ops/tests/test_plan_stamp_prepped.py::test_a_commit_in_owner_repo_gate_stamps_with_its_row_withheld",
+      "coordinator_core/ops/tests/test_plan_stamp_prepped.py::test_withheld_rows_land_in_findings_as_ids",
+      "coordinator_core/ops/tests/test_replay_anchor_grep_h_da59a5.py::test_unevaluable_anchor_routes_to_a_mechanical_repair"
+    ],
+    "reverted": [],
+    "passed_alone": [],
+    "passed_at_base": [],
+    "diff_named": [],
+    "not_a_test": [],
+    "own_tree_skipped": "SourceRootTargetError: SourceRootTargetError: output root equals registered source repo root",
+    "over_budget": false,
+    "pytest_exit_code": 1,
+    "tests_run": 31,
+    "tests_failed": 3,
+    "elapsed_s": 100.174,
+    "budget_s": 540.0,
+    "measured_at": "2026-12-11T23:33:13.396330+00:00",
+    "head_sha": "74cf8f7a83fcb95ae738a198fa72d85847dc9642"
+  },
+  "stale_rerun": {
+    "green": false,
+    "failing": [],
+    "detail": "the rerun is not green: mirror_busy",
+    "tests_run": 0,
+    "tests_failed": 0,
+    "writes": [
+      "coordinator_core/ops/_anchor_check.py",
+      "coordinator_core/ops/tests/test_anchor_check.py",
+      "coordinator_core/ops/tests/test_replay_git_grep_anchor_untouched_1817ee.py",
+      "coordinator_core/roadmap/prep_gate.py"
+    ],
+    "started_at": "2026-12-11T23:19:28.967839+00:00",
+    "finished_at": "2026-12-11T23:21:15.381606+00:00",
+    "tests_ran_at": "2026-12-11T23:21:15.381606+00:00"
+  },
+  "evicted": {
+    "coordinator_core/ops/_anchor_check.py": {"blob": "dcab66d187aad75500c192f29bf7a3f4f1ee48e4", "head": "dcab66d187aad75500c192f29bf7a3f4f1ee48e4"},
+    "coordinator_core/ops/tests/test_anchor_check.py": {"blob": "e569b54e73034d7d1108b102d832a926a018e6c8", "head": "e569b54e73034d7d1108b102d832a926a018e6c8"},
+    "coordinator_core/ops/tests/test_replay_git_grep_anchor_untouched_1817ee.py": {"blob": "f662496dd523752f61ee4459f23cc890a7e02cac", "head": "f662496dd523752f61ee4459f23cc890a7e02cac"},
+    "coordinator_core/roadmap/prep_gate.py": {"blob": "9a1ca48ab73f47878ffb4b4be162384006014553", "head": "9a1ca48ab73f47878ffb4b4be162384006014553"}
+  },
+  "withheld_own_delta": {
+    "paths": {
+      "coordinator_core/ops/_anchor_check.py": {"blob": "dcab66d187aad75500c192f29bf7a3f4f1ee48e4"},
+      "coordinator_core/ops/tests/test_replay_git_grep_anchor_untouched_1817ee.py": {"blob": "f662496dd523752f61ee4459f23cc890a7e02cac"},
+      "coordinator_core/roadmap/prep_gate.py": {"blob": "d72025bc859a3b422a6725c75499641ed64811bf"}
+    },
+    "unlandable": ["coordinator_core/ops/tests/test_anchor_check.py"]
+  },
+  "manifest": {
+    "review_declared_paths": [
+      "coordinator_core/ops/_anchor_check.py",
+      "coordinator_core/roadmap/prep_gate.py",
+      "coordinator_core/ops/tests/test_anchor_check.py",
+      "coordinator_core/ops/tests/test_replay_git_grep_anchor_untouched_1817ee.py"
+    ],
+    "test_targets": [
+      "coordinator_core/roadmap/tests/test_prep_gate.py",
+      "coordinator_core/ops/tests/test_anchor_check.py",
+      "coordinator_core/ops/tests/test_replay_git_grep_anchor_untouched_1817ee.py"
+    ],
+    "write_baseline": {
+      "coordinator_core/ops/tests/test_replay_git_grep_anchor_untouched_1817ee.py": null
+    }
+  },
+  "halt_reason": "died mid-stage: run-stage at staged with plan started or a phase set and no terminal record; no activity for 44624s (bound 14400s); cause unknown (no launcher record of the stop). Instead: re-fire the ask.",
+  "halted": "died_mid_stage",
+  "ledger_gap": "EM note on the run: R1 ledger gap was tests_ran_at absent. Halt commit ca8e044cca lacks coordinator_core/ops/tests/test_replay_git_grep_anchor_untouched_1817ee.py. evicted.json parks that file."
+}

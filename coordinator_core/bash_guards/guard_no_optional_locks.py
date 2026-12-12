@@ -79,7 +79,7 @@ from coordinator_core.bash_guards.dispatch_checks import (
     _crlf_strip,
     _override,
 )
-from coordinator_core.bash_guards._helpers import operator_override_note
+
 from coordinator_core.bash_guards._command_tokenizer import (
     token_matches_binary as _bt_token_matches_binary,
     tokenize_full_command as _bt_tokenize_full_command,
@@ -465,15 +465,12 @@ def check_git_no_optional_locks(
     pieces.append(cmd[prev_end:])
     new_cmd = "".join(pieces)
 
-    # The note is deliberately command-independent: dispatch's per-session
-    # advisory dedupe fingerprints the text, so naming the rewritten segments
-    # (or their count) made every call a "new" shape and re-emitted the line
-    # on every git call. The rewrite itself is visible in updatedInput.
+    # invariant: inserting --no-optional-locks does not change the git result, so the EM
+    # additionalContext stays empty. The rewritten command is updatedInput.
     summary = (
         "Auto-rewritten: '--no-optional-locks' inserted before the git "
         "subcommand -- avoids the shared-tree `.git/index.lock` acquisition."
     )
-    note = summary + " " + operator_override_note("COORDINATOR_ALLOW_OPTIONAL_LOCKS", payload=payload)
     from coordinator_core.guard_messages.alternative_record import (
         AlternativeRecord,
         EscalationRoute,
@@ -494,6 +491,6 @@ def check_git_no_optional_locks(
             Override("COORDINATOR_ALLOW_OPTIONAL_LOCKS"),
         ),
         updated_input={"command": new_cmd},
-        em_text=note,
+        em_text="",
         rewrite_allow=True,
     )

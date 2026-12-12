@@ -248,8 +248,6 @@ def test_the_child_sweep_over_2000_record_dirs_is_cheap_and_spawns_nothing(tmp_p
         path.mkdir()
         if n >= 95:
             os.utime(path, (long_ago, long_ago))
-    for n in range(5):
-        _child(tmp_path, f"ask-20261118T010000-{n:06x}")
     spawned: list = []
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: spawned.append(a) or pytest.fail("spawned"))
     now = time.time() + LATE
@@ -258,6 +256,10 @@ def test_the_child_sweep_over_2000_record_dirs_is_cheap_and_spawns_nothing(tmp_p
     elapsed = time.process_time() - started
     assert spawned == []
     assert elapsed < 0.2, f"{elapsed * 1000:.0f}ms"
+    for n in range(5):
+        _child(tmp_path, f"ask-20261118T010000-{n:06x}")
+    drain._sweep_stalled_launcher_children(str(tmp_path), now)
+    assert spawned == []
     assert all(_marker(tmp_path, f"ask-20261118T010000-{n:06x}") for n in range(5))
     print(f"launcher-child sweep process time {elapsed * 1000:.0f}ms")
 

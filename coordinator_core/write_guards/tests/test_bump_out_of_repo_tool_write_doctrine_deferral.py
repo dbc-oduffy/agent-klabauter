@@ -50,10 +50,28 @@ def _doctrine_paths(doe):
 @pytest.mark.parametrize("blocked", [True, False])
 @pytest.mark.parametrize("which", [0, 1])
 @pytest.mark.parametrize("agent_id", ["", "sub-1"])
-def test_doctrine_path_gets_none_for_every_caller(world, monkeypatch: pytest.MonkeyPatch, blocked, which, agent_id) -> None:
+def test_doctrine_path_in_own_repo_gets_none_for_every_caller(world, monkeypatch: pytest.MonkeyPatch, blocked, which, agent_id) -> None:
     monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: blocked)
-    target = _doctrine_paths(world["doe"])[which]
+    monkeypatch.setattr(carve_out, "read_content_root", lambda: str(world["own"]))
+    monkeypatch.setattr(carve_out, "_content_root_memo", [])
+    target = _doctrine_paths(world["own"])[which]
     assert guard.check(_payload(world, target, agent_id=agent_id)) is None
+
+
+@pytest.mark.parametrize("which", [0, 1])
+@pytest.mark.parametrize("agent_id", ["", "sub-1"])
+def test_doctrine_path_in_a_peer_repo_is_denied_on_author_mode(world, monkeypatch: pytest.MonkeyPatch, which, agent_id) -> None:
+    monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: True)
+    target = _doctrine_paths(world["doe"])[which]
+    out = guard.check(_payload(world, target, agent_id=agent_id))
+    assert out is not None
+    assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+@pytest.mark.parametrize("which", [0, 1])
+def test_doctrine_path_in_a_peer_repo_only_advises_off_author_mode(world, monkeypatch: pytest.MonkeyPatch, which) -> None:
+    monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: False)
+    _assert_advisory_allow(guard.check(_payload(world, _doctrine_paths(world["doe"])[which])))
 
 
 def test_seeding_leaves_nothing_in_the_session_temp(world) -> None:
@@ -74,25 +92,19 @@ def _assert_advisory_allow(out) -> None:
     assert hso["additionalContext"].startswith("Advisory: ")
 
 
-def test_deferral_is_what_clears_the_doctrine_path(world, monkeypatch: pytest.MonkeyPatch) -> None:
-    target = _doctrine_paths(world["doe"])[0]
-    monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: True)
-    assert guard.check(_payload(world, target)) is None
-    monkeypatch.setattr(guard, "doctrine_root_of", lambda _p: None)
-    _assert_advisory_allow(guard.check(_payload(world, target)))
-
-
 @pytest.mark.parametrize("repo", ["doe", "peer"])
-def test_non_doctrine_paths_advise_exactly_as_before(world, monkeypatch: pytest.MonkeyPatch, repo) -> None:
-    monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: True)
+def test_non_doctrine_paths_in_a_peer_repo_deny_on_author_mode_and_advise_off_it(world, monkeypatch: pytest.MonkeyPatch, repo) -> None:
     target = world[repo] / "state" / "x.md"
+    monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: True)
+    assert guard.check(_payload(world, target))["hookSpecificOutput"]["permissionDecision"] == "deny"
+    monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: False)
     now = guard.check(_payload(world, target))
     _assert_advisory_allow(now)
     monkeypatch.setattr(guard, "doctrine_root_of", lambda _p: None)
     assert guard.check(_payload(world, target)) == now
 
 
-def test_engine_plane_path_still_advises(world, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_engine_plane_path_in_a_peer_repo_denies_on_author_mode(world, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(guard, "out_of_repo_write_blocked", lambda: True)
     target = world["peer"] / "coordinator" / "skills" / "group-em" / "SKILL.md"
-    _assert_advisory_allow(guard.check(_payload(world, target)))
+    assert guard.check(_payload(world, target))["hookSpecificOutput"]["permissionDecision"] == "deny"

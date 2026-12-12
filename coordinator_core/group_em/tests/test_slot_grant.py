@@ -286,3 +286,56 @@ def test_unstamped_or_local_grant_stays_valid_after_identity_minted(env, stamped
     _stamp(env, stamped)
     env["mp"].setattr(slot_grant.box_registry, "local_box_id", lambda home=None: "box-aaaa1111")
     assert _check(env)[0] is True
+
+
+def test_default_issue_records_a_non_test_slot(env) -> None:
+    record = _issue(env).record
+    assert record["test_slot"] is False
+    assert record["headless"] is None and record["render_reason"] is None
+
+
+def test_rendering_test_slot_without_reason_refused_and_writes_nothing(env) -> None:
+    result = _issue(env, test_slot=True, headless=False)
+    assert result.ok is False
+    assert result.reason == slot_grant.RENDER_REASON_REQUIRED
+    assert "render_reason" in result.reason
+    assert _files(env) == []
+
+
+def test_headless_unset_test_slot_is_the_same_refusal(env) -> None:
+    env["mp"].setenv("COORDINATOR_SESSION_ID", PEER)
+    result = _issue(env, test_slot=True, headless=None, render_reason="  ")
+    assert result.ok is False and result.reason == slot_grant.RENDER_REASON_REQUIRED
+    assert _files(env) == []
+
+
+def test_headless_test_slot_issues_without_a_reason(env) -> None:
+    result = _issue(env, test_slot=True, headless=True)
+    assert result.ok and result.record["headless"] is True
+    assert result.record["render_reason"] is None
+    assert _check(env)[0] is True
+
+
+def test_rendering_test_slot_with_reason_is_recorded(env) -> None:
+    result = _issue(env, test_slot=True, headless=False, render_reason=" screenshot ")
+    assert result.ok
+    assert result.record["test_slot"] is True
+    assert result.record["headless"] is False
+    assert result.record["render_reason"] == "screenshot"
+    assert _check(env)[0] is True
+
+
+def test_op_issue_refuses_rendering_test_slot_without_reason() -> None:
+    from coordinator_core.ops.group_em_slot_grant import _groupem_slot_grant
+
+    result = _groupem_slot_grant({
+        "grantee": PEER,
+        "run": RUN,
+        "declared_peak_mb": 4096,
+        "note": "slot ruled",
+        "test_slot": True,
+        "headless": False,
+    })
+    assert result["ok"] is False
+    assert "render_reason" in result["reason"]
+    assert result["record"] is None

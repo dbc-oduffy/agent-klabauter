@@ -115,22 +115,3 @@ def test_a_revise_note_on_the_predecessor_survives_into_the_successor(tmp_path):
     assert "keep the revised order rows" in rl.read_notes(succ)
 
 
-def test_a_halted_run_past_minted_resumes_through_the_launcher_never_the_minted_start(tmp_path, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import halt_pauses
-
-    root = _world(tmp_path)
-    script = root / "state" / "warp" / ORIGINAL / "resume-script.workflow.mjs"
-    script.parent.mkdir(parents=True, exist_ok=True)
-    script.write_text("// resume\n", encoding="utf-8")
-    seen = []
-
-    def resume(params, repo):
-        seen.append(params["run_id"])
-        return {"exit_code": 0, "script_path": str(script), "fire_args": {"runToken": "tok"}}
-
-    monkeypatch.setattr(halt_pauses, "resume_paused", resume)
-    monkeypatch.setattr(mod, "_write_minted_start_script", lambda r, ids: pytest.fail("minted start path used"))
-    out = mod._minted_start_envelope(root, [ORIGINAL, "warp-2026-12-08-other-20261208T120000-aaaaaa"], time.monotonic() + 5)
-    updated = _hso(out)["updatedInput"]
-    assert seen == [ORIGINAL]
-    assert updated["scriptPath"] == str(script) and updated["args"] == {"runToken": "tok"}

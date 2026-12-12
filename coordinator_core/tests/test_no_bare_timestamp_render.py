@@ -102,6 +102,9 @@ EXEMPT: dict[tuple[str, str], str] = {
         "YAML as a comment line. A relative age is true only at write time, so "
         "baking one into a durable artifact makes it wrong by tomorrow"
     ),
+    ("tui_status/session_status.py", "observed_at"): (
+        "machine-read -- a component of a session generation identity key, compared for equality and never shown"
+    ),
     ("group_em/watch.py", "armed_struck_at"): (
         "not a stored stamp -- minted from `time.time()` on the line above the "
         "render, so its age is trivially zero"

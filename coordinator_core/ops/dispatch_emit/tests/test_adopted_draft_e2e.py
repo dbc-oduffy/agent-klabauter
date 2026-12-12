@@ -186,7 +186,10 @@ def test_red_verify_with_no_print_does_not_credit_the_adopted_or_cotenant_path(s
 def _halt_marker(root: Path, run_id: str, status: str, halted: str) -> None:
     marker = record_dir(root, run_id) / "halted.json"
     marker.parent.mkdir(parents=True, exist_ok=True)
-    marker.write_text(json.dumps({"status": status, "halted": halted, "sizing_rel": SIZING}), encoding="utf-8")
+    body = {"status": status, "halted": halted, "sizing_rel": SIZING}
+    if status == "landed":
+        body["sha"] = "a" * 40
+    marker.write_text(json.dumps(body), encoding="utf-8")
 
 
 def _started_marker(root: Path) -> Path:
@@ -199,6 +202,7 @@ def test_staged_recovery_runs_no_wave_before_its_release_and_one_after(tmp_path:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     root = tmp_path / "repo"
     (root / ".git").mkdir(parents=True)
+    (root / ".git" / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     _write(root, SIZING, "deliverable_id: dlv-waiter\n")
     _halt_marker(root, "waiter", "halted", SAME_REASON_REHALT)
     stage_wait.park(root, "waiter", ["b1"], [], session_id="s1", sizing_rel=SIZING)

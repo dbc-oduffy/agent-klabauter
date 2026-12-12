@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
 
 import pytest
@@ -73,7 +74,15 @@ def test_a_symlinked_spelling_of_this_checkout_is_not_foreign(tmp_path):
     root = tmp_path / "home"
     write_checkout_head(root)
     link = tmp_path / "link"
-    link.symlink_to(root, target_is_directory=True)
+    try:
+        link.symlink_to(root, target_is_directory=True)
+    except OSError:
+        if os.name != "nt":
+            raise
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(root)],
+            check=True, capture_output=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
     _spool(root, recorded_root=str(link))
     evaluate = _Counting()
     drain.run(str(root), evaluate=evaluate)

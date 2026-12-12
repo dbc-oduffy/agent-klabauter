@@ -113,7 +113,7 @@ def scan_dir_for_findings(root: Path, scan_dirs: Tuple[str, ...] = _SCAN_DIRS) -
 #: all that is visible. Treated as agent-facing: a withhold-shaped read fails loudly if its
 #: knob is neither registered nor waived, where a not-withhold reading would hide it.
 _AGENT_FACING_EXACT = frozenset({
-    "err", "msg", "stderr", "reason", "note", "text", "ctx", "result", "str",
+    "err", "msg", "stderr", "reason", "note", "text", "ctx", "result", "str", "prompt",
     'error["message"]',  # the IPC error envelope text a caller (agent) reads
 })
 _AGENT_FACING_SUFFIXES = ("_note", "_msg", "_err", "_ctx")
@@ -136,8 +136,11 @@ _AGENT_FACING_SUFFIXES = ("_note", "_msg", "_err", "_ctx")
 #: environment a fake codex child captured: both are the spawned process's environment dict.
 _NOT_WITHHOLD_EXACT = frozenset({
     "os.environ", "env", "base_env", "hooks_text", "code", "remedy", "seen[0]", 'wire["env"]',
+    "starts[0]",  # the env dict a spied session-server start received
+    "json.loads", "headless_agents._environment",  # a captured child env dict and the env builder's return
+    'session[0]["command"]',  # a generated hook command line, not agent-facing refusal text
 })
-_NOT_WITHHOLD_PREFIXES = ("captured[",)
+_NOT_WITHHOLD_PREFIXES = ("captured[", "env_")
 _NOT_WITHHOLD_SUFFIXES = ("_env",)
 
 WITHHOLD = "withhold"
@@ -247,6 +250,10 @@ _WAIVERS: Dict[Tuple[str, str], str] = {
         "declared-delete marker shown to executor rows when the channel is live; absence asserts row scoping, not a withhold",
     ("coordinator_core/bash_guards/tests/test_block_subagent_destructive_action.py", "COORDINATOR_DISPATCH_ROW"):
         "declared-delete marker advertised only when the channel is live; the markerless deny text omitting it asserts row scoping, not a withhold",
+    ("coordinator_core/codex_runner/tests/test_grok_posix_allow_and_launcher.py", "COORDINATOR_SETTINGS_HOME"):
+        "withhold on a path the registry does not cover: the grok worker prompt carries the launcher, not the env-var spelling",
+    ("coordinator_core/codex_runner/tests/test_workflow_grok_relay.py", "COORDINATOR_SETTINGS_HOME"):
+        "withhold on a path the registry does not cover: the grok worker prompt carries the launcher, not the env-var spelling",
     ("coordinator_core/tests/test_ipc_error_message.py", "COORDINATOR_DISPATCH_TIMEOUT_SECS"):
         "operator timeout tunable, not an override knob: the envelope not naming it is message hygiene, not a withhold",
 }

@@ -604,16 +604,97 @@ def test_a_refire_of_a_sizing_whose_live_token_holder_is_halted_mints_and_is_not
     assert not os.path.exists(record.entry_path(str(tmp_path), sid, record.WITHDRAWN_SUFFIX))
 
 
-def test_a_refire_whose_holder_re_minted_after_its_halt_still_coalesces_and_is_withdrawn(tmp_path):
+def test_a_sizing_refire_of_an_abandoned_only_ask_is_minted_never_withdrawn_as_superseded(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
     _write_sizing(tmp_path, plan=None)
     run_id = "ask-20261104T150000-aaaaab"
     _live_refire(tmp_path, run_id)
-    _write_halt(tmp_path, run_id, at=time.time() - 3600)
+    marker = record_dir(tmp_path, run_id) / halted_run.HALTED_FILE
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(
+        json.dumps({"status": halted_run.STATUS_HALTED, "run_id": run_id, "reason": "minted-run-abandoned-by-em"}),
+        encoding="utf-8",
+    )
+    os.utime(marker, (time.time() - 3600, time.time() - 3600))
+    sid = _spool_sizing(tmp_path, "tuA")
+    engine = Engine(tmp_path)
+    counts = drain.run(str(tmp_path), evaluate=engine)
+    assert engine.calls == 1 and counts["minted"] == 1 and counts["withdrawn"] == 0 and counts["coalesced"] == 0
+    assert not os.path.exists(record.entry_path(str(tmp_path), sid, record.WITHDRAWN_SUFFIX))
+    header, _ = record.read_entry(record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX))
+    assert header["run_id"] != run_id
+    assert [n["status"] for n in _notices(tmp_path)] == ["minted"]
+
+
+def test_a_refire_whose_holder_was_resumed_after_its_halt_still_coalesces_and_is_withdrawn(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    _write_sizing(tmp_path, plan=None)
+    run_id = "ask-20261104T150000-aaaaac"
+    _live_refire(tmp_path, run_id)
+    marker = record_dir(tmp_path, run_id) / halted_run.HALTED_FILE
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({"status": halted_run.STATUS_RESUMED, "run_id": run_id}), encoding="utf-8")
     sid = _spool_sizing(tmp_path, "tuA")
     engine = Engine(tmp_path)
     counts = drain.run(str(tmp_path), evaluate=engine)
     assert engine.calls == 0 and counts["withdrawn"] == 1 and counts["minted"] == 0
     assert _withdrawn(tmp_path, sid)["superseded_by"] == run_id
+
+
+def test_a_refire_whose_holder_has_a_corrupt_halt_marker_is_still_held_and_withdrawn(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    _write_sizing(tmp_path, plan=None)
+    run_id = "ask-20261104T150000-aaaaae"
+    _live_refire(tmp_path, run_id)
+    marker = record_dir(tmp_path, run_id) / halted_run.HALTED_FILE
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{not json", encoding="utf-8")
+    assert drain._run_not_live(tmp_path, run_id) is False
+    sid = _spool_sizing(tmp_path, "tuA")
+    engine = Engine(tmp_path)
+    counts = drain.run(str(tmp_path), evaluate=engine)
+    assert engine.calls == 0 and counts["withdrawn"] == 1
+    assert _withdrawn(tmp_path, sid)["superseded_by"] == run_id
+
+
+def test_the_abandoned_refire_replay_benchmark_ends_without_a_silent_withdraw(tmp_path, monkeypatch):
+    from coordinator_core.benchmarks import abandoned_refire_replay as replay
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    result = replay.replay(tmp_path / "repo")
+    assert result["silent_withdraw"] is False and result["outcome"] in ("minted", "noticed")
+
+
+def test_a_spool_row_never_yields_to_the_run_it_already_names_or_stamped(tmp_path):
+    run_id = "ask-20261104T150000-aaaaad"
+    _write_submission(tmp_path, run_id, session_id="other", spool_id="sidX")
+    assert drain._is_own_run(tmp_path, "sidX", {}, run_id)
+    assert drain._is_own_run(tmp_path, "sidY", {"run_id": run_id}, run_id)
+    assert drain._is_own_run(tmp_path, "sidY", {"coalesced_into": run_id}, run_id)
+    assert not drain._is_own_run(tmp_path, "sidY", {}, run_id)
+
+
+def test_an_allowed_ask_naming_no_run_is_retried_and_noticed_never_withdrawn(tmp_path):
+    _write_sizing(tmp_path, plan=None)
+    sid = _spool_sizing(tmp_path, "tuA")
+
+    def no_run(payload):
+        return {"hookSpecificOutput": {"permissionDecision": "allow", "updatedInput": {"scriptPath": "x"},
+                                       "permissionDecisionReason": "Submitted."}}
+
+    counts = drain.run(str(tmp_path), evaluate=no_run)
+    assert counts["failed"] == 1 and counts["withdrawn"] == 0 and counts["minted"] == 0
+    assert not os.path.exists(record.entry_path(str(tmp_path), sid, record.WITHDRAWN_SUFFIX))
+    header, _ = record.read_entry(record.entry_path(str(tmp_path), sid))
+    assert header["attempts"] == 1 and "named no run" in header["last_error"] and header["next_attempt_at"] > time.time()
+    (n,) = _notices(tmp_path)
+    assert n["status"] == "failed" and "named no run" in n["error"]
 
 
 def _at_minted(root, run_id, age_s, *, quiet=True):

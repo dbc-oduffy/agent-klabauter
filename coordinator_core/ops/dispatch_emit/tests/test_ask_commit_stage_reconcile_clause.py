@@ -30,7 +30,7 @@ def test_raw_prompt_arm() -> None:
 
 def test_sizing_arm(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "xs")
-    _assert_terminal_clause_once(_compose(prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=True))
+    _assert_terminal_clause_once(_compose(prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=True, xs_minimal=False))
 
 
 def test_commit_schema_admits_already_landed() -> None:

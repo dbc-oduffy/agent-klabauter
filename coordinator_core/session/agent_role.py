@@ -10,6 +10,12 @@ ROLES = frozenset({"em", "worker", "workflow-agent", "reviewer", "unknown"})
 SOURCES = frozenset({"startup", "resume", "clear", "compact", "fork"})
 
 
+def headless_claude_entrypoint(env) -> bool:
+    """True when env says this Claude Code process was launched through the SDK (`claude -p`): a headless child, never a top-level session."""
+    value = env.get("CLAUDE_CODE_ENTRYPOINT")
+    return isinstance(value, str) and value.startswith("sdk")
+
+
 def explicit_worker_marker(env) -> bool:
     """True when env carries the worker marker or a non-`em` role; the one marker set for every refusal surface."""
     if str(env.get(WORKER_MARKER_ENV, "")).lower() in _TRUE:

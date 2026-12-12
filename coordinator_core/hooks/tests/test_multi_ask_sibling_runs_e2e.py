@@ -22,6 +22,7 @@ from coordinator_core.ops.dispatch_emit import ask_fanout_contract as c
 from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
 from coordinator_core.ops.dispatch_emit import run_close
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR
 from coordinator_core.ops.dispatch_emit.fan_launcher import LAUNCHER_CHILD_EMIT_PARAM
 from coordinator_core.session_baton import store
 
@@ -445,8 +446,8 @@ def test_an_entry_context_reaches_only_its_own_slice_run_record_ledger_and_scrip
     view = (ledger.run_dir(repo, second.run_id) / ledger.LEDGER_VIEW_FILE).read_text(encoding="utf-8")
     assert ctx in view
 
-    assert ctx in second_script
-    assert ctx not in first_script
+    assert ctx in _delivered_script(repo, second.run_id, second_script)
+    assert ctx not in _delivered_script(repo, first.run_id, first_script)
     assert "first job" in (first_dir / "relayed-ask.md").read_text(encoding="utf-8")
     assert ctx not in (first_dir / "relayed-ask.md").read_text(encoding="utf-8")
 
@@ -519,11 +520,32 @@ def _run_m_plus_block(tmp_path: Path, reply: dict) -> dict:
     return json.loads(done.stdout)
 
 
+def _delivered_script(root: Path, run_id: str, script: str) -> str:
+    """The script plus each staged prompt body whose name the script still cites.
+
+    A residual-prose pass moves a short EM brief out of the `.mjs` into the run's prompts dir; the
+    brief reaches the run when the script names that file."""
+    parts = [script]
+    prompts = record_dir(root, run_id) / PROMPTS_DIR
+    if prompts.is_dir():
+        for path in sorted(prompts.glob("*.md")):
+            if path.stem in script:
+                parts.append(path.read_text(encoding="utf-8"))
+    return "\n".join(parts)
+
+
+def _started_path(path: str) -> str:
+    """The path the chain check starts: `_nrm` lowercases a Windows drive letter and keeps the rest."""
+    if len(path) >= 2 and path[0].isalpha() and path[1] == ":":
+        return path[0].lower() + path[1:]
+    return path
+
+
 @pytest.mark.spawns_process
 def test_an_in_run_ask_that_sizes_m_plus_chains_to_the_path_derived_run_id(tmp_path: Path) -> None:
     path = f"{tmp_path.as_posix()}/scratch/warp/ask-r2.workflow.mjs"
     got = _run_m_plus_block(tmp_path, {"path": path, "run_id": "ask-r2", "fire_args": {}})
-    assert got["started"] == [path]
+    assert got["started"] == [_started_path(path)]
     assert got["out"]["done"] is True and got["out"]["chained_from"] == "run-1"
 
 
@@ -531,7 +553,7 @@ def test_an_in_run_ask_that_sizes_m_plus_chains_to_the_path_derived_run_id(tmp_p
 def test_an_in_run_m_plus_chain_starts_on_a_fresh_path_whose_relayed_run_id_is_the_asks_own(tmp_path: Path) -> None:
     path = f"{tmp_path.as_posix()}/scratch/warp/ask-r2.workflow.mjs"
     got = _run_m_plus_block(tmp_path, {"path": path, "run_id": "run-1", "fire_args": {}})
-    assert got["started"] == [path]
+    assert got["started"] == [_started_path(path)]
     assert got["out"]["chained_from"] == "run-1"
 
 

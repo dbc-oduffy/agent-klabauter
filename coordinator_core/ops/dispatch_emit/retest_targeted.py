@@ -624,6 +624,18 @@ def _config_root(root: Path) -> Path:
     return root
 
 
+def _declared_bare_python(config: Path) -> bool:
+    """Whether the declared ``fast_test_cmd`` (env, else the config root's local md) starts with a bare
+    ``python`` or ``python3``; the resolver rewrites that token to a PATH interpreter, so the resolved
+    command no longer shows it."""
+    from coordinator_core import resolve_validation_cmd
+
+    declared = os.environ.get("COORDINATOR_FAST_TEST_CMD", "").strip() or resolve_validation_cmd.read_local_md_key(
+        str(config), "fast_test_cmd").strip()
+    tokens = declared.strip("\"'").split(None, 1)
+    return bool(tokens) and tokens[0].strip("\"'") in ("python", "python3")
+
+
 def _launch_plan(root: Path, tests: list[str], *, keep_tier: bool = False) -> "tuple[list[str], list[list[str]]] | str":
     """``(base, groups)``: the command prefix and the test groups it runs, one session per group. Both
     arms share one grouping: every node id in one group (input order) unless the scopes' conftests
@@ -661,7 +673,7 @@ def _launch_plan(root: Path, tests: list[str], *, keep_tier: bool = False) -> "t
         return f"fast_test_cmd unresolved (read {config.as_posix()}/coordinator.local.md): {resolved.stderr.strip()}"
     base = _cap_workers(_strip_collection_roots(root, resolved.stdout.strip()), cap)
     runs_pytest = ["-m", "pytest"] in [base[i:i + 2] for i in range(len(base) - 1)]
-    if ti.is_foreign(config) and base[:1] in (["python"], ["python3"]) and runs_pytest:
+    if ti.is_foreign(config) and _declared_bare_python(config) and runs_pytest:
         pin = ti.resolve_test_runner_python(config)
         if pin.source != ti.SOURCE_NONE or pin.command:
             if not (pin.command and pin.defect is None):

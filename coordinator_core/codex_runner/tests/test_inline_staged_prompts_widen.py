@@ -1,6 +1,8 @@
 """Tests for widened _STAGED_PROMPT_PTR inlining and _operation_allow compatibility."""
 from pathlib import Path
 
+import pytest
+
 from coordinator_core.codex_runner import workflow
 
 
@@ -86,7 +88,10 @@ def test_inline_staged_prompts_rejects_non_allowlisted_and_unsafe_paths(tmp_path
     outside_repo.write_text("OUTSIDE_REPO_BODY", encoding="utf-8")
 
     sym_brief = run_state / "briefs" / "sym.md"
-    sym_brief.symlink_to(outside_repo)
+    try:
+        sym_brief.symlink_to(outside_repo)
+    except OSError as exc:
+        pytest.skip(f"symlink creation not permitted on this host: {exc}")
 
     ptrs = [
         commit_params.resolve().as_posix(),

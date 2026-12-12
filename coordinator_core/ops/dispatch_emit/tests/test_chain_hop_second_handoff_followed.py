@@ -21,13 +21,6 @@ from coordinator_core.ops.dispatch_emit.tests.test_launcher_child_m_plus_chains_
 )
 
 
-def test_both_launcher_scripts_render_the_same_two_hop_cap(tmp_path):
-    deferred = mod._write_deferred_script(tmp_path, {"ask": "x", "session_id": ""}).read_text(encoding="utf-8")
-    launcher = _script(tmp_path)
-    for text in (deferred, launcher):
-        assert "const MAX_CHAIN_HOPS = 2;" in text
-        assert "the chained run returned a third hand-off" in text
-        assert "the chained run returned a second hand-off" not in text
 
 
 @pytest.mark.spawns_process
@@ -98,23 +91,7 @@ def _deferred_chain_calls(started_path: str, ask_run_id: str, chain_run: str, ha
     return json.loads(out.stdout)
 
 
-@pytest.mark.spawns_process
-def test_a_sized_ask_started_under_another_id_chains_into_its_own_unstarted_run():
-    out = _deferred_chain_calls("scratch/warp/warp-s-20261208T114000-abc123.workflow.mjs", "ask-r1", "ask-r1")
-    assert "already started" not in json.dumps(out["r"]) and "not a fresh run id" not in json.dumps(out["r"])
-    assert out["started"][-1] == "scratch/warp/ask-r1.workflow.mjs"
 
 
-@pytest.mark.spawns_process
-def test_a_sized_ask_whose_hand_off_names_its_own_script_emits_a_fresh_chained_run():
-    own = {"path": "scratch/warp/ask-r1.workflow.mjs", "run_id": "ask-r1"}
-    out = _deferred_chain_calls("scratch/warp/ask-r1.workflow.mjs", "ask-r1", "warp-s-20261208T114340-858d34", own)
-    assert "not a fresh run id" not in json.dumps(out["r"])
-    assert out["started"] == ["scratch/warp/warp-s-20261208T114340-858d34.workflow.mjs"]
 
 
-@pytest.mark.spawns_process
-def test_a_sized_ask_whose_chain_names_the_script_it_started_is_still_refused():
-    out = _deferred_chain_calls("scratch/warp/ask-r1.workflow.mjs", "ask-r1", "ask-r1")
-    assert "not a fresh run id" in json.dumps(out["r"])
-    assert out["started"] == []

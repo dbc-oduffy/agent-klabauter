@@ -1,0 +1,141 @@
+{
+  "run_id": "ask-20261211T225434-1b4762",
+  "expect": "fail-closed",
+  "expect_note": "the leg collected the new test but ran it against base source (overlay_excluded names the run's own co-held source write): every failure is unverified_at_base, none is pre_existing; held for the coordinator:apm ruling",
+  "new_test": "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py",
+  "leg_record_name": "halt-reverify-tests.json",
+  "leg_record_dir": "scratch",
+  "collected_files": {
+    "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py": 66
+  },
+  "collected_files_note": "derived from the leg's pytest_phases[0].stdout PASSED/FAILED lines; all 66 run nodes are visible",
+  "leg": {
+    "status": "fail",
+    "status_after": "fail",
+    "failing": [
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd2-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd2-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd4-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd4-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd5-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd5-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd6-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd6-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd7-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd7-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd8-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd8-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd10-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd10-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd11-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd11-PowerShell]"
+    ],
+    "pre_existing": [],
+    "unverified_at_base": [
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd2-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd2-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd4-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd4-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd5-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd5-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd6-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd6-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd7-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd7-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd8-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd8-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd10-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd10-PowerShell]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd11-Bash]",
+      "coordinator_core\\bash_guards\\tests\\test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd11-PowerShell]"
+    ],
+    "overlay_excluded": {
+      "coordinator_core/bash_guards/guard_doctrine_surface_bash_write.py": [
+        "warp-2026-12-11-a3dbcb-2-doctrine-edit-guard-path-coverage-20261211T202329-75cee0"
+      ]
+    },
+    "reverted": [],
+    "passed_alone": [],
+    "passed_at_base": [],
+    "diff_named": [],
+    "not_a_test": [],
+    "own_tree": {
+      "at": "ca8e044cca56c0bb08d6b8af174ff1967cf0f8e8",
+      "overlaid": [
+        "coordinator_core/bash_guards/guard_doctrine_surface_bash_write.py",
+        "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py",
+        "docs/delivery/2026-12/ask-20261211T225434-1b4762.md"
+      ],
+      "remeasured": []
+    },
+    "over_budget": false,
+    "pytest_exit_code": 1,
+    "tests_run": 66,
+    "tests_failed": 16,
+    "measured_at": "2026-12-11T23:19:57.684964+00:00",
+    "head_sha": "ca8e044cca56c0bb08d6b8af174ff1967cf0f8e8"
+  },
+  "stale_rerun": {
+    "green": false,
+    "failing": [
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd2-Bash]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd2-PowerShell]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd4-Bash]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd4-PowerShell]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd5-Bash]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd5-PowerShell]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd6-Bash]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd6-PowerShell]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd7-Bash]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd7-PowerShell]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd8-Bash]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd8-PowerShell]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd10-Bash]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd10-PowerShell]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd11-Bash]",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py::test_data_literal_naming_doctrine_with_scratch_target_is_allowed[cmd11-PowerShell]"
+    ],
+    "detail": "the rerun is not green: the scoped tests did not pass",
+    "tests_run": 66,
+    "tests_failed": 16,
+    "writes": [
+      "coordinator_core/bash_guards/guard_doctrine_surface_bash_write.py",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py"
+    ],
+    "started_at": "2026-12-11T23:32:38.071385+00:00",
+    "finished_at": "2026-12-11T23:34:37.541164+00:00",
+    "tests_ran_at": "2026-12-11T23:34:37.541164+00:00"
+  },
+  "evicted": {
+    "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py": {
+      "blob": "d4b97a56818f03377b796b5cc73af5a2bdc4005e",
+      "head": "d4b97a56818f03377b796b5cc73af5a2bdc4005e"
+    }
+  },
+  "withheld_own_delta": {
+    "paths": {
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py": {"blob": "d4b97a56818f03377b796b5cc73af5a2bdc4005e"}
+    },
+    "excluded": {
+      "coordinator_core/bash_guards/guard_doctrine_surface_bash_write.py": "halt-record-only"
+    }
+  },
+  "manifest": {
+    "review_declared_paths": [
+      "coordinator_core/bash_guards/guard_doctrine_surface_bash_write.py",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py"
+    ],
+    "test_targets": [
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py"
+    ],
+    "write_baseline": {
+      "coordinator_core/bash_guards/guard_doctrine_surface_bash_write.py": "30f27c9ad321a6df621df4657f8d363636835f5b",
+      "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py": "d4b97a56818f03377b796b5cc73af5a2bdc4005e"
+    }
+  },
+  "halt_reason": "ledger-unmet: R1 \"requirement text not in the verify item (read state/warp/ask-20261211T225434-1b4762/requirements.md)\": evidence checked: root_read coordinator_core/bash_guards/guard_doctrine_surface_bash_write.py, coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py; evidence The guard now classifies the opened python -c write target (guard_doctrine_surface_bash_write.py _python_c_write_sinks_are_ungoverned). The new test passes 66/66: 15 allowed shapes incl. the rev-810 json.dump with CLAUDE.md in the payload, and 18 denied shapes incl. redirects, tee and open('CLAUDE.md','w').; remaining gap: the verdict named no remaining line (met without a test run after the last edit of its writes: tests_ran_at absent)",
+  "withheld_at_halt": {
+    "coordinator_core/bash_guards/guard_doctrine_surface_bash_write.py": "halt-record-only",
+    "coordinator_core/bash_guards/tests/test_guard_doctrine_surface_python_c_json_dump_scratch_fp.py": "evicted-parked"
+  }
+}

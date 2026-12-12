@@ -237,13 +237,18 @@ def landable_blobs(tested: dict, withheld: dict) -> dict:
 
 def recorded_blobs(root: Path, record_dir_rel: str) -> dict:
     """``{path: blob sha}`` this run recorded as its own: its ``withheld-own-delta.json`` paths and
-    ``evicted.json`` entries, overridden per path by the ``tested_blobs`` of its green ``test-leg.json``
-    (``landable_blobs``). A missing or unreadable record contributes nothing."""
+    ``evicted.json`` entries, overridden per path by the ``tested_blobs`` of a leg record
+    ``leg_credit`` accepts when that record carries ``tests_ran_at`` (``landable_blobs``).
+    A missing or unreadable record contributes nothing."""
     import json
 
     from coordinator_core.ops.dispatch_emit import halt_tree_evict
     from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
-    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_AT_KEY, _green_record
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import (
+        _LEG_RECORD_NAMES,
+        TESTS_RAN_AT_KEY,
+        leg_credit as credited,
+    )
 
     rdir = root / record_dir_rel
 
@@ -261,9 +266,18 @@ def recorded_blobs(root: Path, record_dir_rel: str) -> dict:
             withheld[p] = e["blob"]
     for p, e in halt_tree_evict._load(rdir).items():
         withheld[p] = e["blob"]
-    leg = _doc("test-leg.json")
-    held = leg.get("tested_blobs") if _green_record(leg) and leg.get(TESTS_RAN_AT_KEY) else None
-    tested = {p: b for p, b in held.items() if isinstance(p, str) and isinstance(b, str)} if isinstance(held, dict) else {}
+    tested: dict = {}
+    scratch = root / "scratch" / "warp" / rdir.name if rdir.parent.name == "warp" else None
+    sources = [d for d in (scratch, rdir) if d is not None]
+    for name in reversed(_LEG_RECORD_NAMES):
+        for src in sources:
+            try:
+                leg = json.loads((src / name).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            held = leg.get("tested_blobs") if isinstance(leg, dict) and credited(leg) and leg.get(TESTS_RAN_AT_KEY) else None
+            if isinstance(held, dict):
+                tested.update({p: b for p, b in held.items() if isinstance(p, str) and isinstance(b, str)})
     return landable_blobs(tested, withheld)
 
 

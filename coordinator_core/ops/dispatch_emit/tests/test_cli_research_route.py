@@ -195,6 +195,66 @@ def test_slug_flag_carries_topic_slug_to_the_op(repo, monkeypatch):
     assert "topic_slug" not in seen[0]
 
 
+def test_permanence_and_audience_flags_reach_the_op_and_default_to_absent(repo, monkeypatch):
+    seen = []
+    monkeypatch.setattr(cli_module, "_dispatch_emit", lambda params, repo_root=None: seen.append(params) or {"ok": True})
+    argv = ["--research", "--ask", "What is X?"]
+    assert cli_module.main([*argv, "--permanence", "permanent", "--audience", "internal"]) == cli_module.EXIT_OK
+    assert seen[0]["permanence"] == "permanent" and seen[0]["audience"] == "internal"
+    seen.clear()
+    assert cli_module.main(argv) == cli_module.EXIT_OK
+    assert "permanence" not in seen[0] and "audience" not in seen[0]
+
+
+@pytest.mark.parametrize("argv", [["--permanence", "forever"], ["--audience", "public"]])
+def test_an_unknown_permanence_or_audience_is_a_usage_error(repo, capsys, argv):
+    with pytest.raises(SystemExit) as exc:
+        cli_module.main(["--research", "--ask", "What is X?", *argv])
+    assert exc.value.code != 0
+
+
+def test_permanence_without_a_research_route_is_refused(repo, capsys):
+    assert cli_module.main(["--permanence", "permanent"]) == cli_module.EXIT_USAGE
+    assert "--permanence requires --from-sizing or --research" in capsys.readouterr().err
+
+
+def test_a_permanent_research_emit_carries_permanence_and_audience_to_close(repo, capsys):
+    code, reply = _run(
+        capsys, ["--research", "--ask", "What is X?", "--permanence", "permanent", "--audience", "internal"]
+    )
+    assert code == cli_module.EXIT_OK and reply["ok"], reply
+    params = reply["next_action"]["params"]
+    assert params["permanence"] == "permanent" and params["audience"] == "internal"
+
+
+def test_a_working_research_emit_leaves_close_params_without_permanence(repo, capsys):
+    code, reply = _run(capsys, ["--research", "--ask", "What is X?"])
+    assert code == cli_module.EXIT_OK
+    params = reply["next_action"]["params"]
+    assert "permanence" not in params and "audience" not in params
+
+
+def test_a_permanent_emit_with_no_audience_is_refused_before_any_script(repo, capsys):
+    code = cli_module.main(["--research", "--ask", "What is X?", "--permanence", "permanent"])
+    assert code == cli_module.EXIT_DATA_ERROR
+    assert "needs research.audience" in capsys.readouterr().err
+
+
+def test_a_sizing_audience_satisfies_a_permanent_emit(repo, capsys):
+    import yaml
+
+    rel = _write_sizing(repo, "--research-class", "corpus", "--research-source", "web")
+    path = repo / rel
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["research"]["audience"] = "client"
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    capsys.readouterr()
+    code, reply = _run(capsys, ["--from-sizing", rel, "--permanence", "permanent"])
+    assert code == cli_module.EXIT_OK, reply
+    params = reply["next_action"]["params"]
+    assert params["permanence"] == "permanent" and params["audience"] == "client"
+
+
 @pytest.mark.parametrize("slug", ["Bad Slug", "a_b", "-a", "a--b", "x" * 49])
 def test_an_unsafe_slug_is_refused_before_any_emit(repo, monkeypatch, slug):
     monkeypatch.setattr(cli_module, "_dispatch_emit", lambda *a, **k: pytest.fail("emitted"))

@@ -19,7 +19,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN
 from coordinator_core.ops.workflow_fire import authority
 from coordinator_core.ops.workflow_fire import fire as fire_registry
 from coordinator_core.ops.workflow_fire import headless
-from coordinator_core.warm import server
+from coordinator_core.warm import recovery_roots, server
 
 OPERATING_GUIDE = "state/sizings/2026-11/2026-11-30-em-operating-guide-42cf4c.yaml"
 CUTOVER = "state/sizings/2026-11/2026-11-29-fleet-agents-md-cutover-3ce26d.yaml"
@@ -33,6 +33,7 @@ class Box:
         self.root, self.fires, self.fail, self.clock = root, [], 0, time.time()
         self.emit_delay, self.real_emit, self.emits = 0.0, hook._default_emit, 0
         self.trigger = server._DrainTrigger()
+        monkeypatch.setattr(recovery_roots, "idle_eligible", lambda root: True)
         monkeypatch.setattr(server, "_spawn_background", lambda fn, *a: fn(*a))
         monkeypatch.setattr(drain, "_refresh_commits_in_background", lambda r: held.refresh_commits(r, now=self.clock))
         monkeypatch.setattr(hook, "_default_emit", self._emit)

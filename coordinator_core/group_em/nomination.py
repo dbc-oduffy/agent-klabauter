@@ -323,7 +323,8 @@ def box_holder(directory: Optional[Path] = None, now: Optional[float] = None) ->
     return {**record, "live": liveness.live, "live_reason": liveness.live_reason}
 
 
-_GEM_SESSION_NAME = re.compile(r"^group-em-[0-9a-z]+$", re.IGNORECASE)
+# Same seat shapes as unimatrix gem_holder: group-em-<token> and <vendor>-group-em.
+_GEM_SESSION_NAME = re.compile(r"^(?:group-em-[0-9a-z]+|[a-z0-9]+-group-em)$", re.IGNORECASE)
 _ENDED_STATUSES = frozenset({"ended", "dead", "exited", "stopped"})
 # trap: a teammate's registry name also matches `_GEM_SESSION_NAME`; it is never a holder.
 _TEAMMATE_NAMES = frozenset({"group-em-assistant"})

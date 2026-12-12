@@ -1087,7 +1087,10 @@ def test_measured_leg_executes_pinned_commit_even_when_head_passes(dirty_repo, t
     assert result["tests_failed"] == 1
 
 
-def test_missing_measurement_never_earns_passing_test_receipt(dirty_repo, tmp_path):
+def test_unusable_measurement_never_earns_passing_test_receipt(dirty_repo, tmp_path):
+    run = dirty_repo / "state/warp/missing"
+    run.mkdir(parents=True)
+    (run / "measured-rev.json").write_text("{}", encoding="utf-8")
     code, result = _main(["--measured", "--run-id", "missing", "--", "tests/test_mod.py"], tmp_path / "missing.json")
     assert code != 0 and result["status"] == "error" and result["tests_run"] == 0
 
@@ -1178,7 +1181,10 @@ def test_measured_leg_executes_pinned_commit_even_when_head_passes(dirty_repo, t
     assert result["tests_failed"] == 1
 
 
-def test_missing_measurement_never_earns_passing_test_receipt(dirty_repo, tmp_path):
+def test_unusable_measurement_never_earns_passing_test_receipt(dirty_repo, tmp_path):
+    run = dirty_repo / "state/warp/missing"
+    run.mkdir(parents=True)
+    (run / "measured-rev.json").write_text("{}", encoding="utf-8")
     code, result = _main(["--measured", "--run-id", "missing", "--", "tests/test_mod.py"], tmp_path / "missing.json")
     assert code != 0 and result["status"] == "error" and result["tests_run"] == 0
 

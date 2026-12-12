@@ -746,6 +746,7 @@ class TestPlanTasksSpineWarn:
         assert "tasks[C1].change_kind" in text
         assert 'invalid enum value "script-port"' in text
         assert "Schema: coordinator_core/frontmatter/schemas/plan.schema.json" in text
+        assert len(text.encode("utf-8")) <= 300
 
     def test_bad_disposition_warns(self, tmp_path):
         tasks_block = (
@@ -1434,8 +1435,8 @@ class TestMemoContract:
         elapsed_ms = (time.process_time() - t0) * 1000
         assert result is not None
         text = _advisory_text(result)
-        assert text.count("Contract:") == 1
-        assert "coordinator_core/contract/cross-repo-memo.schema.json" in text
+        assert text.count("Contract: coordinator_core/contract/cross-repo-memo.schema.json") == 1
+        assert len(text.encode("utf-8")) <= 300
         print(f"memo_contract check() process time: {elapsed_ms:.1f}ms")
         assert elapsed_ms < 200
 

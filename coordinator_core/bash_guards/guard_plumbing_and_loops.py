@@ -330,7 +330,6 @@ def _verdict_label_echo(
         cmd,
         _LABEL_ECHO_GENERIC_SUMMARY,
         _label_echo_generic_example(),
-        payload,
         finding="prints a label or exit code the tool result already carries",
     )
 
@@ -402,23 +401,33 @@ def _inline_example(example: str) -> str:
     return " Example: %s" % example if example and "\n" not in example else ""
 
 
+_FRAGMENT_MAX = 60
+
+
+def _matched_fragment(cmd: str) -> str:
+    """The matched command on one line, cut to ``_FRAGMENT_MAX`` chars."""
+    flat = " ".join(cmd.split())
+    return flat if len(flat) <= _FRAGMENT_MAX else flat[:_FRAGMENT_MAX] + "..."
+
+
 def _generic_advisory(
     shape_label: str,
     cmd: str,
     summary: str,
     example: str,
-    payload: Optional[Dict[str, Any]],
     finding: str = "forks per iteration/pipe stage",
 ) -> AlternativeRecord:
-    legacy = "BASH-SPAWN ADVISORY (non-blocking): `%s` %s. Use instead: %s.%s" % (
+    # The fragment sits after the "Use instead" cue so the dedupe key, which
+    # strips from that cue on, stays per-shape rather than per-command.
+    head = "BASH-SPAWN ADVISORY (non-blocking): `%s` %s. Use instead of `%s`: %s." % (
         shape_label,
         finding,
+        _matched_fragment(cmd),
         summary,
-        _inline_example(example),
     )
+    legacy = head + _inline_example(example)
     return shape_advisory_record(
-        "BASH-SPAWN ADVISORY (non-blocking): `%s` %s. Use instead: %s."
-        % (shape_label, finding, summary),
+        head,
         example,
         guard_name=_RECORD_GUARD_NAME,
         override_env=_OVERRIDE_ENV,
@@ -432,13 +441,14 @@ def _confirmed_rewrite_advisory(
     """Advisory for a seam-confirmed single-process rewrite: the example is a
     command the reader can run as written, so it is carried whole even when the
     rewrite itself spans lines."""
+    headline = spawn_shape_summary(shape_label, summary)
     return shape_advisory_record(
-        spawn_shape_summary(shape_label, summary),
+        headline,
         example,
         guard_name=_RECORD_GUARD_NAME,
         override_env=_OVERRIDE_ENV,
         ready=True,
-        em_text=_em_stamped("%s Example: %s" % (spawn_shape_summary(shape_label, summary), example)),
+        em_text=_em_stamped("%s Example: %s" % (headline, example)),
     )
 
 
@@ -586,7 +596,6 @@ def _verdict_head_tail(
                 "a single python3 process running the upstream command "
                 "verbatim and slicing head/tail on its stdout in-process",
                 verbatim_alt,
-                payload,
             )
         return _generic_advisory(
             "head-tail-plumbing",
@@ -595,7 +604,6 @@ def _verdict_head_tail(
             "slicing head/tail in-process",
             "python3 -c '...'  # reproduce the generator output and slice "
             "[:N] / [-N:] in-process",
-            payload,
         )
     summary, example = _outlet_from_seam_result(seam_result)
     return _confirmed_rewrite_advisory("head-tail-plumbing", summary, example)
@@ -618,7 +626,7 @@ def _verdict_for_loop(
     seam_result = check_find_exec_rewrite(cmd, session_id)
     if not _seam_confirmed_rewrite(seam_result):
         return _generic_advisory(
-            "for-loop", cmd, _FOR_LOOP_GENERIC_SUMMARY, _for_loop_generic_example(), payload
+            "for-loop", cmd, _FOR_LOOP_GENERIC_SUMMARY, _for_loop_generic_example()
         )
     summary, example = _outlet_from_seam_result(seam_result)
     # Advisory on every host. In practice this branch is
@@ -650,7 +658,6 @@ def _verdict_while_read(
         cmd,
         _WHILE_READ_GENERIC_SUMMARY,
         _while_read_generic_example(),
-        payload,
     )
 
 
@@ -697,7 +704,6 @@ def _verdict_bash_shaped_loop_powershell(
         "a PowerShell `foreach` statement over the collection, no per-item "
         "native process",
         "foreach ($f in Get-ChildItem *.txt) { ... }  # per-item work in-process",
-        payload,
     )
 
 
@@ -754,7 +760,6 @@ def _verdict_powershell(
                 "Select-Object -First N / -Last N in the same pipeline, no "
                 "head/tail process",
                 "... | Select-Object -First 5  # slice in-process",
-                payload,
             )
         summary, example = _outlet_from_seam_result(seam_result)
         return _confirmed_rewrite_advisory("head-tail-plumbing", summary, example)
@@ -770,7 +775,6 @@ def _verdict_powershell(
             cmd,
             _FOR_LOOP_GENERIC_SUMMARY,
             "foreach ($f in Get-ChildItem *.txt) { ... }  # per-item work in-process",
-            payload,
         )
     if primary.shape is Shape.PIPELINE_FOREACH_OBJECT:
         # New member (D2) -- no bash analogue, no seam to consult. Same
@@ -782,7 +786,6 @@ def _verdict_powershell(
             cmd,
             _PIPELINE_FOREACH_OBJECT_SUMMARY,
             _pipeline_foreach_object_example(),
-            payload,
         )
     # WHILE_READ_LOOP is deliberately absent from the classifier's POWERSHELL
     # table (AC8) -- no PowerShell idiom exists, so `primary.shape` can never
@@ -799,7 +802,7 @@ _PLAIN_SEPARATOR_RE = re.compile(r"[-=_*#~.]+")
 
 
 def _small_literal_for_loop(tokens: Any) -> bool:
-    """A bare ``for x in <=3 literal items; do ...; done`` -- a one-shot
+    """A bare ``for x in <=8 literal items; do ...; done`` -- a one-shot
     diagnostic whose spawn count is fixed and tiny. Globs, substitutions,
     expansions and any ``find -exec``/``xargs`` wrapper are not small."""
     if not tokens or len(tokens) < 5 or tokens[0] != "for" or tokens[2] != "in":

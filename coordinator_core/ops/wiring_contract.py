@@ -27,7 +27,10 @@ REASON_EVIDENCE_SHA_MISMATCH = "evidence-sha-mismatch"
 REASON_EVIDENCE_DIRTY = "evidence-dirty-tree"
 REASON_EVIDENCE_SHA_MISSING = "evidence-sha-missing"
 REASON_UNFED_CONSUMES = "unfed-consumes"
-REASON_NOT_ANCESTOR = "not-an-ancestor-of-head"
+REASON_UNCONSUMED_PRODUCES = "unconsumed-produces"
+REASON_CONSUMER_TEST_MISSING = "consumer-test-missing"
+PRODUCER_GATE_SINCE = "2026-12-12"
+REASON_NOT_ANCESTOR ="not-an-ancestor-of-head"
 REASON_COVERED_CHANGED = "covered-paths-changed"
 
 _SHA_RE = re.compile(r"[0-9a-fA-F]{4,64}")
@@ -92,12 +95,71 @@ def unfed_consumes(fm: Mapping[str, Any]) -> list[tuple[str, str]]:
 
 
 def unconsumed_produces(fm: Mapping[str, Any]) -> list[tuple[str, str]]:
-    """`(part id, entry)` for each `produces` entry no other part `consumes`; report-only, never refused."""
+    """`(part id, entry)` for each `produces` entry no other non-off_route part `consumes`.
+
+    Entries a part lists in `produced_for_external` are not exempted here; `refusal` applies that.
+    """
     rows = _seam_parts(fm)
     out = []
     for i, (pid, _consumes, produces, _external) in enumerate(rows):
         used = {e for j, r in enumerate(rows) if j != i for e in r[1]}
         out.extend((pid, e) for e in produces if e not in used)
+    return out
+
+
+def _gate_applies(fm: Mapping[str, Any]) -> bool:
+    """True when the plan's `created` (first 10 chars of its string form) is on or after the cutover."""
+    created = fm.get("created") if isinstance(fm, Mapping) else None
+    return created is not None and str(created)[:10] >= PRODUCER_GATE_SINCE
+
+
+def _part_by_id(fm: Mapping[str, Any], pid: str) -> Mapping[str, Any]:
+    for p in fm.get("wiring") or []:
+        if isinstance(p, Mapping) and str(p.get("id", "?")) == pid:
+            return p
+    return {}
+
+
+def _consumer_test_names(repo_root: Path, rel: Any, entry: str) -> bool:
+    """True when `rel` is a repo-relative file under `repo_root` whose text contains `entry`."""
+    if not isinstance(rel, str) or not rel.strip():
+        return False
+    norm = rel.replace("\\", "/").strip()
+    pure = Path(norm)
+    if pure.is_absolute() or ".." in pure.parts:
+        return False
+    target = Path(repo_root) / norm
+    if not target.is_file():
+        return False
+    try:
+        return entry in target.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+
+
+def producer_gate_sentences(fm: Mapping[str, Any], repo_root: Path) -> list[str]:
+    """Refusal sentences for a produced entry nothing consumes, and a consumed entry with no consumer test.
+
+    Empty for a plan created before `PRODUCER_GATE_SINCE`. A produced entry is exempt when its part
+    lists it in `produced_for_external`. A part consuming an entry another part produces needs a
+    `consumer_test` naming an existing repo file whose text contains the entry.
+    """
+    if not _gate_applies(fm):
+        return []
+    out = []
+    for pid, entry in unconsumed_produces(fm):
+        external = _seam_list(_part_by_id(fm, pid), "produced_for_external") or []
+        if entry not in external:
+            out.append(f"wiring: {pid} {STATUS_NOT_BUILT} ({REASON_UNCONSUMED_PRODUCES}: {entry})")
+    rows = _seam_parts(fm)
+    for i, (pid, consumes, _produces, _external) in enumerate(rows):
+        fed = {e for j, r in enumerate(rows) if j != i for e in r[2]}
+        test = _part_by_id(fm, pid).get("consumer_test")
+        for entry in consumes:
+            if entry in fed and not _consumer_test_names(repo_root, test, entry):
+                out.append(
+                    f"wiring: {pid} {STATUS_UNWIRED} ({REASON_CONSUMER_TEST_MISSING}: {entry})"
+                )
     return out
 
 
@@ -113,6 +175,10 @@ def _verdict(
     for key in SEAM_KEYS:
         if key in part and _seam_list(part, key) is None:
             return {"id": pid, "status": "malformed", "reason": f"{key}-not-a-list-of-strings"}
+    if "produced_for_external" in part and _seam_list(part, "produced_for_external") is None:
+        return {"id": pid, "status": "malformed", "reason": "produced_for_external-not-a-list-of-strings"}
+    if "consumer_test" in part and not isinstance(part["consumer_test"], str):
+        return {"id": pid, "status": "malformed", "reason": "consumer_test-not-a-string"}
     declared = part.get("status")
     if declared == STATUS_OFF_ROUTE:
         why = part.get("off_route_reason")
@@ -259,6 +325,7 @@ def refusal(
         f"wiring: {pid} {STATUS_NOT_BUILT} ({REASON_UNFED_CONSUMES}: {entry})"
         for pid, entry in unfed_consumes(fm)
     ]
+    sentences += producer_gate_sentences(fm, repo_root)
     return "; ".join(sentences) or None
 
 

@@ -441,6 +441,7 @@ Sending a mid-run revision to a warp run:
   accept_partial ([{chunk, reason}]: rules PARTIAL chunks good enough to release their dependents);
   order_rows ([chunk id]: the plan rows a refire schedules first; [] clears);
   origin ("pm": the verbatim is the PM's own words) with turn ({session, ts}: the PM turn it cites);
+  add_writes ([{chunk, path, reason}]: admits an edit already made into that plan row's writes, no new work);
   widened ([{row, path}]: adds a path to that plan row's writes);
   unwiden ([{row, reason}]: withdraws an open engine-written W<n> footprint row and its widen records; refuses
   any other row; combines with note only); ledger_verdict ({landed_sha, items}:
@@ -1978,6 +1979,9 @@ def _dispatch_argv_body(
 # Main entry point
 # ---------------------------------------------------------------------------
 
+FULL_REPLY_FLAG = "--full-reply"
+
+
 def _project_refusal_stdout(stdout: str, argv: list, cwd: str) -> str:
     """Plain-CLI render of a refusal or halt reply: the full reply goes to a record file, stdout carries the brief.
 
@@ -1987,7 +1991,8 @@ def _project_refusal_stdout(stdout: str, argv: list, cwd: str) -> str:
         obj = json.loads(stdout)
         from coordinator_core.ops import refusal_brief
 
-        brief = refusal_brief.brief(obj) if isinstance(obj, dict) else None
+        reply = obj.get("result") if isinstance(obj, dict) and "jsonrpc" in obj and "result" in obj else obj
+        brief = refusal_brief.brief(reply) if isinstance(reply, dict) else None
         if brief is None:
             return stdout
         op = next((a for a in argv if isinstance(a, str) and not a.startswith("-")), "op")
@@ -2003,15 +2008,16 @@ def _project_refusal_stdout(stdout: str, argv: list, cwd: str) -> str:
             run_dir = None
         if run_dir and ".." in run_dir.split("/"):
             run_dir = None
-        rel =f"{run_dir}/refusal-{op}.json" if run_dir else f".coordinator-local/invoke-replies/refusal-{op}.json"
+        rel = f"{run_dir}/refusal-{op}.json" if run_dir else f".coordinator-local/invoke-replies/refusal-{op}.json"
         target = root / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(stdout, encoding="utf-8")
         brief["record"] = rel
-        over = refusal_brief.size(brief) - refusal_brief.CEILING_BYTES
-        if over > 0:
-            room = refusal_brief.size(brief["fact"]) - 2 - over
-            brief["fact"] = refusal_brief.fit(brief["fact"], max(room, 0))
+        for key in ("fact", "next"):
+            over = refusal_brief.size(brief) + 1 - (refusal_brief.CEILING_BYTES - 1)
+            if over > 0 and isinstance(brief.get(key), str):
+                room = refusal_brief.size(brief[key]) - 2 - over
+                brief[key] = refusal_brief.fit(brief[key], max(room, 0))
         return json.dumps(brief, ensure_ascii=False, separators=(",", ":")) + "\n"
     except Exception:  # noqa: BLE001 -- the unprojected reply is the safe fallback
         return stdout
@@ -2034,12 +2040,15 @@ def main() -> None:
     # (Formerly armed `sys._coordinator_core_lazy_ops` here; retired along
     # with the two-channel flag it fed — see coordinator_core/ops/__init__.py.)
 
+    argv = [a for a in sys.argv[1:] if a != FULL_REPLY_FLAG]
+    full_reply = len(argv) != len(sys.argv) - 1
+
     stdout, stderr, exit_code = _dispatch_argv(
-        sys.argv[1:], os.getcwd(), stage_stderr=sys.stderr, stage_stdout=sys.stdout,
+        argv, os.getcwd(), stage_stderr=sys.stderr, stage_stdout=sys.stdout,
     )
 
     if stdout:
-        sys.stdout.write(_project_refusal_stdout(stdout, sys.argv[1:], os.getcwd()))
+        sys.stdout.write(stdout if full_reply else _project_refusal_stdout(stdout, argv, os.getcwd()))
     sys.stdout.flush()
     if stderr:
         # Best-effort, matching _dispatch_argv_body's own handler-stdout-relay

@@ -1,8 +1,12 @@
-"""dispatch.run_rag_use: the rag_use receipt of one run, built on the stage gate's run resolution and verdict rule."""
+"""dispatch.run_rag_use: the rag_use receipt of one run, built on the stage gate's run resolution and verdict rule.
+
+A Codex caller absent from the Claude projects root is read from its fire record. An unreadable transcript is `gate_evaluated: false`.
+"""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 import pytest
 
@@ -464,6 +468,38 @@ def test_terminal_status_refuses_an_oversized_or_foreign_fire_record(env, monkey
     assert op._terminal_status(root, FIRE) is None
 
 
+def test_terminal_status_reads_the_checkout_root_record_from_a_git_common_dir_root(env):
+    env.tmp.joinpath("repo").mkdir(exist_ok=True)
+    _fire_record(env)
+    common = env.tmp / "repo" / ".git"
+    common.mkdir(exist_ok=True)
+    assert op._terminal_status(str(common), FIRE)["fire_id"] == FIRE
+
+
+def test_a_gitfile_root_reads_the_receipt_from_the_checkout(env, monkeypatch):
+    repo = env.tmp / "repo"
+    repo.mkdir(exist_ok=True)
+    _fire_record(env)
+    gitfile = repo / ".git"
+    gitfile.write_text("gitdir: /unused\n", encoding="utf-8")
+    assert op._terminal_status(str(gitfile), FIRE)["fire_id"] == FIRE
+    seen = []
+    real = op.headless_transcript.read_headless_evidence
+
+    def _spy(root, run, **kw):
+        seen.append(Path(root))
+        return real(root, run, **kw)
+
+    monkeypatch.setattr(op.headless_transcript, "read_headless_evidence", _spy)
+    env(repo_root=str(gitfile), session_id="no-claude-session")
+    assert seen == [repo.resolve()]
+    plain = env.tmp / "plain"
+    plain.mkdir()
+    seen.clear()
+    env(repo_root=str(plain), session_id="no-claude-session")
+    assert seen == [plain.resolve()]
+
+
 def test_terminal_status_refuses_a_record_that_changes_during_the_read(env, monkeypatch):
     env.tmp.joinpath("repo").mkdir(exist_ok=True)
     root = str(env.tmp / "repo")
@@ -475,7 +511,8 @@ def test_terminal_status_refuses_a_record_that_changes_during_the_read(env, monk
     def fstat(fd):
         st = real_fstat(fd)
         calls.append(st)
-        if len(calls) == 2:
+        closing_reads = (2, 4)
+        if len(calls) in closing_reads:
             return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid, st.st_gid,
                                    st.st_size, int(st.st_atime), int(st.st_mtime), int(st.st_ctime),
                                    st.st_atime_ns, st.st_mtime_ns + 1, st.st_ctime_ns))
@@ -607,3 +644,31 @@ def test_absent_or_empty_findings_keep_the_ue_calls_rule_and_a_malformed_file_sa
     path.write_text("{not json", encoding="utf-8")
     reply = env()
     assert "halted_by" not in reply and "findings_unreadable" in reply["ue_retrieval"]
+
+
+def test_codex_caller_absent_from_the_claude_projects_gets_its_receipt_from_the_fire(env, monkeypatch):
+    sid = "01a262fb-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+    home = env.tmp / "codex-home"
+    day = home / "sessions" / "2026" / "12" / "11"
+    day.mkdir(parents=True)
+    (day / f"rollout-2026-12-11T10-00-00-{sid}.jsonl").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    _headless(monkeypatch, [{"agent_id": "w", "label": "w", "agent_type": "coordinator:scout", "rag_calls": 2}])
+
+    out = env(session_id=sid)
+
+    assert "error" not in out and out["caller_store"] == "codex" and "gate_evaluated" not in out
+    assert out["rag_use"]["totals"]["rag_calls"] == 2
+
+
+def test_an_unreadable_run_is_marked_gate_not_evaluated(env, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(env.tmp / "empty-codex"))
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
+
+    out = env(session_id="no-claude-session")
+
+    assert out["error"] == "transcript_unreadable"
+    assert out["gate_evaluated"] is False
+    assert "Codex session store" in out["reason"]

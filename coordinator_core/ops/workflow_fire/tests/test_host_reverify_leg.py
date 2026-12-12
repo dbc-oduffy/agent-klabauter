@@ -522,7 +522,43 @@ def test_a_findings_record_stamped_with_the_ancestor_id_is_a_stored_reply_of_the
     run_dir.mkdir(parents=True)
     (run_dir / "run.json").write_text(json.dumps({"resumed_from": ask}), encoding="utf-8")
     assert review_prep.run_lineage(tmp_path, staged) == {staged, ask}
-    assert review_prep.run_lineage(tmp_path, ask) == {ask}
+    assert review_prep.run_lineage(tmp_path, ask) == {staged, ask}
+
+
+def test_run_lineage_keeps_an_unrelated_run_outside_both_directions(tmp_path):
+    from coordinator_core.ops import review_prep
+
+    ask, staged = "ask-20261203T161019-08a3dc", "warp-2026-12-03-resumed-08a3dc"
+    other_ask, other_warp = "ask-20261203T170000-ffffff", "warp-2026-12-03-other-ffffff-20261203T170100-abcdef"
+    for rid, link in ((staged, ask), (other_warp, None), (ask, None), (other_ask, None)):
+        run_dir = tmp_path / "state" / "warp" / rid
+        run_dir.mkdir(parents=True)
+        (run_dir / "run.json").write_text(json.dumps({"resumed_from": link} if link else {}), encoding="utf-8")
+    assert review_prep.run_lineage(tmp_path, ask) == {ask, staged}
+    assert review_prep.run_lineage(tmp_path, staged) == {ask, staged}
+    assert review_prep.run_lineage(tmp_path, other_ask) == {other_ask}
+    assert review_prep.run_lineage(tmp_path, other_warp) == {other_warp}
+
+
+def test_reverify_for_the_ask_id_accepts_an_inventory_keyed_by_the_expanded_warp(tmp_path, monkeypatch):
+    ask, staged = "ask-20261203T161019-08a3dc", "warp-2026-12-03-resumed-08a3dc"
+    for rid, doc in ((staged, {"resumed_from": ask}), (ask, {})):
+        run_dir = tmp_path / "state" / "warp" / rid
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / "manifest.json").write_text("{}", encoding="utf-8")
+        (run_dir / "run.json").write_text(json.dumps(doc), encoding="utf-8")
+    (tmp_path / "test_x.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    inventory = {"inventories": [{"edited": ["module.py"], "owned": ["test_x.py"]}]}
+    monkeypatch.setattr(headless, "_invoke_source", lambda *_a: inventory)
+    monkeypatch.setattr(headless, "_check_run_base", lambda *_a: None)
+    monkeypatch.setattr(headless, "_record_measured_rev", lambda *_a: ("a" * 40, None))
+    monkeypatch.setattr(headless, "_run_pinned_test_leg", lambda *_a, **_k: (0, {
+        "tests_run": 1, "status_after": "pass", "own_tree": {"at": "a" * 40}}))
+    result = headless._reverify_test_leg(
+        {"run_key": staged, "slice_prefixes": ["prep"], "base": "b" * 40, "verify_scope_targets": {}},
+        str(tmp_path), tmp_path / "ops", 30, run_id=ask,
+    )
+    assert result["tests_run"] == 1, result
 
 
 def _freeze_sidecar(tmp_path, staged, base, stamped):

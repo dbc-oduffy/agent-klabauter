@@ -31,7 +31,7 @@ def test_cli_with_no_vendor_peers_sends_to_mac_mirror_and_returns_named_replies(
     import win32pipe
 
     async def run() -> None:
-        received, returned, client_pids = [], [], []
+        received, returned, client_pids, held = [], [], [], []
 
         class Receiver(router.PipeServer):
             def _read(self, handle) -> None:
@@ -40,6 +40,7 @@ def test_cli_with_no_vendor_peers_sends_to_mac_mirror_and_returns_named_replies(
 
         async def receive(reader, writer) -> None:
             received.append(json.loads(await reader.readline()))
+            held.append(r._session_rows())
             writer.close()
 
         async def receive_return(reader, writer) -> None:
@@ -68,7 +69,7 @@ def test_cli_with_no_vendor_peers_sends_to_mac_mirror_and_returns_named_replies(
             transport = reply["sender"]
             assert r.peers == {} and r.faces == {}
             assert transport not in r.session_names()
-            registration = next(row for row in r._session_rows()
+            registration = next(row for row in held[0]
                                 if row.get("messagingSocketPath") == r.endpoint_of(transport))
             assert registration["unimatrixTransport"] is True and registration["vendor"] == "transport"
             assert client_pids[0] == registration["pid"] == os.getpid()
@@ -76,9 +77,11 @@ def test_cli_with_no_vendor_peers_sends_to_mac_mirror_and_returns_named_replies(
             assert received[0]["provenance"]["vendor"] == "transport"
             assert source in received[0]["message"]["content"]
             if source != "cli":
-                frame = router._contract().build_frame(target, source, "coordination reply")
-                await asyncio.to_thread(router.deliver, r.endpoint_of(transport),
-                                        (json.dumps(frame) + "\n").encode(), sessions)
+                # The transport face is released once its send is delivered; the reply rebinds it.
+                assert transport in r.transport_released and transport not in r.transport_servers
+                answer = await asyncio.to_thread(router.request_line, r.ctl,
+                    {"op": "send", "as": "mac-peer", "to": source, "text": "coordination reply"})
+                assert answer["ok"] and answer["sender"] == transport, answer
                 for _ in range(100):
                     if returned:
                         break
@@ -86,11 +89,11 @@ def test_cli_with_no_vendor_peers_sends_to_mac_mirror_and_returns_named_replies(
                 assert len(returned) == 1
                 assert "coordination reply" in returned[0]["message"]["content"]
                 assert client_pids[-1] == registration["pid"]
-                # A native Reply from the original caller must travel back to Mac,
+                # A follow-up from the original caller must travel back to Mac,
                 # rather than being reflected into the caller's own conversation.
-                response_frame = router._contract().build_frame(caller, source, "follow-up for Mac")
-                await asyncio.to_thread(router.deliver, r.endpoint_of(transport),
-                                        (json.dumps(response_frame) + "\n").encode(), sessions)
+                follow = await asyncio.to_thread(router.request_line, r.ctl,
+                    {"op": "send", "as": source, "to": "mac-peer", "text": "follow-up for Mac"})
+                assert follow["ok"], follow
                 for _ in range(100):
                     if len(received) == 2:
                         break

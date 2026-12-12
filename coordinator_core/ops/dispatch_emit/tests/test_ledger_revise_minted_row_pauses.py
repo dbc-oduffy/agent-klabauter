@@ -55,6 +55,9 @@ def test_revision_minted_row_on_an_ended_run_pauses_it_with_a_resume_command(roo
 def test_a_live_run_is_not_paused_by_a_revision(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(run_token, "is_live", lambda *_a, **_k: True)
     monkeypatch.setattr(rl, "_token_owner_witnessed", lambda *_a, **_k: True)
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase
+
+    stamp_plan_phase(root, RUN)
     reply = _revise(root)
     assert reply["item"] and reply["run_live"] is True
     assert halted_run.read_strict(record_dir(root, RUN)) is None

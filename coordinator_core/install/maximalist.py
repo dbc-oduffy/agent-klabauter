@@ -1194,8 +1194,9 @@ def _is_standalone_plugin_clone(doe_clone: str) -> bool:
 
 
 def install_global_doctrine(coord_root: str, claude_home_dir: str, check_only: bool) -> "tuple[bool, List[str]]":
-    """Copy-if-absent leg: `<coord_root>/templates/global-doctrine/CLAUDE.md`
-    into `<claude_home_dir>/.claude/CLAUDE.md`, and every
+    """Copy-if-absent leg: `<coord_root>/templates/global-doctrine/AGENTS.md`
+    (legacy `CLAUDE.md` when AGENTS.md is absent) into
+    `<claude_home_dir>/.claude/CLAUDE.md`, and every
     `<coord_root>/templates/global-doctrine/rules/*.md` into
     `<claude_home_dir>/.claude/rules/`.
 
@@ -1214,7 +1215,10 @@ def install_global_doctrine(coord_root: str, claude_home_dir: str, check_only: b
         prune_retired_rules,
     )
 
-    src_doctrine = os.path.join(coord_root, "templates", "global-doctrine", "CLAUDE.md")
+    from coordinator_core.install.host_doctrine_slots import doctrine_source_file
+
+    src_doctrine_file = doctrine_source_file(Path(coord_root) / "templates" / "global-doctrine")
+    src_doctrine = str(src_doctrine_file) if src_doctrine_file is not None else ""
     src_rules_dir = os.path.join(coord_root, "templates", "global-doctrine", "rules")
     dest_claude_dir = os.path.join(claude_home_dir, ".claude")
     dest_claude_md = os.path.join(dest_claude_dir, "CLAUDE.md")
@@ -1223,7 +1227,7 @@ def install_global_doctrine(coord_root: str, claude_home_dir: str, check_only: b
     prune_retired_rules(Path(dest_rules_dir), check_only)
 
     claude_md_created = False
-    if os.path.isfile(src_doctrine) and not os.path.exists(dest_claude_md):
+    if src_doctrine and not os.path.exists(dest_claude_md):
         claude_md_created = True
         if not check_only:
             os.makedirs(dest_claude_dir, exist_ok=True)

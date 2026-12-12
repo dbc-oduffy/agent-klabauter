@@ -57,6 +57,8 @@ def _edit(root: Path, rel: str, old: str, new: str, tool: str = "Edit") -> dict:
 def _kind(result) -> str:
     if result is None:
         return "none"
+    if not result:
+        return "none"
     out = result["hookSpecificOutput"]
     return "deny" if out.get("permissionDecision") == "deny" else "nag" if out.get("additionalContext") else "none"
 
@@ -69,7 +71,7 @@ def test_r52_five_writes_nag_code_edits_leave_prose_uncounted_then_deny(sandbox:
         run(_edit(sandbox, "tests/test_audit.py", "line3\n", _BODY)),
         run(_edit(sandbox, "DELIVERY.md", "", "# delivery\n", "Write")),
         run(_edit(sandbox, "DELIVERY.md", "# delivery", "# Delivery")),
-    ] == ["nag", "nag", "nag", "none", "none"]
+    ] == ["nag", "none", "none", "none", "none"]
     fourth = door.op(_edit(sandbox, "pkg/audit.py", "line4\n", _BODY))
     assert _kind(fourth) == "deny"
     reason = fourth["hookSpecificOutput"]["permissionDecisionReason"]
@@ -78,7 +80,7 @@ def test_r52_five_writes_nag_code_edits_leave_prose_uncounted_then_deny(sandbox:
 
 def test_in_lane_xs_edits_count_and_the_fourth_is_denied(sandbox: Path) -> None:
     results = [door.op(_edit(sandbox, "pkg/audit.py", f"line{i}\n", f"line{i} = compute(a, b)\n")) for i in range(1, 9)]
-    assert [_kind(r) for r in results] == ["nag"] * 3 + ["deny"] * 5
+    assert [_kind(r) for r in results] == ["nag"] + ["none"] * 2 + ["deny"] * 5
 
 
 def test_r52_in_lane_replay_reaches_a_deny_naming_the_engine_ask_call(sandbox: Path) -> None:
@@ -89,7 +91,7 @@ def test_r52_in_lane_replay_reaches_a_deny_naming_the_engine_ask_call(sandbox: P
         run(_edit(sandbox, "tests/test_audit.py", "line3\n", "line3 = compute(a)\n")),
         run(_edit(sandbox, "DELIVERY.md", "", "# delivery\n", "Write")),
         run(_edit(sandbox, "DELIVERY.md", "# delivery", "# Delivery")),
-    ] == ["nag", "nag", "nag", "none", "none"]
+    ] == ["nag", "none", "none", "none", "none"]
     fourth = door.op(_edit(sandbox, "pkg/audit.py", "line4\n", "line4 = compute(a)\n"))
     assert _kind(fourth) == "deny"
     reason = fourth["hookSpecificOutput"]["permissionDecisionReason"]

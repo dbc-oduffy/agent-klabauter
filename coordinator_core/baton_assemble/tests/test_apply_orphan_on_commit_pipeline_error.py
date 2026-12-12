@@ -109,13 +109,15 @@ class TestOrphanCleanupOnCommitPipelineError:
 
         monkeypatch.setattr(ba_apply, "_run_git", _fail_commit_only)
 
-        with pytest.raises(RuntimeError, match="git commit"):
-            harness.run()
+        exit_code, report = harness.run()
 
+        # The filled successor is committed by d6 ahead of the predecessor
+        # edge, so a commit failure surfaces as a partial run, and the
+        # operator-filled successor is never unlinked (d6's invariant).
+        assert exit_code == apply_base.APPLY_EXIT_PARTIAL_MUTATION, report
+        assert "git commit" in report["error"], report
         successors = [n for n in harness.live_handoffs() if n != "predecessor.md"]
-        assert successors == [], (
-            f"orphan successor(s) survived a commit-only failure: {successors}"
-        )
+        assert len(successors) == 1, successors
 
         staged = subprocess.run(
             ["git", "diff", "--cached", "--name-only"],
@@ -126,7 +128,7 @@ class TestOrphanCleanupOnCommitPipelineError:
             **_NO_CONSOLE,
         ).stdout.split()
         assert staged == [], (
-            f"cleanup unlinked the file but left a stale staged blob: {staged}"
+            f"failed commit left the successor staged: {staged}"
         )
 
     def test_lineage_fallback_artifact_is_never_deleted(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

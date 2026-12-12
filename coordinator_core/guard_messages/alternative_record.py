@@ -100,7 +100,8 @@ class AlternativeRecord:
     rewrite_allow: bool = True
 
     def __post_init__(self) -> None:
-        if self.em_text == "":
+        # invariant: "" is legal only on a rewrite, and means the EM hears no advisory text.
+        if self.em_text == "" and self.verdict_kind != "rewrite":
             raise ValueError("em_text must be None or non-empty")
         if self.verdict_kind not in VERDICT_KINDS:
             raise ValueError("verdict_kind must be one of %r" % (VERDICT_KINDS,))

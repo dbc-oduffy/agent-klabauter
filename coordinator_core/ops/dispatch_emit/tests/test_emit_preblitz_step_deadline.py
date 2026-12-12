@@ -111,3 +111,38 @@ def test_the_step_cap_is_below_the_warm_dispatch_timeout():
     from coordinator_core import ipc
 
     assert ask_compose.PREBLITZ_STEP_SECS < ipc._timeout_for("dispatch.emit")
+
+
+def test_the_scan_spends_one_git_spawn_and_no_worker_thread_read_with_unchanged_lines(planned, monkeypatch):
+    import json
+
+    from coordinator_core.git import run as git_run
+    from coordinator_core.ops.dispatch_emit import ask_contract, halt_resume_record
+
+    plan = planned / PLAN_REL
+    plan.write_text(
+        PLAN.replace("anchor_premises:", "sizing_object: " + REL + "\nanchor_premises:").replace('expect: "1"', 'expect: "2"'),
+        encoding="utf-8", newline="\n",
+    )
+    warp = planned / ask_contract.RECORD_DIR_ROOT
+    for i in range(1, 25):
+        other = warp / f"ask-20261001T0000{i:02d}-aaaaaa"
+        other.mkdir(parents=True)
+        (other / "run.json").write_text(json.dumps({"sizing_rel": "state/sizings/2026-10-01-other.yaml"}))
+    spawns = []
+    real_git = git_run.run_git
+    monkeypatch.setattr(git_run, "run_git", lambda *a, **k: spawns.append(a[0]) or real_git(*a, **k))
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(ask_contract, "read_json_object_direct", ask_contract._read_json_object)
+        before = ask_compose._preblitz_anchor_lines(str(planned), PLAN_REL)
+    spawns.clear()
+
+    def poisoned(*a, **k):
+        raise AssertionError("a worker-thread bounded read ran")
+
+    monkeypatch.setattr(halt_resume_record, "bounded_read", poisoned)
+    after = ask_compose._preblitz_anchor_lines(str(planned), PLAN_REL)
+
+    assert after == before and len(after) == 1 and after[0].startswith("CONTRADICTED")
+    assert [s[2] for s in spawns] == ["cat-file"]

@@ -218,3 +218,100 @@ def test_derive_spawns_no_process_and_never_raises_for_an_unsafe_run_id(repo: Pa
 
 def test_an_empty_path_set_derives_nothing(repo: Path) -> None:
     assert _derive(repo) == {}
+
+
+PEER = "ask-20261210T000001-bbbbbb"
+
+
+def _derive_declared(root: Path, *paths: str) -> dict:
+    return own_delta_live.derive_own_delta(root, RUN, list(paths), declared=list(paths))
+
+
+def _manifest(root: Path, **doc) -> None:
+    _put(root, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps(doc).encode())
+
+
+def _blob(root: Path, data: bytes) -> str:
+    return write_object(resolve_git_common_dir(root), b"blob", data)
+
+
+def test_a_declared_path_present_at_base_derives_the_base_to_worktree_hunk(repo: Path) -> None:
+    _put(repo, SHARED, _text({8: "OWN"}))
+
+    got = _derive_declared(repo, SHARED)[SHARED]
+
+    assert (got.source, got.image, got.reason) == (own_delta_live.SOURCE_BASE_DIFF, _text({8: "OWN"}), "")
+
+
+def test_the_same_path_without_declared_still_names_no_own_delta(repo: Path) -> None:
+    _put(repo, SHARED, _text({8: "OWN"}))
+
+    got = _derive(repo, SHARED)[SHARED]
+
+    assert got.image is None and got.source != own_delta_live.SOURCE_BASE_DIFF
+
+
+def test_a_declared_paths_crlf_worktree_derives_the_lf_image(repo: Path) -> None:
+    _put(repo, SHARED, _text({8: "OWN"}).replace(b"\n", b"\r\n"))
+
+    got = _derive_declared(repo, SHARED)[SHARED]
+
+    assert (got.source, got.image) == (own_delta_live.SOURCE_BASE_DIFF, _text({8: "OWN"}))
+
+
+def test_a_peer_claimed_span_is_absent_from_the_base_diff_image(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_pauses
+
+    (repo / RECORD_DIR_ROOT / PEER).mkdir(parents=True)
+    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda r, path, *, exclude_run_id: (PEER,))
+    monkeypatch.setattr(halt_pauses, "paused_runs", lambda r: {})
+    own_edit_journal.append(record_dir(repo, PEER), SHARED, "edit", "line2", "PEER")
+    _put(repo, SHARED, _text({2: "PEER", 8: "OWN"}))
+
+    got = _derive_declared(repo, SHARED)[SHARED]
+
+    assert (got.source, got.image) == (own_delta_live.SOURCE_BASE_DIFF, _text({8: "OWN"}))
+
+
+def test_a_resumed_legs_baseline_equal_to_the_worktree_still_derives_the_earlier_hunk(repo: Path) -> None:
+    worktree = _text({8: "OWN"})
+    _put(repo, SHARED, worktree)
+    _manifest(repo, write_baseline={SHARED: _blob(repo, worktree)})
+
+    declared = _derive_declared(repo, SHARED)[SHARED]
+    undeclared = _derive(repo, SHARED)[SHARED]
+
+    assert (declared.source, declared.image) == (own_delta_live.SOURCE_BASE_DIFF, worktree)
+    assert undeclared.image == _text()
+
+
+def test_dirt_the_path_carried_when_the_chain_began_is_absent_from_the_base_diff_image(repo: Path) -> None:
+    dirt = _blob(repo, _text({2: "DIRT"}))
+    _manifest(repo, write_baseline={SHARED: dirt}, foreign_at_baseline={SHARED: dirt})
+    _put(repo, SHARED, _text({2: "DIRT"}))
+    untouched = _derive_declared(repo, SHARED)[SHARED]
+    _put(repo, SHARED, _text({2: "DIRT", 8: "OWN"}))
+
+    written = _derive_declared(repo, SHARED)[SHARED]
+
+    assert untouched.source != own_delta_live.SOURCE_BASE_DIFF and b"DIRT" not in (untouched.image or b"")
+    assert (written.source, written.image) == (own_delta_live.SOURCE_BASE_DIFF, _text({8: "OWN"}))
+
+
+def test_an_unreadable_chain_start_record_refuses_the_base_diff_image(repo: Path) -> None:
+    _put(repo, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", b"{not json")
+    _put(repo, SHARED, _text({8: "OWN"}))
+
+    got = _derive_declared(repo, SHARED)[SHARED]
+
+    assert got.image is None and "first stage record" in got.reason
+
+
+def test_a_head_that_moved_past_the_run_base_keeps_its_change_and_adds_only_the_run_hunk(repo: Path) -> None:
+    _put(repo, SHARED, _text({5: "COMMITTED"}))
+    _commit(repo, "peer lands a change elsewhere in the file")
+    _put(repo, SHARED, _text({5: "COMMITTED", 8: "OWN"}))
+
+    got = _derive_declared(repo, SHARED)[SHARED]
+
+    assert (got.source, got.image) == (own_delta_live.SOURCE_BASE_DIFF, _text({5: "COMMITTED", 8: "OWN"}))

@@ -696,7 +696,7 @@ def _main(
                     owner_create_time=born, **reserved_kw,
                 )
             else:
-                reserved = host.reserved_bytes(adm_path, **reserved_kw)
+                reserved = host.decision_reserved_bytes(adm_path, **reserved_kw)
                 adjusted = dataclasses.replace(
                     status,
                     avail_phys=max(0, status.avail_phys - reserved),

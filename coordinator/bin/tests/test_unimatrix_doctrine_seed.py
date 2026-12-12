@@ -37,13 +37,30 @@ def test_real_doctrine_fits_agy_cap(tmp_path: Path) -> None:
     (tmp_path / "global-doctrine" / "rules").mkdir(parents=True)
     doctrine = (REPO / "AGENTS.md").read_text(encoding="utf-8")
     rules = "- Context7 only when needed."
-    (tmp_path / "global-doctrine" / "CLAUDE.md").write_text(doctrine, encoding="utf-8")
+    (tmp_path / "global-doctrine" / "AGENTS.md").write_text(doctrine, encoding="utf-8")
     (tmp_path / "global-doctrine" / "rules" / "rules.md").write_text(rules + "\n", encoding="utf-8")
     block = ds.render_coordinator_doctrine(tmp_path, ds.AGY_CAP_BYTES)
     body = "\n\n".join((doctrine.strip("\n"), rules))
     assert block.startswith(f"{B}\n{body}\n\n")
     assert block.endswith(E + "\n")
     assert len(block.encode("utf-8")) < 24000
+
+
+def test_render_prefers_agents_and_falls_back_to_legacy_claude(tmp_path: Path) -> None:
+    base = tmp_path / "global-doctrine"
+    (base / "rules").mkdir(parents=True)
+    (base / "rules" / "rules.md").write_text("rules\n")
+    (base / "CLAUDE.md").write_text("legacy\n")
+    assert "legacy" in ds.render_coordinator_doctrine(tmp_path, 10000)
+    (base / "AGENTS.md").write_text("shared\n")
+    block = ds.render_coordinator_doctrine(tmp_path, 10000)
+    assert "shared" in block and "legacy" not in block
+
+
+def test_source_names_equal_the_slot_module_tuple() -> None:
+    from coordinator_core.install import host_doctrine_slots as hds
+
+    assert ds.SOURCE_NAMES == hds.SOURCE_NAMES
 
 
 def test_over_cap_raises(tmp_path: Path) -> None:

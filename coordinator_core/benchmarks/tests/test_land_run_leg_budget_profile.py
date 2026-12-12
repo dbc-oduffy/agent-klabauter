@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 from pathlib import Path
 
 from coordinator_core.benchmarks import land_run_leg_budget_profile as lb
@@ -188,6 +189,100 @@ def test_install_meters_mark_and_check_and_undoes_both() -> None:
     assert (land_deadline.check, land_deadline.mark) == real
 
 
+def test_bar_script_text_is_exactly_the_requested_size_and_names_the_manifest() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER
+    from coordinator_core.ops.dispatch_emit.commit_request import parse_manifest_marker
+
+    for size in (lb.SCRIPT_READ_BAR_BYTES, 4000, 4001, 4002):
+        text = lb.bar_script_text("state/warp/r/manifest.json", size)
+        assert len(text.encode("utf-8")) == size
+        assert parse_manifest_marker(text) == "state/warp/r/manifest.json"
+    assert ASK_MANIFEST_MARKER in lb.bar_script_text("m.json", 400)
+
+
+def test_bar_verdict_pins_both_sides_of_the_bar() -> None:
+    def row(ms: float, spawns: int, child: float = 0.0, reached: bool = True, git: list | None = None) -> lb.AxisRow:
+        return lb.AxisRow(
+            lb.AXIS_SCRIPT_READ_SPAN, ms, spawns, 0,
+            {"reached": reached, "attempts": [{"process_time_ms": ms, "spawns": spawns}], "git_callees": git or []},
+            0, child,
+        )
+
+    assert lb.bar_verdict([row(lb.SCRIPT_READ_BAR_MS, lb.SCRIPT_READ_BAR_SPAWNS)]) == []
+    assert lb.bar_verdict([row(150.0, 1, child=60.0)]) == []
+    assert any("over 200ms" in line for line in lb.bar_verdict([row(lb.SCRIPT_READ_BAR_MS + 0.1, 1)]))
+    assert any("2 spawns" in line for line in lb.bar_verdict([row(10.0, 2)]))
+    assert any("not reached" in line for line in lb.bar_verdict([row(0.0, 0, reached=False)]))
+    inside = [{"argv": ["git", "status"], "process_time_ms": lb.SCRIPT_READ_BAR_MS}]
+    over = [{"argv": ["git", "status"], "process_time_ms": lb.SCRIPT_READ_BAR_MS + 1.0}]
+    assert lb.bar_verdict([row(10.0, 1, git=inside)]) == []
+    assert any("git" in line and "over 200ms" in line for line in lb.bar_verdict([row(10.0, 1, git=over)]))
+
+
+def test_git_tree_costs_measure_each_distinct_argv_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import coordinator_core.benchmarks.process_time as process_time
+
+    seen: list = []
+
+    def fake(cmd, env=None, cwd=None, stdout_path=None, stderr_path=None) -> dict:
+        seen.append((list(cmd), cwd))
+        return {"process_time_ms": 12.5, "procs": 1, "rc": 0, "wall_ms": 1.0, "k": 1, "stdout_path": None, "stderr_path": None}
+
+    monkeypatch.setattr(process_time, "single_invocation_tree_process_time", fake)
+    costs = lb._git_tree_costs(tmp_path, [["git", "status"], ["git", "status"], ["git", "rev-parse", "HEAD"]])
+    assert seen == [(["git", "status"], str(tmp_path)), (["git", "rev-parse", "HEAD"], str(tmp_path))]
+    assert costs[0]["process_time_ms"] == 12.5 and costs[1]["argv"] == ["git", "rev-parse", "HEAD"]
+    assert lb._git_command(["C:/Program Files/Git/cmd/git.exe", "status"]) == ["C:/Program Files/Git/cmd/git.exe", "status"]
+    assert lb._git_command(["python", "-c", "pass"]) is None
+
+
+def test_step_meter_records_only_inside_the_span_and_splits_outer_from_nested() -> None:
+    import types
+
+    prof = lb.Profiler(attribute=False)
+    mod = types.ModuleType("stepmeter_fixture_mod")
+    mod.inner = lambda: 1
+    mod.outer = lambda: mod.inner() + 1
+    import sys
+
+    sys.modules["stepmeter_fixture_mod"] = mod
+    meter = lb.StepMeter(prof)
+    meter.pending = [("stepmeter_fixture_mod", "inner"), ("stepmeter_fixture_mod", "outer")]
+    undo = meter.install()
+    try:
+        assert mod.outer() == 2 and meter.rows == []
+        prof.in_span = True
+        assert mod.outer() == 2
+    finally:
+        undo()
+        sys.modules.pop("stepmeter_fixture_mod", None)
+    assert [(r["step"], r["nested"]) for r in meter.rows] == [("stepmeter_fixture_mod.inner", True), ("stepmeter_fixture_mod.outer", False)]
+    assert {e["step"]: e["calls"] for e in meter.table()} == {"stepmeter_fixture_mod.inner": 1, "stepmeter_fixture_mod.outer": 1}
+    assert mod.outer.__name__ == "<lambda>"
+
+
+def test_profiler_stops_at_the_named_mark_and_keeps_the_span_attempt() -> None:
+    prof = lb.Profiler(attribute=False, stop_at=lb.LEG_DIRTY_SCAN)
+    prof.mark(lb.LEG_SCRIPT_READ)
+    assert prof.in_span is True
+    with pytest.raises(lb.StopBeforeCommit):
+        prof.mark(lb.LEG_DIRTY_SCAN)
+    assert prof.in_span is False
+    attempts = lb._spans(prof)
+    assert len(attempts) == 1 and attempts[0]["spawns"] == 0 and attempts[0]["child_cpu_ms"] >= 0.0
+
+
+def test_script_read_bar_rows_reach_the_dirty_scan_mark_on_the_1028da_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bind_env(monkeypatch)
+    rows = lb.run_script_read_bar(tmp_path, cold=False)
+    by_axis = {r.axis: r for r in rows}
+    leg, span = by_axis[lb.AXIS_SCRIPT_READ_LEG], by_axis[lb.AXIS_SCRIPT_READ_SPAN]
+    assert leg.attribution["reached"] and span.attribution["reached"], span.attribution["outcome"]
+    assert span.attribution["micro"]["script_bytes"] == lb.SCRIPT_READ_BAR_BYTES
+    assert {s["step"] for s in span.attribution["steps"]} >= {"commit_request.parse_manifest_marker", "land_run._reconcile_prep", "land_run._ledger_gate"}
+    assert span.attribution["engine"] == "warm" and len(span.attribution["attempts"]) == 1
+
+
 def test_script_mode_mints_no_token_into_the_outer_settings_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     """The fixture's sibling tokens land in the run's own settings home under the workdir;
     before, 56 script runs left 28000 tokens in the real machine-local engine-records store."""
@@ -200,3 +295,51 @@ def test_script_mode_mints_no_token_into_the_outer_settings_home(tmp_path: Path,
     capsys.readouterr()
     assert not list(outer.rglob("*.json"))
     assert lb.os.environ["COORDINATOR_SETTINGS_HOME"] == str(outer)
+
+
+def test_peer_hunk_gate_rows_carry_a_cprofile_top20(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bind_env(monkeypatch)
+    rows = lb.run(tmp_path, 1, tracked=lb.PARK_TRACKED, chain=lb.PARK_CHAIN, attribute=False)
+    for axis in (lb.AXIS_HOLDS, lb.AXIS_SPINE):
+        row = next(r for r in rows if r.axis == axis)
+        assert row.attribution["measured"] is True
+        assert row.attribution["calls"]
+        tops = row.attribution["top_functions"]
+        assert 1 <= len(tops) <= 20
+        assert {"cum_ms", "fn", "calls", "self_ms"} <= set(tops[0])
+
+
+def test_reverify_park_replay_pins_a_no_launch_spawn_and_a_failed_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import land_leg_record
+
+    _bind_env(monkeypatch)
+    lb.declare_benchmark_origin()
+    lb._bind_session()
+    calls: list = []
+
+    def no_launch(*_a, **_k) -> bool:
+        calls.append(True)
+        return True
+
+    def failed(*_a, **_k) -> bool:
+        calls.append(False)
+        return False
+
+    def once(parent: Path, spawn) -> dict:
+        with ExitStack() as stack:
+            root, base = lb.build_land_fixture(
+                parent, mode="clean", tracked=lb.PARK_TRACKED, chain=lb.PARK_CHAIN, stack=stack,
+            )
+            stack.enter_context(lb._siblings_live())
+            return lb.reverify_park_replay(root, base, spawn=spawn)
+
+    yes = once(tmp_path / "yes", no_launch)
+    assert calls == [True]
+    assert yes["parked"] is True and yes["queued_for_resume"] is True
+    assert yes["leg_record_outcome"] == land_leg_record.OUTCOME_HALT
+    assert yes["halted_json_on_park"] is False and yes["halt_write_indeterminate"] is False
+
+    calls.clear()
+    no = once(tmp_path / "no", failed)
+    assert calls == [False]
+    assert no["parked"] is False and no["queued_for_resume"] is False

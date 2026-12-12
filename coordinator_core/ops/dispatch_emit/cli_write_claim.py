@@ -5,7 +5,8 @@ the calling executor's own agent id, which no envelope field carries to an op.
 Reply on success: ``{ok, claimed, sha256, row_id, run_id}``; on refusal ``{ok: false, error}``, the
 error naming the row's declared writes when ``path`` is not one of them.
 
-The path must be in the row's ``manifest.json`` ``writes`` and present on disk. The op appends one
+The path must be in the row's ``manifest.json`` ``writes``, or strictly under one of its ``writes_under``
+directories (whole path segments), and present on disk. The op appends one
 hashed write TOUCH event to the executor's own ``.agents/<agent_id>`` sink through
 ``touch_record.append_event`` (the event the Write/Edit hook records, which the terminal commit reads
 as the row's expectation) and records ``{row, path, cli, sha256}`` in the run record's
@@ -53,12 +54,16 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         rdir = record_dir(root, run_id)
     except ValueError as exc:
         return _refuse(str(exc))
-    declared = kept_work._manifest_writes(rdir, row_id)
-    if declared is None:
+    scope = kept_work.manifest_write_scope(rdir, row_id)
+    if scope is None:
         return _refuse(f"row {row_id!r} is not in run {run_id!r}'s manifest.json; nothing to claim")
+    declared, prefixes = scope
     rel = kept_work._norm(given["path"])
-    if rel is None or rel not in declared:
-        return _refuse(f"{given['path']!r} is not a declared write of row {row_id!r}; its declared writes: {declared}")
+    if rel is None or not (rel in declared or any(rel.startswith(p + "/") for p in prefixes)):
+        return _refuse(
+            f"{given['path']!r} is not a declared write of row {row_id!r}; "
+            f"its declared writes: {declared}; its declared writes_under: {prefixes}"
+        )
     sha = touch_record.compute_content_hash(root / rel)
     if not sha:
         return _refuse(f"{rel} is absent or unreadable on disk; run the CLI before claiming its output")

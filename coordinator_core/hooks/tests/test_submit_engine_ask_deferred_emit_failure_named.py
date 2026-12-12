@@ -23,21 +23,5 @@ def test_refusal_log_is_the_emit_failure_copy():
     assert mod.append_refusal_log is emit_failure.append_refusal_log
 
 
-@pytest.mark.spawns_process
-def test_start_script_ends_on_emit_failed_with_the_recorded_text(repo, tmp_path):
-    _record(repo)
-    refused = minted_run._handler({"run_id": RUN, "action": "start"}, repo)
-    assert refused["ok"] is False and refused["refusal"].startswith("emit-failed:")
-    got = _node(mod._write_minted_start_script(repo, [RUN]), tmp_path, [refused])
-    assert _agent_calls(got) == 1 and got["waits"] == []
-    assert got["out"]["status"] == "failed" and got["out"]["run_id"] == RUN
-    assert refused["refusal"] in got["out"]["error"]
-    assert "ValueError: plan state broke" in got["out"]["error"] and "script-missing" not in got["out"]["error"]
 
 
-@pytest.mark.spawns_process
-def test_a_script_missing_refusal_keeps_the_generic_did_not_start_text(repo, tmp_path):
-    refusal = {"ok": False, "script_path": "", "refusal": "script-missing: no scratch/warp after 5s"}
-    got = _node(mod._write_minted_start_script(repo, [RUN]), tmp_path, [refusal])
-    assert got["out"]["status"] == "failed"
-    assert got["out"]["error"].startswith(f"minted run {RUN} did not start (script-missing:")

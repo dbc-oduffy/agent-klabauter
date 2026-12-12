@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import sys
 from collections.abc import Mapping
 from pathlib import Path
@@ -57,12 +58,12 @@ def fire_token_matches(receipt: Mapping, env: object) -> bool:
 def verify_fire_receipt(script_path: Path) -> dict:
     """Compare `<script>.emitted.json`'s top-level `sha256` with the digest of the script's bytes.
 
-    Returns `{"path": <posix>, "sha256": <hex of the script bytes>, "verdict": "MATCH"|"MISMATCH"|"MISSING",
+    Returns `{"path": <absolute posix path of the script, never empty>, "sha256": <hex of the script bytes>, "verdict": "MATCH"|"MISMATCH"|"MISSING",
     "detail"?: str}`. A script or receipt that cannot be read, or a receipt without a string
     `sha256`, is MISSING with a `detail`; this never raises and spawns nothing.
     """
     script = Path(script_path)
-    verdict: dict = {"path": script.as_posix(), "sha256": "", "verdict": "MISSING"}
+    verdict: dict = {"path": Path(os.path.abspath(script)).as_posix(), "sha256": "", "verdict": "MISSING"}
     receipt_path = script.with_name(script.name + ".emitted.json")
     try:
         verdict["sha256"] = hashlib.sha256(script.read_bytes()).hexdigest()

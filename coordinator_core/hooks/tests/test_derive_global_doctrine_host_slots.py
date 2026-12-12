@@ -35,8 +35,8 @@ def world(tmp_path: Path, monkeypatch):
     return repo, home, settings
 
 
-def _edit(repo: Path, claude: str, rules: str = "rules v1") -> None:
-    (repo / "global-doctrine" / "CLAUDE.md").write_text(claude, encoding="utf-8")
+def _edit(repo: Path, claude: str, rules: str = "rules v1", name: str = "AGENTS.md") -> None:
+    (repo / "global-doctrine" / name).write_text(claude, encoding="utf-8")
     (repo / "global-doctrine" / "rules" / "rules.md").write_text(rules, encoding="utf-8")
 
 
@@ -66,7 +66,85 @@ def test_edit_reaches_an_existing_block_and_keeps_user_text(world):
     assert "doctrine two" in text and "doctrine one" not in text
     assert text.startswith("my own rules\n")
     assert result is not None and "codex updated" in result.prose
-    assert "doctrine two" in (settings / "global-doctrine" / "CLAUDE.md").read_text(encoding="utf-8")
+    assert "doctrine two" in (settings / "global-doctrine" / "AGENTS.md").read_text(encoding="utf-8")
+
+
+def _published(repo: Path, name: str) -> Path:
+    return repo / "coordinator" / "templates" / "global-doctrine" / name
+
+
+def test_session_start_publishes_agents_md_and_never_the_retired_template(world, tmp_path):
+    repo, home, settings = world
+    _edit(repo, "doctrine one")
+    assert not _published(repo, "CLAUDE.md").exists()
+
+    _session_start()
+
+    source = (repo / "global-doctrine" / "AGENTS.md").read_bytes()
+    assert not _published(repo, "CLAUDE.md").exists()
+    assert _published(repo, "AGENTS.md").read_bytes() == source
+    assert (tmp_path / "claude-CLAUDE.md").read_bytes() == source
+
+
+def test_session_start_leaves_a_tracked_retired_template_untouched(world):
+    repo, home, settings = world
+    _edit(repo, "doctrine one")
+    retired = _published(repo, "CLAUDE.md")
+    retired.parent.mkdir(parents=True)
+    retired.write_text("old template", encoding="utf-8")
+
+    _session_start()
+
+    assert retired.read_text(encoding="utf-8") == "old template"
+    assert _published(repo, "AGENTS.md").read_text(encoding="utf-8") == "doctrine one"
+
+
+def test_legacy_claude_md_source_still_publishes_under_its_own_name(world, tmp_path):
+    repo, home, settings = world
+    _edit(repo, "legacy doctrine", name="CLAUDE.md")
+
+    _session_start()
+
+    assert _published(repo, "CLAUDE.md").read_text(encoding="utf-8") == "legacy doctrine"
+    assert not _published(repo, "AGENTS.md").exists()
+    assert (tmp_path / "claude-CLAUDE.md").read_text(encoding="utf-8") == "legacy doctrine"
+
+
+def test_agents_md_wins_over_legacy_claude_md_when_both_exist(world, tmp_path):
+    repo, home, settings = world
+    _edit(repo, "legacy doctrine", name="CLAUDE.md")
+    _edit(repo, "agents doctrine")
+
+    _session_start()
+
+    assert (tmp_path / "claude-CLAUDE.md").read_text(encoding="utf-8") == "agents doctrine"
+    assert not _published(repo, "CLAUDE.md").exists()
+
+
+def test_post_tool_use_edit_of_agents_md_triggers_the_same_derivation(world, tmp_path):
+    repo, home, settings = world
+    _edit(repo, "doctrine one")
+
+    result = mod.evaluate({"hook_event_name": "PostToolUse", "tool_name": "Edit",
+                           "tool_input": {"file_path": str(repo / "global-doctrine" / "AGENTS.md")}})
+
+    assert result is not None
+    assert _published(repo, "AGENTS.md").read_text(encoding="utf-8") == "doctrine one"
+    assert (tmp_path / "claude-CLAUDE.md").read_text(encoding="utf-8") == "doctrine one"
+    assert not _published(repo, "CLAUDE.md").exists()
+
+
+def test_post_tool_use_edit_of_an_unrelated_global_doctrine_file_derives_nothing(world, tmp_path):
+    repo, home, settings = world
+    _edit(repo, "doctrine one")
+    (repo / "global-doctrine" / "notes.md").write_text("x", encoding="utf-8")
+
+    result = mod.evaluate({"hook_event_name": "PostToolUse", "tool_name": "Edit",
+                           "tool_input": {"file_path": str(repo / "global-doctrine" / "notes.md")}})
+
+    assert result is None
+    assert not _published(repo, "AGENTS.md").exists()
+    assert not (tmp_path / "claude-CLAUDE.md").exists()
 
 
 def test_no_slot_is_created_when_none_carries_our_block(world):

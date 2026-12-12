@@ -30,6 +30,7 @@ _DYNAMIC_REFUSED = frozenset({
     "exc.reason", "self.refused", "exc.kind", "type(exc).__name__", "first.reason",
     "exc.refused", "code", "overlap", "error.get('refused')", "refused_code(shipped_reply_field)", "out['refused']",
     "ls.SECRET_IN_DIFF", "_secrets.SECRET_IN_DIFF", "PACK_READ_STALL_HALT_KIND",
+    "refused",
 })
 
 #: Survivor reason -> the test file that drives it. A reason pinned to this file has a ``test_<reason>``
@@ -97,6 +98,10 @@ _PINS = {
     "work-root": _TESTS + "test_land_run_grind.py",
     "halted-by-malformed-json": _TESTS + "test_halted_record_commit.py",
     "land-ref-behind-upstream": _TESTS + "test_land_run.py",
+    "test-product-evicted": _TESTS + "test_land_run_evicted_product_test_refused.py",
+    "untracked-plan-unreadable": _TESTS + "test_land_run_untracked_acceptance.py",
+    "untracked-in-merge-landing": _TESTS + "test_land_run_untracked_acceptance.py",
+    "research-belt": _TESTS + "test_land_run_research_belt_refusal.py",
 }
 
 

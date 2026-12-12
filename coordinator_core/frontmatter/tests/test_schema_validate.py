@@ -2441,30 +2441,34 @@ class TestSizingObjectDeliverableSpineFields:
         assert any(e['field'] == 'name' for e in errors), errors
 
 
-class TestSizingObjectResearchOutputClass:
-    """`research.output_class` is declared on the request surface: working and permanent
-    validate, anything else and any sibling typo are refused."""
+class TestSizingObjectResearchPermanence:
+    """`research.permanence` is declared on the request surface: working and permanent
+    validate, anything else and any sibling typo are refused, and the old `output_class`
+    spelling is refused."""
 
     @staticmethod
     def _errors(research):
         fm = TestSizingObjectDeliverableSpineFields._minimal_sizing_object(research=research)
         return validate_frontmatter(fm, _SIZING_OBJECT_SCHEMA)
 
-    @pytest.mark.parametrize('output_class', ['working', 'permanent'])
-    def test_declared_classes_accepted(self, output_class) -> None:
-        errors = self._errors({'value_class': 'corpus', 'output_class': output_class})
-        assert not any('output_class' in str(e) for e in errors), errors
+    @pytest.mark.parametrize('permanence', ['working', 'permanent'])
+    def test_declared_values_accepted(self, permanence) -> None:
+        errors = self._errors({'value_class': 'corpus', 'permanence': permanence})
+        assert not any('permanence' in str(e) for e in errors), errors
+
+    def test_old_output_class_spelling_refused(self) -> None:
+        assert self._errors({'value_class': 'corpus', 'output_class': 'permanent'})
 
     def test_absent_accepted(self) -> None:
         assert self._errors({'value_class': 'corpus'}) == []
 
     @pytest.mark.parametrize('bad', ['public', 'Permanent', '', None, True])
     def test_other_values_refused(self, bad) -> None:
-        errors = self._errors({'value_class': 'corpus', 'output_class': bad})
-        assert any('output_class' in str(e) for e in errors), errors
+        errors = self._errors({'value_class': 'corpus', 'permanence': bad})
+        assert any('permanence' in str(e) for e in errors), errors
 
     def test_unknown_sibling_still_refused(self) -> None:
-        errors = self._errors({'value_class': 'corpus', 'output_clas': 'permanent'})
+        errors = self._errors({'value_class': 'corpus', 'permanenc': 'permanent'})
         assert errors
 
 
@@ -4595,15 +4599,15 @@ _QUEUE_SCHEMA_AHEAD_PINS: dict = {
     'sizing-object': {
         'doe_ref': '665f47ff5d26900211e3871c8f93ddda73580fa2',
         'reason': (
-            '1.58.0 `research.output_class` enum [working, permanent] is agent-klabauter-first '
-            '(a sizing declaring permanent was refused by the closed research block), '
+            '`research.permanence` enum [working, permanent] (renamed from `research.output_class`) '
+            'is agent-klabauter-first (research.close promotes a permanent run into permanent_root.<audience>), '
             'awaiting DoE canonical-first landing; every other leaf equals DoE HEAD'
         ),
         'provenance': (
-            'docs/plans research-destination-working-vs-permanent C4; '
-            'memo to coordinator-content-repo-em (topic sizing-object-output-class)'
+            'docs/plans 2026-12-11-hnd-research-permanence-promote-ou-02f47d C2; '
+            'memo to coordinator-content-repo-em (topic sizing-object-permanence)'
         ),
-        'local_shape_hash': 'e7ad0358ff66b3429fc770bed2348e01b6fb5a3697ca4defd2258edb283bd64e',
+        'local_shape_hash': '942b696ba47348d4f00bbacc7ad2069b74d44315de4ebdb76f95b36256d4384d',
     },
 }
 
@@ -5599,7 +5603,7 @@ class TestAheadPinRegistryRouting:
             _check_vendored_against_doe(name, _SCHEMAS_DIR / f'{name}.schema.json')
 
     @pytest.mark.parametrize('with_hash', [False, True])
-    def test_sizing_object_pin_refuses_a_divergence_beyond_output_class(
+    def test_sizing_object_pin_refuses_a_divergence_beyond_permanence(
         self, tmp_path: Path, with_hash: bool
     ) -> None:
         entry = _QUEUE_SCHEMA_AHEAD_PINS.get('sizing-object')

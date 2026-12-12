@@ -20,18 +20,6 @@ _spec.loader.exec_module(host)
 GIB = host.GIB
 
 
-@pytest.fixture(autouse=True)
-def _roomy_cpu_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep memory-axis tests independent of the runner's core count."""
-    monkeypatch.setattr(host, "default_cpu_budget", lambda: 64)
-
-
-_CPU_KW = dict(rss_fn=lambda p: 0.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe")
-_ROOMY = host.MemoryStatus(100 * GIB, 128 * GIB, 0, 200 * GIB)
-_LEGACY_KW = dict(alive_fn=lambda p: True, create_time_fn=lambda p: 500.0, image_fn=lambda p: "python.exe",
-                  now_fn=lambda: 1000.0)
-
-
 @pytest.fixture
 def live_child():
     import subprocess

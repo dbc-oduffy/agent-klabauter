@@ -52,15 +52,15 @@ def repo(monkeypatch, tmp_path):
     return tmp_path
 
 
-def _write_web_only_sizing(repo: Path, monkeypatch) -> str:
+def _write_web_only_sizing(repo: Path, monkeypatch, tshirt: str = "XS") -> str:
     """Written in a plain repo (the router would drop it in a UE one): a hand-written web-only research sizing."""
     monkeypatch.setattr(ue_route_module, "route_for", lambda root, **k: None)
     home = Path(record_homes.home_dir(str(repo), "sizings"))
     home.mkdir(parents=True, exist_ok=True)
-    (home / _NAME).write_text(_DRAFT, encoding="utf-8")
+    (home / _NAME).write_text(_DRAFT.replace("tshirt: XS", f"tshirt: {tshirt}"), encoding="utf-8")
     rel = Path(record_homes.record_path("", "sizings", _NAME)).as_posix()
     flags = ["--research-class", "corpus", "--research-source", "web"]
-    assert sa.main(["--tshirt", "XS", "--interaction-mode", "pm", "--write", rel, *flags]) == sa.EXIT_OK
+    assert sa.main(["--tshirt", tshirt, "--interaction-mode", "pm", "--write", rel, *flags]) == sa.EXIT_OK
     monkeypatch.setattr(ue_route_module, "route_for", lambda root, **k: dict(_UE_ROUTE))
     return rel
 
@@ -73,21 +73,29 @@ def test_cli_halts_with_a_hand_back_naming_the_eligible_route(repo, monkeypatch,
     assert code == cli_module.EXIT_OK
     line = json.loads(captured.out)["hand_back"]
     assert "UE repo research composes no web pipeline" in line
-    assert f"sizing-assemble --amend-route {rel} --route plan" in line
+    assert f"sizing-assemble --amend-route {rel} --route dispatch" in line
 
 
 def test_op_entry_raises_the_same_hand_back_not_a_refusal(repo, monkeypatch):
     rel = _write_web_only_sizing(repo, monkeypatch)
     with pytest.raises(SizingHandBack) as halt:
         op_module._research_route_setup({}, repo, rel, None)
-    assert f"sizing-assemble --amend-route {rel} --route plan" in halt.value.line
+    assert f"sizing-assemble --amend-route {rel} --route dispatch" in halt.value.line
 
 
 def test_the_dispatch_emit_op_entry_surfaces_the_hand_back(repo, monkeypatch):
     rel = _write_web_only_sizing(repo, monkeypatch)
     with pytest.raises(SizingHandBack) as halt:
         op_module._dispatch_emit({"from_sizing": rel}, repo_root=repo)
-    assert "--route plan" in halt.value.line
+    assert "--route dispatch" in halt.value.line
+    assert "--route plan" not in halt.value.line
+
+
+def test_an_s_sizing_names_the_s_room_not_plan(repo, monkeypatch):
+    rel = _write_web_only_sizing(repo, monkeypatch, "S")
+    with pytest.raises(SizingHandBack) as halt:
+        op_module._research_route_setup({}, repo, rel, None)
+    assert f"sizing-assemble --amend-route {rel} --route spec-dispatch" in halt.value.line
 
 
 def test_an_eligible_repo_sizing_still_emits(repo, monkeypatch, capsys):

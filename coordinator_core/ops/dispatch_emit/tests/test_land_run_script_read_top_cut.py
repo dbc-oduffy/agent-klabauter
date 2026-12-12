@@ -184,3 +184,45 @@ def test_a_corrupt_marker_of_an_unindexed_run_still_holds_every_landing_path(rep
     assert land_run.foreign_halted_withheld(repo, "ask-own", None, [WANTED]) == {
         WANTED: land_run.UNREADABLE_HALT_RECORD
     }
+
+
+_SPAN_MODULES = (
+    "coordinator_core.ops.dispatch_emit.credit_gate",
+    "coordinator_core.ops.dispatch_emit.requirements_ledger",
+    "coordinator_core.ops.dispatch_emit.terminal_commit_ledger",
+    "coordinator_core.ops.dispatch_emit.upstream_behind",
+    "coordinator_core.ops.dispatch_emit.run_artifacts",
+    "coordinator_core.ops.dispatch_emit.emit",
+    "coordinator_core.ops.dispatch_emit.edit_guarded",
+    "coordinator_core.ops.dispatch_emit.agent_route",
+    "coordinator_core.ops.review_mint.wave_bookkeeping",
+    "coordinator_core.ops.workflow_fire.finalizer",
+    "coordinator_core.ops.ceremony",
+)
+
+
+@pytest.mark.spawns_process
+def test_engine_load_of_land_run_pays_the_modules_the_script_read_span_reaches() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, coordinator_core.ops.dispatch_emit.land_run;"
+        f"print([m for m in {list(_SPAN_MODULES)!r} if m not in sys.modules])"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.stdout.strip() == "[]", proc.stderr[-400:] or proc.stdout
+
+
+def test_the_span_body_holds_no_function_local_import_of_its_hoisted_modules() -> None:
+    import inspect
+
+    src = inspect.getsource(land_run._land_inner)
+    start = src.index('land_deadline.check("land_run.script_read")')
+    end = src.index('land_deadline.mark("land_run.dirty_scan")')
+    span = src[start:end]
+    for name in ("credit_gate", "requirements_ledger", "upstream_behind", "wave_bookkeeping", "run_artifacts", "run_token", "MARKER_PREFIX"):
+        assert not any(ln.lstrip().startswith("from ") and name in ln for ln in span.splitlines()), name

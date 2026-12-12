@@ -551,8 +551,8 @@ def _committed_repo(tmp_path):
     import subprocess
 
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
-    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
-    (tmp_path / "b.py").write_text("y = 1\n", encoding="utf-8")
+    (tmp_path / "a.py").write_bytes(b"x = 1\n")
+    (tmp_path / "b.py").write_bytes(b"y = 1\n")
     subprocess.run(["git", "-C", str(tmp_path), "add", "a.py", "b.py"], check=True)
     subprocess.run(
         ["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "base"],
@@ -562,7 +562,7 @@ def _committed_repo(tmp_path):
 
 def test_no_net_restore_to_head_bytes_does_not_gate(tmp_path):
     _committed_repo(tmp_path)
-    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "a.py").write_bytes(b"x = 1\n")
     _touch(tmp_path / "a.py", EDIT + timedelta(hours=1))
     assert stale_tests_refusal(tmp_path, ["a.py"], _item(None)) is None
 
@@ -570,7 +570,7 @@ def test_no_net_restore_to_head_bytes_does_not_gate(tmp_path):
 def test_no_net_write_beside_a_real_edit_still_gates_on_the_edit(tmp_path):
     _committed_repo(tmp_path)
     _touch(tmp_path / "a.py", EDIT + timedelta(hours=2))
-    (tmp_path / "b.py").write_text("y = 2\n", encoding="utf-8")
+    (tmp_path / "b.py").write_bytes(b"y = 2\n")
     _touch(tmp_path / "b.py", EDIT)
     reason = stale_tests_refusal(tmp_path, ["a.py", "b.py"], _item(None))
     assert reason is not None and "newest write b.py" in reason
@@ -583,6 +583,153 @@ def test_stamp_green_leg_stamps_a_green_record_with_the_tested_blobs(tmp_path):
     out = stamp_green_leg({**_GREEN}, tmp_path, ["a.py", "a.py"])
     assert datetime.fromisoformat(out[TESTS_RAN_AT_KEY]).tzinfo is not None
     assert out["covered_writes"] == ["a.py"] and out["tested_blobs"] == {"a.py": _raw_blob(tmp_path, "a.py")}
+
+
+_RED = {"status_after": "fail", "failing": ["t.py::a", "t.py::b"], "pre_existing": ["t.py::a", "t.py::b"]}
+
+
+@pytest.mark.parametrize("extra, credited", (
+    ({}, True),
+    ({"failing": ["t.py::a"]}, True),
+    ({"pre_existing": [{"nodeid": "t.py::a"}, {"nodeid": "t.py::b"}]}, True),
+    ({"failing": ["t.py::a", "t.py::c"]}, False),
+    ({"pre_existing": []}, False),
+    ({"pre_existing": None}, False),
+    ({"unverified_at_base": ["t.py::a"]}, False),
+    ({"over_budget": True}, False),
+    ({"tests_run": 0}, False),
+    ({"status_after": "error"}, False),
+))
+def test_leg_credit_credits_a_red_record_only_when_every_failure_is_pre_existing(extra, credited):
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import leg_credit
+
+    assert leg_credit({**_GREEN, **_RED, **extra}) is credited
+
+
+def test_leg_credit_normalises_backslash_node_ids():
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import leg_credit
+
+    assert leg_credit({**_GREEN, **_RED, "failing": ["pkg\\t.py::a"], "pre_existing": ["pkg/t.py::a"]}) is True
+
+
+def test_stamp_green_leg_stamps_a_pre_existing_only_red_record_and_refuses_another_failure(tmp_path):
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stamp_green_leg
+
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    out = stamp_green_leg({**_GREEN, **_RED}, tmp_path, ["a.py"])
+    assert out["covered_writes"] == ["a.py"] and TESTS_RAN_AT_KEY in out
+    out = stamp_green_leg({**_GREEN, **_RED, "failing": ["t.py::a", "t.py::new"]}, tmp_path, ["a.py"])
+    assert TESTS_RAN_AT_KEY not in out
+
+
+def test_a_pre_existing_red_leg_clears_the_refusal_only_when_it_covered_the_newest_write(tmp_path):
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stamp_green_leg
+
+    _touch(tmp_path / "a.py", EDIT)
+    _touch(tmp_path / "new_test.py", EDIT + timedelta(minutes=1))
+    _record(tmp_path, leg=None, rev=("a.py", "new_test.py"), rev_at=EDIT + timedelta(minutes=1))
+    writes = ["a.py", "new_test.py"]
+    covers = stamp_green_leg({**_GREEN, **_RED}, tmp_path, writes)
+    _leg_file(tmp_path, "test-leg.json", {**covers, TESTS_RAN_AT_KEY: (EDIT + timedelta(hours=1)).isoformat()})
+    assert stale_tests_refusal(tmp_path, writes, {}, RUN) is None
+    misses = stamp_green_leg({**_GREEN, **_RED}, tmp_path, ["a.py"])
+    _leg_file(tmp_path, "test-leg.json", {**misses, TESTS_RAN_AT_KEY: (EDIT + timedelta(hours=1)).isoformat()})
+    reason = stale_tests_refusal(tmp_path, writes, {}, RUN)
+    assert reason is not None and STALE_TESTS_REASON in reason
+
+
+def test_a_pre_existing_red_leg_left_under_scratch_is_read_when_the_record_dir_is_state(tmp_path):
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stamp_green_leg
+
+    _touch(tmp_path / "new_test.py")
+    _record(tmp_path, leg=None, rev=("new_test.py",))
+    leg = stamp_green_leg({**_GREEN, **_RED}, tmp_path, ["new_test.py"])
+    scratch = tmp_path / RUN_DIR_ROOT / RUN
+    scratch.mkdir(parents=True)
+    (scratch / "halt-reverify-tests.json").write_text(
+        json.dumps({**leg, TESTS_RAN_AT_KEY: LEG.isoformat()}), encoding="utf-8"
+    )
+    assert stale_tests_refusal(tmp_path, ["new_test.py"], {}, RUN) is None
+
+
+@pytest.mark.parametrize("extra, credited", (
+    ({}, True),
+    ({"failing": ["t.py::a", "t.py::c"]}, False),
+))
+def test_the_red_leg_gate_matches_the_stamp_for_a_sidecar_the_ledger_reads(tmp_path, extra, credited):
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stamp_green_leg
+
+    _touch(tmp_path / "new_test.py")
+    _record(tmp_path, leg=None, rev=("new_test.py",))
+    leg = stamp_green_leg({**_GREEN, **_RED, **extra}, tmp_path, ["new_test.py"])
+    leg[TESTS_RAN_AT_KEY] = LEG.isoformat()
+    _leg_file(tmp_path, "test-leg.json", leg)
+    assert (stale_tests_refusal(tmp_path, ["new_test.py"], {}, RUN) is None) is credited
+
+
+def _stamped_leg(tmp_path, paths=("a.py",), **extra):
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stamp_green_leg
+
+    leg = stamp_green_leg({**_GREEN, **extra}, tmp_path, list(paths))
+    leg[TESTS_RAN_AT_KEY] = LEG.isoformat()
+    _leg_file(tmp_path, "test-leg.json", leg)
+    leg_path = tmp_path / RECORD_DIR_ROOT / RUN / "test-leg.json"
+    os.utime(leg_path, (LEG.timestamp(), LEG.timestamp()))
+
+
+def test_an_identical_bytes_rewrite_after_a_pre_existing_red_leg_with_no_measured_at_is_not_an_edit(tmp_path):
+    _touch(tmp_path / "a.py")
+    _stamped_leg(tmp_path, **_RED)
+    (tmp_path / "a.py").write_bytes((tmp_path / "a.py").read_bytes())
+    _touch(tmp_path / "a.py", LEG + timedelta(hours=1))
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None
+    (tmp_path / "a.py").write_text("changed\n", encoding="utf-8")
+    _touch(tmp_path / "a.py", LEG + timedelta(hours=1))
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is not None
+
+
+def test_an_identical_bytes_rewrite_after_the_leg_is_not_an_edit(tmp_path):
+    _touch(tmp_path / "a.py")
+    _stamped_leg(tmp_path)
+    (tmp_path / "a.py").write_bytes((tmp_path / "a.py").read_bytes())
+    _touch(tmp_path / "a.py", LEG + timedelta(hours=1))
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is None
+
+
+def test_a_changed_byte_after_the_leg_is_refused_despite_tested_blobs(tmp_path):
+    _touch(tmp_path / "a.py")
+    _stamped_leg(tmp_path)
+    (tmp_path / "a.py").write_text("changed\n", encoding="utf-8")
+    _touch(tmp_path / "a.py", LEG + timedelta(hours=1))
+    reason = stale_tests_refusal(tmp_path, ["a.py"], {}, RUN)
+    assert reason is not None and reason.startswith(STALE_TESTS_REASON)
+
+
+def test_a_newer_write_no_credited_leg_tested_is_refused(tmp_path):
+    _touch(tmp_path / "a.py")
+    _touch(tmp_path / "b.py")
+    _stamped_leg(tmp_path, paths=("a.py",))
+    _touch(tmp_path / "b.py", LEG + timedelta(hours=1))
+    reason = stale_tests_refusal(tmp_path, ["a.py", "b.py"], {}, RUN)
+    assert reason is not None and reason.startswith(STALE_TESTS_REASON)
+
+
+def test_a_rewrite_identical_to_an_uncredited_legs_blobs_is_refused(tmp_path):
+    _touch(tmp_path / "a.py")
+    _stamped_leg(tmp_path)
+    leg = json.loads((tmp_path / RECORD_DIR_ROOT / RUN / "test-leg.json").read_text(encoding="utf-8"))
+    _leg_file(tmp_path, "test-leg.json", {**leg, "status_after": "fail", "failing": ["t.py::x"]})
+    _touch(tmp_path / "a.py", LEG + timedelta(hours=1))
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is not None
+
+
+def test_an_unreadable_hash_is_not_a_content_match(tmp_path, monkeypatch):
+    _touch(tmp_path / "a.py")
+    _stamped_leg(tmp_path)
+    _touch(tmp_path / "a.py", LEG + timedelta(hours=1))
+    monkeypatch.setattr(commit, "checkin_blob_sha", lambda root, rel: None)
+    assert stale_tests_refusal(tmp_path, ["a.py"], {}, RUN) is not None
 
 
 @pytest.mark.parametrize("extra", ({"status_after": "fail"}, {"tests_run": 0}, {"failing": ["t"]}, {"over_budget": True}))

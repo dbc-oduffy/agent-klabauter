@@ -53,6 +53,8 @@ def _load_module():
 
 
 _mod = _load_module()
+_REAL_RUN = subprocess.run
+_PRIVATE = "doe" + "-claude"
 
 
 def _completed(returncode: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
@@ -126,8 +128,12 @@ class _SubprocessSpy:
         push_stderr: str = "",
         rev_parse_stdout: str = "0123456789abcdef0123456789abcdef01234567\n",
         rev_list_stdout: str = "0\n",
+        log_stdout: str = "",
+        log_returncode: int = 0,
     ):
         self.calls: List[List[str]] = []
+        self._log_stdout = log_stdout
+        self._log_returncode = log_returncode
         self._dest = dest
         self._push_stderr = push_stderr
         self._rev_parse_stdout = rev_parse_stdout
@@ -166,6 +172,12 @@ class _SubprocessSpy:
             return _completed(self._status_returncode, self._status_stdout, self._status_stderr)
         if cmd[:1] == ["git"] and "push" in cmd:
             return _completed(self._push_returncode, "", self._push_stderr)
+        if cmd[:1] == ["git"] and "log" in cmd:
+            if (Path(self._dest) / ".git").exists():
+                return _REAL_RUN(cmd, **kwargs)
+            return _completed(self._log_returncode, self._log_stdout, "")
+        if cmd[:1] == ["git"] and "show" in cmd and (Path(self._dest) / ".git").exists():
+            return _REAL_RUN(cmd, **kwargs)
         if cmd[:1] == ["git"] and "rev-parse" in cmd:
             return _completed(0, self._rev_parse_stdout, "")
         if cmd[:1] == ["git"] and "rev-list" in cmd:
@@ -214,10 +226,14 @@ def _run_push(
     reconcile_reason: str = "",
     promote: bool = False,
     remote_lags: bool = False,
+    log_stdout: str = "",
+    log_returncode: int = 0,
 ):
     dest = str(tmp_path / "dest")
     spy = _SubprocessSpy(
         dest=dest,
+        log_stdout=log_stdout,
+        log_returncode=log_returncode,
         push_returncode=push_returncode,
         status_stdout=status_stdout,
         status_returncode=status_returncode,
@@ -306,6 +322,98 @@ def test_reconcile_refusal_blocks_push_rather_than_racing_a_peer(tmp_path, monke
     assert "could not be merged" in err
     push_calls = [c for c in spy.calls if c[:1] == ["git"] and "push" in c]
     assert push_calls == []
+
+
+def _git(repo: Path, *args: str) -> None:
+    done = _REAL_RUN(
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+        capture_output=True, text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert done.returncode == 0, done.stderr
+
+
+def _dest_ahead_of_origin_main(tmp_path: Path) -> Path:
+    """A real repo `dest` whose `origin/main` tracking ref sits on the first commit."""
+    repo = tmp_path / "dest"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "base.txt").write_text("base\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    return repo
+
+
+def test_private_name_in_an_outgoing_file_refuses_before_any_push(tmp_path, monkeypatch, capsys):
+    repo = _dest_ahead_of_origin_main(tmp_path)
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_x.py").write_text(f"# see {_PRIVATE}\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "ahead")
+
+    rc, spy, _ = _run_push(tmp_path, monkeypatch, status_stdout=_STATUS_CLEAN_AHEAD_1)
+
+    assert rc == _mod._EXIT_FAIL
+    assert "tests/test_x.py" in capsys.readouterr().err
+    assert [c for c in spy.calls if c[:1] == ["git"] and "push" in c] == []
+
+
+def test_private_name_added_then_renamed_inside_the_range_still_refuses(tmp_path, monkeypatch, capsys):
+    repo = _dest_ahead_of_origin_main(tmp_path)
+    leaky = repo / f"test_{_PRIVATE}_stale.py"
+    leaky.write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "leaky name")
+    _git(repo, "mv", leaky.name, "test_clean.py")
+    _git(repo, "commit", "-q", "-m", "rename")
+
+    rc, spy, _ = _run_push(tmp_path, monkeypatch, status_stdout=_STATUS_CLEAN_AHEAD_1)
+
+    assert rc == _mod._EXIT_FAIL
+    assert leaky.name in capsys.readouterr().err
+    assert [c for c in spy.calls if c[:1] == ["git"] and "push" in c] == []
+
+
+def test_private_name_added_then_removed_inside_the_range_still_refuses(tmp_path, monkeypatch, capsys):
+    repo = _dest_ahead_of_origin_main(tmp_path)
+    (repo / "notes.txt").write_text(f"see {_PRIVATE}\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "leaky")
+    (repo / "notes.txt").write_text("clean\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "scrub")
+
+    rc, spy, _ = _run_push(tmp_path, monkeypatch, status_stdout=_STATUS_CLEAN_AHEAD_1)
+
+    assert rc == _mod._EXIT_FAIL
+    assert "notes.txt" in capsys.readouterr().err
+    assert [c for c in spy.calls if c[:1] == ["git"] and "push" in c] == []
+
+
+def test_private_name_already_behind_the_remote_ref_does_not_refuse(tmp_path, monkeypatch):
+    repo = tmp_path / "dest"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "old.txt").write_text(f"{_PRIVATE}\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "old")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    (repo / "new.txt").write_text("clean\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "ahead")
+
+    rc, spy, _ = _run_push(tmp_path, monkeypatch, status_stdout=_STATUS_CLEAN_AHEAD_1)
+
+    assert rc == _mod._EXIT_OK
+    assert len([c for c in spy.calls if c[:1] == ["git"] and "push" in c]) == 1
+
+
+def test_unlistable_outgoing_range_refuses_rather_than_pushing(tmp_path, monkeypatch, capsys):
+    rc, spy, _ = _run_push(tmp_path, monkeypatch, status_stdout=_STATUS_CLEAN_AHEAD_1, log_returncode=128)
+
+    assert rc == _mod._EXIT_FAIL
+    assert "could not list the commits" in capsys.readouterr().err
+    assert [c for c in spy.calls if c[:1] == ["git"] and "push" in c] == []
 
 
 def test_dirty_dest_still_pushes(tmp_path, monkeypatch, capsys):

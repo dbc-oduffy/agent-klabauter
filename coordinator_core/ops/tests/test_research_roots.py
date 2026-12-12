@@ -18,32 +18,69 @@ def _write(tmp_path: Path, payload) -> None:
     (tmp_path / rr.ROOTS_FILE).write_text(text, encoding="utf-8")
 
 
-def test_this_repo_declares_both_roots():
+def test_this_repo_declares_both_audience_roots():
     roots = rr.resolve(REPO)
     assert roots.working_root == "docs/research"
-    assert roots.permanent_root == "docs/reference/research"
+    assert roots.permanent_for("client") == "docs/reference/research"
+    assert roots.permanent_for("internal") == "docs/reference/research"
 
 
 def test_missing_file_defaults_working_and_no_permanent(tmp_path):
     roots = rr.resolve(tmp_path)
-    assert roots == rr.Roots("docs/research", None)
+    assert roots == rr.Roots("docs/research")
+    for audience in ("client", "internal"):
+        with pytest.raises(rr.ResearchRootsError) as ei:
+            roots.permanent_for(audience)
+        assert ei.value.key == f"permanent_root.{audience}"
+
+
+def test_each_audience_resolves_its_own_root(tmp_path):
+    _write(tmp_path, {"permanent_root": {"client": "corpus/research/", "internal": "docs/ref"}})
+    roots = rr.resolve(tmp_path)
+    assert roots.permanent_for("client") == "corpus/research"
+    assert roots.permanent_for("internal") == "docs/ref"
+
+
+def test_a_lacking_audience_key_yields_a_typed_refusal_naming_it(tmp_path):
+    _write(tmp_path, {"permanent_root": {"internal": "docs/ref"}})
+    roots = rr.resolve(tmp_path)
+    assert roots.permanent_for("internal") == "docs/ref"
     with pytest.raises(rr.ResearchRootsError) as ei:
-        roots.require_permanent()
-    assert ei.value.key == "permanent_root"
+        roots.permanent_for("client")
+    assert ei.value.key == "permanent_root.client"
+    assert "permanent_root.client" in str(ei.value)
 
 
-def test_trailing_slash_normalised(tmp_path):
-    _write(tmp_path, {"working_root": "docs/research/", "permanent_root": "docs/ref/"})
-    assert rr.resolve(tmp_path) == rr.Roots("docs/research", "docs/ref")
+@pytest.mark.parametrize("audience", ["other", "", None])
+def test_permanent_for_refuses_an_unknown_audience(tmp_path, audience):
+    roots = rr.resolve(tmp_path)
+    with pytest.raises(rr.ResearchRootsError) as ei:
+        roots.permanent_for(audience)
+    assert ei.value.key == "audience"
 
 
-@pytest.mark.parametrize("bad", ["/abs/ref", "D:ref", "a\\b", "docs/../x", "", 5])
-def test_unsafe_permanent_root_names_key(tmp_path, bad):
-    _write(tmp_path, {"permanent_root": bad})
+@pytest.mark.parametrize("legacy", ["docs/reference/research", "", 5, ["a"]])
+def test_a_non_object_permanent_root_is_refused(tmp_path, legacy):
+    _write(tmp_path, {"permanent_root": legacy})
     with pytest.raises(rr.ResearchRootsError) as ei:
         rr.resolve(tmp_path)
     assert ei.value.key == "permanent_root"
-    assert "permanent_root" in str(ei.value)
+    assert "{client, internal}" in str(ei.value)
+
+
+def test_an_unknown_audience_key_is_refused(tmp_path):
+    _write(tmp_path, {"permanent_root": {"client": "a", "public": "b"}})
+    with pytest.raises(rr.ResearchRootsError) as ei:
+        rr.resolve(tmp_path)
+    assert ei.value.key == "permanent_root.public"
+
+
+@pytest.mark.parametrize("bad", ["/abs/ref", "D:ref", "a\\b", "docs/../x", "", 5])
+def test_unsafe_permanent_root_names_its_audience_key(tmp_path, bad):
+    _write(tmp_path, {"permanent_root": {"internal": bad}})
+    with pytest.raises(rr.ResearchRootsError) as ei:
+        rr.resolve(tmp_path)
+    assert ei.value.key == "permanent_root.internal"
 
 
 @pytest.mark.parametrize("bad", ["/abs", "a\\b", "../x"])
@@ -61,22 +98,26 @@ def test_non_default_working_root_refused(tmp_path):
     assert ei.value.key == "working_root"
 
 
-@pytest.mark.parametrize("perm", ["docs/research", "docs/research/served"])
-def test_permanent_under_working_refused(tmp_path, perm):
-    _write(tmp_path, {"permanent_root": perm})
+def test_permanent_root_equal_to_working_is_allowed(tmp_path):
+    _write(tmp_path, {"permanent_root": {"internal": "docs/research"}})
+    assert rr.resolve(tmp_path).permanent_for("internal") == "docs/research"
+
+
+def test_permanent_strictly_under_working_refused(tmp_path):
+    _write(tmp_path, {"permanent_root": {"client": "docs/research/served"}})
     with pytest.raises(rr.ResearchRootsError) as ei:
         rr.resolve(tmp_path)
-    assert ei.value.key == "permanent_root"
+    assert ei.value.key == "permanent_root.client"
 
 
 def test_sibling_prefix_is_not_under_working(tmp_path):
-    _write(tmp_path, {"permanent_root": "docs/research-permanent"})
-    assert rr.resolve(tmp_path).permanent_root == "docs/research-permanent"
+    _write(tmp_path, {"permanent_root": {"client": "docs/research-permanent"}})
+    assert rr.resolve(tmp_path).permanent_for("client") == "docs/research-permanent"
 
 
-def test_file_without_permanent_key_is_none(tmp_path):
+def test_file_without_permanent_key_leaves_both_undeclared(tmp_path):
     _write(tmp_path, {"working_root": "docs/research"})
-    assert rr.resolve(tmp_path).permanent_root is None
+    assert rr.resolve(tmp_path).permanent_root == {"client": None, "internal": None}
 
 
 @pytest.mark.parametrize("text", ["{not json", "[1]"])

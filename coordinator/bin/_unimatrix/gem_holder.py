@@ -11,7 +11,9 @@ from _unimatrix import protocol, sender_role
 
 STATES = ("live", "ambiguous", "vacant", "unknown")
 EVIDENCE = ("record", "attested", "roster-name")
-_GEM_NAME = re.compile(r"^group-em(?:-[0-9a-z]+)+$", re.IGNORECASE)
+# group-em-<token> is the Claude seat. <vendor>-group-em is the same seat on Grok
+# (grok-group-em). A longer tail such as worker-group-em-1 is not a seat.
+_GEM_NAME = re.compile(r"^(?:group-em(?:-[0-9a-z]+)+|[a-z0-9]+-group-em)$", re.IGNORECASE)
 _TEAMMATE = "group-em-assistant"
 _ENDED = frozenset({"ended", "dead", "exited", "stopped"})
 _RANK = {"record": 0, "attested": 1, "roster-name": 2}

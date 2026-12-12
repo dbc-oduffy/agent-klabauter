@@ -290,33 +290,20 @@ def check_grep_via_bash_rewrite(
         compile(shlex.split(rewrite)[-1], "<grep-rewrite>", "exec")
     except (SyntaxError, ValueError, KeyError, TypeError, IndexError):
         return None
-    _grep_note = operator_override_note(
-        "COORDINATOR_ALLOW_GREP_VIA_BASH", payload=payload, git_root=git_root
+    # invariant: the python rewrite is not host-grep-equivalent on anchored
+    # alternation, so this one line names that fact. It carries no command
+    # instance, so the session dedupe key stays per-shape.
+    line = (
+        "Auto-rewritten: 'grep' via Bash uses Python re; "
+        "GNU and BSD grep differ on anchored alternation."
     )
     return _alt_record(
         "rewrite", "grep-via-bash-rewrite",
-        # Portability claim, not a fork-count one: GNU and BSD grep disagree
-        # on where `^` binds inside an anchored alternation (e.g.
-        # `grep -E '^status:|^deployment_state:'`), so the same pattern can
-        # match a different line set depending on host grep dialect. That is
-        # exactly the case regex_translate.py's compile_spec refuses to
-        # translate ("regex dialect not provably translatable"), so it is
-        # also exactly the case that still reaches this rewrite in practice
-        # once the in-process answerer has already shadowed everything it
-        # can safely answer. The python3 rewrite evaluates the pattern with
-        # Python's own `re` engine, so behavior is identical on every host.
-        "Auto-rewritten: 'grep' via Bash spawns a process, and GNU/BSD "
-        "grep disagree on anchored-alternation matches. The python3 "
-        "rewrite uses Python's own regex engine, identical on every host.",
+        line,
         (), "COORDINATOR_ALLOW_GREP_VIA_BASH",
         report="the grep you need run as written", authorize="the original grep",
         updated_input={"command": rewrite},
-        em_text=(
-            "Auto-rewritten: 'grep' via Bash spawns a process, and GNU/BSD "
-            "grep disagree on anchored-alternation matches. The python3 "
-            "rewrite uses Python's own regex engine, identical on every host."
-        )
-        + (" %s" % _grep_note if _grep_note else ""),
+        em_text=line,
     )
 
 

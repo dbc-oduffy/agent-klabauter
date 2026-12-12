@@ -136,10 +136,6 @@ def _completed_read(got: dict) -> None:
     assert got["out"] == {"stage": "done", "rows": ["C0", "C1"]}, got
 
 
-def test_a_deferred_start_over_a_run_with_no_reader_completes(repo, tmp_path):
-    _mint(repo, script=False)
-    _put(repo, RUN_REL, "export const meta = {}\nreturn { stage: 'done', rows: ['C0', 'C1'] };\n")
-    _completed_read(_deferred(repo, tmp_path))
 
 
 def _handed_off(got: dict, rel: str, root: Path) -> None:
@@ -148,36 +144,12 @@ def _handed_off(got: dict, rel: str, root: Path) -> None:
     assert got["out"]["script_path"] == (root / rel).as_posix(), got
 
 
-def test_a_deferred_start_over_a_run_holding_its_own_reader_never_nests(repo, tmp_path):
-    _mint(repo, script=False)
-    _put(repo, RUN_REL, _reader_holding_script(repo))
-    _handed_off(_deferred(repo, tmp_path), RUN_REL, repo)
 
 
-def test_a_deferred_start_over_a_stage_pending_twin_holding_the_reader_never_nests(repo, tmp_path):
-    _mint(repo, script=False)
-    _put(repo, RUN_REL, _stage_pending_script())
-    twin = staged_twin_rel(RUN_ID, HANDLE["sha256"])
-    _put(repo, twin, _reader_holding_script(repo))
-    _handed_off(_deferred(repo, tmp_path), twin, repo)
 
 
-def test_a_minted_start_over_a_run_holding_its_own_reader_never_nests(repo, tmp_path):
-    _mint(repo, script=False)
-    _put(repo, RUN_REL, _reader_holding_script(repo))
-    got = _minted_start(repo, tmp_path)
-    _no_nesting(got)
-    assert got["out"]["status"] == "start_handoff" and got["out"]["run_id"] == RUN_ID, got
 
 
-def test_a_minted_start_over_a_stage_pending_twin_holding_the_reader_never_nests(repo, tmp_path):
-    _mint(repo, script=False)
-    _put(repo, RUN_REL, _stage_pending_script())
-    twin = staged_twin_rel(RUN_ID, HANDLE["sha256"])
-    _put(repo, twin, _reader_holding_script(repo))
-    got = _minted_start(repo, tmp_path)
-    _no_nesting(got)
-    assert got["out"]["status"] == "start_handoff" and got["out"]["script_path"] == (repo / twin).as_posix(), got
 
 
 # A twin staged at runtime, after the start script was rendered and after the op reported the run reader-free, is never
@@ -240,12 +212,8 @@ def _first_stage_reached(got: dict) -> None:
     assert any(c["scriptPath"].endswith(f"{HANDLE['sha256']}.js") for c in got["calls"]), "the stage reply was never read"
 
 
-def test_a_deferred_start_over_a_twin_staged_at_runtime_reads_its_reply_and_reaches_the_first_stage(repo, tmp_path):
-    _first_stage_reached(_deferred_staged_late(repo, tmp_path))
 
 
-def test_a_minted_start_over_a_twin_staged_at_runtime_reads_its_reply_and_reaches_the_first_stage(repo, tmp_path):
-    _first_stage_reached(_minted_staged_late(repo, tmp_path))
 
 
 def test_a_twin_fired_top_level_still_reads_its_reply_through_the_reader(repo, tmp_path):
@@ -258,8 +226,3 @@ def test_a_twin_fired_top_level_still_reads_its_reply_through_the_reader(repo, t
     assert [c["depth"] for c in got["calls"]] == [0], got["calls"]
 
 
-@pytest.mark.parametrize("start", [_deferred_staged_late, _minted_staged_late])
-def test_a_reply_the_reader_returns_tampered_is_never_adopted(repo, tmp_path, start):
-    got = start(repo, tmp_path, reader_text=MANIFEST_TEXT.replace("C1", "C9"))
-    assert NESTING not in json.dumps(got, ensure_ascii=False), got
-    assert got["out"] != FIRST_STAGE and "C9" not in json.dumps(got["out"]), got

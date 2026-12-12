@@ -38,7 +38,10 @@ ROUTE_REVIEW_ONLY = "review-only"
 ROUTE_REVISE = "revise"
 ROUTE_ADOPT = "adopt"
 ROUTE_LANDED = "landed"
-EXIT_ROUTES = (ROUTE_REVIEW_ONLY, ROUTE_REVISE, ROUTE_ADOPT, ROUTE_LANDED)
+ROUTE_ABANDON = "abandon"
+# `dispatch.resume_paused`, then `workflow.fire` on its reply: a halted run that already holds an emitted resume script.
+ROUTE_RESUME = "resume"
+EXIT_ROUTES = (ROUTE_REVIEW_ONLY, ROUTE_REVISE, ROUTE_ADOPT, ROUTE_LANDED, ROUTE_ABANDON, ROUTE_RESUME)
 # plan-blitz's `agentIncidents[].kind` for a roster it could not read: a refire re-enters the same read.
 ROSTER_UNREADABLE_KIND = "roster-unreadable"
 # plan-blitz `trackAgent` labels and incident kinds of a reviewer reply with no usable verdict; a refire can clear it,

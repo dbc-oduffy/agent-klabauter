@@ -22,6 +22,8 @@ NEGATIVE SPEC:
   - ``expires_at - issued_at`` above ``TTL_CEILING_MINUTES`` reads UNGRANTED.
   - The record authorizes one run's declared-peak step only; it never raises a budget or cap.
   - A grant is keyed (grantee, run) and is not consumed by use: steps sharing a run label share it.
+  - A test slot (``test_slot`` true) whose ``headless`` is not True and whose ``render_reason``
+    is empty is refused (``RENDER_REASON_REQUIRED``) and writes nothing. Other slots keep today's defaults.
 """
 
 from __future__ import annotations
@@ -65,6 +67,7 @@ RECEIPT_KIND = "group-em-slot-receipt"
 
 RUN_INVALID = "RUN_INVALID"
 PEAK_INVALID = "PEAK_INVALID"
+RENDER_REASON_REQUIRED = "render_reason required for a rendering test slot"
 
 #: Generator-provenance declaration: records live under the operator home, never in this repo.
 GENERATES = []
@@ -153,6 +156,13 @@ def _read_receipt(grantee_sid: str, slot_id: str, directory: Optional[Path]) -> 
     return (received is not None), received
 
 
+def _clean_render_reason(value: object) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
 def issue_slot_grant(
     grantee: str,
     run: str,
@@ -162,9 +172,20 @@ def issue_slot_grant(
     ttl_minutes: int = TTL_DEFAULT_MINUTES,
     directory: Optional[Path] = None,
     now: Optional[float] = None,
+    test_slot: bool = False,
+    headless: Optional[bool] = None,
+    render_reason: Optional[str] = None,
 ) -> IssueResult:
     """Write the calling live verified box holder's slot grant for ``run`` to ``grantee`` (a
-    session id, or a registry name resolving to exactly one session). Reissuing overwrites."""
+    session id, or a registry name resolving to exactly one session). Reissuing overwrites.
+
+    A test slot whose ``headless`` is not True needs a non-empty ``render_reason``; that refusal
+    writes nothing and does not depend on the caller being the box holder.
+    """
+    reason_text = _clean_render_reason(render_reason)
+    if test_slot and headless is not True and reason_text is None:
+        return IssueResult(False, RENDER_REASON_REQUIRED, None)
+    recorded_headless = headless if type(headless) is bool else None
     sid = core.resolve_session_id()
     if not _safe_sid(sid):
         return IssueResult(False, ISSUER_UNRESOLVED, None)
@@ -206,6 +227,9 @@ def issue_slot_grant(
         "issued_at": _iso(issued),
         "expires_at": _iso(issued + ttl_minutes * 60),
         "note": note.strip(),
+        "test_slot": bool(test_slot),
+        "headless": recorded_headless,
+        "render_reason": reason_text,
     }
     target = _grant_path(sid, grantee_sid, run, directory)
     target.parent.mkdir(parents=True, exist_ok=True)

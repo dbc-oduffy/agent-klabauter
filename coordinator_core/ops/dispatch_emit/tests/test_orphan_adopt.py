@@ -145,6 +145,45 @@ def test_handler_adopts_staged_run_and_writes_refire_halt(tmp_path, live):
     assert stage["session_id"] == "me" and stage["adopted_from"] == ["dead"]
 
 
+def test_orphan_with_emitted_resume_script_names_resume_paused_then_workflow_fire(tmp_path, live):
+    from coordinator_core.ops.dispatch_emit import halt_resume_build
+
+    d = _mk(tmp_path, ORPHAN)
+    _stage(tmp_path, receipt=True)
+    (d / halt_resume_build.COMPOSED_SCRIPT_FILE).write_text("// emitted", encoding="utf-8")
+    reply = _call(tmp_path)
+    nxt = reply["next_action"]
+    assert hr.is_exit_next_action(nxt) and nxt["route"] == hr.ROUTE_RESUME
+    assert "dispatch.resume_paused" in nxt["call"] and ORPHAN in nxt["call"]
+    assert nxt["call"].index("dispatch.resume_paused") < nxt["call"].index("workflow.fire")
+    assert "engine_ask.submit" not in nxt["call"] and "coordinator:engine-ask" not in nxt["call"]
+    marker = json.loads((d / "halted.json").read_text(encoding="utf-8"))
+    assert marker["next_action"] == nxt
+
+
+def test_resume_call_names_the_run_id_and_the_fire_parameters():
+    from coordinator_core.ops.dispatch_emit import orphan_adopt
+    from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+
+    call = orphan_adopt.resume_call(ORPHAN)
+    assert call.startswith(resume_command_for(ORPHAN))
+    assert "coordinator-invoke workflow.fire" in call and "script_path" in call and "fire_args" in call
+
+
+def test_orphan_without_emitted_resume_script_keeps_engine_ask_refire(tmp_path, live):
+    d = _mk(tmp_path, ORPHAN)
+    _stage(tmp_path, receipt=True)
+    nxt = _call(tmp_path)["next_action"]
+    assert hr.is_refire_next_action(nxt) and nxt["op"] == hr.OP_ENGINE_ASK
+    assert json.loads((d / "halted.json").read_text(encoding="utf-8"))["next_action"] == nxt
+
+
+def test_exit_validator_still_refuses_unknown_route():
+    call = "coordinator-invoke dispatch.resume_paused '{}'"
+    assert hr.is_exit_next_action(hr.exit_next_action(reason="r", route=hr.ROUTE_RESUME, call=call))
+    assert not hr.is_exit_next_action(hr.exit_next_action(reason="r", route="resumee", call=call))
+
+
 def test_handler_halt_kind_follows_evidence(tmp_path, live):
     _mk(tmp_path, ORPHAN)
     _stage(tmp_path, plan=True)

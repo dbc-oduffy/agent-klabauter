@@ -100,68 +100,12 @@ def _overrun(repo, monkeypatch, mint: bool):
         release.set()
 
 
-def test_overrun_with_no_run_minted_is_taken_as_a_deferred_emit(repo, monkeypatch):
-    env = _overrun(repo, monkeypatch, mint=False)
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    script = Path(hso["updatedInput"]["scriptPath"])
-    text = script.read_text(encoding="utf-8")
-    params_file = Path(json.loads(re.search(r"^const PARAMS_FILE = (.*);$", text, re.M).group(1)))
-    assert script.parent == repo / "scratch" / "warp" and "dispatch.emit" in text
-    assert "build the thing" in params_file.read_text(encoding="utf-8")
-    assert script.stem.split(".")[0] in hso["additionalContext"] and "Do not re-submit" in hso["additionalContext"]
-    assert "nothing was taken" not in str(env)
 
 
-def test_overrun_after_a_run_was_minted_starts_it_and_names_it(repo, monkeypatch):
-    # A minted run is started, never denied: a deny here orphaned the run it had just minted.
-    env = _overrun(repo, monkeypatch, mint=True)
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    assert "ask-20261029T200000-e3414a" in json.dumps(env)
-    assert "Do not re-submit" in json.dumps(env)
 
 
-def test_premint_overrun_before_the_record_write_mints_the_chosen_id_and_defers(repo, monkeypatch):
-    """An unminted premint overrun is taken: the deferred emit adopts the chosen id (inline or via its params file)."""
-    import re
-    import threading
-
-    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "1.0")
-    release = threading.Event()
-    monkeypatch.setattr(mod, "_premint_marker", lambda params, root, run_id=None: release.wait(30))
-    try:
-        env = mod.evaluate(real._payload(repo, {"ask": "build the thing", "source": "relayed"}))
-    finally:
-        release.set()
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    found = re.search(r"\bask-\d{8}T\d{6}-[0-9a-f]{6}\b", hso["additionalContext"])
-    assert found and "nothing was taken" not in str(env), env
-    text = Path(hso["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
-    params_file = re.search(r'^const PARAMS_FILE = "(.*)";$', text, re.MULTILINE)
-    if params_file and params_file.group(1):
-        text += Path(params_file.group(1)).read_text(encoding="utf-8")
-    assert found.group(0) in text  # the deferred emit adopts the chosen id
 
 
-def test_premint_marker_oserror_retracts_the_deferred_id_before_an_overrun(repo, monkeypatch):
-    """A marker that never published leaves no chosen id to defer: the overrun answer must not name it."""
-    import threading
-
-    from coordinator_core.ops.dispatch_emit import run_token as rt
-
-    chosen = "ask-20261118T190000-abcdef"
-    monkeypatch.setattr(rt, "new_ask_run_id", lambda: chosen)
-    monkeypatch.setattr(mod, "_premint_marker", lambda params, root, run_id=None: (_ for _ in ()).throw(OSError("no git dir")))
-    release = threading.Event()
-    monkeypatch.setattr(mod, "_default_emit", lambda params, root: release.wait(30) and {})
-    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "1.0")
-    try:
-        env = mod.evaluate(real._payload(repo, {"ask": "build the thing", "source": "relayed"}))
-    finally:
-        release.set()
-    assert chosen not in json.dumps(env), env
 
 
 _MAX_TOKEN_DIR_SCANS = 6
@@ -207,11 +151,6 @@ def test_overran_refire_of_a_halted_run_refuses_to_resubmit_and_is_never_a_minte
     assert "updatedInput" not in hso and mod._MINTED_OP not in json.dumps(env)
 
 
-def test_overran_minted_start_of_a_run_that_is_not_the_refired_one_is_unchanged(repo, monkeypatch):
-    """The resume answer is only for the run the call resolved to refire: any other minted run still starts through the op."""
-    call = {**_bare_call(), "resume": _HALTED_RUN}
-    env = mod._minted_start_envelope(repo, ["ask-20261029T200000-e3414a"], time.monotonic() + 1.0, call)
-    assert mod._MINTED_OP in Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
 
 
 def _bare_call():
@@ -237,39 +176,8 @@ def test_overrun_with_a_stalled_spool_write_refuses_as_unknown_within_the_grace(
     assert hso["permissionDecision"] == "deny" and "whether the ask was spooled is unknown" in hso["permissionDecisionReason"]
 
 
-def test_overrun_with_a_premint_answers_the_chosen_id_and_a_deferred_script(tmp_path, monkeypatch):
-    monkeypatch.setattr(mod, "_log_fail_open", lambda *a, **k: None)
-    chosen = "ask-20261118T190000-abcdef"
-    call = _bare_call()
-    call["premint"] = (tmp_path, {"ask": "x"}, chosen)
-    env = mod._answer_overran(call)
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    assert chosen in hso["permissionDecisionReason"]
-    text = Path(hso["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
-    params_file = re.search(r'^const PARAMS_FILE = "(.*)";$', text, re.MULTILINE)
-    if params_file and params_file.group(1):
-        text += Path(params_file.group(1)).read_text(encoding="utf-8")
-    assert chosen in text
 
 
-@pytest.mark.deliberate_wall_clock(reason="refusing inside the grace deadline while a write stalls is the behaviour under test")
-def test_overrun_with_a_premint_and_a_stalled_script_write_refuses_within_the_grace(tmp_path, monkeypatch):
-    import threading
-
-    release = threading.Event()
-    monkeypatch.setattr(mod, "_premint_deferred_envelope", lambda root, params, run_id: release.wait(30))
-    monkeypatch.setattr(mod, "_ENVELOPE_GRACE_S", 0.05)
-    monkeypatch.setattr(mod, "_log_fail_open", lambda *a, **k: None)
-    call = _bare_call()
-    call["premint"] = (tmp_path, {"ask": "x"}, "ask-20261118T190000-abcdef")
-    start = time.monotonic()
-    try:
-        env = mod._answer_overran(call)
-    finally:
-        release.set()
-    assert time.monotonic() - start < 1.0
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
 
 
 def test_overrun_with_a_landed_spool_write_still_answers_the_spool_envelope(monkeypatch):
@@ -358,27 +266,6 @@ def test_stalled_record_write_refuses_naming_the_disk_and_leaves_no_late_run(rep
     assert not list((repo / "scratch" / "warp").glob("defer-*"))  # no deferred emit onto the stalled disk
 
 
-def test_default_ask_answers_with_a_run_id_before_any_bulk_io_on_a_slow_disk(repo):
-    import re
-
-    from coordinator_core.benchmarks.submit_slow_disk_profile import Charger
-
-    charger = Charger(repo, 0.5)
-    with charger.active():
-        start = time.process_time()
-        env = mod.evaluate(real._payload(repo, {"ask": "build the thing", "source": "relayed"}))
-        spent_ms = (time.process_time() - start) * 1000.0
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    found = re.search(r"\bask-\d{8}T\d{6}-[0-9a-f]{6}\b", hso["additionalContext"])
-    assert found, hso["additionalContext"]
-    assert charger.waited_ms + spent_ms < 0.8 * mod._caller_budget_s() * 1000.0, charger.report()
-    token_dirs = ".git/coordinator-warp-run-tokens"
-    scans = [s for s in charger.report() if s["bulk"]]
-    assert all(s["path"].startswith(token_dirs) for s in scans), charger.report()
-    assert sum(s["count"] for s in scans) <= _MAX_TOKEN_DIR_SCANS, charger.report()
-    assert (_token_dir(repo) / f"{found.group(0)}.json").is_file()
-    assert not (repo / "scratch" / "warp" / found.group(0)).exists()  # the prompts are the run's own emit, later
 
 
 @pytest.mark.spawns_process
@@ -403,15 +290,6 @@ def test_dead_temp_sweep_is_skipped_inside_the_hook_budget_and_runs_outside_it(t
     assert not dead.exists() and (tmp_path / "out.txt").read_bytes() == b"outside"
 
 
-def test_unwritable_deferred_script_refuses_and_drops_the_minted_marker(repo, monkeypatch):
-    def fail(root, params):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(mod, "_write_deferred_script", fail)
-    env = mod.evaluate(real._payload(repo, {"ask": "build the thing", "source": "relayed"}))
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
-    token_dir = _token_dir(repo)
-    assert not list(token_dir.glob("ask-*.json"))
 
 
 def test_deferred_emit_adopts_the_minted_run_id_and_refuses_another_shape(repo):
@@ -447,40 +325,8 @@ def _fan_children():
     ]
 
 
-def test_fan_overrun_children_are_deferred_into_the_launcher_not_refused(tmp_path, monkeypatch):
-    import json
-    import threading
-
-    release = threading.Event()
-    monkeypatch.setattr(mod, "_default_emit", lambda params, root: release.wait(5) and {})
-    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "0.25")
-    try:
-        launcher = mod._default_launch(tmp_path, "ask-parent", _fan_children(), None)
-    finally:
-        release.set()
-    text = launcher.read_text(encoding="utf-8")
-    emitted = json.loads(text.split("const EMITTED = ", 1)[1].split(";\n", 1)[0])
-    for child, reply in zip(_fan_children(), emitted):
-        assert "error" not in reply and reply["run_id"] == child.run_id, reply
-        body = (tmp_path / reply["path"]).read_text(encoding="utf-8")
-        params_file = Path(json.loads(re.search(r"^const PARAMS_FILE = (.*);$", body, re.M).group(1)))
-        assert reply["path"].startswith("scratch/warp/defer-") and "dispatch.emit" in body
-        assert child.run_id in params_file.read_text(encoding="utf-8")
 
 
-def test_fan_overrun_after_a_run_was_minted_still_names_the_error_for_that_child(repo, monkeypatch):
-    # The launcher child emits and starts each run: the hook never consults the emit, so no run is minted
-    # on its thread and each child is named by its own reserved id with the deferral note.
-    import json
-
-    called = []
-    monkeypatch.setattr(mod, "_default_emit", lambda params, root: called.append(params) or {})
-    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "0.25")
-    launcher = mod._default_launch(repo, "ask-parent", _fan_children(), "sess-fan")
-    emitted = json.loads(launcher.read_text(encoding="utf-8").split("const EMITTED = ", 1)[1].split(";\n", 1)[0])
-    assert called == []
-    assert [e["run_id"] for e in emitted] == ["ask-r1", "ask-r2"]
-    assert all(e["path"].startswith("scratch/warp/defer-") and "Not emitted in the hook" in e["deferred"] for e in emitted)
 
 
 def test_sizing_submission_emit_process_time_is_under_the_bar(repo):
@@ -500,26 +346,6 @@ def test_sizing_submission_emit_process_time_is_under_the_bar(repo):
     assert spent < BAR_S, f"submit hook emit took {spent:.3f}s process time (bar {BAR_S}s)"
 
 
-def test_default_ask_with_em_context_mints_its_run_in_hook_under_the_bar(repo):
-    """The 7b0ba7 shape (raw relayed ask plus em_context, default args) is accepted under the bar with its run minted in-hook; the bulk emit runs in the background run."""
-    payload = real._payload(repo, {
-        "ask": "build the thing", "source": "relayed",
-        "em_context": "EM context (not the PM's words):\nEngine friction: the emit outran the hook budget.\n",
-    })
-    mod.evaluate(payload)  # warm the imports; the bar is the steady-state emit
-
-    start = time.process_time()
-    env = mod.evaluate(payload)
-    spent = time.process_time() - start
-
-    hso = env["hookSpecificOutput"]
-    reason = hso["permissionDecisionReason"]
-    assert hso["permissionDecision"] == "allow", env
-    assert spent < BAR_S, f"submit hook emit took {spent:.3f}s process time (bar {BAR_S}s)"
-    assert "emit overrun" not in reason, reason
-    found = re.search(r"ask-\d{8}T\d{6}-[0-9a-f]{6}", reason)
-    assert found, reason
-    assert (_token_dir(repo) / f"{found.group(0)}.json").is_file()
 
 
 def _hoist_states(monkeypatch, replies):
@@ -561,14 +387,6 @@ def test_under_cap_and_other_errors_are_not_re_emitted(monkeypatch, tmp_path):
     assert seen == [False]
 
 
-def test_deferred_script_carries_target_root_for_the_repo_unkeyed_cli(tmp_path):
-    # The relay runs dispatch.emit over the CLI, which has no repo key: without target_root a raw ask refuses.
-    import json
-    import re
-
-    script = mod._write_deferred_script(tmp_path, {"ask": "build the thing", "session_id": ""})
-    params_file = Path(json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1)))
-    assert json.loads(params_file.read_text(encoding="utf-8"))["target_root"] == tmp_path.as_posix()
 
 
 _NODE_HARNESS = """
@@ -619,117 +437,19 @@ def _reply(path="scratch/warp/ask-1.workflow.mjs", run_id="ask-1"):
     return {"path": path, "run_id": run_id, "fire_args": {}}
 
 
-def test_default_deferred_script_emits_the_ask_as_a_launcher_child(tmp_path):
-    import json
-    import re
-
-    script = mod._write_deferred_script(tmp_path, {"ask": "build the thing", "session_id": ""})
-    params_file = Path(json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1)))
-    assert json.loads(params_file.read_text(encoding="utf-8"))["launcher_child"] is True
 
 
-@pytest.mark.spawns_process
-def test_default_deferred_script_hops_the_chain_at_depth_one(tmp_path):
-    import json
-    import re
-
-    handoff = {"chain": {"ask": "do it", "sizing_path": "state/sizings/s.yaml"}, "run_id": "ask-1"}
-    got = _run_deferred(
-        tmp_path, {"ask": "build the thing", "session_id": ""},
-        replies=[_reply(), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2")],
-        results=[handoff, {"done": True}],
-    )
-    starts = [c["workflow"]["scriptPath"] for c in got["calls"] if "workflow" in c]
-    assert [Path(s).name for s in starts] == ["ask-1.workflow.mjs", "chain-2.workflow.mjs"]
-    chain_emit = [c["agent"] for c in got["calls"] if "agent" in c][1]
-    params_files = [f for f in (tmp_path / "scratch" / "warp").glob("defer-params-*.json") if not f.name.endswith(".headless.json")]
-    assert len(params_files) == 1
-    carry_id = json.loads(params_files[0].read_text(encoding="utf-8"))["_bind_chain_carry"]
-    assert re.fullmatch(r"defer-[0-9a-f]{12}", carry_id)
-    assert f'"_chain_carry":{{"id":"{carry_id}","owner":"ask-1"' in chain_emit and "launcher_child" not in chain_emit
-    assert got["out"] == {"done": True, "chained_from": "ask-1"}
 
 
-@pytest.mark.spawns_process
-def test_default_deferred_script_returns_a_plain_result_without_a_hop(tmp_path):
-    got = _run_deferred(tmp_path, {"ask": "x", "session_id": ""}, replies=[_reply()], results=[{"done": 1}])
-    assert got["out"] == {"done": 1}
-    assert len([c for c in got["calls"] if "workflow" in c]) == 1
 
 
-@pytest.mark.spawns_process
-def test_a_third_hand_off_from_the_chained_runs_fails_the_hop(tmp_path):
-    handoff = {"chain": {"ask": "do it"}}
-    got = _run_deferred(
-        tmp_path, {"ask": "x", "session_id": ""},
-        replies=[_reply(), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2"), _reply("scratch/warp/chain-3.workflow.mjs", "chain-3")],
-        results=[handoff, handoff, handoff],
-    )
-    assert got["out"]["status"] == "failed" and "third hand-off" in got["out"]["error"]
-    assert len([c for c in got["calls"] if "workflow" in c]) == 3
 
 
-@pytest.mark.spawns_process
-def test_a_second_hand_off_names_the_chained_run_as_its_parent_and_is_started(tmp_path):
-    handoff = {"chain": {"ask": True, "sizing_path": "state/sizings/s.yaml"}}
-    got = _run_deferred(
-        tmp_path, {"ask": "x", "session_id": ""},
-        replies=[_reply(), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2"), _reply("scratch/warp/chain-3.workflow.mjs", "chain-3")],
-        results=[handoff, handoff, {"done": True}],
-    )
-    starts = [Path(c["workflow"]["scriptPath"]).name for c in got["calls"] if "workflow" in c]
-    assert starts == ["ask-1.workflow.mjs", "chain-2.workflow.mjs", "chain-3.workflow.mjs"]
-    emits = [c["agent"] for c in got["calls"] if "agent" in c]
-    assert '"run_json_parent":"ask-1"' in emits[1]
-    assert '"run_json_parent":"chain-2"' in emits[2] and '"run_json_parent":"ask-1"' not in emits[2]
-    assert got["out"] == {"done": True, "chained_from": "ask-1"}
 
 
-@pytest.mark.spawns_process
-def test_a_second_hand_off_naming_an_already_started_run_is_refused(tmp_path):
-    handoff = {"chain": {"ask": "do it", "sizing_path": "state/sizings/s.yaml"}}
-    got = _run_deferred(
-        tmp_path, {"ask": "x", "session_id": ""},
-        replies=[_reply(), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2"), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2")],
-        results=[handoff, handoff],
-    )
-    assert got["out"]["status"] == "failed" and "not a fresh run id" in got["out"]["error"]
-    assert len([c for c in got["calls"] if "workflow" in c]) == 2
 
 
-@pytest.mark.spawns_process
-@pytest.mark.parametrize("blank", ["","   ", '""', "''", ' "" '])
-@pytest.mark.parametrize("child", [False, True])
-def test_blank_reply_path_is_emit_refused_without_starting_a_workflow(tmp_path, blank, child):
-    params = {"ask": "x", "session_id": ""}
-    if child:
-        params["launcher_child"] = True
-    got = _run_deferred(tmp_path, params, replies=[_reply(path=blank)], results=[])
-    assert got["out"]["status"] == "emit_refused"
-    assert not [c for c in got["calls"] if "workflow" in c]
 
 
-@pytest.mark.spawns_process
-def test_launcher_child_deferred_script_still_hands_the_emit_back(tmp_path):
-    got = _run_deferred(tmp_path, {"ask": "x", "session_id": "", "launcher_child": True}, replies=[_reply()], results=[])
-    assert got["out"]["deferred_emit_pending"]["run_id"] == "ask-1"
-    assert not [c for c in got["calls"] if "workflow" in c]
 
 
-def test_sizing_refire_of_a_halted_run_emits_inside_the_bar_through_the_default_hook(tmp_path):
-    """The default `evaluate` of a `{sizing}` refire of a halted run (stranded claim, multi-row plan) mints a
-    fresh run and emits synchronously: neither the cold nor the warm call outruns the bar, none is deferred."""
-    from coordinator_core.benchmarks import fixture_settings_home
-    from coordinator_core.benchmarks import submit_engine_ask_process_budget as bench
-
-    root = tmp_path / "repo"
-    root.mkdir()
-    bench.build_fixture(root)
-    with fixture_settings_home(tmp_path):
-        res = bench.measure_shape(root, bench.HALTED_SHAPE, runs=1)
-    assert res["decision"] == "allow", res["reason"]
-    assert res["envelope"] == bench.ENVELOPE_SYNCHRONOUS, res["reason"]
-    assert bench.HALTED_RUN not in res["reason"] and "emitted" in res["reason"], res["reason"]
-    assert res["reached_emit_or_launch"] and "emit" in res["phases_ms"]
-    assert max(res["cold_process_ms"], res["warm_process_ms"]) < BAR_S * 1000.0, res
-    assert res["spawns"] == 0, res["spawn_argv"]

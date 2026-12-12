@@ -10,8 +10,10 @@ import pytest
 from coordinator_core.ops.dispatch_emit import halt_remedy_class as hrc
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 from coordinator_core.ops.dispatch_emit import reverify_delivery as rd
+from coordinator_core.ops.dispatch_emit.landing_refusal_kinds import NO_TARGETED_TESTS
 
 REMEDY = "landing-runs-targeted-retest"
+_DECLARED = {"targeted_test_paths": ["tests/test_declared.py"]}
 KINDS = (
     ltt.REVIEW_REVERIFY_FAILED, ltt.REVIEW_REVERIFY_INDETERMINATE, ltt.REVERIFY_INDETERMINATE,
     ltt.ZERO_FAIL_UNATTRIBUTED, ltt.LEG_TIMED_OUT,
@@ -44,7 +46,32 @@ def test_red_reverify_naming_no_test_is_a_finding_the_retest_remedies():
 def test_zero_fail_verdict_is_a_finding_the_retest_remedies():
     findings, check = ltt.failed_targeted_tests({"status": "fail", "tests_failed": 0, "baseline": None})
     assert check == ltt.ZERO_FAIL_CHECK and [f.reason for f in findings] == [ltt.ZERO_FAIL_UNATTRIBUTED]
-    assert ltt.retest_step(findings, {})["kind"] == ltt.ZERO_FAIL_UNATTRIBUTED
+    assert ltt.retest_step(findings, _DECLARED)["kind"] == ltt.ZERO_FAIL_UNATTRIBUTED
+
+
+_FORCED_RC_VERDICT = {"status": "fail", "tests_run": 89, "tests_failed": 1, "baseline": None}
+
+
+def test_forced_rc_floor_retest_reruns_the_declared_targeted_set():
+    findings, check = ltt.failed_targeted_tests(dict(_FORCED_RC_VERDICT))
+    assert check == ltt.ZERO_FAIL_CHECK and [f.reason for f in findings] == [ltt.ZERO_FAIL_UNATTRIBUTED]
+    assert "1 failed" not in findings[0].detail
+    step = ltt.retest_step(findings, _DECLARED)
+    assert step["kind"] == ltt.ZERO_FAIL_UNATTRIBUTED and step["remedy"] == REMEDY
+    assert step["nodes"] == ["tests/test_declared.py"]
+    assert "--tests tests/test_declared.py" in step["command"] and step["exhausted"] is False
+
+
+def test_forced_rc_floor_with_nothing_derivable_is_classified_not_an_empty_step():
+    findings, _ = ltt.failed_targeted_tests(dict(_FORCED_RC_VERDICT))
+    step = ltt.retest_step(findings, {})
+    assert step["kind"] == NO_TARGETED_TESTS and step["nodes"] == [] and step["exhausted"] is True
+
+
+def test_a_targeted_failure_naming_a_node_keeps_its_node_and_kind():
+    finding = ltt.Finding("tests/test_x.py", ltt.TARGETED_TESTS_FAILED, "failing: tests/test_x.py::test_a")
+    step = ltt.retest_step([finding], _DECLARED)
+    assert step["kind"] == ltt.TARGETED_TESTS_FAILED and step["nodes"] == ["tests/test_x.py::test_a"]
 
 
 def _timeout_verdict(cause: str = "deadline", **extra) -> dict:
@@ -91,11 +118,13 @@ def test_indeterminate_status_before_is_a_finding_the_retest_remedies():
 
 def test_step_exhausts_only_when_a_retest_would_repeat_its_witness():
     findings = [ltt.zero_fail_finding("d")]
-    witness = ltt.retest_step(findings, {})["witness"]
-    spent = {ltt.RETEST_ATTEMPTS_PARAM: 1, ltt.RETEST_WITNESS_PARAM: witness}
+    witness = ltt.retest_step(findings, _DECLARED)["witness"]
+    spent = {**_DECLARED, ltt.RETEST_ATTEMPTS_PARAM: 1, ltt.RETEST_WITNESS_PARAM: witness}
     assert ltt.retest_step(findings, spent)["exhausted"] is True
-    assert ltt.retest_step(findings, {ltt.RETEST_ATTEMPTS_PARAM: 1})["exhausted"] is False
-    assert ltt.retest_step(findings, {ltt.RETEST_ATTEMPTS_PARAM: 1, ltt.RETEST_WITNESS_PARAM: "other"})["exhausted"] is False
+    assert ltt.retest_step(findings, {**_DECLARED, ltt.RETEST_ATTEMPTS_PARAM: 1})["exhausted"] is False
+    assert ltt.retest_step(
+        findings, {**_DECLARED, ltt.RETEST_ATTEMPTS_PARAM: 1, ltt.RETEST_WITNESS_PARAM: "other"},
+    )["exhausted"] is False
 
 
 def test_step_names_the_red_reverify_test_file_as_its_node():

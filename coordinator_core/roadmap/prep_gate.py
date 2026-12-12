@@ -420,6 +420,10 @@ def repo_gitignored_roots(repo_root: Path) -> frozenset:
 #: the plan file needing no judgment about the work; ``{detail}`` is the finding's
 #: own detail, which names the offending paths. An unlisted kind (census counts,
 #: premises, scope, engine errors, exception-named kinds) is (False, None).
+# invariant: prep_gate's import closure must not pull coordinator_core.ops
+# (test_import_closure_gains_no_ops_module). The slot is filled in _repair_fields.
+_ANCHOR_GRAMMAR_SLOT = "__ANCHOR_GRAMMAR__"
+
 _FINDING_CLASSIFICATION: Dict[str, Any] = {
     "external-dep-undeclared": (
         True,
@@ -470,8 +474,10 @@ _FINDING_CLASSIFICATION: Dict[str, Any] = {
     ),
     "anchor-check-unevaluable": (
         True,
-        "rewrite each named check into the in-process form (no shell operator, no pipe) and rerun it "
-        "at HEAD until its output meets expect — {detail}",
+        "rewrite each named check into the in-process form (no shell operator, no pipe): "
+        + _ANCHOR_GRAMMAR_SLOT
+        + ". A check that already parses in that form is left as written; only its pattern or "
+        "expect is corrected. Rerun it at HEAD until its output meets expect — {detail}",
     ),
     "census-unscreenable": (
         True,
@@ -489,6 +495,11 @@ def _repair_fields(status: str, kind: Optional[str], detail: str) -> Dict[str, A
     mechanical, template = (False, None)
     if status in ("DEFECT", "REFUSE") and kind:
         mechanical, template = _FINDING_CLASSIFICATION.get(kind, (False, None))
+    if mechanical and template and _ANCHOR_GRAMMAR_SLOT in template:
+        from coordinator_core.ops import _anchor_check
+
+        grammar = _anchor_check.GRAMMAR.replace("{", "{{").replace("}", "}}")
+        template = template.replace(_ANCHOR_GRAMMAR_SLOT, grammar)
     repair = template.format(detail=detail) if mechanical and template else None
     return {"mechanical": bool(repair), "repair": repair}
 
@@ -786,6 +797,9 @@ def _new_dr_number_pinned(rows: List[Any], repo_root: Optional[Path]) -> Optiona
             if m
         }
 
+    if not decisions.exists():
+        sys.stderr.write(f"prep_gate: DR number check skipped, {decisions} absent\n")
+        return None
     try:
         existing = run_bounded(f"dr-iterdir:{decisions}", _list_existing, default=None)
     except OSError:
@@ -2500,16 +2514,24 @@ def _falsifier_shape_defect(
     return "; ".join(candidates)
 
 
+_UNWIRED_MARKER = re.compile(r";\s*UNWIRED\s*:")
+
+
 def _engine_rule_statement_kept(plan_statement: str, sizing_statement: str) -> bool:
     """True when the plan statement keeps every clause of the sizing statement that precedes
     its ``; UNWIRED:`` marker, whitespace-normalised; the whole statement when it has no marker."""
-    marker = re.search(r";\s*UNWIRED\s*:", sizing_statement)
+    marker = _UNWIRED_MARKER.search(sizing_statement)
     prefix = sizing_statement[: marker.start()] if marker else sizing_statement
     kept = " ".join(prefix.split())
     if not kept:
         return False
     plan = " ".join(plan_statement.split())
     return plan.startswith(kept) and (len(plan) == len(kept) or plan[len(kept)] in "; \t")
+
+
+def _squash_ws(value: Any) -> str:
+    """Collapse every whitespace run in str(value or "") to one space, trimmed."""
+    return " ".join(str(value or "").split())
 
 
 def _prime_exit(
@@ -2582,6 +2604,7 @@ def _prime_exit(
             "(replace it with the sizing object or goal KR it derives from)",
         )
     inherits_accepted = False
+    realigned: Optional[str] = None
     if repo_root is not None:
         sizing_exit = _read_sizing_exit_criterion(repo_root, str(derived_from).strip())
         accepted = sizing_exit.get("accepted") if isinstance(sizing_exit, dict) else None
@@ -2596,10 +2619,16 @@ def _prime_exit(
                     f"on {derived_from}; the engine size rule authorizes no rewrite of it (keep every "
                     "clause before `; UNWIRED:` verbatim and add the entry point and runnable check)",
                 )
+            sizing_text = _squash_ws(sizing_exit.get("statement"))
+            if _UNWIRED_MARKER.search(sizing_text) and _squash_ws(statement) != sizing_text:
+                realigned = (
+                    f"realigned: sizing exit_criterion on {derived_from} carries stale UNWIRED text; "
+                    "the plan keeps every clause before it and supplies the entry point and runnable check"
+                )
         elif isinstance(accepted, dict):
             inherits_accepted = True
             sizing_statement = str(sizing_exit.get("statement") or "")
-            if " ".join(str(statement).split()) != " ".join(sizing_statement.split()):
+            if _squash_ws(statement) != _squash_ws(sizing_statement):
                 return _defect(
                     "prime-exit-diverges-from-sizing",
                     "prime_exit_criterion.statement differs from the accepted "
@@ -2620,6 +2649,8 @@ def _prime_exit(
     shape_defect = _falsifier_shape_defect(fm, repo_root)
     if shape_defect is not None:
         return _defect("prime-exit-falsifier-shape", shape_defect)
+    if realigned is not None:
+        return {**_pass(f"declared; {realigned}"), "realignment": realigned}
     return _pass("declared")
 
 

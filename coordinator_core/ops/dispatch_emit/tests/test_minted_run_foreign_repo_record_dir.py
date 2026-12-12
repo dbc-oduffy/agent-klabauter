@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import json
-import re
 from pathlib import Path
 
 import pytest
@@ -38,15 +36,15 @@ def _git_repo(base: Path, name: str) -> Path:
 
 
 def _foreign_premint(repo: Path, foreign: Path) -> "tuple[str, dict]":  # noqa: F811
-    """The run id the hook reports for a `repo=<foreign>` ask, and the params its deferred emit runs with."""
-    env = mod.evaluate(_payload(repo, {"ask": "add the widget", "source": "relayed", "repo": str(foreign), "cross_repo_approved": True}))
-    hso = env["hookSpecificOutput"]
-    assert hso["permissionDecision"] == "allow", env
-    script = Path(hso["updatedInput"]["scriptPath"])
-    literal = re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1)
-    params = json.loads(Path(json.loads(literal)).read_text(encoding="utf-8"))
-    assert run_token._record_path(foreign, params["preminted_run_id"]).is_file()
-    return params["preminted_run_id"], params
+    """A run id minted in the foreign repo ahead of its emit, and the params the emit runs with."""
+    run_id = run_token.new_ask_run_id()
+    run_token.mint(foreign, run_id, f"scratch/warp/{run_id}.workflow.mjs", session_id="sess-real-emit", marker=True)
+    params = {
+        "ask": "add the widget", "ask_source": "relayed", "session_id": "sess-real-emit",
+        "target_root": foreign.as_posix(), "preminted_run_id": run_id,
+    }
+    assert run_token._record_path(foreign, run_id).is_file()
+    return run_id, params
 
 
 def test_a_foreign_repo_mint_leaves_its_record_dir_where_minted_run_start_reads(repo, tmp_path):  # noqa: F811
@@ -109,8 +107,9 @@ def test_a_staged_prompt_indeterminate_emit_rolls_the_id_back_and_returns_its_re
 def _halted(monkeypatch, **extra):
     from coordinator_core.ops.dispatch_emit import halted_run
 
-    marker = {"status": halted_run.STATUS_HALTED, **extra}
+    marker = {"status": halted_run.STATUS_HALTED, "halted": "criterion_not_met", "sizing_rel": "state/sizings/x.yaml", **extra}
     monkeypatch.setattr(halted_run, "read_strict", lambda _rd: marker)
+    monkeypatch.setattr(halted_run, "_read", lambda _rd: marker)
     return marker
 
 
@@ -155,18 +154,18 @@ def test_direct_start_refuses_when_resume_paused_refuses(tmp_path, monkeypatch):
 
 
 def test_minted_run_start_on_a_halted_run_names_the_resume_command(tmp_path, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import halt_pauses
+    from coordinator_core.ops.dispatch_emit import halt_pauses, run_exit
 
     _halted(monkeypatch)
-    route = minted_run._resume_route(tmp_path, "run-1")
-    assert halt_pauses.resume_command_for("run-1") in route
-    assert "halted" in route
+    exit_ = run_exit.working_exit(tmp_path, "run-1")
+    assert exit_["call"] == run_exit.CALL_RESUME
+    assert exit_["command"] == halt_pauses.resume_command_for("run-1")
 
 
-def test_minted_run_resume_route_is_empty_for_an_unhalted_run(tmp_path, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import halted_run
+def test_minted_run_working_exit_names_no_resume_for_an_unhalted_run(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import halted_run, run_exit
 
-    monkeypatch.setattr(halted_run, "read_strict", lambda _rd: None)
-    assert minted_run._resume_route(tmp_path, "run-1") == ""
-    monkeypatch.setattr(halted_run, "read_strict", lambda _rd: {"status": "resumed"})
-    assert minted_run._resume_route(tmp_path, "run-1") == ""
+    monkeypatch.setattr(halted_run, "_read", lambda _rd: None)
+    assert run_exit.working_exit(tmp_path, "run-1")["call"] != run_exit.CALL_RESUME
+    monkeypatch.setattr(halted_run, "_read", lambda _rd: {"status": halted_run.STATUS_LANDED})
+    assert run_exit.working_exit(tmp_path, "run-1") == {"call": run_exit.CALL_NONE, "command": ""}

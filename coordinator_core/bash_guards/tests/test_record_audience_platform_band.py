@@ -72,7 +72,11 @@ def test_em_render_is_the_legacy_text_with_the_override_pointer_and_subagent_ren
     assert record.em_text
     em = _text(render(record, Audience.EM, override_note=_NOTE))
     assert em == record.em_text
-    assert "guard-override-keys.md" in em
+    if guard_plumbing_and_loops.check is check:
+        assert "guard-override-keys.md" not in em
+        assert name == "head-tail" or len(em.strip().splitlines()) == 1
+    else:
+        assert "guard-override-keys.md" in em
     subagent = _text(render(record, Audience.SUBAGENT, override_note=_NOTE))
     assert _NOTE not in subagent
     assert env_var not in subagent

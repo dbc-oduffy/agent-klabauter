@@ -873,11 +873,11 @@ def _run_sizing(repo_root: Path, run_id: str) -> Optional[str]:
 
 
 def _failed_before_staging(run_dir: Path) -> bool:
-    """True for a `run_failed` halt of a run that never staged (the fire died before its script ran): nothing to resume."""
+    """True for a `run_failed` or `driver_exited_unstaged` halt of a run that never staged (the fire died before its script ran): nothing to resume."""
     from coordinator_core.ops.dispatch_emit import halted_run
 
     marker = halted_run._read(run_dir) or {}
-    return marker.get("halted") == "run_failed" and marker.get("status") == halted_run.STATUS_HALTED and _never_staged(run_dir)
+    return marker.get("halted") in ("run_failed", "driver_exited_unstaged") and marker.get("status") == halted_run.STATUS_HALTED and _never_staged(run_dir)
 
 
 def _resume_in_place(repo_root: Path, run_id: str, action: str) -> dict:

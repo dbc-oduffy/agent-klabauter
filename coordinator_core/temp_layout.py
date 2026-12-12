@@ -271,6 +271,7 @@ def scratch_root(repo_root: Path | str | None = None) -> Path:
 
 PUBLISH_ENGINE_DIRNAME = "agent-klabauter-publish-engine"
 PUBLISH_GATE_DIRNAME = "agent-klabauter-publish-gate"
+PUBLISH_TRANSFORM_MEMO_DIRNAME = "agent-klabauter-publish-transform-memo"
 
 
 def _run_scratch_module() -> ModuleType:
@@ -309,6 +310,12 @@ def publish_gate_state_base() -> Path | None:
     """``<paths.build_root>/agent-klabauter-publish-gate`` (not created), the home of publish gate caches and closure baselines that must outlive an ephemeral mirror; None when ``paths.build_root`` is unset."""
     value = _run_scratch_module().configured("paths.build_root")
     return Path(value) / PUBLISH_GATE_DIRNAME if value else None
+
+
+def publish_transform_memo_base() -> Path | None:
+    """``<paths.build_root>/agent-klabauter-publish-transform-memo`` (not created), the home of the content-transform memo that must outlive an ephemeral round dir; None when ``paths.build_root`` is unset."""
+    value = _run_scratch_module().configured("paths.build_root")
+    return Path(value) / PUBLISH_TRANSFORM_MEMO_DIRNAME if value else None
 
 
 def build_root() -> Path:

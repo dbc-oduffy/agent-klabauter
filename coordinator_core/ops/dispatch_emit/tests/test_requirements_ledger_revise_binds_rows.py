@@ -61,6 +61,9 @@ def _repo(tmp_path: Path) -> Path:
     )
     rl.start(tmp_path, RUN)
     rl.bind(tmp_path, RUN, REL)
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_plan_phase
+
+    stamp_plan_phase(tmp_path, RUN)
     return tmp_path
 
 

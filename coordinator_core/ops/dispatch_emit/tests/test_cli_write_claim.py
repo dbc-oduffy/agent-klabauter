@@ -104,6 +104,59 @@ def test_the_claim_records_the_bytes_sha_with_one_hashed_event_and_no_spawn(repo
     assert held == [{"row": ROW, "path": DECLARED, "cli": "make-out", "sha256": want}]
 
 
+def _set_manifest(root: Path, row: dict) -> None:
+    (root / "scratch" / "warp" / RUN / "manifest.json").write_text(
+        json.dumps({"rows": [{"id": ROW, **row}]}), encoding="utf-8", newline=""
+    )
+
+
+def _put(root: Path, rel: str) -> None:
+    f = root / rel
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("x\n", encoding="utf-8", newline="")
+
+
+def test_a_path_under_a_writes_under_prefix_is_claimed(repo):
+    _set_manifest(repo, {"writes": [DECLARED], "writes_under": ["store/objects/"]})
+    _put(repo, "store/objects/cb/cb4b17")
+    out = _claim(repo, path="store/objects/cb/cb4b17")
+    assert out["ok"] is True and out["claimed"] == "store/objects/cb/cb4b17"
+    assert [e.path for e in _sink_events(repo)] == ["store/objects/cb/cb4b17"]
+
+
+def test_a_writes_under_only_row_is_claimable_under_its_prefix(repo):
+    _set_manifest(repo, {"writes_under": ["store/objects"]})
+    _put(repo, "store/objects/ab/f")
+    assert _claim(repo, path="store\\objects\\ab\\f")["ok"] is True
+
+
+def test_a_path_outside_every_prefix_is_refused_naming_writes_and_prefixes(repo):
+    _set_manifest(repo, {"writes": [DECLARED], "writes_under": ["store/objects/"]})
+    _put(repo, "store/other/f")
+    out = _claim(repo, path="store/other/f")
+    assert out["ok"] is False
+    assert DECLARED in out["error"] and "store/objects" in out["error"]
+    assert _sink_events(repo) == []
+
+
+def test_a_sibling_prefix_is_refused(repo):
+    _set_manifest(repo, {"writes_under": ["store/objects/"]})
+    _put(repo, "store/objects-old/f")
+    assert _claim(repo, path="store/objects-old/f")["ok"] is False
+
+
+def test_the_prefix_directory_itself_and_a_traversal_are_refused(repo):
+    _set_manifest(repo, {"writes_under": ["store/objects/"]})
+    _put(repo, "store/secret")
+    assert _claim(repo, path="store/objects")["ok"] is False
+    assert _claim(repo, path="store/objects/../secret")["ok"] is False
+
+
+def test_a_root_writes_under_admits_nothing(repo):
+    _set_manifest(repo, {"writes_under": [".", ""]})
+    assert _claim(repo, path=DECLARED)["ok"] is False
+
+
 def test_a_repeat_claim_replaces_the_entry_and_appends_a_newer_event(repo):
     _claim(repo)
     (repo / DECLARED).write_text('{"a": 2}\n', encoding="utf-8", newline="")

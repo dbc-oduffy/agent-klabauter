@@ -49,16 +49,15 @@ def test_names_self_and_splits_peers(roster):
     ])
     out = pi.identity_text({"session_id": SELF})
     assert "You are agent-klabauter-a1 on machine-a." in out
-    assert "Peers on this box: agent-klabauter-c2 (machine-a)" in out
-    assert "Peers on other boxes: coordinator-content-repo-a1 (macmini)" in out
-    assert "agent-klabauter-a1 (" not in out
+    assert "Peers: unimatrix-roster" in out
+    assert "agent-klabauter-c2" not in out and "coordinator-content-repo-a1" not in out
 
 
 def test_unstamped_entry_falls_back_to_local_box_not_a_suffix(roster):
     roster([_entry(SELF, "agent-klabauter-a1.macmini"), _entry("s2", "x-a1")])
     out = pi.identity_text({"session_id": SELF})
     assert "on machine-a." in out
-    assert "x-a1 (machine-a)" in out
+    assert "x-a1" not in out
 
 
 def test_session_absent_from_roster_never_prints_id_prefix(roster):
@@ -97,7 +96,7 @@ def test_compact_dispatch_yields_identity_and_both_headings(roster, monkeypatch)
     result = asyncio.run(sd._handler({"payload": {"source": "compact", "session_id": SELF}}))
     ctx = result["hookSpecificOutput"]["additionalContext"]
     assert "You are agent-klabauter-a1 on machine-a" in ctx
-    assert "Peers on this box:" in ctx and "Peers on other boxes:" in ctx
+    assert "Peers: unimatrix-roster" in ctx and "macmini" not in ctx
 
 
 def test_forty_entry_roster_process_time_under_200ms(roster):

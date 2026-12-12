@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 
 import pytest
@@ -107,7 +108,7 @@ def test_unstarted_dependents_halt_before_the_review(monkeypatch):
     assert "function _heldDependentsReason()" in script
 
 
-def _eval_reason(pulled_json: str) -> str:
+def _eval_reason(pulled_json: str, errored_json: str = "[]") -> str:
     import shutil
     import subprocess
 
@@ -119,9 +120,10 @@ def _eval_reason(pulled_json: str) -> str:
     node = shutil.which("node")
     if not node:
         pytest.skip("node not on PATH")
-    expr = no_ready_reason_js("_pulled")
+    expr = no_ready_reason_js("_pulled", "_errored")
     done = subprocess.run(
-        [node, "-"], input=f"const _pulled = {pulled_json}; process.stdout.write({expr});",
+        [node, "-"],
+        input=f"const _pulled = {pulled_json}; const _errored = {errored_json}; process.stdout.write({expr});",
         capture_output=True, text=True, check=True, timeout=30,
         **no_console_creationflags(),
     )
@@ -134,9 +136,45 @@ def test_no_ready_halt_appends_pulled_reasons_after_the_literal(monkeypatch):
     script = _script(monkeypatch)
     from coordinator_core.ops.dispatch_emit.ask_roadmap import no_ready_reason_js
 
-    assert f"reason: {no_ready_reason_js('(_blitz?.regate ?? _blitz)?.pulled')}" in script
+    expr = no_ready_reason_js("(_blitz?.regate ?? _blitz)?.pulled", "(_blitz?.regate ?? _blitz)?.errored")
+    assert f"reason: {expr}" in script
     got = _eval_reason('[{"reason":"1 blocking, 0 advisory: a"},{"x":1},{"reason":"b"}]')
     assert got == "plan-blitz reported no ready plan: 1 blocking, 0 advisory: a; b"
+
+
+_ERRORED_CLAUSE = (
+    "plan.readiness_verdict errored after 2 attempt(s) (review-host): Not run. The guard refused...;"
+    " dispatch.ask_stage did not run"
+)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_no_ready_halt_names_the_errored_readiness_op():
+    errored = json.dumps(
+        [{"opError": "Not run. The guard refused...\nmore", "opErrorStage": "review-host", "readinessAttempts": 2}]
+    )
+    assert _eval_reason("[]", errored) == f"plan-blitz reported no ready plan: {_ERRORED_CLAUSE}"
+    assert _eval_reason('[{"reason":"a"}]', errored) == f"plan-blitz reported no ready plan: a; {_ERRORED_CLAUSE}"
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_no_ready_halt_errored_entry_defaults_and_blocker_note_first_line():
+    got = _eval_reason("[]", '[{}, null]')
+    assert got == (
+        "plan-blitz reported no ready plan: plan.readiness_verdict errored after ? attempt(s) (unknown stage):"
+        " (no error text); dispatch.ask_stage did not run"
+    )
+    note = json.dumps([{"opError": "Reviewer BLOCKED: x\nNot run.", "opErrorStage": "s", "readinessAttempts": 1}])
+    assert _eval_reason("[]", note).endswith("(s): Reviewer BLOCKED: x; dispatch.ask_stage did not run")
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_no_ready_halt_ignores_errored_when_absent_or_empty():
+    assert _eval_reason("[]", "undefined") == "plan-blitz reported no ready plan"
+    assert _eval_reason("[]", "[]") == "plan-blitz reported no ready plan"
 
 
 @pytest.mark.spawns_process

@@ -64,10 +64,20 @@ def _repo_base(cwd) -> str:
     return _clean(base) or "session"
 
 
-def peer_name(session_id, cwd, ordinal=1) -> str:
-    """grok-<repo>, or grok-<repo>-<ordinal> past the first; repo is the enclosing git root's name, else the cwd's."""
+def _box_suffix(box_fn=None) -> str:
+    box = _clean((box_fn or _paths.local_box)())
+    return f".{box}" if box else ""
+
+
+def bare_peer_name(session_id, cwd, ordinal=1) -> str:
+    """grok-<repo>, or grok-<repo>-<ordinal> past the first: the pre-box-suffix name, kept as an alias."""
     base = f"grok-{_repo_base(cwd)}"
     return base if ordinal <= 1 else f"{base}-{ordinal}"
+
+
+def peer_name(session_id, cwd, ordinal=1, box_fn=None) -> str:
+    """grok-<repo>.<box>, or grok-<repo>-<ordinal>.<box> past the first; repo is the enclosing git root's name, else the cwd's."""
+    return bare_peer_name(session_id, cwd, ordinal) + _box_suffix(box_fn)
 
 
 def legacy_peer_name(session_id, cwd, box_fn=None) -> str:
@@ -184,7 +194,7 @@ def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), 
                    held_names=None) -> list[dict]:
     """Peers for every live row of active_sessions.json: vendor grok, target the session id, cwd the row's.
 
-    Names are grok-<repo> by process birth, then -2, -3; the legacy long name rides in `aliases`."""
+    Names are grok-<repo>.<box> by process birth, then -2, -3; the bare name and the legacy long name ride in `aliases`."""
     try:
         rows = json.loads((Path(home) if home else grok_home()).joinpath("active_sessions.json")
                           .read_text(encoding="utf-8"))
@@ -208,6 +218,7 @@ def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), 
     for sid, cwd, pid in eligible:
         groups.setdefault(_repo_base(cwd), []).append((_birth_key(pid), sid, cwd))
     named = {}
+    suffix = _box_suffix(box_fn)
     taken = set(taken_names)
     held_names = held_names or {}
     for repo, members in groups.items():
@@ -215,10 +226,14 @@ def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), 
         base = f"grok-{repo}"
         for _, sid, _ in members:
             held = held_names.get(sid)
-            if isinstance(held, str) and held not in taken and (
-                    held == base or re.fullmatch(re.escape(base) + r"-[0-9]+", held)):
-                named[sid] = held
-                taken.add(held)
+            if not isinstance(held, str):
+                continue
+            stem = held[:-len(suffix)] if suffix and held.endswith(suffix) else held
+            if stem == base or re.fullmatch(re.escape(base) + r"-[0-9]+", stem):
+                held = stem + suffix
+                if held not in taken:
+                    named[sid] = held
+                    taken.add(held)
     for repo, members in groups.items():
         ordinal = 0
         for _, sid, cwd in members:
@@ -226,13 +241,14 @@ def discover_peers(home=None, pid_alive=None, taken_names=(), taken_targets=(), 
                 continue
             while True:
                 ordinal += 1
-                name = peer_name(sid, cwd, ordinal)
+                name = peer_name(sid, cwd, ordinal, box_fn=box_fn)
                 if name not in taken:
                     break
             named[sid] = name
             taken.add(name)
     return [{"name": named[sid], "vendor": "grok", "target": sid, "cwd": cwd, "pid": pid,
-             "aliases": [legacy_peer_name(sid, cwd, box_fn=box_fn)]}
+             "aliases": [named[sid][:-len(suffix)] if suffix else named[sid],
+                         legacy_peer_name(sid, cwd, box_fn=box_fn)]}
             for sid, cwd, pid in eligible]
 
 

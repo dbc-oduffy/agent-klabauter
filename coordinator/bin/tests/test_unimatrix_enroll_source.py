@@ -14,7 +14,7 @@ _spec.loader.exec_module(ui)
 
 def _touch(path, text="x"):
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
+    path.write_text(text, encoding="utf-8", newline="\n")
 
 
 def make_doe(base):
@@ -26,11 +26,11 @@ def make_doe(base):
     return base, root
 
 
-def make_flat(base):
+def make_flat(base, doctrine_name="CLAUDE.md"):
     """Flat published layout: everything under <base>, doctrine in templates/global-doctrine."""
     _touch(base / "skills" / "live-peers" / "SKILL.md")
     _touch(base / "templates" / "unimatrix" / "peer-doctrine.md")
-    _touch(base / "templates" / "global-doctrine" / "CLAUDE.md")
+    _touch(base / "templates" / "global-doctrine" / doctrine_name)
     return base
 
 
@@ -168,6 +168,61 @@ def test_corrupt_record_is_ignored(tmp_path):
     assert ui._read_enrolled_source(dest, "codex") is None
     ui._record_enrolled_source(dest, "codex", tmp_path)
     assert ui._read_enrolled_source(dest, "codex") == tmp_path
+
+
+def test_agents_md_only_package_resolves_through_enroll_source_and_resolve_doctrine(tmp_path):
+    flat = make_flat(tmp_path / "flat", "AGENTS.md")
+    assert not (flat / "templates" / "global-doctrine" / "CLAUDE.md").exists()
+    src = ui._enroll_source("codex", str(flat), tmp_path / "dest")
+    assert src.doctrine_root == flat.absolute() / "templates"
+    root, rung, _ = ui.resolve_doctrine(str(flat))
+    assert root == flat / "templates" and rung == "--plugin-root"
+
+
+def test_agents_md_only_doe_layout_resolves(tmp_path, monkeypatch):
+    base, root = make_doe(tmp_path / "doe")
+    (base / "global-doctrine" / "CLAUDE.md").rename(base / "global-doctrine" / "AGENTS.md")
+    monkeypatch.setattr(ui, "_content_root_pointer", lambda: (str(base), []))
+    assert ui._enroll_source("codex", None, tmp_path / "dest").doctrine_root == base.absolute()
+    assert ui.resolve_doctrine()[0] == base
+
+
+def test_package_with_neither_doctrine_name_is_refused_naming_agents_md(tmp_path):
+    flat = make_flat(tmp_path / "flat")
+    (flat / "templates" / "global-doctrine" / "CLAUDE.md").unlink()
+    with pytest.raises(ui.EnrollSourceUnresolved, match="AGENTS.md"):
+        ui._enroll_source("codex", str(flat), tmp_path / "dest")
+    assert ui.resolve_doctrine(str(flat))[0] is None
+
+
+def test_agents_md_source_wins_over_legacy_claude_md_in_the_same_dir(tmp_path):
+    flat = make_flat(tmp_path / "flat", "AGENTS.md")
+    _touch(flat / "templates" / "global-doctrine" / "CLAUDE.md", "legacy")
+    slots = ui._doctrine_slots()
+    assert slots.doctrine_source_file(flat / "templates" / "global-doctrine").name == "AGENTS.md"
+
+
+def test_agents_md_only_pointer_enrolls_codex_and_installs_the_block(tmp_path, monkeypatch):
+    flat = make_flat(tmp_path / "flat", "AGENTS.md")
+    _touch(flat / "templates" / "global-doctrine" / "AGENTS.md", "agents doctrine marker\n")
+    _touch(flat / "templates" / "unimatrix" / "peer-doctrine.md", "peer {SEND} {INVOKE} {SKILLS_ROOT}\n")
+    _touch(flat / "templates" / "global-doctrine" / "rules" / "rules.md", "- a rule\n")
+    monkeypatch.setattr(ui, "_content_root_pointer", lambda: (str(flat), []))
+    monkeypatch.delenv("COORDINATOR_DISABLE_MACHINE_MUTATION", raising=False)
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex"))
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    monkeypatch.setattr(ui, "external_session_capability", lambda root: (True, "ready"))
+    monkeypatch.setattr(ui, "install_scripts", lambda *a: [])
+    monkeypatch.setattr(ui, "trust_codex_hook", lambda hp, **kw: (True, "verified"))
+
+    out = io.StringIO()
+    assert ui.enroll_codex_runtime(tmp_path / "engine", consent=True, out=out) == 0, out.getvalue()
+
+    text = ui.codex_rules_path().read_text(encoding="utf-8")
+    assert "agents doctrine marker" in text
+    assert "global-doctrine/ not found" not in out.getvalue()
 
 
 def test_flat_published_pointer_enrolls_codex_with_no_plugin_root_and_rerun_is_stable(tmp_path, monkeypatch):

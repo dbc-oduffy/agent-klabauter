@@ -58,6 +58,9 @@ _SILENT_FOR_EM: Dict[str, str] = {
     "block-drive-root-new-dir-bash-write": "subagent-cohort guard: denies only a payload carrying an agent_id",
     "reap-stale-git-lock": "side-effect only; always returns None",
     "block-topic-branch": "advisory fate: off the deny census, speaks no envelope (DR-475, 307ea22403)",
+    "block-clone-shaped-cruft": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
+    "block-symlink-escape-bash-write": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
+    "refuse-unrecordable-detached-spawn": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
 }
 
 _SESSION_RE = re.compile(r"guard-message-corpus-audience-[a-z]+-[0-9a-f]{32}")
