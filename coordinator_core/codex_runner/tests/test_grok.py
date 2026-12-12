@@ -248,18 +248,22 @@ def grok_stage(tmp_path, monkeypatch):
     return run, seen
 
 
-def test_sizing_scout_argv_grants_bash_and_powershell_never_a_blanket_bypass(tmp_path):
+def test_sizing_scout_argv_grants_bash_never_a_blanket_bypass(tmp_path):
     from coordinator_core.codex_runner import workflow
 
     argv = workflow._family_argv("grok", tmp_path, "coordinator:sizing-scout")
     granted = [argv[i + 1] for i, flag in enumerate(argv) if flag == "--allow"]
-    assert granted == ["Bash", "PowerShell"]
+    assert granted == ["Bash"]
     assert not set(grok.FORBIDDEN_FLAGS) & set(argv)
     relay = workflow._family_argv("grok", tmp_path, "coordinator:op-relay")
     # POSIX invoke-only children get the absolute launcher rule (the prompt rewrite expands
     # ${COORDINATOR_SETTINGS_HOME:-...}/bin/<cli>) and the bare-name rule (engine-written prompt files).
     launcher = (workflow.settings_home() / "bin" / "coordinator-invoke").as_posix()
-    expected_relay = ["Bash(coordinator-invoke:*)"] if os.name == "nt" else [f"Bash({launcher}:*)", "Bash(coordinator-invoke:*)"]
+    expected_relay = (
+        ["Bash(coordinator-invoke:*)", "Bash(coordinator-invoke.exe:*)"]
+        if os.name == "nt"
+        else [f"Bash({launcher}:*)", "Bash(coordinator-invoke:*)"]
+    )
     assert [relay[i + 1] for i, flag in enumerate(relay) if flag == "--allow"] == expected_relay
 
 

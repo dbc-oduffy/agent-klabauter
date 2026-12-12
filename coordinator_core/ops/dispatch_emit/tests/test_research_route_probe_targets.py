@@ -14,6 +14,7 @@ from coordinator_core.ops import _research_contract as rc
 from coordinator_core.ops.dispatch_emit import op as op_module
 from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
 from coordinator_core.ops.dispatch_emit.pipeline_manifest import load_manifest
+from coordinator_core.ops.dispatch_emit import research_emit
 from coordinator_core.ops.dispatch_emit.research_emit import probe_allowlist
 
 _TESTS = Path(__file__).parent / "fixtures"
@@ -101,9 +102,29 @@ def test_list_targets_reach_the_reply_and_ask(repo):
     "ref",
     ["local:not-a-probe", "local:credential-entries:a;rm", "local:claude-json-keys:x", "local:credential-entries"],
 )
-def test_bad_local_refs_are_refused_naming_the_question(repo, ref):
-    with pytest.raises(PipelineEmitRefused, match="scout question 2"):
-        _ask(repo, ["Q1?", {"text": "Q2?", "targets": [ref]}])
+def test_bad_local_refs_are_skipped_not_researched_naming_the_question(repo, ref):
+    skipped: list = []
+    out = research_emit.normalize_scout_questions(
+        repo, ["Q1?", {"text": "Q2?", "targets": [ref]}], research_emit.probe_allowlist(_PROBE_ROOT), skipped
+    )
+    assert [q["text"] for q in out] == ["Q1?"]
+    assert skipped[0]["question"] == 2 and skipped[0]["target"] == "local" and skipped[0]["remedy"] == rc.PROBE_SKIP_REMEDY
+    assert "(not researched: local probe skipped:" in research_emit.not_researched_block(skipped, ["Q1?", {"text": "Q2?"}])
+
+
+def test_unimatrix_roster_probe_is_dropped_and_the_run_proceeds(repo):
+    ctx = _ask(repo, ["Q1?", {"text": "Q2?", "targets": ["web", "local:unimatrix-roster"]}])
+    assert [t["target"] for t in ctx["shape"]["scout_targets"][1]["targets"]] == ["web"]
+    assert ctx["shape"]["skipped_targets"][0]["question"] == 2
+    ask = (repo / ctx["brief"]).read_text(encoding="utf-8")
+    assert "## Not researched" in ask and "local probe 'unimatrix-roster' is not in the probe allowlist" in ask
+
+
+def test_required_bad_probe_and_all_questions_dropped_still_refuse(repo):
+    with pytest.raises(PipelineEmitRefused, match="scout question 2 requires a local probe"):
+        _ask(repo, ["Q1?", {"text": "Q2?", "targets": [{"target": "local", "ref": "nope", "need": "required"}]}])
+    with pytest.raises(PipelineEmitRefused, match="scout question 1 local probe 'nope'"):
+        _ask(repo, [{"text": "Q1?", "targets": ["local:nope"]}])
 
 
 def _cli_ask(repo, ref):
@@ -123,15 +144,18 @@ def test_probe_allowlist_maps_the_cli_probe_to_its_verbs_in_order():
 
 
 @pytest.mark.parametrize("ref", ["local:p4-readonly:submit", "local:p4-readonly:depots;rm", "local:p4-readonly"])
-def test_cli_probe_with_a_non_allowlisted_or_missing_verb_is_refused(repo, ref):
-    with pytest.raises(PipelineEmitRefused, match="scout question 2"):
-        _cli_ask(repo, ref)
+def test_cli_probe_with_a_non_allowlisted_or_missing_verb_is_skipped(repo, ref):
+    ctx = _cli_ask(repo, ref)
+    assert ctx["shape"]["skipped_targets"][0]["question"] == 2
+    assert rc.LOCAL_PROBE_FLAG not in _scouts(ctx)["flags"]
 
 
-def test_refused_verb_message_names_the_allowed_verbs(repo):
-    with pytest.raises(PipelineEmitRefused) as err:
-        _cli_ask(repo, "local:p4-readonly:submit")
-    assert "info" in str(err.value) and "depots" in str(err.value)
+def test_skipped_verb_reason_names_the_allowed_verbs(repo):
+    skipped: list = []
+    research_emit.normalize_scout_questions(
+        repo, [{"text": "Q?", "targets": ["web", "local:p4-readonly:submit"]}], research_emit.probe_allowlist(_PROBE_ROOT), skipped
+    )
+    assert "info" in skipped[0]["reason"] and "depots" in skipped[0]["reason"]
 
 
 def _content_root_with_p4_entry(tmp_path, mutate):

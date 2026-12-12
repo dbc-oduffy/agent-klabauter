@@ -1,4 +1,4 @@
-"""A Claude child's op allow argv and a grok relay's allow rules carry PowerShell rules beside the Bash rules."""
+"""A Claude child's op allow argv carries PowerShell rules beside the Bash rules. A grok relay names Bash."""
 from __future__ import annotations
 
 import os
@@ -65,13 +65,14 @@ def _grok_allows(argv: list[str]) -> list[str]:
 
 
 @pytest.mark.parametrize("agent_type", sorted(workflow._INVOKE_ONLY_AGENT_TYPES))
-def test_invoke_only_relay_allows_carry_powershell_on_both_branches(home, tmp_path, monkeypatch, agent_type):
+def test_invoke_only_relay_allows_name_grok_bash_on_windows(home, tmp_path, monkeypatch, agent_type):
     monkeypatch.setattr(workflow, "resolve_grok", lambda: ["/bin/grok-x"])
     monkeypatch.setattr(workflow, "settings_home", lambda: home)
     monkeypatch.setattr(workflow, "os", _FakeOs("nt"))
     nt = _grok_allows(workflow._family_argv("grok", tmp_path, agent_type))
-    assert nt == [workflow._RELAY_ALLOW, "PowerShell(coordinator-invoke:*)", "PowerShell(coordinator-invoke.exe:*)"]
+    assert nt == [workflow._RELAY_ALLOW, "Bash(coordinator-invoke.exe:*)"]
+    assert not any(rule.startswith(("PowerShell(", "Execute(")) for rule in nt)
     monkeypatch.setattr(workflow, "os", _FakeOs("posix"))
     launcher = (home / "bin" / "coordinator-invoke").as_posix()
     assert _grok_allows(workflow._family_argv("grok", tmp_path, agent_type)) == [
-        f"Bash({launcher}:*)", workflow._RELAY_ALLOW, f"PowerShell({launcher}:*)", "PowerShell(coordinator-invoke:*)"]
+        f"Bash({launcher}:*)", workflow._RELAY_ALLOW]

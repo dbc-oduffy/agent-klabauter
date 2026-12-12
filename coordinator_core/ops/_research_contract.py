@@ -123,6 +123,10 @@ UE_SKIP_REMEDY: Final = (
     "declare a pre-planning provider in example-retrieval-repo-ue-addon, or resubmit the UE part "
     "separately (sizing-assemble --amend-research <sizing>)"
 )
+PROBE_SKIP_REMEDY: Final = (
+    "name a probe from the allowlist with an allowed verb and arg, or resubmit the local part separately "
+    "(sizing-assemble --amend-research <sizing>)"
+)
 # research.primary names the source whose segments run first and whose findings outrank the rest.
 PRIMARY_KEY: Final = "primary"
 PRIMARIES: Final = ("repo",)

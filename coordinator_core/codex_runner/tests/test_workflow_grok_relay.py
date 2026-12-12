@@ -188,7 +188,7 @@ def test_relay_child_gets_only_the_coordinator_invoke_allow_rule(tmp_path: Path,
 def _invoke_allow() -> list:
     """The coordinator-invoke rules a grok child is given: on POSIX the absolute launcher and the bare name."""
     if os.name == "nt":
-        return [workflow._RELAY_ALLOW]
+        return [workflow._RELAY_ALLOW, workflow._RELAY_EXE_ALLOW]
     launcher = (workflow.settings_home() / "bin" / "coordinator-invoke").as_posix()
     return [f"Bash({launcher}:*)", workflow._RELAY_ALLOW]
 
@@ -264,7 +264,7 @@ def test_posix_general_grok_stage_keeps_shell_allows_not_the_invoke_rule(
     _run(tmp_path, "coordinator:executor")
     argv = seen[0]
     rules = [argv[i + 1] for i, flag in enumerate(argv) if flag == "--allow"]
-    assert rules == ["Bash", "PowerShell", "Execute", "MCPTool(example_retrieval_repo__*)"]
+    assert rules == ["Bash", "MCPTool(example_retrieval_repo__*)"]
 
 
 def test_grok_preamble_says_never_run_cd_or_pushd(tmp_path: Path, stub) -> None:
@@ -358,10 +358,10 @@ def test_headless_grok_code_stage_pre_approves_the_shell_tool_it_is_told_to_call
     seen, box = stub
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, "coordinator:executor") == {"a": 1}
-    assert {"Execute", "MCPTool(example_retrieval_repo__*)"} <= set(_allows(seen[0]))
+    assert {"Bash", "MCPTool(example_retrieval_repo__*)"} <= set(_allows(seen[0]))
     assert "--always-approve" not in seen[0]
     prompt = (tmp_path / "art" / "prompt.txt").read_text(encoding="utf-8")
-    assert "Execute for commands" in prompt
+    assert "run_terminal_command for commands" in prompt
     assert "The working directory is already the repo. Never run cd or pushd, even where the task text says to." in prompt
 
 

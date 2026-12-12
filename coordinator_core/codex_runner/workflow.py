@@ -1562,10 +1562,12 @@ _COMMIT_AGENT_TYPE = "coordinator:git-commit-agent"
 # grok's; a rejected pattern surfaces as the named cancel error. Literals match ask_compose's.
 _INVOKE_ONLY_AGENT_TYPES = frozenset({_OP_RELAY_AGENT_TYPE, _COMMIT_AGENT_TYPE})
 _RELAY_ALLOW = "Bash(coordinator-invoke:*)"
-_RELAY_POWERSHELL_ALLOW = ("PowerShell(coordinator-invoke:*)", "PowerShell(coordinator-invoke.exe:*)")
-# Trap: a headless grok cannot approve a prompt, and it names its shell tool Execute (Bash covers neither it
-# nor the PowerShell shell Windows runs); each tool the stage prompt tells it to call is pre-approved here.
-_SHELL_ALLOW = ("Bash", "PowerShell", "Execute")
+# trap: Grok rejects an allow that names a tool it does not have, and that rejection cancels the agent.
+# The permission prefix for the shell is Bash. Execute(...) and PowerShell(...) are not Grok tools.
+_RELAY_EXE_ALLOW = "Bash(coordinator-invoke.exe:*)"
+# Trap: a headless grok cannot approve a prompt. Bash is the allow prefix for its shell tool
+# (run_terminal_command). Each tool the stage prompt tells it to call is pre-approved here.
+_SHELL_ALLOW = ("Bash",)
 _EXAMPLE_RETRIEVAL_REPO_ALLOW = "MCPTool(example_retrieval_repo__*)"
 # Trap: grok's headless allow gate never matches a command led by the `&` call operator (measured: every
 # `--allow Bash...` rule still answers "permission required"), so grok is told the bare form; settings-home
@@ -1843,17 +1845,16 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
             if agent_type in _INVOKE_ONLY_AGENT_TYPES:
                 permission_mode = "acceptEdits"
                 if os.name == "nt":
-                    allows = (_RELAY_ALLOW, *_RELAY_POWERSHELL_ALLOW)
+                    allows = (_RELAY_ALLOW, _RELAY_EXE_ALLOW)
                 else:
                     launcher = (settings_home() / "bin" / "coordinator-invoke").as_posix()
-                    allows = (f"Bash({launcher}:*)", _RELAY_ALLOW, f"PowerShell({launcher}:*)",
-                              _RELAY_POWERSHELL_ALLOW[0])
+                    allows = (f"Bash({launcher}:*)", _RELAY_ALLOW)
             else:
                 permission_mode = "bypassPermissions"
                 # A sizing scout only reads the tree and runs the sizing tools; a code stage is
-                # told to run grok's Execute shell tool and the example-retrieval-repo MCP read tools.
+                # told to run grok's shell tool and the example-retrieval-repo MCP read tools.
                 if agent_type == _SIZING_SCOUT_AGENT_TYPE:
-                    allows = ("Bash", "PowerShell")
+                    allows = ("Bash",)
                 else:
                     allows = (*_SHELL_ALLOW, _EXAMPLE_RETRIEVAL_REPO_ALLOW)
             output_format = "streaming-json" if agent_type == "coordinator:sizing-scout" else "json"
@@ -2167,7 +2168,7 @@ def _gate_envelope_result(value: Any) -> Any:
 
 
 def _bind_gate_manifest_digest(value: Any, repo_root: Path, run_id: Any) -> Any:
-    """Repair a malformed duplicate digest after verifying the outer handle."""
+    """Bind both handles' sha256 to the sealed gate receipt when path and bytes match it."""
     if not isinstance(value, dict) or not isinstance(run_id, str):
         return value
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id):
@@ -2191,15 +2192,15 @@ def _bind_gate_manifest_digest(value: Any, repo_root: Path, run_id: Any) -> Any:
     if any(handle["path"] != expected for handle in (outer, inner)):
         return value
     sealed = ask_stage_receipt.landed(directory, ask_stage_receipt.GATE_DIGEST)
-    if sealed is None or sealed["path"] != expected or outer["sha256"] != sealed["sha256"]:
+    if sealed is None or sealed["path"] != expected:
         return value
     if any(type(handle["bytes"]) is not int or handle["bytes"] != sealed["bytes"]
            for handle in (outer, inner)):
         return value
-    digest = inner["sha256"]
-    if not isinstance(digest, str) or re.fullmatch(r"[0-9a-fA-F]{64}", digest):
+    if outer["sha256"] == sealed["sha256"] and inner["sha256"] == sealed["sha256"]:
         return value
-    return {**value, "stage_reply": {**stage, "manifest_handle": {**inner, "sha256": sealed["sha256"]}}}
+    return {**value, "manifest_handle": {**outer, "sha256": sealed["sha256"]},
+            "stage_reply": {**stage, "manifest_handle": {**inner, "sha256": sealed["sha256"]}}}
 
 
 _GATE_WRAPPER_PREFIX = re.compile(
@@ -2420,7 +2421,7 @@ def run_agent(
         ) + full_prompt
     elif backend == "grok":
         full_prompt = (
-            "Grok stage tools: search_replace or write for file edits; Execute for commands. "
+            "Grok stage tools: search_replace or write for file edits; run_terminal_command for commands. "
             "Edit, Write, Bash, and Agent in the brief name the action. Subagents are off. "
             "coordinator-invoke only when the brief names that command. "
             "The working directory is already the repo. Never run cd or pushd, even where the task text says to.\n\n"

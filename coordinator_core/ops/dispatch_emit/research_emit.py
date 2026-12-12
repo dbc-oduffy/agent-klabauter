@@ -356,6 +356,10 @@ def _split_entry(entry: object) -> tuple[object, object]:
     return None, None
 
 
+class _ProbeDefect(str):
+    """A refusal reason for a local probe ref the allowlist rejects: the target is dropped, not the run."""
+
+
 def _local_ref_refusal(ref: str, allowlist: Mapping[str, "bool | tuple[str, ...]"] | None) -> str:
     if allowlist is None:
         return "local target cannot be checked: no probe allowlist is loaded"
@@ -409,7 +413,7 @@ def _normalize_target(
             ref = path.resolve().as_posix()
         return {"target": target, "ref": ref}, ""
     reason = _local_ref_refusal(ref, allowlist)
-    return (None, reason) if reason else ({"target": target, "ref": ref}, "")
+    return (None, _ProbeDefect(reason)) if reason else ({"target": target, "ref": ref}, "")
 
 
 def normalize_scout_questions(
@@ -425,7 +429,8 @@ def normalize_scout_questions(
     In a UE repo whose route cannot resolve (`ue_route_state`) each UE target (a bare question's, or an
     explicit `unreal` one) is dropped and appended to `skipped` (question number, target, reason, remedy),
     a question left with no target going whole; the call refuses when a UE target has `need: required`
-    or no routable target remains. A target's `need` is validated and never kept in the result.
+    or no routable target remains. A local target the allowlist rejects (unknown probe, disallowed verb or
+    arg, missing arg) is dropped the same way with its own remedy; `need: required` refuses. A target's `need` is validated and never kept in the result.
 
     A mapping carries `text` and either the single `target`/`ref` or a `targets` list (not both),
     each entry `web | repo:<ref> | local:<probe>[:<arg>]` or `{target, ref}`. A repo ref must exist
@@ -468,6 +473,7 @@ def normalize_scout_questions(
         targets: list[rc.ScoutTarget] = []
         needs: list[object] = []
         bad = False
+        dropped = False
         for entry in entries:
             need = entry.get(rc.QUESTION_TARGET_NEED_KEY) if isinstance(entry, Mapping) else None
             if need is not None and need not in rc.TARGET_NEEDS:
@@ -475,7 +481,14 @@ def normalize_scout_questions(
                 bad = True
                 continue
             normal, reason = _normalize_target(root, entry, allowlist, ue, bool(unroutable), ue_q)
-            if normal is None:
+            if isinstance(reason, _ProbeDefect):
+                if need == "required":
+                    reasons.append(f"{label} requires a local probe that cannot run: {reason}")
+                    bad = True
+                else:
+                    pending.append(_skipped(index, "local", str(reason), rc.PROBE_SKIP_REMEDY))
+                    dropped = True
+            elif normal is None:
                 reasons.append(f"{label} {reason}")
                 bad = True
             elif normal in targets:
@@ -486,6 +499,8 @@ def normalize_scout_questions(
                 needs.append(need)
         if bad:
             continue
+        if dropped and not targets:
+            continue
         if unroutable and any(t["target"] == rc.UE_SOURCE for t in targets):
             if any(t["target"] == rc.UE_SOURCE and n == "required" for t, n in zip(targets, needs)):
                 reasons.append(f"{label} requires the UE target: {_unroutable_text(unroutable)}")
@@ -495,8 +510,11 @@ def normalize_scout_questions(
             if not targets:
                 continue
         out.append({"text": text, "targets": targets})
-    if unroutable and not reasons and not out:
-        reasons.append(_unroutable_text(unroutable))
+    if not reasons and not out:
+        if unroutable:
+            reasons.append(_unroutable_text(unroutable))
+        elif pending:
+            reasons.extend(f"scout question {p['question']} {p['reason']}; {p['remedy']}" for p in pending)
     if reasons:
         raise PipelineEmitRefused(reasons)
     if skipped is not None:
@@ -504,8 +522,8 @@ def normalize_scout_questions(
     return out
 
 
-def _skipped(index: int, target: str, reason: str) -> rc.SkippedTarget:
-    return {"question": index + 1, "target": target, "reason": reason, "remedy": rc.UE_SKIP_REMEDY}
+def _skipped(index: int, target: str, reason: str, remedy: str = rc.UE_SKIP_REMEDY) -> rc.SkippedTarget:
+    return {"question": index + 1, "target": target, "reason": reason, "remedy": remedy}
 
 
 def not_researched_block(skipped: Sequence[rc.SkippedTarget], questions: Sequence[str | Mapping]) -> str:
@@ -514,7 +532,8 @@ def not_researched_block(skipped: Sequence[rc.SkippedTarget], questions: Sequenc
     for item in skipped:
         raw = questions[item["question"] - 1]
         text = (raw if isinstance(raw, str) else str(raw.get("text") or "")).strip()
-        lines.append(f"- {text} (not researched: UE leg skipped: {item['reason']})")
+        leg = "UE leg" if item["target"] == rc.UE_SOURCE else "local probe"
+        lines.append(f"- {text} (not researched: {leg} skipped: {item['reason']})")
     return "## Not researched\n\n" + "\n".join(lines) + "\n" if lines else ""
 
 
