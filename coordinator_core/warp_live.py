@@ -33,6 +33,7 @@ import contextlib
 import contextvars
 import functools
 import json
+import math
 import os
 import re
 import time
@@ -420,11 +421,9 @@ def _task_ended(transcript_tail: str, task_id: str) -> bool:
     return _find_terminal_record(transcript_tail, task_id) is not None
 
 
-def _owner_exited(session_id: str, minted_at: float) -> bool:
+def _owner_exited(session_id: str, minted_at: Optional[float]) -> bool:
     """True when the session registry dir exists and `session_id` has a dead-pid row, or has no row
-    and the run was minted more than `OWNER_ROW_GRACE_SECONDS` ago. An absent dir or a raised error
-    answers False: never ended on a read failure. A row file the registry skips as unreadable counts
-    as no row."""
+    and the supplied mint time is past the startup grace. Pass None to require a matching row."""
     try:
         from coordinator_core.group_em import session_registry
 
@@ -433,9 +432,38 @@ def _owner_exited(session_id: str, minted_at: float) -> bool:
             return False
         row = session_registry.find_registry_row(session_id, directory)
         if row is None:
-            return time.time() - minted_at > OWNER_ROW_GRACE_SECONDS
-        return not session_registry.pid_alive(row.pid)
+            return minted_at is not None and time.time() - minted_at > OWNER_ROW_GRACE_SECONDS
+        return row.pid > 0 and not session_registry.pid_alive(row.pid)
     except Exception:
+        return False
+
+
+def _codex_owner_exited(session_id: str, minted_at: float) -> Optional[bool]:
+    """An exact Codex binding takes precedence over the Claude registry; None means no binding."""
+    from coordinator_core.session import external_registry
+
+    try:
+        sid = external_registry._sid(session_id)
+    except ValueError:
+        return None
+    try:
+        directory = external_registry.registry_dir(provider="codex")
+        row = json.loads((directory / f"{sid}.json").read_text(encoding="utf-8"))
+        if not isinstance(row, dict) or (row.get("schema_version"), row.get("provider"), row.get("session_id")) != (
+            1, "codex", sid
+        ):
+            return False
+        if "ended_at" in row:
+            stamp = row["ended_at"]
+            return isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and minted_at <= stamp < math.inf
+        if not external_registry._row_shape_ok(row, sid, ("codex",)):
+            return False
+        from coordinator_core.session.core import stable_pid_alive
+
+        return not stable_pid_alive(row["pid"], stored_start_epoch=str(int(row["start_epoch"])))
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, OverflowError, RuntimeError):
         return False
 
 
@@ -588,36 +616,35 @@ def _run_ended_by_harness(
         # An ownerless token is the unlaunched state with no owner to read: it ages out on the
         # same bound and is never spent.
         return _TIMER if time.time() - minted_at > UNLAUNCHED_GRACE_SECONDS else None
-    if _owner_exited(session_id, minted_at):
-        return _EVIDENCE
     task_ids = _own_launch_ids(session_id, script_path, dirs, tool_use_id, minted_at, snapshot)
-    if records_only:
-        if task_ids:
-            return None
-        grace = UNLAUNCHED_GRACE_SECONDS
-        if run_id and repo_root is not None and _stage_minted(Path(repo_root), run_id):
-            grace = MINTED_RUNNER_GRACE_SECONDS
-        return _TIMER if time.time() - minted_at > grace else None
-    has_transcript = isinstance(transcript_path, str) and bool(transcript_path)
-    if not has_transcript:
-        tail = ""
-    else:
+    has_transcript = not records_only and isinstance(transcript_path, str) and bool(transcript_path)
+    tail = None
+    if not task_ids and has_transcript and isinstance(tool_use_id, str) and tool_use_id:
         tail = snapshot.tail(transcript_path) if snapshot is not None else _tail(transcript_path)
-    if not task_ids:
-        if tail and isinstance(tool_use_id, str) and tool_use_id:
+        if tail:
             seen = tail if tool_use_id in tail else _earlier_lines(transcript_path, tool_use_id) + "\n" + tail
             if _call_refused(seen, tool_use_id):
                 return _EVIDENCE
             recovered = _launch_task_id(seen, tool_use_id)
             if recovered:
                 task_ids = [recovered]
-        if not task_ids:
-            if run_id and _result_names_run(session_id, transcript_path if has_transcript else None, tail, run_id):
+    exited = _codex_owner_exited(session_id, minted_at)
+    if exited is None:
+        exited = _owner_exited(session_id, minted_at if task_ids else None)
+    if exited:
+        return _EVIDENCE
+    if not task_ids:
+        if not records_only and run_id:
+            if tail is None and has_transcript:
+                tail = snapshot.tail(transcript_path) if snapshot is not None else _tail(transcript_path)
+            if _result_names_run(session_id, transcript_path if has_transcript else None, tail or "", run_id):
                 return _EVIDENCE
-            grace = UNLAUNCHED_GRACE_SECONDS
-            if run_id and repo_root is not None and _stage_minted(Path(repo_root), run_id):
-                grace = MINTED_RUNNER_GRACE_SECONDS
-            return _TIMER if time.time() - minted_at > grace else None
+        grace = UNLAUNCHED_GRACE_SECONDS
+        if run_id and repo_root is not None and _stage_minted(Path(repo_root), run_id):
+            grace = MINTED_RUNNER_GRACE_SECONDS
+        return _TIMER if time.time() - minted_at > grace else None
+    if tail is None and has_transcript:
+        tail = snapshot.tail(transcript_path) if snapshot is not None else _tail(transcript_path)
     if not tail:
         return None
     task_id = task_ids[-1]
@@ -965,8 +992,8 @@ def run_ended_on_evidence(
     tmpdir: Optional[str] = None,
     snapshot: Optional[LaunchSnapshot] = None,
 ) -> bool:
-    """True only when the harness's own evidence shows the run ended (a terminal or stopped task
-    notification, a gone task, a refused submitting call); an unlaunched-grace timer end is False.
+    """True on owner exit evidence, a terminal or stopped task, a gone task, or a refused call.
+    Expiry of the no-launch grace alone returns False.
     `record` is a token record (`run_id`, `minted_at`, `script_path`, `session_id`). Spends the
     token on an evidence end, as `_record_live` does."""
     dirs = snapshot.dirs if snapshot is not None else _launch_dirs(tmpdir)
