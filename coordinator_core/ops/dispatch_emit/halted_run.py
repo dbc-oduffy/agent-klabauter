@@ -2478,3 +2478,55 @@ def mark_predecessors_landed(repo_root: Path, run_id: str, sha: str) -> list:
         visited.add(prev)
         cur = prev
     return stamped
+
+
+_NAMED_RUN_PREFIXES = ("warp-", "ask-")
+
+
+def named_halt_sizing(root: Path, named_id: str, call=None) -> "tuple[Optional[str], Optional[str]]":
+    """(sizing_rel, refusal) for an ask-form submit naming `named_id`: the sizing its halt marker records,
+    read once, else a refusal naming the id. A non-prefixed or unsafe id reads no marker. A `resumed` marker
+    passes: the resume route re-halts it when its resumer is dead. Never rebinds the marker.
+
+    `call(key, fn)` runs each disk read; a caller with a deadline passes one that may return `STALLED`."""
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import STALLED
+
+    run = call if call is not None else (lambda _key, fn: fn())
+    if not named_id.startswith(_NAMED_RUN_PREFIXES) or not safe_id(named_id):
+        return None, f"resume_run_id {named_id} is not a warp or ask run id. Next: drop it, or name the halted run."
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        rd = record_dir(root, named_id)
+        marker = run(("named-halt", str(root), named_id), lambda: read_strict_run(rd))
+    except UnreadableHaltRecord:
+        return None, f"Run {named_id} has an unreadable halt marker. Next: resume it with its `sizing`."
+    except (OSError, ValueError):
+        return None, f"Run {named_id} has no readable record. Next: drop resume_run_id, or name the halted run."
+    if marker is STALLED:
+        return None, f"The halt-marker read of run {named_id} outran its budget. Next: submit again."
+    if not isinstance(marker, dict) or marker.get("status") not in (STATUS_HALTED, STATUS_RESUMED):
+        return None, f"Run {named_id} is not halted. Next: drop resume_run_id, or name the halted run."
+    if marker.get("status") == STATUS_RESUMED:
+        try:
+            live = run(("named-resumer", str(root), named_id), lambda: fire_live(root, named_id))
+        except (OSError, ValueError):
+            live = True
+        if live is STALLED:
+            return None, f"The resumer check of run {named_id} outran its budget. Next: submit again."
+        if live:
+            return None, f"Run {named_id} is resumed and its resumer is still live. Next: wait for its completion, or revise it in place."
+    sizing_rel = marker.get("sizing_rel")
+    if not isinstance(sizing_rel, str) or not sizing_rel.strip():
+        return None, f"Run {named_id} records no sizing. Next: resume it with its `sizing`."
+    return sizing_rel.strip(), None
+
+
+def named_effective_stop_after(rd: Path, call_value: object) -> Optional[str]:
+    """The stop-after a submit naming the run at `rd` runs under: the call's own value, else `plan` when the
+    run's stop-after marker is still live, else None. The one derivation the hook echo and the op preflight share."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import stop_after_plan_live
+
+    if isinstance(call_value, str) and call_value:
+        return call_value
+    return STOP_AFTER_PLAN if stop_after_plan_live(rd) else None
