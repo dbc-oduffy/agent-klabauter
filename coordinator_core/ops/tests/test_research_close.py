@@ -1363,7 +1363,7 @@ def test_no_rag_halts_before_commit(repo, scratch, rag_env):
     out = _rag_close(repo, scratch)
     assert out["exit_code"] == 0 and out["committed"] is False
     assert _count(repo) == before and _head(repo) == head
-    assert out["halted"] == "project_rag_unused" == out["halted_by"]["halted"]
+    assert out["halted"] == "example_retrieval_repo_unused" == out["halted_by"]["halted"]
     assert [a["rag_calls"] for a in out["halted_by"]["agents"]] == [0, 0]
     assert out["rag_use"]["verdict"] == "rag_not_used" and len(out["rag_use"]["per_worker"]) == 2
     assert _RAG_RUN in out["next_action"]

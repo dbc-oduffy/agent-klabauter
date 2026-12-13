@@ -23,7 +23,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_pipeline_compose_brief_and_ha
 CLOSE = {"op": "research.close", "params": {"run_id": "r1"}}
 RAG_HALT = {
     "committed": False,
-    "halted_by": {"halted": "project_rag_unused"},
+    "halted_by": {"halted": "example_retrieval_repo_unused"},
     "next_action": {"op": "engine-ask refire", "fire": "f"},
 }
 

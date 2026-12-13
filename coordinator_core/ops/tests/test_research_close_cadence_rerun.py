@@ -89,7 +89,7 @@ def test_cadence_halt_on_two_of_n_agents_reemits_exactly_those_two(repo, tmp_pat
     agents = [_agent("readers:2", 2), _agent("readers:4", 1)]
     out = _close(repo, tmp_path, monkeypatch, {"halted": "example_retrieval_repo_cadence", "agents": agents},
                  rerun_emit=_rerun_emit(repo))
-    assert out["halted"] == "project_rag_cadence" and out["committed"] is False
+    assert out["halted"] == "example_retrieval_repo_cadence" and out["committed"] is False
     action = out["next_action"]
     assert action["op"] == "dispatch.emit"
     assert action["params"]["labels"] == ["readers:2", "readers:4"]
@@ -112,7 +112,7 @@ def test_cadence_halt_without_labels_keeps_the_prose(repo, tmp_path, monkeypatch
 
 
 def test_other_halt_kinds_keep_the_prose(repo, tmp_path, monkeypatch):
-    out = _close(repo, tmp_path, monkeypatch, {"halted": "project_rag_unused", "agents": [_agent("readers:1", 0)]},
+    out = _close(repo, tmp_path, monkeypatch, {"halted": "example_retrieval_repo_unused", "agents": [_agent("readers:1", 0)]},
                  rerun_emit=_rerun_emit(repo))
     assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo (example_retrieval_repo_unused)"
 
@@ -153,8 +153,8 @@ def test_ungrounded_scouts_run_on_a_cadence_halt_keeps_the_halt(repo, tmp_path, 
 
 def test_grounded_scouts_run_on_another_halt_kind_keeps_the_halt(repo, tmp_path, monkeypatch):
     out = _scouts_close(
-        repo, tmp_path, monkeypatch, _CLEARING, {"halted": "project_rag_unused", "agents": [_agent("readers:1", 0)]})
-    assert out["committed"] is False and out["halted"] == "project_rag_unused" and "cadence_gap" not in out
+        repo, tmp_path, monkeypatch, _CLEARING, {"halted": "example_retrieval_repo_unused", "agents": [_agent("readers:1", 0)]})
+    assert out["committed"] is False and out["halted"] == "example_retrieval_repo_unused" and "cadence_gap" not in out
     assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo (example_retrieval_repo_unused)"
 
 

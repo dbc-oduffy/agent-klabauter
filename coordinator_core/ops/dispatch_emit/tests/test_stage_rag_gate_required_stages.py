@@ -63,7 +63,7 @@ def test_required_stage_gates_run_in_pipeline_order_before_the_next_stage(defaul
 @pytest.mark.parametrize("stage", REQUIRED_STAGES)
 def test_zero_example_retrieval_repo_calls_halt_the_run_at_the_stage(stage):
     halted = _run_gate(stage, _UNUSED)
-    assert halted["halted"] == "project_rag_unused"
+    assert halted["halted"] == "example_retrieval_repo_unused"
     assert halted["reason"].startswith(f"{stage} stage:")
     assert stage in halted["next_action"]
     assert halted["agents"][0]["rag_calls"] == 0
