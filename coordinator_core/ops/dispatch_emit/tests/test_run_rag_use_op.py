@@ -585,7 +585,7 @@ def test_a_missing_terminal_record_is_neither_status_nor_error(env, monkeypatch)
 def _found(env, findings, **over):
     d = env.tmp / "repo" / "state" / "warp" / RUN_ID
     d.mkdir(parents=True, exist_ok=True)
-    doc = {"schema": "research-found-material", "schema_version": 1, "producer": "example-game-repo:ue-provider",
+    doc = {"schema": "research-found-material", "schema_version": 1, "producer": "holodeck:ue-provider",
            "sizing": "sizing.yaml", "findings": findings, "thin_corpus": [], **over}
     (d / "research-found-material.json").write_text(json.dumps(doc), encoding="utf-8")
     return d / "research-found-material.json"

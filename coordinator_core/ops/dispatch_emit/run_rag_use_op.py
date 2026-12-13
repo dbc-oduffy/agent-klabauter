@@ -24,9 +24,9 @@ OP_NAME = "dispatch.run_rag_use"
 
 _TAIL_BYTES = 262144
 _OUTAGE_RE = re.compile(
-    r"example-retrieval-repo(?:\s+(?:mcp|server|daemon|index|tools?))?\s+(?:(?:is|was|were|has been|had been|stayed|remained)\s+)?"
-    r"(?:down|unreachable|timed out|not serving|an? outage)\b|\boutage\b[^.;,]{0,30}\bexample_retrieval_repo"
-    r"|example-retrieval-repo(?:\s+(?:mcp|server|daemon|index|tools?))?\s+outage\b",
+    r"project-rag(?:\s+(?:mcp|server|daemon|index|tools?))?\s+(?:(?:is|was|were|has been|had been|stayed|remained)\s+)?"
+    r"(?:down|unreachable|timed out|not serving|an? outage)\b|\boutage\b[^.;,]{0,30}\bproject-rag"
+    r"|project-rag(?:\s+(?:mcp|server|daemon|index|tools?))?\s+outage\b",
     re.IGNORECASE,
 )
 _OUTAGE_NEGATED_RE = re.compile(r"\b(?:not|no|never|no longer|without)\b|n't", re.IGNORECASE)

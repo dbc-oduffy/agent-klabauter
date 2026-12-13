@@ -17,7 +17,7 @@ from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _SPAN_START = "  const _q = "
-_SPAN_END = "  let _gate = "
+_SPAN_END = "  const _pmExit = "
 _DENY = "This command requires approval"
 _FULL = {
     "tshirt": "M",
@@ -40,6 +40,12 @@ _CRITERION_REFUSAL = {
     "sizing_present": False,
     "decision": None,
 }
+_APPETITE_REFUSAL = {
+    "exec_status": "ran",
+    "exit_code": 2,
+    "stderr": "sizing-assemble: --research-appetite must be one of ('small', 'medium', 'large'), got 'standard'",
+}
+_RESEARCH = {"class": "scouts", "appetite": "standard"}
 _REWORD_REFUSED = {
     "exit_criterion": "tests covering touched files pass on the fast tier",
     "exec_status": "refused", "exec_refusal": "reword exec: " + _DENY,
@@ -59,16 +65,16 @@ def _compose(**over) -> str:
 
 def _span(script: str) -> str:
     start = script.index(_SPAN_START)
-    gate = script.index(_SPAN_END)
-    return script[start : script.index("\n", gate)]
+    return script[start : script.index(_SPAN_END, start)]
 
 
-_BB_DECL = re.compile(r"^const _BB\d+ = (?:`(?:[^`\\]|\\.)*`|[^\n]*?);$", re.M)
+_SHARED_DECL = re.compile(r"^const _(?:BB|PF|SJ)\d+ = (?:`(?:[^`\\]|\\.)*`|[^\n]*?);$", re.M)
 
 
 def _prelude(script: str) -> str:
-    """The script's top-level `_BBn` brief-body consts, which the scout span's prompts reference."""
-    return "\n".join(m.group(0) for m in _BB_DECL.finditer(script))
+    """Bindings outside the span that its scout prompts reference."""
+    gate_owner = next(line for line in script.splitlines() if line.startswith("  function _hostGateOwner()"))
+    return "\n".join([gate_owner, *(m.group(0) for m in _SHARED_DECL.finditer(script))])
 
 
 def _drive(first: dict, engine: str | None, replies: list[dict], tmp_path: Path, **compose) -> dict:
@@ -88,6 +94,7 @@ def _drive(first: dict, engine: str | None, replies: list[dict], tmp_path: Path,
         "const phase = () => {};\n"
         "const _RUN_TOKEN = 'tok';\n"
         "const _ops = [];\n"
+        "const _logs = []; const log = (message) => _logs.push(message);\n"
         + _prelude(script)
         + "\nlet _ragBlock = '';\n"
         + engine_js
@@ -96,7 +103,7 @@ def _drive(first: dict, engine: str | None, replies: list[dict], tmp_path: Path,
         "const agent = async (p, o) => { _calls.push({ prompt: String(p), label: o.label }); return _replies.shift(); };\n"
         "(async () => {\n"
         + _span(script)
-        + "\nconsole.log(JSON.stringify({ halted: _halted, gate: _gate, calls: _calls, ops: _ops }));\n"
+        + "\nconsole.log(JSON.stringify({ halted: _halted, sizingRel: _sizingRel, calls: _calls, ops: _ops, logs: _logs }));\n"
         "})().catch((e) => { console.log(JSON.stringify({ error: String(e && e.stack) })); });\n"
     )
     f = tmp_path / "t.js"
@@ -111,6 +118,8 @@ def _drive(first: dict, engine: str | None, replies: list[dict], tmp_path: Path,
 
 
 _OK_ENGINE = f"return {json.dumps(_OBSERVED)};"
+_APPETITE_ADVISORY = "Advisory: scout research appetite 'standard' is invalid. Using medium."
+_RECOVERED_ENGINE = f"return {json.dumps({**_OBSERVED, 'stderr': _APPETITE_ADVISORY + chr(10)})};"
 
 
 def test_a_refused_exec_with_values_is_assembled_by_the_engine_op_and_never_halts_on_the_scout_exit(tmp_path: Path) -> None:
@@ -175,6 +184,30 @@ def test_a_ran_scout_exit_still_halts_on_its_own_observed_exit_and_skips_the_eng
     out = _drive({**_FULL, "exec_status": "ran", "exit_code": 2, "stdout": "boom", "stderr": "bad"}, _OK_ENGINE, [], tmp_path)
     assert out["ops"] == []
     assert "sizing-assemble failed (exit 2)" in out["halted"]["reason"]
+
+
+@pytest.mark.parametrize("assembly", [_APPETITE_REFUSAL, {"exec_status": "not_run"}], ids=["refused", "fields-only"])
+def test_scout_with_invalid_research_appetite_reaches_engine_assembly(tmp_path: Path, assembly: dict) -> None:
+    scout = {**_FULL, **assembly, "research": _RESEARCH}
+    out = _drive(scout, _RECOVERED_ENGINE, [], tmp_path)
+    assert [call["label"] for call in out["calls"]] == ["size"]
+    assert "`research.appetite` to `small`, `medium` or `large`" in out["calls"][0]["prompt"]
+    assert [call["params"]["fields"]["research"] for call in out["ops"]] == [_RESEARCH]
+    assert out["sizingRel"] == out["ops"][0]["params"]["write"]
+    assert out["logs"] == [_APPETITE_ADVISORY]
+    assert out["halted"] is None
+
+
+
+def test_scout_argv_appetite_refusal_reassembles_valid_structured_research(tmp_path: Path) -> None:
+    research = {"class": "corpus", "appetite": "medium", "depth": "standard", "sources": ["repo"]}
+    scout = {**_FULL, **_APPETITE_REFUSAL, "research": research}
+
+    out = _drive(scout, _OK_ENGINE, [], tmp_path)
+
+    assert [call["label"] for call in out["calls"]] == ["size"]
+    assert [call["params"]["fields"]["research"] for call in out["ops"]] == [research]
+    assert out["halted"] is None
 
 
 def test_relayed_ask_repairs_a_scouts_conflicting_flags_with_one_engine_assembly(tmp_path: Path) -> None:
@@ -247,6 +280,18 @@ def test_a_ran_reword_with_an_observed_exit_skips_the_engine_op(tmp_path: Path) 
     out = _drive(first, _OK_ENGINE, [reword], tmp_path)
     assert out["ops"] == []
     assert "sizing-assemble failed (exit 3)" in out["halted"]["reason"]
+
+
+def test_reword_appetite_refusal_reassembles_with_reworded_criterion(tmp_path: Path) -> None:
+    scout = {**_FULL, **_CRITERION_REFUSAL, "exec_status": "ran", "research": _RESEARCH}
+    criterion = "The sizing is written and its research route is verified"
+    out = _drive(scout, _RECOVERED_ENGINE, [{**_APPETITE_REFUSAL, "exit_criterion": criterion}], tmp_path)
+    assert [call["label"] for call in out["calls"]] == ["size", "size-reword"]
+    (call,) = out["ops"]
+    fields = call["params"]["fields"]
+    assert fields["exit_criterion"] == criterion and fields["research"] == _RESEARCH
+    assert out["logs"] == [_APPETITE_ADVISORY]
+    assert out["halted"] is None
 
 
 _NOT_RUN = {"exec_status": "not_run", "exec_refusal": _DENY}

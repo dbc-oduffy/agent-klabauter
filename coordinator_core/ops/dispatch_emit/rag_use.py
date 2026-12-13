@@ -227,7 +227,7 @@ def rag_tier(
 
             settings = settings_home()
         installed = (
-            any(("project-rag" in n or "ue-addon" in n or "example-game-repo" in n) for n in every)
+            any(("project-rag" in n or "ue-addon" in n or "holodeck" in n) for n in every)
             or (Path(settings) / "project-rag").is_dir()
             or rag_installed(root)
         )
@@ -249,7 +249,7 @@ def example_game_repo_installed(
     Not `rag_tier`: that returns "ue" for a UE repo without example-game-repo. No subprocess; False on any error.
     """
     try:
-        return any("example-game-repo" in n for n in _installed_names(Path(repo_root), plugin_roots, mcp_names))
+        return any("holodeck" in n for n in _installed_names(Path(repo_root), plugin_roots, mcp_names))
     except Exception:
         return False
 

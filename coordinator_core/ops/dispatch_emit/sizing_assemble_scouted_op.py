@@ -5,7 +5,9 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from coordinator_core import sizing_assemble
 from coordinator_core.ceremony_common.cli_dispatch import invoke_cli_main
 from coordinator_core.ipc import CallerFacingValidationError, register_op
+from coordinator_core.ops._research_contract import APPETITES
 from coordinator_core.ops.dispatch_emit.ask_contract import scout_assemble_argv
+from coordinator_core.ops.research_shape import _DEFAULT_APPETITE
 from coordinator_core.session import record_homes
 
 SIZINGS_PARTS = tuple(record_homes.home_rel("sizings").split("/"))
@@ -43,7 +45,8 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
     `run_id`, optional `deliverable_id` and `relayed_ask_file`.
 
     Returns `{exit_code, stdout, stderr, sizing_present, decision}`: `exit_code` is the code
-    `sizing_assemble.main` returned, `decision` the parsed `--json` stdout or null.
+    `sizing_assemble.main` returned, `decision` the parsed `--json` stdout or null. Stderr includes
+    an advisory when an invalid scout research appetite is replaced with the research default.
     """
     if repo_root is None:
         raise CallerFacingValidationError("sizing.assemble_scouted requires a repository")
@@ -58,6 +61,12 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
     if relayed and not Path(relayed).is_absolute():
         relayed = str(root / relayed)
     target = root / write
+    research = fields.get("research")
+    appetite = research.get("appetite") if isinstance(research, dict) else None
+    advisory = ""
+    if appetite is not None and appetite not in APPETITES:
+        fields = {**fields, "research": {**research, "appetite": _DEFAULT_APPETITE}}
+        advisory = f"Advisory: scout research appetite {appetite!r} is invalid. Using {_DEFAULT_APPETITE}."
     argv = scout_assemble_argv(
         fields,
         write_path=str(target),
@@ -66,6 +75,8 @@ def _handler(params: dict, repo_root: Path | None = None) -> dict:
         relayed_ask_file=relayed,
     )
     exit_code, stdout, stderr, _ = invoke_cli_main(sizing_assemble, argv)
+    if advisory:
+        stderr = f"{stderr.rstrip()}\n{advisory}\n" if stderr else f"{advisory}\n"
     try:
         decision = json.loads(stdout)
     except ValueError:

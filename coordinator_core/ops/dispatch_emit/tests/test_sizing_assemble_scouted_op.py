@@ -1,5 +1,6 @@
 """sizing.assemble_scouted runs sizing-assemble in-process and reports the exit code it observed."""
 import pytest
+import yaml
 
 from coordinator_core import sizing_assemble
 from coordinator_core.ipc import CallerFacingValidationError
@@ -41,6 +42,33 @@ def test_valid_fields_write_the_sizing_and_return_the_decision(repo):
     assert (repo / _WRITE).is_file()
     assert isinstance(res["decision"]["route"], str)
     assert res["decision"]["route"] == "spec-dispatch"
+
+
+@pytest.mark.parametrize("appetite", ["standard", "small", "medium", "large", None])
+def test_scout_appetite_recovery_and_preservation(repo, appetite):
+    research = {"class": "scouts"}
+    if appetite is not None:
+        research["appetite"] = appetite
+    res = op._handler(_params(fields={**_FIELDS, "research": research}), repo)
+
+    assert res["exit_code"] == 0 and res["sizing_present"], res["stderr"]
+    persisted = yaml.safe_load((repo / _WRITE).read_text(encoding="utf-8"))["research"]
+    advisories = [line for line in res["stderr"].splitlines() if "research appetite" in line]
+    if appetite == "standard":
+        assert persisted["appetite"] == "medium"
+        (advisory,) = advisories
+        assert all(word in advisory.lower() for word in ("advisory", "standard", "medium"))
+    else:
+        assert persisted.get("appetite") == appetite
+        assert advisories == []
+
+
+def test_an_invalid_research_appetite_does_not_hide_other_errors(repo):
+    fields = {**_FIELDS, "research": {"class": "scouts", "appetite": "standard", "depth": "huge"}}
+    res = op._handler(_params(fields=fields), repo)
+    assert res["exit_code"] == 2 and not res["sizing_present"]
+    assert "--research-depth" in res["stderr"]
+    assert "--research-appetite must be" not in res["stderr"]
 
 
 def test_refused_field_set_returns_the_real_nonzero_exit_and_stderr(repo):

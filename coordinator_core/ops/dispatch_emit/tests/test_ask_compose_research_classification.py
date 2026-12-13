@@ -45,6 +45,12 @@ def test_grind_scout_schema_has_no_research_key():
     assert "research" not in SCOUT_SCHEMA["properties"]
 
 
+def test_scout_prompt_distinguishes_research_appetite_from_queue_grind():
+    script = _compose().replace(r"\`", "`")
+    assert "`small`, `medium` or `large`" in _line(script, "`research.appetite`")
+    assert "`standard`" in _line(script, "queue-grind presets")
+
+
 def test_scout_body_instructs_local_only_fleet_research_and_forwards_question_target():
     script = _compose()
     clause_line = _line(script, "live private fleet or box state")

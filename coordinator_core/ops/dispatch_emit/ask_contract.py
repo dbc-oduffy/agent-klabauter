@@ -822,6 +822,8 @@ RESEARCH_CLASSIFY_CLAUSE = (
     "An ask that also asks for a build returns both `research` and its `writes`; a research-then-build "
     "ask whose writes only the research can determine returns `writes` as [] and sets "
     "`research.then_build` true. "
+    "Set `research.appetite` to `small`, `medium` or `large`. Keep queue-grind presets "
+    "like `standard` in queue-grind settings. "
     "Class: `scouts` for a bare question a few searches answer; `corpus` for a comprehension "
     "ask -- understand a repo or topic, survey, compare or rank candidates -- at any target count; "
     "`unblock` only when the EM is stuck delivering something and needs the unblock team; `spike` "

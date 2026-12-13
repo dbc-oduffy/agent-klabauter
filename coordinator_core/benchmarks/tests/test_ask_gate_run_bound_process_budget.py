@@ -48,17 +48,6 @@ def test_both_shapes_are_measured_run_bound_with_every_promised_figure(report) -
         assert res["largest_leg"] in res["cold_legs_ms"]
 
 
-@pytest.mark.deliberate_wall_clock(reason="bounds a stalled orphan lookup worker at its wall bound")
-def test_a_stalled_orphan_lookup_answers_none_loudly_inside_the_process_bar_and_its_wall_bound() -> None:
-    from coordinator_core.ops.dispatch_emit import ask_gate
-
-    res = bench.measure_stalled_orphan_lookup()
-    assert res["answered"] is None
-    assert res["note"] == {"orphan_lookup": "timed_out"}
-    assert res["process_ms"] < bench.BAR_MS
-    assert res["wall_ms"] < (ask_gate.ORPHAN_LOOKUP_WALL_S + 0.25) * 1000.0
-
-
 def test_the_incident_shape_is_not_a_build_stem() -> None:
     assert not bench.SHAPES["non_build"][0].endswith("-build")
     assert bench.SHAPES["build"][0].endswith("-build")

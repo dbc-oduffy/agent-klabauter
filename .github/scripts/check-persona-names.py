@@ -334,6 +334,10 @@ PROTECTED_LITERALS = (
     'halted == "project_rag_cadence"',
     '"enum": ["project_rag_unused", "project_rag_cadence", "project_rag_not_serving", "ue_corpus_gap", "ue_retrieval_missing", "ue_retrieval_check_failed", "project_rag_outage_reported", "ue_phase_retrieval_missing"]',
     '"enum": ["project_rag_not_serving", "ue_corpus_gap"]',
+    '"holodeck" in n',
+    r'project-rag(?:\s+(?:mcp|server|daemon|index|tools?))?\s+',
+    r'{0,30}\bproject-rag"',
+    '"holodeck:ue-provider"',
 )
 PROTECTED_LITERAL_RE = re.compile(
     "|".join(re.escape(literal) for literal in PROTECTED_LITERALS)

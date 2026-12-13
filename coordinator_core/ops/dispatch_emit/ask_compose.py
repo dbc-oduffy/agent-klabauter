@@ -8508,7 +8508,10 @@ def compose_ask_script(
         )
         b.append(
             "  const _assembleProven = (r) => !!r && _execRan(r) && Number.isInteger(r.exit_code) && !_blankFailure(r)"
-            + relay_flag_refusal + " && (r.exit_code !== 0 "
+            + relay_flag_refusal
+            + " && !(typeof engineOp === 'function' && r.exit_code === 2 && !r.sizing_present "
+            "&& /(?:^|\\n)sizing-assemble: --research-appetite must be one of /"
+            ".test(String(r.stderr ?? '') + '\\n' + String(r.stdout ?? ''))) && (r.exit_code !== 0 "
             f"|| !!_parseDecision(r.stdout) || r.sizing_present === true || (!{_HOST_GATE_OWNER_JS} && (typeof r.arm === 'string' "
             "|| !!(r.halt && typeof r.halt === 'object'))));"
         )
@@ -8707,6 +8710,7 @@ def compose_ask_script(
         b.append("  }")
         b.append("  let _decision = null;")
         b.append("  _decision = _parseDecision(_scouted.stdout);")
+        b.append("  if (_scouted.exit_code === 0 && String(_scouted.stderr ?? '').trim()) log(String(_scouted.stderr).trim());")
         b.append(
             "  if (_scoutNeedsContext(_scouted) && !_execHalt && !_engineAsm) { _halted = { halted: "
             f"{_lit(HALT_NEEDS_CONTEXT)}, reason: String(_scouted.halt.reason ?? '').split(/\\r?\\n/).map((s) => s.trim()).find((s) => s)?.slice(0, 200) "

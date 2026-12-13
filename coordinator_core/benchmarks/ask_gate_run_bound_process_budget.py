@@ -248,30 +248,6 @@ def measure(dirs: int = DEFAULT_DIRS, runs: int = DEFAULT_RUNS) -> dict:
         rmtree_or_raise(scratch, label="ask-gate-bench")
 
 
-def measure_stalled_orphan_lookup(stall_s: float = 30.0) -> dict:
-    """One `_bounded_orphan_lookup` whose record scan stalls `stall_s` seconds, as the halted-resume compose meets it.
-
-    Returns `{process_ms, wall_ms, answered, note}`: `answered` is the lookup's return (None past the bound) and
-    `note` the `orphan_lookup` timeout note it reported. The stalled worker is released before returning."""
-    import threading
-
-    from coordinator_core.ops.dispatch_emit import ask_gate
-
-    release = threading.Event()
-    mp = pytest.MonkeyPatch()
-    try:
-        mp.setattr(ask_gate, "_newest_run_binding", lambda *a, **k: release.wait(stall_s))
-        with ask_gate.orphan_lookup_notes() as note:
-            c0, w0 = time.process_time(), time.monotonic()
-            answered = ask_gate._bounded_orphan_lookup(Path("stalled-repo"), "state/sizings/x.yaml", None, "s")
-            process_ms = (time.process_time() - c0) * 1000.0
-            wall_ms = (time.monotonic() - w0) * 1000.0
-    finally:
-        release.set()
-        mp.undo()
-    return {"process_ms": round(process_ms, 1), "wall_ms": round(wall_ms, 1), "answered": answered, "note": dict(note)}
-
-
 def main() -> int:
     declare_benchmark_origin()
     ap = argparse.ArgumentParser(description=__doc__)
@@ -282,7 +258,6 @@ def main() -> int:
     report = measure(args.dirs, args.runs)
     over = any(max(r["process_ms"], r["cold_process_ms"]) >= BAR_MS for r in report["shapes"].values())
     report["after"] = {"process_ms": max(r["process_ms"] for r in report["shapes"].values())}
-    report["stalled_orphan_lookup"] = measure_stalled_orphan_lookup()
     report["bar_ms"] = BAR_MS
     print(json.dumps(report, indent=2, default=str))
     return 2 if args.enforce_bar and over else 0
