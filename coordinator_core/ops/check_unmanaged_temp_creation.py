@@ -154,8 +154,6 @@ OUTSIDE_SCRATCH_ROOT_WRITERS = frozenset(
         ("coordinator_core/ops/cartography_chunk_table.py", "write_chunk_table"),
         ("coordinator_core/ops/cartography_symbols.py", "write_symbols_artifact"),
         ("coordinator_core/ops/dispatch_emit/ask_brief.py", "load_em_brief"),
-        ("coordinator_core/ops/dispatch_emit/deferred_emit_script.py", "_spill_long_brief"),
-        ("coordinator_core/ops/dispatch_emit/deferred_emit_script.py", "write_deferred_script"),
         ("coordinator_core/ops/dispatch_emit/run_scratch_reap.py", "_tombstone"),
         ("coordinator_core/ops/distill_disposal_manifest.py", "write_disposal_manifest"),
         ("coordinator_core/ops/distill_scope.py", "_write_run_file"),

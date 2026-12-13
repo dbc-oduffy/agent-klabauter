@@ -2,9 +2,7 @@
 
 Params: ``{params_file: str}`` (a path, absolute or under the repo root) or ``{params: dict}``: the
 ``dispatch.emit`` params to re-run. Reply: ``{ok, script_path, refusal?}``; ``script_path`` is repo-relative.
-Writes one deferred script under ``scratch/warp/`` and returns; the EM starts it, and it emits the run, follows
-the launcher chain hand-off and answers every ``stage_pending`` with the staged twin. No git, no subprocess,
-no in-process ``dispatch.emit``.
+Runs ``dispatch.emit`` in-process and returns the run script and its ``fire_args``; the EM fires it itself.
 """
 
 from __future__ import annotations
@@ -46,9 +44,9 @@ def _read_params(root: Path, p: dict) -> tuple[Optional[dict], Optional[str]]:
 
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "dispatch.reemit": write the deferred script for one ``dispatch.emit`` params set."""
-    from coordinator_core.ops.dispatch_emit.deferred_emit_script import write_deferred_script
+    """JSON-RPC "dispatch.reemit": emit one ``dispatch.emit`` params set in-process."""
     from coordinator_core.ops.dispatch_emit.fan_launcher import LAUNCHER_CHILD_EMIT_PARAM
+    from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
 
     if repo_root is None:
         return _refuse(f"{REFUSAL_NO_REPO}: {OP_NAME} requires repo_root")
@@ -57,14 +55,18 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     emit_params, refusal = _read_params(root, params if isinstance(params, dict) else {})
     if refusal is not None:
         return _refuse(refusal)
-    # A hand re-emit is run by the EM, not a launcher: keeping the flag would render the hand-back-only script.
     emit_params = {k: v for k, v in emit_params.items() if k != LAUNCHER_CHILD_EMIT_PARAM}
+    emit_params.setdefault("target_root", root.as_posix())
     try:
-        script = Path(write_deferred_script(root, emit_params, branch="reemit"))
+        reply = _dispatch_emit(emit_params, root)
     except OSError as exc:
-        return _refuse(f"write-failed: cannot write the deferred script: {type(exc).__name__}")
+        return _refuse(f"write-failed: cannot emit: {type(exc).__name__}")
+    path = reply.get("path") if isinstance(reply, dict) else None
+    if not isinstance(path, str) or not path.strip():
+        return _refuse(f"emit-refused: {(reply or {}).get('error') if isinstance(reply, dict) else reply}")
+    script = Path(path)
     try:
-        rel = script.relative_to(root).as_posix()
+        rel = script.relative_to(root).as_posix() if script.is_absolute() else script.as_posix()
     except ValueError:
         rel = script.as_posix()
-    return {"ok": True, "script_path": rel}
+    return {"ok": True, "script_path": rel, "run_id": reply.get("run_id"), "fire_args": reply.get("fire_args") or {}}

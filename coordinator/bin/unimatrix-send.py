@@ -440,8 +440,19 @@ def _grok_queued_only(name, row, owner) -> bool:
     return _sibling("unimatrix-roster.py", "unimatrix_roster_send").grok_name_listening(name) is False
 
 
+def _held_overdue_cell(pending) -> str:
+    """`mid-turn/held, oldest <age>` for a router `codex_pending` entry with pending > 0 whose `deliver_by` has passed; empty otherwise."""
+    if not isinstance(pending, dict) or not isinstance(pending.get("pending"), int) or pending["pending"] <= 0:
+        return ""
+    by = pending.get("deliver_by")
+    if isinstance(by, bool) or not isinstance(by, (int, float)) or by >= time.time():
+        return ""
+    return f"mid-turn/held, oldest {_age(pending.get('oldest_age_s') or 0)}"
+
+
 LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to its spool or turn hook, read at "
-          "the peer's next turn; queued-only: a Grok session with no listener, mail waits in its inbox; "
+          "the peer's next turn; mid-turn/held, oldest <age>: a Codex peer mid-turn whose held messages are past "
+          "the router's delivery bound, not a delivery break, the text lands at the start of its next turn; queued-only: a Grok session with no listener, mail waits in its inbox; "
           "session: a registered Claude session reached over its own socket as a next-priority "
           "user message. ALIVE yes is liveness the send path verifies now on this box; seen <n>s: a far row the "
           "bridge's roster poll saw on its own box n seconds ago; unknown: no such evidence, "
@@ -1108,7 +1119,7 @@ def _list_agents(r, ctl) -> int:
                   else "session" if agents[name].get("vendor") == "mistral"  # STATE shows the row kind; the ALIVE column carries liveness
                   else "unreachable" if _listed_unreachable(name, agents[name], owners[name], local, peers, entries)
                   else "queued-only" if name in peers and _grok_queued_only(name, agents[name], owners[name])
-                  else "ready" if name in peers
+                  else (_held_overdue_cell(pend.get(name)) or "ready") if name in peers
                   else "unregistered" if router_lists_agents and not agents[name]
                   else "mirror-only" if agents[name].get("mirror_only") is True else "session",
                   _alive_cell({**agents[name], "name": name}),

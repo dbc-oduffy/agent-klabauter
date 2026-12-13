@@ -387,6 +387,71 @@ def test_stage_reply_schema_carries_every_key_the_stage_ops_reply_with() -> None
             assert "twin_path" in props, f"{mod.__name__} replies with twin_path; the stage reply schema drops it"
 
 
+def _run_ask_stage_reply_keys() -> set[str]:
+    """Top-level reply keys `_run_ask_stage` can return, read from its source: keys of a returned dict literal,
+    of the `reply`/`again`/`source_receipt` dicts it builds, and `reply["k"] = ...` stores."""
+    import ast
+    import inspect
+
+    from coordinator_core.ops.dispatch_emit import ask_stage
+
+    tree = ast.parse(inspect.getsource(ask_stage))
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_run_ask_stage")
+
+    def key_name(k: ast.expr) -> str:
+        if isinstance(k, ast.Constant) and isinstance(k.value, str):
+            return k.value
+        if isinstance(k, ast.Name):
+            return getattr(ask_stage, k.id)
+        if isinstance(k, ast.Attribute) and isinstance(k.value, ast.Name):
+            return getattr(getattr(ask_stage, k.value.id), k.attr)
+        raise AssertionError(f"unresolvable reply key at line {k.lineno}")
+
+    def dicts(value: ast.expr) -> list[ast.Dict]:
+        if isinstance(value, ast.Dict):
+            return [value]
+        if isinstance(value, ast.IfExp):
+            return dicts(value.body) + dicts(value.orelse)
+        return []
+
+    keys: set[str] = set()
+    for node in ast.walk(fn):
+        found: list[ast.Dict] = []
+        if isinstance(node, ast.Return) and node.value is not None:
+            found = dicts(node.value)
+        elif isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Name) and t.id in {"reply", "again", "source_receipt"} for t in node.targets
+        ):
+            found = dicts(node.value)
+        elif (
+            isinstance(node, ast.Assign)
+            and isinstance(node.targets[0], ast.Subscript)
+            and isinstance(node.targets[0].value, ast.Name)
+            and node.targets[0].value.id == "reply"
+        ):
+            keys.add(key_name(node.targets[0].slice))
+        for d in found:
+            keys.update(key_name(k) for k in d.keys if k is not None)
+    return keys
+
+
+def test_stage_reply_schema_names_every_key_run_ask_stage_returns() -> None:
+    keys = _run_ask_stage_reply_keys()
+    assert {"research_belt", "manifest_handle", "error", "twin_path", "owed_memo_rows"} <= keys, keys
+    props = rs.STAGE_REPLY_SCHEMA["properties"]
+    assert keys <= set(props), sorted(keys - set(props))
+    assert all("type" in props[k] for k in keys)
+
+
+def test_stage_reply_schema_relays_a_research_belt_error_reply() -> None:
+    reply = {"error": "research belt commissions still need answers", "research_belt": {"verdict": "research_leg"}}
+    jsonschema.validate(reply, rs.STAGE_REPLY_SCHEMA)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({**reply, "research_belt": "x"}, rs.STAGE_REPLY_SCHEMA)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({**reply, "research_belts": {}}, rs.STAGE_REPLY_SCHEMA)
+
+
 #: Verbatim first-time dispatch.ask_stage reply that run ask-20261114T133823-7a3cdc's relay refused
 #: (Machine-b, 2026-11-16): a family-routed stage carries `family_routes`, never `already_staged`.
 _FRESH_FAMILY_ROUTED_REPLY = {

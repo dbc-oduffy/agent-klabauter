@@ -21,6 +21,15 @@ from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
 HALT_RUN_FAILED = "run_failed"
+#: A research driver exited clean (`not_landed`) without ever writing a run-stage marker: nothing staged, so nothing is resumed.
+HALT_DRIVER_EXITED_UNSTAGED = "driver_exited_unstaged"
+#: Marker fields only the `driver_exited_unstaged` halt carries; a commit-time rewrite of the marker keeps them.
+UNSTAGED_EXTRA_FIELDS = (
+    "stage_reached", "exit_receipt", "sizing_rel_absent_reason", "fire_id_absent_reason",
+    "owner_session", "owner_host", "owner_absent_reason",
+)
+#: Pre-driver record `fire_workflow` writes into the run's record dir (see `workflow_fire.fire`).
+FIRE_INTAKE_FILE = "fire-intake.json"
 #: A launcher-child script answered `stage_pending` to a driver that never ran its staged twin (a fire with no launcher).
 HALT_STAGE_PENDING_UNRESOLVED = "stage_pending_unresolved"
 HALT_DRIVER_EXITED_UNSTAGED = "driver_exited_unstaged"
@@ -59,12 +68,15 @@ def stage_pending_cause(result: object) -> Optional[str]:
 
 
 def halt_failed_fire(repo_root: Path, run_ids: list, error: str, commits: Optional[dict] = None,
-                     *, halted: str = HALT_RUN_FAILED, marker_only: bool = False) -> list:
+                     *, halted: str = HALT_RUN_FAILED, marker_only: bool = False,
+                     fire_record: Optional[dict] = None, owner_lost: bool = False) -> list:
     """Write and commit the halt record for each run; return the ids written. *commits* receives each commit reply.
 
     A named *halted* cause other than `run_failed` replaces a prior halt that names a different cause: that stale record
     (an adopted `orphaned` halt a refire re-armed) says nothing of why this fire failed, and leaving it commits no halt.
     *marker_only* writes the marker and spawns nothing; `commit_written_halt` commits it later.
+    A `driver_exited_unstaged` halt takes *fire_record* (the fire that exited) for its receipt, fire id, owner and sizing.
+    *owner_lost* (a dead headless owner) makes a run with no resolvable sizing carry the abandon `next_action` instead of none.
     """
     written: list = []
     reason = f"fire failed: {error}"[:_REASON_MAX]
@@ -78,16 +90,24 @@ def halt_failed_fire(repo_root: Path, run_ids: list, error: str, commits: Option
                      and prior.get("halted") != halted)
             if prior.get("status") in _KEEP_STATUSES and not stale:
                 continue
-            sizing_rel = prior.get("sizing_rel") or _token_sizing(Path(repo_root), run_id)
+            unstaged = (unstaged_context(Path(repo_root), run_id, fire_record, prior)
+                        if halted == HALT_DRIVER_EXITED_UNSTAGED and fire_record else None)
+            sizing_rel = ((unstaged or {}).get("sizing_rel") or prior.get("sizing_rel")
+                          or _token_sizing(Path(repo_root), run_id) or _submission_sizing(rd))
             action = None
             if sizing_rel:
                 from coordinator_core.ops.dispatch_emit.ask_contract import refire_next_action_for
 
                 action = refire_next_action_for(halted, run_id=run_id, sizing_rel=sizing_rel, detail=reason)
+            elif unstaged or owner_lost:
+                action = _abandon_next_action(run_id, reason)
+            if unstaged and not sizing_rel:
+                unstaged["extra"]["sizing_rel_absent_reason"] = _SIZING_ABSENT_REASON
             halted_run.write_halt_marker(
                 rd, halted=halted, sizing_rel=sizing_rel,
                 plan_rel=prior.get(halted_run.HALT_PLAN_FIELD), run_base_sha=prior.get(halted_run.HALT_RUN_BASE_FIELD),
                 reason=reason, next_action=action,
+                **({"fire_id": unstaged["fire_id"], "extra": unstaged["extra"]} if unstaged else {}),
             )
             written.append(run_id)
             if marker_only:
@@ -106,6 +126,80 @@ def _token_sizing(repo_root: Path, run_id: str) -> Optional[str]:
 
     rel = (run_token._read_rec(repo_root, run_id) or {}).get("sizing_rel")
     return rel if isinstance(rel, str) and rel else None
+
+
+def _submission_sizing(rd: Path) -> Optional[str]:
+    """The `sizing_rel` the run's `submission.json` names, else None (absent, unreadable or not a string)."""
+    try:
+        data = json.loads((rd / "submission.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return _str(data.get("sizing_rel")) if isinstance(data, dict) else None
+
+
+_SIZING_ABSENT_REASON = (
+    "no sizing_rel in fire-intake.json, the prior halt marker, the run token, the run's submission.json "
+    "or the run's run.json"
+)
+
+
+def _str(value: object) -> Optional[str]:
+    return value if isinstance(value, str) and value else None
+
+
+def _read_intake(rd: Path) -> dict:
+    """The run's `fire-intake.json` as a dict; `{}` when absent or unreadable."""
+    try:
+        data = json.loads((rd / FIRE_INTAKE_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _abandon_next_action(run_id: str, reason: str) -> dict:
+    """The exit action of an unstaged halt with no sizing to refire: close the run through `dispatch.emit abandon_run`."""
+    from coordinator_core.ops.dispatch_emit import halt_refire
+
+    return halt_refire.exit_next_action(
+        reason=f"no sizing resolves for the run, so it cannot be refired: {reason}"[:_REASON_MAX],
+        route=halt_refire.ROUTE_ABANDON,
+        call=f"coordinator-invoke dispatch.emit '{json.dumps({'abandon_run': run_id})}'",
+    )
+
+
+def unstaged_context(repo_root: Path, run_id: str, fire_record: dict, prior: dict) -> dict:
+    """What a `driver_exited_unstaged` halt records for *run_id*: `{sizing_rel, fire_id, extra}`.
+
+    `fire-intake.json` is read first for sizing, fire id, caller session and host; the fire record backs each.
+    The owner is the firing session, never this process's environment; an absent value is named, not invented.
+    """
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    rd = record_dir(repo_root, run_id)
+    intake = _read_intake(rd)
+    stage = read_run_stage(repo_root, run_id) or {}
+    fire_id = _str(intake.get("fire_id")) or _str(fire_record.get("fire_id"))
+    sizing_rel = (_str(intake.get("sizing_rel")) or _str(prior.get("sizing_rel")) or _token_sizing(repo_root, run_id)
+                  or _submission_sizing(rd) or halted_run.bound_sizing_rel(repo_root, run_id))
+    extra: dict = {
+        "stage_reached": _str(stage.get("stage")) or "none",
+        "exit_receipt": {
+            "fire_id": fire_id, "exit_code": fire_record.get("exit_code"),
+            "outcome_basis": fire_record.get("outcome_basis"), "driver_session_id": fire_record.get("driver_session_id"),
+        },
+    }
+    if not fire_id:
+        extra["fire_id_absent_reason"] = "neither the fire record nor fire-intake.json names a fire_id"
+    owner = _str(intake.get("caller_session_id")) or _str(fire_record.get("caller_session_id"))
+    if owner:
+        extra["owner_session"] = owner
+        host = _str(intake.get("caller_host")) or _str(fire_record.get("caller_host"))
+        if host:
+            extra["owner_host"] = host
+    else:
+        extra["owner_absent_reason"] = (_str(intake.get("caller_absent_reason"))
+                                        or "neither the fire record nor fire-intake.json names a caller_session_id")
+    return {"sizing_rel": sizing_rel, "fire_id": fire_id, "extra": extra}
 
 
 def _commit(repo_root: Path, run_id: str, prior: dict, reason: str, halted: str = HALT_RUN_FAILED,
@@ -283,7 +377,12 @@ def halt_unlanded_fire(record: dict) -> dict:
 
     stamp: dict = {"at": datetime.now(timezone.utc).isoformat(), "runs": []}
     try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
         root, run_id = Path(record["repo_root"]), record["run_id"]
+        unstaged = record.get("outcome") == "not_landed" and read_run_stage(root, run_id) is None
+        if unstaged and not record_dir(root, run_id).is_dir() and driver_cause(record)[0] is None:
+            record_dir(root, run_id).mkdir(parents=True, exist_ok=True)
         skip = _skip_reason(root, run_id, record)
         if skip:
             stamp["skipped"] = skip
@@ -294,9 +393,14 @@ def halt_unlanded_fire(record: dict) -> dict:
                     _reconcile_superseded(rd, marker, skip[len(_SUPERSEDED_PREFIX):])
             return stamp
         halted, said = driver_cause(record)
-        halted = halted or HALT_RUN_FAILED
+        halted = halted or (HALT_DRIVER_EXITED_UNSTAGED if unstaged else HALT_RUN_FAILED)
         error = f"the driver ended {record.get('outcome')} without landing: {said or record.get('outcome_basis')}"
-        stamp["runs"] = halt_failed_fire(root, [run_id], error, halted=halted, marker_only=True)
+        cause = record.get("owner_death_cause")
+        owner_lost = isinstance(cause, dict) and bool(cause.get("text"))
+        if owner_lost:
+            error = f"{cause['text']}; {error}"
+        stamp["runs"] = halt_failed_fire(root, [run_id], error, halted=halted, marker_only=True, fire_record=record,
+                                       owner_lost=owner_lost)
         stamp["halted"] = halted
         if stamp["runs"]:
             stamp["reason"] = (halted_run._read(record_dir(root, run_id)) or {}).get(halted_run.HALT_REASON_FIELD)

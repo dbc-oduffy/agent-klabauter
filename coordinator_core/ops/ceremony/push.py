@@ -912,6 +912,76 @@ def _reset_regenerable_receipts_the_merge_changes(
     )
 
 
+#: Engine-owned run records the engine may rewrite after committing them.
+_ENGINE_WARP_RECORD_PATHSPEC = ":(glob)state/warp/**"
+
+
+def _hold_engine_warp_records_the_merge_changes(
+    worktree_root: Path, old_sha: str, new_sha: str
+) -> "dict[str, Optional[bytes]]":
+    """Hold the bytes of dirty engine-owned `state/warp/<run>/` records the
+    merge changes, then reset them to `old_sha` so `read-tree -m -u` can run.
+
+    Returns `{repo-relative path: bytes}` (None when the worktree copy is
+    absent); the caller MUST write every entry back on every exit, so the
+    local run record is never discarded. Only `is_cross_box_record` paths
+    dirty against `old_sha` are held; any other dirty path is left for
+    read-tree to refuse. Best-effort: a failed probe holds nothing.
+    """
+    from coordinator_core.ops.state_commit_policy import is_cross_box_record
+
+    changed = git_native._git(
+        [
+            "diff-tree", "-r", "--name-only", "-z", "--diff-filter=MD",
+            old_sha, new_sha, "--", _ENGINE_WARP_RECORD_PATHSPEC,
+        ],
+        cwd=worktree_root,
+    )
+    if not changed.ok:
+        return {}
+    candidates = [p for p in changed.stdout.split("\0") if p and is_cross_box_record(p)]
+    if not candidates:
+        return {}
+    dirty = git_native._git(
+        ["diff-index", "--name-only", "-z", old_sha, "--", *(f":(literal){p}" for p in candidates)],
+        cwd=worktree_root,
+    )
+    if not dirty.ok:
+        return {}
+    paths = [p for p in dirty.stdout.split("\0") if p]
+    if not paths:
+        return {}
+    held: "dict[str, Optional[bytes]]" = {}
+    for rel in paths:
+        try:
+            held[rel] = (Path(worktree_root) / rel).read_bytes()
+        except OSError:
+            held[rel] = None
+    git_native._git(
+        ["restore", f"--source={old_sha}", "--staged", "--worktree", "--",
+         *(f":(literal){p}" for p in paths)],
+        cwd=worktree_root,
+    )
+    return held
+
+
+def _write_back_held_records(worktree_root: Path, held: "dict[str, Optional[bytes]]") -> None:
+    """Restore the worktree bytes `_hold_engine_warp_records_the_merge_changes` took."""
+    for rel, data in held.items():
+        target = Path(worktree_root) / rel
+        try:
+            if data is None:
+                target.unlink(missing_ok=True)
+            else:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(data)
+        except OSError as exc:
+            print(
+                f"push: could not restore local run record {rel}: {exc}",
+                file=sys.stderr,
+            )
+
+
 def _ladder_merge_message(worktree_root: Path, subject: str, trigger_sha: str) -> str:
     """`subject` plus `Push-Ladder-Trigger` and, when one resolves, `Session-Id` trailers. Zero spawn."""
     from coordinator_core.git.commit_trailers import (
@@ -1020,33 +1090,38 @@ def _rebase_onto_fetched_ref(
         reason = condense_git_diagnostic(commit_result.stderr) or "commit-tree failed"
         return commit_result.returncode or 1, f"git commit-tree: {reason}"
 
-    read_tree_result = git_native.read_tree_merge_update(worktree_root, old_sha, new_sha)
-    if not read_tree_result.ok:
-        # A refused read-tree wrote nothing; pay the receipt probe only then.
-        _reset_regenerable_receipts_the_merge_changes(worktree_root, old_sha, new_sha)
+    held: "dict[str, Optional[bytes]]" = {}
+    try:
         read_tree_result = git_native.read_tree_merge_update(worktree_root, old_sha, new_sha)
-    if not read_tree_result.ok:
-        reason = condense_git_diagnostic(read_tree_result.stderr) or "read-tree refused"
-        return read_tree_result.returncode or 1, (
-            f"merge recovery declined, nothing touched: {reason}"
-        )
+        if not read_tree_result.ok:
+            # A refused read-tree wrote nothing; pay the probes only then.
+            _reset_regenerable_receipts_the_merge_changes(worktree_root, old_sha, new_sha)
+            held = _hold_engine_warp_records_the_merge_changes(worktree_root, old_sha, new_sha)
+            read_tree_result = git_native.read_tree_merge_update(worktree_root, old_sha, new_sha)
+        if not read_tree_result.ok:
+            reason = condense_git_diagnostic(read_tree_result.stderr) or "read-tree refused"
+            return read_tree_result.returncode or 1, (
+                f"merge recovery declined, nothing touched: {reason}"
+            )
 
-    update_result = git_native.update_ref(
-        worktree_root, branch_ref, new_sha, old_sha, message, old_is_ancestor=True
-    )
-    if not update_result.ok:
-        reason = condense_git_diagnostic(update_result.stderr) or "update-ref refused"
-        rollback = git_native.read_tree_merge_update(worktree_root, new_sha, old_sha)
-        if not rollback.ok:
-            rollback_reason = (
-                condense_git_diagnostic(rollback.stderr) or "read-tree rollback failed"
-            )
-            return update_result.returncode or 1, (
-                f"git update-ref: {reason}; AND the index/worktree rollback failed "
-                f"({rollback_reason}) -- this worktree now has a staged diff nobody "
-                "authored and needs a human"
-            )
-        return update_result.returncode or 1, f"git update-ref: {reason}"
+        update_result = git_native.update_ref(
+            worktree_root, branch_ref, new_sha, old_sha, message, old_is_ancestor=True
+        )
+        if not update_result.ok:
+            reason = condense_git_diagnostic(update_result.stderr) or "update-ref refused"
+            rollback = git_native.read_tree_merge_update(worktree_root, new_sha, old_sha)
+            if not rollback.ok:
+                rollback_reason = (
+                    condense_git_diagnostic(rollback.stderr) or "read-tree rollback failed"
+                )
+                return update_result.returncode or 1, (
+                    f"git update-ref: {reason}; AND the index/worktree rollback failed "
+                    f"({rollback_reason}) -- this worktree now has a staged diff nobody "
+                    "authored and needs a human"
+                )
+            return update_result.returncode or 1, f"git update-ref: {reason}"
+    finally:
+        _write_back_held_records(worktree_root, held)
 
     # Local import: apply_base imports back into ops.ceremony (module cycle).
     # Last step, after the branch moved; the writer never fails the merge.

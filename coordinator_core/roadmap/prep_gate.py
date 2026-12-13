@@ -2517,16 +2517,50 @@ def _falsifier_shape_defect(
 _UNWIRED_MARKER = re.compile(r";\s*UNWIRED\s*:")
 
 
-def _engine_rule_statement_kept(plan_statement: str, sizing_statement: str) -> bool:
-    """True when the plan statement keeps every clause of the sizing statement that precedes
-    its ``; UNWIRED:`` marker, whitespace-normalised; the whole statement when it has no marker."""
+def _inherited_clauses(sizing_statement: str) -> str:
+    """The sizing clauses a plan must keep: everything before ``; UNWIRED:``, whitespace-normalised."""
     marker = _UNWIRED_MARKER.search(sizing_statement)
     prefix = sizing_statement[: marker.start()] if marker else sizing_statement
-    kept = " ".join(prefix.split())
+    return " ".join(prefix.split())
+
+
+_KEPT_TAIL_LEAD = " ;.,:\u2013\u2014"
+
+
+def _engine_rule_statement_kept(plan_statement: str, sizing_statement: str) -> bool:
+    """True when the plan statement keeps every clause of the sizing statement that precedes
+    its ``; UNWIRED:`` marker, whitespace-normalised; the whole statement when it has no marker.
+    Punctuation right after the kept clauses is drift the engine realigns, not a dropped clause."""
+    kept = _inherited_clauses(sizing_statement)
     if not kept:
         return False
     plan = " ".join(plan_statement.split())
-    return plan.startswith(kept) and (len(plan) == len(kept) or plan[len(kept)] in "; \t")
+    if not plan.startswith(kept):
+        return False
+    if len(plan) == len(kept) or plan[len(kept)] in "; \t":
+        return True
+    return _punctuated_tail_is_wiring(plan[len(kept):])
+
+
+def _punctuated_tail_is_wiring(remainder: str) -> bool:
+    """True when ``remainder`` (punctuation, then text) leads into the entry point or runnable check,
+    never a qualifier that could relax the kept clauses."""
+    if remainder[:1] not in _KEPT_TAIL_LEAD:
+        return False
+    return remainder.lstrip(_KEPT_TAIL_LEAD).lower().startswith(("entry point:", "runnable check:"))
+
+
+def _separator_realignment(plan_statement: str, kept: str) -> Optional[str]:
+    """The statement the engine reports reading when ``plan_statement`` follows the kept clauses with
+    punctuation other than ``;`` (the witness shape): clauses verbatim, then ``; `` and the
+    appended text. None when the separator is already ``;``/whitespace or nothing follows."""
+    plan = " ".join(plan_statement.split())
+    if not kept or not plan.startswith(kept) or len(plan) == len(kept):
+        return None
+    if plan[len(kept)] in "; \t" or not _punctuated_tail_is_wiring(plan[len(kept):]):
+        return None
+    tail = plan[len(kept):].lstrip(_KEPT_TAIL_LEAD)
+    return f"{kept}; {tail}" if tail else kept
 
 
 def _squash_ws(value: Any) -> str:
@@ -2617,7 +2651,8 @@ def _prime_exit(
                     "prime-exit-diverges-from-sizing",
                     "prime_exit_criterion.statement drops or relaxes a clause of the exit_criterion "
                     f"on {derived_from}; the engine size rule authorizes no rewrite of it (keep every "
-                    "clause before `; UNWIRED:` verbatim and add the entry point and runnable check)",
+                    "clause before `; UNWIRED:` verbatim; the engine realigns only text appended after "
+                    "them, so restore the dropped clause and keep the entry point and runnable check after `; `)",
                 )
             sizing_text = _squash_ws(sizing_exit.get("statement"))
             if _UNWIRED_MARKER.search(sizing_text) and _squash_ws(statement) != sizing_text:
@@ -2625,15 +2660,29 @@ def _prime_exit(
                     f"realigned: sizing exit_criterion on {derived_from} carries stale UNWIRED text; "
                     "the plan keeps every clause before it and supplies the entry point and runnable check"
                 )
+            drift = _separator_realignment(str(statement), _inherited_clauses(sizing_text))
+            if drift is not None:
+                drift_note = (
+                    f"realigned: statement followed the inherited clauses of {derived_from} with "
+                    f"punctuation other than `;`; the engine reads it as: {drift}"
+                )
+                realigned = f"{realigned}; {drift_note}" if realigned else drift_note
         elif isinstance(accepted, dict):
             inherits_accepted = True
-            sizing_statement = str(sizing_exit.get("statement") or "")
-            if _squash_ws(statement) != _squash_ws(sizing_statement):
-                return _defect(
-                    "prime-exit-diverges-from-sizing",
-                    "prime_exit_criterion.statement differs from the accepted "
-                    f"exit_criterion on {derived_from} (plans inherit an accepted "
-                    "criterion; they do not re-author it)",
+            sizing_statement = _squash_ws(sizing_exit.get("statement"))
+            if _squash_ws(statement) != sizing_statement:
+                drift = _separator_realignment(str(statement), sizing_statement)
+                if drift is None:
+                    return _defect(
+                        "prime-exit-diverges-from-sizing",
+                        "prime_exit_criterion.statement drops or relaxes a clause of the accepted "
+                        f"exit_criterion on {derived_from}; the engine realigns text appended after "
+                        "the inherited clauses itself and never rewrites a dropped or relaxed clause "
+                        "(restore the clauses verbatim; put runnable checks after a `; ` separator)",
+                    )
+                realigned = (
+                    f"realigned: statement followed the accepted exit_criterion of {derived_from} with "
+                    f"punctuation other than `;`; the engine reads it as: {drift}"
                 )
     if not inherits_accepted:
         unwired = wiring_clause_refusal(statement)

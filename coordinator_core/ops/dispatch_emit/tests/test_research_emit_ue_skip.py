@@ -71,7 +71,7 @@ def test_need_less_ue_target_is_skipped_while_another_target_routes(repo, unrout
 
 
 def test_bare_question_in_an_unroutable_ue_repo_is_the_skippable_ue_target(repo, unroutable):
-    ctx = _emit(repo, ["Web question?", "Bare question?"], [{"question": 1, "source": "web"}])
+    ctx = _emit(repo, ["Web question?", "How does the Unreal Engine actor component lifecycle work?"], [{"question": 1, "source": "web"}])
     assert [s["question"] for s in ctx["shape"]["skipped_targets"]] == [2]
     assert [t["targets"] for t in ctx["shape"]["scout_targets"]] == [[{"target": "web", "ref": ""}]]
 

@@ -324,19 +324,44 @@ def effective_report(
     return "\n".join(out)
 
 
-def _verdicts(text: str) -> Iterable[tuple[str, str]]:
-    """Yield ``(verdict, line)`` per verdict line; a claim verdict under ``## Open questions`` is ``open``."""
+def _sectioned_verdicts(text: str) -> Iterable[tuple[str, str, str]]:
+    """Yield ``(verdict, line, section)`` per verdict line; a claim verdict under ``## Open questions`` is ``open``."""
     in_open = False
+    section = ""
     for raw in text.splitlines():
         line = raw.lstrip()
         h = _HEADING_RE.match(line)
         if h:
-            in_open = h.group(1).lower() == OPEN_SECTION.lower()
+            section = h.group(1)
+            in_open = section.lower() == OPEN_SECTION.lower()
             continue
         v = _verdict(line)
         if v is None:
             continue
-        yield (OPEN if in_open and v in CLAIM_VERDICTS else v), line
+        yield (OPEN if in_open and v in CLAIM_VERDICTS else v), line, section
+
+
+def _verdicts(text: str) -> Iterable[tuple[str, str]]:
+    """Yield ``(verdict, line)`` per verdict line; a claim verdict under ``## Open questions`` is ``open``."""
+    for v, line, _ in _sectioned_verdicts(text):
+        yield v, line
+
+
+_CITATION_RE = re.compile(r"`([^`]+)`")
+_NEGATION_RE = re.compile(
+    r"\b(?:no|not|without|unconfirmed|unestablished|cannot|never|none|neither|nor|absent|lacks?)\b|n't",
+    re.IGNORECASE,
+)
+
+
+def _citations(line: str) -> frozenset[str]:
+    return frozenset(c.strip() for c in _CITATION_RE.findall(line))
+
+
+def _is_restated_negative(line: str, grounded_negatives: set[frozenset[str]]) -> bool:
+    """True iff ``line`` is a negative claim whose non-empty citation set equals a grounded negative's."""
+    cites = _citations(line)
+    return bool(cites) and cites in grounded_negatives and bool(_NEGATION_RE.search(line))
 
 
 def grounding_counts(text: str) -> dict[str, int]:
@@ -356,6 +381,11 @@ def grounding_problems(text: str, digest_names: list[str]) -> list[str]:
     One message per blocking verdict line (verdict plus the line, truncated), one per name in
     ``digest_names`` with no ``## <name>`` section, and one when no graded claim line exists.
     Lines under ``## Open questions`` are open: neither blocking nor a graded claim.
+
+    An ``ungrounded`` line that is a negative claim (``no``/``not``/``unconfirmed``...) citing
+    exactly the backticked sources of a ``grounded`` negative line in the same section restates
+    that grounded conclusion and does not block. A different citation set, a ``contradicted`` or
+    ``invented`` line, or an ungrounded line without a grounded twin still blocks.
     """
     problems: list[str] = []
     sections: set[str] = set()
@@ -364,11 +394,20 @@ def grounding_problems(text: str, digest_names: list[str]) -> list[str]:
         m = _SECTION_RE.match(raw.lstrip())
         if m and fnmatchcase(m.group(1), "digest-*.md"):
             sections.add(m.group(1))
-    for v, line in _verdicts(text):
+    graded = list(_sectioned_verdicts(text))
+    grounded_negatives: dict[str, set[frozenset[str]]] = {}
+    for v, line, section in graded:
+        if v == "grounded" and _NEGATION_RE.search(line) and (cites := _citations(line)):
+            grounded_negatives.setdefault(section, set()).add(cites)
+    for v, line, section in graded:
         if v == OPEN:
             continue
         if v in CLAIM_VERDICTS:
             claims += 1
+        if v == "ungrounded" and not _NOT_REOPENED_RE.search(line) and _is_restated_negative(
+            line, grounded_negatives.get(section, set())
+        ):
+            continue
         if v in BLOCKING:
             if v in CLAIM_VERDICTS and _NOT_REOPENED_RE.search(line):
                 problems.append(f"{v} without re-opening its source (re-open each cited source, then regrade): {line.rstrip()[:_LINE_MAX]}")

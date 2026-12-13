@@ -6,10 +6,14 @@ blob, is credited into the fresh run's ``manifest.json`` ``write_baseline``
 (set to HEAD's blob, or null when HEAD lacks it, so the live bytes read as the run's own write) only while the
 live blob carries a recorded print (``write_baseline._carries_print``); a path a foreign rewrite dropped, or that
 is absent, is refused and named. ``run.json`` then records ``adopted_from``; both writes are ``locked_rmw``.
+A manifest-declared path no receipt covers is credited from the predecessor's ``manifest.json`` scope by a weaker
+rule: no print check, only that its live blob moved off the recorded baseline (or equals a ``blobs`` pin), so a
+foreign rewrite of such a path is adopted; ``run.json`` ``adopted_provenance`` and the reply's ``provenance`` name
+each path's source. A ``blobs`` pin for a path outside that scope is ignored and not named.
 Refuses a predecessor of another sizing, one with no halt record (still running: its kept set is not final), a
 landed or resumed one, and the run itself; a repeat adoption of the same predecessor replies ``applied: false``.
 Adoption is explicit: ``resumed_from`` semantics are untouched. In-process, zero git spawns.
-Reply: ``{ok, run_id, predecessor, applied, adopted: [path], refused: {path: reason}}`` or ``{ok: false, error}``.
+Reply: ``{ok, run_id, predecessor, applied, adopted: [path], refused: {path: reason}[, provenance: {path: source}]}`` (``provenance`` only when something was adopted) or ``{ok: false, error}``.
 """
 
 from __future__ import annotations
@@ -30,6 +34,12 @@ OP_NAME = OP_ADOPT_PREDECESSOR_WORK
 
 #: run.json key listing the predecessor runs whose kept work the run adopted.
 ADOPTED_FROM_FIELD = "adopted_from"
+
+#: run.json key mapping each adopted predecessor to ``{path: the record the credit came from}``.
+PROVENANCE_FIELD = "adopted_provenance"
+
+#: reply key mapping each adopted path to the record its credit came from.
+PROVENANCE_REPLY = "provenance"
 
 _ADOPTABLE = ("halted", "superseded")
 
@@ -100,6 +110,51 @@ def _credit(root: Path, kept: dict, evicted: Optional[dict] = None) -> tuple[dic
     return {rel: (head[rel][1] if rel in head else None) for rel in held}, refused
 
 
+def _credit_manifest(
+    root: Path, pred_home: Path, skip: set, pinned: dict
+) -> tuple[dict, dict, dict]:
+    """``(credited, refused, source)`` over the predecessor manifest's write scope not covered by a kept/evicted receipt.
+
+    A path is credited only when its live blob differs from the predecessor's recorded baseline (HEAD's blob when
+    the baseline names none), or equals a caller-pinned blob (``pinned`` {path: sha}); an unreadable manifest, an
+    absent path, or a live blob still at the baseline is refused and named."""
+    from coordinator_core.git.git_state import head_blobs
+    from coordinator_core.ops.dispatch_emit.kept_work import _norm, fingerprint, manifest_paths
+
+    if not (pred_home / "manifest.json").is_file():
+        return {}, {}, {}
+    try:
+        scope = manifest_paths([pred_home])
+        doc = json.loads((pred_home / "manifest.json").read_text(encoding="utf-8"))
+    except Exception:
+        scope, doc = None, None
+    if scope is None or not isinstance(doc, dict):
+        return {}, {"manifest.json": "predecessor manifest is unreadable; nothing credited from it"}, {}
+    base = doc.get("write_baseline") if isinstance(doc.get("write_baseline"), dict) else {}
+    base = {_norm(p): v for p, v in base.items()}
+    todo = sorted(scope - skip)
+    head = head_blobs(root, todo) if todo else {}
+    held: list[str] = []
+    refused: dict[str, str] = {}
+    source: dict[str, str] = {}
+    for rel in todo:
+        live = fingerprint(root, rel)
+        if live is None:
+            refused[rel] = "absent from the worktree"
+            continue
+        if rel in pinned and live == pinned[rel]:
+            held.append(rel)
+            source[rel] = "pinned blob hash within the predecessor manifest scope"
+            continue
+        was = base[rel] if rel in base else (head[rel][1] if rel in head else None)
+        if live == was:
+            refused[rel] = "live blob is still the predecessor's baseline (no predecessor write to adopt)"
+        else:
+            held.append(rel)
+            source[rel] = "predecessor halted/manifest record"
+    return {rel: (head[rel][1] if rel in head else None) for rel in held}, refused, source
+
+
 def _merge_baseline(root: Path, manifest: Path, credited: dict) -> None:
     """Set each credited path's ``write_baseline`` entry under one manifest RMW, in canonical form."""
     from coordinator_core.locked_write import MutateAbort, locked_rmw
@@ -121,7 +176,7 @@ def _merge_baseline(root: Path, manifest: Path, credited: dict) -> None:
     locked_rmw(manifest, mutate, repo_root=root)
 
 
-def _record_adoption(root: Path, run_json: Path, predecessor: str) -> bool:
+def _record_adoption(root: Path, run_json: Path, predecessor: str, provenance: Optional[dict] = None) -> bool:
     """Append ``predecessor`` to run.json ``adopted_from`` under one RMW; False when already listed."""
     from coordinator_core.locked_write import MutateAbort, locked_rmw
 
@@ -139,6 +194,10 @@ def _record_adoption(root: Path, run_json: Path, predecessor: str) -> bool:
         if predecessor in prior:
             return old
         data[ADOPTED_FROM_FIELD] = prior + [predecessor]
+        if provenance:
+            recorded = data.get(PROVENANCE_FIELD)
+            recorded = recorded if isinstance(recorded, dict) else {}
+            data[PROVENANCE_FIELD] = {**recorded, predecessor: dict(sorted(provenance.items()))}
         added[0] = True
         return json.dumps(data, sort_keys=True) + "\n"
 
@@ -146,11 +205,15 @@ def _record_adoption(root: Path, run_json: Path, predecessor: str) -> bool:
     return added[0]
 
 
-def adopt_predecessor_work(root: Path, run_id: str, predecessor: str) -> dict:
-    """Adopt ``predecessor``'s kept work into ``run_id``; the handler's body, callable without IPC."""
+def adopt_predecessor_work(root: Path, run_id: str, predecessor: str, blobs: Optional[dict] = None) -> dict:
+    """Adopt ``predecessor``'s kept work into ``run_id``; the handler's body, callable without IPC.
+
+    ``blobs`` optionally pins ``{path: blob sha}`` for inherited incumbent blobs; each is credited only for a path
+    in the predecessor manifest scope whose live blob equals the pin. The reply's ``provenance`` maps each adopted
+    path to its source record."""
     from coordinator_core.locked_write import LockTimeout, MutateAbort
     from coordinator_core.ops.dispatch_emit import ask_contract, halt_tree_evict
-    from coordinator_core.ops.dispatch_emit.kept_work import kept_fingerprints
+    from coordinator_core.ops.dispatch_emit.kept_work import _norm, kept_fingerprints
     from coordinator_core.ops.dispatch_emit.refire_inherited_scope import advise_unparsable
     from coordinator_core.session.declared_writes import declare_write
 
@@ -176,7 +239,14 @@ def adopt_predecessor_work(root: Path, run_id: str, predecessor: str) -> dict:
         return reply
     advise_unparsable(pred_home)
     evicted = {p: e["blob"] for p, e in halt_tree_evict._load(pred_home).items()}
-    credited, refused = _credit(root, kept_fingerprints(pred_home), evicted)
+    kept = kept_fingerprints(pred_home)
+    credited, refused = _credit(root, kept, evicted)
+    source = {rel: ("kept.json" if rel in kept else "evicted.json") for rel in credited}
+    pins = {_norm(p): v for p, v in (blobs or {}).items() if _norm(p) and isinstance(v, str)}
+    m_credited, m_refused, m_source = _credit_manifest(root, pred_home, {*kept, *evicted}, pins)
+    credited.update(m_credited)
+    refused.update(m_refused)
+    source.update(m_source)
     reply[REFUSED] = refused
     if not credited:
         return reply
@@ -185,13 +255,14 @@ def adopt_predecessor_work(root: Path, run_id: str, predecessor: str) -> dict:
 
         _merge_baseline(root, manifest, credited)
         ask_stage_receipt.refresh_handle(root, fresh_home)
-        reply[APPLIED] = _record_adoption(root, run_json, predecessor)
+        reply[APPLIED] = _record_adoption(root, run_json, predecessor, source)
     except (OSError, LockTimeout, MutateAbort) as exc:
         return _refuse(f"adoption of {predecessor} not recorded: {exc}")
     declare_write(manifest)
     declare_write(run_json)
     if reply[APPLIED]:
         reply[ADOPTED] = sorted(credited)
+        reply[PROVENANCE_REPLY] = dict(sorted(source.items()))
     return reply
 
 
@@ -210,4 +281,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return {"error": f"{OP_NAME} requires run_id"}
     if not isinstance(predecessor, str) or not predecessor:
         return {"error": f"{OP_NAME} requires predecessor"}
-    return adopt_predecessor_work(main_worktree_root(Path(repo_root)), run_id, predecessor)
+    blobs = params.get("blobs")
+    return adopt_predecessor_work(
+        main_worktree_root(Path(repo_root)), run_id, predecessor, blobs if isinstance(blobs, dict) else None
+    )

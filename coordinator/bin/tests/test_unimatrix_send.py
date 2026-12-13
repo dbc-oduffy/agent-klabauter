@@ -3,6 +3,7 @@ import importlib.util
 import re
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import pytest
@@ -343,6 +344,22 @@ def test_list_renders_each_codex_peers_pending_count_and_oldest_age(monkeypatch:
     rc, _ = _run(monkeypatch, resp, ["--list"])
     out = capsys.readouterr().out.split("\n")
     assert rc == 0 and [row.split("\t")[6] for row in out[1:4]] == ["7, oldest 2m05s", "0", "-"]
+
+
+def test_list_state_reads_mid_turn_held_only_for_a_codex_peer_with_overdue_held_messages(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    now = time.time()
+    names = ["late", "soon", "none", "nobound"]
+    resp = {"ok": True, "peers": names, "reachable": names,
+            "agents": [{"name": n, "box": "mac", "vendor": "codex"} for n in names],
+            "codex_pending": {"late": {"pending": 6, "oldest_age_s": 733.0, "deliver_by": now - 5, "failed": []},
+                              "soon": {"pending": 2, "oldest_age_s": 30.0, "deliver_by": now + 300, "failed": []},
+                              "none": {"pending": 0, "oldest_age_s": 0.0, "deliver_by": now - 5, "failed": []},
+                              "nobound": {"pending": 3, "oldest_age_s": 9.0, "failed": []}}}
+    rc, _ = _run(monkeypatch, resp, ["--list"])
+    out = capsys.readouterr().out.split("\n")
+    states = {r.split("\t")[0]: r.split("\t")[4] for r in out[1:5]}
+    assert rc == 0 and states == {"late": "mid-turn/held, oldest 12m13s", "soon": "ready", "none": "ready", "nobound": "ready"}
+    assert any("mid-turn/held, oldest <age>:" in ln for ln in out)
 
 
 def test_send_the_router_held_prints_held_not_sent_and_exits_zero(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

@@ -73,6 +73,21 @@ def _closed(root: Path, run_id: str) -> bool:
     return isinstance(marker, dict) and marker.get("status") == halted_run.STATUS_CLOSED
 
 
+def _superseded_or_absent(root: Path, run_id: str) -> bool:
+    """True when the run's halt marker reads `status: superseded` (whatever its evidence kind) or its record
+    dir does not exist. Unreadable means neither: the run still holds."""
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+
+    try:
+        record = ask_contract.record_dir(root, run_id)
+        if not record.is_dir():
+            return True
+        marker = halted_run._read(record)
+    except (OSError, ValueError):
+        return False
+    return isinstance(marker, dict) and marker.get("status") == halted_run.STATUS_SUPERSEDED
+
+
 def _holders(root: Path, wanted: set, own: Optional[str]) -> list:
     """`[(path, run_id, state)]` from the halted index and the live run-token records. No spawn."""
     from coordinator_core.ops.dispatch_emit import (
@@ -112,6 +127,8 @@ def _holders(root: Path, wanted: set, own: Optional[str]) -> list:
             except Exception:  # noqa: BLE001 -- release unknown: the run still holds
                 pass
             if _closed(root, run_id):  # a closed run is terminal: its claims ended with it, and no op can release them
+                continue
+            if _superseded_or_absent(root, run_id):  # a superseded run (any evidence) or one with no record dir holds nothing
                 continue
             for path in sorted(wanted.intersection(withheld)):
                 out.append((path, run_id, STATE_WITHHELD))

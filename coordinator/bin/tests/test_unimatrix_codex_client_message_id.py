@@ -201,8 +201,9 @@ def test_the_default_codex_adapter_hands_the_router_sink_to_the_peer_module_for_
         fake.CLIENT_ID_SINK.get()("client-wired")
         return "reply"
 
-    fake = SimpleNamespace(CLIENT_ID_SINK=contextvars.ContextVar("sink", default=None), codex_turn=codex_turn,
-                           socket_path=lambda: "sock")
+    fake = SimpleNamespace(CLIENT_ID_SINK=contextvars.ContextVar("sink", default=None),
+                           TURN_BOUNDARY_SINK=contextvars.ContextVar("boundary", default=None),
+                           codex_turn=codex_turn, socket_path=lambda: "sock")
     monkeypatch.setattr(pr, "_load", lambda filename, name: fake)
     got = []
 

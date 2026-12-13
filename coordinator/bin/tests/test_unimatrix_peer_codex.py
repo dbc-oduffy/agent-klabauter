@@ -279,6 +279,9 @@ def make_server(thread_id, calls, big=False, fail_resume=False, hang=False, queu
                         return
                     if queue_result == "unsupported":
                         send({"id": msg["id"], "error": {"code": -32601, "message": "method not found"}})
+                    elif queue_result == "full":
+                        send({"id": msg["id"], "error": {
+                            "code": -32600, "message": "queue cannot contain more than 100 submissions"}})
                     else:
                         capture = msg["params"]["clientUserMessageId"] if queue_result == "ok" else "other"
                         send({"id": msg["id"], "result": {
@@ -1481,3 +1484,154 @@ def test_steer_native_without_a_socket_or_with_a_bad_thread_id_returns_none(tmp_
 
     _, calls = run_against(tmp_path, go)
     assert calls == []
+
+
+class _ScriptedQueueWs:
+    """Daemon connection stand-in whose thread/queue/add answers with a scripted error or a receipt."""
+
+    def __init__(self, error=None):
+        self.error, self.calls = error, []
+
+    async def call(self, method, params, timeout=None):
+        self.calls.append(method)
+        if method == "mcpServerStatus/list":
+            return {"data": [{"name": "codex_tui", "runtimeStatus": "connected",
+                              "httpOrigin": "http://127.0.0.1:9"}]}
+        if self.error:
+            raise pcx.RpcError(method, self.error)
+        return {"queuedSubmission": {"id": "s", "clientUserMessageId": params["clientUserMessageId"]}}
+
+
+def _daemon_with(monkeypatch, ws):
+    class Daemon:
+        def __init__(self, endpoint, daemon):
+            pass
+
+        async def __aenter__(self):
+            return ws
+
+        async def __aexit__(self, *exc_info):
+            return False
+
+    monkeypatch.setattr(pcx, "_verified_daemon", Daemon)
+    pcx._QUEUE_FULL.clear()
+
+
+_FULL = {"code": -32600, "message": "queue cannot contain more than 100 submissions"}
+
+
+def test_queue_full_daemon_enqueue_raises_queue_full_with_cap_and_never_retries(monkeypatch):
+    ws = _ScriptedQueueWs(_FULL)
+    _daemon_with(monkeypatch, ws)
+    with pytest.raises(pcx.QueueFull) as raised:
+        asyncio.run(pcx.daemon_enqueue("/d.sock", "thr-1", "peer", 1, lambda *_: True, "hello"))
+    assert raised.value.cap == 100 and raised.value.thread_id == "thr-1"
+    assert isinstance(raised.value, pcx.QueueFailed)
+    assert ws.calls.count("thread/queue/add") == 1
+    state = pcx.queue_full_state("thr-1")
+    assert state["state"] == "queue-full" and state["depth"] == 100
+
+
+def test_queue_full_state_expires_after_the_ttl_and_clears_on_an_accepted_send(monkeypatch):
+    _daemon_with(monkeypatch, _ScriptedQueueWs(_FULL))
+    with pytest.raises(pcx.QueueFull):
+        asyncio.run(pcx.daemon_enqueue("/d.sock", "thr-1", "peer", 1, lambda *_: True, "x"))
+    assert pcx.queue_full_state("thr-1") is not None
+    pcx._QUEUE_FULL["thr-1"]["at"] -= pcx.QUEUE_FULL_TTL_S
+    assert pcx.queue_full_state("thr-1") is None and "thr-1" not in pcx._QUEUE_FULL
+    _daemon_with(monkeypatch, _ScriptedQueueWs())
+    pcx._QUEUE_FULL["thr-1"] = {"state": "queue-full", "depth": 100, "at": pcx.time.monotonic()}
+    asyncio.run(pcx.daemon_enqueue("/d.sock", "thr-1", "peer", 1, lambda *_: True, "x"))
+    assert pcx.queue_full_state("thr-1") is None
+
+
+@pytest.mark.parametrize("error", [
+    {"code": -32600, "message": "expectedTurnId mismatch"},
+    {"code": -32602, "message": "queue cannot contain more than 100 submissions"},
+    {"code": -32600, "message": None},
+])
+def test_queue_full_requires_code_32600_and_the_queue_cap_wording(monkeypatch, error):
+    _daemon_with(monkeypatch, _ScriptedQueueWs(error))
+    with pytest.raises(pcx.RpcError) as raised:
+        asyncio.run(pcx.daemon_enqueue("/d.sock", "thr-1", "peer", 1, lambda *_: True, "x"))
+    assert not isinstance(raised.value, pcx.QueueFull)
+    assert pcx.queue_full_state("thr-1") is None
+
+
+class _ReconcileWs:
+    """Queue stand-in with list/delete; records every method so a clear can be ruled out."""
+
+    def __init__(self, ids, delete_fails=()):
+        self.queue = [{"id": f"sub-{i}", "clientUserMessageId": i} for i in ids]
+        self.calls, self.delete_fails = [], set(delete_fails)
+
+    async def call(self, method, params, timeout=None):
+        self.calls.append(method)
+        if method == "thread/queue/list":
+            return {"data": list(self.queue), "nextCursor": None}
+        if method == "thread/queue/delete":
+            if params["queuedSubmissionId"] in self.delete_fails:
+                raise pcx.RpcError(method, {"code": -32603, "message": "boom"})
+            self.queue = [s for s in self.queue if s["id"] != params["queuedSubmissionId"]]
+            return {"deleted": True}
+        raise AssertionError(method)
+
+
+def _consumed_row(thread, client):
+    return {"type": "event_msg", "payload": {"type": "item_completed", "thread_id": thread, "turn_id": "t",
+            "item": {"type": "UserMessage", "id": "v", "client_id": client, "content": []}}}
+
+
+def test_reconcile_removes_only_delivered_submissions_and_never_clears(monkeypatch):
+    ws = _ReconcileWs(["a", "b", "c"])
+    pcx._QUEUE_FULL["thr-1"] = {"state": "queue-full", "depth": 3, "at": pcx.time.monotonic()}
+    rows = [_consumed_row("thr-1", "a"), _consumed_row("thr-1", "c"), _consumed_row("other", "b"),
+            _user("a")]
+    summary = asyncio.run(pcx.reconcile_queue(ws, "thr-1", rows))
+    assert [s["clientUserMessageId"] for s in ws.queue] == ["b"]
+    assert summary["removed"] == ["sub-a", "sub-c"] and summary["remaining"] == 1 and summary["failed"] == []
+    assert ws.calls == ["thread/queue/list", "thread/queue/delete", "thread/queue/delete"]
+    assert pcx.queue_full_state("thr-1") is None
+
+
+def test_reconcile_with_nothing_delivered_touches_nothing_and_keeps_queue_full(monkeypatch):
+    ws = _ReconcileWs(["a", "b"])
+    pcx._QUEUE_FULL["thr-1"] = {"state": "queue-full", "depth": 2, "at": pcx.time.monotonic()}
+    summary = asyncio.run(pcx.reconcile_queue(ws, "thr-1", []))
+    assert summary["removed"] == [] and len(ws.queue) == 2 and ws.calls == ["thread/queue/list"]
+    assert pcx.queue_full_state("thr-1") is not None
+
+
+def test_reconcile_failed_delete_leaves_the_submission_and_continues():
+    ws = _ReconcileWs(["a", "b"], delete_fails=["sub-a"])
+    summary = asyncio.run(pcx.reconcile_queue(ws, "thr-1", [_consumed_row("thr-1", "a"), _consumed_row("thr-1", "b")]))
+    assert summary["failed"] == ["sub-a"] and summary["removed"] == ["sub-b"]
+    assert [s["id"] for s in ws.queue] == ["sub-a"]
+
+
+def test_main_reconcile_subcommand_prints_the_summary(monkeypatch, capsys):
+    async def fake(endpoint, thread):
+        return {"thread_id": thread, "removed": []}
+
+    monkeypatch.setattr(pcx, "reconcile_native", fake)
+    monkeypatch.setattr(pcx, "socket_path", lambda: "/x.sock")
+    assert pcx.main(["reconcile", "thr-9"]) == 0
+    assert json.loads(capsys.readouterr().out) == {"thread_id": "thr-9", "removed": []}
+
+
+@posix_only
+def test_queue_full_adapter_path_replies_not_handed_off_without_retry_or_exec(tmp_path, monkeypatch):
+    thread = "021a1241-4543-7400-bcb3-f2cd11345670"
+    spawned, enqueued = [], []
+    pcx._QUEUE_FULL.clear()
+    monkeypatch.setattr(pcx, "rollout_path", lambda _: None)
+    monkeypatch.setattr(pcx.subprocess, "run", lambda argv, **kw: spawned.append(argv))
+
+    async def send(sock):
+        return await pcx.codex_turn(sock, thread, "m", tui_held=True, on_queued=lambda: enqueued.append(1))
+
+    reply, calls = run_against(tmp_path, send, queue_result="full")
+    assert pcx.QUEUE_FULL_REPLY_RE.search(reply).group(1) == "100"
+    assert [row["method"] for row in calls] == ["initialize", "initialized", "thread/queue/add"]
+    assert spawned == [] and enqueued == []
+    assert pcx.queue_full_state(thread)["depth"] == 100

@@ -46,6 +46,12 @@ def _kept(root: Path, run_id: str, rel: str) -> None:
     (d / "kept.json").write_text(json.dumps({"chunks": {"C1": {"paths": {rel: "ab" * 20}}}}))
 
 
+def _rundir(root: Path, run_id: str) -> Path:
+    d = root / "state" / "warp" / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def test_registration_quad() -> None:
     key = "runs.withheld_overlap"
     assert ipc._REGISTRY.get(key) is not None
@@ -73,6 +79,7 @@ def test_withheld_and_kept_holders_and_dirty(repo: Path) -> None:
     halted_withheld_index.add_run(repo, "run-halted", ["a.py"])
     _kept(repo, "run-halted", "a.py")
     halted_withheld_index.add_run(repo, "run-other", ["b.py"])
+    _rundir(repo, "run-other")
     (repo / "c.py").write_text("dirty\n")
     out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py", "b.py", "c.py"]})
     assert out["clean"] is False
@@ -86,6 +93,7 @@ def test_withheld_and_kept_holders_and_dirty(repo: Path) -> None:
 
 def test_run_id_uses_manifest_writes_and_excludes_self(repo: Path) -> None:
     halted_withheld_index.add_run(repo, "run-peer", ["a.py"])
+    _rundir(repo, "run-peer")
     halted_withheld_index.add_run(repo, "run-self", ["b.py"])
     d = repo / "state" / "warp" / "run-self"
     d.mkdir(parents=True, exist_ok=True)
@@ -109,6 +117,7 @@ def test_clean_one_spawn_attributed(repo: Path, monkeypatch: pytest.MonkeyPatch)
 def test_halted_run_whose_halt_commit_failed_keeps_its_declared_paths(repo: Path) -> None:
     # Declared footprint recorded, nothing withheld: the halt-commit never landed its withheld paths.
     halted_withheld_index.record_declared(repo, "run-halted", ["a.py", "c.py"])
+    _rundir(repo, "run-halted")
     (repo / "c.py").write_text("dirty\n")
     out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py", "c.py"]})
     assert out["overlaps"] == [
@@ -126,5 +135,60 @@ def test_closed_run_holds_nothing(repo: Path) -> None:
         json.dumps({"status": "closed", "closed": {"reason": "t", "at": "t"}})
     )
     halted_withheld_index.add_run(repo, "run-halted", ["b.py"])
+    _rundir(repo, "run-halted")
     out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py", "b.py"]})
     assert out["overlaps"] == [{"path": "b.py", "holder": "run-halted", "state": "withheld"}]
+
+
+def test_superseded_run_holds_nothing(repo: Path) -> None:
+    # A halt marker reading superseded releases the run's claims, whatever the evidence kind.
+    halted_withheld_index.add_run(repo, "run-sup", ["a.py"])
+    halted_withheld_index.record_declared(repo, "run-sup", ["a.py", "b.py"])
+    _kept(repo, "run-sup", "a.py")
+    (repo / "state" / "warp" / "run-sup" / "halted.json").write_text(
+        json.dumps({"status": "superseded", "superseded_evidence": {"kind": "superseded-by-refire"}})
+    )
+    halted_withheld_index.add_run(repo, "run-halted", ["b.py"])
+    _rundir(repo, "run-halted")
+    out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py", "b.py"]})
+    assert out["overlaps"] == [{"path": "b.py", "holder": "run-halted", "state": "withheld"}]
+
+
+def test_indexed_run_with_no_record_dir_holds_nothing(repo: Path) -> None:
+    # Indexed but the run directory is gone: nothing is held.
+    halted_withheld_index.add_run(repo, "run-gone", ["a.py"])
+    halted_withheld_index.record_declared(repo, "run-gone", ["a.py", "b.py"])
+    assert not (repo / "state" / "warp" / "run-gone").exists()
+    out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py", "b.py"]})
+    assert out == {"overlaps": [], "clean": True}
+
+
+def test_superseded_run_with_empty_kept_and_no_prints_holds_nothing(repo: Path) -> None:
+    # Chunks unexecuted, kept empty, no withheld prints, only a declared footprint.
+    halted_withheld_index.record_declared(repo, "run-sup3", ["a.py", "b.py"])
+    d = _rundir(repo, "run-sup3")
+    (d / "kept.json").write_text(json.dumps({"chunks": {}}))
+    (d / "halted.json").write_text(json.dumps({"status": "superseded"}))
+    out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py", "b.py"]})
+    assert out == {"overlaps": [], "clean": True}
+
+
+def test_superseded_run_is_not_a_holder_while_a_halted_peer_still_is(repo: Path) -> None:
+    # Both sides: the superseded run drops out, the same-shape unsuperseded run keeps holding.
+    for rid, status in (("run-sup4", "superseded"), ("run-live4", "halted")):
+        halted_withheld_index.add_run(repo, rid, ["a.py"])
+        _kept(repo, rid, "a.py")
+        (repo / "state" / "warp" / rid / "halted.json").write_text(json.dumps({"status": status}))
+    out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py"]})
+    assert {r["holder"] for r in out["overlaps"]} == {"run-live4"}
+
+
+def test_superseded_run_with_other_evidence_kind_holds_nothing(repo: Path) -> None:
+    # Superseded with a different evidence kind still withholds nothing.
+    halted_withheld_index.add_run(repo, "run-sup2", ["a.py"])
+    _kept(repo, "run-sup2", "a.py")
+    (repo / "state" / "warp" / "run-sup2" / "halted.json").write_text(
+        json.dumps({"status": "superseded", "superseded_evidence": {"kind": "landed-elsewhere"}})
+    )
+    out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py"]})
+    assert out == {"overlaps": [], "clean": True}

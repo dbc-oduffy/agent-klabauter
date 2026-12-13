@@ -92,7 +92,7 @@ from coordinator_core.warp_fire import SUBMIT_WORKFLOW_NAME, is_submit_name
 
 # Every `args` key this hook reads; a key outside it is refused by name. A key read below must be added here.
 _ARGS_KEYS: tuple[str, ...] = (
-    "after_run", "ask", "asks", "baton", "brief", "brief_file", "chatty", "confirm_split", "context", "cross_repo_approved", "em_context",
+    "after_run", "ask", "asks", "baton", "brief", "brief_file", "chatty", "confirm_split", "context", "continue_held", "cross_repo_approved", "em_context",
     "em_rationale", "em_size", "family", "fresh", "join", "repo", "resume_in_place", "resume_run_id", "review_only", "route_preference", "sender", "takeover",
     "sizing",
     "source", "stop_after", "supersedes", "writes",
@@ -311,6 +311,37 @@ def _named_halt_sizing(root: Path, named_id: str) -> tuple[Optional[str], Option
     if not isinstance(sizing_rel, str) or not sizing_rel.strip():
         return None, f"Run {named_id} records no sizing. Next: resume it with its `sizing`."
     return sizing_rel.strip(), None
+
+
+def _held_gate(root: Path, run_id: str, tool_input: Mapping[str, Any], session_id: Optional[str]) -> Optional[dict]:
+    """The typed `held` allow envelope (no `updatedInput`, so nothing starts) when `run_id` carries a PM hold and
+    the caller is neither its holder nor naming it in `args.continue_held`; None otherwise.
+
+    A non-holder's `continue_held` naming this run proceeds and appends the override to the run's notes. A
+    missing or unreadable `held.json` holds nothing."""
+    from coordinator_core.hooks._envelope import allow_advisory
+    from coordinator_core.ops.dispatch_emit import run_hold
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        hold = run_hold.read_hold(record_dir(root, run_id))
+    except (OSError, ValueError):
+        return None
+    if hold is None or (session_id and session_id == hold.holder_session):
+        return None
+    args = tool_input.get("args")
+    named = args.get(run_hold.CONTINUE_KEY) if isinstance(args, dict) else None
+    if isinstance(named, str) and named.strip() == run_id:
+        _persist_em_context(
+            root,
+            run_id,
+            f"Continued past the PM hold on {run_id}: session {session_id or 'unknown'} proceeded "
+            f"while held by {hold.holder_session} ({hold.pm_turn_ref}; releases when: {hold.release_condition}).",
+        )
+        return None
+    envelope = allow_advisory("PreToolUse", run_hold.held_reply(run_id, hold))
+    envelope["hookSpecificOutput"]["state"] = "held"
+    return envelope
 
 
 def _fresh_flag(tool_input: Mapping[str, Any]) -> bool:
@@ -747,9 +778,35 @@ def _default_emit(params: dict, repo_root: Path) -> dict:
     from coordinator_core.ops.dispatch_emit.op import FRESH_RUN_ID
 
     try:
-        return _emit_hoist_retry(params, repo_root)
+        result = _emit_hoist_retry(params, repo_root)
     finally:
         FRESH_RUN_ID.set(None)
+    run_id = result.get("run_id") if isinstance(result, dict) and result.get("ok", True) is not False else None
+    if isinstance(run_id, str) and run_id:
+        _record_emit_params(repo_root, params, run_id)
+    return result
+
+
+def _record_emit_params(repo_root: Path, params: dict, run_id: str) -> Optional[Path]:
+    """Spill the emit params of the minted `run_id` to `scratch/warp/defer-params-<hex>.json` (`preminted_run_id` names the run),
+    the file `dispatch.minted_run` recompose reads; None when it could not be written (never raises)."""
+    import json
+    import uuid
+
+    root = Path(os.path.abspath(repo_root))
+    try:
+        spill = root / "scratch" / "warp" / f"defer-params-{uuid.uuid4().hex[:12]}.json"
+        spill.parent.mkdir(parents=True, exist_ok=True)
+        spill.write_text(
+            json.dumps(
+                {**{k: v for k, v in params.items() if k != _DEFER_EMIT_KEY}, "preminted_run_id": run_id, "target_root": root.as_posix()},
+                default=str, ensure_ascii=True,
+            ),
+            encoding="utf-8", newline="\n",
+        )
+        return spill
+    except Exception:  # noqa: BLE001 - the emit already landed; an unrecorded run only refuses recompose
+        return None
 
 
 #: Sizing routes whose composed script is over the Workflow cap unhoisted, so their one attempt composes hoisted.
@@ -1006,6 +1063,24 @@ def _note_resume(run_id: str) -> None:
         call["resume"] = run_id
 
 
+def _note_leg(name: str, started: float) -> None:
+    """Appends `(name, elapsed ms)` to the running call's `legs`; a read outside `evaluate` records nothing."""
+    import time
+
+    call = _CALL.get()
+    if call is not None and isinstance(call.get("legs"), list):
+        call["legs"].append((name, int((time.monotonic() - started) * 1000)))
+
+
+def _legs_text(call: Optional[dict], top: int = 5) -> str:
+    """`name:ms,...` for the `top` longest legs of `call`, longest first; empty when none were recorded."""
+    legs = call.get("legs") if call else None
+    if not legs:
+        return ""
+    ranked = sorted(list(legs), key=lambda leg: leg[1], reverse=True)[:top]
+    return ",".join(f"{name}:{ms}" for name, ms in ranked)
+
+
 def _note_minted(run_id: Any) -> None:
     call = _CALL.get()
     if call is not None and isinstance(run_id, str) and run_id not in call["minted"]:
@@ -1093,10 +1168,11 @@ def _append_fail_open_line(cause: str, call: Optional[dict]) -> None:
         state.mkdir(parents=True, exist_ok=True)
         started = call.get("t0") if call else None
         elapsed = int((time.monotonic() - started) * 1000) if isinstance(started, float) else 0
+        legs = _legs_text(call)
         line = (
             f"ts={datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')} deadline_ms={int(_caller_budget_s() * _ANSWER_SHARE * 1000)} "
             f"elapsed_ms={elapsed} op=hooks.submit_engine_ask door_pid=- leg=evaluate leg_ms={elapsed} "
-            f"cause={cause[:160]}\n"
+            f"{'legs=' + legs + ' ' if legs else ''}cause={cause[:160]}\n"
         )
         append_line(state / "door-fail-open.log", line.encode("utf-8"))
     except Exception:
@@ -1135,19 +1211,17 @@ def _answer_overran(call: dict) -> dict:
         )
     resuming = call.get("resume")
     if resuming:
-        return _refuse(
-            f"The refire of run {resuming} outran the hook budget; the engine is reachable and "
-            "nothing was spooled. Re-submit once: it resumes the same run."
+        root = roots[0] if roots else None
+        cause = _overran_cause(call)
+        state, spooled = _write_leg(
+            "ask spool", lambda: _refire_fallback_spool(root, call.get("payload"), "reach-budget-no-run", cause),
+            join_s=_ENVELOPE_GRACE_S,
         )
-    premint = call.get("premint")
-    if premint is not None:  # nothing published under the chosen id: the deferred emit mints it
-        state, deferred = _write_leg("deferred script", lambda: _premint_deferred_envelope(*premint), join_s=_ENVELOPE_GRACE_S)
-        if state == "done":
-            return deferred
+        if state == "done" and spooled is not None:
+            return spooled
         return _refuse(
-            "The submission outran the hook budget and the deferred script write "
-            f"{'raised' if state == 'raised' else 'stalled'}, so the run may not start. "
-            f"Check the run state before re-submitting: a second submit may start a second run. {_minted_remedy([premint[2]])}"
+            f"The refire of run {resuming} outran the hook budget ({cause}) and nothing was spooled. "
+            "Check the run state before re-submitting: one resume launches the run once."
         )
     if _in_release():
         return _refuse("The submission outran the hook budget before any run was minted; nothing was taken. Re-submit once.")
@@ -1493,9 +1567,8 @@ def _minted_start_envelope(
 ) -> dict:
     """The allow for runs the submission minted before the hook answered, never a deny.
 
-    A lone run whose script is on disk is started directly; any other rides a deferred script that starts
-    each through `dispatch.minted_run`, whose failure names the op's start and abandon. The deny is the
-    last resort (no root, no run id, or a script that cannot be written) and names the op. When only some
+    A lone run whose script is on disk, or the one halted or reader-holding run of several, is started
+    directly; any other is refused naming `dispatch.minted_run`, which the EM runs to start or abandon it. When only some
     entries of a multi-ask were minted, every reply also names the unminted entries and their re-submit args."""
     ids = sorted(run_ids)
     tail = _unminted_tail(call if call is not None else _CALL.get(), ids)
@@ -1525,19 +1598,7 @@ def _minted_start_envelope(
             if direct is not None:
                 rest = [i for i in ids if i != holders[0]]
                 return _append_reason(direct, f" Run {holders[0]} holds its own stage reader, so it alone starts here. {_minted_remedy(rest)}{tail}")
-    script = _quick(lambda: _write_minted_start_script(root, ids), max(deadline, time.monotonic() + 0.05))
-    if script is None:
-        return _refuse(f"The submission outran the hook budget after minting run {', '.join(ids)}. {_minted_remedy(ids)}{tail}")
-    return _append_reason(_names_run(_allow_rewrite(
-        {"scriptPath": str(script)},
-        f"Submitted to the engine as run {', '.join(ids)}: its emit outran the hook budget after minting it, so a script "
-        f"starts it in the background through {_MINTED_OP}. Its completion notification is your one wake. "
-        "Do not re-submit. Do not poll or verify this run meanwhile; unrelated work proceeds. "
-        "A run that holds its own stage reader cannot run below that script: the script then returns start_handoff "
-        "with script_path and fire_args, and the one call that starts it is Workflow({scriptPath: script_path, "
-        "args: fire_args}), fire_args passed whole.",
-        f"Engine submission: minted run {', '.join(ids)}, deferred start {script.name}.",
-    ), ids), tail)
+    return _refuse(f"The submission outran the hook budget after minting run {', '.join(ids)}. {_minted_remedy(ids)}{tail}")
 
 
 def _sizing_cause(rel: str, by_run_id: Optional[str]) -> dict:
@@ -1703,8 +1764,12 @@ def _emit_within_budget(
     if bound is not None:
         join_s = min(join_s, bound.remaining_s())
     thread = threading.Thread(target=_in_scope(gated), daemon=True)
+    import time
+
+    joined_at = time.monotonic()
     thread.start()
     thread.join(join_s)
+    _note_leg("emit", joined_at)
     if thread.is_alive():
         minted = appeared() if scan else []
         if minted:
@@ -1746,15 +1811,10 @@ def _emit_within_budget(
 
 from coordinator_core.ops.dispatch_emit.deferred_emit_script import (  # noqa: E402,F401
     _CHAIN_FOLLOW_JS,
-    _DEFERRED_JS,
-    _DEFERRED_START_JS,
-    _EMIT_RELAY_JS,
+    _HALT_JS,
     _STAGE_LOOP_JS,
-    DEFERRED_BRIEF_INLINE_MAX,
     _chain_follow_values,
-    _spill_long_brief,
     _stage_loop_values,
-    write_deferred_script,
 )
 
 
@@ -1794,10 +1854,11 @@ def _spooled_text(spool_id: str) -> str:
     )
 
 
-def _spool_envelope(payload: Any, root: Optional[Path], reason: str) -> Optional[dict]:
+def _spool_envelope(payload: Any, root: Optional[Path], reason: str, lead: str = "") -> Optional[dict]:
     """Allow envelope for an ask written to the ask spool ("SPOOLED as <id>"), or None when it cannot be
     spooled (no payload or root, or an unwritable disk), so the caller keeps its own answer. No engine call.
-    An ask a pending entry already holds is not spooled again; the reply names that entry."""
+    An ask a pending entry already holds is not spooled again; the reply names that entry, and a held entry
+    (one carrying `typed_blockers`) is answered `QUEUED as <id> behind <blockers>`. `lead` opens the reply text."""
     import json
 
     from coordinator_core.ask_spool import record
@@ -1821,9 +1882,28 @@ def _spool_envelope(payload: Any, root: Optional[Path], reason: str) -> Optional
                 tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
                 reason=reason,
             )
+        blockers = _held_blockers(root, spool_id)
     except (OSError, ValueError):
         return None
-    return _spool_reply(root, spool_id, _spooled_text(spool_id), f"Engine submission: SPOOLED as {spool_id}.")
+    if blockers:
+        return _spool_reply(
+            root, spool_id, lead + _queued_text(spool_id, blockers), f"{lead}Engine submission: QUEUED as {spool_id}."
+        )
+    return _spool_reply(
+        root, spool_id, lead + _spooled_text(spool_id), f"{lead}Engine submission: SPOOLED as {spool_id}."
+    )
+
+
+def _held_blockers(root: Path, spool_id: str) -> list:
+    """The `typed_blockers` of pending entry `spool_id` when it is held, else []; an unreadable entry reads as not held."""
+    from coordinator_core.ask_spool import record
+
+    try:
+        header = record.read_entry(record.entry_path(str(root), spool_id))[0]
+    except (OSError, ValueError):
+        return []
+    blockers = header.get("typed_blockers") if isinstance(header, Mapping) else None
+    return [b for b in blockers if isinstance(b, Mapping) and b.get("ref")] if isinstance(blockers, list) else []
 
 
 def _spool_reply(root: Path, spool_id: str, text: str, reason: str) -> dict:
@@ -1941,93 +2021,12 @@ def _queue_behind(
     return envelope
 
 
-def _write_deferred_script(root: Path, params: dict) -> Path:
-    """The deferred script for `params`; the hook's call sites resolve this name so a test can replace it."""
-    script = write_deferred_script(root, params)
-    from coordinator_core.warp_fire import note_minted
-
-    sid = params.get("session_id")
-    note_minted(sid if isinstance(sid, str) else None, script.as_posix())
-    return script
-
-
-_MINTED_START_JS = r"""export const meta = { name: 'engine-ask-minted-start', description: 'Starts runs a submission minted before its hook answered' }
-const REPO_ROOT = __REPO_ROOT__;
-const RUN_IDS = __RUN_IDS__;
-const OP = __OP__;
-const START_SCHEMA = {
-  type: 'object',
-  required: ['ok', 'script_path'],
-  properties: {
-    ok: { type: 'boolean' }, script_path: { type: 'string' }, run_script: { type: ['string', 'null'] },
-    fire_args: { type: ['object', 'null'] }, refusal: { type: ['string', 'null'] },
-    status: { type: ['string', 'null'] }, retry_after: { type: ['number', 'null'] },
-  },
-};
-// Trap: a start that lands while the run's emit is still running answers status emit_pending with retry_after; re-ask within a bounded total wait instead of failing never-created or script-missing.
-const EMIT_WAIT_BUDGET_S = 120;
-const EMIT_WAIT_CAP_S = 30;
-const EMIT_WAIT_FALLBACK_S = 2;
-""" + _EMIT_RELAY_JS + _STAGE_LOOP_JS + r"""// A started run answering a chain hand-off is followed here (its chained run, its staged twin), never returned to the EM.
-async function _followChain(first, ASK_RUN_ID, ASK_SCRIPT_PATH) {
-""" + _CHAIN_FOLLOW_JS + r"""}
-const results = [];
-for (const rid of RUN_IDS) {
-  const params = JSON.stringify({ run_id: rid, action: 'start' });
-  let reply;
-  let waitedS = 0;
-  for (;;) {
-    reply = await agent(
-      __AUTHORITY__
-      + ' Run `' + INVOKE + ' --repo "' + REPO_ROOT + '" ' + OP + " '" + params + "'` once, with the command word exactly as written, and "
-      + 'return ok, script_path, run_script, fire_args and refusal from its JSON reply verbatim (omit run_script or fire_args when the reply has none); when the reply carries status or retry_after, return those verbatim too. When the command is denied or fails, '
-      + "return ok false, script_path as an empty string and the command's error text verbatim in refusal. "
-      + 'If you do not run the command for any reason, put that reason verbatim in refusal the same way.',
-      { label: 'minted-start', phase: 'start', agentType: 'coordinator:op-relay', model: 'haiku', effort: 'low', schema: START_SCHEMA },
-    );
-    if (!reply || reply.ok === true || reply.status !== 'emit_pending' || waitedS >= EMIT_WAIT_BUDGET_S) break;
-    const waitS = (typeof reply.retry_after === 'number' && reply.retry_after > 0) ? Math.min(reply.retry_after, EMIT_WAIT_CAP_S) : EMIT_WAIT_FALLBACK_S;
-    await new Promise((res) => setTimeout(res, waitS * 1000));
-    waitedS += waitS;
-  }
-  const ownBase = rid + RUN_SCRIPT_SUFFIX;
-  const _norm = (p) => (typeof p === 'string' && p !== '') ? _normPath(p) : '';
-  const sp = (reply && reply.ok === true) ? _norm(reply.script_path) : '';
-  const rs = (reply && reply.ok === true) ? _norm(reply.run_script) : '';
-  // Trap: the relay can mis-copy; the path started must be this run's own script. The op's start script for a reader-free run is a wrapper that calls workflow() itself, so this script starts the run script (run_script) through its own stage loop.
-  // A reader-holding staged twin of this run is also its own script.
-  const _own = (p) => { const b = p.split('/').pop(); return b === ownBase || (b.startsWith(rid + '.staged-') && b.endsWith(RUN_SCRIPT_SUFFIX)); };
-  const path = _own(sp) ? sp : (rs.split('/').pop() === ownBase ? rs : '');
-  if (path === '' && reply && typeof reply.refusal === 'string' && reply.refusal.startsWith('emit-failed:')) {
-    return { status: 'failed', run_id: rid, error: 'minted run ' + rid + ' did not start: ' + reply.refusal };
-  }
-  if (path === '') {
-    return {
-      status: 'failed', run_id: rid,
-      error: 'minted run ' + rid + ' did not start (' + ((reply && reply.refusal) || 'the op returned no run script') + '); start or abandon it with ' + OP + ' {"run_id":"' + rid + '","action":"start|abandon"}',
-    };
-  }
-  // Trap: a run script that holds its own workflow() stage reader (the op replies with fire_args) is refused at a second nesting level under this script, so it is handed back to be fired top-level.
-  if (reply.fire_args !== null && typeof reply.fire_args === 'object') {
-    results.push({
-      status: 'start_handoff', run_id: rid, script_path: path, fire_args: reply.fire_args,
-      note: 'run ' + rid + ' holds its own stage reader, which cannot run below this script; fire it top-level with Workflow({scriptPath: script_path, args: fire_args}); fire_args carries repoRoot and runToken, pass it whole',
-    });
-    continue;
-  }
-  const started = await _startLoop(path);
-  if (!started.ok) return { status: 'failed', run_id: rid, error: started.error };
-  results.push(await _followChain(started, rid, path));
-}
-return results.length === 1 ? results[0] : { started: results };
-"""
-
 # Starts one minted run's script through the stage loop, so a stage_pending return starts the staged twin.
 _DIRECT_START_JS = r"""export const meta = { name: 'engine-ask-direct-start', description: 'Starts a minted run through the stage loop' }
 const REPO_ROOT = __REPO_ROOT__;
 const RUN_ID = __RUN_ID__;
 const RUN_PATH = __RUN_PATH__;
-""" + _EMIT_RELAY_JS + _STAGE_LOOP_JS + r"""const ASK_RUN_ID = RUN_ID;
+""" + _HALT_JS + _STAGE_LOOP_JS + r"""const ASK_RUN_ID = RUN_ID;
 const ASK_SCRIPT_PATH = _normPath(RUN_PATH);
 const first = await _startLoop(ASK_SCRIPT_PATH);
 """ + _CHAIN_FOLLOW_JS
@@ -2044,25 +2043,6 @@ def _write_receipted_script(script: Path, body: str) -> Path:
     return script
 
 
-def _write_minted_start_script(root: Path, run_ids: Sequence[str]) -> Path:
-    """A script under `scratch/warp/` that starts each minted run through `dispatch.minted_run`."""
-    import json
-
-    from coordinator_core.ops.dispatch_emit.fan_launcher import _INVOKE, EMIT_RELAY_AUTHORITY
-
-    values = {
-        "__REPO_ROOT__": json.dumps(Path(root).as_posix()),
-        "__RUN_IDS__": json.dumps(list(run_ids)),
-        "__INVOKE__": json.dumps(_INVOKE),
-        "__OP__": json.dumps(_MINTED_OP),
-        "__AUTHORITY__": json.dumps(EMIT_RELAY_AUTHORITY),
-        **_stage_loop_values(),
-        **_chain_follow_values(),
-    }
-    script = root / "scratch" / "warp" / f"defer-{uuid.uuid4().hex[:12]}.workflow.mjs"
-    return _write_receipted_script(script, re.sub("|".join(values), lambda m: values[m.group(0)], _MINTED_START_JS))
-
-
 def write_direct_start_script(root: Path, run_id: str, script_path: str, fire_args: Optional[dict]) -> Path:
     """A script under `scratch/warp/` that starts one minted run's script with `fire_args` through the stage loop."""
     import json
@@ -2076,18 +2056,6 @@ def write_direct_start_script(root: Path, run_id: str, script_path: str, fire_ar
     }
     script = root / "scratch" / "warp" / f"defer-{uuid.uuid4().hex[:12]}.workflow.mjs"
     return _write_receipted_script(script, re.sub("|".join(values), lambda m: values[m.group(0)], _DIRECT_START_JS))
-
-
-def _premintable(params: dict, sizing_rel: Optional[str], asks: Optional[list], supersedes: Optional[str]) -> bool:
-    """A plain raw ask: no sizing, fan-out or supersession, whose emit has nothing to reserve or resume."""
-    return (
-        isinstance(params.get("ask"), str)
-        and sizing_rel is None
-        and asks is None
-        and not supersedes
-        and "reserved_run_id" not in params
-        and "ask_brief_file" not in params  # the emit reads the file; a missing one is refused before the run
-    )
 
 
 def _ask_digest(ask: str, brief: Optional[Mapping[str, Any]] = None) -> str:
@@ -2125,43 +2093,9 @@ def _unfired_holder(root: Path, ask: str, brief: Optional[Mapping[str, Any]] = N
     return None
 
 
-def _unlaunched_premint(
-    root: Path, ask: str, session_id: Optional[str], brief: Optional[Mapping[str, Any]] = None
-) -> Optional[str]:
-    """The newest premint marker of this session for this raw `ask` that no emit or launch ever reached (its
-    script path is still unwritten), else None; a failed read is None. Trap: a sibling PreToolUse hook that
-    denies the Workflow call leaves exactly this marker, and `_unfired_holder` skips it for want of a script."""
-    if not session_id:
-        return None
-
-    def _find() -> Optional[str]:
-        from coordinator_core import warp_live
-        from coordinator_core.ops.dispatch_emit import run_token
-        from coordinator_core.ops.dispatch_emit.op import _script_written
-
-        digest = _ask_digest(ask, brief)
-        held = [
-            r for r in run_token.held_records(root)
-            if isinstance(r.get("run_id"), str) and r.get("ask_sha256") == digest
-            and r.get("session_id") == session_id and not _script_written(root, r)
-        ]
-        dirs = warp_live._launch_dirs(None)
-        for record in sorted(held, key=lambda r: float(r.get("minted_at") or 0), reverse=True):
-            if warp_live._unfired(root, record, dirs):
-                return record["run_id"]
-        return None
-
-    try:
-        found = _bounded_call(("unlaunched-premint", str(root), session_id, _ask_digest(ask, brief)), _find)
-    except Exception:  # noqa: BLE001 - reuse is an optimisation: a read fault mints fresh
-        return None
-    return found if isinstance(found, str) else None
-
-
 def _folds_into(root: Path, ask: str, listed: bool = False, brief: Optional[Mapping[str, Any]] = None) -> Optional[str]:
     """The run id `dispatch.emit` folds a raw `ask` into (an unfired minted run or a live one holding the
-    same ask), else None; a stalled or failed read is None. Trap: a premint answers with a fresh id the
-    deferred emit then discards for this holder, so its `workflow.revise` hint names an unknown run.
+    same ask), else None; a stalled or failed read is None.
     `listed`: the refire-join already listed `run_for_ask` this submit (a live holder was denied there),
     so only the unfired-holder check runs and no second listing is made."""
     from coordinator_core.ops.dispatch_emit.op import _resend_holder
@@ -2171,126 +2105,25 @@ def _folds_into(root: Path, ask: str, listed: bool = False, brief: Optional[Mapp
 
     try:
         found = _bounded_call(("folds-into", str(root), _ask_digest(ask, brief), listed), _find)
-    except Exception:  # noqa: BLE001 - a guard that cannot run allows (the premint then proceeds as before)
+    except Exception:  # noqa: BLE001 - a guard that cannot run allows
         return None
     return found if isinstance(found, str) else None
 
 
-def _premint_marker(params: dict, root: Path, run_id: Optional[str] = None) -> dict:
-    """Mint the run id (`run_id` when the caller chose it first) and publish its run-token marker (the one
-    record write before the answer). A marker whose deferred script never runs is reaped by the token TTL."""
-    from coordinator_core.ops.dispatch_emit import run_token
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
-
-    run_id = run_id or run_token.new_ask_run_id()
-    raw = params.get("ask")
-    run_token.mint(
-        root, run_id, f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs",
-        session_id=params.get("session_id") or None, marker=True,
-        ask_sha256=_ask_digest(raw, params) if isinstance(raw, str) and raw.strip() else None,
-    )
-    if isinstance(raw, str) and raw.strip():
-        _write_ask_holder_pointer(root, raw, run_id, params)
-    return {"run_id": run_id}
-
-
-def _ask_holder_pointer(root: Path, ask: str, brief: Optional[Mapping[str, Any]] = None) -> Path:
-    """The one-file pointer a premint leaves for its ask, under the managed Temp dir (never the repo volume).
-    Its presence is the only thing that sends a later submission of the same ask to the refire-join listing."""
-    import hashlib
-
-    from coordinator_core import warp_live
-
-    key = hashlib.sha256(os.path.normcase(os.path.abspath(root)).encode("utf-8")).hexdigest()[:12]
-    return warp_live.managed_tempdir() / "ask-holders" / f"{key}-{_ask_digest(ask, brief)[:32]}"
-
-
-def _write_ask_holder_pointer(root: Path, ask: str, run_id: str, brief: Optional[Mapping[str, Any]] = None) -> None:
-    """Trap: only a premint writes a pointer, so a refire of an ask whose run came by another route skips the join;
-    a pointer is unlinked only by a refire that finds no holder, so none is reaped otherwise."""
-    try:
-        pointer = _ask_holder_pointer(root, ask, brief)
-        pointer.parent.mkdir(parents=True, exist_ok=True)
-        pointer.write_text(run_id, encoding="utf-8")
-    except OSError:
-        pass  # no pointer: a refire of this ask mints beside the run until its own emit joins
-
-
-def _reader_holder_start(root: Path, run_id: str) -> Optional[dict]:
-    """The `_direct_start` rewrite for `run_id` when its run script is already on disk and holds its own stage
-    reader, else None. One stat decides a run with no script, so a fresh premint reads nothing more."""
+def _overran_cause(call: dict) -> str:
+    """`warm call overran at <ms>ms (longest recorded leg: <leg>)`; a leg still in flight is not yet recorded."""
     import time
 
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
-
-    if not os.path.isfile(os.path.join(root, RUN_DIR_ROOT, f"{run_id}.workflow.mjs")):
-        return None
-    deadline = time.monotonic() + _ENVELOPE_GRACE_S / 2
-    if not _quick(lambda: _reader_holding_runs(root, [run_id]), deadline):
-        return None
-    return _direct_start(root, run_id, deadline)
+    legs = list(call.get("legs") or ())
+    started = call.get("t0")
+    ms = int((time.monotonic() - started) * 1000) if isinstance(started, float) else 0
+    leg = max(legs, key=lambda item: item[1])[0] if legs else "answer"
+    return f"warm call overran at {ms}ms (longest recorded leg: {leg})"
 
 
-def _premint_deferred_envelope(root: Path, params: dict, run_id: str) -> dict:
-    """The allow answer for a raw ask whose run id is minted: the emit (prompts, script, receipt) and the
-    run both start from a written script, so no bulk read or write precedes the answer. A run whose script
-    already holds its own `workflow()` reader starts here through `_direct_start`, never through a script
-    that hands it back."""
-    started = _reader_holder_start(root, run_id)
-    if started is not None:
-        return started
-    deferred = {**params, "preminted_run_id": run_id}
-    try:
-        script = _write_deferred_script(root, deferred)
-    except OSError:
-        try:
-            from coordinator_core.ops.dispatch_emit import run_token
-
-            run_token.discard(root, run_id)
-        except OSError:
-            pass
-        return _refuse("The submission could not be written to disk; no run was started. Re-submit once.")
-    envelope = rewrite_input(
-        "PreToolUse",
-        {"scriptPath": str(script)},
-        f"Submitted to the engine as run {run_id}: its emit runs inside the background run, which then starts. "
-        "Its completion notification is your one wake. Do not re-submit. Do not poll or "
-        f"verify this run meanwhile; unrelated work proceeds. {_revise_hint(run_id)}",
-    )
-    hso = envelope["hookSpecificOutput"]
-    hso["permissionDecision"] = "allow"
-    hso["permissionDecisionReason"] = f"Engine submission: run {run_id}, deferred emit {script.name}."
-    return _names_run(envelope, [run_id])
-
-
-def _deferred_envelope(root: Path, params: dict, over: _EmitOverran) -> dict:
-    """The taken submission for an emit that outran the hook budget with no run minted; a refusal
-    naming `over` when the script cannot be written."""
-    taken = _taken_as_deferred(root, params)
-    return taken if taken is not None else _refuse(over.message)
-
-
-def _taken_as_deferred(root: Path, params: dict) -> Optional[dict]:
-    """The allow envelope taking `params` as a deferred emit, or None when its script cannot be written.
-
-    The hook process ends when it answers, so the emit cannot finish on its daemon thread; a
-    written script re-runs `dispatch.emit` through an op-relay agent and starts what it emits."""
-    try:
-        script = _write_deferred_script(root, params)
-    except OSError:
-        return None
-    defer_id = script.name.split(".")[0]
-    envelope = rewrite_input(
-        "PreToolUse",
-        {"scriptPath": str(script)},
-        f"The emit outran the hook budget before minting a run, so the submission is taken as deferred emit {defer_id}: "
-        "its script emits the run and starts it in the background; the run id arrives with its completion notification, "
-        "your one wake. Do not re-submit. Do not poll or verify this run meanwhile; unrelated work proceeds.",
-    )
-    hso = envelope["hookSpecificOutput"]
-    hso["permissionDecision"] = "allow"
-    hso["permissionDecisionReason"] = f"Engine submission: deferred emit {script.name}."
-    return envelope
+def _refire_fallback_spool(root: Optional[Path], payload: Any, reason: str, cause: str) -> Optional[dict]:
+    """The spool answer for a refire whose cold fire could not be written: `SPOOLED (cold fire failed: <cause>)`."""
+    return _spool_envelope(payload, root, reason, lead=f"SPOOLED (cold fire failed: {cause}): ")
 
 
 def _budgeted_read(read: Callable[[float], Any]) -> Any:
@@ -2345,6 +2178,7 @@ def _bounded_call(key: Any, fn: Callable[[], Any], deadline_ms: Optional[float] 
     started = time.monotonic()
     finished = done.wait(wait / 1000.0)
     _charge(started)
+    _note_leg(str(key[0]) if isinstance(key, (tuple, list)) and key else str(key), started)
     if not finished:
         return STALLED
     ok, value = box[0]
@@ -2847,6 +2681,49 @@ def _stamp_refire_successor(root: Path, retired: Sequence[str], run_id: str) -> 
                 pass
 
 
+def _resumed_predecessor(root: Path, sizing_rel: Optional[str], run_id: str) -> Optional[str]:
+    """The newest older run of `sizing_rel` whose marker reads `resumed` (a revise re-armed it), else None; a
+    `resumed` marker is not retired by the mint, so the fresh `run_id` would otherwise link nothing to it.
+    Stamps `resumed_from` on `run_id` when its record lacks one. Best-effort: None on any read or write failure."""
+    if not sizing_rel or not run_id:
+        return None
+    from pathlib import PurePosixPath
+
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    try:
+        norm = halted_run._norm(sizing_rel)
+        prefix = f"warp-{PurePosixPath(norm).stem}-"
+        own_stamp = run_id[len(prefix):] if run_id.startswith(prefix) else None
+        base = Path(root) / RECORD_DIR_ROOT
+        with os.scandir(base) as it:
+            names = sorted(
+                (
+                    e.name for e in it
+                    if e.name != run_id and e.name.startswith(prefix) and e.is_dir()
+                    and halted_run._STAMP.fullmatch(e.name[len(prefix):])
+                    and (own_stamp is None or e.name[len(prefix):] < own_stamp)
+                ),
+                reverse=True,
+            )
+        for name in names:
+            marker = halted_run._read(base / name)
+            if marker is None:
+                continue
+            bound = marker.get("sizing_rel")
+            if marker.get("status") != halted_run.STATUS_RESUMED or not isinstance(bound, str) or halted_run._norm(bound) != norm:
+                return None  # the newest older run is not a re-armed predecessor
+            record = rl.read_run(rl.run_dir(root, run_id))
+            if record is not None and not record.get(rl.RESUMED_FROM_FIELD):
+                rl.start(root, run_id, resumed_from=name)
+            return name
+    except (OSError, ValueError, rl.LedgerRefused):
+        return None
+    return None
+
+
 def _restore_refused_refire(root: Path, retired: Sequence[str]) -> None:
     """Return each run this refire closed `superseded-by-refire` (no successor named) to its prior `halted` or
     `resumed` status, so a refused emit leaves the halted run resumable. Best-effort: a failure leaves the close."""
@@ -2905,16 +2782,23 @@ def _carry_lineage(root: Path, predecessor: str, run_id: str) -> str:
     )
 
 
-def _disclose_retired_predecessor(root: Path, envelope: dict, retired: Sequence[str], minted_ids: Sequence[str]) -> dict:
+def _disclose_retired_predecessor(
+    root: Path, envelope: dict, retired: Sequence[str], minted_ids: Sequence[str], sizing_rel: Optional[str] = None
+) -> dict:
     """`envelope`, the answer for a run minted past the emit budget, with the one halted run this submit
     retired named under `PREDECESSOR_RUN_KEY`, its successor stamped and its notes carried into the minted run.
 
     Only an allow that names exactly one minted run and exactly one retired run changes; a deny or a
     multi-run answer names no single predecessor and is returned as it came."""
     hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
-    if not retired or len(minted_ids) != 1 or not isinstance(hso, dict) or hso.get("permissionDecision") != "allow":
+    if len(minted_ids) != 1 or not isinstance(hso, dict) or hso.get("permissionDecision") != "allow":
         return envelope
     minted = str(minted_ids[0])
+    if not retired:
+        rearmed = _resumed_predecessor(root, sizing_rel, minted)
+        if not rearmed:
+            return envelope
+        retired = [rearmed]
     predecessors = [i for i in dict.fromkeys(retired) if i != minted]
     if len(predecessors) != 1:
         return envelope
@@ -2963,33 +2847,36 @@ def _fan_tail(root: Path, reply: Mapping[str, Any], started: Sequence[str], laun
 def _default_launch(root: Path, parent_id: str, children: Sequence[Any], session_id: Optional[str]) -> Path:
     from coordinator_core.ops.dispatch_emit.fan_launcher import LAUNCHER_CHILD_EMIT_PARAM, write_launcher
 
-    # Every child is a deferred-emit script: the launcher child runs `dispatch.emit` and starts the run, so the hook
-    # pays no per-child emit. A refusal inside that emit is named by the launcher as the child's `emit_refused`.
+    # The EM's own process emits each child here; the launcher only starts what the emit wrote. A refused emit
+    # is named by the launcher as the child's `emit_refused`.
     emitted: list = []
-    # The defer marker is hook-internal: it must reach neither the deferred script nor the launcher's per-child emit literal.
+    # The emit-deferral marker is hook-internal: it must not reach the emit or the launcher's per-child emit literal.
     clean: list = []
     for child in children:
         params = {**child.emit_params, LAUNCHER_CHILD_EMIT_PARAM: True}
         params.setdefault("session_id", session_id or "")
         params.pop(_DEFER_EMIT_KEY, False)
-        note = "Not emitted in the hook: the launcher child emits and starts it."
-        emitted.append(_deferred_child_reply(root, child, params, note))
+        emitted.append(_emit_child_reply(root, child, params))
         clean.append(dataclasses.replace(child, emit_params={k: v for k, v in child.emit_params.items() if k != _DEFER_EMIT_KEY}))
     return write_launcher(root, parent_id, clean, session_id, emitted)
 
 
-def _deferred_child_reply(root: Path, child: Any, params: dict, note: str) -> dict:
-    """The launcher's emitted reply for a child whose emit the hook did not finish: a deferred-emit script
-    that mints `child.run_id`; the error reply when the script cannot be written twice. A refused write is retried
-    once here, so the launcher bakes a refusal only after two failures and never re-emits in-launcher."""
+def _emit_child_reply(root: Path, child: Any, params: dict) -> dict:
+    """The launcher's emitted reply for one child: `dispatch.emit` run inline in this process, answering
+    `{path, run_id, fire_args}`, or `{error}` when the emit raised or named no script."""
     try:
-        script = _write_deferred_script(root, params)
-    except OSError:
-        try:
-            script = _write_deferred_script(root, params)
-        except OSError:
-            return {"error": note}
-    return {"path": script.relative_to(root).as_posix(), "run_id": child.run_id, "fire_args": {}, "deferred": note}
+        reply = _default_emit(params, root)
+    except Exception as exc:  # noqa: BLE001 - the launcher names the refusal as the child's emit_refused
+        return {"error": f"emit of {child.run_id} failed: {_cause(exc)}"}
+    path = reply.get("path") if isinstance(reply, dict) else None
+    if not isinstance(path, str) or not path:
+        return {"error": f"emit of {child.run_id} returned no script: {_no_run_detail(reply) if isinstance(reply, dict) else reply!r}"}
+    try:
+        path = Path(path).relative_to(root).as_posix()
+    except ValueError:
+        path = Path(path).as_posix()
+    fire_args = reply.get("fire_args")
+    return {"path": path, "run_id": reply.get("run_id") or child.run_id, "fire_args": fire_args if isinstance(fire_args, dict) else {}}
 
 
 def _default_fanout(params: dict, repo_root: Path) -> dict:
@@ -4343,7 +4230,7 @@ def _resume_route(
     A stored script whose fingerprint matches is the emit result. A missing, stale or stalled
     record spawns the detached recompose and answers a one-child launcher envelope. A halted-run
     lookup that finds nothing is (None, None): the plain emit follows. One that stalls takes the run id
-    from the halt-time hint (`hrr.read_hint`); with no hint the submission is deferred, and the deferred emit resolves the halted run off the hook."""
+    from the halt-time hint (`hrr.read_hint`); with no hint the submission is refused to be submitted again."""
     import time
 
     from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
@@ -4395,9 +4282,7 @@ def _resume_route(
         if halted_id is None:
             if named_ask_form:
                 return _refuse(f"The halted-run lookup for {named_id} outran its budget. Next: submit again."), None
-            # The deferred emit resolves the halted run off the hook path through the same lookup; when
-            # its script cannot be written the plain emit follows (None, None), never a refusal.
-            return _taken_as_deferred(root, params), None
+            return _refuse(f"The halted-run lookup of {sizing_rel} outran its budget. Next: submit again."), None
     if halted_id is None and reserved_run_id is not None:
         # A lookup-index miss must not hand a chained sizing to its parent's stale script: the
         # `warp-<stem>-*` listing (one scandir, no index) still names a halt the index lacks.
@@ -4413,7 +4298,7 @@ def _resume_route(
         except (OSError, ValueError):
             return None, None
         if halted_id is hrr.STALLED:
-            return _taken_as_deferred(root, params), None
+            return _refuse(f"The emitted-run lookup of {sizing_rel} outran its budget. Next: submit again."), None
         if isinstance(halted_id, str):
             if session_id:
                 foreign_repo = _adopt_unmarked_run(root, halted_id, session_id)
@@ -4429,7 +4314,7 @@ def _resume_route(
         except (OSError, ValueError):
             return None, None
         if halted_id is hrr.STALLED:
-            return _taken_as_deferred(root, params), None
+            return _refuse(f"The own-records lookup of {sizing_rel} outran its budget. Next: submit again."), None
     if not isinstance(halted_id, str):
         return None, None
     if named_ask_form and halted_id != named_id:
@@ -4438,6 +4323,9 @@ def _resume_route(
 
         if not _resumes(Path(root) / RECORD_DIR_ROOT, halted_id, named_id):
             return _refuse(f"Run {named_id} is not the halted run of its sizing ({halted_id} is). Next: name {halted_id}."), None
+    held_envelope = _held_gate(root, halted_id, payload.get("tool_input") or {}, session_id)
+    if held_envelope is not None:
+        return held_envelope, None
     rd = record_dir(root, halted_id)
     from coordinator_core.warm import live_runs
 
@@ -4729,7 +4617,7 @@ def evaluate(
             session = payload.get("session_id")
             call = {
                 "t0": time.monotonic() - _engine_wait_s(), "wall0": time.time(), "roots": [], "minted": [], "gate": WriteGate(), "gates": [],
-                "session": session if isinstance(session, str) and session else None, "payload": payload,
+                "legs": [], "session": session if isinstance(session, str) and session else None, "payload": payload,
             }
             released = _in_release()
             tail_deadline = None if released else call["t0"] + _caller_budget_s() * _TAIL_SHARE
@@ -4775,7 +4663,13 @@ def _evaluate(
     if not is_submission(payload):
         return no_advisory()
     if payload.get("agent_id"):
-        return deny("PreToolUse", "Only the EM submits an ask to the engine; return it in your report.")
+        from coordinator_core.session.engine_fire_caller import engine_fire_refusal
+
+        return deny(
+            "PreToolUse",
+            (engine_fire_refusal("engine_ask.submit", {}, payload) or "engine-fire-refused: only the EM submits an ask to the engine")
+            + " Return the ask in your report.",
+        )
 
     call_args = payload["tool_input"].get("args")
     if isinstance(call_args, dict):
@@ -5032,21 +4926,11 @@ def _evaluate(
         sizing_rel, reserved_run_id = first.slice_sizing, first.run_id
 
     if not sizing_rel and ask and asks is None:
-        pointer = (
-            _ask_holder_pointer(root, ask, brief)
-            if emit is None and _premintable({"ask": ask, **brief}, None, None, supersedes)
-            else None
-        )
-        held = None
-        ask_listed = False
-        if pointer is None or pointer.is_file():  # a premintable ask no premint holds has no run to join: no listing
-            ask_listed = True
-            with warp_live.listing_scope():
-                held = warp_live.run_for_ask(
-                    root, _ask_digest(ask, brief), session_id=session_id, transcript_path=transcript
-                )
-            if held is None and pointer is not None:
-                pointer.unlink(missing_ok=True)
+        ask_listed = True
+        with warp_live.listing_scope():
+            held = warp_live.run_for_ask(
+                root, _ask_digest(ask, brief), session_id=session_id, transcript_path=transcript
+            )
         if held is not None:
             held_state, held_run, held_sizing = held
             if held_state == "live":
@@ -5253,6 +5137,9 @@ def _evaluate(
         params["headless_runner"] = True
 
     result: Any = None
+    live_call = _CALL.get()
+    if live_call is not None:
+        live_call["params"] = params
     if sizing_rel and asks is None and "from_sizing" not in params:
         resume_envelope, result = _resume_route(
             root, sizing_rel, payload, params, session_id, launch,
@@ -5264,45 +5151,6 @@ def _evaluate(
         if named_ask_form and result is None and not _fresh_flag(payload["tool_input"]):
             return _refuse(f"Run {named_id} resolved no resumable run. Next: resume it with its `sizing`, or submit with `fresh: true`.")
     released = _in_release()
-    if (
-        result is None
-        and emit is None
-        and not released
-        and _premintable(params, sizing_rel, asks, supersedes)
-    ):
-        unlaunched = _unlaunched_premint(root, params["ask"], params.get("session_id") or None, params)
-        if unlaunched is not None:  # a resubmit after a sibling deny: the run minted then is the run, nothing new minted
-            _write_ask_holder_pointer(root, params["ask"], unlaunched, params)  # the refire-join dropped it for want of a holder
-            return _premint_deferred_envelope(root, params, unlaunched)
-    if (
-        result is None
-        and emit is None
-        and not released
-        and _premintable(params, sizing_rel, asks, supersedes)
-        and _folds_into(root, params["ask"], ask_listed, params) is None  # a fold answers inline, naming the run it folded into
-    ):
-        minted = None
-        from coordinator_core.ops.dispatch_emit import run_token as _rt
-
-        chosen = _rt.new_ask_run_id()
-        premint_call = _CALL.get()
-        if premint_call is not None:  # a slow preamble can reach the answer deadline first: it defers this id
-            premint_call["premint"] = (root, params, chosen)
-        try:
-            minted = _emit_within_budget(lambda p, r: _premint_marker(p, r, chosen), params, root, scan=False)
-        except _EmitOverran as over:
-            if over.stalled:  # the disk is stalled: a deferred script would stall on it too
-                return _refuse(over.message)
-            if over.minted:  # the marker published as the budget ran out: the chosen id is the run
-                _note_minted(chosen)
-            # Unminted overrun: the deferred emit adopts the chosen id and mints it in the background.
-            return _premint_deferred_envelope(root, params, chosen)
-        except (OSError, ValueError):  # no git dir to hold the marker: the inline emit hands the commit back to the EM
-            if premint_call is not None:  # the chosen id was never published: the inline emit mints its own
-                premint_call.pop("premint", None)
-        if minted is not None:
-            _note_minted(minted["run_id"])
-            return _premint_deferred_envelope(root, params, minted["run_id"])
     if result is None:
         try:
             result = _emit_within_budget(emit or _default_emit, params, root)
@@ -5319,8 +5167,15 @@ def _evaluate(
                         envelope,
                         f"The detached emit hand-off for {over.run_ids[0]} did not start (see {_LOG_REL}); the run may need `dispatch.minted_run` abandon or a resubmit.",
                     )
-                return _disclose_retired_predecessor(root, envelope, retired, over.run_ids)
-            return _refuse(over.message) if over.stalled or released else _deferred_envelope(root, params, over)
+                return _disclose_retired_predecessor(root, envelope, retired, over.run_ids, sizing_rel)
+            if over.stalled or released:
+                return _refuse(over.message)
+            live = _CALL.get()
+            refiring = (live.get("resume") if live is not None else None) or _resume_run_id(payload["tool_input"])
+            if refiring:
+                cause = _overran_cause(live) if live is not None else "warm emit overran"
+                return _refire_fallback_spool(root, payload, "reach-budget-no-run", cause) or _refuse(over.message)
+            return _refuse(over.message)
         except Exception as exc:  # the engine's refusal text is the whole message
             why = _unavailable(exc)
             live = _CALL.get()
@@ -5330,7 +5185,12 @@ def _evaluate(
             nothing_minted = not minted_ids  # trap: None (the scan stalled) is unknown, never "minted"; refusing here loses the ask
             if retired and nothing_minted:
                 _restore_refused_refire(root, retired)
-            spooled = _spool_envelope(payload, root, why) if why and nothing_minted else None
+            refiring = (live.get("resume") if live is not None else None) or _resume_run_id(payload["tool_input"])
+            if why == "dispatch-timeout" and nothing_minted and refiring:
+                cause = f"warm emit {_UNAVAILABLE_CODE} dispatch-timeout"
+                spooled = _refire_fallback_spool(root, payload, why, cause)
+            else:
+                spooled = _spool_envelope(payload, root, why) if why and nothing_minted else None
             if spooled is not None:
                 return spooled
             if isinstance(exc, PermissionError):
@@ -5374,6 +5234,10 @@ def _evaluate(
 
     if retired:
         _stamp_refire_successor(root, retired, str(run_id))
+    elif sizing_rel:
+        rearmed = _resumed_predecessor(root, sizing_rel, str(run_id))
+        if rearmed:
+            retired = [rearmed]
     carried_note = _carry_retired_revisions(root, retired, str(run_id)) if retired else ""
     marked = ""
     if supersedes:
@@ -5654,7 +5518,7 @@ def _handler(params: dict, repo_root=None) -> dict:
     submission = is_submission(payload)
     if submission and _denies(envelope):
         return _named_deny(envelope)  # a deny skips apply_guard_level: warn/off lowers it to a rewrite-less allow
-    resolved = apply_guard_level(GUARD_NAME, envelope)
+    resolved = apply_guard_level(GUARD_NAME, envelope, subagent=bool(payload.get("agent_id")))
     if not submission:
         return resolved or no_advisory()
     if not resolved:

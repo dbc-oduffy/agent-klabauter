@@ -48,7 +48,7 @@ def _sibling(root: Path, run_id: str, plan_rel: str, plan_text: str) -> None:
     (root / "state" / "sizings").mkdir(parents=True, exist_ok=True)
     (root / sizing_rel).write_text(f'plan: "{plan_rel}"\n', encoding="utf-8")
     (root / plan_rel).parent.mkdir(parents=True, exist_ok=True)
-    (root / plan_rel).write_text(plan_text, encoding="utf-8")
+    (root / plan_rel).write_bytes(plan_text.encode("utf-8"))  # LF on every OS: the spine locator reads LF fences
 
 
 def _spines(root: Path, run_ids: list, wanted: list) -> dict:
@@ -106,11 +106,11 @@ def test_identical_plan_bytes_at_two_paths_parse_once_and_survive_a_restat(tmp_p
     out = _spines(tmp_path, [RUN_A, RUN_B], [PATH])
     assert out[RUN_A] == out[RUN_B] == {PATH}
     assert len(calls) == 1
-    (tmp_path / PLAN).write_text(text, encoding="utf-8")  # same bytes, new stat: the blob sha is unchanged
+    (tmp_path / PLAN).write_bytes(text.encode("utf-8"))  # same bytes, new stat: the blob sha is unchanged
     run_dir_stat_cache.clear()
     _spines(tmp_path, [RUN_A], [PATH])
     assert len(calls) == 1
-    (tmp_path / PLAN).write_text(text + "\n<!-- x -->\n", encoding="utf-8")
+    (tmp_path / PLAN).write_bytes((text + "\n<!-- x -->\n").encode("utf-8"))
     _spines(tmp_path, [RUN_A], [PATH])
     assert len(calls) == 2
 
@@ -170,6 +170,49 @@ def test_a_sibling_with_the_offending_plan_shape_is_read_within_a_process_time_b
     assert spine == {PATH}
 
 
+def _count_yaml_loads(monkeypatch) -> list:
+    import yaml
+
+    calls: list = []
+    real = yaml.load
+    monkeypatch.setattr(yaml, "load", lambda *a, **k: calls.append(1) or real(*a, **k))
+    return calls
+
+
+def test_unrelated_siblings_cost_one_plan_read_and_one_yaml_load_each_however_many_rows(tmp_path: Path, monkeypatch) -> None:
+    run_ids = [f"ask-20261118T0000{n:02d}-{n:06x}" for n in range(30)]
+    for n, run_id in enumerate(run_ids):
+        rows = _row("C0", f"pkg/own{n}.py") + f"- id: C1\n  title: t\n  writes: [pkg/x{n}.py, pkg/y{n}.py]\n"
+        rows += "".join(_row(f"R{k}", f"pkg/r{n}_{k}.py") for k in range(8))
+        _sibling(tmp_path, run_id, f"docs/plans/p{n}.md", _plan(rows))
+    reads: list = []
+    real_read = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: reads.append(self.name) or real_read(self))
+    loads = _count_yaml_loads(monkeypatch)
+    spines = _spines(tmp_path, run_ids, [PATH])
+    assert all(spines[r] == set() for r in run_ids)
+    plan_reads = [n for n in reads if n.startswith("p") and n.endswith(".md")]
+    assert len(plan_reads) == len(run_ids)  # one read per plan, however many rows
+    assert len(loads) == len(run_ids)  # each sibling's sizing only: no plan row is loaded
+
+
+def test_unrelated_rows_that_are_not_plain_share_one_yaml_load_per_plan(tmp_path: Path, monkeypatch) -> None:
+    rows = "".join(f"- id: R{k}\n  writes: ['pkg/q{k}.py']\n" for k in range(8))
+    _sibling(tmp_path, RUN_A, PLAN, _plan(rows))
+    loads = _count_yaml_loads(monkeypatch)
+    assert _spines(tmp_path, [RUN_A], [PATH])[RUN_A] == set()
+    assert len(loads) == 2  # the sizing and one combined plan load
+
+
+def test_the_combined_fragment_load_still_raises_on_one_bad_writes_key_and_still_finds_a_touching_row(tmp_path: Path) -> None:
+    bad = _plan(_row("C0", "pkg/a.py") + _row("C1", "pkg/b.py") + "- id: C2\n  writes: {a: [unclosed\n")
+    _sibling(tmp_path, RUN_A, PLAN, bad)
+    assert isinstance(_spines(tmp_path, [RUN_A], [PATH])[RUN_A], Exception)
+    good = _plan(_row("C0", "pkg/a.py") + "- id: C1\n  writes:\n  - pkg/b.py\n" + _row("C2", PATH, "pkg/c.py"))
+    _sibling(tmp_path, RUN_B, "docs/plans/good.md", good)
+    assert _spines(tmp_path, [RUN_B], ["pkg/b.py", PATH])[RUN_B] == {"pkg/b.py", PATH, "pkg/c.py"}
+
+
 def test_the_gate_holds_a_sibling_whose_row_touches_the_landing_path_and_not_one_that_does_not(tmp_path: Path) -> None:
     import subprocess
 
@@ -192,3 +235,21 @@ def test_the_gate_holds_a_sibling_whose_row_touches_the_landing_path_and_not_one
     holds = peer_hunk_gate.co_declared_peer_holds(root, "ask-own", [PATH], [PATH])
     assert holds == [(PATH, hold)]
     assert peer_hunk_gate.co_declared_peer_holds(root, "ask-own", [OTHER], [OTHER]) == [(OTHER, free)]
+
+
+def _leg(name: str, secs: float, cpu_ms: float) -> dict:
+    return {"leg": name, "elapsed_secs": secs, "process_time_ms": cpu_ms, "child_cpu_ms": 0.0, "spawns": 0}
+
+
+def test_a_halt_names_the_costliest_span_of_a_recurring_leg_not_its_first() -> None:
+    from coordinator_core.ops.dispatch_emit import land_deadline
+
+    legs = [
+        _leg("peer_hunk_gate.sibling_spine", 0.002, 15.6),
+        _leg("peer_hunk_gate.sibling_spine", 0.003, 0.0),
+        _leg("peer_hunk_gate.sibling_spine", 3.296, 1500.0),
+        _leg("land_run.receipts", 0.021, 15.6),
+    ]
+    overrun = land_deadline.receipt_fields(land_deadline.LandDeadlineExceeded("clean_overlay_verify.reverify_on_mismatch", legs))["overrun"]
+    assert overrun["step"] == "peer_hunk_gate.sibling_spine"
+    assert overrun["measured_secs"] == 3.296  # the first span of the name measured 0.002s

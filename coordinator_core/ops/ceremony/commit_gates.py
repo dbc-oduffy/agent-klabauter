@@ -1726,15 +1726,124 @@ def _module_bindings(tree: ast.Module) -> Tuple[Set[str], bool]:
     return names, is_open
 
 
+def _module_parts(rel: str) -> Tuple[str, ...]:
+    """Dotted-module parts a repo-relative `.py` path is imported as."""
+    parts = rel[: -len(".py")].split("/")
+    return tuple(parts[:-1] if parts[-1] == "__init__" else parts)
+
+
+def _head_py_blobs(root: Union[str, Path]) -> Optional[Dict[str, str]]:
+    """`{path: blob sha}` of every `.py` file in HEAD's tree, one in-process tree walk; None when a tree is unreadable."""
+    from coordinator_core.git.git_state import _parse_tree_entries, head_tree_sha
+
+    try:
+        common = resolve_git_common_dir(Path(root))
+        tree = head_tree_sha(root)
+    except (OSError, ValueError):
+        return None
+    if tree is None:
+        return None
+    found: Dict[str, str] = {}
+    stack: List[Tuple[str, str]] = [("", tree)]
+    while stack:
+        prefix, sha = stack.pop()
+        obj = read_object(common, sha)
+        entries = _parse_tree_entries(obj[1]) if obj is not None and obj[0] == "tree" else None
+        if entries is None:
+            return None
+        for name, (mode, child) in entries.items():
+            rel = f"{prefix}/{name}" if prefix else name
+            if mode == 0o40000:
+                stack.append((rel, child))
+            elif name.endswith(".py") and mode in (0o100644, 0o100755):
+                found[rel] = child
+    return found
+
+
+def _removed_names_dangling(
+    worktree_root: Union[str, Path],
+    candidates: Sequence[str],
+    landed_bindings: Callable[[str], Optional[Tuple[Set[str], bool]]],
+    is_submodule: Callable[[Sequence[str], str], bool],
+    report: Callable[[str], None],
+) -> Optional[str]:
+    """Report each landed-tree `.py` outside `candidates` that imports a name a changed module drops at HEAD.
+
+    Names bound at HEAD (`_module_bindings`) but absent from the landed bytes are removed; the importers are
+    found by one in-process walk of HEAD's tree (unchanged files equal HEAD). Returns a diagnostic when the
+    check could not decide (unreadable tree), else None. Spawns nothing."""
+    try:
+        head = head_blobs(worktree_root, list(candidates))
+        common = resolve_git_common_dir(Path(worktree_root)) if head else None
+    except (OSError, ValueError):
+        return None
+    removed: Dict[Tuple[str, ...], Tuple[str, Set[str]]] = {}
+    for rel, (_mode, sha) in head.items():
+        landed = landed_bindings(rel)
+        if landed is None or landed[1]:
+            continue
+        obj = read_object(common, sha)
+        if obj is None or obj[0] != "blob":
+            continue
+        try:
+            before, _open = _module_bindings(ast.parse(obj[1]))
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        gone = before - landed[0]
+        if gone:
+            removed[_module_parts(rel)] = (rel, gone)
+    if not removed:
+        return None
+    blobs = _head_py_blobs(worktree_root)
+    if blobs is None:
+        return "import_closure_gate: HEAD's tree was unreadable; names removed by this commit were not checked against unchanged importers"
+    skip = set(candidates)
+    needles = {n.encode("utf-8") for _rel, names in removed.values() for n in names}
+    for importer, sha in sorted(blobs.items()):
+        if importer in skip:
+            continue
+        obj = read_object(common, sha)
+        if obj is None or obj[0] != "blob" or b"import" not in obj[1] or not any(n in obj[1] for n in needles):
+            continue
+        try:
+            tree = ast.parse(obj[1])
+        except (SyntaxError, ValueError, RecursionError):
+            continue
+        pkg = importer.split("/")[:-1]
+        for node in _unguarded_imports(tree):
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            if node.level:
+                keep = len(pkg) - (node.level - 1)
+                if keep < 0:
+                    continue
+                parts = pkg[:keep] + (node.module.split(".") if node.module else [])
+            else:
+                parts = node.module.split(".") if node.module else []
+            hit = removed.get(tuple(parts))
+            if hit is None:
+                continue
+            target, names = hit
+            for alias in node.names:
+                if alias.name in names and not is_submodule(parts, alias.name):
+                    report(f"{importer}:{node.lineno}: `from {'.'.join(parts)} import {alias.name}` -- "
+                           f"`{alias.name}` is removed from {target} by this commit while {importer} outside "
+                           f"the commit still imports it; keep it there or land the importer's update with it")
+    return None
+
+
 def import_closure_gate(
     worktree_root: Union[str, Path],
     gate_paths: Sequence[str],
     read_source: Callable[[str], Optional[bytes]],
 ) -> GateOutcome:
-    """Refuse a changed `.py` whose intra-repo `import` / `from x import y` does not resolve in the landed tree.
+    """Refuse a changed `.py` whose intra-repo `import` / `from x import y` does not resolve in the landed tree,
+    and a changed `.py` that drops a top-level name a landed-tree `.py` outside the commit still imports.
 
     Not covered: keyword arguments, dynamic imports, attribute access, third-party modules,
-    `except ImportError`-guarded imports, unchanged importers; dynamically provided names pass.
+    `except ImportError`-guarded imports, importers outside the commit that import the module itself
+    (`import pkg.x`), a deleted module's importers; dynamically provided names pass. An unreadable HEAD tree
+    passes with a diagnostic.
     """
     candidates = [p for p in gate_paths if p.endswith(".py")]
     if not candidates:
@@ -1844,8 +1953,9 @@ def import_closure_gate(
                     continue
             check_from(rel, node.lineno, parts, [a.name for a in node.names])
 
+    undecided = _removed_names_dangling(worktree_root, candidates, bindings_of, is_submodule, report)
     if not diagnostics:
-        return GateOutcome(passed=True, skipped=False, diagnostics=[])
+        return GateOutcome(passed=True, skipped=False, diagnostics=[undecided] if undecided else [])
     return GateOutcome(passed=False, skipped=False, diagnostics=diagnostics)
 
 

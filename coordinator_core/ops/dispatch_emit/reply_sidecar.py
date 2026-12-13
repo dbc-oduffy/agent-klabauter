@@ -81,6 +81,15 @@ STAGE_REPLY_SCHEMA = {
         "family_routes": {"type": "object", "additionalProperties": {"type": "string"}},
         "warnings": {"type": "array", "items": {"type": "string"}},
         "interpreter_pin_defect": {"type": "string"},
+        # Every other top-level key _run_ask_stage returns; pinned by test_stage_reply_schema_names_every_key_run_ask_stage_returns.
+        "research_belt": {"type": "object"},
+        "materialised": {"type": "integer", "minimum": 0},
+        "park_source": {"type": "object"},
+        "joint_land": {"type": "object"},
+        "applied": {"type": "array", "items": {"type": "string"}},
+        "owed_memo_rows": {"type": "array", "items": {"type": "object"}},
+        "gated_rows": {"type": "array", "items": {"type": "object"}},
+        "criterion_blocking_drops": {"type": "array", "items": {"type": "object"}},
     },
 }
 

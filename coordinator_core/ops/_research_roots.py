@@ -1,7 +1,8 @@
 """_research_roots -- per-repo declaration of the research working root and permanent roots.
 
-Reads ``.coordinator/research-roots.json``. Stdlib only. ``permanent_root`` is an object with one
-root per audience (``client``, ``internal``). Every root is a repo-relative POSIX path
+Reads ``.coordinator/research-roots.json``. Stdlib only. ``permanent_root`` is either a string
+(one root serving every audience) or an object with one root per audience (``client``,
+``internal``). Every root is a repo-relative POSIX path
 checked with the same rules as ``_research_trail._check_rel``.
 """
 from __future__ import annotations
@@ -70,10 +71,11 @@ def _check_root(value: object, key: str) -> str:
 def resolve(worktree: Path) -> Roots:
     """Roots declared in ``worktree``'s ``.coordinator/research-roots.json``.
 
-    ``permanent_root`` is an object ``{client, internal}``; a missing file or key leaves that
-    audience undeclared (``Roots.permanent_for`` refuses it). Raises ``ResearchRootsError`` for an
-    unreadable or non-object file, a string or other non-object ``permanent_root``, an unknown
-    audience key, an unsafe root, a working_root other than ``docs/research`` (the layout and trail
+    ``permanent_root`` is a non-empty string (the root for every audience) or an object
+    ``{client, internal}`` (per audience); a missing file or key leaves that audience undeclared
+    (``Roots.permanent_for`` refuses it). Raises ``ResearchRootsError`` for an
+    unreadable or non-object file, an empty string or other non-string non-object ``permanent_root``,
+    an unknown audience key, an unsafe root, a working_root other than ``docs/research`` (the layout and trail
     locator hard-code it), or a permanent root strictly under working_root. A permanent root equal
     to working_root is allowed.
     """
@@ -91,11 +93,21 @@ def resolve(worktree: Path) -> Roots:
         raise ResearchRootsError(
             "working_root", f"only {SUPPORTED_WORKING_ROOT!r} is supported, got {working!r}"
         )
-    permanent = _undeclared()
+    permanent: dict[str, Optional[str]] = _undeclared()
     declared = data.get("permanent_root")
-    if declared is not None:
+    if isinstance(declared, str):
+        root = _check_root(declared, "permanent_root")
+        if root.startswith(working + "/"):
+            raise ResearchRootsError(
+                "permanent_root", f"must not sit under working_root {working!r}: {root!r}"
+            )
+        for audience in AUDIENCES:
+            permanent[audience] = root
+    elif declared is not None:
         if not isinstance(declared, dict):
-            raise ResearchRootsError("permanent_root", "must be an object {client, internal}")
+            raise ResearchRootsError(
+                "permanent_root", "must be a non-empty string or an object {client, internal}"
+            )
         for audience, value in declared.items():
             if audience not in AUDIENCES:
                 raise ResearchRootsError(

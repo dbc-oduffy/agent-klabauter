@@ -5081,3 +5081,82 @@ def test_not_handed_recognises_current_and_older_peer_refusal_prefixes(reply):
 @pytest.mark.parametrize("reply", ["ok", "", None, "[unimatrix-peer-agy] handed off", "queued item stranded"])
 def test_not_handed_does_not_claim_an_ordinary_reply(reply):
     assert not pr.not_handed(reply)
+
+
+@portable
+@pytest.mark.parametrize("reply", [{"queue_full": True, "depth": 100},
+                                   "[unimatrix-peer-codex] not handed off: queue-full (100)"])
+def test_queue_full_reply_is_a_refusal_with_state_depth_and_fallback(reply):
+    assert pr._native_receipt("codex-a", reply) == {
+        "ok": False, "error": "not handed off: queue-full (100)", "state": "queue-full", "depth": 100,
+        "fallback": "unimatrix-inbox memo to codex-a"}
+
+
+@portable
+@pytest.mark.parametrize("reply", [{"queued": True, "msg_id": "m1"}, "not handed off: stale", {"queue_full": False}])
+def test_non_queue_full_reply_keeps_its_receipt(reply):
+    assert pr._queue_full_depth(reply) is None
+    assert "state" not in pr._native_receipt("codex-a", reply)
+
+
+def _queue_full_codex(monkeypatch, states, enqueue=None):
+    seen = []
+
+    async def ready(endpoint, daemon, candidates, owns):
+        seen.append(dict(candidates))
+        return set(candidates)
+
+    fake = types.SimpleNamespace(
+        queue_full_state=lambda thread: states.get(thread), daemon_ready_names=ready, _QUEUE_FULL=states,
+        daemon_enqueue=enqueue, CONTROL_SOCKET="control.sock", QueueFull=type("QueueFull", (RuntimeError,), {}))
+    real = pr._sibling
+    monkeypatch.setattr(pr, "_sibling", lambda f, m, *a, **k: fake if m == "unimatrix_peer_codex" else real(f, m))
+    return fake, seen
+
+
+def _daemon_peer_router(tmp_path, monkeypatch):
+    r = _late_router(tmp_path, monkeypatch)
+    r.peers["codex-a"] = dict(name="codex-a", vendor="codex", target=THR_HELD, address_version=1)
+    r.dead_holders.add("codex-a")
+    r.locks["codex-a"] = asyncio.Lock()
+    r._daemon_binding = lambda p: "daemon-1"
+    monkeypatch.setattr(pr, "codex_is_sendable_root", lambda row: True)
+    monkeypatch.setattr(pr, "_liveness", lambda: types.SimpleNamespace(
+        codex_terminal_snapshot=lambda: [(1, "codex-a · x")], codex_terminal_owns_listener=lambda *a: True))
+    return r
+
+
+@portable
+@pytest.mark.parametrize("full", [True, False])
+def test_queue_full_thread_is_not_advertised_ready_but_carries_depth(tmp_path, monkeypatch, full):
+    async def go():
+        states = {THR_HELD: {"state": "queue-full", "depth": 100, "at": 0}} if full else {}
+        _, seen = _queue_full_codex(monkeypatch, states)
+        r = _daemon_peer_router(tmp_path, monkeypatch)
+        ready = await r._daemon_list_ready()
+        assert ready == (set() if full else {"codex-a"})
+        assert r.daemon_queue_full == ({"codex-a": 100} if full else {})
+        assert seen == [{} if full else {"codex-a": THR_HELD}]
+        row = r._queue_full_pending("codex-a", {"pending": 0})
+        assert row == ({"pending": 100, "state": "queue-full"} if full else {"pending": 0})
+
+    run(go())
+
+
+@portable
+def test_turn_surfaces_queue_full_without_retry(tmp_path, monkeypatch):
+    async def go():
+        calls = []
+        fake, _ = _queue_full_codex(monkeypatch, {})
+
+        async def enqueue(*args):
+            calls.append(args)
+            raise fake.QueueFull()
+
+        fake.daemon_enqueue = enqueue
+        fake.QueueFull.cap = 100
+        r = _daemon_peer_router(tmp_path, monkeypatch)
+        reply = await r.turn("codex-a", "hello", daemon_address=True)
+        assert reply == {"queue_full": True, "depth": 100} and len(calls) == 1
+
+    run(go())

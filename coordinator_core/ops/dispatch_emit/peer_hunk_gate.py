@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import re
 from collections import OrderedDict
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -88,7 +89,7 @@ def _spine_body(text: str, plan_rel: str) -> Optional[str]:
     """The plan-tasks block body of `text`; None when absent; raises when malformed."""
     from coordinator_core.frontmatter.body_blocks import LocateStatus, locate_fenced_block
 
-    located = locate_fenced_block(text)
+    located = locate_fenced_block(text.replace("\r\n", "\n"))  # the locator reads a CRLF fence as absent
     if located.status is LocateStatus.ABSENT:
         return None
     if located.status is not LocateStatus.LOCATED:
@@ -121,6 +122,28 @@ def _writes_fragment(row_lines: list) -> str:
     return "\n".join(out)
 
 
+_PLAIN_TOKEN = r"[A-Za-z0-9_./-]+"
+_PLAIN_WRITES = re.compile(
+    rf"writes:(?:[ \t]*\[[ \t]*(?:{_PLAIN_TOKEN}(?:[ \t]*,[ \t]*{_PLAIN_TOKEN})*)?[ \t]*\]"
+    rf"|(?:[ \t]*\n[ \t]*- {_PLAIN_TOKEN}[ \t]*)*)[ \t\n]*\Z"
+)
+
+
+def _plain_writes(fragment: str) -> bool:
+    """True when a `writes:` fragment is only plain path tokens (a block list or an inline list): it
+    always parses, so a row whose text names no wanted path needs no YAML load to be known to claim none."""
+    return _PLAIN_WRITES.match(fragment) is not None
+
+
+def _fragment_rows(fragments: list) -> str:
+    """One `- id:` row list carrying each `writes:` fragment as its row's only other key, so every
+    fragment of a plan is loaded by one YAML call. A fragment that does not parse fails the whole load."""
+    return "\n".join(
+        f"- id: r{i}\n" + "\n".join("  " + ln if ln else ln for ln in fragment.split("\n"))
+        for i, fragment in enumerate(fragments)
+    )
+
+
 def _rows_touching(body: str, wanted: frozenset) -> set:
     """`writes` of the spine rows whose `writes` name a `wanted` path. A top-level `- ` row is sliced
     from the block text; a row whose text mentions a wanted path (backslashes read as `/`) is parsed
@@ -136,14 +159,22 @@ def _rows_touching(body: str, wanted: frozenset) -> set:
     out: set = set()
     if first.startswith("- ") or first == "-":
         starts = [i for i, ln in enumerate(lines) if ln.startswith("- ") or ln == "-"]
+        fragments: list = []
         for a, b in zip(starts, starts[1:] + [len(lines)]):
             row_lines = lines[a:b]
             chunk = "\n".join(row_lines)
             if any(w in chunk.replace("\\", "/") for w in wanted):
                 rows = yaml.load(chunk, Loader=loader) or []
+                for row in rows if isinstance(rows, list) else []:
+                    writes = _row_writes(row)
+                    if writes & wanted:
+                        out |= writes
             else:
                 fragment = _writes_fragment(row_lines)
-                rows = [yaml.load(fragment, Loader=loader)] if fragment else []
+                if fragment and not _plain_writes(fragment):
+                    fragments.append(fragment)
+        if fragments:
+            rows = yaml.load(_fragment_rows(fragments), Loader=loader) or []
             for row in rows if isinstance(rows, list) else []:
                 writes = _row_writes(row)
                 if writes & wanted:
@@ -163,8 +194,12 @@ def _plan_rows_touching(root: Path, plan_rel: str, wanted: frozenset) -> set:
     state, else in a bounded process-wide table."""
     from coordinator_core.ops.dispatch_emit import halted_hold_release, run_dir_stat_cache
 
+    read: list = []  # the bytes the blob sha was computed from, so a cold plan is read once
+
     def _blob_of(p: str) -> str:
-        return _git_blob_sha(Path(p).read_bytes())
+        data = Path(p).read_bytes()
+        read.append(data)
+        return _git_blob_sha(data)
 
     path = root / plan_rel
     try:
@@ -176,7 +211,8 @@ def _plan_rows_touching(root: Path, plan_rel: str, wanted: frozenset) -> set:
     key = (blob, wanted)
     if key not in memo:
         try:
-            body = _spine_body(path.read_bytes().decode("utf-8"), plan_rel)
+            data = read[0] if read else path.read_bytes()
+            body = _spine_body(data.decode("utf-8"), plan_rel)
             value: object = set() if body is None else _rows_touching(body, wanted)
         except OSError:
             raise  # a transient read failure must not be remembered
@@ -367,17 +403,19 @@ def _co_declared_peer_holds(
                     spine_runs.append(run_id)
                 elif paths and not prefixes and not _unreadable:
                     _index_live_sibling(root, run_id, paths)
-            land_deadline.check("peer_hunk_gate.sibling_spine")
-            spines = _sibling_spines(root, spine_runs)
-            for run_id in spine_runs:
-                spine = spines[run_id]
-                if isinstance(spine, Exception):  # this sibling's spine unknown: it holds every wanted path
+            if spine_runs:  # no spine to read: the check would only name this leg for time spent before it
+                land_deadline.check("peer_hunk_gate.sibling_spine")
+                spines = _sibling_spines(root, spine_runs)
+                for run_id in spine_runs:
+                    spine = spines[run_id]
+                    if isinstance(spine, Exception):  # this sibling's spine unknown: it holds every wanted path
+                        for path in wanted:
+                            claims.setdefault(path, run_id)
+                        continue
                     for path in wanted:
-                        claims.setdefault(path, run_id)
-                    continue
-                for path in wanted:
-                    if path in spine:
-                        claims.setdefault(path, run_id)
+                        if path in spine:
+                            claims.setdefault(path, run_id)
+                land_deadline.mark("peer_hunk_gate.holds_resolve")  # ends the sibling_spine leg at the last spine read
             holders = {p: [r] for p, r in claims.items()}
             if holders:
                 for run_id in unlanded:

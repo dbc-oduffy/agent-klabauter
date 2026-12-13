@@ -73,6 +73,14 @@ _PATTERN_FROM_OPT = {
     "fd": frozenset(),
 }
 _FIND_LEADING_OPTS = frozenset({"-H", "-L", "-P", "-E", "-X", "-x", "-s", "-d", "-f"})
+_RG_NO_PATTERN_MODES = frozenset({"--files", "--type-list"})
+
+
+def _rg_paths(pos: List[str], seen: List[str]) -> List[str]:
+    """rg search paths: every positional when a pattern option or a no-pattern mode (`--files`) is present."""
+    if any(o in _PATTERN_FROM_OPT["rg"] or o in _RG_NO_PATTERN_MODES for o in seen):
+        return pos
+    return pos[1:]
 
 
 def _is_root(tok: str) -> bool:
@@ -140,6 +148,8 @@ def _search_roots(head: str, args: List[str]) -> List[str]:
         if not recursive:
             return []
     has_pat_opt = any(o in _PATTERN_FROM_OPT[name] for o in seen)
+    if name == "rg":
+        return _rg_paths(pos, seen)
     if name == "fd":
         paths = pos[1:] if pos else []
         for i, a in enumerate(args):
@@ -218,8 +228,7 @@ def _huge_scan_targets(head: str, args: List[str]) -> Optional[List[str]]:
         return rec
     if token_matches_binary(head, "rg"):
         pos, seen = _positionals(args, _RG_VALUE_OPTS)
-        paths = pos if any(o in _PATTERN_FROM_OPT["rg"] for o in seen) else pos[1:]
-        return paths or ["."]
+        return _rg_paths(pos, seen) or ["."]
     if token_matches_binary(head, "find"):
         if not any(a in ("-exec", "-execdir", "-ok", "-okdir") for a in args):
             return None
@@ -285,9 +294,13 @@ def _repo_root_walk_reason(toks: List[str], target: str, path: str, eff: Optiona
     from coordinator_core.guard_messages.alternative_record import AdaptableOffer
 
     names = ", ".join(uncovered)
+    if token_matches_binary(toks[0], "rg"):
+        exclude_hint = "add " + " ".join(f"-g '!{n}'" for n in uncovered)
+    else:
+        exclude_hint = "add --exclude-dir for " + names
     return _record(
         f"BLOCKED: `{toks[0]}` over repo root {target} walks {names}; --include narrows the files read, not the tree walked.",
-        " Use project_semantic_search or project-rag, scan a source subdir, or add --exclude-dir for " + names + ".",
+        " Use project_semantic_search or project-rag, scan a source subdir, or " + exclude_hint + ".",
         AdaptableOffer(template="scan a source subdir, or exclude the heavy trees", what_to_adapt="the subdir or exclude list"),
     )
 
@@ -296,7 +309,9 @@ def _reads_piped_stdin(toks: List[str]) -> bool:
     """True for an rg/grep with no path operand: behind a pipe it reads stdin and walks nothing."""
     if token_matches_binary(toks[0], "rg"):
         pos, seen = _positionals(toks[1:], _RG_VALUE_OPTS)
-        return not (pos if any(o in _PATTERN_FROM_OPT["rg"] for o in seen) else pos[1:])
+        if "--files" in seen:
+            return False
+        return not _rg_paths(pos, seen)
     if any(token_matches_binary(toks[0], g) for g in ("grep", "egrep", "fgrep")):
         pos, seen = _positionals(toks[1:], _GREP_VALUE_OPTS)
         return not (pos if any(o in _PATTERN_FROM_OPT["grep"] for o in seen) else pos[1:])

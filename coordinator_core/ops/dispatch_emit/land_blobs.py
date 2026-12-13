@@ -7,7 +7,9 @@ their modules.
 
 Invariant: a declared path whose check-in blob is not in the run's own recorded set (`kept.json`), and a
 modified path with no own record that carries a hunk another run recorded, refuses the whole landing
-(`FOREIGN_HUNK`) before any object is written.
+(`FOREIGN_HUNK`) before any object is written. A declared path already dirty against HEAD at the run's stage-time
+write baseline lands only HEAD plus the run's journaled edits and the edits its `kept.json` `adopted` list names
+(`{path, old, new, run}`); with none that replays it refuses (`FOREIGN_HUNK`), whatever `kept.json` recorded.
 Trap: `kept.json` blobs are RAW bytes and the staged blob is check-in form; the two are compared only after
 lifting the recorded blob through `kept_work.checkin_form`.
 """
@@ -217,14 +219,16 @@ def _live_sibling_holders(root: Path, run_id: str, rels) -> dict:
         return {}
 
 
-def _own_image(root: Path, common: Path, run_id: str, rel: str, head_entry, data: bytes) -> Optional[bytes]:
-    """HEAD's `rel` plus only `run_id`'s journaled edits that the worktree `data` still holds, in the form of
-    `data`; None when the run journaled nothing for `rel` or the edits do not replay onto HEAD."""
+def _own_image(root: Path, common: Path, run_id: str, rel: str, head_entry, data: bytes,
+               adopted: tuple = ()) -> Optional[bytes]:
+    """HEAD's `rel` plus only `run_id`'s journaled edits (and the `adopted` edits its kept record names) that
+    the worktree `data` still holds, in the form of `data`; None when the run journaled nothing for `rel` or
+    the edits do not replay onto HEAD."""
     from coordinator_core.git.git_objects import read_object
     from coordinator_core.ops.dispatch_emit import own_edit_journal
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
-    entries = own_edit_journal.entries(record_dir(root, run_id)).get(rel)
+    entries = [*own_edit_journal.entries(record_dir(root, run_id)).get(rel, ()), *adopted]
     if not entries:
         return None
     head = None
@@ -265,6 +269,70 @@ def _own_hunks_only(root: Path, common: Path, run_id: str, staged: dict, recorde
         elif image != data:
             rows[rel] = (name, d, image, _sha(image), st, head_entry)
     return rows, refused
+
+
+def _stage_baseline(run_dir: Path) -> Optional[dict]:
+    """`{path: blob sha or None}` the run's `manifest.json` froze at stage; None when absent or unreadable."""
+    try:
+        data = json.loads((run_dir / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    base = data.get("write_baseline") if isinstance(data, dict) else None
+    if not isinstance(base, dict) or not base:
+        return None
+    return {rl._norm(p): v for p, v in base.items() if isinstance(p, str)}
+
+
+def _adopted_edits(run_dir: Path) -> dict:
+    """`{path: [edit entry]}` from `chunks.<id>.adopted` of `kept.json`: edits the run explicitly adopts from
+    another run, each `{path, old, new, run}` (`kind` defaults to `edit`)."""
+    try:
+        with open(run_dir / "kept.json", "rb") as handle:
+            kept = json.loads(handle.read())
+    except (OSError, ValueError):
+        return {}
+    out: dict = {}
+    for chunk in (kept.get("chunks") or {}).values() if isinstance(kept, dict) else ():
+        for item in (chunk or {}).get("adopted") or ():
+            if isinstance(item, dict) and isinstance(item.get("path"), str) and isinstance(item.get("new"), str):
+                entry = {"kind": "edit", "old": "", **item}
+                if isinstance(entry.get("old"), str):
+                    out.setdefault(rl._norm(item["path"]), []).append(entry)
+    return out
+
+
+def _baseline_swept(root: Path, common: Path, run_id: str, staged: dict, skip: set) -> tuple:
+    """`(rows, refused, adopted_from, baselined)` for staged paths already dirty against HEAD at the run's
+    write baseline: the hunks present there are another run's, so the row is re-cut to HEAD plus only the
+    run's journaled and adopted edits, and a path with no such edit that replays is refused. `baselined` is
+    False when the run froze no write baseline (today's behaviour, reported as a diagnostic)."""
+    from coordinator_core.ops.dispatch_emit import write_baseline as wb
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    run_dir = record_dir(root, run_id)
+    baseline = _stage_baseline(run_dir)
+    if baseline is None:
+        return {}, {}, {}, False
+    held = {rel: baseline[rel] for rel in staged if rel not in skip and isinstance(baseline.get(rel), str)}
+    dirt = wb.foreign_at_baseline(root, held) if held else {}
+    adopted = _adopted_edits(run_dir) if dirt else {}
+    rows: dict = {}
+    refused: list = []
+    adopted_from: dict = {}
+    for rel in sorted(dirt):
+        name, d, data, sha, st, head_entry = staged[rel]
+        if head_entry is not None and head_entry[1] == sha:
+            continue
+        edits = tuple(adopted.get(rel, ()))
+        image = _own_image(root, common, run_id, rel, head_entry, data, edits)
+        if image is None:
+            refused.append(rel)
+            continue
+        if edits:
+            adopted_from[rel] = sorted({str(e.get("run")) for e in edits if e.get("run")})
+        if image != data:
+            rows[rel] = (name, d, image, _sha(image), st, head_entry)
+    return rows, refused, adopted_from, True
 
 
 # --- one landing attempt ---------------------------------------------------------------------------------
@@ -374,6 +442,18 @@ def _attempt(root: Path, params: dict, request, script_text: str, landing: list,
                              f"journaled no own delta that replays onto HEAD: {shown}; held by {', '.join(runs)}; "
                              f"landing the worktree file would take them",
                              refused=FOREIGN_HUNK, foreign_paths=sorted(sibling_held), foreign_runs=runs)
+        swept_rows, swept_refused, adopted_from, baselined = _baseline_swept(root, common, run_id, staged,
+                                                                              set(own_rows))
+        if swept_refused:
+            shown = ", ".join(sorted(swept_refused)[:5])
+            holders = _live_sibling_holders(root, run_id, swept_refused)
+            runs = sorted({r for held in holders.values() for r in held})
+            return rl._error(f"{len(swept_refused)} staged path(s) already carried another run's hunks at run "
+                             f"{run_id}'s write baseline and the run journaled or adopted no own edit that replays "
+                             f"onto HEAD: {shown}{'; held by ' + ', '.join(runs) if runs else ''}; landing the "
+                             f"worktree file would take them",
+                             refused=FOREIGN_HUNK, foreign_paths=sorted(swept_refused), foreign_runs=runs)
+        own_rows.update(swept_rows)
         staged.update(own_rows)
 
         for rel, (name, d, data, sha, st, head_entry) in staged.items():
@@ -418,6 +498,12 @@ def _attempt(root: Path, params: dict, request, script_text: str, landing: list,
                  "changed_paths": sorted([*buffers, *deleted])}
         if dropped:
             reply["dropped_absent"] = dropped
+        if swept_rows:
+            reply["foreign_excluded"] = sorted(swept_rows)
+        if adopted_from:
+            reply["adopted_from"] = adopted_from
+        if not baselined:
+            reply["diagnostics"] = ["no write baseline in the run's manifest: hunk attribution used kept.json alone"]
         reply.update(wsync.sync(root, plan))
     return reply
 

@@ -22,6 +22,49 @@ def test_all_grounded_passes():
     assert g.grounding_problems(_report("- **grounded** x -- src"), NAMES) == []
 
 
+_GROUNDED_NEG = (
+    "- **grounded** The cited records do not establish a shared cause for the reported losses, the Mac "
+    "exception, the Machine-a event, and cold startup — `ask.md:1,11–13` reports the losses and asks "
+    "about correlation. `../defer-brief-ba44654153c0.md:2` lists the events and fix without process or "
+    "session links or common failure evidence tying them to the four losses."
+)
+_RESTATED_UNGROUNDED = (
+    "- **ungrounded** A shared process, session, PATH, terminal, or service cause for the four losses "
+    "and the Mac exception or cold startup remains unconfirmed — `ask.md:1,11–13` and "
+    "`../defer-brief-ba44654153c0.md:2` contain no evidence establishing any of those proposed links."
+)
+
+
+def test_restated_duplicate_of_grounded_negative_does_not_block():
+    text = "## digest-a.md\n" + _GROUNDED_NEG + "\n" + _RESTATED_UNGROUNDED + "\n"
+    assert g.grounding_problems(text, ["digest-a.md"]) == []
+
+
+def test_ungrounded_with_different_citations_still_blocks():
+    other = _RESTATED_UNGROUNDED.replace("`../defer-brief-ba44654153c0.md:2`", "`other.md:9`")
+    text = "## digest-a.md\n" + _GROUNDED_NEG + "\n" + other + "\n"
+    out = g.grounding_problems(text, ["digest-a.md"])
+    assert len(out) == 1 and out[0].startswith("ungrounded:")
+
+
+def test_ungrounded_positive_claim_with_same_citations_still_blocks():
+    positive = "- **ungrounded** The shared cause is PATH -- `ask.md:1,11–13` and `../defer-brief-ba44654153c0.md:2`"
+    text = "## digest-a.md\n" + _GROUNDED_NEG + "\n" + positive + "\n"
+    assert len(g.grounding_problems(text, ["digest-a.md"])) == 1
+
+
+def test_duplicate_without_grounded_twin_or_in_other_section_still_blocks():
+    assert len(g.grounding_problems("## digest-a.md\n" + _RESTATED_UNGROUNDED + "\n- **grounded** x\n", ["digest-a.md"])) == 1
+    text = "## digest-a.md\n" + _GROUNDED_NEG + "\n## digest-b.md\n" + _RESTATED_UNGROUNDED + "\n"
+    assert len(g.grounding_problems(text, NAMES)) == 1
+
+
+def test_contradicted_duplicate_of_grounded_negative_still_blocks():
+    text = "## digest-a.md\n" + _GROUNDED_NEG + "\n" + _RESTATED_UNGROUNDED.replace("ungrounded", "contradicted") + "\n"
+    out = g.grounding_problems(text, ["digest-a.md"])
+    assert len(out) == 1 and out[0].startswith("contradicted:")
+
+
 def test_ungrounded_named_once_per_line():
     text = _report("- **ungrounded** claim one", "- **grounded** ok")
     out = g.grounding_problems(text, NAMES)

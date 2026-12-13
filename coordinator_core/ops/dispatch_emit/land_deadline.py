@@ -471,7 +471,8 @@ def _overrun(rows: list, exc: LandDeadlineExceeded) -> dict:
         return {"step": top["leg"], "cap_secs": top["cap_secs"], "measured_secs": top["elapsed_secs"],
                 "delta_secs": top["over_by_secs"]}
     spent = exc.spent_by
-    row = next((r for r in rows if r["leg"] == spent), None)
+    named = [r for r in rows if r["leg"] == spent]  # a leg name recurs: report the costliest span, not the first
+    row = max(named, key=_spend_key) if named else None
     return {"step": spent, "cap_secs": None, "measured_secs": None if row is None else row["elapsed_secs"],
             "delta_secs": None}
 

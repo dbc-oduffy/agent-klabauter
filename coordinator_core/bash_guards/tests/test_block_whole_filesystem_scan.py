@@ -316,6 +316,49 @@ def test_rg_reading_piped_stdin_is_not_a_repo_root_scan(tmp_path: Path) -> None:
     assert _run_cwd("echo x | rg foo", repo) is None
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "rg --files state/warp/run-1",
+        "rg --files --hidden src",
+        "rg --files -g '*.py' scratch/run-1",
+        "find src -name '*.py'",
+        "find scratch/run-1 -type f -exec ls {} +",
+        "ls scratch/run-1",
+        "ls -R scratch/run-1",
+    ],
+)
+def test_explicit_subdir_scan_is_not_a_repo_root_walk(tmp_path: Path, cmd) -> None:
+    root = _repo(tmp_path)
+    (root / "state" / "warp" / "run-1").mkdir(parents=True)
+    (root / "scratch" / "run-1").mkdir()
+    assert _run_cwd(cmd, root) is None, cmd
+
+
+@pytest.mark.parametrize("cmd", ["rg --files", "rg --files .", "rg --files --hidden ."])
+def test_rg_files_over_repo_root_still_denies(tmp_path: Path, cmd) -> None:
+    root = _repo(tmp_path)
+    out = _run_cwd(cmd, root)
+    assert out and out["hookSpecificOutput"]["permissionDecision"] == "deny", cmd
+
+
+def test_rg_files_over_engine_root_still_denies() -> None:
+    out = _run("rg --files /d/UE_5.4/Engine/Source")
+    assert out and out["hookSpecificOutput"]["permissionDecision"] == "deny"
+
+
+def test_rg_remedy_names_only_supported_flags(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    reason = _reason(_run_cwd("rg --hidden foo .", root))
+    assert "-g '!scratch'" in reason
+    assert "--exclude-dir" not in reason
+
+
+def test_grep_remedy_still_names_exclude_dir(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    assert "--exclude-dir" in _reason(_run_cwd("grep -rln foo --color=never .", root))
+
+
 def test_bare_rg_and_piped_rg_with_path_still_deny(tmp_path: Path) -> None:
     repo = _repo(tmp_path, "scratch")
     assert _run_cwd("rg --hidden foo", repo) is not None

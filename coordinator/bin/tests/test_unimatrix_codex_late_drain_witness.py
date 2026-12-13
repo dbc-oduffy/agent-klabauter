@@ -42,6 +42,7 @@ def _router(adapter, tmp_path, monkeypatch):
     monkeypatch.setattr(pr, "codex_thread_metadata", lambda h, targets=None: {THR: {}})
     monkeypatch.setattr(pr, "codex_is_sendable_root", lambda row: True)
     monkeypatch.setattr(pr._transport(), "endpoint_exists", lambda ep: True)
+    monkeypatch.setattr(pr._liveness(), "codex_holders_live", lambda peers: dict.fromkeys(peers, True))
     sessions = tmp_path / "sessions"
     sessions.mkdir()
     (sessions / "claude.json").write_text(json.dumps(

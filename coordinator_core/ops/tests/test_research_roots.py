@@ -59,13 +59,27 @@ def test_permanent_for_refuses_an_unknown_audience(tmp_path, audience):
     assert ei.value.key == "audience"
 
 
-@pytest.mark.parametrize("legacy", ["docs/reference/research", "", 5, ["a"]])
-def test_a_non_object_permanent_root_is_refused(tmp_path, legacy):
-    _write(tmp_path, {"permanent_root": legacy})
+@pytest.mark.parametrize("invalid", ["", 5, ["a"], True])
+def test_an_invalid_permanent_root_is_refused(tmp_path, invalid):
+    _write(tmp_path, {"permanent_root": invalid})
     with pytest.raises(rr.ResearchRootsError) as ei:
         rr.resolve(tmp_path)
     assert ei.value.key == "permanent_root"
-    assert "{client, internal}" in str(ei.value)
+
+
+def test_a_string_permanent_root_serves_every_audience(tmp_path):
+    _write(tmp_path, {"permanent_root": "docs/reference/research/"})
+    roots = rr.resolve(tmp_path)
+    assert roots.permanent_for("client") == "docs/reference/research"
+    assert roots.permanent_for("internal") == "docs/reference/research"
+
+
+@pytest.mark.parametrize("bad", ["/abs", "a\\b", "docs/../x", "docs/research/served"])
+def test_an_unsafe_string_permanent_root_names_its_key(tmp_path, bad):
+    _write(tmp_path, {"permanent_root": bad})
+    with pytest.raises(rr.ResearchRootsError) as ei:
+        rr.resolve(tmp_path)
+    assert ei.value.key == "permanent_root"
 
 
 def test_an_unknown_audience_key_is_refused(tmp_path):

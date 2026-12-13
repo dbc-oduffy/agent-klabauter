@@ -1380,6 +1380,21 @@ def test_a_run_minted_but_never_emitted_is_re_emitted_from_its_deferred_params_t
     assert _reemit_notices(tmp_path) == ["reemitted", "refired"]
 
 
+def test_the_default_re_emit_runs_the_real_emit_on_the_spilled_params_without_an_import_error(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
+    run_id, rd = _never_emitted(tmp_path)
+    fire = _Fire()
+
+    counts = drain.run(str(tmp_path), now=_REEMIT_NOW, fire=fire)
+
+    state = json.loads((rd / "never-launched.json").read_text(encoding="utf-8"))
+    assert "reemit_failed" not in state, state
+    assert state["reemit_attempts"] == 1
+    assert fire.calls == [run_id]
+    assert counts["refired"] == 1 and counts["closed"] == 0
+    assert _reemit_notices(tmp_path) == ["reemitted", "refired"]
+
+
 def test_a_re_emit_still_in_flight_is_retried_next_drain_and_never_closed_or_fired(tmp_path):
     run_id, rd = _never_emitted(tmp_path)
     reemit = _Reemit(tmp_path, run_id, answer={"run_id": run_id, "path": "", "status": "emit_pending"})

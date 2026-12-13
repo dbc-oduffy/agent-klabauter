@@ -2080,14 +2080,19 @@ def carried_notes(repo_root: Path, run_id: str) -> list[dict]:
     entries = _note_entries(own_dir, run_id)
     for pid, _rec in _linked_runs(repo_root, run_id, read_run(own_dir) or {}, _NOTE_LINKS):
         entries = _note_entries(run_dir(repo_root, pid), pid) + entries
-    seen: set[tuple[str, str]] = set()
-    out: list[dict] = []
+    return fold_retractions(entries)
+
+
+def fold_retractions(entries: Iterable[dict]) -> list[dict]:
+    """`entries` oldest first, one per (note, at); the entry kept for a key is the first seen, or the
+    first retracted copy when any copy is retracted, so a live origin never shadows a retraction."""
+    kept: dict[tuple[str, str], dict] = {}
     for e in sorted(entries, key=lambda e: e["at"]):
         key = (e["note"], e["at"])
-        if key not in seen:
-            seen.add(key)
-            out.append(e)
-    return out
+        held = kept.get(key)
+        if held is None or (held["retracted"] is None and e["retracted"] is not None):
+            kept[key] = e
+    return list(kept.values())
 
 
 _ANCHOR_TURN = re.compile(r"\bturn (\d+)\b")

@@ -202,6 +202,86 @@ def test_the_registered_handler_replies_like_the_function(root):
     assert apw._handler({"run_id": FRESH, "predecessor": PRED}, repo_root=root)["adopted"] == [KEPT]
 
 
+def _pred_manifest(home: Path, baseline: dict, writes: list) -> None:
+    (home / "kept.json").unlink()
+    (home / "manifest.json").write_text(
+        json.dumps({"rows": [{"id": "C1", "writes": writes}], "write_baseline": baseline}), encoding="utf-8"
+    )
+
+
+def test_a_halted_manifest_only_predecessor_is_adopted_with_provenance(root):
+    _file(root, KEPT, "x = 1\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _pred_manifest(pred, {KEPT: None}, [KEPT])
+    out = apw._handler({"run_id": FRESH, "predecessor": PRED}, repo_root=root)
+    assert out["ok"] and out["applied"] is True and out["adopted"] == [KEPT] and out["refused"] == {}
+    assert out["provenance"] == {KEPT: "predecessor halted/manifest record"}
+    assert _baseline(fresh)[KEPT] is None
+    run = _run_json(fresh)
+    assert run["adopted_from"] == [PRED]
+    assert run["adopted_provenance"] == {PRED: {KEPT: "predecessor halted/manifest record"}}
+    assert not (pred / "kept.json").exists() and not (pred / "evicted.json").exists()
+
+
+def test_a_manifest_path_at_its_baseline_or_absent_is_refused_and_named(root):
+    at_base = _file(root, KEPT, "x = 1\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _pred_manifest(pred, {KEPT: at_base}, [KEPT, OTHER])
+    out = apw.adopt_predecessor_work(root, FRESH, PRED)
+    assert out["applied"] is False and out["adopted"] == [] and sorted(out["refused"]) == [KEPT, OTHER]
+    assert _baseline(fresh)[KEPT] == "f" * 40 and "adopted_from" not in _run_json(fresh)
+
+
+def test_an_unreadable_predecessor_manifest_is_refused_not_credited(root):
+    _file(root, KEPT, "x = 1\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _pred_manifest(pred, {KEPT: None}, [KEPT])
+    (pred / "manifest.json").write_text("{not json", encoding="utf-8")
+    out = apw.adopt_predecessor_work(root, FRESH, PRED)
+    assert out["applied"] is False and list(out["refused"]) == ["manifest.json"]
+    assert _baseline(fresh)[KEPT] == "f" * 40
+
+
+def test_a_pinned_blob_is_credited_only_inside_the_manifest_scope(root):
+    pinned = _file(root, KEPT, "x = 1\n")
+    stray = _file(root, OTHER, "y = 1\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _pred_manifest(pred, {KEPT: pinned}, [KEPT])
+    out = apw.adopt_predecessor_work(root, FRESH, PRED, {KEPT: pinned, OTHER: stray})
+    assert out["adopted"] == [KEPT] and out["provenance"][KEPT].startswith("pinned blob hash")
+    assert _baseline(fresh)[OTHER] == "e" * 40
+    assert OTHER not in out["adopted"] and OTHER not in out["refused"]
+
+
+def test_a_mismatched_pin_on_a_path_at_its_baseline_credits_nothing(root):
+    live = _file(root, KEPT, "x = 1\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _pred_manifest(pred, {KEPT: live}, [KEPT])
+    out = apw.adopt_predecessor_work(root, FRESH, PRED, {"./" + KEPT: "0" * 40})
+    assert out["applied"] is False and out["adopted"] == [] and list(out["refused"]) == [KEPT]
+    assert _baseline(fresh)[KEPT] == "f" * 40
+
+
+def test_a_mismatched_pin_on_a_moved_manifest_path_is_adopted_by_the_manifest_rule(root):
+    _file(root, KEPT, "x = 1\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _pred_manifest(pred, {KEPT: None}, [KEPT])
+    out = apw.adopt_predecessor_work(root, FRESH, PRED, {KEPT: "0" * 40})
+    assert out["applied"] is True and out["adopted"] == [KEPT] and out["refused"] == {}
+    assert out["provenance"] == {KEPT: "predecessor halted/manifest record"}
+    assert _baseline(fresh)[KEPT] is None
+
+
+def test_a_foreign_rewrite_of_a_manifest_only_path_is_adopted_with_manifest_provenance(root):
+    base = _file(root, KEPT, "x = 1\n")
+    _file(root, KEPT, "x = 2  # foreign\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _pred_manifest(pred, {KEPT: base}, [KEPT])
+    out = apw.adopt_predecessor_work(root, FRESH, PRED)
+    assert out["applied"] is True and out["adopted"] == [KEPT]
+    assert out["provenance"] == {KEPT: "predecessor halted/manifest record"}
+
+
 def test_adoption_and_vouch_gate_keep_stage_receipt_matching_manifest(root):
     from coordinator_core.ops.dispatch_emit import ask_stage_receipt
 

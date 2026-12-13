@@ -21,6 +21,7 @@ import shutil
 import socket
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -419,6 +420,38 @@ class QueueFailed(RuntimeError):
     """Queue admission failed before an app-server accepted the message."""
 
 
+QUEUE_FULL_TTL_S = 300.0
+_QUEUE_CAP = re.compile(r"queue cannot contain more than (\d+)")
+_QUEUE_FULL: dict[str, dict] = {}  # per-process; thread_id -> {state, depth, at (monotonic)}
+QUEUE_FULL_REPLY = "[unimatrix-peer-codex] not handed off: queue-full ({cap})"
+QUEUE_FULL_REPLY_RE = re.compile(r"not handed off: queue-full \((\d+)\)")
+
+
+class QueueFull(QueueFailed):
+    """thread/queue/add refused because the thread's app-server queue is at its cap (-32600).
+
+    `cap` is the app-server's submission limit, a lower bound on the pending depth."""
+
+    def __init__(self, thread_id, cap) -> None:
+        super().__init__(f"Codex thread queue is full (cap {cap}); not handed off")
+        self.thread_id = thread_id
+        self.cap = cap
+
+
+def queue_full_state(thread_id) -> dict | None:
+    """The live queue-full record for `thread_id`, or None once cleared or past QUEUE_FULL_TTL_S."""
+    record = _QUEUE_FULL.get(thread_id)
+    if record is not None and time.monotonic() - record["at"] >= QUEUE_FULL_TTL_S:
+        _QUEUE_FULL.pop(thread_id, None)
+        return None
+    return record
+
+
+def queue_full_clear(thread_id) -> None:
+    """Forget a thread's queue-full record (an accepted send or a reconcile)."""
+    _QUEUE_FULL.pop(thread_id, None)
+
+
 def exec_env() -> dict:
     """Child env for a headless exec; on Windows the WindowsApps alias stubs are stripped from PATH
     with codex-exec-windows.py's own clean_path."""
@@ -501,11 +534,18 @@ async def _submit_native(ws, thread_id, text) -> str:
             "input": [{"type": "text", "text": text, "text_elements": []}],
             "clientUserMessageId": message_id, "responsesapiClientMetadata": None,
         }), 5)
+    except RpcError as exc:
+        cap = _QUEUE_CAP.search(exc.message) if exc.code == -32600 and isinstance(exc.message, str) else None
+        if cap is None:
+            raise
+        _QUEUE_FULL[thread_id] = {"state": "queue-full", "depth": int(cap.group(1)), "at": time.monotonic()}
+        raise QueueFull(thread_id, int(cap.group(1))) from exc
     except (OSError, ValueError, EOFError, KeyError) as exc:
         raise RuntimeError("Codex queue acknowledgement unavailable; delivery is uncertain") from exc
     receipt = result.get("queuedSubmission") if isinstance(result, dict) else None
     if not isinstance(receipt, dict) or not receipt.get("id") or receipt.get("clientUserMessageId") != message_id:
         raise RuntimeError("Codex queue acknowledgement did not identify this submission; delivery is uncertain")
+    queue_full_clear(thread_id)
     return message_id
 
 
@@ -534,6 +574,70 @@ async def enqueue_native(endpoint, thread_id, text) -> str | None:
     finally:
         if ws is not None:
             ws.writer.close()
+
+
+def delivered_client_ids(rows, thread_id) -> set[str]:
+    """clientUserMessageIds the thread already consumed, from its rollout's UserMessage `item_completed` rows."""
+    out = set()
+    for row in rows:
+        payload = row.get("payload") if isinstance(row, dict) else None
+        if not isinstance(payload, dict) or row.get("type") != "event_msg" or payload.get("type") != "item_completed":
+            continue
+        item = payload.get("item")
+        if (isinstance(item, dict) and item.get("type") == "UserMessage" and payload.get("thread_id") == thread_id
+                and isinstance(item.get("client_id"), str)):
+            out.add(item["client_id"])
+    return out
+
+
+async def _queued_submissions(ws, thread_id) -> list[dict]:
+    queued, cursor = [], None
+    while True:
+        params = {"threadId": thread_id, **({"cursor": cursor} if cursor else {})}
+        result = await asyncio.wait_for(ws.call("thread/queue/list", params), 5)
+        queued += [row for row in (result.get("data") or []) if isinstance(row, dict)]
+        cursor = result.get("nextCursor")
+        if not cursor:
+            return queued
+
+
+async def reconcile_queue(ws, thread_id, rows) -> dict:
+    """Delete, one at a time, only the queued submissions whose clientUserMessageId the rollout `rows` show delivered.
+
+    Undelivered submissions are never touched and no clear is issued. A failed delete leaves its
+    submission in place and is counted under `failed`. Clears the thread's queue-full record when the
+    remaining depth falls below the recorded cap."""
+    delivered = delivered_client_ids(rows, thread_id)
+    queued = await _queued_submissions(ws, thread_id)
+    removed, failed = [], []
+    for sub in queued:
+        if sub.get("clientUserMessageId") not in delivered or not sub.get("id"):
+            continue
+        try:
+            result = await asyncio.wait_for(ws.call("thread/queue/delete", {
+                "threadId": thread_id, "queuedSubmissionId": sub["id"]}), 5)
+        except (RpcError, OSError, ValueError, EOFError, asyncio.TimeoutError):
+            failed.append(sub["id"])
+            continue
+        (removed if isinstance(result, dict) and result.get("deleted") else failed).append(sub["id"])
+    remaining = len(queued) - len(removed)
+    record = _QUEUE_FULL.get(thread_id)
+    if removed and record is not None and remaining < record["depth"]:
+        queue_full_clear(thread_id)
+    return {"thread_id": thread_id, "queued": len(queued), "removed": removed, "failed": failed, "remaining": remaining}
+
+
+async def reconcile_native(endpoint, thread_id) -> dict:
+    """Connect to the app-server control socket and reconcile `thread_id`'s queue against its rollout."""
+    if sys.platform == "win32":
+        raise RuntimeError("queue reconcile needs the unix control socket")
+    rows = rollout_rows(rollout_path(thread_id))
+    ws = await asyncio.wait_for(WsClient.connect(endpoint, path="/rpc"), 2)
+    try:
+        await _initialize_native(ws)
+        return await reconcile_queue(ws, thread_id, rows)
+    finally:
+        ws.writer.close()
 
 
 async def _running_turn_id(ws, thread_id) -> str | None:
@@ -851,6 +955,8 @@ async def _endpoint_gone(endpoint) -> bool | None:
 
 # Callable the caller sets to learn the app-server `clientUserMessageId` of the native enqueue `queue_turn` makes.
 CLIENT_ID_SINK = contextvars.ContextVar("unimatrix_peer_codex_client_id_sink", default=None)
+# Callable the caller sets; `queue_turn` calls it at each peer turn boundary seen before its own item echoes.
+TURN_BOUNDARY_SINK = contextvars.ContextVar("unimatrix_peer_codex_turn_boundary_sink", default=None)
 
 
 async def queue_turn(thread_id, text, timeout=None, interval=1.0, on_queued=None, on_echoed=None,
@@ -868,7 +974,10 @@ async def queue_turn(thread_id, text, timeout=None, interval=1.0, on_queued=None
     except (OSError, ValueError):
         tail = None  # Observation failure must never suppress the requested enqueue.
     endpoint = sock or socket_path()
-    client_message_id = await enqueue_native(endpoint, thread_id, text)
+    try:
+        client_message_id = await enqueue_native(endpoint, thread_id, text)
+    except QueueFull as full:
+        return QUEUE_FULL_REPLY.format(cap=full.cap)
     sink = CLIENT_ID_SINK.get()
     if client_message_id and sink is not None:
         try:
@@ -935,6 +1044,13 @@ async def queue_turn(thread_id, text, timeout=None, interval=1.0, on_queued=None
                     if echoed:
                         return NO_REPLY
                     active_turn = None
+                    boundary = TURN_BOUNDARY_SINK.get()
+                    if boundary is not None:
+                        try:
+                            boundary()
+                        except Exception as e:  # a held-drain failure never ends the wait
+                            print(f"unimatrix-peer-codex: turn-boundary sink failed: {type(e).__name__}: {e}",
+                                  file=sys.stderr)
                     continue
                 is_user = (row.get("type") == "response_item" and payload.get("type") == "message"
                            and payload.get("role") == "user")
@@ -1277,6 +1393,7 @@ def main(argv=None) -> int:
     """`unimatrix-peer-codex.py <thread-id> <text>`: one turn into the thread; prints the reply.
 
     `unimatrix-peer-codex.py --start-face [cwd]`: start a thread on the daemon socket; prints its id.
+    `unimatrix-peer-codex.py reconcile <thread-id>`: delete only already-delivered queued submissions; prints a JSON summary.
     """
     argv = sys.argv[1:] if argv is None else list(argv)
     if argv[:1] == ["--start-face"] and len(argv) <= 2:
@@ -1286,8 +1403,11 @@ def main(argv=None) -> int:
         except KeyboardInterrupt:
             pass
         return 0
+    if len(argv) == 2 and argv[0] == "reconcile":
+        print(json.dumps(asyncio.run(reconcile_native(socket_path(), argv[1]))))
+        return 0
     if len(argv) != 2:
-        sys.exit("usage: unimatrix-peer-codex.py <thread-id> <text> | --start-face [cwd]")
+        sys.exit("usage: unimatrix-peer-codex.py <thread-id> <text> | --start-face [cwd] | reconcile <thread-id>")
     print(asyncio.run(codex_turn(socket_path(), argv[0], argv[1])))
     return 0
 

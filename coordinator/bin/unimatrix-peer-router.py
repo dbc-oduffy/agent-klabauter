@@ -1069,8 +1069,24 @@ def not_handed(reply) -> bool:
     return str(reply or "").lstrip().startswith(NOT_HANDED_PREFIXES)
 
 
+QUEUE_FULL_REPLY_RE = re.compile(r"not handed off: queue-full \((\d+)\)")
+
+
+def _queue_full_depth(reply) -> "int | None":
+    """The queue cap a Codex reply reports (a `queue_full` dict or the adapter's `not handed off: queue-full (<cap>)` string), else None."""
+    if isinstance(reply, dict):
+        depth = reply.get("depth")
+        return depth if reply.get("queue_full") is True and isinstance(depth, int) else None
+    found = QUEUE_FULL_REPLY_RE.search(reply) if isinstance(reply, str) else None
+    return int(found.group(1)) if found else None
+
+
 def _native_receipt(peer, reply) -> dict:
-    """Receipt row for a native-vendor adapter reply: ok on a queued/written flag with a msg_id or an accepted native push, else a refusal."""
+    """Receipt row for a native-vendor adapter reply: ok on a queued/written flag with a msg_id or an accepted native push, a queue-full refusal naming its fallback route, else a refusal."""
+    depth = _queue_full_depth(reply)
+    if depth is not None:
+        return {"ok": False, "error": f"not handed off: queue-full ({depth})", "state": "queue-full",
+                "depth": depth, "fallback": f"unimatrix-inbox memo to {peer}"}
     if isinstance(reply, dict) and reply.get("ok") is not False:
         has_id = isinstance(reply.get("msg_id"), str) and bool(reply["msg_id"].strip())
         native_push = reply.get("written") is True and reply.get("delivery_state") == "delivered-native"
@@ -1742,10 +1758,12 @@ def default_adapters() -> dict:
     async def codex(peer, text) -> str:
         m = mod("unimatrix-peer-codex.py", "codex")
         token = m.CLIENT_ID_SINK.set(peer.get("on_client_id"))
+        boundary_token = m.TURN_BOUNDARY_SINK.set(peer.get("on_turn_boundary"))
         try:
             return await m.codex_turn(m.socket_path(), peer["target"], text, tui_held=bool(peer.get("tui")),
                                       on_queued=peer.get("on_queued"), on_echoed=peer.get("on_echoed"))
         finally:
+            m.TURN_BOUNDARY_SINK.reset(boundary_token)
             m.CLIENT_ID_SINK.reset(token)
 
     async def agy(peer, text):
@@ -1924,7 +1942,23 @@ class Router:
     def _daemon_endpoint(self, codex):
         return os.environ.get("CODEX_APP_SERVER_SOCK") or self.codex_home / codex.CONTROL_SOCKET
 
-    async def _daemon_list_ready(self):
+    daemon_queue_full: dict = {}  # name -> advertised depth, rebuilt by each _daemon_list_ready
+
+    def _queue_full_pending(self, peer, pending) -> dict:
+        """`pending` with `state: queue-full` and `pending: <depth>` when the app-server queue for `peer` is at its cap."""
+        depth = self.daemon_queue_full.get(peer)
+        return pending if depth is None else {**pending, "state": "queue-full", "pending": depth}
+
+    def _note_queue_full(self, peer, reply) -> None:
+        """Record a parsed adapter-path `queue-full` reply in the Codex module's per-thread state."""
+        depth = _queue_full_depth(reply)
+        target = (self.peers.get(peer) or {}).get("target")
+        if depth is not None and target:
+            _sibling("unimatrix-peer-codex.py", "unimatrix_peer_codex")._QUEUE_FULL[target] = {
+                "state": "queue-full", "depth": depth, "at": time.monotonic()}
+
+    async def _daemon_list_ready(self) -> set:
+        self.daemon_queue_full = {}
         pending = {name: self.peers[name] for name in self.dead_holders
                    if name in self.peers and self.peers[name].get("address_version") and name not in self.superseded}
         if not pending:
@@ -1950,6 +1984,12 @@ class Router:
         if not groups:
             return set()
         codex = _sibling("unimatrix-peer-codex.py", "unimatrix_peer_codex")
+        for daemon, candidates in groups.items():
+            for name, thread_id in list(candidates.items()):
+                record = codex.queue_full_state(thread_id)
+                if record is not None and self.peers.get(name) == peers[name]:
+                    self.daemon_queue_full[name] = record["depth"]
+                    del candidates[name]
         ready = await asyncio.gather(*(codex.daemon_ready_names(
             self._daemon_endpoint(codex), daemon, candidates,
             lambda name, port: proc.codex_terminal_owns_listener(name, port, tabs))
@@ -2354,7 +2394,7 @@ class Router:
     def _footer_route_projection(self) -> dict:
         """Project exact local session IDs from one roster snapshot."""
         ready = self.peer_readiness()
-        snapshot = self._external_session_snapshot()
+        snapshot = self._host_session_snapshot()
         _, agents = self.roster_rows("", ready, snapshot=snapshot, include_session_ids=True, local_only=True)
         peer_addresses = {address for peer in self.peers.values()
                           for address in (peer["name"], peer["target"], *peer.get("aliases", ()))}
@@ -3227,7 +3267,7 @@ class Router:
             for address in addresses:
                 if isinstance(address, str) and address not in self.peers and address not in self.transport_sources:
                     candidates.append((address, owner, address))
-        listed, listed_rows = self.roster_rows(sender, snapshot=self._external_session_snapshot(rows))
+        listed, listed_rows = self.roster_rows(sender, snapshot=self._host_session_snapshot(rows))
         if with_boxes:
             return candidates, listed, route, {r["name"]: r.get("box") for r in listed_rows if r.get("box")}
         return candidates, listed, route
@@ -3281,6 +3321,7 @@ class Router:
             reply = await self.turn(name, wrap_inbound(sender, body, reply_to, self._inbound_role(frame),
                                                        vendor=peer.get("vendor")),
                                     source_name=sender, daemon_address=True)
+            self._note_queue_full(name, reply)
             return _with_deliver_when(peer.get("vendor"), _native_receipt(name, reply))
         if op == "inbound":
             peer = req.get("peer")
@@ -3344,15 +3385,16 @@ class Router:
             details, ready, reachable, agents = await asyncio.to_thread(
                 self._list_roster, str(req.get("as") or "cli"), daemon_ready)
             sessions = sorted(details)
-            listed = {n: p for n, p in self.peers.items() if n not in self.dead_holders or n in daemon_ready}
+            listed = {n: p for n, p in self.peers.items()
+                      if n not in self.dead_holders or n in daemon_ready or n in self.daemon_queue_full}
             details.update({name: {"vendor": peer["vendor"], "box": _contract().local_box(),
                                    "cwd": peer.get("cwd") or ""}
                             for name, peer in listed.items()})
             return {"ok": True, "peers": sorted(listed), "reachable": reachable, "sessions": sessions,
                     "details": details, "ready": ready, "agents": agents,
                     "roster_errors": self._roster_failures(),
-                    "codex_pending": {n: self.codex_pending(n) for n, p in listed.items()
-                                      if p.get("vendor") == "codex"}}
+                    "codex_pending": {n: self._queue_full_pending(n, self.codex_pending(n))
+                                      for n, p in listed.items() if p.get("vendor") == "codex"}}
         if op == "send":
             peer, text = req.get("to"), req.get("text")
             by_target = {}
@@ -3501,6 +3543,9 @@ class Router:
                                     **({"on_reply": on_reply} if hold_final else {}))
             if vendor in NATIVE_DISCOVERY_VENDORS:
                 return _native_receipt(peer, reply)
+            if vendor == "codex" and _queue_full_depth(reply) is not None:
+                self._note_queue_full(peer, reply)
+                return _native_receipt(peer, reply)
             if isinstance(reply, dict) and reply.get("injected") is True:
                 return {"ok": True, "injected": True, "msg_id": reply.get("msg_id"),
                         **({"steered": True} if reply.get("steered") is True else {})}
@@ -3609,7 +3654,7 @@ class Router:
             return set()
 
     def _list_roster(self, sender, daemon_ready=()):
-        snapshot = self._external_session_snapshot()
+        snapshot = self._host_session_snapshot()
         details = self.session_details(snapshot[1])
         ready = self.peer_readiness()
         ready.update(dict.fromkeys(daemon_ready, True))
@@ -3624,15 +3669,15 @@ class Router:
         holds a fresh far-liveness stamp (`unimatrixFarLiveAt`, within FAR_LIVE_TTL_S): the stamp
         evidences a live far session, never delivery, and a listing never calls a mirror-only name ready.
 
-        Reachable: a peer that is ready, or an external roster session whose registered endpoint
+        Reachable: a peer that is ready, or a host-session roster session whose registered endpoint
         exists; never `sender` itself. This is the set a send from `sender` can resolve now.
-        The local footer projection can also request the selected external entry's session IDs.
+        The local footer projection can also request the selected host-session entry's session IDs.
         `local_only` drops mirror entries (far-socket or remote-stamped) from the result.
         """
         ready = self.peer_readiness() if ready is None else ready
         entries, backed = {}, set()
         roster = _roster()
-        loaded, eligible = self._external_session_snapshot() if snapshot is None else snapshot
+        loaded, eligible = self._host_session_snapshot() if snapshot is None else snapshot
         for entry in eligible:
             name = entry["name"]
             if local_only and (entry.get(roster.FAR_SOCKET_FIELD) or entry.get("unimatrixRemote")):
@@ -3710,7 +3755,8 @@ class Router:
         box = self.outbox.get(peer) or {}
         inflight = box.get("inflight")
         held = [m for m in box.get("held", []) if not ("flushed" in m and m["flushed"].is_set())]
-        msgs = (inflight["msgs"] if inflight and not inflight["echoed"] else []) + held
+        parked = [m for it in box.get("superseded", ()) if not it["echoed"] for m in it["msgs"]]
+        msgs = parked + (inflight["msgs"] if inflight and not inflight["echoed"] else []) + held
         oldest = min((m["received"] for m in msgs), default=None)
         out = {"pending": len(msgs), "oldest_age_s": round(time.time() - oldest, 1) if oldest else 0.0,
                "failed": list(box.get("failed", []))}
@@ -3816,7 +3862,13 @@ class Router:
         """A flushed item that never echoes is aged out at its bound; held messages behind it flush or age in turn."""
         await asyncio.sleep(max(0.0, item["received"] + INFLIGHT_AGE_BOUND_S - time.time()))
         box = self.outbox.get(peer)
-        if box is None or item["echoed"] or box["inflight"] is not item:
+        if box is None or item["echoed"]:
+            return
+        if item in box.get("superseded", ()):
+            box["superseded"].remove(item)
+            self._age_out(peer, box, item)
+            return
+        if box["inflight"] is not item:
             return
         self._age_out(peer, box, item)
         self._flush_held(peer)
@@ -3915,6 +3967,8 @@ class Router:
                      f"latency_s={now - m['received']:.1f}")
         if box["inflight"] is item:
             box["inflight"] = None
+        if item in box.get("superseded", ()):
+            box["superseded"].remove(item)
         self._flush_held(peer)
 
     def _reconcile_late(self, peer, box, item, now) -> dict:
@@ -3933,11 +3987,26 @@ class Router:
                  f"latency_s={max(now - m['received'] for m in late):.1f}")
         return {i: {"outcome": LATE_OUTCOME, "late_latency_s": lat[i]} for i in ids}
 
-    def _flush_held(self, peer) -> None:
-        """Enqueue everything held for `peer` as ONE item, as a router-owned task; a no-op while an item is unechoed."""
+    def _on_turn_boundary(self, peer, item) -> None:
+        """The peer finished a turn while `item` was still unechoed: hand everything held to the next turn now, as a fresh item.
+
+        invariant: `item` stays tracked (box["superseded"]) so it still ages out and reconciles on a late echo; a held message already steered by `_bound_check` is not in box["held"] and is never coalesced here. A boundary seen by a superseded item is ignored: it never supersedes a newer unechoed inflight item."""
         box = self.outbox.get(peer)
-        if box is None or box["inflight"] is not None or not box["held"]:
+        if box is None or box["inflight"] is not item or item["echoed"] or not box["held"]:
             return
+        self._flush_held(peer, at_boundary=True)
+
+    def _flush_held(self, peer, at_boundary=False) -> None:
+        """Enqueue everything held for `peer` as ONE item, as a router-owned task; a no-op while an item is unechoed unless `at_boundary` (the peer's turn boundary supersedes the unechoed item)."""
+        box = self.outbox.get(peer)
+        if box is None or not box["held"]:
+            return
+        stuck = box["inflight"]
+        if stuck is not None:
+            if not at_boundary or stuck["echoed"]:
+                return
+            box.setdefault("superseded", []).append(stuck)
+            box["inflight"] = None
         msgs, box["held"] = box["held"], []
         for m in msgs:
             if "flushed" in m:
@@ -3966,6 +4035,7 @@ class Router:
         rollout), inflight is cleared and the held messages flush so the peer never wedges."""
         box = self.outbox[peer]
         p = {**box["p"], "on_queued": on_queued, "on_echoed": lambda: self._on_echo(peer, item),
+             "on_turn_boundary": lambda: self._on_turn_boundary(peer, item),
              "on_client_id": lambda client_id: item.__setitem__("client_message_id", client_id)}
         ids = [m["id"] for m in item["msgs"]]
         try:
@@ -3994,6 +4064,8 @@ class Router:
             await self._journal_codex_wait(peer, ids, "failed")
             raise
         finally:
+            if item in box.get("superseded", ()):
+                box["superseded"].remove(item)
             if box["inflight"] is item:
                 box["inflight"] = None
                 self._flush_held(peer)
@@ -4037,8 +4109,11 @@ class Router:
                     if daemon is None or self.peers.get(peer) != p:
                         return f"not handed off: {STALE_CODEX_ERROR}"
                     codex = _sibling("unimatrix-peer-codex.py", "unimatrix_peer_codex")
-                    return await codex.daemon_enqueue(self._daemon_endpoint(codex), p["target"], peer, daemon,
-                                                      _liveness().codex_terminal_owns_listener, text)
+                    try:
+                        return await codex.daemon_enqueue(self._daemon_endpoint(codex), p["target"], peer, daemon,
+                                                          _liveness().codex_terminal_owns_listener, text)
+                    except codex.QueueFull as full:
+                        return {"queue_full": True, "depth": full.cap}
                 if p["vendor"] == "codex" and not p.get("tui") and self.thread_held(p["target"]):
                     p = {**p, "tui": True}
                 if p["vendor"] in ("agy", *NATIVE_DISCOVERY_VENDORS):
@@ -4185,7 +4260,7 @@ class Router:
                 names.add(e["name"])
         return sorted(names)
 
-    def _external_session_snapshot(self, loaded=None) -> tuple:
+    def _host_session_snapshot(self, loaded=None) -> tuple:
         loaded = self._session_rows() if loaded is None else self._minted_rows(loaded)
         candidates = [entry for entry in loaded
                       if isinstance(entry.get("name"), str) and entry["name"] not in self.peers
@@ -4201,10 +4276,10 @@ class Router:
         return loaded, eligible
 
     def session_details(self, eligible=None):
-        """Identity metadata for external sessions, keyed by their unchanged routable names."""
+        """Identity metadata for host sessions, keyed by their unchanged routable names."""
         details, latest = {}, {}
         if eligible is None:
-            _, eligible = self._external_session_snapshot()
+            _, eligible = self._host_session_snapshot()
         for entry in eligible:
             name = entry["name"]
             rank = entry.get("startedAt") or 0

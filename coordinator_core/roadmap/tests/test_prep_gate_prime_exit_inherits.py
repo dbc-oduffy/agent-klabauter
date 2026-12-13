@@ -139,6 +139,137 @@ def test_diverging_statement_is_a_defect(tmp_path):
 
 
 # ---------------------------------------------------------------------------
+# Size-rule-sourced criterion carrying stale UNWIRED text
+# ---------------------------------------------------------------------------
+
+_ENGINE_SIZING = """
+exit_criterion:
+  statement: "the four fields land and validate; UNWIRED: no entry point or runnable check named"
+  accepted:
+    source: engine-size-rule
+    on: "2026-12-11"
+""".strip()
+
+_WIRED_STATEMENT = (
+    "\"the four fields land and validate; entry point: `coordinator-invoke plan.prep_gate`; "
+    "runnable check: `python -m pytest coordinator_core/roadmap/tests/test_prep_gate_prime_exit_inherits.py`\""
+)
+
+
+_OTHER_WIRED = (
+    "\"a completely different criterion; entry point: `coordinator-invoke plan.prep_gate`; "
+    "runnable check: `python -m pytest coordinator_core/roadmap/tests/test_prep_gate_prime_exit_inherits.py`\""
+)
+
+
+def test_unchanged_acceptance_with_entry_point_and_check_proceeds_and_records_realignment(tmp_path):
+    derived_from = "state/sizings/2026-09-07-fixture.yaml"
+    _write_sizing(tmp_path, derived_from, _ENGINE_SIZING)
+    plan = _write_plan(tmp_path, statement=_WIRED_STATEMENT, derived_from=derived_from)
+    report = _gate(tmp_path, plan)
+    prime = report["classes"]["PRIME_EXIT"]
+    assert prime["status"] == "PASS"
+    assert "realigned" in prime["detail"] and derived_from in prime["detail"]
+    assert prime["realignment"] in prime["detail"]
+
+
+def test_weakened_acceptance_is_still_refused_under_stale_unwired_sizing(tmp_path):
+    derived_from = "state/sizings/2026-09-07-fixture.yaml"
+    _write_sizing(tmp_path, derived_from, _ENGINE_SIZING)
+    plan = _write_plan(
+        tmp_path,
+        statement="\"the four fields land; entry point: `coordinator-invoke plan.prep_gate`; "
+        "runnable check: `python -m pytest x.py`\"",
+        derived_from=derived_from,
+    )
+    prime = _gate(tmp_path, plan)["classes"]["PRIME_EXIT"]
+    assert prime["status"] == "DEFECT"
+    assert prime["kind"] == "prime-exit-diverges-from-sizing"
+    assert "realignment" not in prime
+
+
+def test_exact_engine_sizing_statement_records_no_realignment(tmp_path):
+    derived_from = "state/sizings/2026-09-07-fixture.yaml"
+    _write_sizing(
+        tmp_path,
+        derived_from,
+        _ENGINE_SIZING.replace("; UNWIRED: no entry point or runnable check named", ""),
+    )
+    plan = _write_plan(tmp_path, statement=_WIRED_STATEMENT, derived_from=derived_from)
+    prime = _gate(tmp_path, plan)["classes"]["PRIME_EXIT"]
+    assert prime["status"] == "PASS"
+    assert "realignment" not in prime
+
+
+_WITNESS_STATEMENT = (
+    "\"the four fields land and validate. entry point: `coordinator-invoke plan.prep_gate`; runnable check: "
+    "`python -m pytest coordinator_core/roadmap/tests/test_prep_gate_prime_exit_inherits.py -q`\""
+)
+
+
+def test_witness_shape_punctuation_tail_is_realigned_not_refused(tmp_path):
+    derived_from = "state/sizings/2026-09-07-fixture.yaml"
+    _write_sizing(tmp_path, derived_from, _ENGINE_SIZING)
+    plan = _write_plan(tmp_path, statement=_WITNESS_STATEMENT, derived_from=derived_from)
+    prime = _gate(tmp_path, plan)["classes"]["PRIME_EXIT"]
+    assert prime["status"] == "PASS"
+    assert "the four fields land and validate; entry point:" in prime["realignment"]
+    assert plan.read_text(encoding="utf-8").count("the four fields land and validate") == 1
+
+
+def test_dropped_clause_in_witness_shape_names_the_engine_realignment(tmp_path):
+    derived_from = "state/sizings/2026-09-07-fixture.yaml"
+    _write_sizing(tmp_path, derived_from, _ENGINE_SIZING)
+    plan = _write_plan(
+        tmp_path,
+        statement="\"the four fields land. runnable check: `python -m pytest x.py`\"",
+        derived_from=derived_from,
+    )
+    prime = _gate(tmp_path, plan)["classes"]["PRIME_EXIT"]
+    assert prime["status"] == "DEFECT"
+    assert prime["kind"] == "prime-exit-diverges-from-sizing"
+    assert "engine realigns" in prime["detail"]
+
+
+def test_exact_match_rung_realigns_punctuation_tail_and_refuses_relaxation(tmp_path):
+    derived_from = "state/sizings/2026-09-07-fixture.yaml"
+    _write_sizing(
+        tmp_path, derived_from, _ACCEPTED_SIZING.format(statement=_MATCHING_STATEMENT)
+    )
+    ok = _write_plan(
+        tmp_path,
+        statement="\"the four fields land and validate. runnable check: `pytest x.py`\"",
+        derived_from=derived_from,
+    )
+    prime = _gate(tmp_path, ok)["classes"]["PRIME_EXIT"]
+    assert prime["status"] == "PASS"
+    assert prime["realignment"].endswith("the four fields land and validate; runnable check: `pytest x.py`")
+    bad = _write_plan(
+        tmp_path,
+        statement="\"the four fields land. runnable check: `pytest x.py`\"",
+        derived_from=derived_from,
+    )
+    refused = _gate(tmp_path, bad)["classes"]["PRIME_EXIT"]
+    assert refused["status"] == "DEFECT"
+    assert refused["kind"] == "prime-exit-diverges-from-sizing"
+
+
+def test_exact_match_rung_refuses_word_continuation_of_the_clauses(tmp_path):
+    derived_from = "state/sizings/2026-09-07-fixture.yaml"
+    _write_sizing(
+        tmp_path, derived_from, _ACCEPTED_SIZING.format(statement=_MATCHING_STATEMENT)
+    )
+    plan = _write_plan(
+        tmp_path,
+        statement="\"the four fields land and validated\"",
+        derived_from=derived_from,
+    )
+    prime = _gate(tmp_path, plan)["classes"]["PRIME_EXIT"]
+    assert prime["status"] == "DEFECT"
+    assert prime["kind"] == "prime-exit-diverges-from-sizing"
+
+
+# ---------------------------------------------------------------------------
 # The rung is a no-op everywhere else
 # ---------------------------------------------------------------------------
 
@@ -235,3 +366,17 @@ def test_import_closure_gains_no_ops_module():
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "", result.stdout
+
+
+def test_punctuated_relaxing_tail_is_refused_not_realigned(tmp_path):
+    derived_from = "state/sizings/2026-09-07-fixture.yaml"
+    _write_sizing(tmp_path, derived_from, _ENGINE_SIZING)
+    for tail in (", except when X", ". Not required", ": optional"):
+        plan = _write_plan(
+            tmp_path,
+            statement=f"\"the four fields land and validate{tail}; entry point: `x`; runnable check: `y`\"",
+            derived_from=derived_from,
+        )
+        prime = _gate(tmp_path, plan)["classes"]["PRIME_EXIT"]
+        assert prime["status"] == "DEFECT", tail
+        assert prime["kind"] == "prime-exit-diverges-from-sizing"
