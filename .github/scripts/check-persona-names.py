@@ -338,7 +338,7 @@ PROTECTED_LITERALS = (
     r'project-rag(?:\s+(?:mcp|server|daemon|index|tools?))?\s+',
     r'{0,30}\bproject-rag"',
     '"holodeck:ue-provider"',
-    '"holodeck#0"',
+    '== ["holodeck#0"]',
     "project-rag was fine",
     "project-rag was not down",
     "project-rag server wasn't unreachable",

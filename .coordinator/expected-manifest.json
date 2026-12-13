@@ -10,7 +10,7 @@
     ".github/scripts/_repo.py": "17f04df370ff4daf411af9038f8bcc971e198d9b",
     ".github/scripts/check-exec-bit.py": "257b3862441880f968e7ff13df02e00f8ce9c7bd",
     ".github/scripts/check-no-staging-leftovers.py": "1bc495e33a315c64729679bb5177220066e52f3b",
-    ".github/scripts/check-persona-names.py": "bad5e7dd8deda5d2e4b0a0888b6bfb0a09736be2",
+    ".github/scripts/check-persona-names.py": "c77b76f260b6868c8acb786dded0c80f472ee34d",
     ".github/scripts/check-python-syntax.py": "eeb83727f083dbd120d4f384b601c4590a98694d",
     ".github/scripts/check-secrets.py": "9ada961b1e606c8bde1129024713cedc7992b204",
     ".github/scripts/run-all-checks.py": "358a943c29756e0d03da260a5edfcbd16c3c8fae",
@@ -3170,8 +3170,8 @@
     "coordinator_core/_content_root_primitive.py": "f7fcd3083855a5e1dd53c09233fbfd64f8dffdf5",
     "coordinator_core/_data_root.py": "c3d64843c00493d003ae635e5b31345a713c383b",
     "coordinator_core/_engine_landing.py": "89b94e74490a34ebb852bcd56d1301c7a1be6f38",
-    "coordinator_core/_engine_published_at": "6c68ccf5b03efcb7e6195941ee8fcf7c531ab01e",
-    "coordinator_core/_engine_source_head": "ab0973223c7a2524e837a331dac775d6d61d24a6",
+    "coordinator_core/_engine_published_at": "767ccfaeb9136a731e162c237d1b9c2d8430369c",
+    "coordinator_core/_engine_source_head": "476ee310e0ae5e064e38ba5ce8a8420676ab36c1",
     "coordinator_core/_engine_stamp": "ab0973223c7a2524e837a331dac775d6d61d24a6",
     "coordinator_core/_fleet_names.py": "e81fc4247611fe486697f4707b28a1a3a008f392",
     "coordinator_core/_hook_envelope.py": "8464a6746a69c949d91dc51bcb5cd28193182c86",
@@ -9786,7 +9786,7 @@
     "coordinator_core/ops/dispatch_emit/tests/test_rag_health.py": "89a7677d2f6c2078c4099376adb6052577d0a7a8",
     "coordinator_core/ops/dispatch_emit/tests/test_rag_prefetch.py": "918e0e825ee731d768ace1f0af84465fb6fbc943",
     "coordinator_core/ops/dispatch_emit/tests/test_rag_prefetch_drops_blocked_reply.py": "0fa4895ce5b78e08b6675ec5e3c139dc9fd29749",
-    "coordinator_core/ops/dispatch_emit/tests/test_rag_use_contract.py": "6177905ece35ea5bb416dc926c4793454e8b42d4",
+    "coordinator_core/ops/dispatch_emit/tests/test_rag_use_contract.py": "3194c0d606f9e035ba084a2f8f81db7459e40b20",
     "coordinator_core/ops/dispatch_emit/tests/test_rag_use_gated_roles_doe_shape.py": "671ac84f8cc7d7f8cf339b32a91bf05ea0c7e381",
     "coordinator_core/ops/dispatch_emit/tests/test_reach_claims_extract.py": "b6887a697a3aaa17f08ccca1e139e8606b34f5bd",
     "coordinator_core/ops/dispatch_emit/tests/test_reach_claims_tree.py": "a45dbe6dfbfbc290b8a200371c7bae42a09a09c7",
@@ -14948,10 +14948,10 @@
     "coordinator_core/warm/door/build.py": "b4e732ce10056eb6bfcb5faf149810984440c517",
     "coordinator_core/warm/door/build_posix.py": "bc3f0b622e82d4c7f5bd28265303747fc15c9188",
     "coordinator_core/warm/door/door-w.exe": "6569fcca74fab35a95fe1c9a72a595ffa8ad5fdd",
-    "coordinator_core/warm/door/door-w.exe.provenance.json": "c2579ed38d9796491b632b72b9bb96ee72e5478c",
+    "coordinator_core/warm/door/door-w.exe.provenance.json": "20a16b3368bdf3a22afbc9d2a0a0af2a0890d3bb",
     "coordinator_core/warm/door/door.c": "1fe12ca7d34f2a83025622ed36e14dd3337744d1",
     "coordinator_core/warm/door/door.exe": "5d718e5b83ca20af4d13508b38ef2d3c575e5a75",
-    "coordinator_core/warm/door/door.exe.provenance.json": "05ecba62c292106f0f567356f9067351456dab24",
+    "coordinator_core/warm/door/door.exe.provenance.json": "f6c938bba54fbe4f95bb05ba559eaa52ac3e8d32",
     "coordinator_core/warm/door/door_core.c": "d743c5cb390e87487e8538702a3f93b79812e346",
     "coordinator_core/warm/door/door_core.h": "f99b4ec461e5532908de85f21ba0c6777e39481e",
     "coordinator_core/warm/door/door_core_selftest.c": "afc3472262fec8a11bf8a6d980538afb07065746",
@@ -16058,5 +16058,5 @@
     "scripts/unstick_claude.py": "183af177361fbb9487413aefa8dc487c8699c876"
   },
   "schema": 1,
-  "source_head": "bcf7cb640afa59c52933da751d7fef435d236165"
+  "source_head": "3783025659cc622a64f357d34f935eb084d9db66"
 }

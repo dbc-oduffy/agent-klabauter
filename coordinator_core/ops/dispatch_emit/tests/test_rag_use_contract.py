@@ -478,10 +478,10 @@ def test_expectation_ids_follow_list_order_and_match_by_stripped_tool_or_cite():
     rows = [{"agent_id": "a1", "tool_names": ["mcp__other__project_engine_symbol_graph"]},
             {"agent_id": "a2", "final_text": "see Engine/Source/Y.h:20 for it"}]
     exp = rag_use.ue_retrieval_expectation(FINDINGS, rows)
-    assert [e["finding_id"] for e in exp["expected"]] == ["holodeck#0", "example-game-repo#1"]
+    assert [e["finding_id"] for e in exp["expected"]] == ["example-game-repo#0", "example-game-repo#1"]
     assert exp["missing_finding_ids"] == []
     assert {(o["finding_id"], o["agent_id"], o["via"]) for o in exp["observed"]} == {
-        ("holodeck#0", "a1", "tool"), ("example-game-repo#1", "a2", "cite")}
+        ("example-game-repo#0", "a1", "tool"), ("example-game-repo#1", "a2", "cite")}
     only_cited = rag_use.ue_retrieval_expectation(FINDINGS, [{"agent_id": "a", "cited": ["Engine/Source/X.h:10"]}])
     assert only_cited["missing_finding_ids"] == ["example-game-repo#1"]
 
@@ -496,7 +496,7 @@ def test_ue_verdict_findings_unmatched_halts_naming_missing_ids_and_check_comman
     v = rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[], outage_reports=[],
                                      findings=FINDINGS, check_command="CMD")
     assert v["halted"] == "ue_retrieval_missing"
-    assert v["missing_finding_ids"] == ["holodeck#0", "example-game-repo#1"]
+    assert v["missing_finding_ids"] == ["example-game-repo#0", "example-game-repo#1"]
     assert len(v["expected"]) == 2 and v["observed"] == [] and v["check_command"] == "CMD"
 
 
