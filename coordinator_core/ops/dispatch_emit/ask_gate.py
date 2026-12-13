@@ -214,12 +214,17 @@ def _research_build_split_verdict(
     """Mint a ready research sibling and a build sibling held `after` it; the verdict fires the research run.
 
     Writes two derived sizings beside `sizing_rel` and mints the pair through `ask_fanout`'s `sizings` arm.
-    A notebooklm source with no derivable targets halts naming them, writing nothing."""
+    A notebooklm source with no derivable targets halts naming them, writing nothing.
+    A sizing whose ask rules out builds is refused: no build child is ever minted for it."""
     import uuid
 
     import yaml
 
     from coordinator_core.ops.dispatch_emit import ask_fanout
+    from coordinator_core.ops.dispatch_emit.read_only_ask import sizing_rules_out_builds
+
+    if sizing_rules_out_builds(sizing):
+        return _refuse(f"research sizing {sizing_rel} rules out builds: it never splits a build child")
     from coordinator_core.ops.dispatch_emit.research_build_split import (
         notebooklm_targets_or_halt,
         split_plan_rel,
@@ -1244,7 +1249,9 @@ def _arm_verdict(
         isinstance(research, dict) and research and not research_declined
         and not research_is_bounded_single_write(sizing, writes)
     ):
-        if writes or research.get("then_build") is True:
+        from coordinator_core.ops.dispatch_emit.read_only_ask import sizing_rules_out_builds
+
+        if (writes or research.get("then_build") is True) and not sizing_rules_out_builds(sizing):
             return _research_build_split_verdict(repo_root, sizing, sizing_rel, writes)
         return _halt(
             HALT_RESEARCH,

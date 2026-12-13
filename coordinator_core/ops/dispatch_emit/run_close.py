@@ -900,6 +900,28 @@ def _landed_marker_head(base: Path, run_id: str) -> Optional[str]:
     return sibling_hold.landed_marker_head(base, run_id)
 
 
+def _slice_rules_out_builds(base: Path, slice_sizing: Any) -> bool:
+    """True when the slice sizing at *slice_sizing* has no `research` block and its ask rules out builds.
+
+    An unreadable, missing or non-mapping sizing is False (the run releases as before); never raises.
+    """
+    if not isinstance(slice_sizing, str) or not slice_sizing:
+        return False
+    try:
+        import yaml
+
+        from coordinator_core.ops.dispatch_emit.read_only_ask import sizing_rules_out_builds
+
+        root = Path(base).resolve()
+        path = (root / slice_sizing).resolve()
+        if not path.is_relative_to(root):
+            return False
+        sizing = yaml.safe_load(path.read_text(encoding="utf-8"))
+        return isinstance(sizing, dict) and not sizing.get("research") and sizing_rules_out_builds(sizing)
+    except Exception:
+        return False
+
+
 def release_view(
     base: Path,
     parent: Any,
@@ -979,14 +1001,19 @@ def release_view(
     skip = frozenset(item["run_id"] for item in superseded)
     freed = contract.release(parent, as_landed, skip)
     by_id = {r.run_id: r for r in parent.runs}
+    read_only_held = frozenset(rid for rid in freed if _slice_rules_out_builds(base, by_id[rid].slice_sizing))
+    freed = tuple(rid for rid in freed if rid not in read_only_held)
     dead = {
         rid
         for rid, st in statuses.items()
         if st == contract.STATUS_HALTED and rid not in complete and rid not in ext_dead
-    }
+    } | read_only_held
     blocked: list[dict[str, str]] = []
     for run in parent.runs:
         if statuses[run.run_id] not in waiting or run.run_id in skip:
+            continue
+        if run.run_id in read_only_held:
+            blocked.append({"run_id": run.run_id, "slice_sizing": run.slice_sizing, "reason": "read_only_ask"})
             continue
         if any(p in dead for p in run.after) or any(
             contract.external_key(x) in ext_dead for x in run.after_external
