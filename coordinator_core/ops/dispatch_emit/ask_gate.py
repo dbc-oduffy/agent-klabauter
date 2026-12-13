@@ -11,16 +11,19 @@ before stage.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import functools
 import importlib.util
 import json
 import os
 import re
 import sys
+import threading
 import time
 from dataclasses import replace
 from pathlib import Path
-from typing import Any, Mapping, Optional, Sequence
+from typing import Any, Iterator, Mapping, Optional, Sequence
 
 from coordinator_core.frontmatter.yaml_load import safe_load as _yaml_safe_load
 from coordinator_core.ipc import register_op
@@ -859,37 +862,83 @@ def _newest_run_binding(repo_root: Path, sizing_rel: str, skip: Optional[str]) -
 
 #: Wall bound on the orphan lookup; past it the gate answers no orphan.
 ORPHAN_LOOKUP_WALL_S = 0.4
+ORPHAN_LOOKUP_TIMED_OUT = "timed_out"
+_ORPHAN_INFLIGHT: dict = {}
+_ORPHAN_INFLIGHT_LOCK = threading.Lock()
+_ORPHAN_LOOKUP_NOTE: contextvars.ContextVar = contextvars.ContextVar("orphan_lookup_note", default=None)
+
+
+@contextlib.contextmanager
+def orphan_lookup_notes() -> Iterator[dict]:
+    """Collect `{"orphan_lookup": "timed_out"}` into the yielded dict when a lookup inside the block answered
+    no orphan because it outlived `ORPHAN_LOOKUP_WALL_S` or because an earlier lookup of the same sizing was
+    still stalled: the timeout is reported, never a silent "no orphan"."""
+    note: dict = {}
+    token = _ORPHAN_LOOKUP_NOTE.set(note)
+    try:
+        yield note
+    finally:
+        _ORPHAN_LOOKUP_NOTE.reset(token)
+
+
+def _note_orphan_lookup_timeout(repo_root: Path, sizing_rel: str, why: str) -> None:
+    sink = _ORPHAN_LOOKUP_NOTE.get()
+    if sink is not None:
+        sink["orphan_lookup"] = ORPHAN_LOOKUP_TIMED_OUT
+    print(f"orphan_lookup: {ORPHAN_LOOKUP_TIMED_OUT} for {sizing_rel} under {repo_root} ({why})", file=sys.stderr)
 
 
 def _bounded_orphan_lookup(
-    repo_root: Path, sizing_rel: str, run_id: Optional[str], session_id: str
+    repo_root: Path, sizing_rel: str, run_id: Optional[str], session_id: Any
 ) -> Optional[tuple[str, dict]]:
     """`(newest run id, orphan verdict)` when an orphan binds the sizing; None when none does or the
-    lookup outlives `ORPHAN_LOOKUP_WALL_S` (the worker is a daemon thread left to finish)."""
-    import threading
+    lookup outlives `ORPHAN_LOOKUP_WALL_S` (the worker is a daemon thread left to finish).
 
-    from coordinator_core.ops.dispatch_emit import orphan_adopt as oa
-
+    The calling thread only starts the worker and waits: imports, `session_id` (a string or a zero-argument
+    callable resolved in the worker) and every record read run in the worker, so no lock the worker holds
+    can stall the caller past the wall. A lookup of the same sizing whose worker is still running answers
+    None at once instead of queueing a second stalled worker. A timeout is reported through
+    `orphan_lookup_notes` and stderr, never silently."""
+    key = (str(repo_root), sizing_rel, run_id or "")
     box: list = []
     done = threading.Event()
+    with _ORPHAN_INFLIGHT_LOCK:
+        prior = _ORPHAN_INFLIGHT.get(key)
+        if prior is not None and not prior.is_set():
+            stalled = True
+        else:
+            stalled = False
+            _ORPHAN_INFLIGHT[key] = done
+    if stalled:
+        _note_orphan_lookup_timeout(repo_root, sizing_rel, "an earlier lookup is still running")
+        return None
 
     def work() -> None:
         try:
+            from coordinator_core.ops.dispatch_emit import orphan_adopt as oa
+
+            session = session_id() if callable(session_id) else session_id
             newest = _newest_run_binding(repo_root, sizing_rel, run_id)
             if newest is not None:
-                verdict = oa.orphan_verdict(repo_root, newest, session_id)
+                verdict = oa.orphan_verdict(repo_root, newest, session)
                 if verdict["orphaned"]:
                     box.append((newest, verdict))
         except BaseException:
             pass
         finally:
             done.set()
+            with _ORPHAN_INFLIGHT_LOCK:
+                if _ORPHAN_INFLIGHT.get(key) is done:
+                    del _ORPHAN_INFLIGHT[key]
 
     try:
         threading.Thread(target=work, daemon=True).start()
     except BaseException:
+        with _ORPHAN_INFLIGHT_LOCK:
+            _ORPHAN_INFLIGHT.pop(key, None)
         return None
     if not done.wait(ORPHAN_LOOKUP_WALL_S):
+        _note_orphan_lookup_timeout(repo_root, sizing_rel, f"no answer within {ORPHAN_LOOKUP_WALL_S}s")
         return None
     return box[0] if box else None
 
@@ -901,7 +950,7 @@ def _orphan_pending_halt(repo_root: Path, sizing_rel: str, run_id: Optional[str]
     from coordinator_core.ops.dispatch_emit import orphan_adopt as oa
     from coordinator_core.session.core import resolve_session_id
 
-    found = _bounded_orphan_lookup(repo_root, sizing_rel, run_id, resolve_session_id() or "")
+    found = _bounded_orphan_lookup(repo_root, sizing_rel, run_id, lambda: resolve_session_id() or "")
     if found is None:
         return None
     newest, verdict = found
@@ -2299,8 +2348,9 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
 
     Adds the sizing's `tshirt` and `route` to every gate reply. With `stage_act` (bool; stage params
     `cross_repo_approved`, `session_id`, `gated`) and a null halt it stages through `dispatch.ask_stage` for an
-    XS arm or an S arm with `resume_plan`, replying `stage_reply`; a reply already carrying `manifest_handle`
-    or `manifest` is passed through as `stage_reply`, staging nothing. With `chain_emit` (bool; `target_root`
+    XS arm, an S arm with `resume_plan`, or an M+ resume (`resume_plan` and non-null `resume_rows`), replying
+    `stage_reply`; a reply already carrying `manifest_handle` or `manifest` is passed through as `stage_reply`,
+    staging nothing. With `chain_emit` (bool; `target_root`
     required, `stop_after` optional) and a null halt on an M+ or roadmap arm it runs the chained run's
     `dispatch.emit` and replies its `path` and `run_id` as `chain_emit` (`{error}` on failure).
     """
@@ -2328,7 +2378,14 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
             out["stage_reply"] = {k: out[k] for k in (_PARKED_REPLY_KEY, "waiting", "remedy") if k in out}
         elif isinstance(out.get("manifest"), dict) and "error" in out["manifest"]:
             out["stage_reply"] = {"error": out["manifest"]["error"]}
-        elif out["arm"] == ARM_XS or (out["arm"] == ARM_S and out.get("resume_plan")):
+        elif (
+            out["arm"] == ARM_XS
+            or (out["arm"] == ARM_S and out.get("resume_plan"))
+            or (
+                out["arm"] == ARM_M_PLUS and out.get("resume_plan") and out.get("resume_rows") is not None
+                and not params.get("chain_emit")
+            )
+        ):
             from coordinator_core.ops.dispatch_emit import ask_stage as _ask_stage
 
             base = {"cross_repo_approved": bool(params.get("cross_repo_approved"))}
@@ -2357,8 +2414,13 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
             emit_params["stop_after"] = params["stop_after"]
         if params.get("cross_repo_approved"):
             emit_params["cross_repo_approved"] = True
+        from coordinator_core.ops.workflow_fire.authority import own_run_chain_emit_delegation
+        from coordinator_core.session.caller_env import effective_caller_env
+
+        own_run = own_run_chain_emit_delegation(params.get("run_id"), repo_root, effective_caller_env())[0]
         try:
-            reply = _dispatch_emit({k: v for k, v in emit_params.items() if v is not None}, repo_root)
+            reply = _dispatch_emit(
+                {k: v for k, v in emit_params.items() if v is not None}, repo_root, _own_run_chain_verified=own_run)
         except Exception as exc:  # noqa: BLE001 -- the leg reports the emit's failure as its reply
             reply = {"error": f"{type(exc).__name__}: {exc}"}
         out["chain_emit"] = (
@@ -2439,9 +2501,17 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
         stopped = _landed_run_stop(root, params["run_id"])
         if stopped is not None:
             return stopped.to_json()
-        if [w for w in (*writes, *(params.get("declared_writes") or [])) if isinstance(w, str) and w.strip()]:
-            from coordinator_core.ops.dispatch_emit import upstream_behind
+        from coordinator_core.ops.dispatch_emit import upstream_behind
 
+        no_writes = not [w for w in [*writes, *(params.get("declared_writes") or [])] if isinstance(w, str) and w.strip()]
+        diverged_deferred = False
+        if no_writes:
+            from coordinator_core.ops.dispatch_emit.requirements_ledger import run_dir as _halted_run_dir
+
+            # A halted no-write run leaves a diverged land ref to the effected close.
+            if (_halted_run_dir(root, params["run_id"]) / "halted.json").is_file():
+                diverged_deferred = upstream_behind.check(root, mutate=False).state == upstream_behind.DIVERGED
+        if not diverged_deferred:
             behind = upstream_behind.check(root)
             if behind.refusal is not None:
                 return _refuse(behind.refusal).to_json()

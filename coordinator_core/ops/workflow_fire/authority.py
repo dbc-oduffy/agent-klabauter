@@ -15,6 +15,15 @@ from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.ops.workflow_fire.receipt import fire_token_matches
 
 
+class EngineFireRefused(ValueError):
+    """A subagent or engine child tried to fire a new engine run; the message starts `engine-fire-refused:`."""
+
+
+def _fire_refusal(op: str, caller: 'Principal') -> str | None:
+    from coordinator_core.session.engine_fire_caller import engine_fire_refusal
+    return engine_fire_refusal(op, caller.env)
+
+
 class Principal(NamedTuple):
     session_id: str
     role: str
@@ -39,9 +48,9 @@ def caller_principal(cwd: str | None = None) -> Principal:
     if (not sid and not core.in_warm_served_request() and not env.get('CODEX_THREAD_ID')
             and env.get('CODEX_SESSION_ID')):
         import os
-        from coordinator_core.session import external_registry
+        from coordinator_core.session import host_session_registry
 
-        thread = external_registry.codex_thread_for_session(env['CODEX_SESSION_ID'], os.getpid())
+        thread = host_session_registry.codex_thread_for_session(env['CODEX_SESSION_ID'], os.getpid())
         if thread:
             sid = thread
             env = {**env, 'CODEX_THREAD_ID': thread}
@@ -61,10 +70,13 @@ def _main() -> None:
 
 
 def require_submission_em(session_id: str, cwd: str) -> str | None:
-    """Return a refusal only for a session-identity mismatch; a non-EM caller is recorded, not refused."""
+    """Return a refusal for a session-identity mismatch or a subagent/engine-child caller; any other non-EM caller is recorded, not refused."""
     caller = caller_principal(cwd)
     if not caller.session_id or caller.session_id != session_id:
         return 'The submitted session must match the actual invoking session.'
+    if caller.role != 'em' and (refusal := _fire_refusal('engine_ask.submit', caller)):
+        if not _grant_verified_headless_em(caller):
+            return refusal
     if caller.role != 'em':
         _record_non_em_submit(caller.session_id, cwd)
     return None
@@ -136,6 +148,8 @@ def require_fire_authority(script_path: str, expected: str | None, *, cwd: str |
     if native or codex or caller.role in ('worker', 'reviewer'):
         raise ValueError('Workflow fire requires a verified EM or this exact assigned-script delegation; caller role is '
                          + caller.role)
+    if refusal := _fire_refusal('workflow.fire', caller):
+        raise EngineFireRefused(refusal)
     # The existing Claude harness keeps its own admission and guard chain.
     # An unknown legacy caller is not relabelled as an EM here.
     return caller
@@ -153,8 +167,8 @@ def _legacy_registry_em(caller: Principal) -> bool:
     if not caller.session_id or _explicit_worker_marker(caller.env):
         return False
     try:
-        from coordinator_core.session import agent_role, external_registry
-        row = external_registry.lookup(caller.session_id)
+        from coordinator_core.session import agent_role, host_session_registry
+        row = host_session_registry.lookup(caller.session_id)
         if not isinstance(row, dict) or row.get('role') is not None:
             return False
         import psutil
@@ -181,8 +195,8 @@ def _adopt_interactive_agy(caller: Principal) -> Principal:
     if not conv or core.canonical_session_env_value('ANTIGRAVITY_CONVERSATION_ID', conv) != sid:
         return caller
     try:
-        from coordinator_core.session import agent_role, external_registry
-        if external_registry.adopt_agy_leg(sid, env) is None:
+        from coordinator_core.session import agent_role, host_session_registry
+        if host_session_registry.adopt_agy_leg(sid, env) is None:
             return caller
         role = agent_role.role_for_caller(env, sid)
     except (ImportError, OSError, ValueError, TypeError):
@@ -205,8 +219,8 @@ def _adopt_interactive_grok(caller: Principal) -> Principal:
     if not raw or core.canonical_session_env_value('GROK_SESSION_ID', raw) != sid:
         return caller
     try:
-        from coordinator_core.session import agent_role, external_registry
-        if external_registry.adopt_grok_session(sid, env) is None:
+        from coordinator_core.session import agent_role, host_session_registry
+        if host_session_registry.adopt_grok_session(sid, env) is None:
             return caller
         role = agent_role.role_for_caller(env, sid)
     except (ImportError, OSError, ValueError, TypeError):
@@ -228,8 +242,8 @@ def _adopt_interactive_muse(caller: Principal) -> Principal:
     if not raw or core.canonical_session_env_value('MUSE_SESSION_ID', raw) != sid:
         return caller
     try:
-        from coordinator_core.session import agent_role, external_registry
-        if external_registry.adopt_muse_session(sid, env) is None:
+        from coordinator_core.session import agent_role, host_session_registry
+        if host_session_registry.adopt_muse_session(sid, env) is None:
             return caller
         role = agent_role.role_for_caller(env, sid)
     except (ImportError, OSError, ValueError, TypeError):
@@ -247,8 +261,8 @@ def _adopt_interactive_mistral(caller: Principal) -> Principal:
     if not raw or core.canonical_session_env_value('VIBE_SESSION_ID', raw) != sid:
         return caller
     try:
-        from coordinator_core.session import agent_role, external_registry
-        if external_registry.adopt_vibe_session(sid, env) is None:
+        from coordinator_core.session import agent_role, host_session_registry
+        if host_session_registry.adopt_vibe_session(sid, env) is None:
             return caller
         role = agent_role.role_for_caller(env, sid)
     except (ImportError, OSError, ValueError, TypeError):
@@ -308,6 +322,34 @@ def assigned_script_delegation(script_path: str, expected: str | None,
     except (OSError, ValueError, TypeError, AttributeError, fire.RepoRootUnresolvableError,
             fire.ScriptOutsideRepoRootError):
         return False, 'assigned script delegation evidence is unreadable or invalid'
+
+
+def own_run_chain_emit_delegation(run_id: object, repo_root: object, caller_env: dict) -> tuple[bool, str]:
+    """True when a workflow-agent caller holds its own active assigned fire for `run_id` and no child of that run exists.
+
+    Reuses `assigned_script_delegation` on each fire record naming the run (digest, receipt token, active
+    state, owner equal to the caller's parent session); creates no token, role or record. Fails closed.
+    """
+    if not isinstance(run_id, str) or not run_id or not isinstance(repo_root, (str, Path)):
+        return False, 'chain emit has no run id or repository'
+    env = caller_env or {}
+    if env.get('COORDINATOR_AGENT_ROLE') != 'workflow-agent' or not env.get('COORDINATOR_PARENT_SESSION_ID'):
+        return False, 'chain emit caller is not a workflow agent with a parent session'
+    try:
+        from coordinator_core.ops.dispatch_emit.minted_run import chained_child
+        from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
+
+        root = Path(repo_root)
+        if chained_child(root, run_id) is not None:
+            return False, 'run already has a chained child'
+        for _, record in fire_records_for_run(root, run_id):
+            script, digest = record.get('script_path'), record.get('sha256')
+            if isinstance(script, str) and Path(script).is_absolute() and assigned_script_delegation(
+                    script, digest, env, cwd=str(root))[0]:
+                return True, 'own-run assigned fire verified'
+    except (OSError, ValueError, TypeError, AttributeError, ImportError, KeyError, LookupError):
+        return False, 'own-run chain emit evidence is unreadable or invalid'
+    return False, 'caller holds no active assigned fire for this run'
 
 
 if __name__ == '__main__':

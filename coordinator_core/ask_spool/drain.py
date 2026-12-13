@@ -87,6 +87,8 @@ _LEGACY_RECOVERY_SOURCES = ("pending-oracle", "stranded-wait", "stage-wait-holde
 #: headless drain never runs, so each retry re-mints a fresh script and still finds no dir. The entry stays pending on the
 #: backoff until the dir appears.
 _NO_RUN_DIR = "has no run dir"
+#: Reason naming a queued owner-loss recovery whose minted child has no run dir and cannot be recomposed; withdrawn on the drain that finds it.
+MINTED_CHILD_NO_RUN_DIR = "minted child has no run dir"
 #: The idle tick indexes owed fires and follow deliveries without reading `.minted` history.
 FIRE_RETRY_SUFFIX = ".fireretry"
 FIRE_RETRY_FIRST_S = 30.0
@@ -134,8 +136,86 @@ def _submissions(root: Path, floor: float) -> Iterator[tuple[str, dict]]:
                 yield e.name, data
 
 
-def _lone_token_run(root: Path, session: str, spooled_at: float, taken: set) -> Optional[str]:
-    """The session's one ask token minted near the spool time with no submission record; _Ambiguous on several."""
+def _run_token_module() -> Any:
+    """The run-token module, imported on first use."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    return run_token
+
+
+def _expected_sizing(root: Path, key: Optional[str]) -> Optional[str]:
+    """The normalized sizing a "sizing:<rel>" key names, or the one a "run:<id>" key's halt marker records; else None."""
+    if not key:
+        return None
+    run_token = _run_token_module()
+
+    kind, _, target = key.partition(":")
+    if kind == "sizing":
+        return run_token.normalize_sizing_rel(root, target) or None
+    if kind != "run":
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit import halted_run
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        named = (halted_run.read_strict(record_dir(root, target)) or {}).get("sizing_rel")
+    except (OSError, ValueError):
+        return None
+    return run_token.normalize_sizing_rel(root, named) if isinstance(named, str) and named else None
+
+
+def _fits_key(root: Path, key: Optional[str], run_id: str, actual_sizing: object) -> bool:
+    """False only when `run_id` provably is not the run the entry's `key` names: it is not the key's run and its recorded
+    sizing differs from the key's expected sizing. A bare key, no expected sizing or no recorded sizing fits."""
+    if not key:
+        return True
+    kind, _, target = key.partition(":")
+    if kind == "run" and run_id == target:
+        return True
+    expected = _expected_sizing(root, key)
+    if not expected or not isinstance(actual_sizing, str) or not actual_sizing:
+        return True
+    return _run_token_module().normalize_sizing_rel(root, actual_sizing) == expected
+
+
+def _run_sizing(root: Path, run_id: str) -> Optional[str]:
+    """The sizing a run's submission record, else its live token, names; None when neither does."""
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    try:
+        data = json.loads((root / RUN_DIR_ROOT / run_id / _SUBMISSION).read_text(encoding="utf-8"))
+        named = data.get("sizing_rel") if isinstance(data, dict) else None
+        if isinstance(named, str) and named:
+            return named
+    except (OSError, ValueError):
+        pass
+    try:
+        named = (run_token._read_rec(root, run_id) or {}).get("sizing_rel")
+    except (OSError, ValueError, TypeError):
+        return None
+    return named if isinstance(named, str) and named else None
+
+
+def _payload_run_matches(root: Path, payload: dict, run_id: str) -> bool:
+    """True unless a released ask resolved a run that is provably not the payload's: its `resume_run_id`, else its sizing
+    (the payload's `sizing`, or with only a `resume_run_id` the sizing of that run's halt marker). A bare ask matches."""
+    from coordinator_core.ask_spool import record as _record
+
+    tool_input = payload.get("tool_input") if isinstance(payload, dict) else None
+    args = tool_input.get("args") if isinstance(tool_input, dict) else None
+    resume = args.get("resume_run_id") if isinstance(args, dict) else None
+    if isinstance(resume, str) and resume.strip() == run_id:
+        return True
+    return _fits_key(root, _record.coalesce_key(payload), run_id, _run_sizing(root, run_id))
+
+
+def _lone_token_run(
+    root: Path, session: str, spooled_at: float, taken: set, key: Optional[str] = None
+) -> Optional[str]:
+    """The session's one ask token minted near the spool time with no submission record; _Ambiguous on several.
+
+    With a `key`, a token recording a sizing other than the key's expected one is another entry's run, never a candidate."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
     from coordinator_core.ops.dispatch_emit.run_token import live_records
 
@@ -149,7 +229,9 @@ def _lone_token_run(root: Path, session: str, spooled_at: float, taken: set) -> 
                 and rec.get("kind", "ask") == "ask"
                 and spooled_at - _LOOKBACK_S <= minted <= spooled_at + _LOOKAHEAD_S
                 and rid not in taken
+                and isinstance(rid, str)
                 and not (root / RUN_DIR_ROOT / rid / _SUBMISSION).exists()
+                and _fits_key(root, key, rid, rec.get("sizing_rel"))
             ):
                 found.append(rid)
     except (OSError, ValueError, TypeError):
@@ -328,18 +410,20 @@ def _find_run(
         if same:
             return same, True
     if session:
-        return _lone_token_run(root, session, spooled_at, taken), False
+        return _lone_token_run(root, session, spooled_at, taken, sizing_key), False
     return None, False
 
 
-def _existing_run(root: Path, header: dict, tool_use_id: Optional[str], taken: set) -> Optional[str]:
-    """The run already minted for this entry, or None. Stamp first, then the original dispatch key."""
-    return _find_run(root, header, tool_use_id, taken)[0]
+def _existing_run(
+    root: Path, header: dict, tool_use_id: Optional[str], taken: set, sizing_key: Optional[str] = None
+) -> Optional[str]:
+    """The run already minted for this entry, or None. Stamp first, then the original dispatch key, then `sizing_key`'s lanes."""
+    return _find_run(root, header, tool_use_id, taken, sizing_key)[0]
 
 
 def recovery_obstruction(root: Path, predecessor: str, sizing: str, *, successor: Optional[str] = None) -> Optional[tuple]:
     """Re-read the predecessor's terminal state and the sizing's current owner."""
-    from coordinator_core.ops.dispatch_emit import halted_run, run_cancel, unlanded_ask
+    from coordinator_core.ops.dispatch_emit import halted_run, pipeline_run, run_cancel, unlanded_ask
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.warm.live_runs import run_owner_holds
 
@@ -357,6 +441,9 @@ def recovery_obstruction(root: Path, predecessor: str, sizing: str, *, successor
     info = unlanded_ask._sizing_info(root, sizing)
     if info and info["status"] in unlanded_ask._STOP_SIZINGS:
         return "terminal", info["status"]
+    closed_run = pipeline_run.closed_research_run(root, sizing)
+    if closed_run:
+        return "terminal", f"research_closed: {closed_run}"
     if successor and successor != predecessor:
         stop = unlanded_ask._fresh_stop(root, successor, {})
         if stop == unlanded_ask.HELD:
@@ -604,9 +691,18 @@ def _mint(
     if hso.get("permissionDecision") != "allow" or not hso.get("updatedInput"):
         raise _Refused(_naming_spool_home(root, reason) or "the submit hook answered without a run")
     named = _ASK_RUN.search(reason)
-    run_id = (named.group(0) if named else None) or _existing_run(root, header, payload.get("tool_use_id"), taken)
+    tool_input = payload.get("tool_input")
+    args = tool_input.get("args") if isinstance(tool_input, dict) else None
+    resume = args.get("resume_run_id") if isinstance(args, dict) else None
+    resume = resume.strip() if isinstance(resume, str) and resume.strip() else None
+    key = record.coalesce_key(payload)
+    run_id = (
+        resume if resume and resume in reason else None
+    ) or (named.group(0) if named else None) or _existing_run(root, header, payload.get("tool_use_id"), taken, key)
     if not run_id:
         raise _Refused("the submit hook allowed the ask but named no run")
+    if not _payload_run_matches(root, payload, run_id):
+        raise _Refused(f"released ask resolved run {run_id}, not the payload's {resume or key}")
     from coordinator_core.hooks._engine_ask_gates import _reply_of
 
     minted_reply = _reply_of(envelope)
@@ -697,6 +793,8 @@ def _is_unfireable(header: dict) -> bool:
     """True for an entry the engine refuses for good: a refusal naming the session driving its run, or the cross-repo gate's
     refusal (queued or not). `header` already carries this failure's `attempts` and `last_error`."""
     last_error = str(header.get("last_error") or "")
+    if MINTED_CHILD_NO_RUN_DIR in last_error:
+        return "recovery_event" in header
     return _DRIVEN_BY_SESSION in last_error or _CROSS_REPO_REFUSAL in last_error
 
 
@@ -1349,6 +1447,25 @@ def _start_held_fire(root: Path, sid: str, path: str, do_fire: Callable[[Path, s
             _settle_held_fire(root, sid, path, header, payload, now, stamps)
 
 
+def _settle_continued_chain(root: Path, sid: str, path: str, header: dict, payload: bytes, owed: dict) -> bool:
+    """Settle a re-attempted fire terminal when its run already has a chained child, so a duplicate retry starts no second chain.
+
+    Only an entry already owed a retry or attempted before is checked; True when settled (`recovery_retired`, owed fire cleared)."""
+    if not (sid in owed or header.get("fire_attempts")):
+        return False
+    try:
+        from coordinator_core.ops.dispatch_emit.minted_run import chained_child
+
+        child = chained_child(root, header["run_id"])
+        if not child:
+            return False
+        _rewrite(path, {**header, "recovery_retired": f"chain continued through {child}"}, payload)
+    except Exception:  # noqa: BLE001 - unknown: the normal retry path decides
+        return False
+    _clear_owed_fire(str(root), sid)
+    return True
+
+
 def _fire_minted(
     repo_root: str, fire: Optional[Callable[[Path, str], dict]], now: float,
     owed: Optional[dict] = None, handled: Optional[dict] = None,
@@ -1399,6 +1516,8 @@ def _fire_minted(
                 _clear_owed_fire(repo_root, sid)
                 continue
             if float(header.get("next_attempt_at") or 0.0) > now:
+                continue
+            if _settle_continued_chain(root, sid, path, header, payload, owed):
                 continue
             if "recovery_event" in header:
                 _fire_recovery(root, sid, path, do_fire, now)
@@ -1454,6 +1573,29 @@ def _recovery_predecessor(payload: dict) -> Any:
         return payload["tool_input"]["args"][RESUME_RUN_ID_ARG]
     except (KeyError, TypeError):
         return None
+
+
+def _minted_child_with_own_dir(root: Path, sid: str, parsed: dict, taken: set) -> Optional[str]:
+    """The recovery payload's own resumed run when it sits minted with its own run dir; else None.
+
+    An entry whose header names the parent ask resolves to that child, never to the parent's missing dir."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    child = _recovery_predecessor(parsed)
+    if not (isinstance(child, str) and _SAFE_NAME.match(child)) or child in taken:
+        return None
+    if not os.path.isdir(root / RUN_DIR_ROOT / child):
+        return None
+    return child if notice.run_disposition(str(root), child, sid) in (None, "minted") else None
+
+
+def _carries_sizing(payload: dict) -> bool:
+    """True when the recovery payload names a sizing a child can be recomposed from."""
+    try:
+        sizing = payload["tool_input"]["args"]["sizing"]
+    except (KeyError, TypeError):
+        return False
+    return isinstance(sizing, str) and bool(sizing.strip())
 
 
 def _recovery_halt_digest(root: Path, run_id: str) -> Optional[str]:
@@ -1606,7 +1748,10 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                         holds = prior_holds + (prior_holds < PREDECESSOR_HOLD_CAP)
                         terminal = obstruction and obstruction[0] in _STOP_KINDS
                         blocked = predecessor_gate and predecessor_gate[0] not in _STOP_KINDS and not terminal
-                        capped = blocked and predecessor_gate[0] != HOLD_UNREADABLE_KIND and holds >= PREDECESSOR_HOLD_CAP
+                        capped = (
+                            blocked and predecessor != run_id
+                            and predecessor_gate[0] != HOLD_UNREADABLE_KIND and holds >= PREDECESSOR_HOLD_CAP
+                        )
                         if stop or capped:
                             for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at"):
                                 header.pop(field, None)
@@ -2205,10 +2350,95 @@ def _never_launched_candidate(root: Path, run_id: str, stage: dict) -> bool:
     )
 
 
+def _candidate_writes(root: Path, run_id: str) -> tuple:
+    """The sizing's plan-spine `writes:` for a minted ask (its `run.json` `sizing_rel`); () when unreadable.
+
+    A minted, never-launched ask has no `manifest.json`, so `run_write_set_full` is empty for it."""
+    from coordinator_core.ops.dispatch_emit import sibling_footprint
+    from coordinator_core.ops._path_guard import contained_path
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.session.record_homes import home_dir
+
+    try:
+        import yaml
+
+        rel = _read_json_file(record_dir(root, run_id) / "run.json").get("sizing_rel")
+        if not isinstance(rel, str) or not rel.strip():
+            return ()
+        found = contained_path(root / rel.strip(), [Path(home_dir(str(root), "sizings"))])
+        if found is None or not found.is_file():
+            return ()
+        doc = yaml.safe_load(found.read_text(encoding="utf-8"))
+        return sibling_footprint.inferred_writes(root, doc) if isinstance(doc, dict) else ()
+    except Exception:  # noqa: BLE001 - unknown writes: the candidate is not superseded by overlap
+        return ()
+
+
+def _superseders(root: Path, landed_names: Iterable[str]) -> list:
+    """`(run_id, writes, ask_sha256, landed_started_at)` for each live run token and each `landed` run among `landed_names`.
+
+    A live run is not `_predates_halt`, `_run_not_live` or `_stuck_at_minted`; `landed_started_at` is None for it. Never raises."""
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.ops.dispatch_emit.run_write_set import run_write_set_full
+
+    found: list = []
+    try:
+        for rec in run_token.live_records(root):
+            rid = rec.get("run_id")
+            if run_token._predates_halt(root, rec) or _run_not_live(root, rid) or _stuck_at_minted(root, rid):
+                continue
+            found.append((rid, tuple(run_write_set_full(root, rid, "")[0]), rec.get("ask_sha256"), None))
+    except Exception:  # noqa: BLE001 - an unreadable token store supersedes nothing
+        pass
+    for name in landed_names:
+        try:
+            other = read_run_stage(root, name)
+            if other and other.get("stage") == "landed" and isinstance(other.get("started_at"), str):
+                found.append((name, tuple(run_write_set_full(root, name, "")[0]), None, other["started_at"]))
+        except Exception:  # noqa: BLE001 - one unreadable record never blocks the rest
+            continue
+    return found
+
+
+def _superseding_run(
+    root: Path, run_id: str, stage: dict, held: Optional[list] = None, superseders: Optional[list] = None,
+) -> Optional[str]:
+    """The run that supersedes never-launched ask `run_id`, else None.
+
+    A `run.json` `continued_by` names it outright. Otherwise a live run, or a `landed` run started after the
+    candidate, whose write set overlaps the candidate's sizing-spine writes (`_candidate_writes`); a candidate with
+    no writes matches by the `ask_sha256` of its own run token. An empty write set on either side never overlaps."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.ask_fanout_contract import _writes_overlap
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import CONTINUED_BY_FIELD
+
+    successor = _read_json_file(record_dir(root, run_id) / "run.json").get(CONTINUED_BY_FIELD)
+    if isinstance(successor, str) and successor and successor != run_id:
+        return successor
+    writes = _candidate_writes(root, run_id)
+    own_hash = next((r.get("ask_sha256") for r in held or [] if r.get("run_id") == run_id and r.get("ask_sha256")), None)
+    if not writes and not own_hash:
+        return None
+    began = stage.get("started_at")
+    for rid, other_writes, other_hash, landed_at in superseders or []:
+        if rid == run_id:
+            continue
+        if landed_at is not None and not (isinstance(began, str) and landed_at > began):
+            continue
+        if writes:
+            if other_writes and _writes_overlap(writes, other_writes):
+                return rid
+        elif other_hash and other_hash == own_hash:
+            return rid
+    return None
+
+
 def _handle_never_launched(
     root: Path, run_id: str, stage: dict, now: float, age: float, held: Callable[[], list],
     do_fire: Callable[[Path, str], dict], counts: dict, fires_left: list,
     do_reemit: Callable[[Path, dict], dict] = _default_reemit,
+    superseders: Optional[Callable[[], list]] = None,
 ) -> None:
     """One in-window candidate: stamp a found warp run, else notice and refire (or close when it cannot be refired)."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, ask_warp_run, record_dir, stamp_run_stage_at
@@ -2228,6 +2458,17 @@ def _handle_never_launched(
     owner = stage.get("session_id")
     state = _read_json_file(rd / _NEVER_LAUNCHED_FILE)
     if state.get("fired"):
+        return
+    superseded_by = _superseding_run(root, run_id, stage, held(), superseders() if superseders else [])
+    if superseded_by:
+        counts["never_launched"] += 1
+        _write_json_file(rd / _NEVER_LAUNCHED_FILE, {**state, "superseded_by": superseded_by})
+        reason = (
+            f"{MINTED_NEVER_LAUNCHED}: superseded by {superseded_by}, a live or landed run writing the same files; "
+            "not refired. Instead: follow that run."
+        )
+        if _close_never_launched(root, run_id, reason, bound_sizing=True):
+            counts["closed"] += 1
         return
     attempts = int(state.get("fire_attempts") or 0)
     if not (root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs").is_file():
@@ -2345,11 +2586,16 @@ def _sweep_minted_never_launched(
     cursor_done = bool(_read_json_file(Path(spool) / _BACKLOG_CURSOR_FILE).get("done"))
     window: list = []
     old: list = []
+    warp_names: list = []
     protected = set(protected_runs)
     try:
         with os.scandir(root / RECORD_DIR_ROOT) as it:
             for e in it:
                 try:
+                    if e.name.startswith("warp-") and _SAFE_NAME.match(e.name):
+                        if e.is_dir() and now - e.stat().st_mtime <= MINTED_SWEEP_LOOKBACK_SECONDS:
+                            warp_names.append(e.name)
+                        continue
                     if e.name in protected or not (e.name.startswith("ask-") and _SAFE_NAME.match(e.name)):
                         continue
                     age = now - e.stat().st_mtime
@@ -2373,13 +2619,20 @@ def _sweep_minted_never_launched(
                 held_cache.append([])
         return held_cache[0]
 
+    super_cache: list = []
+
+    def superseders() -> list:
+        if not super_cache:
+            super_cache.append(_superseders(root, warp_names))
+        return super_cache[0]
+
     do_fire = fire or _default_fire
     fires_left = [NEVER_LAUNCHED_FIRES_PER_DRAIN]
     for run_id, age in sorted(window):
         try:
             stage = read_run_stage(root, run_id)
             if stage and _never_launched_candidate(root, run_id, stage):
-                _handle_never_launched(root, run_id, stage, now, age, held, do_fire, counts, fires_left, reemit or _default_reemit)
+                _handle_never_launched(root, run_id, stage, now, age, held, do_fire, counts, fires_left, reemit or _default_reemit, superseders)
         except Exception:  # noqa: BLE001 - one unreadable record never blocks the rest
             continue
     if not cursor_done:
@@ -2543,6 +2796,15 @@ def run(
                 pass
             elif "recovery_event" in header:
                 recovered, _ = _find_run(root, header, parsed.get("tool_use_id"), taken)
+                recovered = recovered or _minted_child_with_own_dir(root, sid, parsed, taken)
+                dirless_child = recovered or header.get("run_id")
+                if (
+                    isinstance(dirless_child, str) and _SAFE_NAME.match(dirless_child)
+                    and not os.path.isdir(root / RUN_DIR_ROOT / dirless_child) and not _carries_sizing(parsed)
+                ):
+                    raise RuntimeError(
+                        f"{MINTED_CHILD_NO_RUN_DIR} ({dirless_child}): the recovery payload carries no sizing to recompose it"
+                    )
                 obstruction = _recovery_gate(root, header, parsed, successor=recovered)
                 predecessor = _recovery_predecessor(parsed)
                 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -2646,10 +2908,18 @@ def run(
                         _revoke_grant(header)
                         _notify(repo_root, header, {"status": "withdrawn", "reason": "stale: " + why})
                 if reheld is None and why is None and superseded is None and not os.path.isdir(root / RUN_DIR_ROOT / run_id):
-                    raise RuntimeError(
-                        f"run {run_id} {_NO_RUN_DIR}: a launcher or deferred submission starts only inside a session; "
-                        "re-submit it from one"
-                    )
+                    if "recovery_event" in header:
+                        run_id = _mint(root, header, parsed, evaluate, taken, reply if header.get("queued") else None)
+                        if not os.path.isdir(root / RUN_DIR_ROOT / run_id):
+                            raise RuntimeError(
+                                f"{MINTED_CHILD_NO_RUN_DIR} ({run_id}): recomposing it left no run dir; a launcher or "
+                                "deferred submission starts only inside a session"
+                            )
+                    else:
+                        raise RuntimeError(
+                            f"run {run_id} {_NO_RUN_DIR}: a launcher or deferred submission starts only inside a session; "
+                            "re-submit it from one"
+                        )
         except Exception as exc:  # BaseException (a kill) leaves the claim for the stale reclaim
             _fail(repo_root, sid, path, header, payload, f"{type(exc).__name__}: {exc}", counts, loaded, clock)
             continue

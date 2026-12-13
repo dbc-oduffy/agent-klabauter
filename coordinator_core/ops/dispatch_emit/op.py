@@ -1621,6 +1621,7 @@ _PARAM_FIELDS = (
     Field("hold_rows", "str_list"),
     Field("hold_reason", "str"),
     Field("fanout_group", "str"),
+    Field("blob_pins", "str_list"),
     Field("box_terms", "str_list"),
     Field("run_base_sha", "str"),
     Field("flags", "dict"),
@@ -3063,11 +3064,14 @@ def _dispatch_emit(
     only_review_plans: Optional[frozenset] = None,
     _research_ready: Optional[tuple] = None,
     _tagged_row_ids: Optional[frozenset[str]] = None,
+    _own_run_chain_verified: bool = False,
 ) -> dict:
+    """JSON-RPC "dispatch.emit". `_own_run_chain_verified` is an in-process flag only `ask_gate`'s chain_emit sets after verifying
+    the caller's own assigned fire; it is never read from `params`."""
     from coordinator_core.session.caller_env import effective_caller_env
     from coordinator_core.session.engine_fire_caller import engine_fire_refusal
 
-    if refusal := engine_fire_refusal("dispatch.emit", effective_caller_env()):
+    if not _own_run_chain_verified and (refusal := engine_fire_refusal("dispatch.emit", effective_caller_env())):
         return {"error": refusal}
     carry_id = None
     if isinstance(params, dict) and ("_bind_chain_carry" in params or "_chain_carry" in params):
@@ -3494,6 +3498,27 @@ def _dispatch_emit_body(
         return {"error": f"dispatch.emit params.fanout_group must be one of {list(FANOUT_GROUP_MODES)}, got {fanout_group!r}"}
     # Passed only when it departs from the default: "auto" is each composer's own default.
     fanout_kwargs = {"fanout_group": fanout_group} if fanout_group != "auto" else {}
+    pins = params.get("blob_pins")
+    if pins:
+        from coordinator_core.ops.dispatch_emit.blob_pins import (
+            BlobPinMismatchError,
+            check_blob_pins,
+            parse_blob_pins,
+        )
+
+        explicit_root = repo_root or params.get("repo_root") or params.get("target_root")
+        pin_plan = aliased_param(params, "plan_path", "plan")
+        pin_root = (
+            Path(explicit_root)
+            if explicit_root
+            else (_repo_root_for_plan(pin_plan) if pin_plan else None) or _caller_root(params, repo_root)
+        )
+        if pin_root is None:
+            return {"error": "BlobPinMismatchError: params.blob_pins needs a repo root and none resolved"}
+        try:
+            check_blob_pins(pin_root, parse_blob_pins(pins))
+        except BlobPinMismatchError as exc:
+            return {"error": f"BlobPinMismatchError: {exc}"}
     plan_path = aliased_param(params, "plan_path", "plan")
     inventory_path = params.get("inventory_path")
     queue = params.get("queue")
@@ -3893,9 +3918,17 @@ def _dispatch_emit_body(
         if ask_baton is not None:
             ask_ctx["baton"] = ask_baton
         ask_ctx["dir_absent_at_entry"] = not record_dir(Path(ask_ctx["root"]), run_id).is_dir()
-        if _write_ask_record(
-            Path(ask_ctx["root"]), run_id, ask_source, ask_ctx["prompt"] or ask_ctx["relayed_slice_text"]
-        ) is not None:
+        try:
+            persisted_ask = _write_ask_record(
+                Path(ask_ctx["root"]), run_id, ask_source, ask_ctx["prompt"] or ask_ctx["relayed_slice_text"]
+            )
+        except TimeoutError:
+            if ask_ctx["dir_absent_at_entry"]:
+                import shutil
+
+                shutil.rmtree(record_dir(Path(ask_ctx["root"]), run_id), ignore_errors=True)
+            raise
+        if persisted_ask is not None:
             PRE_GATE_ASK_RUN_ID.set(run_id)
         from dataclasses import replace as _dc_replace
 
@@ -4219,7 +4252,7 @@ def _dispatch_emit_body(
         else EMIT_ROUTE_PLAN
     )
 
-    runtime_grants: list[tuple[str, int, str]] = []
+    runtime_grants: list = []
     if is_queue_route:
         if not queue:
             raise ValueError("dispatch.emit queue route requires param: queue")
@@ -4512,6 +4545,7 @@ def _dispatch_emit_body(
         if params.get("hold_reason") and not hold_rows:
             raise ValueError("dispatch.emit hold_reason requires hold_rows")
         held_out: dict = {}
+        prelaunch: dict = {}
         targets_root = repo_root or _repo_root_for_plan(plan_path)
         if emitting_session_id and targets_root is not None:
             # emit_script registers review targets for this session; a refusal after it must undo them.
@@ -4546,7 +4580,7 @@ def _dispatch_emit_body(
                 hold_rows=hold_rows or None,
                 hold_reason=params.get("hold_reason"),
                 held_out=held_out,
-                runtime_grants_out=runtime_grants,
+                prelaunch_out=prelaunch,
                 auto_split=bool(params.get("auto_split")),
                 sibling=params.get("sibling"),
                 **fanout_kwargs,
@@ -4568,6 +4602,7 @@ def _dispatch_emit_body(
             if dropped:
                 raise NoWavesError(f"{empty}; read_spine excluded: {dropped}") from empty
             raise
+        runtime_grants = _plan_runtime_grants(plan_path, repo_root or _repo_root_for_plan(plan_path))
         if inventory_path and params.get("review_only_rows") is None:
             inventory_accounting = _account_inventory(
                 plan_path,
@@ -4578,6 +4613,8 @@ def _dispatch_emit_body(
             )
             if done_unlanded:
                 inventory_accounting["done_unlanded"] = list(done_unlanded.values())
+        if prelaunch.get("parked"):
+            receipt_extras = {**(receipt_extras or {}), "prelaunch": prelaunch}
         if held_out:
             receipt_extras = {
                 **(receipt_extras or {}),
@@ -4593,10 +4630,8 @@ def _dispatch_emit_body(
         if runtime_grants:
             from coordinator_core.bash_guards._write_bump_applicability import declare_run_output_root
 
-            run_id = _runtime_grant_run_id(plan_path)
             for row_id, index, path in runtime_grants:
-                safe_id = re.sub(r"[^A-Za-z0-9._-]", "-", row_id)
-                declare_run_output_root(f"{run_id}.rw.{safe_id}.{index}", path)
+                declare_run_output_root(f"{_runtime_grant_run_id(plan_path)}.rw.{row_id}.{index}", path)
         if pipeline_ctx is None:
             return
         from coordinator_core.bash_guards._write_bump_applicability import declare_run_output_root
@@ -4683,6 +4718,8 @@ def _dispatch_emit_body(
         reply[NOT_ADMITTED_EXTRA_KEY] = receipt_extras[NOT_ADMITTED_EXTRA_KEY]
     if receipt_extras and "hold" in receipt_extras:
         reply["hold"] = receipt_extras["hold"]
+    if receipt_extras and "prelaunch" in receipt_extras:
+        reply["prelaunch"] = receipt_extras["prelaunch"]
 
     if ask_ctx is not None:
         reply["run_id"] = ask_ctx["run_id"]
@@ -4897,6 +4934,30 @@ def _runtime_grant_run_id(plan_path: Optional[str]) -> str:
     """One safe path segment naming the plan's runtime-write declarations."""
     stem = re.sub(r"[^A-Za-z0-9._-]", "-", Path(str(plan_path or "plan")).stem).lstrip("-.") or "plan"
     return f"emit-{stem}"
+
+
+def _plan_runtime_grants(plan_path: Optional[str], root: Optional[Path]) -> list:
+    """`(row_id, index, resolved path)` for every open row's `runtime_writes:`; a refusal or an unreadable plan propagates.
+
+    Row ids are sanitised into the declaration id; `index` keeps them distinct per root.
+    """
+    from coordinator_core.ops.dispatch_emit import runtime_writes
+    from coordinator_core.ops.plan_tasks_render import load_rows
+
+    if not plan_path:
+        return []
+    path = Path(plan_path)
+    if not path.is_absolute() and root is not None:
+        path = Path(root) / path
+    grants: list = []
+    for raw in load_rows(path.read_text(encoding="utf-8")).rows:
+        if not isinstance(raw, dict) or not raw.get("runtime_writes") or raw.get("disposition") not in (None, "open"):
+            continue
+        row_id = str(raw.get("id"))
+        paths = runtime_writes.resolve(row_id, runtime_writes.parse(row_id, raw["runtime_writes"]))
+        safe_id = re.sub(r"[^A-Za-z0-9._-]", "-", row_id)
+        grants.extend((safe_id, index, p) for index, p in enumerate(paths))
+    return grants
 
 
 def _plan_probe_bytes(
