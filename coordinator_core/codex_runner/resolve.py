@@ -1,4 +1,4 @@
-"""codex_runner.resolve -- locate the codex entry: fnm [node_exe, codex_js], else PATH [codex].
+"""codex_runner.resolve -- locate the codex entry through fnm, PATH, or the POSIX user bin.
 
 Pure filesystem reads: never spawns fnm or a shell. The fnm route has no cmd.exe / .cmd shim on
 Windows; the PATH fallback returns whatever which resolves (codex.cmd on Windows) as a bare argv.
@@ -44,21 +44,24 @@ def fnm_root(platform: Optional[str] = None, env: Optional[dict] = None) -> Path
 
 
 def resolve_codex(platform: Optional[str] = None, env: Optional[dict] = None) -> list[str]:
-    """Return [node_exe, codex_js] for the fnm `default` alias, else [which("codex")] from PATH.
-
-    Raises CodexUnavailable only when both miss. The PATH hit is spawned directly, never via a shell;
-    on Windows it is the codex.cmd that which resolves.
-    """
+    """Resolve fnm first, then PATH, then the POSIX user's standalone install."""
     try:
         return _resolve_fnm(platform, env)
     except CodexUnavailable as fnm_miss:
-        path = (os.environ if env is None else env).get("PATH", "")
+        effective_env = os.environ if env is None else env
+        path = effective_env.get("PATH", "")
+        windows = (platform or sys.platform).startswith("win")
         found = shutil.which("codex", path=path)
+        if not found and not windows:
+            user_codex = _home_dir(False, effective_env, None) / ".local" / "bin" / "codex"
+            if user_codex.is_file() and os.access(user_codex, os.X_OK):
+                found = str(user_codex)
         if found:
-            if (platform or sys.platform).startswith("win") and Path(found).suffix.lower() in {".cmd", ".bat"}:
+            if windows and Path(found).suffix.lower() in {".cmd", ".bat"}:
                 return [_native_npm_codex(Path(found))]
             return [found]
-        raise CodexUnavailable(f"{fnm_miss}; codex not on PATH either") from fnm_miss
+        searched = "PATH" if windows else "PATH or ~/.local/bin"
+        raise CodexUnavailable(f"{fnm_miss}; codex not found on {searched}") from fnm_miss
 
 
 def darwin_observed_exec(prefix: list[str]) -> list[str]:

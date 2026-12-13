@@ -83,7 +83,7 @@ def test_root_defaults_per_platform(tmp_path: Path) -> None:
 
 def test_absent_alias_raises(tmp_path: Path) -> None:
     with pytest.raises(resolve.CodexUnavailable, match="alias"):
-        resolve.resolve_codex("linux", {"FNM_DIR": str(tmp_path)})
+        resolve.resolve_codex("linux", {"HOME": str(tmp_path), "FNM_DIR": str(tmp_path)})
 
 
 def test_missing_codex_package_raises(tmp_path: Path) -> None:
@@ -91,7 +91,7 @@ def test_missing_codex_package_raises(tmp_path: Path) -> None:
     (inst / "lib" / "node_modules" / "@openai" / "codex" / "bin" / "codex.js").unlink()
     _alias(tmp_path, inst)
     with pytest.raises(resolve.CodexUnavailable, match="codex"):
-        resolve.resolve_codex("linux", {"FNM_DIR": str(tmp_path)})
+        resolve.resolve_codex("linux", {"HOME": str(tmp_path), "FNM_DIR": str(tmp_path)})
 
 
 def test_missing_node_raises(tmp_path: Path) -> None:
@@ -99,7 +99,7 @@ def test_missing_node_raises(tmp_path: Path) -> None:
     (inst / "bin" / "node").unlink()
     _alias(tmp_path, inst)
     with pytest.raises(resolve.CodexUnavailable, match="node"):
-        resolve.resolve_codex("linux", {"FNM_DIR": str(tmp_path)})
+        resolve.resolve_codex("linux", {"HOME": str(tmp_path), "FNM_DIR": str(tmp_path)})
 
 
 def _path_codex(tmp_path, name):
@@ -117,6 +117,15 @@ def test_path_fallback_when_alias_absent(tmp_path: Path) -> None:
     bindir, exe = _path_codex(tmp_path, "codex")
     env = {"FNM_DIR": str(tmp_path / "nofnm"), "PATH": str(bindir)}
     assert [os.path.normcase(p) for p in resolve.resolve_codex("linux", env)] == [os.path.normcase(str(exe))]
+
+
+def test_darwin_standalone_fallback_with_minimal_path(tmp_path: Path) -> None:
+    executable = tmp_path / ".local" / "bin" / "codex"
+    executable.parent.mkdir(parents=True)
+    executable.touch(mode=0o755)
+    env = {"HOME": str(tmp_path), "FNM_DIR": str(tmp_path / "nofnm"), "PATH": str(tmp_path)}
+
+    assert resolve.resolve_codex("darwin", env) == [str(executable)]
 
 
 def test_path_fallback_when_node_or_package_absent(tmp_path: Path) -> None:
@@ -138,7 +147,7 @@ def test_fnm_wins_over_path(tmp_path: Path) -> None:
 
 def test_both_miss_raises_naming_both(tmp_path: Path) -> None:
     with pytest.raises(resolve.CodexUnavailable, match="alias.*PATH"):
-        resolve.resolve_codex("linux", {"FNM_DIR": str(tmp_path), "PATH": str(tmp_path)})
+        resolve.resolve_codex("linux", {"HOME": str(tmp_path), "FNM_DIR": str(tmp_path), "PATH": str(tmp_path)})
 
 
 def test_windows_path_fallback_resolves_native_and_never_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
