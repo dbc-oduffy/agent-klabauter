@@ -24,6 +24,10 @@ CODEX_EVENT_STATE = {
     "harvested": "replied", "failed": "not_handed",
 }
 
+ROUTER_LOG = "unimatrix-peer-router.log"
+ROUTER_LOG_TAIL_BYTES = 8 * 1024 * 1024  # a --status read looks back this far, never at the whole log
+ROUTER_LOG_EVENT_STATE = {"HANDED-ON-SEND": "handed", "INJECTED": "queued", "HARVESTED": "queued"}
+
 AGED_PREFIX = "inflight-aged"  # router AGED_OUTCOME: a held row carrying it is pending past the age bound, not a failure
 LATE_PREFIX = "queued-late"  # router LATE_OUTCOME: an echo row carrying it landed after the age bound
 HELD_EXPIRED_RESTART = "held-expired-router-restart"  # router HELD_EXPIRED_RESTART: a `failed` row carrying it closes a message a prior router left held, its text lost
@@ -178,6 +182,46 @@ def _after_ack_candidates(key, home) -> list:
     return found
 
 
+def router_log_path(settings_home=None) -> Path:
+    """`<settings home>/unimatrix/router/unimatrix-peer-router.log`, the router's plain-text event log."""
+    return paths.state_dir(settings_home if settings_home is not None else delivery_home()) / "router" / ROUTER_LOG
+
+
+def _router_log_tail(path) -> bytes:
+    """The last ROUTER_LOG_TAIL_BYTES of the router log, cut to whole lines; b"" when unreadable. Never reads the whole file."""
+    with Path(path).open("rb") as handle:
+        size = handle.seek(0, os.SEEK_END)
+        start = max(0, size - ROUTER_LOG_TAIL_BYTES)
+        handle.seek(start)
+        data = handle.read()
+    if start:
+        data = data.partition(b"\n")[2]  # the first line is cut mid-way
+    return data
+
+
+def _router_log_candidates(key, home) -> list:
+    """Delivery events the router logged for `key` in the log's tail window: HANDED-ON-SEND is `handed`, INJECTED and HARVESTED are `queued`.
+
+    invariant: HARVESTED is `queued`, not `replied`: the log line does not say whether the reply reached the sender; only a codex-outcomes `harvested` row does."""
+    path = router_log_path(home)
+    token = key.encode("utf-8")
+    found = []
+    try:
+        data = _router_log_tail(path)
+    except OSError:
+        return found
+    for line in data.split(b"\n"):
+        if token not in line:
+            continue
+        parts = line.decode("utf-8", "replace").split(None, 4)
+        if len(parts) < 4:
+            continue
+        state = ROUTER_LOG_EVENT_STATE.get(parts[1])
+        if state and key in parts[3].split(","):
+            found.append((state, "router-log", f"{path} ({parts[1]})", {"event": parts[1], "peer": parts[2], "msg_id": key, "at": parts[0]}))
+    return found
+
+
 def muse_custody(msg_id, settings_home=None) -> "dict | None":
     """`{"state": queued|in-model|stranded, "path": <custody file>}` for a Muse message id on this box, else None.
 
@@ -271,7 +315,7 @@ def lookup(key, settings_home=None) -> dict:
     key = key.strip()
     home = Path(settings_home) if settings_home is not None else delivery_home()
     best = None
-    for source in (_seen_candidates, _vibe_candidates, _relay_candidates, _codex_candidates, _muse_candidates, _after_ack_candidates):
+    for source in (_seen_candidates, _vibe_candidates, _relay_candidates, _codex_candidates, _muse_candidates, _after_ack_candidates, _router_log_candidates):
         try:
             candidates = source(key, home)
         except OSError:
