@@ -37,7 +37,7 @@ def _digest(**extra) -> dict:
 
 def _halted_by(kind: str, **overrides) -> dict:
     h = {
-        "halted": kind, "cause": kind, "friction_count": 1, "reports": ["example-retrieval-repo is down"],
+        "halted": kind, "cause": kind, "friction_count": 1, "reports": ["project-rag is down"],
         "agents": [{
             "agent_id": "a1", "agent_type": "coordinator:sizing-scout", "label": "sizing",
             "rag_calls": 0, "ue_calls": 0, "denies": 1, "metrics_rows": 1,

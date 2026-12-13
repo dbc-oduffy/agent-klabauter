@@ -82,7 +82,7 @@ def _final_report(transcript: Path) -> str:
 
 
 def _outage_asserted(line: str) -> bool:
-    """True when `line` states a example-retrieval-repo outage: no negation before the outage word and no recovery word on the line."""
+    """True when `line` states a project-rag outage: no negation before the outage word and no recovery word on the line."""
     m = _OUTAGE_RE.search(line)
     if not m or _OUTAGE_NEGATED_RE.search(line[: m.end()]):
         return False

@@ -28,7 +28,7 @@ def test_refuses_fallback_instruction(text):
         "   ",
         "example-retrieval-repo was ECONNREFUSED; stop and memo example-retrieval-repo-em",
         "corpus unreachable: return BLOCKED and report",
-        "If example-retrieval-repo is down, do not fall back to engine source; stop.",
+        "If project-rag is down, do not fall back to engine source; stop.",
         "read the engine source for the UObject layout",
         "example-retrieval-repo is healthy; proceed",
     ],

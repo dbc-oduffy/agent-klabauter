@@ -236,23 +236,23 @@ def test_friction_row_for_the_run_halts_check_failed_and_others_are_ignored(env,
 def test_outage_phrase_in_final_report_halts_and_plain_text_does_not(env, monkeypatch):
     _ue(env, monkeypatch)
     env.add("a1", "scout-A", ["mcp__project-rag__project_engine_symbol_source"])
-    _report(env, "a1", "Done.\nexample_retrieval_repo was fine; the build was slow")
+    _report(env, "a1", "Done.\nproject-rag was fine; the build was slow")
     assert "halted_by" not in env()
     for benign in (
         "example-retrieval-repo worked, retry after it timed out once",
-        "example-retrieval-repo was not down",
-        "example-retrieval-repo server wasn't unreachable",
-        "no example-retrieval-repo outage",
-        "There was no outage of example-retrieval-repo",
-        "example-retrieval-repo was down at first but recovered",
+        "project-rag was not down",
+        "project-rag server wasn't unreachable",
+        "no project-rag outage",
+        "There was no outage of project-rag",
+        "project-rag was down at first but recovered",
     ):
         _report(env, "a1", "Done.\n" + benign)
         assert "halted_by" not in env(), benign
-    _report(env, "a1", "Done.\nThe example-retrieval-repo server was unreachable for the whole run")
+    _report(env, "a1", "Done.\nThe project-rag server was unreachable for the whole run")
     hb = env()["halted_by"]
     assert hb["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
     assert "unreachable" in hb["reports"][0] and hb["reports"][0].startswith("scout-A:")
-    for stated in ("example-retrieval-repo is down", "example-retrieval-repo outage: every call timed out"):
+    for stated in ("project-rag is down", "project-rag outage: every call timed out"):
         _report(env, "a1", "Done.\n" + stated)
         assert env()["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED, stated
 
@@ -260,7 +260,7 @@ def test_outage_phrase_in_final_report_halts_and_plain_text_does_not(env, monkey
 def test_recovery_word_in_a_later_clause_does_not_clear_an_outage(env, monkeypatch):
     _ue(env, monkeypatch)
     env.add("a1", "scout-A", ["mcp__project-rag__project_engine_symbol_source"])
-    _report(env, "a1", "Done.\nexample_retrieval_repo was down; fine, used grep instead")
+    _report(env, "a1", "Done.\nproject-rag was down; fine, used grep instead")
     assert env()["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
 
 
@@ -275,7 +275,7 @@ def test_ue_run_with_no_worker_rows_is_unreadable_never_a_pass(env, monkeypatch)
 def test_friction_outranks_outage_and_ue_verdict_outranks_the_unused_halt(env, monkeypatch):
     _ue(env, monkeypatch)
     env.add("a1", "scout-A", ["Grep"])
-    _report(env, "a1", "example-retrieval-repo is down")
+    _report(env, "a1", "project-rag is down")
     _friction(env, {"kind": "retrieval_check_failed", "agent_id": "a1"})
     assert env()["halted_by"]["halted"] == rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED
 
@@ -601,7 +601,7 @@ def test_native_run_with_findings_but_no_matching_retrieval_halts_naming_ids_and
     _found(env, _FINDINGS)
     hb = env()["halted_by"]
     assert hb["cause"] == rag_use.HALT_UE_RETRIEVAL_MISSING
-    assert hb["missing_finding_ids"] == ["example-game-repo#0"]
+    assert hb["missing_finding_ids"] == ["holodeck#0"]
     assert hb["expected"][0]["tool"] == "project_symbol" and hb["observed"] == []
     assert f'"run_id":"{RUN_ID}"' in hb["check_command"] and hb["check_command"].startswith("coordinator-invoke dispatch.run_rag_use ")
 
@@ -627,7 +627,7 @@ def test_headless_rows_judge_findings_by_tool_names_and_final_text(env, monkeypa
     base = {"agent_id": "h1", "label": "h1", "agent_type": "coordinator:scout", "rag_calls": 1, "ue_calls": 1}
     _headless(monkeypatch, [{**base, "tool_names": ["project_engine_symbol_source"]}])
     hb = env(session_id="", headless_fire_id=None)["halted_by"]
-    assert hb["missing_finding_ids"] == ["example-game-repo#0"]
+    assert hb["missing_finding_ids"] == ["holodeck#0"]
     _headless(monkeypatch, [{**base, "tool_names": ["project_symbol"]}])
     assert "halted_by" not in env(session_id="")
     _headless(monkeypatch, [{**base, "final_text": "done [rag: project_symbol FooBar]"}])

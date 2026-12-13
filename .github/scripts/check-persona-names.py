@@ -338,6 +338,16 @@ PROTECTED_LITERALS = (
     r'project-rag(?:\s+(?:mcp|server|daemon|index|tools?))?\s+',
     r'{0,30}\bproject-rag"',
     '"holodeck:ue-provider"',
+    '"holodeck#0"',
+    "project-rag was fine",
+    "project-rag was not down",
+    "project-rag server wasn't unreachable",
+    "no project-rag outage",
+    "outage of project-rag",
+    "project-rag was down",
+    "project-rag server was unreachable",
+    "project-rag is down",
+    "project-rag outage:",
 )
 PROTECTED_LITERAL_RE = re.compile(
     "|".join(re.escape(literal) for literal in PROTECTED_LITERALS)
