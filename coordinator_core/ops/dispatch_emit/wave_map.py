@@ -1001,7 +1001,7 @@ def build_waves(
                 writes_under=row.writes_under,
                 scratch_outputs=row.scratch_outputs,
                 artifact_outputs=row.artifact_outputs,
-                runtime_writes=row.runtime_writes,
+                runtime_writes=getattr(row, "runtime_writes", ()),
                 reads=row.reads,
                 depends_on=row.depends_on,
                 agent_type=row.agent_type,
