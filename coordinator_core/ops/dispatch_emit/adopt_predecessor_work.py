@@ -10,11 +10,12 @@ A manifest-declared path no receipt covers is credited from the predecessor's ``
 rule: no print check, only that its live blob moved off the recorded baseline (or equals a ``blobs`` pin), so a
 foreign rewrite of such a path is adopted; ``run.json`` ``adopted_provenance`` and the reply's ``provenance`` name
 each path's source. A ``blobs`` pin for a path outside that scope is ignored and not named.
-``only_pinned: true`` (requires ``blobs``) is exclusive: kept, evicted and drift credit are skipped, only a pin in the
-predecessor manifest scope whose live blob equals it is credited and recorded, and every other pin (out of scope,
-absent, mismatched) is refused and named.
-Refuses a predecessor of another sizing, one with no halt record (still running: its kept set is not final), a
-landed or resumed one, and the run itself; a repeat adoption of the same predecessor replies ``applied: false``.
+``only_pinned: true`` (requires ``blobs``) credits only explicit pins matching live blobs. A present manifest
+supplies the write scope. With no manifest, the pin must also match the predecessor's ``evicted.json`` blob.
+Pins outside scope, absent, or mismatched are refused and named.
+A predecessor must bind the same sizing and have a halt record. Landed or resumed predecessors and the run
+itself are refused. For manifestless pins, an explicit run stage must be halted.
+A repeat adoption of the same predecessor replies ``applied: false``.
 Adoption is explicit: ``resumed_from`` semantics are untouched. In-process, zero git spawns.
 Reply: ``{ok, run_id, predecessor, applied, adopted: [path], refused: {path: reason}[, provenance: {path: source}]}`` (``provenance`` only when something was adopted) or ``{ok: false, error}``.
 """
@@ -68,7 +69,9 @@ def _sizing_of(home: Path) -> Optional[str]:
     return None
 
 
-def _predecessor_refusal(root: Path, run_id: str, predecessor: str, home: Path) -> Optional[str]:
+def _predecessor_refusal(
+    root: Path, run_id: str, predecessor: str, home: Path, *, manifestless_pins: bool
+) -> Optional[str]:
     """Why ``predecessor`` is not adoptable, else None."""
     from coordinator_core.ops.dispatch_emit import ask_contract
 
@@ -81,6 +84,10 @@ def _predecessor_refusal(root: Path, run_id: str, predecessor: str, home: Path) 
     status = marker.get("status")
     if status not in _ADOPTABLE:
         return f"{predecessor} is {status!r}; only a halted or superseded run is adoptable"
+    if manifestless_pins:
+        stage = (ask_contract.read_run_stage(root, predecessor) or {}).get("stage")
+        if stage is not None and stage != "halted":
+            return f"{predecessor} is in stage {stage!r}; evicted pins require a terminal predecessor"
     fresh = _sizing_of(ask_contract.record_dir(root, run_id))
     theirs = _sizing_of(home)
     if fresh is None or theirs is None:
@@ -158,32 +165,45 @@ def _credit_manifest(
     return {rel: (head[rel][1] if rel in head else None) for rel in held}, refused, source
 
 
-def _credit_pinned(root: Path, pred_home: Path, pinned: dict) -> tuple[dict, dict, dict]:
-    """``(credited, refused, source)`` for exclusive ``only_pinned`` mode: only a pin whose path lies in the
-    predecessor manifest scope and whose live blob equals the pin is credited; every other pin is refused and named."""
+def _credit_pinned(
+    root: Path, pred_home: Path, pinned: dict, evicted: Optional[dict] = None
+) -> tuple[dict, dict, dict]:
+    """Credit matching live pins in manifest scope or against exact evicted blobs when supplied."""
     from coordinator_core.git.git_state import head_blobs
+    from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE
     from coordinator_core.ops.dispatch_emit.kept_work import fingerprint, manifest_paths
 
-    try:
-        scope = manifest_paths([pred_home])
-    except Exception:
-        scope = None
-    if scope is None:
-        return {}, {rel: "predecessor manifest is unreadable; pin not credited" for rel in sorted(pinned)}, {}
+    if evicted is None:
+        try:
+            scope = manifest_paths([pred_home])
+        except Exception:
+            scope = None
+        if scope is None:
+            return {}, {rel: "predecessor manifest is unreadable; pin not credited" for rel in sorted(pinned)}, {}
+        outside = "pinned path is outside the predecessor manifest scope"
+        provenance = "pinned blob hash within the predecessor manifest scope"
+    else:
+        scope = evicted
+        outside = f"pinned path is missing from predecessor {EVICTED_FILE}"
+        provenance = EVICTED_FILE
     held: list[str] = []
     refused: dict[str, str] = {}
-    for rel in sorted(pinned):
-        live = fingerprint(root, rel)
+    for rel, pin in sorted(pinned.items()):
         if rel not in scope:
-            refused[rel] = "pinned path is outside the predecessor manifest scope"
-        elif live is None:
+            refused[rel] = outside
+            continue
+        if evicted is not None and evicted[rel] != pin:
+            refused[rel] = "pinned blob differs from the recorded evicted blob"
+            continue
+        live = fingerprint(root, rel)
+        if live is None:
             refused[rel] = "absent from the worktree"
-        elif live != pinned[rel]:
+        elif live != pin:
             refused[rel] = "live blob differs from the pinned blob"
         else:
             held.append(rel)
     head = head_blobs(root, held) if held else {}
-    source = {rel: "pinned blob hash within the predecessor manifest scope" for rel in held}
+    source = dict.fromkeys(held, provenance)
     return {rel: (head[rel][1] if rel in head else None) for rel in held}, refused, source
 
 
@@ -244,8 +264,8 @@ def adopt_predecessor_work(
 
     ``blobs`` optionally pins ``{path: blob sha}`` for inherited incumbent blobs; each is credited only for a path
     in the predecessor manifest scope whose live blob equals the pin. The reply's ``provenance`` maps each adopted
-    path to its source record. ``only_pinned`` makes the pins exclusive: kept, evicted and drift credit are skipped,
-    an out-of-scope or mismatched pin is refused and named, and ``only_pinned`` without ``blobs`` is refused."""
+    path to its source record. ``only_pinned`` requires a non-empty pin map and credits only explicit pins.
+    If the predecessor has no manifest, each pin must also match its recorded evicted blob."""
     from coordinator_core.locked_write import LockTimeout, MutateAbort
     from coordinator_core.ops.dispatch_emit import ask_contract, halt_tree_evict
     from coordinator_core.ops.dispatch_emit.kept_work import _norm, kept_fingerprints
@@ -267,7 +287,15 @@ def adopt_predecessor_work(
         return _refuse(f"{run_id} has no run.json")
     if not manifest.is_file():
         return _refuse(f"{run_id} has no manifest.json; adopt after the stage")
-    why = _predecessor_refusal(root, run_id, predecessor, pred_home)
+    manifestless_pins = False
+    if only_pinned:
+        try:
+            (pred_home / "manifest.json").lstat()
+        except FileNotFoundError:
+            manifestless_pins = True
+        except OSError:
+            pass  # Keep the manifest's refusal path when absence cannot be established.
+    why = _predecessor_refusal(root, run_id, predecessor, pred_home, manifestless_pins=manifestless_pins)
     if why:
         return _refuse(why)
     reply = {"ok": True, "run_id": run_id, "predecessor": predecessor, APPLIED: False, ADOPTED: [], REFUSED: {}}
@@ -278,7 +306,7 @@ def adopt_predecessor_work(
     evicted = {p: e["blob"] for p, e in halt_tree_evict._load(pred_home).items()}
     pins = {_norm(p): v for p, v in (blobs or {}).items() if _norm(p) and isinstance(v, str)}
     if only_pinned:
-        credited, refused, source = _credit_pinned(root, pred_home, pins)
+        credited, refused, source = _credit_pinned(root, pred_home, pins, evicted if manifestless_pins else None)
     else:
         kept = kept_fingerprints(pred_home)
         credited, refused = _credit(root, kept, evicted)
@@ -310,8 +338,8 @@ def adopt_predecessor_work(
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.adopt_predecessor_work": credit a halted or superseded predecessor's kept work to a fresh run.
 
-    Params `{run_id, predecessor[, blobs {path: sha}][, only_pinned bool]}`; `only_pinned: true` credits exactly the
-    `blobs` pins in the predecessor manifest scope and nothing else; reply as the module docstring."""
+    Params `{run_id, predecessor[, blobs {path: sha}][, only_pinned bool]}`; `only_pinned: true` requires matching
+    live pins in manifest scope or exact evicted evidence when the manifest is absent. See the module docstring."""
     from coordinator_core.lifecycle import main_worktree_root
 
     if repo_root is None:

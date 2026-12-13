@@ -324,6 +324,80 @@ def test_only_pinned_refuses_a_pin_whose_live_blob_differs_and_credits_nothing(r
     assert _baseline(fresh)[KEPT] == "f" * 40 and "adopted_from" not in _run_json(fresh)
 
 
+def test_only_pinned_credits_exact_evicted_evidence_without_a_manifest(root):
+    owned = _file(root, KEPT, "owned\n")
+    wrong_pin = _file(root, "wrong-pin.txt", "foreign\n")
+    _file(root, "rewritten.txt", "foreign\n")
+    _file(root, "drift.txt", "unrelated drift\n")
+    _file(root, "unpinned.txt", "owned\n")
+    kept_only = _file(root, OTHER, "kept only\n")
+    fresh, pred = _fresh(root, baseline={"drift.txt": "f" * 40}), _pred(root, {OTHER: kept_only})
+    (pred / "run.json").unlink()
+    (pred / "run-stage.json").unlink()
+    (pred / "evicted.json").write_text(json.dumps({
+        path: {"blob": owned, "head": None}
+        for path in (KEPT, "wrong-pin.txt", "rewritten.txt", "absent.txt", "drift.txt", "unpinned.txt")
+    }), encoding="utf-8")
+
+    out = apw._handler({"run_id": FRESH, "predecessor": PRED, "only_pinned": True, "blobs": {
+        KEPT: owned, "wrong-pin.txt": wrong_pin, "rewritten.txt": owned, "absent.txt": owned, OTHER: kept_only,
+    }}, repo_root=root)
+
+    assert out["ok"] and out["applied"] and out["adopted"] == [KEPT]
+    assert set(out["refused"]) == {"wrong-pin.txt", "rewritten.txt", "absent.txt", OTHER}
+    assert "recorded" in out["refused"]["wrong-pin.txt"]
+    assert "live blob" in out["refused"]["rewritten.txt"]
+    assert "absent" in out["refused"]["absent.txt"]
+    assert "evicted.json" in out["refused"][OTHER]
+    assert out["provenance"] == {KEPT: "evicted.json"}
+    assert _baseline(fresh) == {"drift.txt": "f" * 40, KEPT: None}
+    assert _run_json(fresh)["adopted_from"] == [PRED]
+    assert _run_json(fresh)["adopted_provenance"] == {PRED: {KEPT: "evicted.json"}}
+
+
+@pytest.mark.parametrize("manifest_text", [None, "{not json", '{"rows": [], "write_baseline": {}}'])
+def test_only_pinned_all_refused_leaves_receiving_records_intact(root, manifest_text):
+    owned = _file(root, KEPT, "owned\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _evicted(pred, KEPT, owned)
+    pin = "0" * 40 if manifest_text is None else owned
+    if manifest_text is not None:
+        (pred / "manifest.json").write_text(manifest_text, encoding="utf-8")
+    records = [fresh / "manifest.json", fresh / "run.json"]
+    before = [path.read_bytes() for path in records]
+
+    out = apw._handler({"run_id": FRESH, "predecessor": PRED, "only_pinned": True, "blobs": {KEPT: pin}},
+                       repo_root=root)
+
+    assert out["ok"] and not out["applied"] and out["adopted"] == []
+    assert set(out["refused"]) == {KEPT} and "provenance" not in out
+    if manifest_text is not None:
+        assert "manifest" in out["refused"][KEPT]
+    assert [path.read_bytes() for path in records] == before
+
+
+@pytest.mark.parametrize("sizing, status, stage, reason", [
+    (SIZING, None, "staged", "still running"),
+    (SIZING, "halted", "staged", "evicted pins require a terminal predecessor"),
+    (SIZING, "resumed", "staged", "resumed"),
+    (SIZING, "halted", "landed", "landed"),
+    ("state/sizings/predecessor.yaml", None, "staged", "still running"),
+    ("state/sizings/predecessor.yaml", "halted", "halted", "not " + SIZING),
+    ("", "halted", "halted", "binds none"),
+])
+def test_evicted_pins_require_terminal_same_sizing_lineage(root, sizing, status, stage, reason):
+    owned = _file(root, KEPT, "owned\n")
+    fresh = _fresh(root)
+    pred = _pred(root, {}, sizing=sizing, status=status, stage=stage)
+    _evicted(pred, KEPT, owned)
+
+    out = apw._handler({"run_id": FRESH, "predecessor": PRED, "only_pinned": True, "blobs": {KEPT: owned}},
+                       repo_root=root)
+
+    assert not out["ok"] and reason in out["error"]
+    assert "adopted_from" not in _run_json(fresh) and _baseline(fresh)[KEPT] == "f" * 40
+
+
 def test_only_pinned_without_blobs_is_refused(root):
     fresh, _ = _fresh(root), _pred(root, {})
     for blobs in (None, {}):
