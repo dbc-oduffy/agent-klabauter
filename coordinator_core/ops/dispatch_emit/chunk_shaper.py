@@ -126,6 +126,7 @@ def _merge_pair(a: EmitterRow, b: EmitterRow) -> EmitterRow:
         title=f"{a.title} + {b.title}",
         writes=writes,
         writes_under=tuple(_union(a.writes_under, b.writes_under)),
+        runtime_writes=tuple(_union(a.runtime_writes, b.runtime_writes)),
         reads=reads,
         depends_on=depends_on,
         reads_at_head=tuple(_union(a.reads_at_head, b.reads_at_head)),

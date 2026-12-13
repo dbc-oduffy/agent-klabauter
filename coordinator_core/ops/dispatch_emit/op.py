@@ -4219,6 +4219,7 @@ def _dispatch_emit_body(
         else EMIT_ROUTE_PLAN
     )
 
+    runtime_grants: list[tuple[str, int, str]] = []
     if is_queue_route:
         if not queue:
             raise ValueError("dispatch.emit queue route requires param: queue")
@@ -4545,6 +4546,7 @@ def _dispatch_emit_body(
                 hold_rows=hold_rows or None,
                 hold_reason=params.get("hold_reason"),
                 held_out=held_out,
+                runtime_grants_out=runtime_grants,
                 auto_split=bool(params.get("auto_split")),
                 sibling=params.get("sibling"),
                 **fanout_kwargs,
@@ -4588,6 +4590,13 @@ def _dispatch_emit_body(
 
     def _declare_output_root() -> None:
         nonlocal pipeline_output_root
+        if runtime_grants:
+            from coordinator_core.bash_guards._write_bump_applicability import declare_run_output_root
+
+            run_id = _runtime_grant_run_id(plan_path)
+            for row_id, index, path in runtime_grants:
+                safe_id = re.sub(r"[^A-Za-z0-9._-]", "-", row_id)
+                declare_run_output_root(f"{run_id}.rw.{safe_id}.{index}", path)
         if pipeline_ctx is None:
             return
         from coordinator_core.bash_guards._write_bump_applicability import declare_run_output_root
@@ -4882,6 +4891,12 @@ def _read_lane_map(path: Path) -> Optional[dict]:
 def _write_lane_map(path: Path, lane_map: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(lane_map, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+
+
+def _runtime_grant_run_id(plan_path: Optional[str]) -> str:
+    """One safe path segment naming the plan's runtime-write declarations."""
+    stem = re.sub(r"[^A-Za-z0-9._-]", "-", Path(str(plan_path or "plan")).stem).lstrip("-.") or "plan"
+    return f"emit-{stem}"
 
 
 def _plan_probe_bytes(

@@ -1213,6 +1213,7 @@ def shape_rows_for_emit(rows: list, raw_by_id: dict) -> tuple:
             "writes": list(row.writes),
             "depends_on": list(row.depends_on),
             "register_rows": regs,
+            "runtime_writes": list(getattr(row, "runtime_writes", ()) or ()),
             "constituents": list(constituents),
         }
     return shaped, raws, merges
@@ -3119,6 +3120,26 @@ def _artifact_evidence_list(row: WaveRow, plan_path: Optional[str]) -> list:
     return [str(_so.resolve(e.produce, run_dir=run_dir)) for e in entries]
 
 
+def _runtime_write_list(row: WaveRow) -> list:
+    """Resolved paths of the row's `runtime_writes:`; a RuntimeWriteError propagates as the emit's refusal."""
+    entries = getattr(row, "runtime_writes", ()) or ()
+    if not entries:
+        return []
+    from coordinator_core.ops.dispatch_emit import runtime_writes as _rw
+
+    return _rw.resolve(row.id, entries)
+
+
+def _runtime_write_note(runtime: list) -> str:
+    listed = "\n".join(f"- `{p}`" for p in runtime)
+    return (
+        "\n\nYou MAY write these machine-local runtime paths (allowed: they are "
+        "outside the repo, never committed, never landed, and not part of the "
+        "commit pathspec; a path ending in `/` is a directory you may create "
+        f"files under):\n\n{listed}"
+    )
+
+
 def _declared_scope_block(row: WaveRow, *, plan_path: Optional[str] = None) -> str:
     """Render the row's declared ``writes:`` scope as an explicit block,
     ported from coordinator-content-repo's ``emit-dispatch-workflow.py ::
@@ -3163,6 +3184,7 @@ def _declared_scope_block(row: WaveRow, *, plan_path: Optional[str] = None) -> s
         prefixes = list(row.writes_under)
         scratch = _scratch_evidence_list(row, plan_path)
         scratch_listed = "\n".join(f"- `{p}`" for p in scratch)
+        runtime = _runtime_write_list(row)
         artifacts = _artifact_evidence_list(row, plan_path)
         artifact_listed = "\n".join(f"- `{p}`" for p in artifacts)
         artifact_note = (
@@ -3192,6 +3214,12 @@ def _declared_scope_block(row: WaveRow, *, plan_path: Optional[str] = None) -> s
                 "(they are untracked evidence outputs, never part of the commit "
                 f"pathspec or the footprint):\n\n{scratch_listed}\n\n"
                 "A tracked path is still BLOCKED: if your work requires writing "
+                f"one, stop and report {_ROW_LOCAL_BLOCK_TOKEN} naming it."
+            )
+        elif not paths and not prefixes and runtime:
+            block = (
+                "This chunk declares `writes: []` -- it writes NO tracked file."
+                "\n\nA tracked path is still BLOCKED: if your work requires writing "
                 f"one, stop and report {_ROW_LOCAL_BLOCK_TOKEN} naming it."
             )
         elif not paths and not prefixes:
@@ -3235,6 +3263,8 @@ def _declared_scope_block(row: WaveRow, *, plan_path: Optional[str] = None) -> s
                 )
             if artifacts:
                 block += artifact_note
+        if runtime:
+            block += _runtime_write_note(runtime)
     return f"## Files you may write (declared `writes:` scope)\n\n{block}"
 
 
@@ -3299,7 +3329,11 @@ def _row_return_contract(
                 "[list]",
                 _shared_pathspec_text(
                     _fenced_paths(
-                        [*footprint, _sidecar_dir_memo(_SIDECAR_WORKFLOW, _sidecar_run_key(plan_path), row.id)],
+                        [
+                            *footprint,
+                            _sidecar_dir_memo(_SIDECAR_WORKFLOW, _sidecar_run_key(plan_path), row.id),
+                            *_runtime_write_list(row),
+                        ],
                         row.writes_under,
                         row.surface,
                     ),
@@ -10127,6 +10161,7 @@ def emit_script(
     resume_run_base: Optional[str] = None,
     commit_retry: Optional[Mapping[int, str]] = None,
     leg_writes: Sequence[str] = (),
+    runtime_grants_out: Optional[list[tuple[str, int, str]]] = None,
 ) -> str:
     """Read ``plan_path``'s task spine and compose one Workflow script text.
 
@@ -10166,6 +10201,9 @@ def emit_script(
     ``review_only_rows`` with ``run_base_sha`` composes the review wave and
     terminal test over exactly those landed rows, reviewing the diff from the
     given base: no row, checkpoint-commit or push machinery is emitted.
+
+    ``runtime_grants_out`` receives resolved ``(row_id, index, path)`` grants
+    for the emitted worker rows.
 
     ``findings_out``, when given, receives the emit-time WARN findings that
     are about the plan rather than the composed script (see
@@ -10501,7 +10539,7 @@ def emit_script(
             plan_text, repo_root, plan_path=spec_path.as_posix(), script_path=script_path
         )
 
-    return compose_script(
+    script = compose_script(
         waves,
         name=resolved_name,
         description=resolved_description,
@@ -10568,6 +10606,14 @@ def emit_script(
             for k in ("index", "count", "stage", "stages", "cap", "plan_width", "achieved_width")
         },
     )
+    if runtime_grants_out is not None and not review_only:
+        runtime_grants_out.extend([
+            (row.id, index, path)
+            for wave in waves
+            for row in wave
+            for index, path in enumerate(_runtime_write_list(row))
+        ])
+    return script
 
 
 def _resume_guard_clause(run_base_sha: Optional[str], plan_path: Optional[str] = None) -> str:

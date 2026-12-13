@@ -159,6 +159,7 @@ from coordinator_core.frontmatter.schema_validate import check_plan_tasks_source
 from coordinator_core.frontmatter.yaml_load import SAFE_LOADER
 from coordinator_core.ops.dispatch_emit import box_requirements, stage_family
 from coordinator_core.ops.dispatch_emit import artifact_outputs as artifact_outputs_mod
+from coordinator_core.ops.dispatch_emit import runtime_writes as runtime_writes_mod
 from coordinator_core.ops.dispatch_emit import scratch_outputs as scratch_outputs_mod
 from coordinator_core.ops.dispatch_emit.live_leg import LIVE_MEASURE_REASON, classify_live_leg
 from coordinator_core.ops.dispatch_emit.em_only_act import (
@@ -256,7 +257,7 @@ KNOWN_ROW_KEYS = frozenset({
     "pm_disposition", "receipt", "blocked_on", "host", "appends", "falsifier_review_of",
     "satisfies", "verification_runs", "done_when", "disjoint_parallel", "premise_close",
     "em_run", "family", "stage_role", "leg", "expect_partial", "box_requires",
-    "scratch_outputs", "artifact_outputs",
+    "scratch_outputs", "artifact_outputs", "runtime_writes",
 })
 
 def _premise_close_for(raw: dict, rows_by_id: dict, verdicts: dict, opted_in: bool) -> Optional[dict]:
@@ -1213,6 +1214,7 @@ class EmitterRow(NamedTuple):
     writes_under: tuple = ()
     scratch_outputs: tuple = ()
     artifact_outputs: tuple = ()
+    runtime_writes: tuple = ()
     verification_runs: Optional[bool] = None
     change_kind: Optional[str] = None
     reads_at_head: tuple = ()
@@ -1729,6 +1731,10 @@ def read_spine(
             artifact_outputs = artifact_outputs_mod.parse(row_id, raw.get("artifact_outputs"))
         except artifact_outputs_mod.ArtifactOutputError as exc:
             raise InvalidFieldTypeError(str(exc)) from exc
+        try:
+            runtime_writes = runtime_writes_mod.parse(row_id, raw.get("runtime_writes"))
+        except runtime_writes_mod.RuntimeWriteError as exc:
+            raise InvalidFieldTypeError(str(exc)) from exc
         declared_reads = raw.get("reads")
         if declared_reads is None:
             declared_reads = []
@@ -1813,6 +1819,7 @@ def read_spine(
                 writes_under=writes_under,
                 scratch_outputs=scratch_outputs,
                 artifact_outputs=artifact_outputs,
+                runtime_writes=runtime_writes,
                 verification_runs=(
                     raw["verification_runs"]
                     if isinstance(raw.get("verification_runs"), bool)

@@ -428,6 +428,14 @@
       },
       "description": "Untracked evidence output paths the row may write beside its tracked `writes`, each `<root>:<rel>` with root `scratch_root` (settings key `paths.scratch_root`) or `run_dir` (the row's per-run sidecar directory). A scratch output is never a tracked write: it joins no commit pathspec and no write-overlap ordering. A row with `writes: []` may still write these."
     },
+    "runtime_writes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^([A-Za-z]:[\\\\/]|[/\\\\])"
+      },
+      "description": "Exact absolute out-of-repo paths the row may write at run time, each under `paths.scratch_root` or a `stores.<name>.path` root (a trailing separator names a directory). Refused at emit when under no configured root. A runtime write is never a tracked write: it joins no commit pathspec, landing or cross-repo check."
+    },
     "artifact_outputs": {
       "type": "array",
       "items": {
