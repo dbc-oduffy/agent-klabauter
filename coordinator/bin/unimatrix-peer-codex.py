@@ -629,9 +629,9 @@ async def reconcile_queue(ws, thread_id, rows) -> dict:
 
 async def reconcile_native(endpoint, thread_id) -> dict:
     """Connect to the app-server control socket and reconcile `thread_id`'s queue against its rollout."""
-    if sys.platform == "win32":
-        raise RuntimeError("queue reconcile needs the unix control socket")
-    rows = rollout_rows(rollout_path(thread_id))
+    if sys.platform == "win32" and endpoint == socket_path():
+        endpoint = str(codex_home() / CONTROL_SOCKET)
+    rows = await asyncio.to_thread(lambda: rollout_rows(rollout_path(thread_id)))
     ws = await asyncio.wait_for(WsClient.connect(endpoint, path="/rpc"), 2)
     try:
         await _initialize_native(ws)
@@ -1004,6 +1004,10 @@ async def queue_turn(thread_id, text, timeout=None, interval=1.0, on_queued=None
                 raise QueueFailed(f"no live Codex app-server for this box; daemon start {started.returncode}: "
                                   f"{first_reason}")
         if proc.returncode != 0:
+            cap = _QUEUE_CAP.search(reason)
+            if cap is not None:
+                _QUEUE_FULL[thread_id] = {"state": "queue-full", "depth": int(cap.group(1)), "at": time.monotonic()}
+                return QUEUE_FULL_REPLY.format(cap=int(cap.group(1)))
             message = f"codex queue failed ({proc.returncode}): {reason}"
             if (reason == "no app-server" or reason.lower().startswith("error: failed to connect to remote app server")
                     or reason.lower().startswith("error: unrecognized subcommand")):

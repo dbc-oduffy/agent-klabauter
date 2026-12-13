@@ -454,6 +454,54 @@ def evicted_coded_rows(root: Path, rows: Sequence, run_id: str | None) -> frozen
     return frozenset(row["id"] for row in coded if candidates.intersection(row.get("writes") or ()))
 
 
+def withheld_delivered_rows(root: Path, rows: Sequence, run_id: str | None) -> frozenset[str]:
+    """Open rows the halted run delivered into its withheld own delta, never stamped `coded`.
+
+    A row is delivered when every `writes` path is held in `withheld-own-delta.json` at its current
+    fingerprint, or recorded in `evicted.json` with `blob == head` (the run left it unchanged), and at
+    least one write is held in the withheld own delta. A missing or unreadable record credits nothing.
+    """
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
+    from coordinator_core.ops.dispatch_emit.halt_tree_evict import _load
+    from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
+    from coordinator_core.ops.dispatch_emit.spine_read import NON_DISPATCHABLE_DISPOSITIONS
+
+    open_rows = [row for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
+                 and row.get("disposition") not in NON_DISPATCHABLE_DISPOSITIONS
+                 and isinstance(row.get("writes"), (list, tuple)) and row.get("writes")]
+    if not open_rows or not run_id:
+        return frozenset()
+    record = record_dir(root, run_id)
+    try:
+        raw = json.loads((record / WITHHELD_OWN_DELTA_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return frozenset()
+    deltas = raw.get("paths") if isinstance(raw, dict) else None
+    if not isinstance(deltas, dict) or not deltas:
+        return frozenset()
+    evicted = _load(record)
+    unchanged = {path for path, entry in evicted.items()
+                 if isinstance(entry, dict) and "head" in entry and entry.get("blob") == entry["head"]}
+    held: dict[str, bool] = {}
+
+    def _held(path: str) -> bool:
+        if path not in held:
+            entry = deltas.get(path)
+            held[path] = (isinstance(entry, dict) and contained_path(root / path, [root]) is not None
+                          and (current := fingerprint(root, path)) is not None
+                          and entry.get("blob") == current)
+        return held[path]
+
+    delivered = []
+    for row in open_rows:
+        writes = [w for w in row["writes"] if isinstance(w, str)]
+        if len(writes) == len(row["writes"]) and any(_held(w) for w in writes) \
+                and all(_held(w) or w in unchanged for w in writes):
+            delivered.append(row["id"])
+    return frozenset(delivered)
+
+
 def resumable_plan(
     sizing: Mapping, sizing_rel: str, repo_root: Path, arm: str | None = None, *,
     eviction_run_id: str | None = None,
@@ -518,11 +566,14 @@ def resumable_plan(
         evicted_coded_rows(root, rows, eviction_run_id or halted_run_to_resume(root, sizing_rel))
         if _coded_rows(rows) else frozenset()
     )
+    delivered = withheld_delivered_rows(root, rows, eviction_run_id or halted_run_to_resume(root, sizing_rel))
     reasons: dict[str, str] = {}
     open_ids = []
     for r in rows:
         if isinstance(r, dict) and isinstance(r.get("id"), str):
-            if r["id"] in evicted or r.get("disposition") not in NON_DISPATCHABLE_DISPOSITIONS:
+            if r["id"] in delivered and r["id"] not in evicted:
+                reasons[r["id"]] = "delivered in the halted run's withheld own delta"
+            elif r["id"] in evicted or r.get("disposition") not in NON_DISPATCHABLE_DISPOSITIONS:
                 open_ids.append(r["id"])
             else:
                 reasons[r["id"]] = f"disposition {r.get('disposition')}"

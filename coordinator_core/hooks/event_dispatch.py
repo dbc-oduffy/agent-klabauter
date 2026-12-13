@@ -163,5 +163,5 @@ def dispatch_event(event: dict) -> dict:
 
 
 @register_op(OP_NAME)
-async def _handler(params: dict, repo_root=None) -> dict:
+def _handler(params: dict, repo_root=None) -> dict:
     return dispatch_event(payload_of(params))

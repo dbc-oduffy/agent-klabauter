@@ -242,30 +242,41 @@ def _leg_owed_legs(payload: dict) -> "Optional[str]":
     return f"OWED LEGS: {len(rows)} open; list: {OWED_LEGS_DIR.as_posix()}/ (discharge via plan.tasks.mutate)"
 
 
+def _read_pauses(root: Path) -> "tuple[list, list, list[str]]":
+    """`(halted pauses, publish-swap rows, failed-source notes)`; a failing source is named, never raised."""
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    failed: "list[str]" = []
+    pauses: list = []
+    swap_rows: list = []
+    try:
+        pauses = list(halt_pauses.open_pauses(root))
+    except Exception as exc:
+        failed.append(f"halted runs: {type(exc).__name__}: {exc}")
+    try:
+        from coordinator_core.warm import paused_runs as warm_paused
+
+        swap_rows = list(warm_paused.list_pending(root))
+    except Exception as exc:
+        failed.append(f"publish-swap pauses: {type(exc).__name__}: {exc}")
+    return pauses, swap_rows, failed
+
+
+_PAUSED_IDS_CAP = 3
+_PAUSED_LINE_BUDGET = 280
+
+
 def paused_runs_block(root: Path) -> "Optional[str]":
     """The `PAUSED RUNS (resume each):` block for `root`: halted runs plus publish-swap pauses; None when
     none is open. Shared by the SessionStart leg and the Stop leg; never raises past a failed source."""
     from coordinator_core.ops.dispatch_emit import halt_pauses
 
+    pauses, swap_rows, failed = _read_pauses(root)
     lines: "list[str]" = []
-    failed: "list[str]" = []
-    halted = None
-    try:
-        halted = halt_pauses.render_pauses(halt_pauses.open_pauses(root))
-    except Exception as exc:
-        failed.append(f"halted runs: {type(exc).__name__}: {exc}")
+    halted = halt_pauses.render_pauses(pauses)
     if halted:
         lines.append(halted)
-    swap: "list[str]" = []
-    try:
-        from coordinator_core.warm import paused_runs as warm_paused
-
-        swap = [
-            f"{r['run_id']} [publish-swap] script: {r.get('script_path') or 'unknown'}"
-            for r in warm_paused.list_pending(root)
-        ]
-    except Exception as exc:
-        failed.append(f"publish-swap pauses: {type(exc).__name__}: {exc}")
+    swap = [f"{r['run_id']} [publish-swap] script: {r.get('script_path') or 'unknown'}" for r in swap_rows]
     if failed:
         lines.append(f"PAUSED RUNS: listing failed ({'; '.join(failed)})")
     if swap:
@@ -285,16 +296,22 @@ def _leg_paused_runs(payload: dict) -> "Optional[str]":
     root = _repo_root_of(cwd if isinstance(cwd, str) and cwd else None)
     if root is None:
         return None
-    block = paused_runs_block(root)
-    if not block:
+    pauses, swap_rows, failed = _read_pauses(root)
+    ids = [p.run_id for p in pauses] + [str(r["run_id"]) for r in swap_rows]
+    if not ids and not failed:
         return None
-    lines = [ln for ln in block.splitlines() if ln.strip() and ln != halt_pauses.HEADER]
-    failed = sum(1 for ln in lines if ln.startswith("PAUSED RUNS: listing failed"))
-    note = "; listing failed for a source" if failed else ""
-    return (
-        f"PAUSED RUNS: {len(lines) - failed} open{note}; "
-        f"list and resume: coordinator-invoke {halt_pauses.PAUSED_RUNS_OP}"
-    )
+    note = f"; listing failed ({'; '.join(failed)[:100]})" if failed else ""
+    tail = f"{note}; resume: coordinator-invoke {halt_pauses.PAUSED_RUNS_OP}"
+    shown: "list[str]" = []
+    for run_id in ids[:_PAUSED_IDS_CAP]:
+        more = len(ids) - len(shown) - 1
+        trial = ", ".join([*shown, run_id]) + (f", +{more} more" if more else "")
+        if shown and len(f"PAUSED RUNS: {len(ids)} open ({trial}){tail}".encode("utf-8")) > _PAUSED_LINE_BUDGET:
+            break
+        shown.append(run_id)
+    left = len(ids) - len(shown)
+    listing = ", ".join([*shown, *([f"+{left} more"] if left else [])])
+    return f"PAUSED RUNS: {len(ids)} open{f' ({listing})' if listing else ''}{tail}"
 
 
 # (module_key, sources, leg callable name) in DoE REGISTRY order. Each leg takes

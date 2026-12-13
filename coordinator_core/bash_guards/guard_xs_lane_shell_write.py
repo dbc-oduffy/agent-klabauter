@@ -409,7 +409,71 @@ _PY_DEST_FUNCS = frozenset(
     {"shutil.copy", "shutil.copy2", "shutil.copyfile", "shutil.copytree", "shutil.copymode", "shutil.move"}
 )
 _PY_TWO_PATH_FUNCS = frozenset({"os.rename", "os.replace"})
-_PY_REMOVE_FUNCS = frozenset({"os.remove", "os.unlink", "os.rmdir", "shutil.rmtree"})
+_PY_REMOVE_FUNCS = frozenset(
+    {"os.remove", "os.unlink", "os.rmdir", "shutil.rmtree", "os.makedirs", "os.mkdir", "os.removedirs", "os.chmod"}
+)
+_PY_SPAWN_FUNCS = frozenset(
+    {
+        "os.system", "os.popen", "subprocess.run", "subprocess.call", "subprocess.check_call",
+        "subprocess.check_output", "subprocess.Popen",
+    }
+)
+_PY_SPAWN_MUTATORS = frozenset(
+    {"cp", "mv", "rm", "mkdir", "rmdir", "touch", "tee", "install", "ln", "rsync", "dd", "truncate", "sed", "chmod",
+     "sh", "bash", "zsh", "cmd", "powershell", "pwsh", "python", "python3", "perl", "node"}
+)
+_PY_SPAWN_CONTEXT_KWARGS = frozenset({"cwd", "env"})
+_PY_TEMP_FUNCS = frozenset(
+    {
+        "tempfile.mkdtemp", "tempfile.mkstemp", "tempfile.mktemp", "tempfile.gettempdir",
+        "tempfile.TemporaryDirectory", "tempfile.NamedTemporaryFile", "tempfile.TemporaryFile",
+        "tempfile.SpooledTemporaryFile",
+    }
+)
+
+
+_GIT_WORKTREE_WRITERS = frozenset(
+    {"checkout", "restore", "apply", "rm", "mv", "clean", "reset", "stash", "merge", "pull", "rebase", "cherry-pick",
+     "revert", "switch", "am", "checkout-index", "read-tree", "sparse-checkout", "worktree", "submodule",
+     "clone", "init", "archive", "format-patch", "bundle", "bisect", "filter-branch", "difftool", "mergetool",
+     "subtree", "unpack-file", "maintenance", "gc"}
+)
+_SHELL_META_RE = re.compile(r"[;&|<>`$(]|\n")
+
+
+_HOLE = "\x00"
+
+
+def _command_text(node: Any) -> Optional[str]:
+    """A command-line expression as text, each non-constant piece a `_HOLE`; None when `node` is not a
+    string, f-string or `+` chain."""
+    import ast
+
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.JoinedStr):
+        return "".join(v.value if isinstance(v, ast.Constant) else _HOLE for v in node.values)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _command_text(node.left), _command_text(node.right)
+        return None if left is None else left + (right if right is not None else _HOLE)
+    return None
+
+
+def _is_read_git_text(text: Optional[str]) -> bool:
+    """True when a spawned command-line string is one `git <subcommand>` whose subcommand leaves
+    working-tree files alone and whose constant text carries no shell operator, so a path among its
+    arguments is an input (git's own stores come from `GIT_*` variables or `--git-dir`)."""
+    if not text or _SHELL_META_RE.search(text):
+        return False
+    words = [w for w in text.split() if not _ENV_ASSIGN_RE.match(w)]
+    if not words or os.path.basename(words[0]) != "git":
+        return False
+    k = 1
+    while k < len(words) and words[k].startswith("-"):
+        k += 2 if words[k] in ("-C", "-c", "--git-dir", "--work-tree") else 1
+    if any(w.startswith("--output") or w == "--file" or w.startswith("--file=") for w in words):
+        return False  # --output / `git config --file` name a file git writes
+    return k < len(words) and _HOLE not in words[k] and words[k] not in _GIT_WORKTREE_WRITERS
 
 
 def _dotted(node: Any) -> str:
@@ -425,11 +489,13 @@ def _dotted(node: Any) -> str:
     return ""
 
 
-def _py_write_literals(src: str) -> Optional[List[str]]:
+def _py_write_literals(src: str, argv_sink: Optional[List[bool]] = None) -> Optional[List[str]]:
     """The string literals of Python source `src` that reach a file-mutating call (write-mode open, a
     Path write/touch/unlink/mkdir/rename/replace, shutil copy/move destination, os.rename/replace/remove,
     rmtree), following simple name bindings and `/` joins. A literal that is only data is omitted. None
-    when `src` is not parseable Python, so the caller keeps the every-literal reading."""
+    when `src` is not parseable Python, so the caller keeps the every-literal reading. `argv_sink`, when
+    given, receives True once for each mutating call whose target derives from `sys.argv`: the positional
+    arguments of the interpreter then name a write, not only an input."""
     import ast
 
     try:
@@ -437,6 +503,50 @@ def _py_write_literals(src: str) -> Optional[List[str]]:
     except (SyntaxError, ValueError, RecursionError):
         return None
     bound: Dict[str, Tuple[str, bool]] = {}
+    tainted: set = set()
+
+    def from_argv(node: Any) -> bool:
+        for c in ast.walk(node):
+            if isinstance(c, ast.Name) and (c.id == "argv" or c.id in tainted):
+                return True
+            if isinstance(c, ast.Attribute) and c.attr == "argv":
+                return True
+        return False
+
+    for _ in range(3):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and from_argv(node.value):
+                for target in node.targets:
+                    tainted.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+            elif isinstance(node, (ast.For, ast.AsyncFor, ast.comprehension)) and from_argv(node.iter):
+                tainted.update(n.id for n in ast.walk(node.target) if isinstance(n, ast.Name))
+            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None and from_argv(node.value):
+                if isinstance(node.target, ast.Name):
+                    tainted.add(node.target.id)
+
+    temp_rooted: set = set()
+
+    def is_temp_rooted(node: Any) -> bool:
+        if from_argv(node):
+            return False  # an argv-derived value stays judged even when a temp call sits somewhere inside it
+        return any(
+            (isinstance(c, ast.Call) and _dotted(c.func) in _PY_TEMP_FUNCS)
+            or (isinstance(c, ast.Name) and c.id in temp_rooted)
+            for c in ast.walk(node)
+        )
+
+    for _ in range(3):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and is_temp_rooted(node.value):
+                for target in node.targets:
+                    temp_rooted.update(n.id for n in ast.walk(target) if isinstance(n, ast.Name))
+            elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None and is_temp_rooted(node.value):
+                if isinstance(node.target, ast.Name):
+                    temp_rooted.add(node.target.id)
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for item in node.items:
+                    if item.optional_vars is not None and is_temp_rooted(item.context_expr):
+                        temp_rooted.update(n.id for n in ast.walk(item.optional_vars) if isinstance(n, ast.Name))
 
     def path_of(node: Any) -> Optional[Tuple[str, bool]]:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
@@ -454,6 +564,24 @@ def _py_write_literals(src: str) -> Optional[List[str]]:
             left, right = path_of(node.left), path_of(node.right)
             if left and right and (left[1] or right[1]):
                 return f"{left[0]}/{right[0]}", True
+            if left and left[1] and right is None:
+                suffix = dynamic_suffix(node.right)
+                if suffix:
+                    return f"{left[0]}/{suffix}", True
+        return None
+
+    def dynamic_suffix(node: Any) -> Optional[str]:
+        """A `/` operand with a non-constant part as a path suffix, each unknown piece a `_`; None when
+        the operand is not a string expression (a call, an attribute, an unbound name)."""
+        if isinstance(node, ast.JoinedStr):
+            return "".join(v.value if isinstance(v, ast.Constant) and isinstance(v.value, str) else "_" for v in node.values)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            left, right = dynamic_suffix(node.left), dynamic_suffix(node.right)
+            return None if left is None or right is None else left + right
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if isinstance(node, ast.Name) and node.id not in bound:
+            return "_"
         return None
 
     for _ in range(2):
@@ -465,10 +593,33 @@ def _py_write_literals(src: str) -> Optional[List[str]]:
 
     out: List[str] = []
 
+    def temp_based(node: Any) -> bool:
+        """True when the leftmost component of the path expression is an OS-temp base."""
+        if isinstance(node, ast.Name):
+            return node.id in temp_rooted
+        if isinstance(node, ast.Attribute):
+            return temp_based(node.value)
+        if isinstance(node, ast.BinOp):
+            return temp_based(node.left)
+        if isinstance(node, ast.JoinedStr):
+            first = node.values[0] if node.values else None
+            return isinstance(first, ast.FormattedValue) and temp_based(first.value)
+        if isinstance(node, ast.Call):
+            fn = _dotted(node.func)
+            if fn in _PY_TEMP_FUNCS:
+                return True
+            return (fn in _PY_PATH_CTORS or fn == "os.path.join") and bool(node.args) and temp_based(node.args[0])
+        return False
+
     def take(node: Any) -> None:
+        under_temp = temp_based(node)
+        if argv_sink is not None and not under_temp and from_argv(node):
+            argv_sink.append(True)
         value = path_of(node)
         if value:
             out.append(value[0])
+        elif under_temp or is_temp_rooted(node):
+            return  # the literals are suffixes under an OS-temp base, not paths relative to the cwd
         else:
             out.extend(c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str))
 
@@ -498,11 +649,34 @@ def _py_write_literals(src: str) -> Optional[List[str]]:
         elif fn in _PY_REMOVE_FUNCS:
             if node.args:
                 take(node.args[0])
+        elif fn in _PY_SPAWN_FUNCS:
+            # A child command line carrying an argv value can write it, unless it is a list led by a program
+            # outside the mutator set; `cwd=`/`env=` only place the child.
+            cmd_args = list(node.args) + [k.value for k in node.keywords if k.arg not in _PY_SPAWN_CONTEXT_KWARGS]
+            if argv_sink is not None and any(from_argv(a) for a in cmd_args):
+                first = cmd_args[0] if cmd_args else None
+                head = first.elts[0] if isinstance(first, (ast.List, ast.Tuple)) and first.elts else None
+                prog = os.path.basename(head.value) if isinstance(head, ast.Constant) and isinstance(head.value, str) else None
+                if prog is None and _is_read_git_text(_command_text(first)):
+                    prog = "git"
+                    fn = ""
+                sub = first.elts[1] if isinstance(first, (ast.List, ast.Tuple)) and len(first.elts) > 1 else None
+                git_writer = prog == "git" and isinstance(sub, ast.Constant) and sub.value in _GIT_WORKTREE_WRITERS
+                if prog is None or prog in _PY_SPAWN_MUTATORS or git_writer or fn.startswith("os."):
+                    argv_sink.append(True)
         elif isinstance(node.func, ast.Attribute):
             recv = path_of(node.func.value)
+            method = node.func.attr
+            if (
+                argv_sink is not None
+                and not (recv and recv[1])
+                and (method in _PY_PATH_WRITE_METHODS or (method == "open" and write_mode(node, 0)))
+                and from_argv(node.func.value)
+                and not temp_based(node.func.value)
+            ):
+                argv_sink.append(True)
             if not (recv and recv[1]):
                 continue
-            method = node.func.attr
             if method in _PY_PATH_WRITE_METHODS or (method == "open" and write_mode(node, 0)):
                 out.append(recv[0])
                 if method in ("rename", "replace") and node.args:
@@ -558,7 +732,8 @@ def _body_string_literals(cmd: str) -> List[str]:
     return out
 
 
-_INVOKE_OP_RE = re.compile(r"(?:^|[\s;&|(`])(?:[^\s;&|()]*/)?coordinator-invoke\s+([A-Za-z_][\w]*\.[\w.]+)")
+# The interpreter's own positional arguments before a `<<` heredoc; stripped from the scanned text when the body only reads them (no argv-derived mutating call).
+_PY_STDIN_ARGS_RE = re.compile(r"((?:^|[\s;&|(`])(?:[^\s;&|()]*/)?(?:python[0-9.]*|py)[ \t]+-)[ \t]+[^;&|<>\n]*?[ \t]*<<")
 
 
 def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> List[Any]:
@@ -571,34 +746,28 @@ def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> Li
     if any(t.body is not None for t in found):
         return []
     tokens = redirect_targets(cmd)
-    redirected = {t.strip("'\"").lstrip("<>&|") for t in tokens}
     if "<<" in cmd:
         # invariant: a `scheme://` token (gs://, s3://, https://) names a remote object, never an in-repo file.
         text = cmd
         if _python_only(cmd):
             bodies, rest = _heredoc_bodies(cmd)
-            parsed = [_py_write_literals(b) for b in bodies]
+            argv_writes: List[bool] = []
+            parsed = [_py_write_literals(b, argv_writes) for b in bodies]
             if bodies and all(p is not None for p in parsed):
-                text = rest
+                text = rest if argv_writes else _PY_STDIN_ARGS_RE.sub(r"\1 <<", rest)
                 for p in parsed:
                     tokens.extend(p or [])
-                    redirected |= {t.strip("'\"").lstrip("<>&|") for t in (p or [])}
         tokens.extend(t for t in _PATH_TOKEN_SPLIT_RE.split(text) if not _URL_TOKEN_RE.match(t.lstrip("<>&|")))
     elif _interpreter_body_write(cmd):
         # An inline body names a file only through a string literal; a property access (`c.name`), a comparison
         # (`store.query<5`) and a positional argument to the interpreter (a script, a runner) are reads.
-        literals = _body_string_literals(cmd)
-        tokens.extend(literals)
-        redirected |= {t.strip("'\"").lstrip("<>&|") for t in literals}
+        tokens.extend(_body_string_literals(cmd))
     seen = {t.abs_path for t in found}
-    ops = set(_INVOKE_OP_RE.findall(cmd))
     out: List[Any] = []
     for raw in tokens:
         tok = raw.strip("'\"").lstrip("<>&|")
         if not tok or tok.startswith("-") or ("/" not in tok and "." not in tok) or _NOT_A_PATH_CHAR_RE.search(tok):
             continue
-        if tok in ops and tok not in redirected:
-            continue  # the op name after `coordinator-invoke` (`workflow.revise`), never a file
         if "/" not in tok and f"{tok}(" in cmd:
             continue  # a dotted call such as `sys.stdout.write(`, not a file name
         absp = os.path.normpath(tok if os.path.isabs(tok) else os.path.join(cwd, tok))
@@ -607,6 +776,44 @@ def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> Li
         seen.add(absp)
         out.append(ShellWrite(absp, None, False))
     return out
+
+
+def _py_div_suffix_literals(src: str) -> set:
+    """The string constants of Python source `src` that only ever appear as the right operand of a `/`
+    join (a path suffix), mapped nowhere else; empty when `src` does not parse."""
+    import ast
+
+    try:
+        tree = ast.parse(src)
+    except (SyntaxError, ValueError, RecursionError):
+        return set()
+    suffix: set = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            if isinstance(node.right, ast.Constant) and isinstance(node.right.value, str):
+                suffix.add(node.right.value)
+    return suffix
+
+
+def _drop_division_suffix_targets(cmd: str, cwd: str, targets: List[Any]) -> List[Any]:
+    """`targets` minus a cwd-relative path the shared payload scanner read from the `x` of `(root/'x')`:
+    when every interpreter is python, that literal is a suffix of a `/` join, and the join's real target
+    is judged by `_py_write_literals`. A target the resolver also names stays."""
+    if not targets or not _python_only(cmd):
+        return targets
+    view = _shell_view(cmd)
+    bodies = [s[1:-1] for s in view[1]] if view is not None else []
+    bodies.extend(_heredoc_bodies(cmd)[0])
+    suffixes: set = set()
+    resolved: set = set()
+    for body in bodies:
+        suffixes |= _py_div_suffix_literals(body)
+        resolved.update(_py_write_literals(body) or [])
+    suffixes -= resolved
+    if not suffixes:
+        return targets
+    misread = {os.path.normpath(os.path.join(cwd, s)) for s in suffixes}
+    return [t for t in targets if os.path.normpath(t.abs_path) not in misread]
 
 
 _OWED_RUN_SCAN = 200
@@ -721,7 +928,7 @@ def _check(
     if _em_post_fire.is_publish_only(cmd) and _em_post_fire.has_terminal_prior_fires(root, session_id):
         return
     base = cwd or payload.get("cwd") or ""
-    targets = list(shell_writes(cmd, base, root))
+    targets = _drop_division_suffix_targets(cmd, base, list(shell_writes(cmd, base, root)))
     real = {t.abs_path for t in targets}
     targets.extend(_unprojectable_extras(cmd, base, root, targets))
     redirected = {

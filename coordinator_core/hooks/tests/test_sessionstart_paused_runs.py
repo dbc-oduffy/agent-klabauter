@@ -41,10 +41,39 @@ def _run(repo: Path, source: str) -> str:
 def test_halted_run_is_surfaced_with_its_resume_command_on_every_source(repo, source) -> None:
     _halt(repo)
     ctx = _run(repo, source)
-    assert "PAUSED RUNS: 1 open" in ctx
+    assert f"PAUSED RUNS: 1 open ({RUN})" in ctx
     assert halt_pauses.PAUSED_RUNS_OP in ctx
-    assert RUN not in ctx and halt_pauses.resume_command_for(RUN) not in ctx
+    assert "\n" not in ctx.removeprefix("[coordinator] ")
     assert len(ctx.removeprefix("[coordinator] ").encode("utf-8")) <= 300
+
+
+def _long_id(i: int) -> str:
+    return f"warp-2026-12-11-fix-sessionstart-leg-red-tests-cc6882-20261213T10581{i}-f3e85f"
+
+
+def test_many_halted_runs_cap_the_ids_and_stay_within_the_budget(repo) -> None:
+    ids = [_long_id(i) for i in range(5)]
+    for run_id in ids:
+        _halt(repo, run_id)
+    line = _run(repo, "startup").removeprefix("[coordinator] ")
+    assert line.startswith("PAUSED RUNS: 5 open (")
+    assert len(line.encode("utf-8")) <= 300
+    shown = [r for r in ids if r in line]
+    assert 1 <= len(shown) <= 3
+    assert f"+{5 - len(shown)} more" in line
+    assert halt_pauses.PAUSED_RUNS_OP in line
+
+
+def test_three_short_ids_are_all_named_without_a_more_suffix(repo) -> None:
+    ids = ["run-a", "run-b", "run-c"]
+    for run_id in ids:
+        _halt(repo, run_id)
+    line = _run(repo, "startup")
+    assert all(r in line for r in ids)
+    assert "more" not in line
+    _halt(repo, "run-d")
+    line = _run(repo, "startup")
+    assert "+1 more" in line and sum(r in line for r in [*ids, "run-d"]) == 3
 
 
 def test_nothing_surfaced_when_no_pause_is_open(repo) -> None:
@@ -61,8 +90,7 @@ def test_resumed_run_drops_out(repo) -> None:
 def test_publish_swap_pause_is_surfaced_in_the_same_block(repo) -> None:
     warm_paused.write_paused(repo, run_id="wf-swap1", script_path="/x/s.mjs", args={})
     ctx = _run(repo, "startup")
-    assert "PAUSED RUNS: 1 open" in ctx
-    assert "wf-swap1" not in ctx
+    assert "PAUSED RUNS: 1 open (wf-swap1)" in ctx
     warm_paused.mark_resumed(repo, "wf-swap1")
     assert _run(repo, "startup") == ""
 
@@ -70,7 +98,7 @@ def test_publish_swap_pause_is_surfaced_in_the_same_block(repo) -> None:
 def test_unreadable_marker_still_surfaces(repo) -> None:
     rd = _halt(repo)
     (rd / halted_run.HALTED_FILE).write_text("{not json", encoding="utf-8")
-    assert "PAUSED RUNS: 1 open" in _run(repo, "resume")
+    assert f"PAUSED RUNS: 1 open ({RUN})" in _run(repo, "resume")
 
 
 def test_failing_pause_read_does_not_break_the_other_legs(repo, monkeypatch) -> None:
@@ -79,7 +107,7 @@ def test_failing_pause_read_does_not_break_the_other_legs(repo, monkeypatch) -> 
 
     monkeypatch.setattr(halt_pauses, "open_pauses", boom)
     out = _run(repo, "startup")
-    assert "PAUSED RUNS: 0 open; listing failed for a source" in out
+    assert "PAUSED RUNS: 0 open; listing failed (halted runs: RuntimeError: x)" in out
     json.dumps(out)
 
 
