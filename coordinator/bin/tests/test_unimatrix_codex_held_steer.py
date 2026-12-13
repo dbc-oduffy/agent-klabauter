@@ -319,7 +319,7 @@ def test_send_cli_prints_the_delivery_time_on_a_held_reply(monkeypatch, capsys):
     assert line == "held for codex-a: 2 pending, oldest 5s, not yet read; hold ages out at 21:30:15"
     assert send.held_line("codex-a", {"pending": 1, "oldest_age_s": 0}) == "held for codex-a: 1 pending, oldest 0s"
     aged = send.held_line("codex-a", {"pending": 1, "oldest_age_s": 0, "outcomes": {"a": "inflight-aged-undelivered"}})
-    assert aged.endswith("; 1 earlier not handed off (inflight-aged-undelivered)")
+    assert aged.endswith("; 1 earlier waiting for codex-a's next turn, not lost (inflight-aged-undelivered)")
     late = send.held_line("codex-a", {"pending": 1, "oldest_age_s": 0, "outcomes": {"a": pr.LATE_OUTCOME},
                                       "late_latency_s": {"a": 139.2}})
     assert late == "held for codex-a: 1 pending, oldest 0s; a queued late, not seen (139.2s)"
@@ -329,7 +329,7 @@ def test_send_cli_prints_the_delivery_time_on_a_held_reply(monkeypatch, capsys):
     mixed = send.held_line("codex-a", {"pending": 0, "oldest_age_s": 0,
                                        "outcomes": {"a": pr.LATE_OUTCOME, "b": pr.AGED_OUTCOME},
                                        "late_latency_s": {"a": 427.7}})
-    assert "; 1 earlier not handed off (inflight-aged-undelivered)" in mixed
+    assert "; 1 earlier waiting for codex-a's next turn, not lost (inflight-aged-undelivered)" in mixed
     assert mixed.endswith("; a queued late, not seen (427.7s)")
     assert pr.LATE_OUTCOME.startswith(send._LATE_OUTCOME_PREFIX)
     assert not pr.AGED_OUTCOME.startswith(send._LATE_OUTCOME_PREFIX)
@@ -349,7 +349,7 @@ def test_a_late_echo_after_age_out_reconciles_to_delivered_late_and_the_held_lin
         box = r.outbox[NAME]
         [aged_id] = box["outcomes"]
         assert box["outcomes"] == {aged_id: pr.AGED_OUTCOME} and box["failed"] == []
-        assert "1 earlier not handed off" in send.held_line(NAME, {**r.codex_pending(NAME), "pending": 1})
+        assert f"1 earlier waiting for {NAME}'s next turn" in send.held_line(NAME, {**r.codex_pending(NAME), "pending": 1})
         newer = box["inflight"]
         assert newer is not None and not newer["echoed"]
         await fake.run_turn()
@@ -452,9 +452,9 @@ def test_the_durable_journal_records_aged_then_late_then_harvested_and_lookup_ke
         late = [x for x in rows(aged_id) if x["event"] == "injected" and x.get("outcome") == pr.LATE_OUTCOME]
         assert len(late) == 1 and late[0]["late_latency_s"] == latency and "response" not in late[0]
         await first
-        await _until(lambda: _lookup(home, aged_id)["state"] == "replied")
+        await _until(lambda: _lookup(home, aged_id)["detail"].get("event") == "harvested")
         done = _lookup(home, aged_id)
-        assert done["detail"]["event"] == "harvested"
+        assert done["state"] == "queued" and done["detail"]["forwarded"] is False
         assert done["detail"]["outcome"] == pr.LATE_OUTCOME and done["detail"]["late_latency_s"] == latency
         assert [x["event"] for x in rows(aged_id) if x.get("outcome")] == ["held", "injected", "harvested"]
         await _drain(r)
@@ -520,7 +520,8 @@ def test_an_adapter_reply_with_no_echo_harvests_without_a_late_row_or_latency(tm
             return "the reply"
         r.adapters["codex"] = adapter
         assert await r._run_codex_item(NAME, item) == "the reply"
-        assert [e for e, _, _ in events] == ["harvested"] and events[0][1] == ["a", "b"] and not events[0][2]
+        assert [e for e, _, _ in events] == ["harvested"] and events[0][1] == ["a", "b"]
+        assert all(set(d) == {"forwarded"} and d["forwarded"] is False for d in events[0][2].values())
         assert not box.get("late_latency_s")
         assert box["outcomes"] == {"a": pr.AGED_OUTCOME, "b": pr.AGED_OUTCOME} and box["failed"] == ["a", "b"]
 

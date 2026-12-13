@@ -196,3 +196,40 @@ def test_a_late_echo_clears_the_aged_verdict_and_writes_one_injected_row(tmp_pat
         assert len([row for row in _rows(home) if row["event"] == "injected"]) == 1  # a repeated echo is a no-op
 
     asyncio.run(go())
+
+
+def _aged_and_echoed(r):
+    item = {"msgs": [{"id": "abc123abc123", "sender": CLAUDE, "received": time.time() - 3, "text": "t"}],
+            "text": "t", "echoed": False, "started": time.time(), "received": time.time() - 3}
+    r.outbox[NAME] = box = {"inflight": item, "held": [], "failed": [], "p": {}}
+    r._age_out(NAME, box, item)
+    box["aged_while_sending"], box["aged_while_sending_at"] = ["abc123abc123"], time.time()
+    return box, item
+
+
+def test_a_late_echoed_id_is_retired_from_the_late_records_by_its_senders_next_send(tmp_path, monkeypatch):
+    async def go():
+        r, home, _ = _router(lambda peer, text: None, tmp_path, monkeypatch)
+        box, item = _aged_and_echoed(r)
+        r._on_echo(NAME, item)
+        await r._journal_flush()
+        assert r.undelivered["abc123abc123"]["landed"] is True
+        assert "aged_while_sending" not in box and box["outcomes"]["abc123abc123"] == pr.LATE_OUTCOME
+        resp = await r._dispatch({"op": "send", "to": "nobody", "text": "x", "as": CLAUDE})
+        assert "undelivered" not in resp
+        pending = r.codex_pending(NAME)
+        assert "abc123abc123" not in pending.get("outcomes", {}) and "abc123abc123" not in pending.get("late_latency_s", {})
+        assert [row["event"] for row in _rows(home) if row["msg_id"] == "abc123abc123"][-1] == "injected"
+
+    asyncio.run(go())
+
+
+def test_another_senders_send_leaves_the_late_records_of_an_id_it_did_not_send(tmp_path, monkeypatch):
+    async def go():
+        r, home, _ = _router(lambda peer, text: None, tmp_path, monkeypatch)
+        box, item = _aged_and_echoed(r)
+        r._on_echo(NAME, item)
+        await r._dispatch({"op": "send", "to": "nobody", "text": "x", "as": "someone-else"})
+        assert box["outcomes"]["abc123abc123"] == pr.LATE_OUTCOME and "abc123abc123" in box["late_latency_s"]
+
+    asyncio.run(go())

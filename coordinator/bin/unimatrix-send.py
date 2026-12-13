@@ -302,6 +302,14 @@ def _age(seconds) -> str:
 
 
 _LATE_OUTCOME_PREFIX = "queued-late"  # router LATE_OUTCOME (unimatrix-peer-router.py); test_unimatrix_codex_held_steer pins the match
+_WAITING_OUTCOME_PREFIXES = ("inflight-aged", "enqueued")  # router AGED_OUTCOME and the enqueued stage: pending for the peer's turn, not lost
+_WAITING_OUTCOME_EXACT = "held"  # the held stage; `held-expired-router-restart` is a lost outcome and must not match
+
+
+def _is_waiting(outcome) -> bool:
+    """True for an outcome that is pending the peer's next turn (aged, held, enqueued); failed and expired outcomes are lost."""
+    text = str(outcome or "")
+    return text == _WAITING_OUTCOME_EXACT or text.startswith(_WAITING_OUTCOME_PREFIXES)
 
 
 def held_line(to, resp) -> str:
@@ -311,7 +319,11 @@ def held_line(to, resp) -> str:
             if isinstance(by, (int, float)) else "")
     every = resp.get("outcomes") or {}
     outcomes = {k: v for k, v in every.items() if not str(v).startswith(_LATE_OUTCOME_PREFIX)}
-    failed = f"; {len(outcomes)} earlier not handed off ({', '.join(sorted(set(outcomes.values())))})" if outcomes else ""
+    waiting = {k: v for k, v in outcomes.items() if _is_waiting(v)}
+    lost = {k: v for k, v in outcomes.items() if not _is_waiting(v)}
+    failed = (f"; {len(waiting)} earlier waiting for {to}'s next turn, not lost ({', '.join(sorted(set(waiting.values())))})"
+              if waiting else "")
+    failed += f"; {len(lost)} earlier not handed off ({', '.join(sorted(set(lost.values())))})" if lost else ""
     latency = resp.get("late_latency_s") or {}
     late = "".join(f"; {k} queued late, not seen ({latency[k]}s)" if k in latency else f"; {k} queued late, not seen"
                    for k, v in sorted(every.items()) if str(v).startswith(_LATE_OUTCOME_PREFIX))
@@ -1207,8 +1219,13 @@ def footer_lines(resp) -> list:
         info = info if isinstance(info, dict) else {}
         sent = info.get("sent_at")
         at = f", sent {time.strftime('%H:%M:%S', time.localtime(sent))}" if isinstance(sent, (int, float)) else ""
-        lines.append(f"undelivered to {info.get('to') or 'peer'}: {mid} ({info.get('outcome') or 'not handed off'}{at}); "
-                     f"not confirmed delivered, it may still land; {_resend_route([mid])}")
+        peer = info.get("to") or "peer"
+        if _is_waiting(info.get("outcome")):
+            lines.append(f"waiting for {peer}'s next turn: {mid} ({info.get('outcome')}{at}); not lost, "
+                         f"it lands when the peer's turn takes it")
+            continue
+        lines.append(f"undelivered to {peer}: {mid} ({info.get('outcome') or 'not handed off'}{at}); "
+                     f"lost, not delivered; {_resend_route([mid])}")
     held = resp.get("held_for_you")
     if isinstance(held, str) and held:
         ids = resp.get("held_for_you_ids")
@@ -1220,7 +1237,7 @@ def _earlier_route_line(resp) -> str:
     """The `--resend` route for the ids a held reply counts under `earlier not handed off`; empty when none, or when the reply's `undelivered` entry already names them."""
     every = resp.get("outcomes") or {}
     reported = resp.get("undelivered") if isinstance(resp.get("undelivered"), dict) else {}
-    ids = sorted(k for k, v in every.items() if not str(v).startswith(_LATE_OUTCOME_PREFIX) and k not in reported)
+    ids = sorted(k for k, v in every.items() if not str(v).startswith(_LATE_OUTCOME_PREFIX) and not _is_waiting(v) and k not in reported)
     return f"earlier not handed off: {_resend_route(ids)}" if ids else ""
 
 

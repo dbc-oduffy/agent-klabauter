@@ -468,14 +468,93 @@ def supersede_pending(repo_root: str, payload: dict, run_id: str, *, issued_dead
     return retired
 
 
+def _run_cannot_fire(repo_root: str, run_id: object) -> bool:
+    """True when `run_id` has a halt marker (any status) and no live owner: nothing will fire it. Never raises."""
+    if not isinstance(run_id, str) or not run_id:
+        return False
+    try:
+        from pathlib import Path
+
+        from coordinator_core.ops.dispatch_emit import halted_run
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.warm.live_runs import run_owner_holds
+
+        root = Path(repo_root)
+        return halted_run.read_strict(record_dir(root, run_id)) is not None and not run_owner_holds(root, run_id)
+    except Exception:  # noqa: BLE001 - unknown means the run may still fire: the entry stays
+        return False
+
+
+def _is_run_owner(repo_root: str, header: dict, caller_session: str) -> bool:
+    """True when `caller_session` submitted the entry or owns its run's stage."""
+    if caller_session == header.get("session_id"):
+        return True
+    run_id = header.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        return False
+    try:
+        from pathlib import Path
+
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+        return (read_run_stage(Path(repo_root), run_id) or {}).get("session_id") == caller_session
+    except Exception:  # noqa: BLE001 - no readable owner: not the owner
+        return False
+
+
+def _retire_minted(repo_root: str, spool_id: str, reason: str, caller_session: Optional[str]) -> bool:
+    """Retire a `.minted` entry whose run cannot fire to `.withdrawn` (`withdrawn_by` "owner") and drop its `.fireretry`.
+
+    False, entry untouched, unless `caller_session` owns the entry, it never fired, and its run is halted with no live owner."""
+    src = entry_path(repo_root, spool_id, MINTED_SUFFIX)
+    if not caller_session:
+        return False
+    try:
+        header, _ = read_entry(src)
+    except (OSError, ValueError):
+        return False
+    if header.get("fired") or not _is_run_owner(repo_root, header, caller_session):
+        return False
+    if not _run_cannot_fire(repo_root, header.get("run_id")):
+        return False
+    dst = entry_path(repo_root, spool_id, WITHDRAWN_SUFFIX)
+    try:
+        os.rename(src, dst)
+    except OSError:
+        return False
+    header, payload = read_entry(dst)
+    header.update({"withdraw_reason": reason, "withdrawn_by": "owner", "withdrawn_at": time.time()})
+    body = json.dumps(header, separators=(",", ":")).encode("utf-8") + b"\n" + payload
+    tmp = entry_path(repo_root, spool_id, f".{os.getpid()}-{secrets.token_hex(4)}{TMP_SUFFIX}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, FILE_MODE)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(body)
+        os.replace(tmp, dst)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    try:
+        os.unlink(entry_path(repo_root, spool_id, ".fireretry"))
+    except OSError:
+        pass
+    return True
+
+
 def withdraw(
-    repo_root: str, spool_id: str, reason: str, *, by: str = "em", superseded_by: Optional[str] = None
+    repo_root: str, spool_id: str, reason: str, *, by: str = "em", superseded_by: Optional[str] = None,
+    caller_session: Optional[str] = None,
 ) -> dict:
     """Retire one entry by rename to <id>.withdrawn and record why in its header.
 
     by="em" or "hook" retires a pending <id>.json only; by="drain" retires the <id>.claimed
     the caller holds. `superseded_by` names the run that made the entry redundant (header
-    `superseded_by`). Returns {"spool_id", "state", "withdrawn"}; state names the
+    `superseded_by`). `caller_session`, the calling session, also lets by="em" retire a `.minted` entry (and
+    its `.fireretry`) it owns whose run is halted with no live owner (header `withdrawn_by` "owner"); a live run
+    or a foreign caller stays "minted". Returns {"spool_id", "state", "withdrawn"}; state names the
     entry's state when it is not retired ("claimed", "minted", "absent") and
     "withdrawn" when it is. ValueError on an empty reason.
     """
@@ -494,6 +573,8 @@ def withdraw(
         os.rename(src, dst)
     except OSError:
         if os.path.exists(entry_path(repo_root, spool_id, MINTED_SUFFIX)):
+            if by == "em" and _retire_minted(repo_root, spool_id, reason, caller_session):
+                return result
             state = "minted"
         elif os.path.exists(entry_path(repo_root, spool_id, CLAIMED_SUFFIX)):
             state = "claimed"

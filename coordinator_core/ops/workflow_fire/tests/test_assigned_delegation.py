@@ -52,6 +52,19 @@ def test_receipt_token_cannot_authorize_a_different_or_finished_assignment(assig
     assert not authority.assigned_script_delegation(str(script), digest, env)[0]
 
 
+def test_own_run_chain_emit_delegation_requires_a_workflow_agent_role(assignment, monkeypatch: pytest.MonkeyPatch) -> None:
+    script, digest, env, path, record = assignment
+    record['run_id'] = 'ask-20261213T000000-abc123'
+    path.write_text(json.dumps(record))
+    from coordinator_core.ops.dispatch_emit import minted_run, staged_stall
+    monkeypatch.setattr(staged_stall, 'fire_records_for_run', lambda root, run_id: [(path, record)])
+    monkeypatch.setattr(minted_run, 'chained_child', lambda root, run_id: None)
+    run_id = record['run_id']
+    assert not authority.own_run_chain_emit_delegation(run_id, script.parent, env)[0]
+    assert not authority.own_run_chain_emit_delegation(
+        run_id, script.parent, {**env, 'COORDINATOR_AGENT_ROLE': 'worker'})[0]
+
+
 def test_token_and_current_bytes_are_both_required(assignment) -> None:
     script, digest, env, _, _ = assignment
     assert not authority.assigned_script_delegation(str(script), digest, {})[0]

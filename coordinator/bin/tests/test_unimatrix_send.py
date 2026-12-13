@@ -403,21 +403,38 @@ def test_an_undelivered_entry_prints_the_peer_the_id_and_the_resend_command(monk
     lines = capsys.readouterr().out.splitlines()
     assert rc == 0 and len(lines) == 3
     assert lines[1].startswith("undelivered to cy: id-3 (failed, sent ") and lines[1].endswith("re-send: unimatrix-send.py --resend id-3")
-    assert lines[2].startswith("undelivered to cx: id-9 (inflight-aged-undelivered") and "may still land" in lines[2]
-    assert lines[2].endswith("re-send: unimatrix-send.py --resend id-9")
+    assert lines[2].startswith("waiting for cx's next turn: id-9 (inflight-aged-undelivered") and "not lost" in lines[2]
+    assert "--resend" not in lines[2] and "undelivered" not in lines[2].split("(")[0]
+    assert "lost, not delivered" in lines[1]
 
 
 def test_the_held_reply_names_the_earlier_ids_with_the_resend_route_once(monkeypatch, capsys):
-    outcomes = {"id-1": "inflight-aged-undelivered", "late": "queued-late"}
+    outcomes = {"id-1": "failed", "late": "queued-late"}
     rc, _ = _run(monkeypatch, {"ok": True, "held": True, "pending": 1, "oldest_age_s": 0, "outcomes": outcomes}, ["--to", "cx", "hi"])
     lines = capsys.readouterr().out.splitlines()
-    assert rc == 0 and lines[0].endswith("; 1 earlier not handed off (inflight-aged-undelivered); late queued late, not seen")
+    assert rc == 0 and lines[0].endswith("; 1 earlier not handed off (failed); late queued late, not seen")
     assert lines[1:] == ["earlier not handed off: re-send: unimatrix-send.py --resend id-1"]
-    reported = {"id-1": {"to": "cx", "sent_at": 0, "outcome": "inflight-aged-undelivered"}}
+    reported = {"id-1": {"to": "cx", "sent_at": 0, "outcome": "failed"}}
     _run(monkeypatch, {"ok": True, "held": True, "pending": 1, "oldest_age_s": 0, "outcomes": outcomes, "undelivered": reported},
          ["--to", "cx", "hi"])
     out = capsys.readouterr().out
     assert out.count("--resend id-1") == 1 and "earlier not handed off: re-send" not in out
+
+
+def test_an_aged_earlier_id_reads_as_waiting_for_the_peers_turn_with_no_resend_route(monkeypatch, capsys):
+    outcomes = {"id-2": "inflight-aged-undelivered"}
+    rc, _ = _run(monkeypatch, {"ok": True, "held": True, "pending": 1, "oldest_age_s": 0, "outcomes": outcomes}, ["--to", "cx", "hi"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "1 earlier waiting for cx's next turn, not lost (inflight-aged-undelivered)" in out
+    assert "not handed off" not in out and "--resend" not in out
+
+
+def test_a_held_expired_restart_id_reads_as_lost_with_its_resend_route_not_as_waiting(monkeypatch, capsys):
+    outcomes = {"id-3": "held-expired-router-restart"}
+    rc, _ = _run(monkeypatch, {"ok": True, "held": True, "pending": 1, "oldest_age_s": 0, "outcomes": outcomes}, ["--to", "cx", "hi"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "1 earlier not handed off (held-expired-router-restart)" in out
+    assert "waiting for" not in out and "--resend id-3" in out
 
 
 def test_resend_sends_the_resend_op_and_prints_the_reply(monkeypatch, capsys):

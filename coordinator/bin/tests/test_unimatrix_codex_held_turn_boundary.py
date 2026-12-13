@@ -324,3 +324,43 @@ def test_held_message_flushes_when_inflight_item_echoes(tmp_path, monkeypatch):
         return latency
 
     assert asyncio.run(go()) < 5.0
+
+
+def test_a_message_arriving_after_the_boundary_starts_a_turn_at_hold_time_and_one_before_it_still_waits(tmp_path, monkeypatch):
+    """The peer reported one boundary for the unechoed first item and then stayed idle: a message arriving after it is started at once; with no boundary seen it stays held."""
+    async def go(boundary):
+        release = asyncio.Event()
+        calls = []
+
+        async def adapter(peer, text):
+            calls.append(text)
+            if peer["on_queued"] is not None:
+                peer["on_queued"]()
+            if len(calls) == 1:
+                if boundary:
+                    peer["on_turn_boundary"]()
+                await release.wait()
+                return "answer"
+            peer["on_echoed"]()
+            await release.wait()
+            return "answer"
+
+        (tmp_path / str(boundary)).mkdir()
+        r = _router(adapter, tmp_path / str(boundary), monkeypatch)
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 60.0)
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 60.0)
+        first = asyncio.create_task(_send(r, "first"))
+        await _until(lambda: len(calls) == 1)
+        await asyncio.sleep(0.05)
+        second = asyncio.create_task(_send(r, "second"))
+        await _until(lambda: _log_lines(r, "HELD"))
+        await asyncio.sleep(0.2)
+        n_calls, held = len(calls), _held_ids(r)
+        release.set()
+        await asyncio.gather(first, second, return_exceptions=True)
+        await _stop(r)
+        return n_calls, held
+
+    assert asyncio.run(go(True)) == (2, [])
+    n_calls, held = asyncio.run(go(False))
+    assert n_calls == 1 and len(held) == 1

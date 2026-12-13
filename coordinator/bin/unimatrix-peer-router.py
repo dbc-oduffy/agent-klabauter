@@ -1074,6 +1074,7 @@ def not_handed(reply) -> bool:
 
 
 QUEUE_FULL_REPLY_RE = re.compile(r"not handed off: queue-full \((\d+)\)")
+RECONCILE_BOUND_S = 2  # whole-call bound on the one reconcile a queue-full refusal triggers
 
 
 def _queue_full_depth(reply) -> "int | None":
@@ -1898,6 +1899,7 @@ class Router:
         self.inflight = 0  # control requests being served; a drain waits for them
         self.ctl_ino = None  # inode of the control socket this router bound; None on a pipe
         self.dead_holders = set()  # Codex peers whose recorded holder is gone: no face, not listed
+        self.queue_full_reconciled = {}  # Codex thread -> monotonic time of its last queue-full reconcile
         self.superseded = {}  # Codex peer name -> name of the face of the same holder that replaced it
         self.footer_routes = None
 
@@ -1960,6 +1962,37 @@ class Router:
         if depth is not None and target:
             _sibling("unimatrix-peer-codex.py", "unimatrix_peer_codex")._QUEUE_FULL[target] = {
                 "state": "queue-full", "depth": depth, "at": time.monotonic()}
+
+    async def _reconcile_queue_full(self, peer, reply, resend, endpoint_of) -> "str | dict":
+        """Reconcile a queue-full Codex `reply` once, resend once if that freed room, else return the refusal reply.
+
+        `endpoint_of(codex)` is the endpoint the refused send used; `resend()` repeats that send. The
+        reconcile runs at most once per thread per QUEUE_FULL_TTL_S, is bounded by RECONCILE_BOUND_S, and
+        a reconcile error keeps the refusal. The refused submission was never enqueued, so the resend cannot duplicate."""
+        depth = _queue_full_depth(reply)
+        target = (self.peers.get(peer) or {}).get("target")
+        if depth is None or not target:
+            return reply
+        self._note_queue_full(peer, reply)
+        codex = _sibling("unimatrix-peer-codex.py", "unimatrix_peer_codex")
+        last = self.queue_full_reconciled.get(target)
+        if last is not None and time.monotonic() - last < getattr(codex, "QUEUE_FULL_TTL_S", 60):
+            return reply
+        self.queue_full_reconciled[target] = time.monotonic()
+        try:
+            summary = await asyncio.wait_for(codex.reconcile_native(endpoint_of(codex), target), RECONCILE_BOUND_S)
+            remaining = summary["remaining"]
+        except Exception as exc:
+            self.log("QUEUE-RECONCILE-FAILED", peer, type(exc).__name__, exc)
+            return reply
+        if not isinstance(remaining, int) or remaining >= depth:
+            return reply
+        self.queue_full_reconciled.pop(target, None)
+        retried = await resend()
+        if _queue_full_depth(retried) is not None:
+            self._note_queue_full(peer, retried)
+            self.queue_full_reconciled[target] = time.monotonic()
+        return retried
 
     async def _daemon_list_ready(self) -> set:
         self.daemon_queue_full = {}
@@ -3086,7 +3119,9 @@ class Router:
         invariant: held messages leave box["held"] and their `flushed` event is set before the reply returns, so a message is never handed twice; an inflight item is never touched."""
         names = self._sender_names(req)
         now = time.time()
-        for name in names:
+        targets = {req.get("as_target"), *((self.peers.get(n) or {}).get("target") for n in names)} - {None, ""}
+        boxed = [n for n in self.outbox if n not in names and (self.peers.get(n) or {}).get("target") in targets]
+        for name in [*names, *boxed]:
             self._drain_orphans(name)
             box = self.outbox.get(name)
             if box is None or (self.peers.get(name) or {}).get("vendor") != "codex":
@@ -3101,6 +3136,7 @@ class Router:
                     m["flushed"].set()
                 self.log("HANDED-ON-SEND", name, m["id"], f"latency_s={now - m['received']:.1f}")
             ids = [m["id"] for m in held]
+            self._mark_landed(box, ids, retire=True)
             self._handed.update({m["id"]: (name, m) for m in held})
             for stale in list(self._handed)[:-BOX_HISTORY_BOUND]:
                 del self._handed[stale]
@@ -3115,8 +3151,31 @@ class Router:
             if ent["sender"] in names and not ent["reported"] and not ent["landed"]:
                 ent["reported"] = True
                 reports[mid] = {"to": ent["to"], "sent_at": ent["sent_at"], "outcome": ent["outcome"]}
+            elif ent["sender"] in names and ent["landed"]:
+                self._mark_landed(self.outbox.get(ent["to"]), [mid], retire=True)
         if reports:
             resp["undelivered"] = reports
+
+    def _mark_landed(self, box, ids, retire=False) -> None:
+        """Mark each of `ids` landed in the resend store and drop it from the box's aged-while-sending list; with `retire`, also from its aged/late outcome and late-latency records.
+
+        invariant: only an id that reached the peer (echo or hand-on-send) is passed here; a late-echoed id keeps its LATE outcome until its sender's next send retires it."""
+        for i in ids:
+            if i in self.undelivered:
+                self.undelivered[i]["landed"] = True
+        if box is None:
+            return
+        if box.get("aged_while_sending"):
+            kept = [i for i in box["aged_while_sending"] if i not in ids]
+            if kept:
+                box["aged_while_sending"] = kept
+            else:
+                box.pop("aged_while_sending", None)
+                box.pop("aged_while_sending_at", None)
+        if retire:
+            for key in ("outcomes", "late_latency_s"):
+                if box.get(key):
+                    box[key] = {i: v for i, v in box[key].items() if i not in ids}
 
     def _record_undelivered(self, peer, msgs, outcome) -> None:
         """Keep each of `msgs`' sender, text and send time in the resend store (bounded) so its sender is told it was undelivered and can re-send it.
@@ -3326,10 +3385,13 @@ class Router:
             _, sender, body, reply_to = self._inbound_origin(frame)
             if is_ack(body) or body.lstrip().lower().startswith("[reply]"):
                 return {"ok": False, "error": "empty or acknowledgement text is not handed off"}
-            reply = await self.turn(name, wrap_inbound(sender, body, reply_to, self._inbound_role(frame),
-                                                       vendor=peer.get("vendor")),
-                                    source_name=sender, daemon_address=True)
-            self._note_queue_full(name, reply)
+            wrapped = wrap_inbound(sender, body, reply_to, self._inbound_role(frame), vendor=peer.get("vendor"))
+
+            def resend_daemon() -> "Awaitable":
+                return self.turn(name, wrapped, source_name=sender, daemon_address=True)
+
+            reply = await resend_daemon()
+            reply = await self._reconcile_queue_full(name, reply, resend_daemon, self._daemon_endpoint)
             return _with_deliver_when(peer.get("vendor"), _native_receipt(name, reply))
         if op == "inbound":
             peer = req.get("peer")
@@ -3546,14 +3608,21 @@ class Router:
             hold_final = vendor == "codex" and not stale
             on_reply = self._log_final_answer_dropped(peer, sender) if hold_final else None
 
-            reply = await self.turn(peer, wrap_inbound(sender, text, reply_to, vendor=vendor), deliver_only=deliver_only,
-                                    source_name=sender, **({"daemon_address": True} if stale else {}),
-                                    **({"on_reply": on_reply} if hold_final else {}))
+            wrapped = wrap_inbound(sender, text, reply_to, vendor=vendor)
+
+            def resend_peer() -> "Awaitable":
+                return self.turn(peer, wrapped, deliver_only=deliver_only,
+                                 source_name=sender, **({"daemon_address": True} if stale else {}),
+                                 **({"on_reply": on_reply} if hold_final else {}))
+
+            reply = await resend_peer()
             if vendor in NATIVE_DISCOVERY_VENDORS:
                 return _native_receipt(peer, reply)
             if vendor == "codex" and _queue_full_depth(reply) is not None:
-                self._note_queue_full(peer, reply)
-                return _native_receipt(peer, reply)
+                reply = await self._reconcile_queue_full(
+                    peer, reply, resend_peer, self._daemon_endpoint if stale else lambda codex: codex.socket_path())
+                if _queue_full_depth(reply) is not None:
+                    return _native_receipt(peer, reply)
             if isinstance(reply, dict) and reply.get("injected") is True:
                 return {"ok": True, "injected": True, "msg_id": reply.get("msg_id"),
                         **({"steered": True} if reply.get("steered") is True else {})}
@@ -3822,6 +3891,9 @@ class Router:
         box = self.outbox.get(peer)
         if box is None or msg not in box["held"]:
             return
+        if self._peer_idle(box):
+            self._flush_held(peer, at_boundary=True)
+            return
         box["held"].remove(msg)
         steered = False
         try:
@@ -3959,10 +4031,10 @@ class Router:
         item["echoed"] = True
         now = time.time()
         ids = [m["id"] for m in item["msgs"]]
-        for i in ids:
-            if i in self.undelivered:
-                self.undelivered[i]["landed"] = True
         aged = self._reconcile_late(peer, box, item, now)
+        self._mark_landed(box, ids)
+        if aged:
+            item["late"] = aged
         written = self._journal_codex(peer, ids, "injected", self._client_witness(item, ids, aged or None))
         signal = item.get("signal")
         if signal is not None:
@@ -4105,9 +4177,17 @@ class Router:
         invariant: `item` stays tracked (box["superseded"]) so it still ages out and reconciles on a late echo; a held message already steered by `_bound_check` is not in box["held"] and is never coalesced here. A boundary seen by a superseded item is ignored: it never supersedes a newer unechoed inflight item. Orphans of a prior router drain first, before any early return."""
         self._drain_orphans(peer)
         box = self.outbox.get(peer)
+        if box is not None and box["inflight"] is item and not item["echoed"]:
+            item["boundary_at"] = time.time()
         if box is None or box["inflight"] is not item or item["echoed"] or not box["held"]:
             return
         self._flush_held(peer, at_boundary=True)
+
+    @staticmethod
+    def _peer_idle(box) -> bool:
+        """True when the peer's turn boundary was seen for the unechoed inflight item: nothing runs for the thread, so a held message can be started as a fresh turn."""
+        stuck = box["inflight"]
+        return stuck is not None and not stuck["echoed"] and "boundary_at" in stuck
 
     def _flush_held(self, peer, at_boundary=False) -> None:
         """Enqueue everything held for `peer` as ONE item, as a router-owned task; a no-op while an item is unechoed unless `at_boundary` (the peer's turn boundary supersedes the unechoed item)."""
@@ -4167,9 +4247,10 @@ class Router:
                 self._record_undelivered(peer, item["msgs"], "failed")
                 await self._journal_codex_wait(peer, ids, "failed")
             elif str(reply).strip() not in (*NO_REPLY_MARKERS, STRANDED_REPLY, HELD_REPLY):
-                late = {i: {"outcome": LATE_OUTCOME, "late_latency_s": box["late_latency_s"][i]}
-                        for i in ids if box.get("outcomes", {}).get(i) == LATE_OUTCOME and i in box.get("late_latency_s", {})}
-                await self._journal_codex_wait(peer, ids, "harvested", self._client_witness(item, ids, late or None))
+                late = {i: d for i, d in item.get("late", {}).items() if i in ids}
+                # The Router never forwards a Codex final answer (`_log_final_answer_dropped`), so every harvested row says so.
+                detail = {i: {**late.get(i, {}), "forwarded": False} for i in ids}
+                await self._journal_codex_wait(peer, ids, "harvested", self._client_witness(item, ids, detail))
             else:
                 await self._journal_flush()
             return reply
@@ -4255,7 +4336,10 @@ class Router:
                         await self._journal_codex_wait(peer, [msg_id], "held")
                         self.log("HELD", peer, msg_id, f"pending={self.codex_pending(peer)['pending']}",
                                  time.strftime("deliver_by=%H:%M:%S", time.localtime(msg["deliver_by"])))
-                        self._schedule_bound_check(peer, msg)
+                        if self._peer_idle(box):
+                            self._flush_held(peer, at_boundary=True)
+                        else:
+                            self._schedule_bound_check(peer, msg)
                         held_reply = HeldReply(HELD_REPLY)
                         held_reply.msg_id = msg_id
                         return held_reply

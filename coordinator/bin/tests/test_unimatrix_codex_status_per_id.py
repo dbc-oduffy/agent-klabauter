@@ -78,11 +78,31 @@ def test_stage_follows_the_latest_row_queued_to_pending_aged_to_echoed(home):
     assert len({first, aged, ms.describe(late)}) == 3
 
 
+@pytest.mark.parametrize("row", [
+    {"event": "enqueued"}, {"event": "held"}, {"event": "held", "outcome": AGED},
+])
+def test_waiting_stages_say_waiting_for_the_peers_next_turn_and_never_lost(home, row):
+    _journal(home, [{"at": 1, **row}])
+    words = ms.describe(ms.lookup(MSG, home))
+    assert ": waiting for p's next turn" in words and "lost" not in words
+
+
+def test_only_failed_and_expired_rows_say_lost(home):
+    _journal(home, [{"at": 1, "event": "failed"}])
+    assert "lost" in ms.describe(ms.lookup(MSG, home))
+    _journal(home, [{"at": 1, "event": "failed", "outcome": ms.HELD_EXPIRED_RESTART}])
+    assert "text was lost" in ms.describe(ms.lookup(MSG, home))
+
+
 def test_a_harvested_row_is_replied_and_a_failed_row_is_not_handed(home):
     _journal(home, [{"at": 1, "event": "enqueued"}, {"at": 2, "event": "injected"}, {"at": 3, "event": "harvested"}])
     assert ms.describe(ms.lookup(MSG, home)) == "replied"
     _journal(home, [{"at": 2, "event": "failed"}])
-    assert ms.describe(ms.lookup(MSG, home)) == "not handed"
+    words = ms.describe(ms.lookup(MSG, home))
+    assert words.startswith("not handed: lost")
+    _journal(home, [{"at": 2, "event": "injected"}, {"at": 3, "event": "harvested", "forwarded": False}])
+    words = ms.describe(ms.lookup(MSG, home))
+    assert "replied" not in words and "was not forwarded to you" in words
 
 
 def test_read_is_claimed_only_from_a_seen_row_never_a_codex_event(home):

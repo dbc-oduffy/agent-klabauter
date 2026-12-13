@@ -67,3 +67,24 @@ def test_op_is_registered_classified_and_scoped() -> None:
     assert OP_MODULE_MAP[op.OP_KEY] == "coordinator_core.ops.ask_spool_withdraw"
     assert OP_CLASSIFICATION[op.OP_KEY] is OpClass.MUTATING
     assert _OP_KEY_SCOPE[op.OP_KEY] == "show_top"
+
+
+def test_handler_retires_an_owned_minted_entry_of_a_halted_run(tmp_path: Path, monkeypatch) -> None:
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "owner-sess")
+    sid, _ = record.spool_ask(str(tmp_path), b'{"a":1}', session_id="owner-sess", tool_use_id="tu", reason="r")
+    path = record.claim(str(tmp_path), sid)
+    header, payload = record.read_entry(path)
+    from coordinator_core.ask_spool import drain
+
+    drain._rewrite(path, {**header, "run_id": "ask-20261213T191934-a6816f"}, payload)
+    record.mark_minted(str(tmp_path), sid)
+    rd = tmp_path / RECORD_DIR_ROOT / "ask-20261213T191934-a6816f"
+    rd.mkdir(parents=True)
+    (rd / "halted.json").write_text(json.dumps({"status": "halted", "halted": "refusal"}), encoding="utf-8")
+    assert op._handler({"spool_id": sid, "reason": "cannot fire"}, tmp_path)["withdrawn"] is True
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "other")
+    assert op._handler({"spool_id": sid, "reason": "again"}, tmp_path)["state"] == "withdrawn"

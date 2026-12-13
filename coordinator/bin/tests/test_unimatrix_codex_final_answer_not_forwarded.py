@@ -128,6 +128,31 @@ def test_a_send_op_whose_turn_ends_before_any_echo_returns_no_final_answer_to_th
     asyncio.run(go())
 
 
+def test_a_harvested_codex_row_is_journaled_with_forwarded_false(tmp_path, monkeypatch):
+    async def go():
+        from _unimatrix import message_status
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+
+        async def adapter(peer, text):
+            peer["on_echoed"]()
+            return "sealed answer"
+
+        r = _router(adapter, tmp_path, monkeypatch)
+        await asyncio.wait_for(r.handle_inbound(NAME, _inbound()), BOUND_S)
+        if r.tasks:
+            await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
+        await r._journal_flush()
+        rows = [json.loads(x) for x in message_status.codex_outcomes_path().read_text(encoding="utf-8").splitlines()]
+        harvested = [row for row in rows if row["event"] == "harvested"]
+        assert len(harvested) == 1 and harvested[0]["forwarded"] is False
+        assert "FINAL-ANSWER-NOT-FORWARDED" in _log(tmp_path)
+
+    import sys
+    if str(BIN) not in sys.path:
+        sys.path.insert(0, str(BIN))
+    asyncio.run(go())
+
+
 def test_a_non_codex_peer_still_forwards_its_reply(tmp_path, monkeypatch):
     async def go():
         async def adapter(peer, text):

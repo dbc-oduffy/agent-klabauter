@@ -5,11 +5,73 @@ import json
 import pytest
 import yaml
 
-from coordinator_core.ops.dispatch_emit import ask_stage, research_belt_gate_op, research_belts, reply_sidecar
+from coordinator_core.ops.dispatch_emit import ask_stage, ask_stage_receipt, research_belt_gate_op, research_belts, reply_sidecar
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.dispatch_emit.tests._size_l_plan import build_size_l_plan, isolate_launch_dirs
 from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import PLAN, PLAN_REL, SIZING_REL
 from coordinator_core.ops.dispatch_emit.tests.test_research_belt_gate_op import _basis, _found
+
+
+@pytest.fixture
+def landed_stage(tmp_path, monkeypatch):
+    isolate_launch_dirs(monkeypatch, tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    root, plan_rel, run_id = build_size_l_plan(root, rows=3, live_tokens=2)
+    params = {"run_id": run_id, "plan_path": plan_rel}
+    first = ask_stage._handler(dict(params), repo_root=root)
+    assert "manifest_handle" in first and ask_stage_receipt.ALREADY_STAGED_KEY not in first, first
+    return root, params, first
+
+
+def _stage_basis(root, run_id):
+    staged = record_dir(root, run_id) / "pre-planning" / "project-rag-ue-addon"
+    staged.mkdir(parents=True, exist_ok=True)
+    (staged / "corpus-basis.md").write_text(_basis(), encoding="utf-8")
+    return record_dir(root, run_id) / "corpus-basis.md"
+
+
+def test_already_staged_reply_publishes_the_staged_corpus_basis(landed_stage):
+    root, params, first = landed_stage
+    target = _stage_basis(root, params["run_id"])
+    assert not target.exists()
+    again = ask_stage._handler(dict(params), repo_root=root)
+    assert again == {"manifest_handle": first["manifest_handle"], ask_stage_receipt.ALREADY_STAGED_KEY: True}
+    assert target.is_file()
+    parsed = research_belt_gate_op._check_basis(target.read_bytes())
+    assert list(parsed["sections"]) == ["example-retrieval-repo-ue-addon/D1"]
+
+
+def test_already_staged_reply_keeps_an_existing_run_level_basis(landed_stage):
+    root, params, _ = landed_stage
+    target = _stage_basis(root, params["run_id"])
+    target.write_text("keep me", encoding="utf-8")
+    ask_stage._handler(dict(params), repo_root=root)
+    assert target.read_text(encoding="utf-8") == "keep me"
+
+
+def test_already_staged_reply_stands_when_the_basis_publish_raises(landed_stage, monkeypatch):
+    root, params, first = landed_stage
+
+    def boom(*a, **k):
+        raise RuntimeError("publish failed")
+
+    monkeypatch.setattr(research_belt_gate_op, "ensure_run_basis", boom)
+    again = ask_stage._handler(dict(params), repo_root=root)
+    assert again == {"manifest_handle": first["manifest_handle"], ask_stage_receipt.ALREADY_STAGED_KEY: True}
+
+
+def test_fresh_stage_publishes_the_staged_corpus_basis_a7a59b_layout(tmp_path, monkeypatch):
+    isolate_launch_dirs(monkeypatch, tmp_path)
+    root = tmp_path / "repo"
+    root.mkdir()
+    root, plan_rel, run_id = build_size_l_plan(root, rows=3, live_tokens=2)
+    target = _stage_basis(root, run_id)
+    assert not target.exists()
+    first = ask_stage._handler({"run_id": run_id, "plan_path": plan_rel}, repo_root=root)
+    assert "manifest_handle" in first and ask_stage_receipt.ALREADY_STAGED_KEY not in first, first
+    assert list(research_belt_gate_op._check_basis(target.read_bytes())["sections"]) == ["example-retrieval-repo-ue-addon/D1"]
 
 
 @pytest.fixture

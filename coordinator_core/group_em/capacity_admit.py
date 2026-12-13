@@ -109,6 +109,54 @@ def live_held(rows: list[dict], sample: dict, now: float) -> list[dict]:
     ]
 
 
+def _observed_usage(pid: int, now: float) -> Optional[dict]:
+    """``{ram_mb, cores}`` the live process tree of ``pid`` already uses, or None when unreadable.
+
+    ``cores`` is the tree's cpu time over its age, so a young busy process reads low and keeps
+    most of its booking; no sleep, no sampling window.
+    """
+    try:
+        import psutil
+
+        root = psutil.Process(pid)
+        tree = [root, *root.children(recursive=True)]
+        ram = cpu = 0.0
+        for p in tree:
+            try:
+                ram += p.memory_info().rss / (1024.0 * 1024.0)
+                t = p.cpu_times()
+                cpu += t.user + t.system
+            except psutil.Error:
+                continue
+        age = max(now - root.create_time(), 1.0)
+        return {"ram_mb": ram, "cores": cpu / age}
+    except Exception:
+        return None
+
+
+def charged(held: list, now: float) -> list[dict]:
+    """``held`` with each started, pid-booked grant reduced to its unmet remainder.
+
+    A booked grant whose pid is alive is a running process: the sample's ``ram_avail_mb`` and
+    ``load_pct`` already include what it uses, so charging its full peak again counts it twice.
+    ``ram_mb`` and ``cores`` drop by the tree's observed use (never below 0); ``vram_mib`` stays
+    whole because the sample cannot attribute used VRAM to a pid. Unbooked, dead-pid and
+    unobservable grants keep their full peak. Returns copies; the ledger rows are untouched.
+    """
+    out: list[dict] = []
+    for row in held:
+        if isinstance(row, dict) and _is_booked(row) and _booked_alive(row):
+            seen = _observed_usage(row["pid"], now)
+            if seen is not None:
+                row = dict(row)
+                for axis in ("ram_mb", "cores"):
+                    peak = _num(row.get(axis))
+                    if peak is not None:
+                        row[axis] = max(0.0, peak - seen[axis])
+        out.append(row)
+    return out
+
+
 def read_held(sample: Optional[dict] = None, home: Optional[Path] = None, now: Optional[float] = None) -> list[dict]:
     """Unexpired grants under ``home`` whose run is not yet in ``sample["jobs"]``; never raises."""
     now = time.time() if now is None else now
@@ -222,7 +270,8 @@ def decide(
     ``[{resource: "measurement", reason: "no_measured_peak"}]``. A missing or stale sample is
     ``reason: "no_fresh_sample"``. Otherwise ``short`` holds one ``{resource, need, free}`` per axis
     whose headroom is below the peak, in vram, ram, cores order; ``reason`` is set when the axis
-    was never measured. Held grants for this box that already show in the sample's jobs are ignored.
+    was never measured. Held grants for this box that already show in the sample's jobs are ignored;
+    a started pid-booked grant is charged only its unmet remainder (see ``charged``).
     """
     sample = box_sample if isinstance(box_sample, dict) else {}
     now = time.time() if now is None else now
@@ -241,7 +290,7 @@ def decide(
         reply["short"] = [{"resource": "measurement", "reason": "no_fresh_sample"}]
         return reply
 
-    free = headroom(sample, live_held([h for h in (held or []) if isinstance(h, dict)], sample, now), now)
+    free = headroom(sample, charged(live_held([h for h in (held or []) if isinstance(h, dict)], sample, now), now), now)
     reply["headroom"] = {a: free[a] for a in _AXES}
     short = []
     for axis in _AXES:

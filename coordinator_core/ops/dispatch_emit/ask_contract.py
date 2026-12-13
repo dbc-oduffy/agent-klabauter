@@ -2448,6 +2448,8 @@ class ManifestRow:
     stage_role: str = ""
     fallback_brief_path: str = ""
     fallback_agent_type: str = ""
+    #: Directory prefixes the row's brief grants beyond `writes`; serialised only when non-empty.
+    writes_under: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.route_source not in ROUTE_SOURCES:
@@ -2480,6 +2482,8 @@ class ManifestRow:
         for key in ("family", "stage_role", "fallback_brief_path", "fallback_agent_type"):
             if getattr(self, key):
                 out[key] = getattr(self, key)
+        if self.writes_under:
+            out["writes_under"] = list(self.writes_under)
         return out
 
     @classmethod
@@ -2503,6 +2507,7 @@ class ManifestRow:
             stage_role=str(data.get("stage_role") or ""),
             fallback_brief_path=str(data.get("fallback_brief_path") or ""),
             fallback_agent_type=str(data.get("fallback_agent_type") or ""),
+            writes_under=tuple(str(p) for p in data.get("writes_under") or ()),
         )
 
 

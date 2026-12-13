@@ -27,13 +27,15 @@ CODEX_EVENT_STATE = {
 AGED_PREFIX = "inflight-aged"  # router AGED_OUTCOME: a held row carrying it is pending past the age bound, not a failure
 LATE_PREFIX = "queued-late"  # router LATE_OUTCOME: an echo row carrying it landed after the age bound
 HELD_EXPIRED_RESTART = "held-expired-router-restart"  # router HELD_EXPIRED_RESTART: a `failed` row carrying it closes a message a prior router left held, its text lost
-CODEX_STAGE_WORDS = {
+CODEX_STAGE_WORDS = {  # `{peer}` is filled by describe from the row's peer; only `lost` and `expired` say lost
     "expired": "held by a router that restarted and its text was lost; reported expired at the leg's next turn, never delivered",
-    "enqueued": "handed to the Codex app-server queue, waiting for the leg's next turn, no echo yet",
-    "held": "held at the router behind an earlier Codex item, waiting for the leg's next turn, no echo yet",
-    "aged": "pending past the router's age bound, no echo yet; not a failure, a later echo moves it on",
+    "lost": "lost: the router failed to deliver it and it will not arrive",
+    "enqueued": "waiting for {peer}'s next turn, handed to the Codex app-server queue, no echo yet",
+    "held": "waiting for {peer}'s next turn, held at the router behind an earlier Codex item, no echo yet",
+    "aged": "waiting for {peer}'s next turn, pending past the router's age bound, no echo yet; not a failure, a later echo moves it on",
     "echoed": "echoed into the Codex session at the leg's turn",
     "late": "echoed into the Codex session at a later turn, after the router's age bound",
+    "harvested-not-forwarded": "the peer answered but its reply was not forwarded to you",
 }
 
 CUSTODY_QUEUED = "queued"
@@ -156,6 +158,8 @@ def _codex_candidates(key, home) -> list:
     found = []
     for row in _rows(path, key):
         state = CODEX_EVENT_STATE.get(row.get("event"))
+        if row.get("event") == "harvested" and row.get("forwarded") is False:
+            state = "queued"  # a sender-side harvest whose reply never reached the sender is not a receiver reply
         if row.get("msg_id") == key and state:
             found.append((state, "codex", f"{path} ({row['event']})", row))
     return found
@@ -209,14 +213,17 @@ def _muse_candidates(key, home) -> list:
 def codex_stage(row) -> "str | None":
     """The `CODEX_STAGE_WORDS` key a router-written `codex-outcomes.jsonl` row denotes (`enqueued`, `held`, `aged`, `echoed`, `late`, `expired`), else None for a row with no Codex event (a seen.jsonl row, a relay row).
 
-    `failed` with outcome HELD_EXPIRED_RESTART is `expired`, under the `not_handed` state.
+    `failed` with outcome HELD_EXPIRED_RESTART is `expired`, any other `failed` is `lost`, both under `not_handed`;
+    `harvested` with `forwarded: false` is `harvested-not-forwarded`, under `queued`.
 
-    invariant: a stage is evidence over an unchanged `observed_state` state; no Codex event is above `queued` except `harvested` (replied)."""
+    invariant: a stage is evidence over an unchanged `observed_state` state; no Codex event is above `queued` except a forwarded or unmarked `harvested` (replied)."""
     if not isinstance(row, dict):
         return None
     event, outcome = row.get("event"), str(row.get("outcome") or "")
+    if event == "harvested":
+        return "harvested-not-forwarded" if row.get("forwarded") is False else None
     if event == "failed":
-        return "expired" if outcome == HELD_EXPIRED_RESTART else None
+        return "expired" if outcome == HELD_EXPIRED_RESTART else "lost"
     if event == "held":
         return "aged" if outcome.startswith(AGED_PREFIX) else "held"
     if event == "injected":
@@ -246,7 +253,8 @@ def describe(result) -> str:
     witness = f" (app-server client message id {client_id})" if client_id else ""
     if not stage:
         return f"{base}{witness}"
-    return f"{base}: {CODEX_STAGE_WORDS[stage]}{witness}"
+    peer = detail.get("peer") or "the target"
+    return f"{base}: {CODEX_STAGE_WORDS[stage].format(peer=peer)}{witness}"
 
 
 def lookup(key, settings_home=None) -> dict:

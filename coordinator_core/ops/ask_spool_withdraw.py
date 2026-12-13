@@ -2,8 +2,9 @@
 spooled engine-ask by id and record why.
 
 A thin wrapper over ``ask_spool.record.withdraw``; the entry is renamed, never deleted, so the
-reason stays beside the payload. Only a pending entry is retired; a claimed or minted one is
-reported by state.
+reason stays beside the payload. A pending entry is retired; a minted one (and its `.fireretry`) is
+retired only by the session that owns it, when its run is halted with no live owner. A claimed
+entry, or a minted one failing that test, is reported by state.
 """
 
 from __future__ import annotations
@@ -52,4 +53,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     root = params.get("repo_root") or repo_root
     if not root:
         raise CallerFacingValidationError("ask_spool.withdraw: no repo root")
-    return record.withdraw(str(root), spool_id, reason)
+    from coordinator_core.group_em.read_pass import caller_session_id
+
+    return record.withdraw(str(root), spool_id, reason, caller_session=caller_session_id())

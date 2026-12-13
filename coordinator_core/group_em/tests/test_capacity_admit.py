@@ -238,3 +238,51 @@ def test_booked_row_with_a_reused_pid_is_dropped_and_a_matching_start_is_kept(tm
     monkeypatch.setattr(record, "pid_create_time", lambda pid: 5000.0)
     ca.admit("r3", "t", _sample(jobs=[{"run": "b1"}]), {"vram_mib": 1000}, home=tmp_path, now=later)
     assert ca.read_booked(tmp_path) == []
+
+
+def _book_running(tmp_path: Path, monkeypatch, *, alive: bool, observed) -> None:
+    from coordinator_core.group_em import session_registry
+
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: alive)
+    monkeypatch.setattr(ca, "_observed_usage", lambda pid, now: observed)
+    first = ca.admit("b1", "t", _sample(), {"ram_mb": 8000, "cores": 4}, home=tmp_path, now=NOW, pid=4242)
+    assert first["grant"] and first["recorded"]
+
+
+def test_started_booked_grant_is_charged_only_its_unmet_remainder(tmp_path: Path, monkeypatch) -> None:
+    # b1 already uses 7500 MB and 3.5 cores: the sample's ram_avail/load include them.
+    _book_running(tmp_path, monkeypatch, alive=True, observed={"ram_mb": 7500.0, "cores": 3.5})
+    sample = _sample(ram_avail=5000, load=50.0)
+    held = ca.read_held(sample, tmp_path, NOW + 1)
+    assert [r["run"] for r in held] == ["b1"]
+    reply = ca.decide(sample, {"ram_mb": 4000, "cores": 8}, held, now=NOW + 1)
+    assert reply["grant"] is True
+    assert reply["headroom"]["ram_mb"] == 5000 - 500
+    assert reply["headroom"]["cores"] == 24 - 12 - 0.5
+    assert ca._rows(ca.grants_path(tmp_path))[0]["ram_mb"] == 8000  # the ledger row keeps the full peak
+
+
+def test_unobservable_dead_and_unbooked_grants_keep_their_full_charge(tmp_path: Path, monkeypatch) -> None:
+    sample = _sample(ram_avail=5000, load=50.0)
+    peak = {"ram_mb": 4000}
+    _book_running(tmp_path, monkeypatch, alive=True, observed=None)
+    assert ca.decide(sample, peak, ca.read_held(sample, tmp_path, NOW + 1), now=NOW + 1)["grant"] is False
+
+    from coordinator_core.group_em import session_registry
+
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: False)
+    monkeypatch.setattr(ca, "_observed_usage", lambda pid, now: {"ram_mb": 7500.0, "cores": 3.5})
+    assert ca.decide(sample, peak, ca.read_held(sample, tmp_path, NOW + 1), now=NOW + 1)["grant"] is False
+
+    plain = [{"run": "p", "granted_at": NOW, "ttl_s": 600.0, "ram_mb": 8000}]
+    assert ca.decide(sample, peak, plain, now=NOW + 1)["grant"] is False
+
+
+def test_started_booked_grant_still_charges_its_whole_vram(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.group_em import session_registry
+
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: True)
+    monkeypatch.setattr(ca, "_observed_usage", lambda pid, now: {"ram_mb": 0.0, "cores": 0.0})
+    ca.admit("b1", "t", _sample(), {"vram_mib": 20000}, home=tmp_path, now=NOW, pid=4242)
+    reply = ca.decide(_sample(), {"vram_mib": 10000}, ca.read_held(_sample(), tmp_path, NOW + 1), now=NOW + 1)
+    assert reply["grant"] is False and reply["short"][0]["resource"] == "vram"
