@@ -1181,15 +1181,115 @@ def _chained_stamp(record: dict) -> Optional[dict]:
         return None
 
 
+MAX_CHAIN_HOPS = 2  # Mirrors fan_launcher's in-script `const MAX_CHAIN_HOPS = 2;`; a test pins the two together.
+_HANDOFF_REPLY_KEYS = ("path", "run_id", "ok", "error", "emit_error", "fire_args", "launcher_child")
+_HANDOFF_SIZING_KEYS = ("from_sizing", "sizing_path", "path")
+
+
+def _digest_handoff(envelope: Optional[dict]) -> Optional[dict]:
+    """The hand-off params object a fired script's result digest carries under ``chain`` (a build child's, or a research
+    sizing's: both ride the one key), else None. A block naming no sizing or emitted path is not a hand-off."""
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
+
+    block = _result_object(envelope).get(CHAIN_HANDOFF_KEY)
+    if isinstance(block, dict) and any(isinstance(block.get(k), str) and block[k] for k in _HANDOFF_SIZING_KEYS):
+        return block
+    return None
+
+
+def _chain_depth(repo_root: Path, run_id: str) -> int:
+    """How many ``chain_parent`` links lead from ``run_id`` up through the runs' ``run.json``; a missing record ends the walk."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    depth, seen, current = 0, set(), run_id
+    while current and current not in seen and depth <= MAX_CHAIN_HOPS:
+        seen.add(current)
+        try:
+            data = json.loads((Path(repo_root) / RECORD_DIR_ROOT / current / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            break
+        parent = data.get("chain_parent") if isinstance(data, dict) else None
+        if not isinstance(parent, str) or not parent:
+            break
+        depth, current = depth + 1, parent
+    return depth
+
+
+def _digest_handoff_stamp(record: dict, envelope: Optional[dict]) -> Optional[dict]:
+    """The ``chained`` stamp for a run whose digest carries a hand-off: ``{due: True, started: False, digest_handoff}`` while a hop
+    remains, ``{due: False, start_error: 'ChainHopsExceeded', digest_handoff}`` once the run already sits ``MAX_CHAIN_HOPS``
+    deep; None when the digest carries none. Records only: ``start_due_chained_child`` emits and fires. Never raises."""
+    try:
+        handoff = _digest_handoff(envelope)
+        if handoff is None:
+            return None
+        run_id, repo_root = record.get("run_id"), record.get("repo_root")
+        if run_id and repo_root and _chain_depth(Path(repo_root), run_id) >= MAX_CHAIN_HOPS:
+            return {"due": False, "started": False, "start_error": "ChainHopsExceeded", "digest_handoff": handoff}
+        return {"due": True, "started": False, "digest_handoff": handoff}
+    except Exception as exc:
+        record["chained_lookup_error"] = type(exc).__name__
+        return None
+
+
+def _emit_digest_handoff(repo_root: Path, parent_run_id: Optional[str], handoff: dict) -> dict:
+    """Run ``dispatch.emit`` in-process on a digest hand-off's params (reply keys and the launcher flag dropped, ``chain_parent``
+    defaulting to the parent run) and return ``{child_run_id, start_handoff}``; raises ``RuntimeError`` naming a refusal."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX
+    from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+
+    root = Path(repo_root)
+    carried = handoff.get("path") if isinstance(handoff.get("path"), str) and handoff.get("path") else None
+    if carried is not None:
+        reply = {"path": carried, "fire_args": handoff.get("fire_args") if isinstance(handoff.get("fire_args"), dict) else {}}
+    else:
+        params = {k: v for k, v in handoff.items() if k not in _HANDOFF_REPLY_KEYS}
+        if parent_run_id:
+            params.setdefault("chain_parent", parent_run_id)
+        params.setdefault("target_root", root.as_posix())
+        reply = _dispatch_emit(params, root)
+    path = reply.get("path") if isinstance(reply, dict) else None
+    if not isinstance(path, str) or not path.strip():
+        why = reply.get("error") if isinstance(reply, dict) else reply
+        raise RuntimeError(f"EmitRefused: {str(why)[:300]}")
+    name = path.replace("\\", "/").rsplit("/", 1)[-1]
+    run_id = name[: -len(RUN_SCRIPT_SUFFIX)] if name.endswith(RUN_SCRIPT_SUFFIX) else reply.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        raise RuntimeError("EmitRefused: the emit reply names no run id")
+    start = minted_run.chain_start_handoff(root, run_id) or {
+        "status": "start_handoff", "run_id": run_id, "script_path": path, "fire_args": reply.get("fire_args") or {},
+    }
+    return {"child_run_id": run_id, "start_handoff": start}
+
+
+def _follow_digest_handoff(repo_root: Path, record: dict, stamp: dict) -> dict:
+    """Emit the digest hand-off's run in-process and start it once; the updated ``chained`` stamp. Never raises."""
+    try:
+        emitted = _emit_digest_handoff(Path(repo_root), record.get("run_id"), stamp["digest_handoff"])
+    except Exception as exc:
+        refused = isinstance(exc, RuntimeError)
+        return {**stamp, "started": False, "start_error": "EmitRefused" if refused else type(exc).__name__,
+                "emit_error": str(exc)[:300]}
+    child = emitted["child_run_id"]
+    result = _start_chained_child(Path(repo_root), child, emitted["start_handoff"])
+    return {**stamp, "child_run_id": child, "start_handoff": emitted["start_handoff"], **result}
+
+
 def start_due_chained_child(repo_root: Path, record: dict) -> Optional[dict]:
     """Start the record's due, unstarted chained child once through ``fire_workflow`` and return the updated ``chained`` stamp
     (``started``, plus ``fire_id``/``already_live``, or ``start_error`` with ``start_handoff`` kept); None when nothing is due.
+    A stamp carrying a ``digest_handoff`` and no child yet first runs ``dispatch.emit`` in-process for the child's run.
     The caller holds the record lock and persists the stamp. Never raises."""
     try:
         stamp = record.get("chained")
         if not isinstance(stamp, dict) or not stamp.get("due") or stamp.get("started"):
             return None
         child = stamp.get("child_run_id")
+        if not child and isinstance(stamp.get("digest_handoff"), dict):
+            result = _follow_digest_handoff(Path(repo_root), record, stamp)
+            result.pop("start_error" if result.get("started") else "fire_id", None)
+            return result
         if not child:
             return None
         result = _start_chained_child(Path(repo_root), child, stamp.get("start_handoff"))
@@ -1272,6 +1372,13 @@ def _classify_outcome(record: dict) -> tuple:
             if chained:
                 record["chained"] = chained
                 return "chained", f"{landed_basis}; the sizing chained to child run {chained['child_run_id']}", session_id, None
+            followed = _digest_handoff_stamp(record, envelope)
+            if followed and followed["due"]:
+                record["chained"] = followed
+                return "chained", f"{landed_basis}; the script digest handed off a chained run, emitted and fired by this fire's on-exit path", session_id, None
+            if followed:
+                record["chained"] = followed
+                return "not_landed", f"{landed_basis}; the script digest handed off a run past MAX_CHAIN_HOPS={MAX_CHAIN_HOPS}: {followed['start_error']}", session_id, None
             if halts:
                 return "halted", _segment_halt_basis(halts, halt_next, landed_basis), session_id, None
             lookup_error = record.pop("chained_lookup_error", None)

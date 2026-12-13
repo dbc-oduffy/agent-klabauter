@@ -92,6 +92,54 @@ def test_newest_run_for_sizing_sees_halted_executing_run_does_not(tmp_path: Path
     assert pr.newest_run_for_sizing(tmp_path, "state/sizings/other.yaml") is None
 
 
+def _finish(root, run_id, gate='{"ok": true}'):
+    run = root / RUN_DIR_ROOT / run_id
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "finished.md").write_text("done\n", encoding="utf-8")
+    if gate is not None:
+        (run / "ledger-gate.json").write_text(gate, encoding="utf-8")
+
+
+def test_research_finished_needs_finished_marker_and_ok_gate(tmp_path: Path) -> None:
+    assert pr.research_finished(tmp_path, RID) is False
+    _emit(tmp_path)
+    assert pr.research_finished(tmp_path, RID) is False
+    _finish(tmp_path, RID, gate=None)
+    assert pr.research_finished(tmp_path, RID) is False
+    _finish(tmp_path, RID, gate='{"ok": false}')
+    assert pr.research_finished(tmp_path, RID) is False
+    _finish(tmp_path, RID, gate="not json")
+    assert pr.research_finished(tmp_path, RID) is False
+    _finish(tmp_path, RID, gate="[true]")
+    assert pr.research_finished(tmp_path, RID) is False
+    _finish(tmp_path, RID, gate='{"ok": "true"}')
+    assert pr.research_finished(tmp_path, RID) is False
+    _finish(tmp_path, RID)
+    assert pr.research_finished(tmp_path, RID) is True
+    assert pr.research_finished(tmp_path, "pipeline-../x") is False
+
+
+def test_closed_research_run_needs_finished_and_trail_record(tmp_path: Path) -> None:
+    sz = "state/sizings/x.yaml"
+    old = "pipeline-research-20261201T152428-a4edbd"
+    new = "pipeline-research-20261201T210745-a4edbd"
+    _emit_for(tmp_path, old, sz, 1000)
+    _emit_for(tmp_path, new, sz, 2000)
+    assert pr.closed_research_run(tmp_path, sz) is None
+    _finish(tmp_path, old)
+    _finish(tmp_path, new)
+    assert pr.closed_research_run(tmp_path, sz) is None
+    trail = tmp_path / "docs" / "research" / "trail"
+    trail.mkdir(parents=True)
+    (trail / f"{old}.yaml").write_text("x\n", encoding="utf-8")
+    assert pr.closed_research_run(tmp_path, sz) == old
+    (trail / f"{new}.yaml").write_text("x\n", encoding="utf-8")
+    assert pr.closed_research_run(tmp_path, sz) == new
+    (tmp_path / RUN_DIR_ROOT / new / "ledger-gate.json").write_text('{"ok": false}', encoding="utf-8")
+    assert pr.closed_research_run(tmp_path, sz) == old
+    assert pr.closed_research_run(tmp_path, "state/sizings/other.yaml") is None
+
+
 def test_append_creates_dir_and_appends_blocks(tmp_path: Path) -> None:
     p1 = pr.append_revision(tmp_path, RID, "first note\n", "em-1", "revision")
     p2 = pr.append_revision(tmp_path, RID, "second note", "em-2", "revision")

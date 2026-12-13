@@ -26,7 +26,9 @@ CODEX_EVENT_STATE = {
 
 AGED_PREFIX = "inflight-aged"  # router AGED_OUTCOME: a held row carrying it is pending past the age bound, not a failure
 LATE_PREFIX = "queued-late"  # router LATE_OUTCOME: an echo row carrying it landed after the age bound
+HELD_EXPIRED_RESTART = "held-expired-router-restart"  # router HELD_EXPIRED_RESTART: a `failed` row carrying it closes a message a prior router left held, its text lost
 CODEX_STAGE_WORDS = {
+    "expired": "held by a router that restarted and its text was lost; reported expired at the leg's next turn, never delivered",
     "enqueued": "handed to the Codex app-server queue, waiting for the leg's next turn, no echo yet",
     "held": "held at the router behind an earlier Codex item, waiting for the leg's next turn, no echo yet",
     "aged": "pending past the router's age bound, no echo yet; not a failure, a later echo moves it on",
@@ -205,12 +207,16 @@ def _muse_candidates(key, home) -> list:
 
 
 def codex_stage(row) -> "str | None":
-    """The `CODEX_STAGE_WORDS` key a router-written `codex-outcomes.jsonl` row denotes (`enqueued`, `held`, `aged`, `echoed`, `late`), else None for a row with no Codex event (a seen.jsonl row, a relay row).
+    """The `CODEX_STAGE_WORDS` key a router-written `codex-outcomes.jsonl` row denotes (`enqueued`, `held`, `aged`, `echoed`, `late`, `expired`), else None for a row with no Codex event (a seen.jsonl row, a relay row).
+
+    `failed` with outcome HELD_EXPIRED_RESTART is `expired`, under the `not_handed` state.
 
     invariant: a stage is evidence over an unchanged `observed_state` state; no Codex event is above `queued` except `harvested` (replied)."""
     if not isinstance(row, dict):
         return None
     event, outcome = row.get("event"), str(row.get("outcome") or "")
+    if event == "failed":
+        return "expired" if outcome == HELD_EXPIRED_RESTART else None
     if event == "held":
         return "aged" if outcome.startswith(AGED_PREFIX) else "held"
     if event == "injected":
@@ -221,7 +227,7 @@ def codex_stage(row) -> "str | None":
 def describe(result) -> str:
     """The sender-facing words for a `lookup` result: a far-box `handed` reads `handed to <box>, seen not observable from this box`, a local `handed` reads `handed to a session on this box, seen not observable`, any other state its `observed_state.render` words.
 
-    A Codex-route `queued` result appends its `CODEX_STAGE_WORDS` stage after a colon, so queued, handed, aged and echoed rows read differently."""
+    A Codex-route `queued` or `not_handed` result appends its `CODEX_STAGE_WORDS` stage after a colon, so queued, handed, aged, echoed and expired rows read differently."""
     state = result.get("state", "unknown")
     detail = result.get("detail") or {}
     if state == "handed" and result.get("far_box"):
@@ -235,7 +241,7 @@ def describe(result) -> str:
     if state == "handed":
         return "handed to a session on this box, seen not observable"
     base = observed_state.render(state, result.get("route"))
-    stage = codex_stage(result.get("detail")) if state == "queued" and result.get("route") == "codex" else None
+    stage = codex_stage(result.get("detail")) if state in ("queued", "not_handed") and result.get("route") == "codex" else None
     client_id = detail.get("client_message_id") if result.get("route") == "codex" else None
     witness = f" (app-server client message id {client_id})" if client_id else ""
     if not stage:
@@ -264,7 +270,8 @@ def lookup(key, settings_home=None) -> dict:
             continue
         for state, route, evidence, detail in candidates:
             if best is None or RANK[state] >= RANK[best[0]] or (
-                    route == "after-ack" and state == "not_handed" and RANK[best[0]] <= RANK["handed"]):
+                    route == "after-ack" and state == "not_handed" and RANK[best[0]] <= RANK["handed"]) or (
+                    route == "codex" and codex_stage(detail) == "expired" and RANK[best[0]] <= RANK["queued"]):
                 best = (state, route, evidence, detail)
     if best is None:
         return unknown

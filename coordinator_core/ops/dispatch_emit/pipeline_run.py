@@ -19,7 +19,8 @@ from coordinator_core.session.declared_writes import declare_write
 __all__ = [
     "REVISIONS_MARKER", "FINISHED_REL", "HALTED_REL", "emitted_pipeline_run", "run_name", "revisions_rel", "finished_rel",
     "halted_rel", "mark_halted", "newest_run_for_sizing", "pipeline_run_state", "reads_revisions", "append_revision", "asks_peer_relay", "executing_run",
-    "stage_mailboxes", "mail_revision", "carry_halted_revisions",
+    "stage_mailboxes", "mail_revision", "carry_halted_revisions", "research_finished", "closed_research_run",
+    "LEDGER_GATE_NAME",
 ]
 
 #: The preamble sentence an emitted pipeline script carries when its stages read the revisions file.
@@ -145,6 +146,48 @@ def newest_run_for_sizing(root: Path, sizing_rel: str) -> Optional[str]:
             if needle in script.read_text(encoding="utf-8"):
                 return run_id
         except OSError:
+            continue
+    return None
+
+
+#: Ledger-gate verdict a research pipeline writes under its run dir before it finishes.
+LEDGER_GATE_NAME = "ledger-gate.json"
+
+
+def research_finished(root: Path, run_id: str) -> bool:
+    """True when the run is ``finished`` and its ``ledger-gate.json`` parses to a dict with ``ok is True``. Never raises."""
+    try:
+        if pipeline_run_state(root, run_id) != "finished":
+            return False
+        gate = json.loads((Path(root) / RUN_DIR_ROOT / run_id / LEDGER_GATE_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(gate, dict) and gate.get("ok") is True
+
+
+def closed_research_run(root: Path, sizing_rel: str) -> Optional[str]:
+    """The newest research run for ``sizing_rel`` that is ``research_finished`` and has a trail record on disk, else None.
+
+    Stats and reads only, no git spawn; an unsafe id skips that run. Never raises.
+    """
+    from coordinator_core.ops._research_trail import locate_trail
+
+    try:
+        base = Path(root) / RUN_DIR_ROOT
+        needle = f'"sizing": {json.dumps(sizing_rel)}'
+        scripts = sorted(
+            base.glob(f"{RUN_ID_PREFIX}research-*{_SCRIPT_SUFFIX}"), key=lambda p: p.stat().st_mtime, reverse=True
+        )
+    except (OSError, TypeError, ValueError):
+        return None
+    for script in scripts[:EXECUTING_SCAN_CAP]:
+        run_id = script.name[: -len(_SCRIPT_SUFFIX)]
+        try:
+            if needle not in script.read_text(encoding="utf-8") or not research_finished(root, run_id):
+                continue
+            if locate_trail(Path(root), run_id) is not None:
+                return run_id
+        except (OSError, ValueError):
             continue
     return None
 

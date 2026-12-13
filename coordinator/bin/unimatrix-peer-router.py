@@ -973,6 +973,10 @@ INFLIGHT_AGE_BOUND_S = 900  # sized above a Codex turn gap; the doctor's undrain
 HOLD_BOUND_S = 120  # how long a held message waits before the mid-turn steer attempt
 AGED_OUTCOME = "inflight-aged-undelivered"
 LATE_OUTCOME = "queued-late-after-timeout"
+HELD_EXPIRED_RESTART = "held-expired-router-restart"  # message_status.HELD_EXPIRED_RESTART: closes a held id whose router restarted and whose text was lost
+HELD_SPOOL_DIR = "held-spool"
+HELD_BACKLOG_TAIL_BYTES = 8 << 20  # one startup read of the journal / router log never exceeds this tail
+INBOUND_LOG_RE = re.compile(r"INBOUND (\S+) (\S+) from=(\S+)")
 HANDED_ON_SEND = "handed-on-send"
 BOX_HISTORY_BOUND = UNDELIVERED_BOUND = 20  # resend store, reported undelivered ids and aged-while-sending ids each keep this many
 STRANDED_REPLY = "[unimatrix-peer-codex] queued item stranded"  # unimatrix-peer-codex.py STRANDED
@@ -1844,7 +1848,7 @@ class Router:
         self.adapters = adapters or default_adapters()
         self.ready_seconds = ready_seconds
         self.locks = {n: asyncio.Lock() for n in self.peers}
-        self.outbox = {}  # Codex peer name -> {"inflight": item|None, "held": [msg], "failed": [msg id], "p": peer row}
+        self.outbox = {}  # Codex peer name -> {"inflight": item|None, "held": [msg], "failed": [msg id], "p": peer row, "orphans": [{id,sender,received,text|None}]}
         self._handed = {}  # msg id -> (peer, msg) handed on a send whose reply is not yet written
         self.undelivered = {}  # msg id -> {"sender","to","text","sent_at","outcome","reported","resent","landed"}; bounded, the resend store
         self.ctl = endpoint_path(ROUTER_ENDPOINT_SEED, self.endpoint_dir)
@@ -2193,6 +2197,7 @@ class Router:
             self.server = await self._bind_control()
             self.ctl_ino = self._ctl_inode()
             self._load_transport_origins()
+            await asyncio.to_thread(self._reconcile_held_backlog)
             await asyncio.to_thread(self._reconcile_orphan_faces)
             await self._reconcile_transports()
             if self.legs_dir:
@@ -3082,6 +3087,7 @@ class Router:
         names = self._sender_names(req)
         now = time.time()
         for name in names:
+            self._drain_orphans(name)
             box = self.outbox.get(name)
             if box is None or (self.peers.get(name) or {}).get("vendor") != "codex":
                 continue
@@ -3142,6 +3148,8 @@ class Router:
             return {"ok": False, "error": f"no undelivered message {mid!r} to re-send (unknown or expired)"}
         if ent["sender"] not in self._sender_names({**req, "as": req.get("from")}):
             return {"ok": False, "error": f"{mid} was sent by {ent['sender']}; only its original sender can re-send it"}
+        if ent["text"] is None:
+            return {"ok": False, "error": f"{mid} expired with its text lost when the router restarted; it cannot be re-sent"}
         if ent["landed"]:
             return {"ok": False, "error": f"{mid} already landed: its echo arrived after it was reported"}
         if ent["resent"]:
@@ -3928,6 +3936,8 @@ class Router:
             journal = _core_module("journal")
             for msg_id in msg_ids:
                 journal.append(path, {"at": time.time(), "peer": peer, "msg_id": msg_id, "event": event, **((detail or {}).get(msg_id) or {})})
+                if event in ("injected", "harvested", "failed"):
+                    self._held_spool_path(msg_id).unlink(missing_ok=True)
         except Exception as e:
             self.log("OUTCOME-JOURNAL-FAILED", peer, event, type(e).__name__, e)
 
@@ -3987,10 +3997,113 @@ class Router:
                  f"latency_s={max(now - m['received'] for m in late):.1f}")
         return {i: {"outcome": LATE_OUTCOME, "late_latency_s": lat[i]} for i in ids}
 
+    @staticmethod
+    def _tail_lines(path, limit=HELD_BACKLOG_TAIL_BYTES) -> list:
+        """The lines of the last `limit` bytes of `path` (the first, possibly partial, line dropped when the file is longer); raises OSError when unreadable."""
+        with open(path, "rb") as f:
+            size = f.seek(0, os.SEEK_END)
+            start = max(0, size - limit)
+            f.seek(start)
+            lines = f.read().decode("utf-8", "replace").splitlines()
+        return lines[1:] if start else lines
+
+    def _held_spool_path(self, msg_id) -> Path:
+        return Path(self.state_dir) / HELD_SPOOL_DIR / f"{msg_id}.json"
+
+    def _spool_held(self, peer, msg) -> None:
+        """Write `msg`'s {id, sender, received, text} under the held spool so a router restart can still deliver it; bounded to UNDELIVERED_BOUND*8 entries, oldest dropped; never raises."""
+        try:
+            path = self._held_spool_path(msg["id"])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _roster().write_json_atomic(path, {k: msg[k] for k in ("id", "sender", "received", "text")})
+            files = sorted(path.parent.glob("*.json"), key=lambda p: p.stat().st_mtime)
+            for stale in files[:max(0, len(files) - UNDELIVERED_BOUND * 8)]:
+                stale.unlink(missing_ok=True)
+        except (OSError, ValueError) as e:
+            self.log("HELD-SPOOL-FAILED", peer, msg.get("id"), type(e).__name__, e)
+
+    def _reconcile_held_backlog(self) -> None:
+        """Find every id a prior router left `held` with no later row (an orphan) and park it under its peer's box["orphans"] until that peer's next turn boundary.
+
+        invariant: read-only on the journal and writes no row; an id whose latest row is `held` with an AGED_PREFIX outcome, or `enqueued` alone, was handed to the app-server and may still echo, so it is never an orphan. Idempotent: an id already parked is not parked twice."""
+        started = time.perf_counter()
+        status = _core_module("message_status")
+        try:
+            lines = self._tail_lines(status.codex_outcomes_path())
+        except OSError:
+            return
+        latest, senders = {}, {}
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and isinstance(row.get("msg_id"), str) and isinstance(row.get("peer"), str):
+                latest[row["msg_id"]] = row
+                if isinstance(row.get("sender"), str):
+                    senders[row["msg_id"]] = row["sender"]
+        found = {mid: row for mid, row in latest.items()
+                 if row.get("event") == "held" and not str(row.get("outcome") or "").startswith(status.AGED_PREFIX)}
+        parked = {o["id"] for box in self.outbox.values() for o in box.get("orphans", ())}
+        found = {mid: row for mid, row in found.items() if mid not in parked}
+        entries = {}
+        for mid in found:
+            try:
+                entry = json.loads(self._held_spool_path(mid).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("text"), str):
+                entries[mid] = entry
+        need = {mid for mid in found if not isinstance((entries.get(mid) or {}).get("sender"), str) and mid not in senders}
+        if need:
+            try:
+                for line in self._tail_lines(self.log_path):
+                    hit = INBOUND_LOG_RE.search(line)
+                    if hit and hit.group(2) in need:
+                        senders[hit.group(2)] = hit.group(3)
+            except OSError:
+                pass
+        for mid, row in found.items():
+            entry = entries.get(mid) or {}
+            sender = entry.get("sender") if isinstance(entry.get("sender"), str) else senders.get(mid)
+            if sender is None:
+                sender = "unknown"
+                self.log("ORPHAN-SENDER-UNKNOWN", row["peer"], mid)
+            received = entry.get("received") if isinstance(entry.get("received"), (int, float)) else row.get("at")
+            box = self.outbox.setdefault(row["peer"], {"inflight": None, "held": [], "failed": [], "p": self.peers.get(row["peer"])})
+            box.setdefault("orphans", []).append({"id": mid, "sender": sender, "received": received if received is not None else time.time(),
+                                                   "text": entry.get("text")})
+        self.log("HELD-BACKLOG-RECONCILED", f"orphans={len(found)}", f"journal_lines={len(lines)}",
+                 f"ms={(time.perf_counter() - started) * 1000:.1f}")
+
+    def _drain_orphans(self, peer) -> None:
+        """Give each orphan parked for `peer` its one outcome now that the peer is at a turn: spooled text joins box["held"] (flushed by the existing held drain), a text-less orphan is journalled `failed` with HELD_EXPIRED_RESTART and recorded undelivered so its sender is told.
+
+        invariant: the orphans leave box["orphans"] before anything else runs, so an id is drained once; a peer with no router row yet keeps them parked."""
+        box = self.outbox.get(peer)
+        if box is None or not box.get("orphans"):
+            return
+        row = box.get("p") or self.peers.get(peer)
+        if row is None or row.get("vendor") != "codex":
+            return
+        box["p"] = row
+        orphans, box["orphans"] = box["orphans"], []
+        lost = [{k: o[k] for k in ("id", "sender", "received", "text")} for o in orphans if o["text"] is None]
+        for o in orphans:
+            if o["text"] is not None:
+                box["held"].append({k: o[k] for k in ("id", "sender", "received", "text")})
+        box["held"].sort(key=lambda m: m["received"])
+        if lost:
+            ids = [m["id"] for m in lost]
+            self._record_undelivered(peer, lost, HELD_EXPIRED_RESTART)
+            self._journal_codex(peer, ids, "failed", {i: {"outcome": HELD_EXPIRED_RESTART} for i in ids})
+            self.log("HELD-EXPIRED-RESTART", peer, ",".join(ids))
+
     def _on_turn_boundary(self, peer, item) -> None:
         """The peer finished a turn while `item` was still unechoed: hand everything held to the next turn now, as a fresh item.
 
-        invariant: `item` stays tracked (box["superseded"]) so it still ages out and reconciles on a late echo; a held message already steered by `_bound_check` is not in box["held"] and is never coalesced here. A boundary seen by a superseded item is ignored: it never supersedes a newer unechoed inflight item."""
+        invariant: `item` stays tracked (box["superseded"]) so it still ages out and reconciles on a late echo; a held message already steered by `_bound_check` is not in box["held"] and is never coalesced here. A boundary seen by a superseded item is ignored: it never supersedes a newer unechoed inflight item. Orphans of a prior router drain first, before any early return."""
+        self._drain_orphans(peer)
         box = self.outbox.get(peer)
         if box is None or box["inflight"] is not item or item["echoed"] or not box["held"]:
             return
@@ -4034,6 +4147,7 @@ class Router:
         When the adapter returns without the echo having been seen (socket turn, exec fallback, no
         rollout), inflight is cleared and the held messages flush so the peer never wedges."""
         box = self.outbox[peer]
+        self._drain_orphans(peer)
         p = {**box["p"], "on_queued": on_queued, "on_echoed": lambda: self._on_echo(peer, item),
              "on_turn_boundary": lambda: self._on_turn_boundary(peer, item),
              "on_client_id": lambda client_id: item.__setitem__("client_message_id", client_id)}
@@ -4137,6 +4251,7 @@ class Router:
                         msg["deliver_by"] = msg["received"] + min(HOLD_BOUND_S, INFLIGHT_AGE_BOUND_S)
                         msg["flushed"] = asyncio.Event()
                         box["held"].append(msg)
+                        self._spool_held(peer, msg)
                         await self._journal_codex_wait(peer, [msg_id], "held")
                         self.log("HELD", peer, msg_id, f"pending={self.codex_pending(peer)['pending']}",
                                  time.strftime("deliver_by=%H:%M:%S", time.localtime(msg["deliver_by"])))
