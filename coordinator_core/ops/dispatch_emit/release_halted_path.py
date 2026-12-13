@@ -1,8 +1,13 @@
 """``dispatch.release_halted_path``: the sanctioned per-path release of one halted run's hold.
 
 Params: ``{"run_id": str, "path": str, "reason": str, "session_id"?: str}``; ``reason`` is required
-and non-blank. Reply on success: ``{ok, run_id, path, released, reason}``; a repeat release is
-``released: false`` and echoes the FIRST recorded reason. The path moves out of the marker's
+and non-blank. Reply on success: ``{ok, run_id, path, released, reason, park_reevaluation}``; a repeat release is
+``released: false`` and echoes the FIRST recorded reason. A halted run that neither withholds nor declares the
+path replies ``{ok: true, released: false, reason: "not-held"}``: its hold is already gone. On those three halted
+replies ``park_reevaluation`` lists each un-started waiter parked on the run (``stage_wait.release_on_holder_release``:
+``{waiter, owner, action: "release-uncontended"|"still-held", started?}``); a waiter drops the run only when
+``pause_resume.wait_released`` holds, and a failed re-evaluation adds ``park_reevaluation_error`` without failing
+the release. The path moves out of the marker's
 ``run_artifacts.withheld`` into ``released_paths[path] = {reason, session, at}``; ``status`` stays
 ``halted`` and every other withheld path keeps holding. A path is accepted when the run withholds it or
 its ``manifest.json`` declares it in a row's ``writes``. A landed run holds nothing: the reply is
@@ -22,6 +27,7 @@ from coordinator_core.ipc import register_op
 
 OP_NAME = "dispatch.release_halted_path"
 RELEASE_RECORDED_SUPERSEDED = "recorded-superseded"
+RELEASE_NOT_HELD = "not-held"
 
 
 def _norm(path: object) -> str:
@@ -40,6 +46,17 @@ def _landed(rdir: Path, marker: Optional[dict]) -> bool:
         return marker.get("status") == halted_run.STATUS_LANDED
     stage = _read_json_object(rdir / RUN_STAGE_FILE)
     return bool(stage) and stage.get("stage") == "landed"
+
+
+def _with_park_reevaluation(root: Path, run_id: str, reply: dict) -> dict:
+    """`reply` plus `park_reevaluation`: the holder's parked waiters re-evaluated through the wait_released check.
+    A failure adds `park_reevaluation_error` and leaves the release reply ok."""
+    try:
+        from coordinator_core.ops.dispatch_emit import stage_wait
+
+        return {**reply, "park_reevaluation": stage_wait.release_on_holder_release(Path(root), run_id)}
+    except Exception as exc:  # noqa: BLE001 -- the release stands; the waiters stay parked
+        return {**reply, "park_reevaluation": [], "park_reevaluation_error": f"{type(exc).__name__}: {exc}"}
 
 
 def release_path(root: Path, run_id: str, path: str, reason: str, session_id: str = "") -> dict:
@@ -68,12 +85,16 @@ def release_path(root: Path, run_id: str, path: str, reason: str, session_id: st
         released = dict(released) if isinstance(released, dict) else {}
         first = released.get(rel)
         if isinstance(first, dict):
-            return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": first.get("reason")}
+            return _with_park_reevaluation(
+                root, run_id, {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": first.get("reason")}
+            )
         artifacts = marker.get("run_artifacts") if isinstance(marker.get("run_artifacts"), dict) else {}
         withheld = artifacts.get("withheld") if isinstance(artifacts.get("withheld"), dict) else {}
         keys = [k for k in withheld if _norm(k) == rel]
         if not keys and rel not in {_norm(p) for p in _manifest_declared(rdir)}:
-            return {"ok": False, "error": f"run {run_id} neither withholds nor declares {rel}"}
+            return _with_park_reevaluation(
+                root, run_id, {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": RELEASE_NOT_HELD}
+            )
         released[rel] = {
             "reason": reason.strip(),
             "session": session_id,
@@ -82,7 +103,9 @@ def release_path(root: Path, run_id: str, path: str, reason: str, session_id: st
         marker["run_artifacts"] = {**artifacts, "withheld": {k: v for k, v in withheld.items() if k not in keys}}
         marker[RELEASED_PATHS_FIELD] = released
         halted_run._write(rdir, marker)
-        return {"ok": True, "run_id": run_id, "path": rel, "released": True, "reason": reason.strip()}
+        return _with_park_reevaluation(
+            root, run_id, {"ok": True, "run_id": run_id, "path": rel, "released": True, "reason": reason.strip()}
+        )
     except Exception as exc:  # noqa: BLE001 -- unreadable record or bad run id: the hold stands
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 

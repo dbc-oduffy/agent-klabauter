@@ -158,6 +158,18 @@ def test_scratch_outputs_reach_the_emitter_row_and_stay_out_of_writes(tmp_path: 
     assert "scratch_outputs" not in caplog.text
 
 
+def test_runtime_writes_is_a_known_row_key_and_a_relative_entry_is_refused(tmp_path: Path, caplog) -> None:
+    assert "runtime_writes" in KNOWN_ROW_KEYS
+    _plan(tmp_path, "  runtime_writes:\n    - /abs/out/m.json\n")
+    with caplog.at_level(logging.WARNING):
+        row = read_spine(tmp_path / PLAN_REL)[0]
+    assert row.runtime_writes == ("/abs/out/m.json",)
+    assert "runtime_writes" not in caplog.text
+    _plan(tmp_path, "  runtime_writes:\n    - rel/m.json\n")
+    with pytest.raises(InvalidFieldTypeError, match="C1"):
+        read_spine(tmp_path / PLAN_REL)
+
+
 _ARTIFACT_YAML = (
     "  artifact_outputs:\n"
     "    - produce: run_dir:out/r.html\n"

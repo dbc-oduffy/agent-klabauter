@@ -222,9 +222,9 @@ def stage_wait_status(params: dict, root: Path, now: Optional[float] = None) -> 
     from coordinator_core.ops.dispatch_emit import emit_status
 
     abandoned = emit_status.abandonment_view(base, run_id)
-    if abandoned is not None:
-        return _abandoned_reply(run_id, abandoned)
     record = stage_wait.read(base, run_id)
+    if abandoned is not None and not (abandoned["abandonment"] == "accepted" and record is not None):
+        return _abandoned_reply(run_id, abandoned)
     if record is None:
         return _err(f"dispatch.stage_wait_status: no stage wait record for run {run_id}")
     moment = time.time() if now is None else now
