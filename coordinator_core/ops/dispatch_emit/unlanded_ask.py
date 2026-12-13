@@ -269,7 +269,13 @@ def _summarise(state_dir: Path, scratch_dir: Path) -> dict:
     rs = _mtime_ns(stage_path)
     act = _epoch(stage.get("last_activity_at")) or _epoch(stage.get("started_at")) or (rs / 1e9 if rs else 0.0)
     sizing = marker.get("sizing_rel") or run.get("sizing_rel")
-    session = stage.get("submitter_session_id") or stage.get("session_id")
+    session = None
+    for intake_dir in (state_dir, scratch_dir):
+        caller = _read_json(intake_dir / "fire-intake.json").get("caller_session_id")
+        if isinstance(caller, str) and caller:
+            session = caller
+            break
+    session = session or stage.get("submitter_session_id") or stage.get("session_id")
     summary: dict = {
         "rs": rs,
         "st": stage.get("stage") if isinstance(stage.get("stage"), str) else None,
@@ -919,13 +925,37 @@ def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
 
 
 def _hold_state(root: Path, run_id: str) -> run_hold.HoldState:
-    """The run's `run_hold.HoldState` (absent | held | unreadable); an unsafe run id reads absent."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    """The `run_hold.HoldState` (absent | held | unreadable) of the run or its nearest lineage member that is held.
 
-    try:
-        return run_hold.read_hold_state(record_dir(root, run_id))
-    except ValueError:
-        return run_hold.HoldState(run_hold.ABSENT)
+    Walks `LINEAGE_KEYS` in run.json (depth-bounded, cycle-safe); any held member answers held, else any
+    unreadable-hold member answers unreadable (detail names a non-own member). An unsafe run id reads absent."""
+    from coordinator_core.ops.dispatch_emit import ask_contract as ac
+
+    unreadable: Optional[run_hold.HoldState] = None
+    seen: set = set()
+    frontier = [run_id]
+    for _ in range(ac._LINEAGE_MAX_DEPTH):
+        nxt = []
+        for rid in frontier:
+            if not isinstance(rid, str) or not rid or rid in seen:
+                continue
+            seen.add(rid)
+            try:
+                dir_ = ac.record_dir(root, rid)
+            except ValueError:
+                continue
+            state = run_hold.read_hold_state(dir_)
+            if state.kind == run_hold.ACTIVE:
+                return state
+            if state.kind == run_hold.UNREADABLE and unreadable is None:
+                detail = state.detail if rid == run_id else f"lineage member {rid}: {state.detail}"
+                unreadable = run_hold.HoldState(run_hold.UNREADABLE, detail=detail)
+            run = ac._read_json_object(dir_ / "run.json") or {}
+            nxt.extend(v for k in ac.LINEAGE_KEYS if isinstance(v := run.get(k), str))
+        if not nxt:
+            break
+        frontier = nxt
+    return unreadable or run_hold.HoldState(run_hold.ABSENT)
 
 
 def _run_hold(root: Path, run_id: str) -> Optional[object]:

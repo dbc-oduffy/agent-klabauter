@@ -204,11 +204,11 @@ def test_codex_em_fire_runs_through_the_real_fire_authority(params, seen, monkey
     import psutil
 
     from coordinator_core.ops.workflow_fire import authority, headless
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     sid = "01a1d4b3-17b4-7621-84cd-aa8e05a1cecc"
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "unknown", {}))
-    monkeypatch.setattr(external_registry, "lookup", lambda s: {"session_id": s, "pid": 7})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda s: {"session_id": s, "pid": 7})
     monkeypatch.setattr(psutil, "Process", lambda pid: type("P", (), {"cmdline": lambda self: ["node", "codex.js"]})())
     started = []
     monkeypatch.setattr(headless, "start", lambda *a, **k: started.append(k) or {"fire_id": "f1", "state": "running", "notify_to": sid})
@@ -225,11 +225,11 @@ def test_default_submit_fires_for_each_non_claude_family(params, seen, monkeypat
     import psutil
 
     from coordinator_core.ops.workflow_fire import authority, headless
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     sid = "01a1d4b3-17b4-7621-84cd-aa8e05a1cecc"
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "unknown", {}))
-    monkeypatch.setattr(external_registry, "lookup", lambda s: {"session_id": s, "pid": 7})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda s: {"session_id": s, "pid": 7})
     monkeypatch.setattr(psutil, "Process", lambda pid: type("P", (), {"cmdline": lambda self: argv})())
     started = []
     monkeypatch.setattr(headless, "start", lambda *a, **k: started.append(k) or {"fire_id": "f1", "state": "running", "notify_to": sid})
@@ -242,10 +242,10 @@ def test_default_submit_fires_for_each_non_claude_family(params, seen, monkeypat
 @pytest.mark.parametrize("family,argv", [("agy", ["agy"]), ("grok", ["grok"])])
 def test_unverified_family_em_default_submit_names_the_refusal(params, seen, monkeypatch: pytest.MonkeyPatch, family, argv) -> None:
     from coordinator_core.ops.workflow_fire import authority, headless
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal("sess-1", "unknown", {}))
-    monkeypatch.setattr(external_registry, "lookup", lambda s: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda s: None)
     monkeypatch.setattr(headless, "start", lambda *a, **k: pytest.fail("fired an unverified caller"))
     result = _dispatch({**params, "caller": f"{family}-em", "backend": family})
     assert result["run_id"] == "run-abc123" and "verified EM" in result["fire_error"]
@@ -284,10 +284,10 @@ def test_returned_fire_refusal_is_copied_to_top_level_fire_error(params, seen, m
 
 def test_family_em_caller_without_a_verified_session_is_refused_at_fire(params, seen, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.workflow_fire import authority, headless
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal("sess-1", "unknown", {}))
-    monkeypatch.setattr(external_registry, "lookup", lambda s: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda s: None)
     monkeypatch.setattr(headless, "start", lambda *a, **k: pytest.fail("fired an unverified caller"))
     result = _dispatch({**params, "fire": True})
     assert result["run_id"] == "run-abc123" and "verified EM" in result["fire_error"]
@@ -564,12 +564,12 @@ def test_empty_vibe_submit_mints_and_fires_from_the_submitter_worktree(vibe_subm
 
 @pytest.mark.parametrize("case", ["no-git-root", "wrong-session", "headless", "worker", "parent", "stale-birth"])
 def test_unverified_vibe_submit_never_reads_or_scaffolds_canonical_params(vibe_submit, monkeypatch, case):
-    from coordinator_core.session import core, external_registry
+    from coordinator_core.session import core, host_session_registry
     from coordinator_core.session.caller_env import bind_caller_env
 
     submitter, foreign, sid, env, meta, _, argv = vibe_submit
     # Start with an existing EM classification so an interactive check cannot short-circuit on role.
-    assert external_registry.adopt_vibe_session(sid, env)["role"] == "em"
+    assert host_session_registry.adopt_vibe_session(sid, env)["role"] == "em"
     if case == "no-git-root":
         meta.write_text(json.dumps({"session_id": sid, "origin_directory": str(submitter.parent)}), encoding="utf-8")
     elif case == "wrong-session":
@@ -589,12 +589,15 @@ def test_unverified_vibe_submit_never_reads_or_scaffolds_canonical_params(vibe_s
     monkeypatch.setattr(op, "_canonical_params", unexpected_read)
     with core.warm_served_request(), core.session_identity_override(sid), bind_caller_env(env):
         result = op._engine_ask_submit({}, foreign / ".git")
+    if case in ("worker", "parent"):
+        assert result["refused"] == "bad-request" and "engine-fire-refused" in result["reason"]
+        return
     assert result["refused"] == "gate-refused"
     assert ("launch binding" if case == "no-git-root" else "interactive Vibe EM") in result["reason"]
 
 
 def test_default_vibe_submit_refuses_a_mismatching_staged_session(vibe_submit, monkeypatch):
-    from coordinator_core.session import core, external_registry
+    from coordinator_core.session import core, host_session_registry
     from coordinator_core.session.caller_env import bind_caller_env
 
     submitter, foreign, sid, env, *_ = vibe_submit
@@ -613,7 +616,7 @@ def test_default_vibe_submit_refuses_a_mismatching_staged_session(vibe_submit, m
     assert result["refused"] == "gate-refused"
     assert result["reason"] == "The staged session must match the interactive Vibe EM."
     assert result["fire_state"] == "refused" and result["reason"] in result["next_action"]
-    assert external_registry.lookup(sid)["role"] == "em"
+    assert host_session_registry.lookup(sid)["role"] == "em"
 
 
 def test_explicit_vibe_submit_preserves_destination_and_fills_caller_with_backend(vibe_submit, seen):
@@ -780,7 +783,7 @@ def test_submit_correlates_launcher_and_live_native_em(tmp_path, launcher_env, s
 
     import psutil
     from coordinator_core.ops.workflow_fire import headless_em_grant as grant
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     native = str(uuid.uuid4())
     launcher_env["CODEX_THREAD_ID"] = native
@@ -789,7 +792,7 @@ def test_submit_correlates_launcher_and_live_native_em(tmp_path, launcher_env, s
                     start_epoch=int(process.create_time()), cwd=str(tmp_path.resolve()))
     row = dict(session_id=native, pid=process.pid, start_epoch=observed["start_epoch"],
                cwd=str(tmp_path), role="em", provider="codex")
-    monkeypatch.setattr(external_registry, "lookup", lambda thread: row if thread == native else None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda thread: row if thread == native else None)
     assert grant.observe_codex_registration(launcher_env, native, process.pid, str(tmp_path))
 
     params = {**_no_args(tmp_path), "fire": False}
@@ -879,14 +882,14 @@ MUSE_SID = "11111111-2222-3333-4444-555555555555"
 def muse_em(monkeypatch: pytest.MonkeyPatch):
     """An interactive Muse EM whose registration classified `unknown` until `_adopt_interactive_muse` resolves it."""
     from coordinator_core.ops.workflow_fire import authority
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     env = {"MUSE_SESSION_ID": MUSE_SID}
     adopted = {"role": "em"}
     monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: env)
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(MUSE_SID, "unknown", env))
     monkeypatch.setattr(authority, "_adopt_interactive_muse", lambda c: c._replace(role=adopted["role"]), raising=False)
-    monkeypatch.setattr(external_registry, "lookup", lambda sid, *a: {"session_id": sid, "provider": "muse"})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid, *a: {"session_id": sid, "provider": "muse"})
     return adopted
 
 
@@ -903,9 +906,9 @@ def test_muse_em_with_its_own_session_id_gets_caller_and_family(tmp_path: Path, 
 
 
 def test_muse_family_is_unresolved_when_the_row_and_provider_env_name_none(tmp_path: Path, muse_em, seen, monkeypatch) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
-    monkeypatch.setattr(external_registry, "lookup", lambda *a: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda *a: None)
     result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
     assert result["refused"] == "bad-request" and "caller" in result["reason"] and "backend" in result["reason"]
     assert seen == []
@@ -913,12 +916,12 @@ def test_muse_family_is_unresolved_when_the_row_and_provider_env_name_none(tmp_p
 
 def test_muse_provider_env_names_the_family_when_the_row_names_none(tmp_path: Path, muse_em, seen, monkeypatch) -> None:
     from coordinator_core.ops.workflow_fire import authority
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     env = {"MUSE_SESSION_ID": MUSE_SID, "COORDINATOR_AGENT_PROVIDER": "muse"}
     monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: env)
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(MUSE_SID, "unknown", env))
-    monkeypatch.setattr(external_registry, "lookup", lambda *a: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda *a: None)
     result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
     assert "refused" not in result and result["fire_params"]["backend"] == "muse"
 
@@ -944,13 +947,13 @@ GROK_SID = "99999999-8888-7777-6666-555555555555"
 def grok_em(monkeypatch: pytest.MonkeyPatch):
     """An interactive Grok EM whose registration classified `unknown` until `_adopt_interactive_grok` resolves it."""
     from coordinator_core.ops.workflow_fire import authority
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     state = {"env": {"GROK_SESSION_ID": GROK_SID}, "role": "em"}
     monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: state["env"])
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(GROK_SID, "unknown", state["env"]))
     monkeypatch.setattr(authority, "_adopt_interactive_grok", lambda c: c._replace(role=state["role"]))
-    monkeypatch.setattr(external_registry, "lookup", lambda *a: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda *a: None)
     return state
 
 
@@ -988,7 +991,7 @@ VENDOR_SID = "22222222-3333-4444-5555-666666666666"
 def vendor_em(monkeypatch: pytest.MonkeyPatch):
     """An authenticated EM session whose carrier env names its vendor (the Mistral Vibe EM shape)."""
     from coordinator_core.ops.workflow_fire import authority
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     state = {"role": "em", "vendor": "mistral", "row": None}
     carried = {"COORDINATOR_AGENT_SESSION": VENDOR_SID, "COORDINATOR_AGENT_VENDOR": state["vendor"]}
@@ -999,7 +1002,7 @@ def vendor_em(monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", env)
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(VENDOR_SID, state["role"], env()))
-    monkeypatch.setattr(external_registry, "lookup", lambda *a: state["row"])
+    monkeypatch.setattr(host_session_registry, "lookup", lambda *a: state["row"])
     return state
 
 

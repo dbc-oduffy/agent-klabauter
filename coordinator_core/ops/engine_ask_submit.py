@@ -67,7 +67,7 @@ def _present(value: object) -> bool:
 
 def _interactive_vibe_binding(repo_root: Optional[Path], raw_sid: str) -> Optional[tuple[str, str]]:
     from coordinator_core.ops.workflow_fire import authority
-    from coordinator_core.session import core, external_registry
+    from coordinator_core.session import core, host_session_registry
 
     principal = authority.caller_principal(str(repo_root) if repo_root else None)
     if not principal.session_id or core.canonical_session_env_value("VIBE_SESSION_ID", raw_sid) != principal.session_id:
@@ -78,7 +78,7 @@ def _interactive_vibe_binding(repo_root: Optional[Path], raw_sid: str) -> Option
     adopted = authority._adopt_interactive_mistral(principal._replace(role="unknown"))
     if adopted.role != "em":
         return None
-    row = external_registry.lookup(adopted.session_id)
+    row = host_session_registry.lookup(adopted.session_id)
     if row is None or row["provider"] != "mistral" or row.get("role") != "em":
         return None
     return adopted.session_id, row["cwd"]
@@ -119,9 +119,9 @@ def _vendor_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = No
     vendor = principal.env.get("COORDINATOR_AGENT_VENDOR")
     if not (isinstance(vendor, str) and vendor.strip()):
         try:
-            from coordinator_core.session import external_registry
+            from coordinator_core.session import host_session_registry
 
-            row = external_registry.lookup(principal.session_id)
+            row = host_session_registry.lookup(principal.session_id)
         except (ImportError, OSError, ValueError, TypeError):
             row = None
         vendor = row.get("provider") if isinstance(row, dict) else None
@@ -195,9 +195,9 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
         if principal.session_id != env_sid or principal.role != "em":
             return params
         if warm_native_alias:
-            from coordinator_core.session import external_registry
+            from coordinator_core.session import host_session_registry
 
-            registration = external_registry.lookup(env_sid)
+            registration = host_session_registry.lookup(env_sid)
             if not registration or registration.get("provider") != "codex" or registration.get("role") != "em":
                 return params
         family = "codex"
@@ -404,6 +404,43 @@ def _record_named_draft(reply: dict, params: dict) -> None:
         print(f"engine_ask.submit: adopted-draft record skipped: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
+def _named_resume_preflight(params: dict, repo_root: Optional[Path]) -> tuple[Optional[dict], dict]:
+    """(refusal, receipt fields) for a submit naming `resume_run_id`, decided before any gate mints.
+
+    The named run must bind: a readable marker of status halted or resumed with a recorded sizing and no
+    live resumer (`halted_run.named_halt_sizing`), and an engine stamp equal to the running engine unless
+    `resume_in_place` is true. A refusal names the run and writes nothing. The receipt carries
+    `resumed_from`, the marker's `sizing_rel` and the effective `stop_after` (the param, else the named
+    run's live park marker). A submit naming no run, or submitting a `sizing`, is `(None, {})`."""
+    named = params.get("resume_run_id")
+    if not (isinstance(named, str) and named.strip()) or _present(params.get("sizing")):
+        return None, {}
+    named = named.strip()
+    base = params.get("cwd") if _present(params.get("cwd")) else repo_root
+    if base is None:
+        return {"refused": "gate-refused",
+                "reason": f"Submit naming resume_run_id {named} has no cwd to read its record from. Next: pass cwd."}, {}
+    root = Path(base)
+    root = root.parent if root.name == ".git" else root
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    sizing_rel, why = halted_run.named_halt_sizing(root, named)
+    if why:
+        return {"refused": "gate-refused", "reason": why}, {}
+    rd = ask_contract.record_dir(root, named)
+    prior, current = halted_run.ran_under_engine(rd), hrr.engine_sha()
+    if prior and current and prior != current and params.get("resume_in_place") is not True:
+        return {"refused": "gate-refused",
+                "reason": f"Run {named} ran under another engine. Next: resubmit with `resume_in_place: true` to resume it, "
+                          "or submit its `sizing` to mint a fresh run."}, {}
+    receipt = {"resumed_from": named, "sizing_rel": sizing_rel}
+    stop_after = halted_run.named_effective_stop_after(rd, params.get("stop_after"))
+    if stop_after is not None:
+        receipt["stop_after"] = stop_after
+    return None, receipt
+
+
 def _vibe_submit_worktree(session_id: str, launch_cwd: str, repo_root: Optional[Path]) -> Optional[Path]:
     from coordinator_core.bash_guards._write_bump_session_start import read_session_start_record
     from coordinator_core.git.repo_root import show_toplevel
@@ -540,6 +577,11 @@ def _supply_xs_scout_values(reply: dict, params: dict, repo_root: Optional[Path]
 @register_op("engine_ask.submit")
 def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Submit once through the existing gates and derive guidance from the resulting receipt."""
+    from coordinator_core.session.caller_env import effective_caller_env
+    from coordinator_core.session.engine_fire_caller import engine_fire_refusal
+
+    if refusal := engine_fire_refusal("engine_ask.submit", effective_caller_env()):
+        return {"refused": "bad-request", "reason": f"caller refused: {refusal}"}
     reply = _submit_reply(params, repo_root)
     _guidance(reply)
     return reply
@@ -576,6 +618,8 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         if "refused" in canonical:
             return canonical
         params = canonical["params"]
+    if "source" in params and "ask_source" not in params:
+        params = {("ask_source" if key == "source" else key): value for key, value in params.items()}
     unknown = sorted(set(params) - _KNOWN_KEYS)
     if unknown:
         return {
@@ -625,6 +669,9 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
     xs_refusal = _xs_writes_early_refusal(params, repo_root)
     if xs_refusal is not None:
         return {"refused": "gate-refused", "reason": xs_refusal}
+    unbound, named_receipt = _named_resume_preflight(params, repo_root)
+    if unbound is not None:
+        return unbound
     private_spec = None
     if params.get("private_engine") is not None and backend is not None:
         from coordinator_core.ops.workflow_fire.headless import validate_private_engine_config
@@ -682,6 +729,8 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         }
     if "refused" in reply:
         return reply
+    for key, value in named_receipt.items():
+        reply.setdefault(key, value)
     _record_named_draft(reply, params)
     if bound is not None and reply.get("run_id") and reply.get("script_path"):
         bind_issued_run(params["cwd"], reply["run_id"], reply["script_path"], bound)

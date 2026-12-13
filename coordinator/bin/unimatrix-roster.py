@@ -1041,11 +1041,29 @@ def wait_or_stop(seconds, own_proc_start, sleep=None) -> bool:
     return stop_requested(own_proc_start)
 
 
-def write_json_atomic(path, data):
+REPLACE_ATTEMPTS = 8
+REPLACE_BACKOFF_SECONDS = 0.005
+
+
+def write_json_atomic(path, data) -> None:
+    """Write `data` as JSON to `path` via a tmp file and `os.replace`.
+
+    On Windows a reader holding `path` open makes `os.replace` raise PermissionError transiently; that is
+    retried up to REPLACE_ATTEMPTS times with a doubling backoff (sleeps total about 0.35s), then re-raised
+    so the caller's next poll redoes the write."""
     tmp = f"{path}.tmp"
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(data, fh, separators=(",", ":"))
-    os.replace(tmp, path)
+    delay = REPLACE_BACKOFF_SECONDS
+    for attempt in range(REPLACE_ATTEMPTS):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if attempt == REPLACE_ATTEMPTS - 1:
+                raise
+            time.sleep(delay)
+            delay = min(delay * 2, 0.1)
 
 
 def parse_args(argv) -> argparse.Namespace:
@@ -2341,7 +2359,10 @@ def sync(bridges, rows, cfg, say) -> None:
         deaf = b and b.poll() is None and (bridge_deaf(b.pid, local_endpoint(f"{cfg.remote}:{sock}"))
                                            or bridge_unlisted(b.pid))
         if b and b.poll() is None and not deaf:
-            rename_live_mirror(b.pid, sock, row, cfg, say, scan, adopt_restart=True)
+            try:
+                rename_live_mirror(b.pid, sock, row, cfg, say, scan, adopt_restart=True)
+            except OSError as exc:
+                say(f"refresh mirror {sock} write failed ({exc}); retried next poll")
             continue
         if deaf:
             say(f"bridge {b.pid} for {sock} lost its socket or registry entry; re-mirror")
