@@ -282,6 +282,62 @@ def test_a_foreign_rewrite_of_a_manifest_only_path_is_adopted_with_manifest_prov
     assert out["provenance"] == {KEPT: "predecessor halted/manifest record"}
 
 
+def test_only_pinned_credits_exactly_the_two_pins_among_thirty_drifted_paths(root):
+    paths = [f"d/p{i:02d}.py" for i in range(30)]
+    for p in paths:
+        _file(root, p, f"v = '{p}'\n")
+    pins = {p: fingerprint(root, p) for p in paths[:2]}
+    fresh, pred = _fresh(root, baseline={p: "f" * 40 for p in paths}), _pred(root, {})
+    _pred_manifest(pred, {p: None for p in paths}, paths)
+    out = apw._handler(
+        {"run_id": FRESH, "predecessor": PRED, "only_pinned": True, "blobs": pins}, repo_root=root
+    )
+    assert out["ok"] and out["applied"] is True and out["adopted"] == sorted(pins) and out["refused"] == {}
+    assert sorted(out["provenance"]) == sorted(pins)
+    base = _baseline(fresh)
+    assert [p for p in paths if base[p] is None] == sorted(pins)
+    assert sorted(_run_json(fresh)["adopted_provenance"][PRED]) == sorted(pins)
+
+
+def test_only_pinned_refuses_and_names_out_of_scope_and_mismatched_pins_and_skips_kept(root):
+    pinned = _file(root, KEPT, "x = 1\n")
+    stray = _file(root, OTHER, "y = 1\n")
+    fresh, pred = _fresh(root), _pred(root, {KEPT: pinned})
+    _pred_manifest(pred, {KEPT: None}, [KEPT])
+    (pred / "kept.json").write_text(
+        json.dumps({"chunks": {"C1": {"paths": {OTHER: stray}}}, "plan_gate": None, "post_checkpoint": {}}),
+        encoding="utf-8",
+    )
+    out = apw.adopt_predecessor_work(root, FRESH, PRED, {KEPT: pinned, OTHER: stray, "z/none.py": "1" * 40}, True)
+    assert out["adopted"] == [KEPT] and sorted(out["refused"]) == [OTHER, "z/none.py"]
+    assert "outside" in out["refused"][OTHER]
+    assert _baseline(fresh)[OTHER] == "e" * 40
+    assert _run_json(fresh)["adopted_provenance"] == {PRED: {KEPT: out["provenance"][KEPT]}}
+
+
+def test_only_pinned_refuses_a_pin_whose_live_blob_differs_and_credits_nothing(root):
+    _file(root, KEPT, "x = 1\n")
+    fresh, pred = _fresh(root), _pred(root, {})
+    _pred_manifest(pred, {KEPT: None}, [KEPT])
+    out = apw.adopt_predecessor_work(root, FRESH, PRED, {KEPT: "0" * 40}, True)
+    assert out["applied"] is False and out["adopted"] == [] and list(out["refused"]) == [KEPT]
+    assert _baseline(fresh)[KEPT] == "f" * 40 and "adopted_from" not in _run_json(fresh)
+
+
+def test_only_pinned_without_blobs_is_refused(root):
+    fresh, _ = _fresh(root), _pred(root, {})
+    for blobs in (None, {}):
+        out = apw.adopt_predecessor_work(root, FRESH, PRED, blobs, True)
+        assert out["ok"] is False and "only_pinned" in out["error"]
+    assert "adopted_from" not in _run_json(fresh)
+
+
+def test_a_non_boolean_only_pinned_is_refused_not_downgraded_to_the_weaker_rule(root):
+    fresh, _ = _fresh(root), _pred(root, {})
+    out = apw._handler({"run_id": FRESH, "predecessor": PRED, "only_pinned": "true", "blobs": {KEPT: "1" * 40}}, repo_root=root)
+    assert "only_pinned" in out["error"] and "adopted_from" not in _run_json(fresh)
+
+
 def test_adoption_and_vouch_gate_keep_stage_receipt_matching_manifest(root):
     from coordinator_core.ops.dispatch_emit import ask_stage_receipt
 
