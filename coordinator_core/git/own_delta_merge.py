@@ -6,6 +6,8 @@ missing trailing newline round-trip byte-for-byte.
 from __future__ import annotations
 
 import difflib
+from bisect import bisect_left
+from collections import Counter
 from typing import List, Optional, Tuple
 
 _Edit = Tuple[int, int, Tuple[bytes, ...]]
