@@ -273,38 +273,7 @@ def promises_replan(root: Path, run_id: str, plan_rel: str, prior_runs: tuple[st
 
 
 def _claim_rows_text(plan_text: str, ids: list[str], register: rr.Register) -> str:
-    """`plan_text` with `ids` appended to `register_claims.rows` (one flow-style line) and every
-    claimed row pinned; every other byte is kept."""
-    import yaml
-
-    nl = "\r\n" if "\r\n" in plan_text else "\n"
-    lines = plan_text.splitlines(keepends=True)
-    if not lines or lines[0].rstrip("\r\n") != "---":
-        raise ValueError("plan has no frontmatter")
-    fm_end = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
-    if fm_end is None:
-        raise ValueError("plan frontmatter is not closed")
-    claims = (yaml.safe_load("".join(lines[1:fm_end])) or {}).get("register_claims")
-    if not isinstance(claims, dict):
-        raise ValueError("plan has no register_claims")
-    current = [str(i) for i in (claims.get(rr.ROWS_KEY) or [])]
-    head = next(
-        (i for i in range(1, fm_end) if re.match(r"register_claims:\s*(#.*)?$", lines[i].rstrip("\r\n"))),
-        None,
-    )
-    if head is None:
-        raise ValueError("register_claims is not a block mapping")
-    claims_end = rr._sub_block_end(lines, head, fm_end)
-    child = next((rr._indent_of(lines[i]) for i in range(head + 1, claims_end) if lines[i].strip()), 2)
-    key_re = re.compile(r"^ {%d}rows:" % child)
-    at = next((i for i in range(head + 1, claims_end) if key_re.match(lines[i])), None)
-    if at is None:
-        raise ValueError("register_claims carries no rows key")
-    lines[at:rr._sub_block_end(lines, at, claims_end)] = [
-        f"{' ' * child}{rr.ROWS_KEY}: {json.dumps(current + ids)}{nl}"
-    ]
-    new_text, _ = rr.repin_plan_text("".join(lines), register)
-    return new_text
+    return rr.claim_rows_plan_text(plan_text, register, row_ids=ids)[0]
 
 
 @register_op(CLAIM_ROWS_OP)

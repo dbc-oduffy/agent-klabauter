@@ -118,6 +118,21 @@ def test_repin_flow_style_rewrites_only_pins_line() -> None:
         f'  pins: {{"R1": "{_pins(old)["R1"]}"}}\n', "")
 
 
+def test_repin_preserves_surrounding_flow_mapping_bytes() -> None:
+    old, cur = _reg("a"), _reg("b")
+    stale = _pins(old)["R1"]
+    text = (
+        "---\r\ntitle: Café\r\n"
+        "register_claims: {sizing: 'state/sizings/s.yaml', rows: [R1],  # keep\r\n"
+        f'  "pins":{{"R1": "{stale}"}}, extra: "}}"}} # also keep\r\n'
+        "---\r\nBody\n"
+    )
+    new, changed = rr.repin_plan_text(text, cur)
+    assert new == text.replace(stale, _pins(cur)["R1"])
+    assert changed == [{"id": "R1", "pinned": stale, "current": _pins(cur)["R1"]}]
+    assert rr.repin_plan_text(new, cur) == (new, [])
+
+
 def test_repin_block_style_collapses_to_flow_and_keeps_following_keys() -> None:
     old, cur = _reg("a"), _reg("b")
     text = _plan(f"  rows: [R1]\n  pins:\n    R1: '{_pins(old)['R1']}'\n")

@@ -348,20 +348,9 @@ def _sub_block_end(lines: list[str], start: int, limit: int) -> int:
     return end
 
 
-def repin_plan_text(plan_text: str, register: Register) -> tuple[str, list[dict[str, Any]]]:
-    """The plan text with only `register_claims.pins` recomputed against `register`.
-
-    Writes one flow-style line (`  pins: {"R1": "sha256:..."}`) over an existing flow or block
-    `pins:` sub-block, or inserts it after `rows:` when absent; every other byte is kept, CRLF
-    included. Returns the `{id, pinned, current}` entries that changed (empty, with the text
-    untouched, when the pins already match). Raises ValueError naming the claimed ids absent from
-    `register`: a gone row is re-planned, never re-pinned.
-    """
-    import json
-
+def _claim_frontmatter(plan_text: str) -> tuple[str, str, str, Mapping[str, Any]]:
     import yaml
 
-    nl = "\r\n" if "\r\n" in plan_text else "\n"
     lines = plan_text.splitlines(keepends=True)
     if not lines or lines[0].rstrip("\r\n") != "---":
         raise ValueError("plan has no frontmatter")
@@ -369,9 +358,75 @@ def repin_plan_text(plan_text: str, register: Register) -> tuple[str, list[dict[
     if fm_end is None:
         raise ValueError("plan frontmatter is not closed")
     fm_text = "".join(lines[1:fm_end])
-    claims = (yaml.safe_load(fm_text) or {}).get("register_claims")
+    header = yaml.safe_load(fm_text)
+    claims = header.get("register_claims") if isinstance(header, Mapping) else None
     if not isinstance(claims, Mapping):
         raise ValueError("plan has no register_claims")
+    return lines[0], fm_text, "".join(lines[fm_end:]), claims
+
+
+def _set_claim_field(fm_text: str, field: str, value: Any) -> str:
+    """Edit a direct claim field by its YAML source marks, leaving neighboring fields intact."""
+    import json
+
+    import yaml
+
+    header = yaml.compose(fm_text, Loader=yaml.SafeLoader)
+    claim_pair = next(
+        ((key, node) for key, node in reversed(header.value) if key.value == "register_claims"),
+        None,
+    )
+    if claim_pair is None:
+        raise ValueError("register_claims is not a direct mapping")
+    claims_key, claims = claim_pair
+    if not isinstance(claims, yaml.MappingNode) or claims.start_mark.index < claims_key.end_mark.index:
+        raise ValueError("register_claims is not a direct mapping")
+    fields = {key.value: (key, node) for key, node in claims.value if isinstance(key, yaml.ScalarNode)}
+    if ROWS_KEY not in fields:
+        raise ValueError("register_claims carries no rows key")
+
+    def value_end(node):
+        # A block collection's end mark points at the next key, beyond any intervening comments.
+        while isinstance(node, (yaml.MappingNode, yaml.SequenceNode)) and not node.flow_style:
+            node = node.value[-1][1] if isinstance(node, yaml.MappingNode) else node.value[-1]
+        return node.end_mark.index
+
+    rendered = json.dumps(value, ensure_ascii=False)
+    if field not in fields:
+        rows_key, rows = fields[ROWS_KEY]
+        at = value_end(rows)
+        if claims.flow_style:
+            return fm_text[:at] + f", {field}: {rendered}" + fm_text[at:]
+        at = fm_text.index("\n", at) + 1
+        nl = "\r\n" if fm_text[at - 2:at] == "\r\n" else "\n"
+        indent = " " * rows_key.start_mark.column
+        return fm_text[:at] + f"{indent}{field}: {rendered}{nl}" + fm_text[at:]
+
+    key, node = fields[field]
+    start = node.start_mark.index
+    key_end = key.end_mark.index
+    if start < key_end:
+        raise ValueError(f"register_claims.{field} is not a direct value")
+    end = value_end(node)
+    separator = re.match(r"[ \t]*:", fm_text[key_end:start])
+    if separator:
+        after_colon = key_end + separator.end()
+        gap = fm_text[after_colon:start]
+        if start == end or ("\n" in gap and not gap.strip()):
+            start = after_colon
+            rendered = " " + rendered
+        elif node.start_mark.column <= key.start_mark.column:
+            rendered = "  " + rendered  # An indentless list can become an indented flow value.
+    return fm_text[:start] + rendered + fm_text[end:]
+
+
+def repin_plan_text(plan_text: str, register: Register) -> tuple[str, list[dict[str, Any]]]:
+    """Recompute only `register_claims.pins` and return the changed pin entries.
+
+    Insert the field after `rows` when absent. Return the original text if already pinned.
+    Raise ValueError naming any claimed ids absent from the register.
+    """
+    head, fm_text, tail, claims = _claim_frontmatter(plan_text)
     ids = [str(i) for i in (claims.get(ROWS_KEY) or [])]
     by_id = {str(r.get(ROW_ID)): r for r in register.rows}
     gone = [i for i in ids if i not in by_id]
@@ -385,81 +440,30 @@ def repin_plan_text(plan_text: str, register: Register) -> tuple[str, list[dict[
         {"id": i, "pinned": old_pins.get(i), "current": new_pins[i]}
         for i in ids if old_pins.get(i) != new_pins[i]
     ]
-
-    head = next(
-        (i for i in range(1, fm_end) if re.match(r"register_claims:\s*(#.*)?$", lines[i].rstrip("\r\n"))),
-        None,
-    )
-    if head is None:
-        raise ValueError("register_claims is not a block mapping")
-    claims_end = _sub_block_end(lines, head, fm_end)
-    child = next(
-        (_indent_of(lines[i]) for i in range(head + 1, claims_end) if lines[i].strip()), 2
-    )
-    key_re = re.compile(r"^ {%d}(\w+):" % child)
-
-    def _key_line(key: str) -> Optional[int]:
-        for i in range(head + 1, claims_end):
-            m = key_re.match(lines[i])
-            if m and m.group(1) == key:
-                return i
-        return None
-
-    pins_line = f"{' ' * child}{PINS_KEY}: {json.dumps(new_pins)}{nl}"
-    at = _key_line(PINS_KEY)
-    if at is not None:
-        lines[at:_sub_block_end(lines, at, claims_end)] = [pins_line]
-    else:
-        rows_at = _key_line(ROWS_KEY)
-        if rows_at is None:
-            raise ValueError("register_claims carries no rows key")
-        after = _sub_block_end(lines, rows_at, claims_end)
-        if not lines[after - 1].endswith("\n"):
-            lines[after - 1] += nl
-        lines.insert(after, pins_line)
-    return "".join(lines), changed
+    return head + _set_claim_field(fm_text, PINS_KEY, new_pins) + tail, changed
 
 
-def claim_rows_plan_text(plan_text: str, register: Register) -> tuple[str, list[str]]:
-    """The plan text with every register row `register_claims.rows` omits appended to it, and the
-    pins recomputed when the plan pins rows; plus the ids added. Text untouched, `[]`, when none
-    is omitted. Writes `rows` as one flow-style line; every other byte is kept, CRLF included.
-    Raises ValueError when the plan has no block-style `register_claims` carrying a `rows` key."""
-    import json
+def claim_rows_plan_text(
+    plan_text: str, register: Register, *, row_ids: Optional[Sequence[str]] = None,
+) -> tuple[str, list[str]]:
+    """Append omitted register rows, or the given ids, and return the text and appended ids.
 
-    import yaml
-
-    nl = "\r\n" if "\r\n" in plan_text else "\n"
-    lines = plan_text.splitlines(keepends=True)
-    if not lines or lines[0].rstrip("\r\n") != "---":
-        raise ValueError("plan has no frontmatter")
-    fm_end = next((i for i in range(1, len(lines)) if lines[i].rstrip("\r\n") == "---"), None)
-    if fm_end is None:
-        raise ValueError("plan frontmatter is not closed")
-    claims = (yaml.safe_load("".join(lines[1:fm_end])) or {}).get("register_claims")
-    if not isinstance(claims, Mapping) or not isinstance(claims.get(ROWS_KEY), list):
+    An explicit selection pins all claimed rows. Automatic reconciliation updates pins when
+    present. Both forms preserve the original text when there are no ids to append.
+    """
+    head, fm_text, tail, claims = _claim_frontmatter(plan_text)
+    if not isinstance(claims.get(ROWS_KEY), list):
         raise ValueError("plan has no register_claims.rows")
     ids = [str(i) for i in claims[ROWS_KEY]]
-    added = [str(r[ROW_ID]) for r in register.rows if str(r[ROW_ID]) not in set(ids)]
+    current = set(ids)
+    added = (
+        [str(r[ROW_ID]) for r in register.rows if str(r[ROW_ID]) not in current]
+        if row_ids is None else list(row_ids)
+    )
     if not added:
         return plan_text, []
-    head = next(
-        (i for i in range(1, fm_end) if re.match(r"register_claims:\s*(#.*)?$", lines[i].rstrip("\r\n"))),
-        None,
-    )
-    if head is None:
-        raise ValueError("register_claims is not a block mapping")
-    claims_end = _sub_block_end(lines, head, fm_end)
-    child = next((_indent_of(lines[i]) for i in range(head + 1, claims_end) if lines[i].strip()), 2)
-    key_re = re.compile(r"^ {%d}rows:" % child)
-    at = next((i for i in range(head + 1, claims_end) if key_re.match(lines[i])), None)
-    if at is None:
-        raise ValueError("register_claims carries no rows key")
-    lines[at:_sub_block_end(lines, at, claims_end)] = [
-        f"{' ' * child}{ROWS_KEY}: {json.dumps([*ids, *added])}{nl}"
-    ]
-    text = "".join(lines)
-    if PINS_KEY in claims:
+    text = head + _set_claim_field(fm_text, ROWS_KEY, [*ids, *added]) + tail
+    if row_ids is not None or PINS_KEY in claims:
         text, _ = repin_plan_text(text, register)
     return text, added
 

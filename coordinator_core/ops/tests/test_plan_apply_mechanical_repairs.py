@@ -7,6 +7,7 @@ Run (from repo root):
 
 from __future__ import annotations
 
+import json
 import subprocess
 from pathlib import Path
 
@@ -89,6 +90,66 @@ def _fm(plan: Path) -> dict:
 
 def _citation(old="src/old/path.py", new="src/new/path.py") -> dict:
     return {"kind": "premise-citation-corrected", "target": old, "instruction": f"replace {old} with {new}"}
+
+
+def _flow_claim_fixture(root, *, count=8, pinned=True, drift=False, newline="\n"):
+    ids = [f"R{i}" for i in range(1, 17)]
+    pins = {rid: rr.row_pin(f"Requirement {rid}") for rid in ids}
+    sizing = root / _SIZING_REL
+    sizing.parent.mkdir(parents=True, exist_ok=True)
+    sizing.write_text(yaml.safe_dump({"schema": "sizing-object", "requirement_register": {"rows": [
+        {"id": rid, "source_text": f"Requirement {rid}", "status": "open"} for rid in ids
+    ]}}), encoding="utf-8")
+    spine = yaml.safe_dump([
+        {"id": row, "title": row, "change_kind": "code-edit", "surface": f"{row}.py",
+         "writes": [f"{row}.py"], "disposition": "open", "register_rows": requirements,
+         "body": "Fixture row."}
+        for row, requirements in [("C9", ids[:8]), ("C10", ids[8:])]
+    ])
+
+    def plan_bytes(n, *, with_pins=True, stale=False):
+        old = {rid: pins[rid] for rid in ids[:n]}
+        if stale:
+            old["R1"] = rr.row_pin("Older wording")
+        pin_field = f", pins: {json.dumps(old)}" if with_pins else ""
+        text = (
+            f"---\ntitle: Préview fixture\nstatus: approved\nsizing_object: {_SIZING_REL}\n"
+            f"register_claims: {{sizing: '{_SIZING_REL}',  # sizing retained\n"
+            f"  rows: {json.dumps(ids[:n])}{pin_field}, extra: 'literal }} bracket'\n"
+            "} # claims retained\nother: keep\n---\n\n## Tasks\n\n"
+            f"```yaml plan-tasks\n{spine}```\n"
+        )
+        return text.replace("\n", newline).encode("utf-8")
+
+    plan = root / _PLAN_REL
+    plan.parent.mkdir(parents=True, exist_ok=True)
+    plan.write_bytes(plan_bytes(count, with_pins=pinned, stale=drift))
+    return plan, plan_bytes(len(ids)), ids
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("kind,count,pinned", [
+    ("register-rows-unclaimed", 8, True),
+    ("register-pin-missing", 16, False),
+])
+def test_repair_approved_flow_claims(repo, monkeypatch, newline, kind, count, pinned):
+    plan, expected, _ = _flow_claim_fixture(repo, count=count, pinned=pinned, newline=newline)
+    monkeypatch.chdir(repo.parent)
+    repair = [{"kind": kind, "target": "REGISTER", "instruction": "reconcile"}]
+    result = _run(repo, repair)
+    assert [item["kind"] for item in result["applied"]] == [kind], result
+    assert plan.read_bytes() == expected
+    assert _run(repo, repair)["applied"] == []
+    assert plan.read_bytes() == expected
+
+
+def test_repair_approved_flow_claims_refuses_drift(repo):
+    plan, _, _ = _flow_claim_fixture(repo, drift=True)
+    before = plan.read_bytes()
+    result = _run(repo, [{"kind": "register-rows-unclaimed", "target": "REGISTER", "instruction": "claim"}])
+    assert result["applied"] == []
+    assert "plan.repin_register" in result["skipped"][0]["reason"]
+    assert plan.read_bytes() == before
 
 
 def test_registration_triple() -> None:

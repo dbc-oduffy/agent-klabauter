@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+import pytest
 import yaml
 
 from coordinator_core.benchmarks.process_time import in_process_time_ms
@@ -9,7 +12,7 @@ from coordinator_core.ops import requirement_register as rr
 from coordinator_core.ops.dispatch_emit import executor_economy as ee
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 from coordinator_core.ops.dispatch_emit import revise_absorb as ra
-from pathlib import Path
+from coordinator_core.ops.tests.test_plan_apply_mechanical_repairs import _flow_claim_fixture
 
 RUN = "ask-20261016T000000-abc123"
 REL = "state/sizings/2026-10-16-absorb.yaml"
@@ -102,6 +105,19 @@ def test_unemitted_run_and_missing_params_refuse(tmp_path: Path) -> None:
 
 def _claim(root, rows):
     return ra._claim_handler({"plan": PLAN, "rows": rows}, repo_root=root)
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_claim_approved_flow_mapping(tmp_path, monkeypatch, newline):
+    (tmp_path / ".git").mkdir()
+    plan, expected, ids = _flow_claim_fixture(tmp_path, newline=newline)
+    args = {"plan": plan.relative_to(tmp_path).as_posix(), "rows": ids[8:]}
+    monkeypatch.chdir(tmp_path.parent)
+    reply = ra._claim_handler(args, repo_root=tmp_path)
+    assert reply.get("claimed") == ids[8:], reply
+    assert plan.read_bytes() == expected
+    assert "already claimed" in ra._claim_handler(args, repo_root=tmp_path)["error"]
+    assert plan.read_bytes() == expected
 
 
 def test_claim_appends_and_pins_and_keeps_other_bytes(tmp_path: Path) -> None:

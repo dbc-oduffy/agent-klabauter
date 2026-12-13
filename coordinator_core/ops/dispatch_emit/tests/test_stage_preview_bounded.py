@@ -12,6 +12,7 @@ from coordinator_core.ops.dispatch_emit import ask_stage, stage_preview_op
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import PLAN, PLAN_REL
+from coordinator_core.ops.tests.test_plan_apply_mechanical_repairs import _flow_claim_fixture
 
 PRIOR = "ask-20261015T000000-aaaaaa"
 RUN = "ask-20261015T000001-bbbbbb"
@@ -110,3 +111,62 @@ def test_preview_dispatches_nothing_and_refuses_an_unsafe_run_id(world, monkeypa
     assert stage_preview_op.preview(world, {"run_id": RUN})["ok"]
     assert stage_preview_op.preview(world, {"run_id": "../x"})["ok"] is False
     assert (world / RECORD_DIR_ROOT / RUN / "resume-script.workflow.mjs").read_text(encoding="utf-8") == "// script\n"
+
+
+def test_preview_refuses_oversized_plan_before_hashing(world, monkeypatch):
+    limit = 64
+    (world / PLAN_REL).write_bytes(b"x" * (limit + 1))
+    monkeypatch.setattr(stage_preview_op, "_MAX_COPY_BYTES", limit)
+
+    def unexpected_hash(*args, **kwargs):
+        pytest.fail("preview hashed an oversized plan")
+
+    monkeypatch.setattr(stage_preview_op, "protected_state", unexpected_hash)
+    reply = stage_preview_op.preview(world, {"run_id": RUN})
+    assert reply == {
+        "ok": False,
+        "run_id": RUN,
+        "refusal": f"plan exceeds the preview copy limit: {PLAN_REL}",
+    }
+
+
+def test_preview_reports_omitted_flow_claims_before_rendering(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    plan, _, ids = _flow_claim_fixture(tmp_path)
+    params = {"run_id": RUN, "plan_path": plan.relative_to(tmp_path).as_posix(), "only_rows": ["C10"]}
+    before = _tree(tmp_path, "scratch/stage-preview")
+
+    def unexpected_render(*args, **kwargs):
+        pytest.fail("preview entered the renderer before checking live claims")
+
+    monkeypatch.setattr(ask_stage, "stage", unexpected_render)
+    reply = stage_preview_op._handler(params, repo_root=tmp_path)
+    assert reply["ok"] is False
+    assert "REGISTER-ROWS-UNCLAIMED" in reply["refusal"]
+    assert ", ".join(ids[8:]) in reply["refusal"]
+    assert reply["state_hashes"]["identical"] is True
+    assert _tree(tmp_path, "scratch/stage-preview") == before
+
+
+def test_preview_repaired_flow_claims_renders_c10_only(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import emit, revise_absorb
+
+    plan, expected, ids = _flow_claim_fixture(tmp_path)
+    (tmp_path / ".git").mkdir()
+    rel = plan.relative_to(tmp_path).as_posix()
+    result = revise_absorb._claim_handler({"plan": rel, "rows": ids[8:]}, repo_root=tmp_path)
+    assert result.get("ok"), result
+    assert plan.read_bytes() == expected
+    before = _tree(tmp_path, "scratch/stage-preview")
+
+    def unexpected_dispatch(*args, **kwargs):
+        pytest.fail("preview dispatched")
+
+    monkeypatch.setattr(emit, "emit_script", unexpected_dispatch)
+    reply = stage_preview_op._handler({"run_id": RUN, "plan_path": rel, "only_rows": ["C10"]}, repo_root=tmp_path)
+    assert reply["ok"], reply
+    assert [row["row_id"] for row in reply["rows"]] == ["C10"]
+    assert reply["receipt"]["selection"]["only_rows"] == ["C10"]
+    assert reply["state_hashes"]["identical"] is True
+    assert _tree(tmp_path, "scratch/stage-preview") == before
+    assert not (tmp_path / RECORD_DIR_ROOT / RUN / "manifest.json").exists()
