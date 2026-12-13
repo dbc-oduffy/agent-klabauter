@@ -192,3 +192,62 @@ def test_superseded_run_with_other_evidence_kind_holds_nothing(repo: Path) -> No
     )
     out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py"]})
     assert out == {"overlaps": [], "clean": True}
+
+
+def _supersede(root: Path, run_id: str) -> None:
+    (root / "state" / "warp" / run_id / "halted.json").write_text(
+        json.dumps({"status": "superseded", "superseded_evidence": {"kind": "superseded-by-refire"}})
+    )
+
+
+def test_superseded_halted_run_with_kept_entries_lists_no_kept_row(repo: Path) -> None:
+    # f0816e shape: superseded marker, kept blobs recorded in several chunks.
+    halted_withheld_index.record_declared(repo, "run-f0816e", ["a.py", "b.py"])
+    d = _rundir(repo, "run-f0816e")
+    (d / "kept.json").write_text(
+        json.dumps({"chunks": {"C1": {"paths": {"a.py": "ab" * 20}}, "C2": {"paths": {"b.py": "cd" * 20}}}})
+    )
+    _supersede(repo, "run-f0816e")
+    out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py", "b.py"]})
+    assert out == {"overlaps": [], "clean": True}
+    # other side: the same record unsuperseded still reports kept rows.
+    (d / "halted.json").write_text(json.dumps({"status": "halted"}))
+    out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py", "b.py"]})
+    assert {(r["path"], r["state"]) for r in out["overlaps"]} == {
+        ("a.py", "kept"), ("b.py", "kept"), ("a.py", "declared"), ("b.py", "declared"),
+    }
+
+
+def test_superseded_run_with_matching_withheld_prints_and_kept_is_not_reported(repo: Path) -> None:
+    # 4c63e6 shape: withheld prints and kept both match the queried footprint; marker says superseded.
+    halted_withheld_index.add_run(repo, "run-4c63e6", ["a.py", "b.py"])
+    halted_withheld_index.record_declared(repo, "run-4c63e6", ["a.py", "b.py", "c.py"])
+    _kept(repo, "run-4c63e6", "a.py")
+    _supersede(repo, "run-4c63e6")
+    out = op._runs_withheld_overlap({"repo": str(repo), "paths": ["a.py", "b.py"]})
+    assert out == {"overlaps": [], "clean": True}
+    me = _rundir(repo, "run-ca1484")
+    (me / "manifest.json").write_text(json.dumps({"rows": [{"id": "C1", "writes": ["a.py", "b.py"]}]}))
+    out = op._runs_withheld_overlap({"repo": str(repo), "run_id": "run-ca1484"})
+    assert out == {"overlaps": [], "clean": True}
+
+
+def test_superseded_run_with_empty_kept_and_no_prints_is_not_reported_for_a_run_footprint(repo: Path) -> None:
+    # 478d1a shape queried the way ca1484 queries: by run_id, footprint from its manifest.
+    halted_withheld_index.record_declared(repo, "run-478d1a", ["a.py", "b.py"])
+    d = _rundir(repo, "run-478d1a")
+    (d / "kept.json").write_text(json.dumps({"chunks": {}}))
+    _supersede(repo, "run-478d1a")
+    me = _rundir(repo, "run-ca1484")
+    (me / "manifest.json").write_text(json.dumps({"rows": [{"id": "C1", "writes": ["a.py", "b.py"]}]}))
+    out = op._runs_withheld_overlap({"repo": str(repo), "run_id": "run-ca1484"})
+    assert out == {"overlaps": [], "clean": True}
+    (d / "halted.json").write_text(json.dumps({"status": "halted"}))
+    out = op._runs_withheld_overlap({"repo": str(repo), "run_id": "run-ca1484"})
+    assert out == {
+        "overlaps": [
+            {"path": "a.py", "holder": "run-478d1a", "state": "declared"},
+            {"path": "b.py", "holder": "run-478d1a", "state": "declared"},
+        ],
+        "clean": False,
+    }
