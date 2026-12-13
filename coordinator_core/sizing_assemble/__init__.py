@@ -2715,7 +2715,15 @@ def _write_back(
 
         own_route = doc.get(_dr.DESIGN_ROUTE_KEY)
         try:
-            block = _dr.with_route(own_route, design_route) if design_route is not None else None
+            keep_authority = None
+            if design_route == "canvas" and own_route is not None and not _dr.block_errors(own_route):
+                own_wrapped = _dr.wrap(own_route)
+                if own_wrapped["route"] == "canvas":
+                    keep_authority = own_wrapped["authority"]
+            block = (
+                _dr.with_route(own_route, design_route, keep_authority)
+                if design_route is not None else None
+            )
             block = _carry_prior_design_approval(target, block, own_route)
         except ValueError as exc:
             raise MutateAbort(str(exc)) from exc
@@ -2781,6 +2789,20 @@ def _write_back(
                         raise MutateAbort(f"post-mint YAML parse error: {exc}") from exc
                     if REGISTER_KEY in new_doc:
                         minted[:] = [r["id"] for r in rows]
+        if (
+            isinstance(new_doc, dict)
+            and block is not None
+            and block.get("route") == "canvas"
+            and block.get("authority") is None
+            and _no_user_facing_surface(new_doc)
+        ):
+            text = write_fm_nested_field(
+                text, _dr.DESIGN_ROUTE_KEY, _render_block(_dr.with_route(None, "none"))
+            )
+            try:
+                new_doc = yaml.safe_load(text) or {}
+            except Exception as exc:  # noqa: BLE001
+                raise MutateAbort(f"post-route YAML parse error: {exc}") from exc
         unanchored = (
             unanchored_intent_clauses(new_doc, str(doc.get("intent") or ""))
             if isinstance(new_doc, dict) else []
@@ -2860,6 +2882,14 @@ def _write_back(
 
 
 _ASK_RUN_SUFFIX = re.compile(r"-([0-9a-f]{6})\.yaml$")
+
+
+def _no_user_facing_surface(doc: dict[str, Any]) -> bool:
+    """True when the sizing's register holds rows and none names a ui or visual surface."""
+    register = doc.get("requirement_register")
+    rows = register.get("rows") if isinstance(register, dict) else None
+    surfaces = [r.get("surface") for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+    return bool(surfaces) and not any(s in ("ui", "visual") for s in surfaces)
 
 
 def _prior_design_route(target: Path) -> Optional[dict[str, Any]]:

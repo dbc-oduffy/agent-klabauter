@@ -29,6 +29,19 @@ _POST_FIRE_DENY = (
 
 _NON_PRODUCT_TOP_DIRS = ("state", ".coordinator-local")
 
+#: invariant: a document or data file is never a guarded product path (PM, 2026-12-13: "doctrine and
+#: docs should never be guarded like that ... markdown, json, yaml, toml, txt, whatever is a doctype
+#: and not a code file").
+DOC_SUFFIXES = frozenset({
+    ".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc", ".json", ".jsonl", ".yaml", ".yml", ".toml",
+    ".ini", ".cfg", ".conf", ".csv", ".tsv", ".xml", ".html", ".htm", ".svg", ".lock",
+})
+
+
+def is_doc_path(path: str) -> bool:
+    """True for a document or data file (`DOC_SUFFIXES`, case-insensitive)."""
+    return os.path.splitext(str(path))[1].lower() in DOC_SUFFIXES
+
 #: Registry name of the pre-fire deny: the enforcing twin of `hooks.em_submit_injection`.
 PREFIRE_GUARD_NAME = "em-submit-injection"
 _PREFIRE_DENY = (
@@ -394,7 +407,7 @@ def is_product_path(abs_path: str, root: str, session_id: str) -> bool:
     The bare repo root counts as product."""
     from coordinator_core.hooks._em_write_budget import _is_bootstrap_or_out_of_repo
 
-    if not abs_path or not root:
+    if not abs_path or not root or is_doc_path(abs_path):
         return False
     path = os.path.normcase(os.path.abspath(abs_path))
     base = os.path.normcase(os.path.abspath(root))
@@ -718,6 +731,19 @@ def prefire_active(payload: dict, session_id: str = "", root: str = "") -> bool:
         return False
 
 
+#: Every `NAG_EVERY`-th pre-fire Agent spawn of a session carries the engine-ask reminder.
+NAG_EVERY = 5
+_AGENT_SPAWNS: dict = {}
+
+
+def prefire_agent_nag(session_id: str) -> str | None:
+    """The engine-ask reminder on a session's first pre-fire Agent spawn and every `NAG_EVERY`-th
+    after it; None otherwise. Never a deny."""
+    n = _AGENT_SPAWNS.get(session_id, 0)
+    _AGENT_SPAWNS[session_id] = n + 1
+    return _PREFIRE_DENY if n % NAG_EVERY == 0 else None
+
+
 def prefire_envelope(session_id: str = "", cwd: str | None = None) -> dict | None:
     """The one-line engine-ask deny, passed through `apply_guard_level` under `PREFIRE_GUARD_NAME`."""
     return apply_guard_level(
@@ -729,6 +755,8 @@ def prefire_product_path(abs_path: str, root: str) -> bool:
     bootstrap or out-of-repo dir."""
     from coordinator_core.hooks._em_write_budget import _is_bootstrap_or_out_of_repo
 
+    if is_doc_path(abs_path):
+        return False
     path = os.path.normcase(os.path.abspath(abs_path))
     base = os.path.normcase(os.path.abspath(root))
     if path != base and not path.startswith(base + os.sep):

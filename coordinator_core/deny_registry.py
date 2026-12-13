@@ -87,12 +87,6 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     #: never a PM sentinel.
     "nudge-em-code-dispatch": DISRUPTIVE,
     "block-em-post-fire-product-write": DISRUPTIVE,
-    #: PM ruling (experiments session ab41d9c0, turn 4, 2026-12-10): "the EM should just put the ask
-    #: into the engine, then wait ... There shouldn't be massive amounts of token spend for the EM
-    #: in any of our sizes, because the EM should take the ask and put it into the machine." An EM main thread that never fired an engine-ask is
-    #: refused product writes (Edit/Write, shell) and Agent spawns until its first fire; named for the
-    #: advisory hook it enforces, `hooks.em_submit_injection`.
-    "em-submit-injection": DISRUPTIVE,
     "xs-lane-shell-write": DISRUPTIVE,
 }
 
@@ -141,6 +135,9 @@ SUBAGENT_DENY_CLASS: Dict[str, str] = {
 #: commits): none guards one, so ``apply_guard_level`` logs their would-be deny. One line each.
 #: ``tests/test_guard_classification_ratchet.py`` fails on a guard in none of the four maps.
 ADVISORY_BY_RULING: Dict[str, str] = {
+    #: PM, 2026-12-13: "I don't want agent fires to be blocked, that's fucking dumb.  I said just an
+    #: occasional nag" and "doctrine and docs should never be guarded like that".
+    "em-submit-injection": "engine-ask reminder before the first fire; the write or spawn can be redone",
     "block-derived-global-doctrine-write": "a derived copy; the next derive rewrites it",
     "block-home-root-write": "recoverable clutter at the home root",
     "block-home-root-bash-write": "recoverable clutter at the home root",

@@ -100,7 +100,7 @@ def _run_chain(params: dict) -> dict:
         prefire = _em_post_fire.prefire_write_deny(params)
     except Exception:
         prefire = None
-    if prefire is not None:
+    if ((prefire or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":
         return prefire
     skipped: list[str] = []
     try:

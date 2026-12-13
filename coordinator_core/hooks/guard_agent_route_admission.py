@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from typing import Mapping, Optional
 
-from coordinator_core._hook_envelope import deny, no_advisory, payload_of
+from coordinator_core._hook_envelope import allow_advisory, deny, no_advisory, payload_of
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
 
@@ -60,12 +60,19 @@ def evaluate(
 def _evaluate(params: dict, repo_root) -> dict:
     if params.get("tool_name") != "Agent":
         return no_advisory()
+    out = _route_check(params, repo_root)
+    if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":
+        return out
     from coordinator_core.hooks import _em_post_fire
 
     if _em_post_fire.prefire_active(params):
-        refusal = _em_post_fire.prefire_envelope(params.get("session_id") or "", params.get("cwd"))
-        if refusal:
-            return refusal
+        nag = _em_post_fire.prefire_agent_nag(params.get("session_id") or "")
+        if nag:
+            return allow_advisory("PreToolUse", nag)
+    return out
+
+
+def _route_check(params: dict, repo_root) -> dict:
     tool_input = params.get("tool_input")
     if not isinstance(tool_input, Mapping):
         return no_advisory()

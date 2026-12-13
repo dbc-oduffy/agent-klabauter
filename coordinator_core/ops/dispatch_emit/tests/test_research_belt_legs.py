@@ -101,6 +101,8 @@ def test_two_providers_both_run_natively_and_the_basis_points_at_the_files_ask_s
     assert out["halted"] is None
     assert out["basis"].startswith(legs.BASIS_MARK) and f"{REPO}/state/warp/r1/corpus-basis.md" in out["basis"]
     assert "dispatch.ask_stage" in out["basis"]
+    assert f"{REPO}/state/warp/r1/pre-planning/<plugin>/corpus-basis.md" in out["basis"]
+    assert "unknown_band" in out["basis"] and "never evidence that the basis is missing" in out["basis"]
     assert out["found"].startswith(legs.FOUND_MARK) and f"{REPO}/state/warp/r1/research-found-material.json" in out["found"]
     assert out["report"]["thin"] == [] and out["report"]["findings"] == []
 
@@ -371,7 +373,12 @@ def test_an_undeclared_repo_pre_planning_prompt_carries_no_spray(monkeypatch: py
 
 
 @needs_node
-def test_a_relative_run_dir_reaches_the_agent_as_an_absolute_found_path_and_the_prompt_orders_mkdir(tmp_path: Path) -> None:
+def test_a_relative_run_dir_reaches_the_agent_as_an_absolute_found_path_and_the_prompt_orders_mkdir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import agent_sidecar
+
+    monkeypatch.setattr(agent_sidecar, "_host_is_windows", lambda: False)
     prov = _prov("game-dev", "ue-corpus-checker")
     out = _run(tmp_path, _pre([prov], run_dir_js="'state/warp/' + _runId"), _stubs(), pre=[prov])
     prompt = next(c["prompt"] for c in out["calls"] if c["kind"] == "agent")

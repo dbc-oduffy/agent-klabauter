@@ -287,7 +287,7 @@ _PLAN = """\
   title: em row
   performer: em
   writes:
-    - docs/verdict.md
+    - src/verdict.py
   depends_on:
     - chunk: S1
   disposition: open
@@ -295,7 +295,7 @@ _PLAN = """\
   performer: em
   disposition: coded
   writes:
-    - docs/closed.md
+    - src/closed.py
 ```
 """
 
@@ -309,7 +309,7 @@ def em_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     run.mkdir(parents=True)
     (run / "run.json").write_text('{"sizing_rel": "state/sizings/s.yaml"}')
     (run / "manifest.json").write_text(
-        '{"rows": [{"id": "S1", "writes": ["src/peer.py", "docs/closed.md", "docs/other.md", "docs/verdict.md"]}],'
+        '{"rows": [{"id": "S1", "writes": ["src/peer.py", "src/closed.py", "src/other.py", "src/verdict.py"]}],'
         ' "doc_writes": []}')
     (tmp_path / "state" / "sizings").mkdir()
     (tmp_path / "state" / "sizings" / "s.yaml").write_text('plan: "docs/plans/p.md"\n')
@@ -320,27 +320,27 @@ def em_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_open_em_row_surface_is_not_product(em_repo) -> None:
-    assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is False
+    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is False
 
 
-@pytest.mark.parametrize("rel", ["src/peer.py", "docs/closed.md", "docs/other.md"])
+@pytest.mark.parametrize("rel", ["src/peer.py", "src/closed.py", "src/other.py"])
 def test_other_product_paths_stay_product(em_repo, rel) -> None:
     assert pf.is_product_path(str(em_repo / rel), str(em_repo), "s1") is True
 
 
 def test_surface_of_an_unfired_run_is_not_product(em_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     _runs(monkeypatch, [])
-    assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is False
+    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is False
 
 
 def test_discharged_row_surface_is_product_again(em_repo) -> None:
     (em_repo / "docs" / "plans" / "p.evidence.yaml").write_text("em_discharged:\n  S2: {text: done}\n")
-    assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is True
+    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is True
 
 
 def test_unreadable_plan_fails_toward_product(em_repo) -> None:
     (em_repo / "docs" / "plans" / "p.md").unlink()
-    assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is True
+    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is True
 
 
 def _wf_session(em_repo, monkeypatch, script) -> None:
@@ -358,20 +358,20 @@ def _wf_session(em_repo, monkeypatch, script) -> None:
 
 def test_wf_id_maps_to_engine_run_for_the_em_row_surface(em_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     _wf_session(em_repo, monkeypatch, "/x/scratch/warp/r1.workflow.mjs")
-    assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is False
-    assert pf.is_product_path(str(em_repo / "docs" / "other.md"), str(em_repo), "s1") is True
+    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is False
+    assert pf.is_product_path(str(em_repo / "src" / "other.py"), str(em_repo), "s1") is True
 
 
 def test_wf_id_with_no_launch_record_owns_nothing(em_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     _wf_session(em_repo, monkeypatch, "/x/scratch/warp/nope.workflow.mjs")
-    assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is False
+    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is False
 
 
 def test_row_surface_lookup_is_inside_the_bar(em_repo) -> None:
     import time
 
     t = time.perf_counter()
-    pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1")
+    pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1")
     assert time.perf_counter() - t < 0.5
 
 
@@ -528,7 +528,7 @@ def test_native_fire_retains_the_open_em_row_exemption(em_repo, monkeypatch):
     monkeypatch.setattr(engine_route_state, "native_session_route_phase",
                         lambda root, sid: engine_route_state.RoutePhase("in_flight", "r1"))
     assert pf.is_product_path(str(em_repo / "src" / "peer.py"), str(em_repo), "s1") is True
-    assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is False
+    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is False
 
 
 @pytest.mark.parametrize("status,live", [("superseded", False), ("resumed", True)])
@@ -541,3 +541,8 @@ def test_a_superseded_run_owns_nothing_but_a_resumed_one_does(monkeypatch: pytes
     (rec / "halted.json").write_text(json.dumps({"status": status, "halted": "criterion_not_met"}), encoding="utf-8")
     _runs(monkeypatch, [run])
     assert pf.live_run_ids("s1", str(tmp_path)) == ([run] if live else [])
+
+
+@pytest.mark.parametrize("rel", ["docs/a.md", "cfg/b.json", "c.yaml", "d.toml", "e.txt", "F.MD"])
+def test_doc_and_data_files_are_never_product_even_when_a_live_run_owns_them(owned, rel) -> None:
+    assert pf.is_product_path(ROOT + "/" + rel, ROOT, "s1") is False

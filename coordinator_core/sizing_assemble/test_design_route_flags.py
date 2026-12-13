@@ -113,3 +113,57 @@ def test_route_change_drops_prior_approval(repo: Path) -> None:
     code, after = _run(repo, None, "--design-route", "reviewer")
     assert code == sa.EXIT_OK
     assert after["design_route"] == {"route": "reviewer", "authority": None, "board_url": None, "approval": None}
+
+
+def _register(*surfaces: str) -> str:
+    rows = "".join(
+        f"  - id: r{n}\n    source_text: thing {n}\n    surface: {s}\n    status: open\n"
+        for n, s in enumerate(surfaces, 1)
+    )
+    return f"requirement_register:\n  sources:\n  - doc: d.md\n    ref: r\n  rows:\n{rows}"
+
+
+def _gate(repo: Path, doc: dict) -> tuple[dict | None, str | None]:
+    from coordinator_core.ops.dispatch_emit import design_route as dr
+
+    payload, refusal = dr.read(doc, _rel(repo))
+    assert refusal is None
+    return payload, dr.stage_refusal(payload)
+
+
+@pytest.mark.parametrize("surfaces", [("internal",), ("internal", "cli", "api")])
+def test_inferred_canvas_on_no_user_facing_scope_records_none(repo: Path, surfaces: tuple) -> None:
+    code, doc = _run(repo, _DRAFT + _register(*surfaces), "--design-route", "canvas")
+    assert code == sa.EXIT_OK
+    assert doc["design_route"] == {"route": "none", "authority": None, "board_url": None, "approval": None}
+    payload, refusal = _gate(repo, doc)
+    assert payload["route"] == "none"
+    assert refusal is None
+    assert _valid(doc) == []
+
+
+@pytest.mark.parametrize("surfaces", [("internal", "ui"), ("visual",), ("internal", "visual", "cli")])
+def test_inferred_canvas_on_user_facing_scope_still_gates(repo: Path, surfaces: tuple) -> None:
+    code, doc = _run(repo, _DRAFT + _register(*surfaces), "--design-route", "canvas")
+    assert code == sa.EXIT_OK
+    assert doc["design_route"]["route"] == "canvas"
+    _, refusal = _gate(repo, doc)
+    assert refusal is not None and refusal.startswith("design-review:")
+
+
+def test_authority_bearing_canvas_on_internal_scope_is_kept(repo: Path) -> None:
+    draft = (
+        _DRAFT + _register("internal")
+        + "design_route:\n  route: canvas\n  authority: pm-ruling\n  board_url: null\n  approval: null\n"
+    )
+    code, doc = _run(repo, draft, "--design-route", "canvas")
+    assert code == sa.EXIT_OK
+    assert doc["design_route"]["route"] == "canvas"
+    assert doc["design_route"]["authority"] == "pm-ruling"
+    _, refusal = _gate(repo, doc)
+    assert refusal is not None and refusal.startswith("design-review:")
+
+
+def test_reviewer_route_on_internal_scope_unchanged(repo: Path) -> None:
+    _, doc = _run(repo, _DRAFT + _register("internal"), "--design-route", "reviewer")
+    assert doc["design_route"]["route"] == "reviewer"
