@@ -49,7 +49,7 @@ def test_short_single_call_stage_does_not_halt_cadence(label):
 
 def test_a_sparse_fan_out_agent_still_halts_cadence():
     halt = rag_use.agent_rag_halt([_row("scout-sonnet:1", 30, [1])], tier="ue", roles=ROLES)
-    assert halt and halt["halted"] == "example_retrieval_repo_cadence"
+    assert halt and halt["halted"] == "project_rag_cadence"
 
 
 @pytest.mark.spawns_process
@@ -79,4 +79,4 @@ def test_close_after_the_fix_keeps_the_existing_synthesis(tmp_path, monkeypatch)
 
 def test_a_single_call_stage_with_zero_calls_is_still_unused():
     halt = rag_use.agent_rag_halt([_row("synthesize", 4, [])], tier="ue", roles=ROLES)
-    assert halt and halt["halted"] == "example_retrieval_repo_unused"
+    assert halt and halt["halted"] == "project_rag_unused"

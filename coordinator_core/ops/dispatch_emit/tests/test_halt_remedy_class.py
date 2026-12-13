@@ -15,7 +15,7 @@ from coordinator_core.ops.dispatch_emit import wake_digest as wd
 UE_KINDS = (
     "ue_retrieval_missing",
     "ue_retrieval_check_failed",
-    "example_retrieval_repo_outage_reported",
+    "project_rag_outage_reported",
     "ue_phase_retrieval_missing",
 )
 

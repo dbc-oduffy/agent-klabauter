@@ -209,7 +209,7 @@ def test_halt_constants_pinned_and_classed():
 
     assert (rag_use.HALT_PROJECT_RAG_UNUSED, rag_use.HALT_PROJECT_RAG_CADENCE,
             rag_use.HALT_PROJECT_RAG_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP) == (
-        "example_retrieval_repo_unused", "example_retrieval_repo_cadence", "example_retrieval_repo_not_serving", "ue_corpus_gap")
+        "project_rag_unused", "project_rag_cadence", "project_rag_not_serving", "ue_corpus_gap")
     for kind in (rag_use.HALT_PROJECT_RAG_UNUSED, rag_use.HALT_PROJECT_RAG_NOT_SERVING, rag_use.HALT_UE_CORPUS_GAP):
         assert not hrc.is_mechanical(kind) and hrc.is_irreversible(kind)
     assert hrc.is_mechanical(rag_use.HALT_PROJECT_RAG_CADENCE) and not hrc.is_irreversible(rag_use.HALT_PROJECT_RAG_CADENCE)
@@ -310,7 +310,7 @@ def test_tier_none_never_halts_even_with_zero_calls():
 
 def test_tier_rag_halts_only_on_zero_attempts_of_a_gated_agent():
     halt = rag_use.agent_rag_halt([_arow("plan-author", 0), _arow("enricher", 3)], tier="rag", roles=ROLES)
-    assert halt == {"halted": "example_retrieval_repo_unused", "agents": [
+    assert halt == {"halted": "project_rag_unused", "agents": [
         {"agent_id": "id-plan-author", "agent_type": "plan-author", "label": "plan-author", "rag_calls": 0}]}
     assert rag_use.agent_rag_halt([_arow("plan-author", 2), _arow("enricher", 1)], tier="rag", roles=ROLES) is None
 
@@ -342,7 +342,7 @@ def test_cadence_boundary_at_tier_ue():
     assert rag_use.agent_rag_halt([ok], tier="ue", roles=roles) is None  # gaps of exactly 5 hold one call per window
     low = _arow("plan-author", 3, positions=[0, 6, 9], total=10)
     halt = rag_use.agent_rag_halt([low], tier="ue", roles=roles)
-    assert halt["halted"] == "example_retrieval_repo_cadence" and halt["agents"][0]["rag_calls"] == 3
+    assert halt["halted"] == "project_rag_cadence" and halt["agents"][0]["rag_calls"] == 3
     # The same sparse agent is not a cadence halt at tier rag.
     assert rag_use.agent_rag_halt([low], tier="rag", roles=roles) is None
 
@@ -350,7 +350,7 @@ def test_cadence_boundary_at_tier_ue():
 def test_cadence_counts_the_silent_tail_and_min_rag_calls():
     roles = {**ROLES, "ue_cadence": {"window_tool_calls": 4, "min_rag_calls": 2}}
     tail = _arow("plan-author", 4, positions=[0, 1, 2, 3], total=12)
-    assert rag_use.agent_rag_halt([tail], tier="ue", roles=roles)["halted"] == "example_retrieval_repo_cadence"
+    assert rag_use.agent_rag_halt([tail], tier="ue", roles=roles)["halted"] == "project_rag_cadence"
     steady = _arow("plan-author", 6, positions=[0, 1, 4, 5, 8, 9], total=10)
     assert rag_use.agent_rag_halt([steady], tier="ue", roles=roles) is None
 
@@ -362,14 +362,14 @@ def test_short_agent_is_one_window():
 
 def test_ue_zero_calls_is_unused_not_cadence():
     halt = rag_use.agent_rag_halt([_arow("plan-author", 0, total=8)], tier="ue", roles=ROLES)
-    assert halt["halted"] == "example_retrieval_repo_unused"
+    assert halt["halted"] == "project_rag_unused"
 
 
 def test_ue_not_serving_names_the_layer():
     rows = [_arow("plan-author", 2, positions=[0, 1])]
     halt = rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES, serving={"serving": False, "layer": "semantic"})
-    assert halt["halted"] == "example_retrieval_repo_not_serving" and halt["layer"] == "semantic"
-    assert rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES, serving=False)["halted"] == "example_retrieval_repo_not_serving"
+    assert halt["halted"] == "project_rag_not_serving" and halt["layer"] == "semantic"
+    assert rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES, serving=False)["halted"] == "project_rag_not_serving"
     assert rag_use.agent_rag_halt(rows, tier="rag", roles=ROLES, serving=False) is None
     assert rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES, serving=True) is None
 
@@ -391,7 +391,7 @@ def _urow(label, ue_calls):
 def test_ue_verdict_cause_constants_pinned():
     assert (rag_use.HALT_UE_RETRIEVAL_MISSING, rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED,
             rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED) == (
-        "ue_retrieval_missing", "ue_retrieval_check_failed", "example_retrieval_repo_outage_reported")
+        "ue_retrieval_missing", "ue_retrieval_check_failed", "project_rag_outage_reported")
 
 
 def test_ue_verdict_zero_ue_calls_is_missing_and_names_the_silent_agents():
@@ -413,12 +413,12 @@ def test_ue_verdict_priority_friction_then_outage_then_missing():
     both = rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[{"r": 1}, {"r": 2}], outage_reports=["example-retrieval-repo down"])
     assert both["halted"] == "ue_retrieval_check_failed" and both["friction_count"] == 2
     out = rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[], outage_reports=["example-retrieval-repo down"])
-    assert out["halted"] == "example_retrieval_repo_outage_reported" and out["reports"] == ["example-retrieval-repo down"]
+    assert out["halted"] == "project_rag_outage_reported" and out["reports"] == ["example-retrieval-repo down"]
     passing = [_urow("a", 3)]
     assert rag_use.ue_retrieval_verdict(ue=True, rows=passing, friction_rows=[{"r": 1}], outage_reports=[])["halted"] == \
         "ue_retrieval_check_failed"
     assert rag_use.ue_retrieval_verdict(ue=True, rows=passing, friction_rows=[], outage_reports=["x"])["halted"] == \
-        "example_retrieval_repo_outage_reported"
+        "project_rag_outage_reported"
 
 
 def test_ue_verdict_breaks_out_denies_and_metrics_rows_per_agent():

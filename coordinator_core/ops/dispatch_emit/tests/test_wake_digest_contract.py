@@ -785,7 +785,7 @@ def test_doe_digest_refuses_a_rag_use_without_tier_or_rag_errors():
 
 def test_doe_digest_halted_by_requires_layer_and_queries_for_not_serving():
     agent = {"agent_id": "a1", "agent_type": "Explore", "label": "sizing", "rag_calls": 0}
-    unused = {"halted": "example_retrieval_repo_unused", "agents": [agent]}
+    unused = {"halted": "project_rag_unused", "agents": [agent]}
     assert wd.validate_doe_digest(_doe_digest(halted_by=unused)) == []
     not_serving = {"halted": "example_retrieval_repo_not_serving", "agents": []}
     assert wd.validate_doe_digest(_doe_digest(halted_by=not_serving)) != []
