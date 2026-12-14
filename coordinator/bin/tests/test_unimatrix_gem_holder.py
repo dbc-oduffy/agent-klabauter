@@ -49,6 +49,25 @@ def test_live_local_record_without_a_row_answers_with_its_peer_name() -> None:
     assert _resolve([], nameless)["candidates"][0]["address"] == ""
 
 
+def test_codex_router_row_matches_holder_by_native_session_id() -> None:
+    holder = {"session_id": SID, "peer_name": "codex-group-em", "live": True, "box_id": "mini", "remote": False}
+    row = _local(name="codex-group-em.mini", sid="peer-group-abc", session_id=SID)
+    got = _resolve([row], holder)
+    assert got["state"] == "live"
+    assert got["candidates"][0]["address"] == "codex-group-em.mini"
+    assert got["candidates"][0]["evidence"] == "record"
+    by_target = _local(name="codex-group-em.mini", sid="peer-group-abc", target=SID)
+    assert _resolve([by_target], holder)["candidates"][0]["address"] == "codex-group-em.mini"
+    assert _resolve([_local(name="codex-group-em.mini", sid="peer-group-abc")], holder)["candidates"][0]["address"] == "codex-group-em"
+
+
+def test_addressless_record_hit_falls_to_the_roster() -> None:
+    holder = {"session_id": SID, "peer_name": None, "live": True, "box_id": "mini", "remote": False}
+    got = _resolve([_mirror(sid=SID2)], holder)
+    assert got["candidates"][0]["address"] == "group-em-9d.machine-a"
+    assert got["candidates"][0]["evidence"] == "roster-name"
+
+
 def test_remote_record_with_a_row_names_the_row_address() -> None:
     holder = {"session_id": SID, "peer_name": "group-em-9d", "live": True, "box_id": "machine-a", "remote": True}
     got = _resolve([_mirror()], holder)

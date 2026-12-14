@@ -94,14 +94,22 @@ def _roster(rows, now) -> list:
 
 def _from_record(holder, rows) -> "dict | None":
     sid = str(holder.get("session_id") or "")
-    row = next((r for r in rows or () if isinstance(r, dict) and sid and r.get("sessionId") == sid), None)
+    row = next((r for r in rows or () if isinstance(r, dict) and sid
+                and sid in (r.get("sessionId"), r.get("session_id"), r.get("target"))), None)
     remote = bool(holder.get("remote"))
     if row is None and remote:
         return None
     address = row["name"] if row is not None and isinstance(row.get("name"), str) else (
         "" if remote else str(holder.get("peer_name") or ""))
+    if not address:
+        return None
     return {"name": str(holder.get("peer_name") or (_stem(row) if row else "")), "box": str(holder.get("box_id") or ""),
             "address": address, "session_id": sid, "evidence": "record"}
+
+
+def _addressless(holder) -> dict:
+    return {"name": str(holder.get("peer_name") or ""), "box": str(holder.get("box_id") or ""),
+            "address": "", "session_id": str(holder.get("session_id") or ""), "evidence": "record"}
 
 
 def resolve(rows, *, holder=None, now=None) -> dict:
@@ -120,6 +128,8 @@ def resolve(rows, *, holder=None, now=None) -> dict:
             return {"state": "live", "candidates": [hit]}
     found = _roster(rows, now)
     if not found:
+        if isinstance(holder, dict) and holder.get("live") is True and not holder.get("remote"):
+            return {"state": "live", "candidates": [_addressless(holder)]}
         return {"state": "unknown" if fault else "vacant", "candidates": []}
     return {"state": "live" if len(found) == 1 else "ambiguous", "candidates": found}
 

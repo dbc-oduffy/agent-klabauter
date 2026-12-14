@@ -288,8 +288,34 @@ def _stalled_lookup_refire(tmp_path, monkeypatch):
     return hook.evaluate(json.loads(_payload(halted)), emit=emit), seen
 
 
+def test_a_stalled_halted_lookup_with_no_hint_hands_the_refire_to_the_ask_spool(tmp_path, monkeypatch):
+    from coordinator_core.hooks import submit_engine_ask as hook
+
+    spooled_with: list = []
+    sentinel = {"hookSpecificOutput": {"permissionDecision": "allow", "additionalContext": "SPOOLED as x"}}
+
+    def fake_spool(root, payload, reason, cause):
+        spooled_with.append((reason, cause))
+        return sentinel
+
+    monkeypatch.setattr(hook, "_refire_fallback_spool", fake_spool)
+    env, seen = _stalled_lookup_refire(tmp_path, monkeypatch)
+    assert env is sentinel, env
+    assert env["hookSpecificOutput"]["permissionDecision"] != "deny"
+    assert spooled_with == [("halted-lookup-stalled", "halted-run lookup outran its budget")]
+    assert seen == []
 
 
+def test_a_stalled_halted_lookup_whose_spool_write_fails_refuses_without_submit_again(tmp_path, monkeypatch):
+    from coordinator_core.hooks import submit_engine_ask as hook
+
+    monkeypatch.setattr(hook, "_refire_fallback_spool", lambda *a, **k: None)
+    env, seen = _stalled_lookup_refire(tmp_path, monkeypatch)
+    hso = env["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "deny"
+    assert "pending ask spool" in hso["permissionDecisionReason"]
+    assert "submit again" not in hso["permissionDecisionReason"]
+    assert seen == []
 
 
 
@@ -939,6 +965,46 @@ def test_an_over_budget_mint_that_retired_nothing_names_no_predecessor(tmp_path)
     assert PREDECESSOR_RUN_KEY not in hook._disclose_retired_predecessor(tmp_path, envelope, ["a"], [_MINTED_ID, "other"])["hookSpecificOutput"]
     denied = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "no"}}
     assert PREDECESSOR_RUN_KEY not in hook._disclose_retired_predecessor(tmp_path, denied, ["a"], [_MINTED_ID])["hookSpecificOutput"]
+
+
+def _named_payload(halted: Halted, **args) -> dict:
+    return {"cwd": str(halted.repo), "tool_input": {"name": _STUB, "args": {"resume_run_id": halted.halted_run, **args}}}
+
+
+def _allow(started: str = "warp-successor") -> dict:
+    return {"hookSpecificOutput": {"permissionDecision": "allow", "additionalContext": "ctx", "successorRunId": started}}
+
+
+def test_a_named_submit_allow_echoes_the_receipt_fields(tmp_path):
+    from coordinator_core.hooks import submit_engine_ask as hook
+
+    halted = _halted_repo(tmp_path, "alpha")
+    out = hook._echo_named_receipt(_named_payload(halted, stop_after="plan"), _allow())
+    hso = out["hookSpecificOutput"]
+    assert hso["resumed_from"] == halted.halted_run and hso["run_id"] == "warp-successor"
+    assert hso["stop_after"] == "plan" and hso["sizing_rel"] == halted.sizing_rel
+    assert hso["additionalContext"].startswith("ctx Receipt: ") and f"resumed_from={halted.halted_run}" in hso["additionalContext"]
+
+
+def test_a_submit_that_names_no_run_or_is_not_an_allow_is_returned_unchanged(tmp_path):
+    from coordinator_core.hooks import submit_engine_ask as hook
+
+    halted = _halted_repo(tmp_path, "alpha")
+    unnamed = {"cwd": str(halted.repo), "tool_input": {"name": _STUB, "args": {"sizing": halted.sizing_rel}}}
+    assert "resumed_from" not in hook._echo_named_receipt(unnamed, _allow())["hookSpecificOutput"]
+    denied = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "no"}}
+    assert hook._echo_named_receipt(_named_payload(halted), denied) == {
+        "hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "no"}
+    }
+    no_successor = {"hookSpecificOutput": {"permissionDecision": "allow"}}
+    assert "resumed_from" not in hook._echo_named_receipt(_named_payload(halted), no_successor)["hookSpecificOutput"]
+
+
+def test_named_ask_form_params_are_neutral_to_a_stored_script_refire():
+    from coordinator_core.hooks import submit_engine_ask as hook
+
+    assert {"ask_brief", "em_context_digest", "ask_source", "resume_in_place"} <= hook._NAMED_NEUTRAL_PARAMS
+    assert "sizing" not in hook._NAMED_NEUTRAL_PARAMS
 
 
 def test_release_recompose_if_keeps_a_claim_replaced_by_a_concurrent_refire(tmp_path):
