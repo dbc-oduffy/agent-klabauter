@@ -504,6 +504,7 @@ def test_title_keeps_run_id_and_stage_when_the_tail_does_not_fit(monkeypatch):
 
 
 REAL_IDS = ("ask-20261203T212859-001d69", "ask-20261203T161019-08a3dc")
+NATIVE_TITLE_COLUMNS = 80  # The tracked hook's status_title budget.
 
 
 def test_run_label_keeps_the_distinguishing_tail_for_the_two_real_run_ids(monkeypatch):
@@ -547,13 +548,32 @@ def test_concurrent_asks_stay_distinct_with_the_model_on_the_line_at_80_and_120(
 
     runs = [{"run_id": f"ask-20261204T104052-3df0f{n}", "stage": "review", "terminal_outcome": None,
              "freshness": "live", "next_action": "workflow.fire_wait"} for n in (2, 3)]
-    rows = [status_title({"alias": "coordinator-content-repo-codex-mac-mini-loc-32", "context_percent": 42, "usd": 1.5,
+    rows = [status_title({"alias": "desktop-codex-fixture-local-0032", "context_percent": 42, "usd": 1.5,
                           "priced_events": 1, "backlog_complete": True, "coverage": {"subagents": True},
                           "workflow": run, "model": "gpt-6.2-sol", "effort": "medium",
                           "native_footer_items": ["thread-name", "model-with-reasoning"]})[:columns]
             for run in runs]
     assert rows[0] != rows[1]
     assert all("review" in row and f"ask-3df0f{n}" in row for row, n in zip(rows, (2, 3)))
+
+
+@pytest.mark.parametrize(("alias", "context_pct", "usd", "context", "cost", "holder"), [
+    ("agent-klabauter-codex-machine-a-186", 26.56, 22.2259, "27% win", "~$22.23+", False),
+    ("player-preview-codex-machine-a-188", 28.47, 3.3332, "28% win", "~$3.33+", True),
+])
+def test_native_label_keeps_recorded_identity_and_partial_usage(alias, context_pct, usd, context, cost, holder):
+    value = {"alias": alias, "model": "gpt-6.2-sol", "effort": "medium",
+             "context_percent": context_pct, "context_percent_basis": "window", "usd": usd,
+             "priced_events": 1, "backlog_complete": True, "coverage": {"subagents": False},
+             "group_em_holder": holder}
+
+    assert render(value, label=True, columns=NATIVE_TITLE_COLUMNS) == (
+        f"{alias} · gpt-6.2-sol · medium · {context} · {cost}"
+    )
+    assert f"{cost} [coverage incomplete] · wf idle" in render(value)
+    absent = render({**value, "context_percent": None, "priced_events": 0},
+                    label=True, columns=NATIVE_TITLE_COLUMNS)
+    assert "unknown · unknown" in absent and "~$" not in absent
 
 
 def test_reference_model_equals_the_shared_reference():

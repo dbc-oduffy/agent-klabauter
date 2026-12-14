@@ -6,7 +6,7 @@ import time
 from pathlib import Path
 
 from coordinator_core.codex_status import hook
-from coordinator_core.tui_status.fields import PARTIAL_MARK
+from coordinator_core.tui_status.fields import PARTIAL_MARK, _columns
 import pytest
 
 SID = "01a1b63c-040a-76f2-a9b9-929d9a0d0098"
@@ -252,7 +252,12 @@ def test_gpt_62_sol_cached_input_prices_through_the_hook_with_plus_while_coverag
     assert value["priced_events"] == 1 and value["unpriced_events"] == 0
     assert value["usd"] == pytest.approx(0.00205)  # 500 uncached @2 + 500 cached @0.10 + 100 out @10, per 1M
     assert hook.render({**value, "alias": "actual-route"}) == f"actual-route · gpt-6.2-sol · low · ▱▱▱▱▱ 0% win · ~$0.00{PARTIAL_MARK} · wf idle"
-    assert hook.status_title({**value, "alias": "actual-route"}).endswith(f"▱▱▱▱▱ 0% win · ~$0.00{PARTIAL_MARK} · wf idle")
+    title = hook.status_title({**value, "alias": "actual-route"})
+    assert _columns(title) <= hook.NATIVE_TITLE_COLUMNS
+    alias, model, effort, context, cost, *_ = title.split(" · ")
+    assert (alias, model, effort) == ("actual-route", "gpt-6.2-sol", "low")
+    assert context.split()[-2:] == ["0%", "win"]
+    assert cost in ("~$0.00+", f"~$0.00{PARTIAL_MARK}")
     assert "$" in value["text"] and value["text"] == render(value)
     assert value["coverage"] == {"subagents": False, "workflows": False}
 
@@ -563,6 +568,7 @@ def test_failed_title_write_leaves_the_wait_output_intact(tmp_path, monkeypatch,
     from coordinator_core.invoke import __main__ as invoke_main
     from coordinator_core.tui_status.session_status import SessionStatusStore
 
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setenv("CODEX_SESSION_ID", SID)
     event = _stage_event()
     monkeypatch.setattr(SessionStatusStore, "bound_run",
