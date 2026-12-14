@@ -65,6 +65,8 @@ TTL_CEILING_MINUTES = 240
 START_WINDOW_S = 900
 RECEIPT_KIND = "group-em-slot-receipt"
 
+VACANT_SEAT = "vacant_seat"
+
 RUN_INVALID = "RUN_INVALID"
 PEAK_INVALID = "PEAK_INVALID"
 RENDER_REASON_REQUIRED = "render_reason required for a rendering test slot"
@@ -335,6 +337,38 @@ def check_slot_grant(
         return bool(ok), record
     except Exception:
         return False, None
+
+
+def seat_vacant(directory: Optional[Path] = None, now: Optional[float] = None) -> bool:
+    """True when no live Group EM holds the seat on this box or the fleet. A fault reads False."""
+    try:
+        return nomination.fleet_holder(directory, now) is None
+    except Exception:
+        return False
+
+
+def check_admission(
+    session_id: str,
+    run: str,
+    directory: Optional[Path] = None,
+    now: Optional[float] = None,
+    peak_mb: Optional[float] = None,
+) -> tuple[bool, str, Optional[dict]]:
+    """``(admitted, basis, record)``: may independent work start without waiting on a grant?
+
+    ``basis`` is ``grant`` (``check_slot_grant`` granted), ``vacant_seat`` (no live Group EM exists
+    to issue one, so the caller's measured headroom alone governs; ``record`` None) or ``ungranted``.
+    A live holder with no grant for this run is ``ungranted``: contention still waits. Never raises.
+    Never changes ``check_slot_grant``, which stays the only authority a grant record carries."""
+    granted, record = check_slot_grant(session_id, run, directory, now, peak_mb)
+    if granted:
+        return True, "grant", record
+    try:
+        if _safe_sid(session_id) and _safe_sid(run) and seat_vacant(directory, now):
+            return True, VACANT_SEAT, None
+    except Exception:
+        pass
+    return False, "ungranted", record
 
 
 def own_admission_selector(session_id: str, run: str, peak_mb: float) -> dict:

@@ -76,7 +76,12 @@ _STOP_REQUEST_TOKEN = "warm-engine-stop-requested-0000"
 # server is wedged and an answer carrying it is no acknowledgement of a stop.
 _DISPATCH_TIMEOUT_CODE = -32004
 
-_PARENT_PID_RE = re.compile(r"parent_pid=(\d+)(?!\d)")
+_PARENT_PID_RE = re.compile(r"(?:\(|, )parent_pid=(\d+)(?=[,)])")
+_SPAWN_CODE_RE = re.compile(
+    r"from multiprocessing\.spawn import spawn_main;\s*spawn_main\((?:\w+=\d+(?:, \w+=\d+)*)?\)"
+)
+_TRACKER_CODE_RE = re.compile(r"from multiprocessing\.resource_tracker import main;\s*main\(\d+\)")
+_PYTHON_FLAGS_RE = re.compile(r"-[bBdEiIOPqRsSuvx]+")
 
 
 @dataclass(frozen=True)
@@ -448,20 +453,39 @@ def _terminate_pid(pid: int, *, psutil_module=None) -> bool:
     return _terminate_with_reason(pid, psutil_module=psutil_module) is None
 
 
+def _python_entry_args(argv: list[str]) -> list[str]:
+    """Return argv from the Python execution mode or script onward."""
+    args = iter(enumerate(argv[1:], start=1))
+    for index, arg in args:
+        if arg in ("-W", "-X", "--check-hash-based-pycs"):
+            next(args, None)
+        elif arg in ("-c", "-m", "-") or not arg.startswith("-"):
+            return argv[index:]
+        elif not (arg.startswith(("-W", "-X")) or _PYTHON_FLAGS_RE.fullmatch(arg)):
+            return []
+    return []
+
+
+def _spawn_code(entry: list[str]) -> str:
+    if (len(entry) == 3 and entry[0] == "-c" and entry[2] == "--multiprocessing-fork"
+            and _SPAWN_CODE_RE.fullmatch(entry[1])):
+        return entry[1]
+    return ""
+
+
 def _pool_children(
     server_pids: set[int], *, psutil_module=None
 ) -> list[PairProcess]:
-    """Python `spawn_main` processes whose `parent_pid=<n>` names one of `server_pids`.
+    """Multiprocessing spawn helpers whose `parent_pid` names an identified server.
 
     Trap: a pool child outlives its server's exit and is reparented, so a live-children walk
-    misses it; the spawn argv still names the dead parent. Exact `parent_pid=<n>` element
-    compare, only for a server pid this stop identified.
+    misses it; the executed spawn code still names the dead parent.
     """
     psutil = psutil_module
     if psutil is None:
         import psutil
 
-    wanted = {f"parent_pid={pid}" for pid in server_pids}
+    wanted = {str(pid) for pid in server_pids}
     found: list[PairProcess] = []
     if not wanted:
         return found
@@ -474,11 +498,8 @@ def _pool_children(
             pid = proc.info["pid"]
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
-        if any("spawn_main" in a for a in argv) and any(
-            f"parent_pid={m}" in wanted
-            for a in argv
-            for m in _PARENT_PID_RE.findall(a)
-        ):
+        code = _spawn_code(_python_entry_args(argv))
+        if wanted.intersection(_PARENT_PID_RE.findall(code)):
             found.append(PairProcess(pid=pid, role=ROLE_POOL_CHILD, cmdline=" ".join(argv)))
     return found
 
@@ -503,36 +524,41 @@ def _gone_or_reused(pid: int, born: Optional[float], psutil_module=None) -> bool
     return now is not None and now != born
 
 
-_POOL_HELPER_MARKERS = ("spawn_main", "resource_tracker")
-
-
-def _is_pair_role_child(proc, parent_pid: Optional[int] = None) -> bool:
+def is_pair_role_child(proc, parent_pid: Optional[int] = None) -> bool:
     """A multiprocessing pool worker/tracker or a pair entry script; anything else a server's op
-    launched (an agy/codex peer session, an app session) is not the pair's to end.
+    launched (an agy/codex peer session, an app session, a headless workflow worker) is not the
+    pair's to end. Shared by every server tree kill (`stop`, `reap`, hang restart, predecessor retire).
 
-    With `parent_pid`, a pool-helper match must be that pid's direct child: a pool of a session
-    an op launched is a grandchild and stays."""
+    With `parent_pid`, require a matching live parent or, if unreadable, the parent PID in the
+    executed spawn code. A session's own pool stays with its session."""
+    from psutil import AccessDenied
+
     try:
         name = (proc.info.get("name") if getattr(proc, "info", None) else None) or proc.name()
         if not name.lower().startswith("python"):
             return False
-        argv = proc.cmdline()
+        entry = _python_entry_args(proc.cmdline())
+        if not entry:
+            return False
     except Exception:  # noqa: BLE001 -- unreadable means not provably a pair process
         return False
-    if any(m in a for a in argv for m in _POOL_HELPER_MARKERS):
-        if parent_pid is None:
-            return True
+    tracker = len(entry) == 2 and entry[0] == "-c" and _TRACKER_CODE_RE.fullmatch(entry[1])
+    spawn_code = _spawn_code(entry)
+    if not (tracker or spawn_code):
+        script = entry[0]
+        if not script.lower().endswith(".py"):
+            return False
+        segments = tuple(os.path.normpath(script).replace("\\", "/").split("/")[-3:])
+        if not any(segments == tuple(parts) for parts in _ROLE_SCRIPTS.values()):
+            return False
+    if parent_pid is not None:
         try:
             return proc.ppid() == parent_pid
-        except Exception:  # noqa: BLE001 -- unreadable parent keeps the helper match
-            return True
-    tails = {tuple(parts) for parts in _ROLE_SCRIPTS.values()}
-    for a in argv:
-        if a.lower().endswith(".py"):
-            segs = tuple(os.path.normpath(a).replace("\\", "/").split("/")[-3:])
-            if segs in tails:
-                return True
-    return False
+        except (AccessDenied, AttributeError):
+            return str(parent_pid) in _PARENT_PID_RE.findall(spawn_code)
+        except Exception:  # noqa: BLE001 -- a vanished or otherwise unverified child is ineligible
+            return False
+    return True
 
 
 def _child_snapshot(pid: int, *, psutil_module=None) -> list:
@@ -557,7 +583,7 @@ def _live_descendants(pid: int, *, psutil_module=None, children=None) -> list[in
         import psutil
     try:
         found = children if children is not None else psutil.Process(pid).children(recursive=True)
-        return [c.pid for c in found if _is_pair_role_child(c, pid)]
+        return [c.pid for c in found if is_pair_role_child(c, pid)]
     except (psutil.NoSuchProcess, psutil.AccessDenied, AttributeError):
         return []
 

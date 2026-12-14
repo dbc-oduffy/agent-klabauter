@@ -668,7 +668,7 @@ def _main(
                 verdict, reserved, selection = host.admit_selected_reservation(
                     adm_path, args.admit_peak, status, selector,
                     key=args.command_key if args.register_pid is not None else None, pid=args.register_pid,
-                    cushion_pct=args.cushion_pct, commit_limit=limit, **reserved_kw,
+                    cushion_pct=args.cushion_pct, commit_limit=limit, parent_fn=parent_fn, **reserved_kw,
                 )
             except (OSError, ValueError) as exc:
                 print(f"{PROG}: reservation selection refused: {exc}", file=sys.stderr)
@@ -717,6 +717,7 @@ def _main(
             "need_avail_gib": _gib(int(verdict.need_avail)),
             "avail_ok": verdict.avail_ok,
             "commit_ok": verdict.commit_ok,
+            **({"readback": verdict.readback} if getattr(verdict, "readback", None) else {}),
         }
         code = 0 if verdict.admit else 4
 

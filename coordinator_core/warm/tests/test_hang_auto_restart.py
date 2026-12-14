@@ -7,7 +7,9 @@ import os
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
+import psutil
 import pytest
 
 from coordinator_core.warm import breadcrumb, hang_restart, server
@@ -301,9 +303,18 @@ def test_the_server_counts_a_workers_records_and_restarts_itself(tmp_path: Path,
     assert exits == [os.getpid()]
 
 
-def test_exit_server_signals_a_foreign_pid_and_exits_own_pid(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_exit_server_signals_a_verified_foreign_pid_and_exits_own_pid(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = []
-    monkeypatch.setattr(os, "kill", lambda pid, sig: calls.append(("kill", pid)))
+    monkeypatch.setattr(
+        psutil,
+        "Process",
+        lambda pid: SimpleNamespace(
+            pid=pid,
+            children=lambda **kwargs: [],
+            is_running=lambda: True,
+            kill=lambda: calls.append(("kill", pid)),
+        ),
+    )
     monkeypatch.setattr(os, "_exit", lambda code: calls.append(("exit", code)))
     hang_restart.exit_server(os.getpid() + 1)
     hang_restart.exit_server(os.getpid())

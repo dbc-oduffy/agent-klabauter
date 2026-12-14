@@ -22,6 +22,7 @@ import dataclasses
 import os
 import re
 import shlex
+import time
 from dataclasses import dataclass
 from typing import Any, List, Optional, Sequence
 
@@ -653,6 +654,7 @@ class SpawnAdmission:
     reason: str
     key: str
     peak_gib: float
+    readback: Optional[dict] = None
 
 
 def _load_box_memory_host() -> Any:
@@ -822,12 +824,73 @@ def admit_before_spawn(
     a 40 GiB cache once refused every launch on a box a trim restored at once. Only the breach
     path pays the trim; an admit never does.
 
-    `cores` is the leg's declared core count (undeclared = 1); a HOLD names the `cpu:` axis when
-    declared plus already-reserved cores exceed the box budget."""
+    `cores` is the leg's declared core count (undeclared = 1), placement telemetry only: cores over
+    the box budget add a `cpu advisory` clause to an ADMIT and never refuse or hold."""
     try:
         return _admit_local(key, default_peak_gib, host, register_pid, wait_kw, session_id, cores)
     except PermissionError:
         return _admit_via_engine(key, float(default_peak_gib), register_pid, session_id, cores)
+
+
+def _own_grant_credit(host: Any, adm_path: Any, key: str, peak_gib: float, session_id: str) -> int:
+    """Bytes of the caller's OWN grant-held reservation (same run `key`, no pid, issued under the
+    grant the caller's live Group EM slot holds) that admission must not subtract from the caller's
+    own request: the same selection `box-memory-snapshot --run` credits via
+    `host.admit_selected_reservation`. Caller must hold the admission lock. Every foreign
+    reservation, and any grant that is not live, covering or authenticated, credits 0. Never raises."""
+    try:
+        from coordinator_core.group_em import box_registry, slot_grant
+
+        sid = box_registry.admission_session_id(session_id or None)
+        grant = slot_grant.own_admission_selector(sid, key, peak_gib * 1024)["grant"]
+        rows = host._holdings(
+            adm_path, host.tree_rss_mb, host.pid_alive, host.pid_create_time, host.pid_image, time.time)
+        held = sum(
+            r["bytes"] for r in rows
+            if r["pid"] is None and r["session_id"] == sid and r["run"] == key
+            and r.get("grant_issuer_session_id") == grant.get("issuer_session_id"))
+        return max(0, min(held, int(grant["declared_peak_mb"] * 1024 ** 2)))
+    except Exception:
+        return 0
+
+
+def _ancestor_credit(host: Any, adm_path: Any, key: str, peak_gib: float) -> tuple[list, int]:
+    """`(credited ancestor pids, bytes)` of live reservations a process ancestor of this one holds for
+    the same run or command `key`, charged once as max(parent, child) via `host.ancestor_credit`.
+    Caller holds the admission lock. A host without it, or any failure, credits 0. Never raises."""
+    try:
+        credit_fn = getattr(host, "ancestor_credit", None)
+        if credit_fn is None:
+            return [], 0
+        credit, info = credit_fn(adm_path, key, os.getpid(), int(peak_gib * host.GIB))
+        return list(info.get("credited_pids") or []), max(0, int(credit))
+    except Exception:
+        return [], 0
+
+
+def _with_readback(
+    verdict: Any, host: Any, adm_path: Any, key: str, peak_gib: float, session_id: str, status: Any,
+    own_credit: int, ancestor_pids: list, ancestor_credit: int,
+) -> Any:
+    """`verdict` carrying the typed refusal readback (caller, ancestry, every contributor classed own,
+    credited-ancestor or foreign). Caller holds the admission lock. A host without `build_readback`, or any
+    failure, returns `verdict` unchanged. Never raises."""
+    try:
+        build = getattr(host, "build_readback", None)
+        if build is None:
+            return verdict
+        rows = host._holdings(
+            adm_path, host.tree_rss_mb, host.pid_alive, host.pid_create_time, host.pid_image, time.time)
+        own_rows = [r for r in rows if own_credit > 0 and r["pid"] is None and r["run"] == key]
+        pid = os.getpid()
+        ancestors = host.ancestor_pids(pid) if hasattr(host, "ancestor_pids") else []
+        readback = build(
+            rows, time.time(), pid=pid, run=key, command_key=key, ancestors=ancestors,
+            credited_pids=ancestor_pids, own_rows=own_rows, need_bytes=int(verdict.need_avail), status=status,
+            credited_bytes=own_credit + ancestor_credit)
+        return dataclasses.replace(verdict, readback=readback)
+    except Exception:
+        return verdict
 
 
 def _admit_local(
@@ -848,7 +911,7 @@ def _admit_local(
         recorded = host.read_recorded_peak(adm_path, key)
         peak_gib = max(peak_gib, recorded or 0.0)
 
-        def decide():
+        def decide() -> tuple[Any, Any]:
             status = host.read_memory_status()
             # TRAP: with a pid to register, the reservation read and the START write share one lock,
             # or two callers both read zero reservations and both admit.
@@ -859,12 +922,20 @@ def _admit_local(
                 # A host without that split (tests) uses the full ledger.
                 decider = getattr(host, "decision_reserved_bytes", None)
                 reserved = decider(adm_path) if decider is not None else host.reserved_bytes(adm_path)
+                own_credit = _own_grant_credit(host, adm_path, key, peak_gib, session_id)
+                reserved = max(0, reserved - own_credit)
+                ancestor_pids, ancestor_credit = _ancestor_credit(host, adm_path, key, peak_gib)
+                reserved = max(0, reserved - ancestor_credit)
                 status = dataclasses.replace(
                     status,
                     avail_phys=max(0, status.avail_phys - reserved),
                     commit_used=status.commit_used + reserved,
                 )
                 verdict = host.admit(int(peak_gib * host.GIB), status)
+                if not verdict.admit:
+                    verdict = _with_readback(
+                        verdict, host, adm_path, key, peak_gib, session_id, status, own_credit,
+                        ancestor_pids, ancestor_credit)
                 # A host without the CPU axis (older box_memory_host) degrades to memory-only.
                 with_cpu = getattr(host, "_with_cpu_axis", None)
                 reserved_cores = getattr(host, "reserved_cores", None)
@@ -873,9 +944,12 @@ def _admit_local(
                     # TRAP: a stage registers the pid its driver already reserved under; leaving the driver's row in
                     # makes the run refuse itself. A host predating `exclude_pid` counts it (the old behaviour).
                     try:
-                        held_cores = reserved_cores(adm_path, exclude_pid=register_pid)
+                        held_cores = reserved_cores(adm_path, exclude_pid=register_pid, exclude_pids=ancestor_pids)
                     except TypeError:
-                        held_cores = reserved_cores(adm_path)
+                        try:
+                            held_cores = reserved_cores(adm_path, exclude_pid=register_pid)
+                        except TypeError:
+                            held_cores = reserved_cores(adm_path)
                     verdict = with_cpu(verdict, cores, held_cores, None)
                 if verdict.admit and register_pid is not None:
                     if not _register_for_admit(key, peak_gib, register_pid, host, cores):
@@ -896,24 +970,24 @@ def _admit_local(
         return SpawnAdmission(False, "memory unreadable (%s)" % type(exc).__name__, key, peak_gib)
     gib = lambda n: round(n / host.GIB, 1)
     if not verdict.admit:
-        cpu_hold = getattr(verdict, "cpu_ok", True) is False
-        cpu_only = cpu_hold and getattr(verdict, "avail_ok", None) is True and getattr(verdict, "commit_ok", True)
-        hold = "" if cpu_only else "HOLD %s: need %sGiB avail, %sGiB free after reservations" % (
+        hold = "HOLD %s: need %sGiB avail, %sGiB free after reservations" % (
             key, gib(verdict.need_avail), gib(status.avail_phys))
-        if cpu_hold:
-            clause = verdict.hold_reason.split("cpu:", 1)[-1].strip()
-            hold = "HOLD %s: cpu: %s" % (key, clause) if cpu_only else "%s; cpu: %s" % (hold, clause)
         hold += _holders_suffix(host, adm_path)
-        # A slot grant answers memory headroom, never cores: a HOLD with a failed CPU axis is not slot-waited.
-        granted = _wait_for_slot(key, peak_gib, session_id, wait_kw) if wait_kw is not None and not cpu_hold else None
+        readback = getattr(verdict, "readback", None)
+        if readback:
+            hold += "; " + getattr(verdict, "readback_text", "")
+        granted = _wait_for_slot(key, peak_gib, session_id, wait_kw) if wait_kw is not None else None
         if not (granted and granted.get("admitted")):
             reason = hold if not granted else "%s; slot wait: %s" % (hold, granted.get("reason"))
-            return SpawnAdmission(False, reason, key, peak_gib)
+            return SpawnAdmission(False, reason, key, peak_gib, readback)
         if register_pid is not None:
             if not _register_for_admit(key, peak_gib, register_pid, host, cores):
                 return SpawnAdmission(False, "memory reservation write failed", key, peak_gib)
         return SpawnAdmission(True, "ADMIT %s: slot %s" % (key, granted.get("reason")), key, peak_gib)
-    return SpawnAdmission(True, "ADMIT %s: peak %sGiB" % (key, round(peak_gib, 1)), key, peak_gib)
+    advisory = getattr(verdict, "cpu_advisory_text", "")
+    return SpawnAdmission(
+        True, "ADMIT %s: peak %sGiB%s" % (key, round(peak_gib, 1), "; " + advisory if advisory else ""),
+        key, peak_gib)
 
 
 def admit_before_spawn_in_process(key: str, default_peak_gib: float) -> SpawnAdmission:

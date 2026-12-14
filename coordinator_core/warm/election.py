@@ -550,26 +550,37 @@ def _process_start_epoch(pid: int) -> Optional[int]:
         return None
 
 
-def _terminate_process_tree(pid: int) -> None:
+def _terminate_process_tree(pid: int, *, start_epoch: Optional[int] = None) -> bool:
     import psutil
+
+    from coordinator_core.warm.hang_restart import _pool_victims
 
     try:
         root = psutil.Process(pid)
-        victims = root.children(recursive=True) + [root]
+        born = root.create_time()
+        if start_epoch is not None and abs(int(born) - start_epoch) > _START_EPOCH_TOLERANCE_SECS:
+            return False
+        children, _ = _pool_victims(root.children(recursive=True), root)
     except psutil.Error:
-        return
-    for proc in victims:
+        return False
+    signalled = []
+    for proc in [*reversed(children), root]:
         try:
-            proc.terminate()
+            if root.is_running() and proc.is_running():
+                proc.terminate()
+                signalled.append(proc)
         except psutil.Error:
             pass
-    psutil.wait_procs(victims, timeout=2.0)
-    for proc in victims:
+    if not signalled:
+        return False
+    _, alive = psutil.wait_procs(signalled, timeout=2.0)
+    for proc in alive:
         try:
             if proc.is_running():
                 proc.kill()
         except psutil.Error:
             pass
+    return root in signalled
 
 
 def retire_predecessor(
@@ -577,8 +588,8 @@ def retire_predecessor(
     start_epoch: int,
     *,
     grace_secs: float,
-    start_epoch_of: Callable[[int], Optional[int]] = _process_start_epoch,
-    terminate: Callable[[int], None] = _terminate_process_tree,
+    start_epoch_of: Optional[Callable[[int], Optional[int]]] = None,
+    terminate: Optional[Callable[[int], None]] = None,
     sleep: Optional[Callable[[float], None]] = None,
 ) -> str:
     """After ``grace_secs`` (the predecessor's own drain window), terminate
@@ -587,10 +598,15 @@ def retire_predecessor(
     import time as _time
 
     (sleep or _time.sleep)(grace_secs)
-    current = start_epoch_of(pid)
-    if current is None or abs(current - start_epoch) > _START_EPOCH_TOLERANCE_SECS:
-        return RETIRE_NOT_VERIFIED
-    terminate(pid)
+    if start_epoch_of is not None or terminate is not None:
+        current = (start_epoch_of or _process_start_epoch)(pid)
+        if current is None or abs(current - start_epoch) > _START_EPOCH_TOLERANCE_SECS:
+            return RETIRE_NOT_VERIFIED
+    if terminate is None:
+        if not _terminate_process_tree(pid, start_epoch=start_epoch):
+            return RETIRE_NOT_VERIFIED
+    else:
+        terminate(pid)
     return RETIRE_TERMINATED
 
 

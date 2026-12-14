@@ -16,6 +16,8 @@ Negative-spec:
       client-side). The grant record carries `slot_id`; slot_check returns it in `record`, and a
       slot_check by any session other than the grantee never records a receipt.
     - Issue is refused unless the calling session is the live verified box holder.
+    - A vacant seat is never a refusal for independent work: slot_check reports ``admitted`` True,
+      basis "vacant_seat"; a live holder's missing grant still reads ``admitted`` False.
 """
 
 from __future__ import annotations
@@ -80,11 +82,16 @@ def _groupem_slot_check(params: dict, repo_root: Optional[Path] = None) -> dict:
         run (str) -- run label.
 
     Returns:
-        {"granted": bool, "record": dict | None} or {"error": str} on an invalid param.
+        {"granted": bool, "record": dict | None, "admitted": bool, "basis": str} or {"error": str}.
+        ``granted`` is a live holder's grant for the run, as before. ``admitted`` is True also on a
+        vacant seat (``basis`` "vacant_seat": no live Group EM, measured headroom governs, no grant).
     """
     p = params if isinstance(params, dict) else {}
     sid, run = p.get("session_id"), p.get("run")
     if not isinstance(sid, str) or not sid or not isinstance(run, str) or not run:
         return {"error": "session_id and run (non-empty str) are required"}
     granted, record = slot_grant.check_slot_grant(sid, run)
-    return {"granted": granted, "record": record}
+    if granted:
+        return {"granted": True, "record": record, "admitted": True, "basis": "grant"}
+    admitted, basis, _ = slot_grant.check_admission(sid, run)
+    return {"granted": False, "record": record, "admitted": admitted, "basis": basis}

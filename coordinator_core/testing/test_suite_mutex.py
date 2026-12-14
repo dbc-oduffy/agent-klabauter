@@ -743,3 +743,55 @@ def test_fifo_adopt_grace_runs_from_handoff_not_ticket_creation() -> None:
     suite_mutex.drop_ticket(ticket)
     assert suite_mutex.acquire("session-b", "pytest") is False
     assert suite_mutex.acquire("session-w", "pytest") is True
+
+
+def test_resource_lock_path_is_hashed_under_the_d_dir_and_legacy_is_unchanged() -> None:
+    import hashlib
+
+    path = suite_mutex.lock_path("store-a")
+    key = hashlib.sha1(b"store-a").hexdigest()[:16]
+    assert path == Path(os.environ["COORDINATOR_SETTINGS_HOME"]) / "test-suite-mutex.d" / (key + ".lock")
+    assert suite_mutex.lock_path().name == "test-suite-mutex.lock"
+    assert suite_mutex.lock_path("store-a") != suite_mutex.lock_path("store-b")
+
+
+def test_two_different_resources_acquire_together() -> None:
+    assert suite_mutex.acquire_resource("store-a", "session-a", "pytest") is True
+    assert suite_mutex.acquire_resource("store-b", "session-b", "pytest") is True
+    owners = sorted(h["owner"] for h in suite_mutex.holders())
+    assert owners == ["session-a", "session-b"]
+
+
+def test_the_same_resource_excludes() -> None:
+    assert suite_mutex.acquire_resource("store-a", "session-a", "pytest") is True
+    assert suite_mutex.acquire_resource("store-a", "session-b", "pytest") is False
+    suite_mutex.release("session-a", path=suite_mutex.lock_path("store-a"))
+    assert suite_mutex.acquire_resource("store-a", "session-b", "pytest") is True
+
+
+def test_a_live_legacy_holder_is_listed_and_blocks_every_resource() -> None:
+    assert suite_mutex.acquire("legacy-owner", "pytest") is True
+    listed = suite_mutex.holders()
+    assert [(h["owner"], h["legacy"]) for h in listed] == [("legacy-owner", True)]
+    assert suite_mutex.acquire_resource("store-a", "session-a", "pytest") is False
+    assert suite_mutex.acquire_resource("store-b", "session-b", "pytest", timeout=0.3) is False
+    suite_mutex.release("legacy-owner")
+    assert suite_mutex.acquire_resource("store-a", "session-a", "pytest") is True
+
+
+def test_holders_lists_resource_and_legacy_together_and_skips_dead() -> None:
+    assert suite_mutex.acquire_resource("store-a", "session-a", "pytest") is True
+    _write_meta(os.getpid(), "legacy-owner", _iso_ago(10))
+    dead = suite_mutex.lock_path("store-dead")
+    dead.mkdir(parents=True)
+    (dead / "meta.json").write_text(
+        json.dumps({"pid": _DEAD_PID, "owner": "ghost", "started_at": _iso_ago(10), "cmd": "x"}),
+        encoding="utf-8",
+    )
+    listed = suite_mutex.holders()
+    assert sorted(h["owner"] for h in listed) == ["legacy-owner", "session-a"]
+    assert not dead.exists()
+
+
+def test_holders_is_empty_when_nothing_is_held() -> None:
+    assert suite_mutex.holders() == []

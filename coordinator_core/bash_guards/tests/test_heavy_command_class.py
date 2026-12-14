@@ -1005,16 +1005,33 @@ def test_admit_before_spawn_forwards_declared_cores_to_the_engine_only_when_decl
     assert sent[0]["cores"] == 3 and "cores" not in sent[1]
 
 
-def test_local_admit_holds_on_cores_and_names_the_cpu_axis():
+def test_local_admit_never_holds_on_cores_and_names_them_only_as_an_advisory():
     host, _ = _fake_host(avail_gib=99)
     real = _hcc._load_box_memory_host()
     host.admit = lambda peak, status: real.AdmitVerdict(admit=True, need_avail=peak, avail_ok=True, commit_ok=True)
     host.reserved_cores = lambda path: 3
     host._with_cpu_axis = lambda v, declared, reserved, budget: real._with_cpu_axis(v, declared, reserved, 4)
     over = _hcc.admit_before_spawn("k", 1.0, host=host, cores=2)
-    assert not over.admitted and over.reason.startswith("HOLD k: cpu: declared 2 + reserved 3 cores > budget 4")
-    assert _hcc.admit_before_spawn("k", 1.0, host=host, cores=1).admitted
-    assert _hcc.admit_before_spawn("k", 1.0, host=host).admitted
+    assert over.admitted and "cpu advisory: declared 2 + reserved 3 cores > budget 4" in over.reason
+    assert "HOLD" not in over.reason
+    within = _hcc.admit_before_spawn("k", 1.0, host=host, cores=1)
+    assert within.admitted and "cpu advisory" not in within.reason
+
+
+def test_heavy_command_route_admits_over_cores_and_still_refuses_real_ram_shortfall():
+    """The launcher class route: over-budget cores admit; a real RAM shortfall under the same cores HOLDs."""
+    host, _ = _fake_host(avail_gib=99)
+    real = _hcc._load_box_memory_host()
+    host.admit = lambda peak, status: real.admit(peak, status)
+    host.reserved_cores = lambda path: 30
+    host._with_cpu_axis = lambda v, declared, reserved, budget: real._with_cpu_axis(v, declared, reserved, 4)
+    assert _hcc.admit_before_spawn("k", 1.0, host=host, cores=8).admitted
+    short, _ = _fake_host(avail_gib=1)
+    short.admit = host.admit
+    short.reserved_cores = host.reserved_cores
+    short._with_cpu_axis = host._with_cpu_axis
+    refused = _hcc.admit_before_spawn("k", 40.0, host=short, cores=8)
+    assert not refused.admitted and refused.reason.startswith("HOLD k: need") and "cpu" not in refused.reason
 
 
 def test_stage_admits_under_its_admitted_drivers_row_when_the_cpu_budget_is_full(tmp_path, monkeypatch):
@@ -1034,7 +1051,7 @@ def test_stage_admits_under_its_admitted_drivers_row_when_the_cpu_budget_is_full
     stage = _hcc.admit_before_spawn("codex-workflow-0123456789abcdef", 0.01, host=host, register_pid=os.getpid())
     assert stage.admitted, stage.reason
     stranger = _hcc.admit_before_spawn("other", 0.01, host=host)
-    assert not stranger.admitted and "cpu:" in stranger.reason
+    assert stranger.admitted and "cpu advisory" in stranger.reason
 
 
 def test_register_spawn_carries_declared_cores_only_when_declared():
@@ -1044,3 +1061,102 @@ def test_register_spawn_carries_declared_cores_only_when_declared():
     )
     assert _hcc.register_spawn("k", 1.0, 7, host) and _hcc.register_spawn("k", 1.0, 7, host, cores=3)
     assert seen[0][1] == {} and seen[1][1] == {"cores": 3}
+
+
+def _own_grant_host(own_session):
+    """Box 57.9 GiB free; 37.1 GiB reserved, of which a 22 GiB grant-held row (pid None) belongs to `own_session`."""
+    host, _ = _fake_host(avail_gib=57.9, reserved_gib=37.1)
+    host.decision_reserved_bytes = lambda path: int(37.1 * _GIB)
+    host.tree_rss_mb = host.pid_alive = host.pid_create_time = host.pid_image = None
+    host._holdings = lambda *a: [
+        {"session_id": own_session, "run": "GoalNet-Visual-CloseCamera-237", "pid": None,
+         "bytes": 22 * _GIB, "grant_issuer_session_id": "gem-169"},
+        {"session_id": "peer", "run": "peer-run", "pid": 5, "bytes": int(15.1 * _GIB)},
+    ]
+    return host
+
+
+def _authenticate(monkeypatch, caller):
+    from coordinator_core.group_em import box_registry, slot_grant
+
+    monkeypatch.setattr(box_registry, "admission_session_id", lambda requested=None: caller)
+    monkeypatch.setattr(
+        slot_grant, "own_admission_selector",
+        lambda sid, run, peak_mb: {"kind": "own-grant", "session_id": sid, "run": run,
+                                   "grant": {"issuer_session_id": "gem-169", "declared_peak_mb": 22 * 1024}})
+
+
+def test_an_admit_credits_the_callers_own_grant_held_reservation(monkeypatch):
+    _authenticate(monkeypatch, "goalnet-em")
+    verdict = _hcc.admit_before_spawn("GoalNet-Visual-CloseCamera-237", 22.0, host=_own_grant_host("goalnet-em"))
+    assert verdict.admitted, verdict.reason
+
+
+def test_the_same_reservation_under_a_foreign_session_still_holds(monkeypatch):
+    _authenticate(monkeypatch, "goalnet-em")
+    verdict = _hcc.admit_before_spawn("GoalNet-Visual-CloseCamera-237", 22.0, host=_own_grant_host("someone-else"))
+    assert not verdict.admitted and verdict.reason.startswith("HOLD GoalNet-Visual-CloseCamera-237: need 27.5GiB")
+
+
+def _ancestor_host(tmp_path, monkeypatch, row_key, chain):
+    """Parent pid 67952 holds 22.74 GiB under `row_key`; this process (pid 100) requests 23.06 GiB for `k`."""
+    import json
+
+    real = _hcc._load_box_memory_host()
+    adm = tmp_path / "admission.jsonl"
+    adm.write_text(json.dumps({
+        "phase": "START", "session_id": "s", "run": f"{row_key}:67952", "pids": [67952],
+        "declared_peak_mb": int(22.74 * 1024), "create_time": 990.0, "ts": 1000.0, "command": "python.exe"}) + "\n",
+        encoding="utf-8")
+    kw = dict(rss_fn=lambda p: 0.0, alive_fn=lambda p: True, image_fn=lambda p: "python.exe",
+              create_time_fn=lambda p: 990.0, now_fn=lambda: 1010.0)
+    host, _ = _fake_host(avail_gib=40.0)
+    host.admission_file = lambda: adm
+    host.decision_reserved_bytes = lambda path: real.decision_reserved_bytes(path, **kw)
+    host.ancestor_credit = lambda path, key, pid, peak: real.ancestor_credit(
+        path, key, pid, peak, parent_fn=chain.get, **kw)
+    host.reserved_cores = lambda path, exclude_pid=None, exclude_pids=(): real.reserved_cores(
+        path, exclude_pid=exclude_pid, exclude_pids=exclude_pids, **{k: v for k, v in kw.items() if k != "rss_fn"})
+    host._with_cpu_axis = lambda verdict, declared, reserved, budget: verdict
+    monkeypatch.setattr(_hcc.os, "getpid", lambda: 100)
+    monkeypatch.setattr(_hcc, "_own_grant_credit", lambda *a: 0)
+    return host
+
+
+def test_ancestor_reservation_is_charged_once_on_the_heavy_command_route(tmp_path, monkeypatch):
+    host = _ancestor_host(tmp_path, monkeypatch, "k", {100: 67952})
+    verdict = _hcc.admit_before_spawn("k", 23.06, host=host)
+    assert verdict.admitted, verdict.reason
+
+
+def test_a_foreign_or_non_ancestor_reservation_still_holds_on_the_heavy_command_route(tmp_path, monkeypatch):
+    for name, row_key, chain in (("key", "other", {100: 67952}), ("pid", "k", {100: 4242})):
+        (tmp_path / name).mkdir()
+        host = _ancestor_host(tmp_path / name, monkeypatch, row_key, chain)
+        verdict = _hcc.admit_before_spawn("k", 23.06, host=host)
+        assert not verdict.admitted and verdict.reason.startswith("HOLD k:")
+
+
+def test_an_unreadable_ancestry_counts_the_reservation_as_foreign(tmp_path, monkeypatch):
+    host = _ancestor_host(tmp_path, monkeypatch, "k", {})
+    assert not _hcc.admit_before_spawn("k", 23.06, host=host).admitted
+
+
+def test_an_ancestor_reservation_is_not_counted_as_foreign_cpu_load(tmp_path, monkeypatch):
+    host = _ancestor_host(tmp_path, monkeypatch, "k", {100: 67952})
+    seen = []
+    real_cores = host.reserved_cores
+    host.reserved_cores = lambda path, **kw: seen.append(real_cores(path, **kw)) or seen[-1]
+    assert _hcc.admit_before_spawn("k", 23.06, host=host).admitted
+    assert seen == [0]
+
+
+def test_an_unauthenticated_caller_gets_no_credit(monkeypatch):
+    from coordinator_core.group_em import box_registry
+
+    def refuse(requested=None):
+        raise ValueError("resource admission requires the actual invoking session identity")
+
+    monkeypatch.setattr(box_registry, "admission_session_id", refuse)
+    verdict = _hcc.admit_before_spawn("GoalNet-Visual-CloseCamera-237", 22.0, host=_own_grant_host("goalnet-em"))
+    assert not verdict.admitted

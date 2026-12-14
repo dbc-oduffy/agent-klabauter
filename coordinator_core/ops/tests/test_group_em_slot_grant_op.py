@@ -56,14 +56,31 @@ def test_check_reads_one_path(monkeypatch: pytest.MonkeyPatch) -> None:
         slot_grant, "check_slot_grant", lambda sid, run: seen.append((sid, run)) or (True, {"run": run})
     )
     out = op._groupem_slot_check({"session_id": "s1", "run": "r1"})
-    assert out == {"granted": True, "record": {"run": "r1"}}
+    assert out == {"granted": True, "record": {"run": "r1"}, "admitted": True, "basis": "grant"}
     assert seen == [("s1", "r1")]
 
 
-def test_check_without_grant_is_ungranted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_check_on_a_vacant_seat_is_ungranted_but_admitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     monkeypatch.setattr(nomination, "box_holder", lambda directory=None, now=None: None)
-    assert op._groupem_slot_check({"session_id": "s1", "run": "r1"}) == {"granted": False, "record": None}
+    assert op._groupem_slot_check({"session_id": "s1", "run": "r1"}) == {
+        "granted": False, "record": None, "admitted": True, "basis": "vacant_seat"}
+
+
+@pytest.mark.parametrize("run", ["agent-klabauter-run-1", "doe-run-1"])
+def test_each_repo_owners_run_admits_on_a_vacant_seat_and_a_live_holder_still_refuses(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: str
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setattr(nomination, "box_holder", lambda directory=None, now=None: None)
+    vacant = op._groupem_slot_check({"session_id": "s1", "run": run})
+    assert (vacant["admitted"], vacant["basis"]) == (True, "vacant_seat")
+    monkeypatch.setattr(
+        nomination, "box_holder", lambda directory=None, now=None: {"session_id": "gem", "live": True}
+    )
+    held = op._groupem_slot_check({"session_id": "s1", "run": run})
+    assert held == {"granted": False, "record": None, "admitted": False, "basis": "ungranted"}
+    assert not list(tmp_path.rglob("*.json"))
 
 
 def test_invalid_params_return_error() -> None:

@@ -57,12 +57,13 @@ def _checked(op, params, schema):
 
 
 @register_op("box_memory.admit", params_schema=_ADMIT_SCHEMA)
-def admit(params, repo_root=None):
+def admit(params, repo_root=None) -> dict:
     """Measure box memory and decide whether `key` may spawn at `default_peak_gib`, reserving `register_pid` on admit.
 
     Runs `_admit_local` in the unsandboxed engine: same arithmetic, lock and reservation as an in-process
     admit. Never waits for a slot (a held engine thread is the load the brightline forbids); a HOLD
     is returned as `admitted: false`. A host error propagates as a JSON-RPC error envelope.
+    Only RAM and commit contention hold; reserved cores over the box budget never refuse.
     """
     p = _checked("box_memory.admit", params, _ADMIT_SCHEMA)
     from coordinator_core.bash_guards import _heavy_command_class as hcc
@@ -72,10 +73,13 @@ def admit(params, repo_root=None):
             p["key"], float(p["default_peak_gib"]), hcc._load_box_memory_host(), p.get("register_pid"),
             wait_kw=None, session_id=p.get("session_id", ""),
         )
-    return {
+    reply = {
         "admitted": bool(verdict.admitted), "reason": verdict.reason, "key": verdict.key,
         "peak_gib": verdict.peak_gib, "measured": True,
     }
+    if verdict.readback:
+        reply["readback"] = verdict.readback
+    return reply
 
 
 @register_op("box_memory.register", params_schema=_REGISTER_SCHEMA)

@@ -402,17 +402,15 @@ def test_entrypoint_executed_directly_streams_output(tmp_path):
     assert stdout_marker not in result.stderr, "stdout leaked onto stderr"
 
 
-def test_non_interrupt_exception_between_suspend_and_resume_resumes_and_reaps_child(tmp_path):
-    """A fault injected between `suspend()` and `resume()` -- e.g. a lock
-    I/O error, corrupt meta.json, anything other than KeyboardInterrupt --
-    must not leave the child suspended forever. This exercises the bare
-    (non-KeyboardInterrupt) exception path through `main()` directly,
-    in-process, since a subprocess boundary can't inject a fault into that
-    exact window.
-    """
+def test_non_interrupt_exception_before_resume_reaps_child(tmp_path):
+    """A lock I/O failure must reap the child suspended pending admission."""
     module = _load_wrapper_module()
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    if sys.platform == "win32":
+        flags |= 0x4  # CREATE_SUSPENDED
     real_process = subprocess.Popen(
         [sys.executable, "-c", "import time; time.sleep(30)"],
+        creationflags=flags,
     )
     try:
         resumed = []
@@ -439,7 +437,7 @@ def test_non_interrupt_exception_between_suspend_and_resume_resumes_and_reaps_ch
             with pytest.raises(RuntimeError, match="simulated lock I/O failure"):
                 module.main(["--", sys.executable, "-c", "print(1)"])
 
-        assert resumed, "resume() was never called on the exception path"
+        assert bool(resumed) == (sys.platform != "win32")
         real_process.wait(timeout=10)
         assert real_process.poll() is not None, "child was never reaped"
     finally:
@@ -1318,12 +1316,53 @@ def test_child_is_bound_to_a_kill_on_close_job_object():
 
 
 @pytest.mark.parametrize("failing", ["CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject"])
-def test_a_failed_job_object_step_leaves_the_run_unbound_not_failed(failing):
+def test_a_failed_job_object_step_leaves_no_job_handle(failing):
     module = _load_wrapper_module()
     kernel32 = _FakeKernel32(fail_on=failing)
     before = len(module._JOB_HANDLES)
     assert module._bind_child_to_wrapper_lifetime(mock.Mock(_handle=1), kernel32=kernel32) is False
     assert len(module._JOB_HANDLES) == before
+
+
+def test_windows_job_assignment_failure_reaps_the_suspended_child(monkeypatch, capsys):
+    module = _load_wrapper_module()
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    child = mock.Mock()
+    launch = mock.Mock(return_value=child)
+    bind = mock.Mock(return_value=False)
+    held = mock.Mock(side_effect=AssertionError("uncontained launch reached admission"))
+    monkeypatch.setattr(module.subprocess, "Popen", launch)
+    monkeypatch.setattr(module.suite_run_record, "repo_root_for", lambda _: None)
+    monkeypatch.setattr(module, "_bind_child_to_wrapper_lifetime", bind)
+    monkeypatch.setattr(module.suite_mutex, "held", held)
+
+    assert module.main(["--", sys.executable, "-c", "pass"]) == 125
+    assert launch.call_args.kwargs["creationflags"] & 0x4  # CREATE_SUSPENDED
+    bind.assert_called_once_with(child)
+    held.assert_not_called()
+    child.kill.assert_called_once_with()
+    child.wait.assert_called_once()
+    assert "could not assign the child to a Windows Job Object" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows process creation")
+@pytest.mark.deliberate_wall_clock(reason="observe a suspended child held at job assignment")
+def test_windows_child_starts_only_after_job_assignment(tmp_path, monkeypatch):
+    module = _load_wrapper_module()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.chdir(tmp_path)
+    marker = tmp_path / "started"
+    bind = module._bind_child_to_wrapper_lifetime
+
+    def check_suspended(child):
+        with pytest.raises(subprocess.TimeoutExpired):
+            child.wait(timeout=0.5)
+        assert not marker.exists()
+        return bind(child)
+
+    monkeypatch.setattr(module, "_bind_child_to_wrapper_lifetime", check_suspended)
+    assert module.main(["--", sys.executable, "-c", f"open({str(marker)!r}, 'w').close()"]) == 0
+    assert marker.exists()
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX spawn kwargs")
@@ -1342,10 +1381,13 @@ def test_interrupt_path_kills_the_whole_child_tree(monkeypatch):
     process = mock.Mock(pid=5)
     process.poll.return_value = 0
     ps_process = mock.Mock()
-    # The cleanup is closed over main(); an interrupt raised at the lock drives it.
+    # Raise after admission so this exercises cleanup of a running tree.
+    monkeypatch.setattr(module, "_bind_child_to_wrapper_lifetime", lambda _: True)
+    monkeypatch.setattr(module.suite_run_record, "repo_root_for", lambda _: None)
+    monkeypatch.setattr(module.suite_run_reuse, "Tee", mock.Mock(side_effect=KeyboardInterrupt))
     with mock.patch.object(module.subprocess, "Popen", return_value=process), \
          mock.patch.object(module, "psutil", _PsutilWithProcess(module.psutil, ps_process)), \
-         mock.patch.object(module.suite_mutex, "held", side_effect=KeyboardInterrupt()):
+         mock.patch.object(module.suite_mutex, "held"):
         with pytest.raises(KeyboardInterrupt):
             module.main(["--", sys.executable, "-c", "pass"])
     assert killed == [process]
@@ -1492,6 +1534,7 @@ def test_windows_child_gets_its_own_console_process_group(monkeypatch):
     monkeypatch.setattr(module.sys, "platform", "win32")
     monkeypatch.setattr(module.subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200, raising=False)
     assert module._own_tree_popen_kwargs()["creationflags"] & 0x200
+    assert module._own_tree_popen_kwargs()["creationflags"] & 0x4  # CREATE_SUSPENDED
 
 
 def test_collected_count_reads_pytest_and_xdist_announcements(tmp_path):
@@ -1686,3 +1729,84 @@ def test_partial_report_without_a_log_or_failures_says_so(tmp_path):
     log.write_bytes(b"....\n")
     report = module._partial_report(str(log))
     assert "no percentage was printed" in report and "no failure lines were printed" in report
+
+
+@pytest.mark.deliberate_wall_clock(
+    reason="a child that ignores the ceiling is killed on a wall-clock deadline; the survival check is time"
+)
+def test_focused_slot_ceiling_kills_tree(tmp_path):
+    psutil = pytest.importorskip("psutil")
+    settings = tmp_path / "settings"
+    settings.mkdir()
+    env = _base_env(settings)
+    _declare_ceiling(tmp_path, "{}")
+    pids = tmp_path / "pids.txt"
+    script = tmp_path / "ceiling_child.py"
+    script.write_text(
+        """import os, signal, subprocess, sys, time
+
+def spawn(role):
+    return subprocess.Popen(
+        [sys.executable, __file__, sys.argv[1], role],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+role = sys.argv[2]
+for name in ("SIGINT", "SIGTERM", "SIGBREAK"):
+    if hasattr(signal, name):
+        signal.signal(getattr(signal, name), signal.SIG_IGN)
+with open(sys.argv[1], "a") as stream:
+    print(role, os.getpid(), file=stream)
+if role == "root":
+    spawn("parent").wait()
+elif role == "parent":
+    spawn("orphan")
+    sys.exit(0)
+time.sleep(120)
+""",
+        encoding="utf-8",
+    )
+    with subprocess.Popen(
+        [
+            sys.executable, str(_WRAPPER), "--owner-label", "focused-slot",
+            "--collection", "focused-slot", "--max-runtime", "5", "--",
+            sys.executable, str(script), str(pids), "root",
+        ],
+        cwd=tmp_path, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ) as wrapper:
+        try:
+            _, stderr = wrapper.communicate(timeout=30)
+        finally:
+            if wrapper.poll() is None:
+                wrapper.kill()
+            seen = dict(line.split() for line in (
+                pids.read_text(encoding="utf-8").splitlines() if pids.exists() else []
+            ))
+            alive = {}
+            for role, pid in seen.items():
+                try:
+                    child = psutil.Process(int(pid))
+                    if child.status() != psutil.STATUS_ZOMBIE:
+                        alive[role] = pid
+                        if str(script) in child.cmdline():
+                            child.kill()
+                except psutil.NoSuchProcess:
+                    continue
+    assert wrapper.returncode == 124, stderr
+    assert seen.keys() == {"root", "parent", "orphan"}, seen
+    assert not alive, f"owned tree survived the ceiling: {alive}"
+    assert not _lock_dir(settings).exists()
+    wait = _run(["--wait", "--wait-timeout", "5"], env=env, timeout=10)
+    assert wait.returncode == 0, wait.stderr
+
+    record_dir = tmp_path / ".coordinator-local" / "suite-runs" / "focused-slot"
+    outcomes = list(record_dir.glob("timeout-*.json"))
+    assert len(outcomes) == 1, outcomes
+    record = json.loads(outcomes[0].read_text(encoding="utf-8"))
+    assert record["outcome"] == "timeout"
+    assert record["slot"] == str(_lock_dir(settings))
+    assert "focused-slot" in record["slot_owner"]
+    assert record["wrapper_pid"] == wrapper.pid
+    current = json.loads((record_dir / "current.json").read_text(encoding="utf-8"))
+    assert current["log_truncated"] is False

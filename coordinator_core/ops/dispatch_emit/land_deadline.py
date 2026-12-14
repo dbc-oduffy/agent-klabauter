@@ -463,8 +463,7 @@ def leg_receipt(now: Optional[float] = None) -> list:
 
 
 def _overrun(rows: list, exc: LandDeadlineExceeded) -> dict:
-    """The step that spent the budget: the capped step furthest past its cap, else (a leg refused on
-    the shared budget) the leg with the largest wall cost, with no cap to measure a delta against."""
+    """Report a breached step cap or the costliest leg. Scope entry also reports CPU and spawns."""
     over = [r for r in rows if r["over_by_secs"] > 0.0 and r["leg"] not in UNCHARGED_LEGS]
     if over:
         top = max(over, key=lambda r: r["over_by_secs"])
@@ -473,6 +472,9 @@ def _overrun(rows: list, exc: LandDeadlineExceeded) -> dict:
     spent = exc.spent_by
     named = [r for r in rows if r["leg"] == spent]  # a leg name recurs: report the costliest span, not the first
     row = max(named, key=_spend_key) if named else None
+    if spent == SCOPE_LEG and row is not None:
+        return {"step": spent, "cap_secs": None, "measured_secs": _spend_key(row)[0] / 1000.0,
+                "delta_secs": None, "elapsed_secs": row["elapsed_secs"], "spawns": row.get("spawns") or 0}
     return {"step": spent, "cap_secs": None, "measured_secs": None if row is None else row["elapsed_secs"],
             "delta_secs": None}
 
@@ -544,6 +546,9 @@ def _overrun_phrase(overrun: dict) -> str:
         return (f"; step {overrun['step']} ran {overrun['measured_secs']:.2f}s against its "
                 f"{overrun['cap_secs']:.2f}s bound, over by {overrun['delta_secs']:.2f}s")
     measured = overrun["measured_secs"]
+    if overrun["step"] == SCOPE_LEG and measured is not None:
+        return (f"; {SCOPE_LEG} recorded {measured * 1000.0:.1f}ms CPU, "
+                f"{overrun['spawns']} spawns, {overrun['elapsed_secs']:.2f}s elapsed")
     return f"; the budget was spent by {overrun['step']}" + ("" if measured is None else f" ({measured:.2f}s)")
 
 

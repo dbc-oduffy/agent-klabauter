@@ -21,13 +21,13 @@ import calendar
 import json
 import os
 import re
-import signal
 import sys
 import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
 
+from coordinator_core.session_hub_path import HUB_NAME
 from coordinator_core.warm import breadcrumb
 
 HANG_DUMP_THRESHOLD = 8
@@ -65,37 +65,154 @@ _decision_lock = threading.Lock()
 
 def _kill_quietly(proc) -> None:
     try:
-        proc.kill()
+        if proc.is_running():
+            proc.kill()
     except Exception:  # noqa: BLE001 -- gone, or not ours to kill
         pass
 
 
-def exit_server(server_pid: int) -> None:
-    """End the warm server and its whole process tree. Never raises.
+_HEADLESS_COMMAND = ["-P", "-m", "coordinator_core.ops.workflow_fire.headless", "--record"]
+_OWNER_READ_DEADLINE_SECS = 0.1
+_OWNER_RECORD_MAX_BYTES = 256 * 1024
 
-    The descendants are snapshotted first and killed (this process excepted), then the server
-    (a pool worker passes its parent); `os._exit` runs last and only when the caller is the
-    server or one of its descendants, so a worker's parent is signalled before the worker dies.
-    A failed snapshot falls back to the server pid alone. No cleanup runs; the breadcrumb is
-    reclaimed by the next spawn."""
+
+def _verify_headless_records(candidates) -> dict[int, bool]:
+    verdicts = {}
+
+    def read_records() -> None:
+        for child, argv in candidates:
+            path = Path(argv[-1])
+            if not (path.is_absolute() and path.parent.name == "workflow-fires" and path.parent.parent.name == HUB_NAME
+                    and path.suffix == ".json" and re.fullmatch(r"[0-9a-f]{32}", path.stem)):
+                verdicts[child.pid] = False
+                continue
+            try:
+                with path.open("rb") as stream:
+                    payload = stream.read(_OWNER_RECORD_MAX_BYTES + 1)
+                if len(payload) > _OWNER_RECORD_MAX_BYTES:
+                    continue
+                record = json.loads(payload)
+                if (not isinstance(record, dict) or record.get("fire_id") != path.stem
+                        or record.get("executor") != "headless"):
+                    verdicts[child.pid] = False
+                    continue
+                # The launch writes the pending record before publishing the new driver's identity.
+                if record.get("state") == "pending" and all(
+                    key not in record for key in ("pid", "pid_birth", "command")
+                ):
+                    continue
+                birth = record.get("pid_birth")
+                command = record.get("command")
+                verdicts[child.pid] = (
+                    type(record.get("pid")) is int and record["pid"] == child.pid
+                    and type(birth) in (int, float)
+                    and abs(birth - child.create_time()) <= 0.000001
+                    and isinstance(command, list) and command[1:] == argv[1:]
+                    and child.is_running()
+                )
+            except (FileNotFoundError, ValueError):
+                verdicts[child.pid] = False
+            except Exception:  # noqa: BLE001 -- an unreadable identity leaves ownership unresolved
+                continue
+
+    if candidates:
+        # The restart must still work when the fire registry's filesystem is stalled.
+        reader = threading.Thread(target=read_records, name="hang-restart-fire-records", daemon=True)
+        reader.start()
+        reader.join(_OWNER_READ_DEADLINE_SECS)
+    return verdicts.copy()
+
+
+def _pool_victims(children, server):
+    """Select verified pool descendants for watchdog restart and predecessor retirement."""
+    from psutil import AccessDenied
+
+    from coordinator_core.warm.pair_stop import _PARENT_PID_RE, _python_entry_args, _spawn_code, is_pair_role_child
+
+    by_parent = {}
+    candidates = []
+    for child in children:
+        try:
+            if child.is_running():
+                argv = child.cmdline()
+                try:
+                    parent_pid = child.ppid()
+                except AccessDenied:
+                    # Only an executed spawn entry can bind an unreadable parent to this server.
+                    spawn_code = _spawn_code(_python_entry_args(argv))
+                    if str(server.pid) not in _PARENT_PID_RE.findall(spawn_code):
+                        continue
+                    parent_pid = server.pid
+                headless = len(argv) == 6 and argv[1:5] == _HEADLESS_COMMAND
+                if headless:
+                    candidates.append((child, argv))
+                by_parent.setdefault(parent_pid, []).append((child, argv, headless))
+        except Exception:  # noqa: BLE001 -- no live, readable lineage for this branch
+            continue
+
+    headless_owners = _verify_headless_records(candidates)
+    victims = []
+    workers = set()
+    parents = [server]
+    for parent in parents:
+        for child, argv, headless in by_parent.get(parent.pid, ()):
+            try:
+                if not parent.is_running() or child.create_time() < parent.create_time():
+                    continue
+                pair_role = is_pair_role_child(child, parent.pid)
+                if not pair_role or (headless and headless_owners.get(child.pid) is not False):
+                    continue
+                victims.append(child)
+                if parent is server and _spawn_code(_python_entry_args(argv)):
+                    workers.add(child.pid)
+                if parent is not server or child.pid in workers:
+                    parents.append(child)
+            except Exception:  # noqa: BLE001 -- a failed classification affects only this child
+                continue
+    return victims, workers
+
+
+def _is_pool_caller(server_pid: int) -> bool:
+    from coordinator_core.warm import pool_hold
+
+    if pool_hold.ceiling() is None:
+        return False
+    from multiprocessing import parent_process
+
+    parent = parent_process()
+    return parent is not None and parent.pid == server_pid
+
+
+def exit_server(server_pid: int) -> None:
+    """End the warm server and its pool tree. Never raises.
+
+    Only the server and verified pool workers self-exit. Workers missed by the snapshot
+    retain the pool parent watchdog installed by the worker initializer.
+    """
     me = os.getpid()
-    children: list = []
+    server = None
+    victims = []
+    workers = set()
     try:
         import psutil
 
-        children = psutil.Process(server_pid).children(recursive=True)
-    except Exception:  # noqa: BLE001 -- NoSuchProcess / AccessDenied: pid-only kill below
-        children = []
-    in_tree = server_pid == me or any(child.pid == me for child in children)
-    for child in children:
+        server = psutil.Process(server_pid)
+        victims, workers = _pool_victims(server.children(recursive=True), server)
+        if not server.is_running():
+            victims, workers = [], set()
+    except Exception:  # noqa: BLE001 -- a failed snapshot authorizes no descendant kills
+        victims, workers = [], set()
+    for child in reversed(victims):
         if child.pid != me:
+            try:
+                if not server.is_running():
+                    break
+            except Exception:  # noqa: BLE001 -- the server identity can no longer be verified
+                break
             _kill_quietly(child)
-    if server_pid != me:
-        try:
-            os.kill(server_pid, getattr(signal, "SIGKILL", signal.SIGTERM))
-        except OSError:
-            pass
-    if in_tree:
+    if server_pid != me and server is not None:
+        _kill_quietly(server)
+    if server_pid == me or me in workers or _is_pool_caller(server_pid):
         os._exit(0)
 
 

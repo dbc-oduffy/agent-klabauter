@@ -61,6 +61,16 @@ class _ReadBudget:
         self.remaining = remaining
 
     def read(self, path: Path, limit: int) -> bytes:
+        """Bytes of `path` within `limit`. A file that changes during the read is re-read exactly once, then refused."""
+        raw = self._read_once(path, limit)
+        if raw is None:
+            raw = self._read_once(path, limit)
+        if raw is None:
+            raise _Unreadable(f"{path.name} changed during the read")
+        return raw
+
+    def _read_once(self, path: Path, limit: int) -> bytes | None:
+        """The bytes read, or None when the file changed under the read (the byte budget is restored)."""
         if path.resolve(strict=True) != path:
             raise _Unreadable(f"unsafe {path.name} path")
         expected = path.stat()
@@ -77,7 +87,8 @@ class _ReadBudget:
             after = os.fstat(stream.fileno())
         if (len(raw) != before.st_size or not os.path.samestat(before, after)
                 or (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns)):
-            raise _Unreadable(f"{path.name} changed during the read")
+            self.remaining += len(raw)
+            return None
         return raw
 
 
@@ -282,7 +293,7 @@ def _roster(events, fire_id: str) -> list[dict]:
         if counts[key] != starts[key] or not all(key) or row["agent_type"] is None:
             row["reason"] = "headless worker identity, phase or role is incomplete"
         elif completes[key] != starts[key]:
-            row["reason"] = "headless worker completion is unverified"
+            row["reason"] = _COMPLETION_UNVERIFIED
     rows = list(workers.values())
     for (label, phase), count in (starts - counts).items():
         for _ in range(count):
@@ -296,6 +307,40 @@ def _record(items: dict, key: str, value: dict) -> None:
     if key in items and items[key] != value:
         raise _Unreadable("conflicting headless tool attempt records")
     items[key] = value
+
+
+_COMPLETION_UNVERIFIED = "headless worker completion is unverified"
+
+
+def _journal_events(raw: bytes) -> list[dict]:
+    """The journal's events; a trailing line with no newline (a fire still writing) is dropped, never read as complete."""
+    cut = raw.rfind(b"\n")
+    return [_object(line) for line in raw[:cut + 1].splitlines()] if cut >= 0 else []
+
+
+def _codex_partial(raw: bytes) -> dict | None:
+    """Lower-bound usage of an unfinished Codex worker: its completed, error-free example-retrieval-repo calls; None when there are none.
+
+    Unparseable lines (a half-written tail) are skipped. A count above zero proves use; zero proves nothing."""
+    done: dict[str, str] = {}
+    for line in raw.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        item = event.get("item") if isinstance(event, dict) else None
+        if (isinstance(event, dict) and event.get("type") == "item.completed" and isinstance(item, dict)
+                and item.get("type") == "mcp_tool_call" and item.get("server") == "project-rag"
+                and item.get("status") == "completed" and _text(item.get("id"))):
+            result = item.get("result")
+            if isinstance(result, dict) and not (result.get("isError") or result.get("is_error")) and not item.get("error"):
+                done[item["id"]] = _text(item.get("tool")) or ""
+    if not done:
+        return None
+    return dict(rag_calls=len(done), rag_failed=0, rag_errors=0, rag_timeouts=0, rag_refused=0, grep_calls=0,
+                ue_calls=sum(t.startswith("project_engine_") or t == "project_cpp_symbol" for t in done.values()),
+                structural_calls=sum(t in _STRUCTURAL_TOOLS for t in done.values()),
+                final_text=None, partial=True)
 
 
 def _usage(attempts: dict, rag: dict, evidence: list[dict], grep_calls: int, final_text: str | None) -> dict:
@@ -384,6 +429,137 @@ def _codex(events) -> dict:
     return _usage(attempts, rag, evidence, grep_calls, final_text)
 
 
+_ROLLOUT_BYTES = 64 * 1024**2
+_ROLLOUT_RAG_CALL = re.compile(r"tools\.mcp__project[_-]rag__(\w+)\s*\(")
+_ROLLOUT_RAG_NAME = re.compile(r"mcp__project[_-]rag__(\w+)")
+_ROLLOUT_FAILED = ('"iserror":true', '"is_error":true', '"status":"rejected"', '"status":"failed"')
+_ROLLOUT_CALLS = {"function_call": "function_call_output", "custom_tool_call": "custom_tool_call_output"}
+
+
+def _rollout_output_failed(output: object) -> str | None:
+    """The `_failure_kind` of a rollout tool output that records an error, else None."""
+    text = " ".join(str(b.get("text", "")) for b in output if isinstance(b, dict)) if isinstance(output, list) else str(output or "")
+    squeezed = text.lower().replace("\\", "").replace(" ", "")
+    return _failure_kind(text) if any(marker in squeezed for marker in _ROLLOUT_FAILED) else None
+
+
+def _rollout_events(raw: bytes, session_id: str) -> list[dict]:
+    """The rollout's JSONL events; `_Unreadable` unless the first is `session_meta` for `session_id`."""
+    events = [_object(line) for line in raw.splitlines() if line.strip()]
+    meta = events[0].get("payload") if events and events[0].get("type") == "session_meta" else None
+    if not isinstance(meta, dict) or meta.get("id") != session_id:
+        raise _Unreadable("Codex rollout does not open with its own session record")
+    return events
+
+
+def read_codex_rollout(path: Path, session_id: str) -> tuple[dict | None, str | None]:
+    """`(worker row, None)` of one Codex rollout transcript (`rollout-*-<session_id>.jsonl`), else `(None, reason)`.
+
+    Counts the example-retrieval-repo calls the rollout records (`tools.mcp__example_retrieval_repo__*` in an exec call, or an
+    `mcp__example_retrieval_repo__*` function call). A rollout that cannot be read whole is unknown, never zero calls.
+    """
+    try:
+        raw = _ReadBudget(_ROLLOUT_BYTES).read(path.resolve(strict=True), _ROLLOUT_BYTES)
+        events = _rollout_events(raw, session_id)
+        meta = events[0]["payload"]
+        calls: list[tuple[str, str, int, str]] = []
+        outputs: dict[str, str | None] = {}
+        final_text = None
+        for event in events[1:]:
+            payload = event.get("payload")
+            if event.get("type") != "response_item" or not isinstance(payload, dict):
+                continue
+            kind, call_id = payload.get("type"), _text(payload.get("call_id")) or ""
+            if kind in _ROLLOUT_CALLS:
+                tools = ([m.group(1) for m in _ROLLOUT_RAG_CALL.finditer(str(payload.get("input") or ""))]
+                         if kind == "custom_tool_call" else
+                         [m.group(1) for m in [_ROLLOUT_RAG_NAME.fullmatch(str(payload.get("name") or ""))] if m])
+                calls.append((kind, call_id, len(calls), "\0".join(tools)))
+            elif kind in _ROLLOUT_CALLS.values() and call_id:
+                outputs[call_id] = _rollout_output_failed(payload.get("output"))
+            elif kind == "message" and payload.get("role") == "assistant" and isinstance(payload.get("content"), list):
+                final_text = "\n".join(b["text"] for b in payload["content"] if isinstance(b, dict)
+                                       and isinstance(b.get("text"), str)) or final_text
+    except (OSError, _Unreadable) as exc:
+        return None, f"Codex rollout unreadable: {exc}"
+    attempts, rag = {}, {}
+    for kind, call_id, ordinal, joined in calls:
+        key = call_id or f"call-{ordinal}"
+        tools = joined.split("\0") if joined else []
+        if not tools:
+            attempts[key] = kind
+        for index, tool in enumerate(tools):
+            attempts[f"{key}#{index}"] = kind
+            rag[f"{key}#{index}"] = (tool, {}, outputs.get(call_id))
+    source = meta.get("source")
+    spawn = ((source.get("subagent") or {}).get("thread_spawn") or {}) if isinstance(source, dict) else {}
+    row = dict(
+        agent_id=session_id, request_id=None, phase=None,
+        label=_text(spawn.get("agent_nickname")) or _text(meta.get("agent_nickname")) or "codex",
+        agent_type=_text(spawn.get("agent_role")), **_usage(attempts, rag, [], 0, final_text),
+    )
+    return row, None
+
+
+def _claude_events(raw: bytes) -> list[dict]:
+    """A Claude worker's events: a stream-json file (one event per line), or one JSON document (an event list or one envelope)."""
+    try:
+        whole = json.loads(raw)
+    except (ValueError, RecursionError):
+        return list(_events(raw))
+    if isinstance(whole, dict):
+        return [whole]
+    if isinstance(whole, list) and all(isinstance(event, dict) for event in whole):
+        return whole
+    raise _Unreadable("malformed Claude transcript")
+
+
+def _claude(events: list[dict]) -> dict:
+    """Usage of one Claude headless worker from its `assistant` tool_use and `user` tool_result events.
+
+    A transcript with no assistant event (a bare `result` envelope) or no closing `result` event, or a tool_use with no
+    tool_result, is unknown, never zero calls."""
+    calls: dict[str, tuple[str, dict]] = {}
+    outputs: dict[str, str | None] = {}
+    final_text = None
+    closed = seen_assistant = False
+    for event in events:
+        kind = _text(event.get("type"))
+        message = event.get("message")
+        content = message.get("content") if isinstance(message, dict) else None
+        if kind == "result":
+            closed = True
+            final_text = _text(event.get("result")) or final_text
+        elif kind == "assistant" and isinstance(content, list):
+            seen_assistant = True
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_use":
+                    key, name = _text(block.get("id")), _text(block.get("name"))
+                    if not key or not name or not isinstance(block.get("input") or {}, dict):
+                        raise _Unreadable("malformed Claude tool_use")
+                    calls.setdefault(key, (name, block.get("input") or {}))
+        elif kind == "user" and isinstance(content, list):
+            for block in content:
+                if isinstance(block, dict) and block.get("type") == "tool_result" and _text(block.get("tool_use_id")):
+                    outputs[block["tool_use_id"]] = _failure_kind(block.get("content")) if block.get("is_error") else None
+    if not seen_assistant:
+        raise _Unreadable("Claude headless transcript carries no assistant tool records")
+    if not closed or calls.keys() - outputs.keys():
+        raise _Unreadable("Claude tool or result completion is unverified")
+    attempts = {key: name for key, (name, _) in calls.items()}
+    rag, evidence = {}, []
+    for key, (name, arguments) in calls.items():
+        failure = outputs[key]
+        match = _ROLLOUT_RAG_NAME.fullmatch(name)
+        if failure is None:
+            evidence.append({"tool": match[1] if match else name, "arguments": arguments})
+        if match:
+            rag[key] = (match[1], arguments, failure)
+    grep_calls = sum(_is_grep_call("Bash", _text(arguments.get("command")))
+                     for name, arguments in calls.values() if name == "Bash")
+    return _usage(attempts, rag, evidence, grep_calls, final_text)
+
+
 def _vibe(events) -> dict:
     attempts, rag = {}, {}
     evidence = []
@@ -446,13 +622,76 @@ def _vibe(events) -> dict:
     return _usage(attempts, rag, evidence, grep_calls, final_text)
 
 
+def _private_gitdir_checkout(git_dir: Path) -> Path | None:
+    """Checkout named by a linked-worktree private git dir, else None.
+
+    A private git dir is a directory that holds `HEAD` or `commondir` and a `gitdir` file
+    whose target is `<checkout>/.git`. A directory that merely contains `gitdir` is not one.
+    """
+    if not git_dir.is_dir():
+        return None
+    if not (git_dir / "HEAD").is_file() and not (git_dir / "commondir").is_file():
+        return None
+    marker = git_dir / "gitdir"
+    if not marker.is_file():
+        return None
+    try:
+        text = marker.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    if not text:
+        return None
+    pointed = Path(text)
+    if not pointed.is_absolute():
+        pointed = git_dir / pointed
+    try:
+        pointed = pointed.resolve(strict=True)
+    except OSError:
+        return None
+    if pointed.name != ".git":
+        return None
+    return pointed.parent
+
+
+def checkout_root(path: str | Path) -> Path:
+    """The checkout root for `path`.
+
+    `path` may be the checkout, a `.git` gitfile or directory (the Git common dir the
+    dispatcher passes for a `common_dir`-scoped op), or a linked worktree's private git dir.
+    Session records live under the checkout, never under the git dir. A missing path raises
+    `FileNotFoundError`.
+    """
+    resolved = Path(path).resolve(strict=True)
+    if resolved.name == ".git":
+        return resolved.parent
+    pointed = _private_gitdir_checkout(resolved)
+    return pointed if pointed is not None else resolved
+
+
+def checkout_text(path: str | Path) -> str:
+    """`path` as text for repo-relative reads. A checkout keeps the caller's string; a git dir becomes its checkout."""
+    given = Path(path)
+    try:
+        found = checkout_root(given)
+    except OSError:
+        return str(given)
+    try:
+        if found == given.resolve():
+            return str(given)
+    except OSError:
+        pass
+    return str(found)
+
+
 def read_headless_evidence(repo_root: str | Path, run_id: str, *, expected_fire: str | None = None) -> HeadlessEvidence:
-    """Return the bounded roster and explicit unknowns for an exact run ID."""
+    """Return the bounded roster and explicit unknowns for an exact run ID.
+
+    `repo_root` may be the checkout root or its Git common dir; session records live under the checkout root."""
     if not run_id:
         return HeadlessEvidence(reason="run_id is required")
     fire_id = backend = None
     try:
-        repo = Path(repo_root).resolve(strict=True)
+        repo = checkout_root(repo_root)
         registry = repo / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
         if registry.resolve(strict=True) != registry:
             raise _Unreadable("unsafe headless fire registry path")
@@ -460,15 +699,28 @@ def read_headless_evidence(repo_root: str | Path, run_id: str, *, expected_fire:
         backend = _text(record.get("backend"))
         directory = registry / "headless" / fire_id
         artifact_dir = _text(record.get("artifact_dir"))
+        if artifact_dir is None and record.get("executor") != "headless":
+            raise _Unreadable(
+                "headless artifact path does not match its fire: the fire record names no headless artifact_dir "
+                "(a native driver fire; its workers run in the driver's own Claude session, which the record does not name)")
         if (artifact_dir is None or Path(artifact_dir) != directory
                 or directory.resolve(strict=True) != directory
                 or record.get("fire_id", fire_id) != fire_id):
             raise _Unreadable("headless artifact path does not match its fire")
         budget = _ReadBudget(_FIRE_BYTES)
-        rows = _roster(_events(budget.read(directory / "journal.jsonl", _FILE_BYTES)), fire_id)
+        rows = _roster(_journal_events(budget.read(directory / "journal.jsonl", _FILE_BYTES)), fire_id)
         if not rows:
             raise _Unreadable("headless journal contains no worker requests or starts")
         for row in rows:
+            if row.get("reason") == _COMPLETION_UNVERIFIED and backend == "codex":
+                try:
+                    partial = _codex_partial(budget.read(directory / "agents" / row["request_id"] / "stdout.jsonl", _FILE_BYTES))
+                except (OSError, _Unreadable):
+                    partial = None
+                if partial is not None:
+                    row.pop("reason")
+                    row.update(partial)
+                continue
             if "reason" in row:
                 continue
             path = directory / "agents" / row["request_id"] / "stdout.jsonl"
@@ -477,6 +729,8 @@ def read_headless_evidence(repo_root: str | Path, run_id: str, *, expected_fire:
                     row.update(_vibe(_events(budget.read(path, _FILE_BYTES))))
                 elif backend == "codex":
                     row.update(_codex(_events(budget.read(path, _FILE_BYTES))))
+                elif backend == "claude":
+                    row.update(_claude(_claude_events(budget.read(path, _FILE_BYTES))))
                 else:
                     row["reason"] = "unsupported headless transcript backend"
             except FileNotFoundError:

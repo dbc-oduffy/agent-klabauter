@@ -1,14 +1,24 @@
 """
-coordinator_core.testing.suite_mutex — machine-wide, cross-repo test-suite mutex.
+coordinator_core.testing.suite_mutex — per-resource test-suite locks plus a legacy global lock.
 
-Purpose: serialize full/fast test-suite invocations to ONE at a time across
-every repo and every concurrent Claude session on the box. This is layer 6 of
-the DR-088 test-breadth ladder: even a fully authorized Tier-U run must not
-overlap another one. The harm is not politeness or wall-clock — concurrent
-suite runs against shared trees produce *untrustworthy* output: mid-edit reads
+Purpose: exclude two test-suite invocations that touch the SAME named resource
+(a shared native-backed store, a shared tree), while suites on different
+resources run side by side. This is layer 6 of the DR-088 test-breadth ladder.
+The harm of overlap is not politeness or wall-clock — concurrent suite runs
+against a shared resource produce *untrustworthy* output: mid-edit reads
 raise fake assertion failures against constants HEAD already defines
 correctly, and a test opening a large native-backed store while another
 session holds its write lock aborts the pytest process outright.
+
+Two lock kinds share one primitive:
+  - Per-resource: ``lock_path(resource)`` is
+    ``<settings-home>/test-suite-mutex.d/<sha1(resource)[:16]>.lock``. Two
+    different resources are held together; the same resource excludes.
+    ``acquire_resource`` takes one.
+  - Legacy global: ``lock_path()`` is ``<settings-home>/test-suite-mutex.lock``,
+    kept for existing callers. A live legacy holder blocks every resource
+    (``acquire_resource`` refuses while it lasts). ``holders()`` lists every
+    live holder of both kinds.
 
 Design (mirrors the atomic-mkdir shape formerly used by
 ``coordinator_core/ops/ceremony/ceremony_lock.py`` — cite, not import; that
@@ -58,9 +68,10 @@ Staleness has independent signals; any one alone marks the lock stale:
      alive. A holder shown alive is never reclaimed on age alone.
 
 Negative-spec — what this lock is NOT:
-    - NOT a per-repo lock. It is deliberately machine-global; two different
-      repos' suites contend for the same lock because they contend for the
-      same CPU, disk, and shared native-backed stores.
+    - NOT a machine-wide one-at-a-time gate any more: only the legacy
+      ``lock_path()`` lock (no resource) keeps that meaning. Per-resource locks
+      exclude only suites naming the same resource; CPU and memory headroom is
+      admission's job, not this module's.
     - NOT a general-purpose task lock. Do not reuse it to serialize
       ceremonies, commits, pipeline writes, or embedding jobs — a
       long-running unrelated holder would block the very test runs this
@@ -98,6 +109,7 @@ as "the suite mutex is held".
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -146,6 +158,9 @@ _CREATE_TIME_SLACK_SECS: float = 5.0
 _META_GRACE_SECS: float = 30.0
 
 _LOCK_DIRNAME = "test-suite-mutex.lock"
+_RESOURCE_DIRNAME = "test-suite-mutex.d"
+_RESOURCE_LOCK_SUFFIX = ".lock"
+_RESOURCE_KEY_LEN = 16
 _META_FILENAME = "meta.json"
 
 # DR-088 layer 6 take-side wait bound, shared by every real acquirer in this
@@ -215,13 +230,19 @@ def timeout_refusal(wait_secs: float) -> str:
     )
 
 
-def lock_path() -> Path:
-    """Return the machine-wide lock directory path under the settings home.
+def lock_path(resource: Optional[str] = None) -> Path:
+    """Return the lock directory path under the settings home.
 
-    Resolved fresh on every call (never cached at import time) so a test or a
-    caller that repoints ``COORDINATOR_SETTINGS_HOME`` is honoured.
+    With no ``resource`` this is the legacy machine-wide lock directory. With a
+    ``resource`` name it is ``<settings-home>/test-suite-mutex.d/<sha1(resource)[:16]>.lock``,
+    one lock per named resource. Resolved fresh on every call (never cached at
+    import time) so a test or a caller that repoints ``COORDINATOR_SETTINGS_HOME``
+    is honoured.
     """
-    return settings_home() / _LOCK_DIRNAME
+    if resource is None:
+        return settings_home() / _LOCK_DIRNAME
+    digest = hashlib.sha1(resource.encode("utf-8")).hexdigest()[:_RESOURCE_KEY_LEN]
+    return settings_home() / _RESOURCE_DIRNAME / (digest + _RESOURCE_LOCK_SUFFIX)
 
 
 def _now_iso() -> str:
@@ -494,6 +515,62 @@ def holder(*, path: Optional[Path] = None) -> Optional[dict]:
     except Exception as exc:
         _LOG.warning("suite_mutex: holder() swallowed an unexpected error: %s", exc)
         return None
+
+
+def holders() -> list:
+    """List every live holder: each per-resource lock plus the legacy lock.
+
+    Each entry is the ``holder()`` dict plus ``"resource_key"`` (the lock's
+    16-hex directory stem, ``None`` for the legacy lock) and ``"legacy"``
+    (True only for the legacy machine-wide lock). Stale locks are reclaimed
+    by the per-lock ``holder()`` read. Never raises.
+    """
+    found: list = []
+    try:
+        legacy = holder(path=lock_path())
+        if legacy is not None:
+            found.append({**legacy, "resource_key": None, "legacy": True})
+        rdir = lock_path("").parent
+        if rdir.is_dir():
+            for entry in sorted(rdir.iterdir()):
+                if not entry.name.endswith(_RESOURCE_LOCK_SUFFIX) or not entry.is_dir():
+                    continue
+                current = holder(path=entry)
+                if current is not None:
+                    found.append(
+                        {**current, "resource_key": entry.name[: -len(_RESOURCE_LOCK_SUFFIX)], "legacy": False}
+                    )
+    except Exception as exc:
+        _LOG.warning("suite_mutex: holders() swallowed an unexpected error: %s", exc)
+    return found
+
+
+def legacy_blocker() -> Optional[dict]:
+    """Return the live legacy machine-wide holder, which blocks every resource, else None."""
+    return holder(path=lock_path())
+
+
+def acquire_resource(resource: str, owner: str, cmd: str, timeout: float = 0.0, *,
+                     pid: Optional[int] = None) -> bool:
+    """Acquire the per-resource lock for ``resource``; refused while a legacy holder is live.
+
+    A live legacy holder (another owner's) blocks every resource: the call
+    polls up to ``timeout`` seconds and returns False if it persists. A legacy
+    lock held by ``owner`` itself does not block. Otherwise this is ``acquire``
+    on ``lock_path(resource)``; a False return means held, never an exception.
+    """
+    deadline = time.monotonic() + max(0.0, timeout)
+    interval = _POLL_INITIAL_SECS
+    while True:
+        blocker = legacy_blocker()
+        if blocker is None or blocker["owner"] == owner:
+            remaining = max(0.0, deadline - time.monotonic())
+            return acquire(owner, cmd, remaining, pid=pid, path=lock_path(resource))
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(interval, remaining))
+        interval = min(interval * _POLL_BACKOFF, _POLL_MAX_SECS)
 
 
 def _try_mkdir(path: Path) -> bool:

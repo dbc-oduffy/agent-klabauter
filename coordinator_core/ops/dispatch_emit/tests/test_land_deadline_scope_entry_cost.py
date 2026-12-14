@@ -38,6 +38,34 @@ def test_work_before_the_first_check_is_charged_to_scope_entry():
     assert _leg(costs, "land_run.next")["process_time_ms"] < entry["process_time_ms"]
 
 
+def test_scope_entry_refusal_reports_cpu_and_spawns_separately_from_elapsed_time(monkeypatch):
+    import pytest
+
+    wall, cpu, child = 0.0, 0.0, 0.0
+    monkeypatch.setattr(land_deadline, "_now", lambda: wall)
+    monkeypatch.setattr(land_deadline, "_cpu", lambda: cpu)
+    monkeypatch.setattr(land_deadline, "_child_cpu", lambda: child)
+
+    with land_deadline.scope(budget_secs=1.0):
+        wall, cpu, child = 0.9, 0.02, 0.01
+        land_deadline.check("land_run.dispatch")
+        assert _leg(land_deadline.leg_costs(), "land_run.dispatch")["spawns"] == 0
+
+    wall, cpu, child = 0.0, 0.0, 0.0
+    with land_deadline.scope(budget_secs=1.0):
+        wall, cpu, child = 2.0, 0.02, 0.01
+        with pytest.raises(land_deadline.LandDeadlineExceeded) as caught:
+            land_deadline.check("land_run.dispatch")
+
+    reply = land_deadline.halt_reply(caught.value)
+    assert reply["refused"] == land_deadline.REFUSED
+    assert reply["leg"] == "land_run.dispatch"
+    assert reply["overrun"]["measured_secs"] == pytest.approx(0.03)
+    assert reply["overrun"]["elapsed_secs"] == 2.0
+    assert "30.0ms CPU, 0 spawns, 2.00s elapsed" in reply["error"]
+    assert "budget was spent by" not in reply["error"]
+
+
 def test_a_mark_moves_the_following_span_into_its_own_leg_and_keeps_the_cost():
     with land_deadline.scope(budget_secs=None):
         land_deadline.mark("stage.a")
