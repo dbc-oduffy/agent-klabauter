@@ -335,6 +335,21 @@ def ruling_refusal_detail(
     )
 
 
+_FLAG_ONLY_DEFECT_KINDS = frozenset({"authority_laundering"})
+
+
+def _flag_only_refusal(reply: dict) -> bool:
+    """True when the refusal rests only on `authority_laundering` citation defects.
+
+    trap: clears are per-sentence hash, so each halt-fix rewording re-tripped the same defect and looped a run
+    (4c1bbc, four halts, three APM does_not_rewrite rulings; example-game-repo PM 2026-12-14 15:10Z ordered blocks removed).
+    """
+    if reply.get("deferred") or reply.get("contradicted") or reply.get("unnamed_deferrals"):
+        return False
+    defects = [d for d in (reply.get("citation_defects") or []) if isinstance(d, dict)]
+    return bool(defects) and all(d.get("kind") in _FLAG_ONLY_DEFECT_KINDS for d in defects)
+
+
 def _ruling_refusal_parts(
     repo_root: Path, text: str, *, sizing: str | None, run_id: str | None, source_path: str | None,
     source_text: str | None, row_id: str | None, source: str,
@@ -349,6 +364,11 @@ def _ruling_refusal_parts(
         logging.getLogger(__name__).warning("PM-ruling gate could not run: fail-open", exc_info=True)
         return None, []
     if reply.get("verdict") != "refuse":
+        return None, []
+    if _flag_only_refusal(reply):
+        import logging
+
+        logging.getLogger(__name__).warning("PM-ruling gate flag (not a halt): %s", reply.get("message", ""))
         return None, []
     kinds = ", ".join(dict.fromkeys(
         str(d.get("kind")) for d in (reply.get("citation_defects") or []) if isinstance(d, dict)

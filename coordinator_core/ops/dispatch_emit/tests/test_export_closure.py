@@ -212,6 +212,50 @@ def test_source_relative_enumeration_leaves_the_closure_unproven(repo: Path) -> 
     assert c.paths is None and "pkg/walker.py" in c.note and c.seeds == ("pkg/tests/test_walk.py",)
 
 
+BLENDER_SHAPE = (
+    "import os\nfrom pathlib import Path\n"
+    "REPO_ROOT = Path(__file__).resolve().parents[2]\n"
+    "def scan():\n    base = Path(os.environ['X']) / 'X'\n    return [p for p in base.iterdir()]\n"
+)
+
+
+def _walk_closure(repo: Path, src: str) -> "ec.Closure":
+    _write(repo, "pkg/walker.py", src)
+    _write(repo, "pkg/tests/test_walk.py", "from pkg import walker\n")
+    _commit(repo, "walk")
+    return ec.test_closure(repo, [], ["pytest", "pkg/tests/test_walk.py"])
+
+
+def test_enumeration_rooted_at_an_env_path_beside_a_file_walk_is_proven(repo: Path) -> None:
+    c = _walk_closure(repo, BLENDER_SHAPE)
+    assert c.paths is not None and "pkg/walker.py" in c.paths and c.note == ""
+
+
+@pytest.mark.parametrize(
+    "src",
+    [
+        "from pathlib import Path\nROOT = Path(__file__).parent\nB = ROOT / 'x'\nL = list(B.glob('*'))\n",
+        "from pathlib import Path\ndef scan(d):\n    return d.glob('*')\nscan(Path(__file__).parent)\n",
+        "from pathlib import Path\nclass H:\n    def __init__(self):\n        self.root = Path(__file__).parent\n"
+        "    def go(self):\n        return list(self.root.iterdir())\n",
+        "import os\nfrom pathlib import Path\ndef scan(d):\n    return os.listdir(d)\nscan(Path(__file__).parent)\n",
+        "import os\nfor r, d, f in os.walk(os.path.dirname(__file__)):\n    pass\n",
+        "from pathlib import Path\ndef root():\n    return Path(__file__).parent\nL = list(root().glob('*'))\n",
+        "from pathlib import Path\nL = list(Path(__file__).parent.glob('*')\n",
+    ],
+)
+def test_enumeration_rooted_at_file_through_a_name_param_attribute_or_syntax_error_stays_unproven(
+    repo: Path, src: str
+) -> None:
+    c = _walk_closure(repo, src)
+    assert c.paths is None and "pkg/walker.py" in c.note
+
+
+def test_file_walk_without_any_enumeration_stays_proven(repo: Path) -> None:
+    c = _walk_closure(repo, "from pathlib import Path\nROOT = Path(__file__).parent\n")
+    assert c.paths is not None and c.note == ""
+
+
 def test_unreferenced_tracked_data_under_a_closure_package_rides_the_closure(repo: Path) -> None:
     _write(repo, "pkg/templates/unnamed.tmpl", "t")
     _write(repo, "pkg/notes.json", "{}")

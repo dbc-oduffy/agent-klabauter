@@ -300,12 +300,88 @@ def test_one_huge_first_entry_does_not_starve_the_entries_behind_it(tmp_path, mo
         assert (root / "scratch" / "a00-huge").exists()
 
 
-def test_a_cut_entry_is_passed_by_the_cursor_not_retried_forever(tmp_path, monkeypatch):
+def test_a_cut_entry_is_passed_by_the_cursor_and_queued_for_a_resume(tmp_path, monkeypatch):
     _huge_first_fixture(tmp_path, stale=2)
     _huge_walk_is_slow(monkeypatch)
     _default_call(tmp_path, False)
-    cursor = json.loads((tmp_path / "scratch" / ".scratch-hygiene-cursor").read_text(encoding="utf-8"))["after"]
-    assert cursor == str(tmp_path / "scratch" / "b01-stale")
+    state = json.loads((tmp_path / "scratch" / ".scratch-hygiene-cursor").read_text(encoding="utf-8"))
+    assert state["after"] == str(tmp_path / "scratch" / "b01-stale")
+    assert state["retry"] == {str(tmp_path / "scratch" / "a00-huge"): 1}
+
+
+def _cursor_state(root):
+    return json.loads((root / "scratch" / ".scratch-hygiene-cursor").read_text(encoding="utf-8"))
+
+
+def test_an_explicit_zero_budget_still_moves_the_cursor_one_entry_per_call(tmp_path):
+    for apply in (False, True):
+        root = tmp_path / str(apply)
+        root.mkdir()
+        _fixture(root, kept=0, old=4)
+        visited = []
+        for _ in range(4):
+            out = op.run_hygiene({"repo_root": str(root), "cadence": "distill", "apply": apply, "budget_secs": 0})
+            visited.append(os.path.basename(_cursor_state(root)["after"]))
+            assert out["walk"]["walked"] == 1
+        assert visited == [f"b{i:02d}-old" for i in range(4)]
+        assert len(list((root / "scratch").glob("b*-old"))) == 4
+
+
+def _walk_needing_a_long_allowance(monkeypatch, floor=0.15):
+    """a00-huge's walk completes only when its limit is at least ``floor`` seconds away."""
+    real = plan_module._walk
+
+    def walk(top, cutoff, deadline=None):
+        if os.path.basename(top) == "a00-huge" and deadline is not None and deadline - time.monotonic() < floor:
+            w = plan_module._Walk()
+            w.out_of_time = True
+            return w
+        return real(top, cutoff, deadline)
+
+    monkeypatch.setattr(plan_module, "_walk", walk)
+
+
+def test_a_tombstoned_over_allowance_entry_is_resumed_until_it_is_reclaimed(tmp_path, monkeypatch):
+    _old_tree(tmp_path, "a00-huge", files=1)
+    _old_tree(tmp_path, "b00-old", files=1)
+    _walk_needing_a_long_allowance(monkeypatch)
+    huge = tmp_path / "scratch" / "a00-huge"
+    calls = 0
+    while huge.exists() and calls < 8:
+        op.run_hygiene({"repo_root": str(tmp_path), "cadence": "distill", "apply": True, "budget_secs": 0.1})
+        calls += 1
+        if huge.exists():
+            assert _cursor_state(tmp_path)["retry"] == {str(huge): calls}
+    assert not huge.exists()
+    assert calls == 3
+    assert _cursor_state(tmp_path)["retry"] == {}
+
+
+def test_a_dry_run_resumes_a_tombstone_without_deleting_it(tmp_path, monkeypatch):
+    _old_tree(tmp_path, "a00-huge", files=1)
+    _walk_needing_a_long_allowance(monkeypatch)
+    huge = tmp_path / "scratch" / "a00-huge"
+    actions = []
+    for _ in range(3):
+        out = op.run_hygiene({"repo_root": str(tmp_path), "cadence": "distill", "apply": False, "budget_secs": 0.1})
+        actions.append(_purge(out)["scratch/a00-huge"]["action"])
+    assert actions == ["skipped-budget", "skipped-budget", "would-delete"]
+    assert huge.exists() and _cursor_state(tmp_path)["retry"] == {}
+
+
+def test_a_resumed_entry_is_still_gated_and_a_gone_one_leaves_the_queue(tmp_path, monkeypatch):
+    _old_tree(tmp_path, "a00-huge", files=1)
+    _old_tree(tmp_path, "b00-old", files=1)
+    huge = tmp_path / "scratch" / "a00-huge"
+    (tmp_path / "scratch" / ".scratch-hygiene-cursor").write_text(
+        json.dumps({"retry": {str(huge): 1, str(tmp_path / "scratch" / "gone"): 2}}), encoding="utf-8"
+    )
+    young = time.time()
+    os.utime(huge, (young, young))
+    out = op.run_hygiene({"repo_root": str(tmp_path), "cadence": "distill", "apply": True, "budget_secs": 30})
+    assert _purge(out)["scratch/a00-huge"]["action"] == "skipped-young"
+    assert huge.exists()
+    assert _cursor_state(tmp_path)["retry"] == {}
 
 
 def test_an_entry_past_the_shared_deadline_is_still_budget_exhausted(tmp_path):

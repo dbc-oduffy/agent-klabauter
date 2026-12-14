@@ -26,7 +26,6 @@ from coordinator_core.ops.fleet.scratch_hygiene_plan import (
     _Context,
     classify_entry,
     ordered_candidate_scan,
-    plan_purge,
 )
 from coordinator_core.ops.fleet.scratch_hygiene_records import contract_exit, summary_record
 
@@ -41,6 +40,15 @@ DEFAULT_BUDGET_SECS = 0.4
 #: The share of a call's budget one entry's walk may spend, so one many-file directory
 #: leaves the rest of the budget to the entries behind it.
 ENTRY_ALLOWANCE_SHARE = 0.5
+
+
+#: An over-allowance entry is resumed once per call, exempt from the shared deadline, with its own
+#: allowance doubled per earlier cut up to this many seconds, so a walk longer than one call's
+#: budget still completes within a bounded number of calls.
+RETRY_ALLOWANCE_CAP_SECS = 60.0
+
+#: Most over-allowance entries the cursor file remembers; the oldest cut are dropped first.
+MAX_RETRY = 256
 
 
 def _bad(message: str) -> dict[str, Any]:
@@ -68,13 +76,29 @@ def _read_cursor(repo_root: Path) -> tuple[str | None, bool | None]:
     return (value if isinstance(value, str) and value else None), (is_dir if isinstance(is_dir, bool) else None)
 
 
-def _write_cursor(repo_root: Path, entry: str, is_dir: bool) -> None:
+def _read_retry(repo_root: Path) -> dict[str, int]:
+    """The over-allowance entries awaiting a resume, path to cut count, oldest cut first; ``{}`` when unrecorded."""
+    try:
+        raw = json.loads(_cursor_path(repo_root).read_text(encoding="utf-8")).get("retry")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: v for k, v in raw.items() if isinstance(k, str) and isinstance(v, int) and not isinstance(v, bool) and v > 0}
+
+
+def _write_cursor(repo_root: Path, entry: str | None, is_dir: bool | None, retry: dict[str, int]) -> None:
     """Temp file plus ``os.replace``: a concurrent reader sees an old or a new cursor, never a torn one.
     A missing scratch dir or a failed write leaves the cursor as it was."""
     target = _cursor_path(repo_root)
     tmp = target.with_name(f"{CURSOR_NAME}.{os.getpid()}.tmp")
+    state: dict[str, Any] = {"retry": dict(list(retry.items())[-MAX_RETRY:])}
+    if entry is not None:
+        state["after"] = entry
+        if is_dir is not None:
+            state["dir"] = is_dir
     try:
-        tmp.write_text(json.dumps({"after": entry, "dir": is_dir}), encoding="utf-8")
+        tmp.write_text(json.dumps(state), encoding="utf-8")
         os.replace(tmp, target)
     except OSError:
         try:
@@ -85,7 +109,7 @@ def _write_cursor(repo_root: Path, entry: str, is_dir: bool) -> None:
 
 def _deferred(rec: dict[str, Any]) -> bool:
     """True when the shared budget ran out before the entry was walked. An entry cut by its own
-    allowance was walked, so the cursor moves past it."""
+    allowance was walked, so the cursor moves past it and the entry is queued for a resume."""
     return rec["action"] == "skipped-budget" and rec.get("reason") != ENTRY_OVER_ALLOWANCE
 
 
@@ -130,9 +154,8 @@ def run_hygiene(params: dict) -> dict[str, Any]:
     budget = _number(params.get("budget_secs", DEFAULT_BUDGET_SECS))
     if budget is None:
         return _bad("budget_secs must be a non-negative number")
-    # A call with no explicit budget always gates its first entry, so the cursor moves every call.
+    # Every call, budget_secs given or not, gates its first entry, so the cursor moves every call.
     # That entry is exempt from the shared deadline only; its own allowance still cuts it.
-    guarantee = "budget_secs" not in params
     allowance = budget * ENTRY_ALLOWANCE_SHARE
 
     records: list[dict[str, Any]] = []
@@ -140,57 +163,65 @@ def run_hygiene(params: dict) -> dict[str, Any]:
     walk: dict[str, int] | None = None
     ctx = _Context()
     if not nag_only:
-        scan = ordered_candidate_scan(repo_root, *_read_cursor(repo_root))
-        candidates = [p for p, _d in scan]
+        after, after_dir = _read_cursor(repo_root)
+        scan = ordered_candidate_scan(repo_root, after, after_dir)
         is_dir = dict(scan)
+        # An over-allowance entry still on disk is resumed once per call, right behind the cursor's
+        # own first entry, so a resume never starves the cursor.
+        retry = {p: n for p, n in _read_retry(repo_root).items() if p in is_dir}
+        resume = next(iter(retry), None) if allowance > 0 else None
+        rest = [p for p, _d in scan if p != resume]
+        candidates = rest[:1] + ([resume] if resume else []) + rest[1:]
         ctx.prime(repo_root)
     # invariant: armed after the listing and ctx.prime, so one-time setup never spends an entry's budget.
     deadline = time.monotonic() + budget
-    if not nag_only and not apply:
-        records = plan_purge(
-            repo_root,
-            quiescence_hours=quiescence,
-            verify_copy=verify_copy,
-            deadline=deadline,
-            candidates=candidates,
-            first_unbounded=guarantee,
-            entry_allowance=allowance,
-            ctx=ctx,
-        )
-        walk = _walk_counts(records)
-        last = next((c for c, r in zip(reversed(candidates), reversed(records)) if not _deferred(r)), None)
-        if last is not None:
-            _write_cursor(repo_root, last, is_dir[last])
-    elif not nag_only:
-        # Gate and delete one entry at a time, so each entry is walked once and a budget
+    if not nag_only:
+        # Gate (and, on apply, delete) one entry at a time, so each entry is walked once and a budget
         # that runs out mid-pass has still freed what it gated.
         eligible = deleted = 0
         last_walked: str | None = None
         gated: list[dict[str, Any]] = []
         for i, entry in enumerate(candidates):
+            resumed = entry == resume
+            own = allowance
+            if resumed:
+                own = min(allowance * 2 ** min(retry[entry], 16), max(RETRY_ALLOWANCE_CAP_SECS, allowance))
             rec = classify_entry(
                 entry,
                 repo_root=repo_root,
                 quiescence_hours=quiescence,
                 verify_copy=verify_copy,
-                deadline=None if guarantee and i == 0 else deadline,
-                entry_allowance=allowance,
+                deadline=None if i == 0 or resumed else deadline,
+                entry_allowance=own,
                 _ctx=ctx,
             )
             gated.append(rec)
-            out = apply_purge(repo_root, [rec], recheck=lambda _entry, _rec=rec: _rec)
-            records.extend(out)
-            if not _deferred(rec):
+            if apply:
+                out = apply_purge(repo_root, [rec], recheck=lambda _entry, _rec=rec: _rec)
+                records.extend(out)
+            else:
+                out = [rec]
+                records.append(rec)
+            if rec["action"] == "skipped-budget" and rec.get("reason") == ENTRY_OVER_ALLOWANCE:
+                retry[entry] = retry.pop(entry, 0) + 1
+            elif not _deferred(rec):
+                retry.pop(entry, None)
+            if not _deferred(rec) and not resumed:
                 last_walked = entry
             if rec["action"] == "would-delete":
                 eligible += 1
                 deleted += out[0]["action"] == "deleted"
-        applied = True
-        if last_walked is not None:
-            _write_cursor(repo_root, last_walked, is_dir[last_walked])
+        applied = apply
+        _write_cursor(
+            repo_root,
+            last_walked if last_walked is not None else after,
+            is_dir[last_walked] if last_walked is not None else after_dir,
+            retry,
+        )
         walk = _walk_counts(gated)
-        walk["deleted"] = deleted
-        walk["recheck_kept"] = eligible - deleted
+        if apply:
+            walk["deleted"] = deleted
+            walk["recheck_kept"] = eligible - deleted
     if nag_only or cadence in _NAG_CADENCES:
         records = records + hold_nag(repo_root) + hold_pending_nag(repo_root)
     records.append(summary_record(records, applied=applied))

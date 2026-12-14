@@ -94,6 +94,23 @@ def test_a_cleared_row_sentence_that_is_reworded_is_refused_again(staged_repo) -
     assert "k_decision_rewrite" in _stage(root, plan_rel, run_id)["error"]
 
 
+def test_a_plan_scoped_clear_survives_rewording_through_ask_stage(staged_repo) -> None:
+    root, plan_rel, run_id = staged_repo
+    _set_row_body(root, plan_rel, "C1", _K1_LINE)
+    refused = _stage(root, plan_rel, run_id)
+    found = _SHA_IN_ERROR.search(refused["error"])
+    assert "k_decision_rewrite" in refused["error"] and found is not None, refused
+
+    request = {
+        "consult_id": "apm-0123456789ab", "question": "does this plan rewrite the ruling?", "family": "claude",
+        "clears": [{"text_sha256": found.group(1), "ruling": _CLEAN.id, "plan": plan_rel}],
+    }
+    apm_consult._write_ruling(root, request, "m", {"verdict": "no", "rationale": "r", "does_not_rewrite": True})
+    _set_row_body(root, plan_rel, "C1", _K1_LINE.replace("the layout", "the naming"))
+    reworded = _stage(root, plan_rel, run_id)
+    assert "manifest_handle" in reworded, reworded
+
+
 def test_the_rulings_gate_flags_no_f12104_plan_line_at_140_or_142(tmp_path: Path) -> None:
     from coordinator_core.rulings.tests.test_citation_false_positives import T14, T14_ID, T16, T16_ID
 

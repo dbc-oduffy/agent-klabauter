@@ -5,7 +5,7 @@ Verbs:
     submit {question, context_paths?, clears?} -> {consult_id}. Writes `<paths.scratch_root>/apm-consult/<id>.request.json`
         (carrying the family resolved from the calling EM), spawns this module detached as the worker and returns at spawn.
     result {consult_id} -> {status: "pending"} | {status: "done", verdict, rationale, ruling_ref} | {status: "failed", error}.
-    `clears` is [{text_sha256, ruling}]; a verdict with does_not_rewrite true records it as `clears:` frontmatter
+    `clears` is [{text_sha256, ruling, plan?}]; `plan` scopes the clear to that plan path for any wording; a verdict with does_not_rewrite true records it as `clears:` frontmatter
     of the ruling memo (see rulings.detect).
 
 The worker composes `codex_runner.workflow.run_agent(backend=<family>)` with the pinned agent type, a verdict
@@ -81,19 +81,28 @@ _SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def _clears(params: dict) -> list:
-    """The validated optional `clears` list: dicts of a 64-hex `text_sha256` and a non-empty `ruling`."""
+    """The validated optional `clears` list: dicts of a 64-hex `text_sha256`, a non-empty `ruling` and an
+    optional non-empty repo-relative `plan` path (a plan-scoped clear survives rewording of that plan)."""
     clears = params.get("clears", [])
     ok = isinstance(clears, list) and all(
-        isinstance(c, dict) and set(c) == {"text_sha256", "ruling"}
+        isinstance(c, dict) and {"text_sha256", "ruling"} <= set(c) <= {"text_sha256", "ruling", "plan"}
         and isinstance(c["text_sha256"], str) and _SHA256.fullmatch(c["text_sha256"])
         and isinstance(c["ruling"], str) and c["ruling"].strip()
+        and (c.get("plan") is None or (isinstance(c["plan"], str) and c["plan"].strip()))
         for c in clears
     )
     if not ok:
         raise CallerFacingValidationError(
-            "apm.consult: clears must be a list of {text_sha256 (64 lowercase hex), ruling (non-empty id)}"
+            "apm.consult: clears must be a list of {text_sha256 (64 lowercase hex), ruling (non-empty id), "
+            "plan? (non-empty repo-relative plan path)}"
         )
-    return [{"text_sha256": c["text_sha256"], "ruling": c["ruling"].strip()} for c in clears]
+    out = []
+    for c in clears:
+        entry = {"text_sha256": c["text_sha256"], "ruling": c["ruling"].strip()}
+        if c.get("plan"):
+            entry["plan"] = c["plan"].strip().replace("\\", "/")
+        out.append(entry)
+    return out
 
 
 def _prompt(question: str, context_paths: list, clears: Optional[list] = None) -> str:

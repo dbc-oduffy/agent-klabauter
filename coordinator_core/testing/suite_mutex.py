@@ -245,6 +245,31 @@ def lock_path(resource: Optional[str] = None) -> Path:
     return settings_home() / _RESOURCE_DIRNAME / (digest + _RESOURCE_LOCK_SUFFIX)
 
 
+def slot_count() -> int:
+    """Concurrent machine-wide suite slots: one per 6 logical cores, capped by one per 16 GiB RAM, floor 1."""
+    try:
+        import psutil
+
+        ram_gib = psutil.virtual_memory().total / 2**30
+    except Exception:  # noqa: BLE001 -- unknown RAM: cores alone size it
+        ram_gib = 16.0 * 64
+    return max(1, min((os.cpu_count() or 1) // 6, int(ram_gib // 16)))
+
+
+def slot_paths() -> list:
+    """Every machine-wide slot lock path: slot 0 is ``lock_path()``, slot i>0 is ``test-suite-mutex.slot<i>.lock``."""
+    legacy = lock_path()
+    return [legacy if i == 0 else legacy.with_name(f"test-suite-mutex.slot{i}.lock") for i in range(slot_count())]
+
+
+def free_slot() -> Optional[Path]:
+    """The first slot path with no live holder, else None. Speculative: no production caller yet (the wrapper locks per resource)."""
+    for path in slot_paths():
+        if holder(path=path) is None:
+            return path
+    return None
+
+
 def _now_iso() -> str:
     """Return the current instant as an ISO-8601 UTC string with a Z suffix."""
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z")
@@ -527,9 +552,10 @@ def holders() -> list:
     """
     found: list = []
     try:
-        legacy = holder(path=lock_path())
-        if legacy is not None:
-            found.append({**legacy, "resource_key": None, "legacy": True})
+        for index, slot in enumerate(slot_paths()):
+            legacy = holder(path=slot)
+            if legacy is not None:
+                found.append({**legacy, "resource_key": None, "legacy": True, "slot": index})
         rdir = lock_path("").parent
         if rdir.is_dir():
             for entry in sorted(rdir.iterdir()):
@@ -545,9 +571,16 @@ def holders() -> list:
     return found
 
 
-def legacy_blocker() -> Optional[dict]:
-    """Return the live legacy machine-wide holder, which blocks every resource, else None."""
-    return holder(path=lock_path())
+def legacy_blocker(owner: Optional[str] = None) -> Optional[dict]:
+    """Return the first live machine-wide holder across every slot (it blocks every resource), else None.
+
+    A slot held by ``owner`` is skipped when ``owner`` is given.
+    """
+    for path in slot_paths():
+        current = holder(path=path)
+        if current is not None and (owner is None or current.get("owner") != owner):
+            return current
+    return None
 
 
 def acquire_resource(resource: str, owner: str, cmd: str, timeout: float = 0.0, *,
@@ -562,8 +595,8 @@ def acquire_resource(resource: str, owner: str, cmd: str, timeout: float = 0.0, 
     deadline = time.monotonic() + max(0.0, timeout)
     interval = _POLL_INITIAL_SECS
     while True:
-        blocker = legacy_blocker()
-        if blocker is None or blocker["owner"] == owner:
+        blocker = legacy_blocker(owner)
+        if blocker is None:
             remaining = max(0.0, deadline - time.monotonic())
             return acquire(owner, cmd, remaining, pid=pid, path=lock_path(resource))
         remaining = deadline - time.monotonic()

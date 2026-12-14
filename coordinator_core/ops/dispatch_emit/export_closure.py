@@ -175,6 +175,115 @@ _ENUMERATES_RE = re.compile(r"\.(?:rglob|glob|iterdir|scandir)\(|os\.(?:listdir|
 _SOURCE_RELATIVE_RE = re.compile(r"__file__|\.parents\[|\.parent\.parent")
 
 
+_ENUM_METHODS = frozenset({"rglob", "glob", "iterdir", "scandir"})
+_ENUM_OS = frozenset({"listdir", "walk", "scandir"})
+
+
+def _call_name(func: ast.expr) -> str:
+    if isinstance(func, ast.Name):
+        return func.id
+    return func.attr if isinstance(func, ast.Attribute) else ""
+
+
+def _enumerates_source_relative(text: str) -> bool:
+    """True when an enumeration call (`.glob/.rglob/.iterdir/.scandir`, `os.listdir/walk/scandir`) is
+    rooted at `__file__`: its receiver or argument references `__file__` or a name tainted from it.
+
+    Taint is name-based and module-wide (scopes merge, which only widens it) and runs to a fixpoint
+    through assignments, attribute stores (`self.x = rooted` taints `x`), call arguments (a module
+    function's parameter is rooted when any call passes it a rooted expression) and returns. A
+    `SyntaxError` falls back to the file-wide regex co-occurrence (fail closed)."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return bool(_ENUMERATES_RE.search(text) and _SOURCE_RELATIVE_RE.search(text))
+    funcs: dict = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            funcs.setdefault(node.name, []).append(node)
+    names: Set[str] = set()
+    attrs: Set[str] = set()
+    ret_funcs: Set[str] = set()
+
+    def rooted(expr: Optional[ast.AST]) -> bool:
+        for n in ast.walk(expr) if expr is not None else ():
+            if isinstance(n, ast.Name) and (n.id == "__file__" or n.id in names):
+                return True
+            if isinstance(n, ast.Attribute) and n.attr in attrs:
+                return True
+            if isinstance(n, ast.Call) and _call_name(n.func) in ret_funcs:
+                return True
+        return False
+
+    def taint(target: ast.AST) -> bool:
+        grew = False
+        for n in ast.walk(target):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id not in names:
+                names.add(n.id)
+                grew = True
+            elif isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Store) and n.attr not in attrs:
+                attrs.add(n.attr)
+                grew = True
+        return grew
+
+    changed = True
+    while changed:
+        changed = False
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Assign) and rooted(node.value):
+                for t in node.targets:
+                    changed |= taint(t)
+            elif isinstance(node, (ast.AnnAssign, ast.AugAssign)) and rooted(node.value):
+                changed |= taint(node.target)
+            elif isinstance(node, ast.NamedExpr) and rooted(node.value):
+                changed |= taint(node.target)
+            elif isinstance(node, (ast.For, ast.AsyncFor)) and rooted(node.iter):
+                changed |= taint(node.target)
+            elif isinstance(node, ast.comprehension) and rooted(node.iter):
+                changed |= taint(node.target)
+            elif isinstance(node, (ast.With, ast.AsyncWith)):
+                for item in node.items:
+                    if item.optional_vars is not None and rooted(item.context_expr):
+                        changed |= taint(item.optional_vars)
+            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                if node.name not in ret_funcs and any(
+                    isinstance(n, ast.Return) and rooted(n.value) for n in ast.walk(node)
+                ):
+                    ret_funcs.add(node.name)
+                    changed = True
+            elif isinstance(node, ast.Call):
+                for fn in funcs.get(_call_name(node.func), ()):
+                    params = [*fn.args.posonlyargs, *fn.args.args]
+                    if params and params[0].arg in ("self", "cls") and isinstance(node.func, ast.Attribute):
+                        params = params[1:]
+                    every = [*params, *fn.args.kwonlyargs, *([fn.args.vararg] if fn.args.vararg else []),
+                             *([fn.args.kwarg] if fn.args.kwarg else [])]
+                    hit: List[str] = []
+                    for i, arg in enumerate(node.args):
+                        if rooted(arg):
+                            starred = isinstance(arg, ast.Starred)
+                            hit += [p.arg for p in every] if starred or i >= len(params) else [params[i].arg]
+                    for kw in node.keywords:
+                        if rooted(kw.value):
+                            hit += [p.arg for p in every] if kw.arg is None else [kw.arg]
+                    for name in hit:
+                        if name not in names:
+                            names.add(name)
+                            changed = True
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr in _ENUM_METHODS | _ENUM_OS:
+            os_call = func.attr in _ENUM_OS and isinstance(func.value, ast.Name) and func.value.id == "os"
+            method_call = func.attr in _ENUM_METHODS and rooted(func.value)
+            if method_call or ((os_call or func.attr in _ENUM_METHODS) and any(rooted(a) for a in [*node.args, *(k.value for k in node.keywords)])):
+                return True
+        elif isinstance(func, ast.Name) and func.id in _ENUM_OS and any(rooted(a) for a in node.args):
+            return True
+    return False
+
+
 _DIRNAME_WALK_RE = re.compile(r"((?:[\w.]*dirname\(\s*|[\w.]*(?:abspath|realpath)\(\s*)+)__file__")
 _FILE_WALK_RE = re.compile(r"__file__(?:\)|\.resolve\(\)\)?)*(\.parents\[(\d+)\]|(?:\.parent\b)+)")
 
@@ -227,7 +336,7 @@ def _data_reach(root: Path, py_paths: Collection[str], tracked: Collection[str])
             for p in by_base.get(base, ()):
                 if "/" not in lit or p == lit or p.endswith("/" + lit):
                     data.add(p)
-        if _ENUMERATES_RE.search(text) and _SOURCE_RELATIVE_RE.search(text):
+        if _enumerates_source_relative(text):
             tree = _conftest_tree(text, rel) if rel.rpartition("/")[2] == "conftest.py" else ""
             if tree:
                 prefix = tree + "/"

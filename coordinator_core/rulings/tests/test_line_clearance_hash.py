@@ -97,3 +97,52 @@ def test_submit_refuses_malformed_clears(clears):
 def test_submit_accepts_well_formed_clears():
     good = [{"text_sha256": "a" * 64, "ruling": "r1"}]
     assert apm_consult._clears({"clears": good}) == good and apm_consult._clears({}) == []
+
+
+def _record_plan(root, sha, ruling, plan, *, does_not_rewrite=True):
+    request = {
+        "consult_id": "apm-0123456789ab", "question": "does this plan rewrite the ruling?", "family": "claude",
+        "clears": apm_consult._clears({"clears": [{"text_sha256": sha, "ruling": ruling, "plan": plan}]}),
+    }
+    value = {"verdict": "it does not", "rationale": "because", "does_not_rewrite": does_not_rewrite}
+    return apm_consult._write_ruling(root, request, "m", value)
+
+
+def test_a_plan_scoped_clear_survives_rewording_of_that_plan(tmp_path):
+    defect = _refusal(SENTENCE, tmp_path)
+    assert f"plan: {PLAN}" in defect["question"]
+    _record_plan(tmp_path, defect["clearance_sha256"], BUILD_GATE.id, PLAN)
+    reworded = SENTENCE.replace("confirm with the PM", "ask the PM to confirm")
+    assert _kinds(SENTENCE, tmp_path) == [] and _kinds(reworded, tmp_path) == []
+
+
+def test_a_plan_scoped_clear_never_clears_another_plan_or_ruling(tmp_path):
+    sha = _refusal(SENTENCE, tmp_path)["clearance_sha256"]
+    _record_plan(tmp_path, sha, BUILD_GATE.id, PLAN)
+    other = detect(SENTENCE, [BUILD_GATE], tmp_path, path="docs/plans/2026-12/y.md")
+    assert [d["kind"] for d in other["citation_defects"]] == ["k_decision_rewrite"]
+    assert [d["kind"] for d in detect(SENTENCE, [BUILD_GATE], tmp_path).get("citation_defects", [])] == ["k_decision_rewrite"]
+    assert _kinds(SENTENCE.replace("confirm with the PM", "ask the PM to confirm"), tmp_path) == []
+
+
+def test_a_plan_scoped_clear_for_another_ruling_clears_nothing(tmp_path):
+    _record_plan(tmp_path, "a" * 64, "2026-12-01-other-ruling", PLAN)
+    assert _kinds(SENTENCE, tmp_path) == ["k_decision_rewrite"]
+
+
+def test_a_plan_scoped_clear_does_not_clear_the_same_text_in_another_plan(tmp_path):
+    _record_plan(tmp_path, _refusal(SENTENCE, tmp_path)["clearance_sha256"], BUILD_GATE.id, "docs/plans/2026-12/y.md")
+    assert _kinds(SENTENCE, tmp_path) == ["k_decision_rewrite"]
+
+
+def test_a_plan_scoped_clear_from_a_non_clearing_verdict_clears_nothing(tmp_path):
+    _record_plan(tmp_path, _refusal(SENTENCE, tmp_path)["clearance_sha256"], BUILD_GATE.id, PLAN, does_not_rewrite=False)
+    assert _kinds(SENTENCE, tmp_path) == ["k_decision_rewrite"]
+
+
+def test_clears_validation_accepts_plan_and_refuses_a_blank_or_unknown_key():
+    ok = [{"text_sha256": "a" * 64, "ruling": "r1", "plan": ".\\docs/plans/x.md"}]
+    assert apm_consult._clears({"clears": ok}) == [{"text_sha256": "a" * 64, "ruling": "r1", "plan": "./docs/plans/x.md"}]
+    for bad in ({"plan": " "}, {"plan": 3}, {"other": "x"}):
+        with pytest.raises(CallerFacingValidationError):
+            apm_consult._clears({"clears": [{"text_sha256": "a" * 64, "ruling": "r1", **bad}]})

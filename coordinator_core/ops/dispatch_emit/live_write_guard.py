@@ -11,6 +11,7 @@ keep every foreign hunk, or a refusal; same attribution, same zero-spawn rule.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
@@ -174,6 +175,23 @@ def merge_or_refuse(
         return None, f"write to {path} refused: merge failed ({type(exc).__name__}); live left untouched."
 
 
+def _abandoned(root: Path, owner: str) -> bool:
+    """True when `owner` is a run its EM abandoned (`halted: abandoned`): it holds no hunk custody.
+
+    trap: an abandoned run's live hunks refused every later writer to the same lines (example-game-repo aa8c8c vs 82b4ab,
+    2026-12-14), so the abandonment never released the file.
+    """
+    if not owner or owner == UNATTRIBUTED:
+        return False
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        halted = json.loads((record_dir(root, owner) / "halted.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(halted, dict) and halted.get("halted") == "abandoned"
+
+
 def _merge(
     root: Path, run_id: Optional[str], path: str, new_bytes: bytes, base_blob_sha: Optional[str],
     live_override: Optional[bytes] = None, peers: Sequence[str] = (), run_priors: Sequence[bytes] = (),
@@ -228,6 +246,8 @@ def _merge(
         hit = [(k, t) for k, t in theirs.items() if _clash((i1, i2), k)]
         if not hit:
             kept.append((i1, i2, text, owner))
+        elif _abandoned(root, owner):
+            continue
         elif not (len(hit) == 1 and (hit[0] == ((i1, i2), text) or (text and _contains(hit[0][1], text)))):
             clashing.append(owner)
     if clashing:

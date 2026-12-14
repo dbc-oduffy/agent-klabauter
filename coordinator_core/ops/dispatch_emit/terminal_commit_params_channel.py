@@ -471,6 +471,38 @@ def token_admitted(repo_root: object, run_id: object, token: object, script_path
     )
 
 
+def rebound_params(repo_root: object, params: dict) -> Optional[dict]:
+    """`params` with `script_path` rebound to the run's newest launcher script, or None.
+
+    Unchanged (same object) when `token_admitted` for its own script. Otherwise, when the run's newest
+    launcher (`halt_resume_record.latest_launcher`) names a different script S, `params`' own script is one of
+    the run's two engine spellings (`run_token._engine_spellings`) and the token is bound to S
+    (`run_token.admits` for a live `bind_resume_token` token, or `token_admitted`), a copy with
+    `script_path` = S. None for a token not bound to the launcher script, no launcher, or an unreadable record.
+    """
+    rid, tok, script = params["run_id"], params["run_token"], params["script_path"]
+    if token_admitted(repo_root, rid, tok, script):
+        return params
+    try:
+        from coordinator_core.ops.dispatch_emit import halt_resume_record
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        launcher = halt_resume_record.latest_launcher(record_dir(Path(str(repo_root)), str(rid)))
+    except (OSError, ValueError):
+        return None
+    if launcher is None:
+        return None
+    target = launcher["script_path"]
+    root = Path(str(repo_root))
+    if target == script or run_token._same_script(root, target, script):
+        return None
+    if run_token._canonical_script(root, script) not in run_token._engine_spellings(root, rid):
+        return None
+    if run_token.admits(Path(str(repo_root)), rid, tok, target) or token_admitted(repo_root, rid, tok, target):
+        return {**params, "script_path": target}
+    return None
+
+
 def materialize_from_prompt(repo_root: object, prompt: object) -> tuple[Optional[Path], Optional[str]]:
     """Write the run's params file from `prompt`'s params block; (written_path, None) or (canonical_or_None, leg).
 
@@ -485,8 +517,8 @@ def materialize_from_prompt(repo_root: object, prompt: object) -> tuple[Optional
     canonical = params_path(repo_root, params["run_id"])
     if canonical is None:
         return None, "params-path"
-    rid, tok, script = params["run_id"], params["run_token"], params["script_path"]
-    if not token_admitted(repo_root, rid, tok, script):
+    params = rebound_params(repo_root, params)
+    if params is None:
         return canonical, "params-token"
     if not materialize(canonical, params):
         return canonical, "params-write"
