@@ -115,7 +115,18 @@ def test_chain_emit_without_own_assigned_fire_is_refused(assigned, monkeypatch: 
     assert TOKEN in out["chain_emit"]["error"]
 
 
-def test_direct_dispatch_emit_from_a_workflow_agent_stays_refused(assigned) -> None:
-    params = {"ask": True, "chain_parent": RUN_ID, "launcher_child": True, "_own_run_chain_verified": True}
+def test_direct_dispatch_emit_for_the_workflow_agents_own_run_is_not_refused(assigned, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(emit_op, "_dispatch_emit_body", lambda params, *a, **k: {"path": "p.mjs", "run_id": "child"})
+    params = {"ask": True, "chain_parent": RUN_ID, "launcher_child": True}
     with bind_caller_env(ENV):
-        assert TOKEN in emit_op._dispatch_emit(params, assigned["repo"])["error"]
+        assert TOKEN not in json.dumps(emit_op._dispatch_emit(params, assigned["repo"]))
+
+
+@pytest.mark.parametrize("chain_parent", ["ask-20261213T000000-other0", None])
+def test_direct_dispatch_emit_outside_the_workflow_agents_own_run_stays_refused(assigned, chain_parent) -> None:
+    params = {"ask": True, "launcher_child": True}
+    if chain_parent:
+        params["chain_parent"] = chain_parent
+    with bind_caller_env(ENV):
+        error = emit_op._dispatch_emit(params, assigned["repo"])["error"]
+    assert TOKEN in error and "[own-run delegation:" in error

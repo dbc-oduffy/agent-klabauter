@@ -4,8 +4,6 @@ appears is a bare deny, it is an allow that starts the run or a refusal naming `
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 import threading
 import time
 from pathlib import Path
@@ -14,7 +12,6 @@ import pytest
 
 from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.hooks.tests import test_submit_engine_ask_real_emit as real
-from coordinator_core.hooks.tests.test_submit_engine_ask_emit_budget import _NODE_HARNESS
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, RUN_STAGE_FILE
 
 pytestmark = pytest.mark.complete
@@ -158,23 +155,6 @@ def test_ratchet_no_return_path_after_a_run_dir_appears_is_a_bare_deny(repo, mon
         assert env["hookSpecificOutput"]["updatedInput"]["scriptPath"]
 
 
-def _run_start_script(tmp_path: Path, run_ids: list, replies: list, results: list) -> dict:
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
-    script = mod._write_minted_start_script(tmp_path, run_ids)
-    harness = tmp_path / "harness.js"
-    harness.write_text(_NODE_HARNESS, encoding="utf-8")
-    proc = subprocess.run(
-        [node, str(harness), str(script), json.dumps({"replies": replies, "results": results})],
-        capture_output=True, text=True, timeout=30, check=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    return json.loads(proc.stdout)
-
-
-def _starts(got: dict) -> list:
-    return [Path(c["workflow"]["scriptPath"]).name for c in got["calls"] if "workflow" in c]
 
 
 

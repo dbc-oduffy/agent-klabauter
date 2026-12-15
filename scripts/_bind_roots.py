@@ -345,7 +345,13 @@ def apply_bind(plan: BindPlan, registry_dir) -> Path:
     for key, _old, new in plan.changes:
         ok, reason = ml_set_with_reason(key, new, plugin_root=_PLUGIN_ROOT, registry_dir=str(registry_dir))
         if not ok:
-            undo_bind(backup, registry_dir)
+            try:
+                undo_bind(backup, registry_dir)
+            except BindRefused as undo_exc:
+                raise BindRefused(
+                    f"writing {key} failed and the restore from {backup} also failed "
+                    f"({undo_exc}); restore by hand: {reason}"
+                ) from undo_exc
             raise BindRefused(f"writing {key} failed; registry restored from {backup}: {reason}")
     return backup
 
@@ -362,7 +368,40 @@ def undo_bind(backup_path, registry_dir) -> None:
         except FileNotFoundError:
             pass
         return
-    atomic_write_bytes(target, backup.read_bytes())
+    from coordinator_core.install._shared import ml_replace_registry
+
+    try:
+        backup_text = backup.read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise BindRefused(f"backup {backup} unreadable: {exc}") from exc
+
+    ok, reason = ml_replace_registry(
+        lambda _old: backup_text,
+        removes_fn=lambda old: _keys_absent_from(old, backup_text),
+        registry_dir=str(registry_dir),
+        plugin_root=_PLUGIN_ROOT,
+    )
+    if not ok:
+        raise BindRefused(f"restoring {target} from {backup} failed: {reason}")
+
+
+def _keys_absent_from(current_text: str, backup_text: str) -> list:
+    """Dotted leaf keys ``current_text`` holds that ``backup_text`` lacks: a restore drops them on purpose."""
+    import tomllib
+
+    def leaves(data: dict, prefix: str = "") -> set:
+        out: set = set()
+        for k, v in data.items():
+            if isinstance(v, dict):
+                out |= leaves(v, f"{prefix}{k}.")
+            else:
+                out.add(f"{prefix}{k}")
+        return out
+
+    try:
+        return sorted(leaves(tomllib.loads(current_text)) - leaves(tomllib.loads(backup_text)))
+    except tomllib.TOMLDecodeError:
+        return []
 
 
 def door_install_command(engine_root, door_bin: Optional[Path] = None) -> str:

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import hashlib
 import json
 import os
 import platform
@@ -884,9 +885,14 @@ def resolve_answers(raw: dict, permission_mode: str | None, non_interactive: boo
             value = default_guard_level(profile)
         else:
             value = d.default
+        if value is None and did == "posture" and (recorded_posture := _identity_posture()):
+            value = recorded_posture
+            answers.setdefault("inherited", {})["posture"] = recorded_posture
+        elif did == "orientation" and did not in raw and _orientation_recorded():
+            value = "later"
         if value is None:
             if did == "posture":
-                problems.append("posture: no answer; the human chooses it, and no default or inherited identity value is applied")
+                problems.append("posture: no answer; the human chooses it and none is recorded by an earlier install; an identity value is never applied silently")
             elif d.level == "required":
                 problems.append(f"required decision has no answer and no default: {did}")
             continue
@@ -1504,6 +1510,59 @@ def _verified_sibling(dead: str, name: str) -> Path | None:
     return sib if any(leaf.search(u) for u in _git_remote_urls(sib)) else None
 
 
+_REPLACE_STALE_RC = 5
+_REPLACE_ATTEMPTS = 5
+
+
+def _ml_replace(text: str, expect_sha: str, removes: tuple[str, ...]) -> tuple[int, str]:
+    """`machine-local replace` of `registry.local.toml` with `text` through the forwarder: (rc, text).
+
+    The verb compare-and-swaps on `expect_sha` ("absent" or a sha256) under the registry write lock and
+    refuses a result dropping a key not in `removes`. rc 5 means the file changed since it was read."""
+    fwd = forwarder("machine-local")
+    if not fwd:
+        return SpawnFailure(127), "machine-local forwarder absent (run the substrate step first)"
+    reg = _registry_dir()
+    try:
+        reg.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=".replace-payload-", suffix=".tmp", dir=str(reg))
+    except OSError as exc:
+        return SpawnFailure(127), f"{type(exc).__name__}: {exc}"
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(text.encode("utf-8"))
+        argv = [fwd, "replace", "--from", tmp, "--expect-sha256", expect_sha]
+        for key in removes:
+            argv += ["--remove", key]
+        return run(argv, timeout=60)
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _rewrite_registry(target: Path, transform) -> bool:
+    """Rewrite `target` through `_ml_replace`; True when the new text landed.
+
+    `transform(old_text)` returns `(new_text, removes)` or None for nothing to do. A stale hash (rc 5)
+    re-reads and re-derives, up to `_REPLACE_ATTEMPTS` times; any other failure, or an unreadable target, leaves the file unchanged."""
+    for _ in range(_REPLACE_ATTEMPTS):
+        try:
+            raw = target.read_bytes()
+            planned = transform(raw.decode("utf-8"))
+        except (OSError, UnicodeDecodeError):
+            return False
+        if planned is None:
+            return False
+        rc, _out = _ml_replace(planned[0], hashlib.sha256(raw).hexdigest(), tuple(planned[1]))
+        if rc == 0:
+            return True
+        if rc != _REPLACE_STALE_RC or isinstance(rc, SpawnFailure):
+            return False
+    return False
+
+
 def repoint_absent_repos() -> dict[str, str]:
     """Repoint an absent renamed-engine key (`_RENAMED_REPO_SIBLINGS`) at its verified sibling clone,
     and register `repos.agent_klabauter` there when that key is unset or dead; returns `{key: new path}`.
@@ -1522,20 +1581,19 @@ def repoint_absent_repos() -> dict[str, str]:
     engine = str(flat.get("repos.agent_klabauter") or "")
     if not (engine and Path(engine).exists()):
         fixes["repos.agent_klabauter"] = next(iter(fixes.values()))
-    try:
-        text = target.read_text(encoding="utf-8")
-    except OSError:
+
+    def transform(text: str) -> tuple[str, tuple[str, ...]]:
+        table = re.search(r"^\s*\[", text, re.MULTILINE)
+        root, tables = (text[:table.start()], text[table.start():]) if table else (text, "")
+        for key, value in fixes.items():
+            line = f'"{key}" = {json.dumps(value)}\n'
+            root, n = re.subn(r'^"' + re.escape(key) + r'"[ \t]*=.*\n?', lambda _m, line=line: line, root, flags=re.MULTILINE)
+            if not n:
+                root = root + ("" if root.endswith("\n") or not root else "\n") + line
+        return root + tables, ()
+
+    if not _rewrite_registry(target, transform):
         return {}
-    table = re.search(r"^\s*\[", text, re.MULTILINE)
-    root, tables = (text[:table.start()], text[table.start():]) if table else (text, "")
-    for key, value in fixes.items():
-        line = f'"{key}" = {json.dumps(value)}\n'
-        root, n = re.subn(r'^"' + re.escape(key) + r'"[ \t]*=.*\n?', lambda _m, line=line: line, root, flags=re.MULTILINE)
-        if not n:
-            root = root + ("" if root.endswith("\n") or not root else "\n") + line
-    tmp = target.with_suffix(".toml.tmp")
-    tmp.write_text(root + tables, encoding="utf-8", newline="")
-    os.replace(tmp, target)
     return fixes
 
 
@@ -1544,22 +1602,19 @@ def prune_absent_repos() -> list[str]:
     section only); returns the keys removed. A repo whose path exists is never touched."""
     target = _registry_dir() / "registry.local.toml"
     absent = [k for k in registry_absent_paths() if k.startswith("repos.")]
-    try:
-        text = target.read_text(encoding="utf-8")
-    except OSError:
-        return []
-    table = re.search(r"^\s*\[", text, re.MULTILINE)
-    root, tables = (text[:table.start()], text[table.start():]) if table else (text, "")
-    removed = []
-    for key in absent:
-        root, n = re.subn(r'^"' + re.escape(key) + r'"[ \t]*=.*\n?', "", root, flags=re.MULTILINE)
-        if n:
-            removed.append(key)
-    if removed:
-        tmp = target.with_suffix(".toml.tmp")
-        tmp.write_text(root + tables, encoding="utf-8", newline="")
-        os.replace(tmp, target)
-    return removed
+    removed: list[str] = []
+
+    def transform(text: str) -> tuple[str, tuple[str, ...]] | None:
+        removed.clear()
+        table = re.search(r"^\s*\[", text, re.MULTILINE)
+        root, tables = (text[:table.start()], text[table.start():]) if table else (text, "")
+        for key in absent:
+            root, n = re.subn(r'^"' + re.escape(key) + r'"[ \t]*=.*\n?', "", root, flags=re.MULTILINE)
+            if n:
+                removed.append(key)
+        return (root + tables, tuple(removed)) if removed else None
+
+    return list(removed) if _rewrite_registry(target, transform) else []
 
 
 def rewrite_content_root_pointers() -> list[str]:
@@ -3032,6 +3087,8 @@ def build_plan(permission_mode: str | None, hosts: tuple[str, ...] = ("claude",)
         env["host_plugins"] = {"grok": grok}
         if grok["present"] is not True:
             env["track_steps"] = ["grok_plugin_install", *env["track_steps"]]
+    presence = step_presence(env["track"])
+    recorded = _recorded_answers()
     return {
         "backup": {**backup_block(_fresh_plan_id()),
                    "on_codex_runtime_enrol": [str(path) for _, path in _codex_backup_covers()]},
@@ -3044,9 +3101,9 @@ def build_plan(permission_mode: str | None, hosts: tuple[str, ...] = ("claude",)
         "shared_profile_effects": shared_profile_effects(),
         "track_step_runners": track_step_runners(env["track_steps"], env["doe_box"]),
         "mode_policy": mode_policy(permission_mode),
-        "decisions": [decision_json(d) for d in build_decisions(permission_mode)],
+        "decisions": [{**decision_json(d), "answered": recorded.get(d.id)} for d in build_decisions(permission_mode)],
         "tour": tour(),
-        "steps": [{"id": s.id, "decision": STEP_DECISION.get(s.id), "risky": s.risky,
+        "steps": [{"id": s.id, "decision": STEP_DECISION.get(s.id), "risky": s.risky, "state": presence[s.id],
                    "implements": list(s.implements) or [f"exempt: {s.exempt}"]} for s in STEPS],
         "manifest_drift": ({"ok": not problems, "problems": problems} if manifest_found() else
                            {"ok": None, "problems": [], "note": f"no install manifest under {root}; drift not checked"}),
@@ -3214,7 +3271,11 @@ def execute(answers: dict, only: set[str] | None = None, permission_mode: str | 
         declined = answers.get(STEP_DECISION.get(step.id, "")) == "skip"
         try:
             probe = _INHERITED_PROBES.get(step.id)
-            if step.risky and not declined and consent.get(step.id) is not True and not (probe and probe()) and step.id not in RUNTIME_STEP_IDS:
+            if (step.id == "posture" and "posture" in (answers.get("inherited") or {})
+                    and answers.get("operator_name") == _identity_operator_name()
+                    and STEP_PRESENCE["posture"]()):
+                res = StepResult(INHERITED, "posture already recorded by an earlier install; identity file not rewritten")
+            elif step.risky and not declined and consent.get(step.id) is not True and not (probe and probe()) and step.id not in RUNTIME_STEP_IDS:
                 res = StepResult(SKIPPED, "consent required", f"re-run with consent.{step.id}=true")
             else:
                 res = step.fn(ctx)
@@ -3289,14 +3350,127 @@ def _identity_operator_name() -> str | None:
     return (m.group(1).strip() or None) if m else None
 
 
+def inherited_posture_line(value: str) -> str:
+    """The one line naming a posture applied from an earlier install, so the inherit is never silent."""
+    return (f"posture: {value} (recorded by an earlier install; "
+            "pass --answers '{\"posture\":\"...\"}' to change)")
+
+
 def _identity_posture() -> str | None:
-    """The `engagement_posture` an earlier install recorded in the identity file; offered, never applied."""
+    """The `engagement_posture` an earlier install recorded in the identity file; applied only visibly, never silently."""
     try:
         text = (claude_dir() / "coordinator-identity.yaml").read_text(encoding="utf-8")
     except OSError:
         return None
     m = re.search(r"^engagement_posture:\s*['\"]?([\w-]+)", text, re.MULTILINE)
     return m.group(1) if m and m.group(1) in POSTURE_OPTIONS else None
+
+
+def _orientation_recorded() -> str:
+    """Detail when the setup-state receipt records the orientation tour as started or completed, else ''."""
+    try:
+        text = (claude_dir() / "coordinator-setup-state.yaml").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    m = re.search(r"^orientation_(started|completed)_at:[ \t]*['\"]?\S", text, re.MULTILINE)
+    return f"orientation {m.group(1)} per the setup-state receipt" if m else ""
+
+
+def _posture_recorded() -> str:
+    posture = _identity_posture()
+    return f"posture {posture} recorded in coordinator-identity.yaml" if posture else ""
+
+
+def _claude_md_seeded() -> str:
+    """Detail when the config-home CLAUDE.md carries content (seeded or hand-authored), else ''."""
+    try:
+        text = (claude_dir() / "CLAUDE.md").read_text(encoding="utf-8")
+    except OSError:
+        return ""
+    return "CLAUDE.md present" if text.strip() else ""
+
+
+def _status_line_wired() -> str:
+    status_line = (_read_json(claude_dir() / "settings.json").get("statusLine") or {})
+    command = status_line.get("command") if isinstance(status_line, dict) else None
+    return "statusLine already wired" if isinstance(command, str) and _is_coordinator_status_line(command) else ""
+
+
+def _hooks_delivered() -> str:
+    """Detail when hooks have a positive delivery signal: the generation marker or an enabled coordinator plugin."""
+    if (claude_dir() / ".coordinator-hooks-enabled").exists():
+        return "hooks marker present"
+    enabled = _read_json(claude_dir() / "settings.json").get("enabledPlugins")
+    on = isinstance(enabled, dict) and any(k.startswith("coordinator@") and v for k, v in enabled.items())
+    return "plugin delivers the hooks" if on else ""
+
+
+def _enrolled_hosts() -> set[str]:
+    """Hosts the Unimatrix enrolment recorded under `<settings-home>/unimatrix/enrolled-source.json`."""
+    try:
+        data = json.loads((settings_home() / "unimatrix" / "enrolled-source.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {k for k, v in data.items() if isinstance(v, str) and v} if isinstance(data, dict) else set()
+
+
+def _host_enrolled(host: str) -> Callable[[], str]:
+    return lambda: f"{host} enrolled per the Unimatrix record" if host in _enrolled_hosts() else ""
+
+
+def _device_enrolled() -> str:
+    return "device enrolled per the Unimatrix record" if _enrolled_hosts() else ""
+
+
+#: Step id -> probe returning a detail naming the recorded artifact ('' when the step still has work to do).
+#: Presence relabels a step in the plan; it never removes one from the run.
+STEP_PRESENCE: dict[str, Callable[[], str]] = {
+    "orientation": _orientation_recorded,
+    "posture": _posture_recorded,
+    "claude_md_seed": _claude_md_seeded,
+    "status_lines": _status_line_wired,
+    "hooks_marker": _hooks_delivered,
+    "unimatrix_device": _device_enrolled,
+    **_INHERITED_PROBES,
+    **{step: _host_enrolled(host) for step, host in RUNTIME_HOSTS.items()},
+}
+
+#: Present steps that re-run idempotently on an update; every other present step is an operator choice already made.
+_REPLAYED_STEPS = frozenset({"status_lines", "hooks_marker", "unimatrix_device", *RUNTIME_STEP_IDS})
+
+
+def step_presence(track: str | None = None) -> dict[str, str]:
+    """Step id -> `new` | `update` | `unchanged` for every step in STEPS.
+
+    new: the track is fresh, or the step's probe finds no recorded artifact. update: present and re-run
+    idempotently (engine/substrate class, or a step without a probe on an installed box). unchanged: present
+    and an operator choice already made. No step is dropped from the run.
+    """
+    track = track or detect_track(plan=True)["track"]
+    states: dict[str, str] = {}
+    for s in STEPS:
+        probe = STEP_PRESENCE.get(s.id)
+        if track == "fresh" or (probe is not None and not probe()):
+            states[s.id] = "new"
+        elif probe is None or s.id in _REPLAYED_STEPS:
+            states[s.id] = "update"
+        else:
+            states[s.id] = "unchanged"
+    return states
+
+
+def _recorded_answers() -> dict[str, dict]:
+    """Decision id -> `{"value", "source"}` for each decision the box's own records already answer."""
+    answers: dict[str, dict] = {}
+    if posture := _identity_posture():
+        answers["posture"] = {"value": posture, "source": "coordinator-identity.yaml"}
+    if name := _identity_operator_name():
+        answers["operator_name"] = {"value": name, "source": "coordinator-identity.yaml"}
+    if _orientation_recorded():
+        answers["orientation"] = {"value": "later", "source": "coordinator-setup-state.yaml"}
+    if _claude_home_repo_inherited():
+        answers["track_claude_home"] = {"value": "init", "source": "config-home git repository"}
+    return answers
 
 
 def _ask_decision(d: Decision, stdin, stdout, default: object, refuse_eof: bool = False) -> object | None:
@@ -3339,7 +3513,7 @@ def ask_extras(permission_mode: str | None, stdin, stdout) -> tuple[dict, dict]:
     risky = {s.id for s in STEPS if s.risky}
     for n, e in enumerate(items, 1):
         stdout.write(f"\n{n}. {e.prompt}\n   n leaves out: {e.leaves_out}\n")
-        probe = _INHERITED_PROBES.get(e.step)
+        probe = _INHERITED_PROBES.get(e.step) or STEP_PRESENCE.get(e.step)
         if probe and (detail := probe()):
             stdout.write(f"   already in place ({detail}); not asked\n")
             answers[e.id] = e.accept
@@ -3360,15 +3534,22 @@ def ask_extras(permission_mode: str | None, stdin, stdout) -> tuple[dict, dict]:
 def walk_decisions(permission_mode: str | None, stdin, stdout, custom: bool) -> dict:
     """Ask on `stdin` in plain language: posture first, then the questions with no default
     (express) or every other decision (custom), then the extras questionnaire."""
-    stdout.write(ORIENTATION + "\n\n")
+    recorded = _recorded_answers()
+    if "orientation" not in recorded:
+        stdout.write(ORIENTATION + "\n\n")
     raw: dict = {}
     extra_ids = {e.id for e in OPTIONAL_EXTRAS}
     decisions = build_decisions(permission_mode)
     posture = next(d for d in decisions if d.id == "posture")
-    offered = _identity_posture()
-    raw["posture"] = _ask_decision(posture, stdin, stdout, offered, refuse_eof=True) or offered
+    if "posture" in recorded:
+        raw["posture"] = recorded["posture"]["value"]
+        stdout.write(inherited_posture_line(raw["posture"]) + "\n")
+    else:
+        raw["posture"] = _ask_decision(posture, stdin, stdout, None, refuse_eof=True)
     for d in decisions:
-        if d.id == "posture" or d.id in extra_ids:
+        if d.id in recorded and d.id not in ("posture", "orientation"):
+            raw[d.id] = recorded[d.id]["value"]
+        if d.id == "posture" or d.id in extra_ids or d.id in recorded:
             continue
         free_text = list(d.options) == ["<free text>"]
         if not custom and (d.default is not None or not free_text):
@@ -3590,6 +3771,8 @@ def _main(argv: list[str] | None = None) -> int:
     if problems:
         print(json.dumps({"error": "invalid answers", "problems": problems}, indent=2), file=sys.stderr)
         return 2
+    if "posture" in answers.get("inherited", {}) and not _INTERACTIVE_WALK:
+        print(inherited_posture_line(answers["posture"]), file=sys.stderr)
     block = execute(answers, only, args.permission_mode)
     print(render_text(block) if args.format == "text" else json.dumps(block, indent=2))
     if not only and not block["receipt"]["written"]:

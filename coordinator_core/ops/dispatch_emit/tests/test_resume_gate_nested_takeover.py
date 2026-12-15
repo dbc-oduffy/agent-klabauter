@@ -7,7 +7,7 @@ import pytest
 from coordinator_core import session_hub_path
 from coordinator_core.ops.dispatch_emit import ask_contract, op, resume_gate
 from coordinator_core.ops.dispatch_emit.resume_gate import ResumeRefused
-from coordinator_core.session import external_registry, liveness
+from coordinator_core.session import host_session_registry, liveness
 
 PARENT = "warp-parent-20261208T100000-aaaaaa"
 CHILD = "warp-child-20261208T110000-bbbbbb"
@@ -28,7 +28,7 @@ def _make_run(root, run_id, **run_fields):
 def world(tmp_path, monkeypatch):
     monkeypatch.setattr(session_hub_path, "hub_for_common", lambda _: tmp_path)
     monkeypatch.setattr(liveness, "session_live_with_basis", lambda *a: (True, "stable-pid"))
-    monkeypatch.setattr(external_registry, "lookup", lambda *a, **k: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda *a, **k: None)
     _make_run(tmp_path, PARENT)
     _make_run(tmp_path, CHILD, reserved_parent=PARENT)
     _make_run(tmp_path, OTHER)

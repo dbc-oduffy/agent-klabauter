@@ -67,7 +67,7 @@ def _claim(root: Path, row: str, path: str) -> dict:
 def test_the_staged_manifest_row_carries_the_prefix_the_brief_grants(staged):
     manifest = json.loads((record_dir(staged, RUN) / "manifest.json").read_text(encoding="utf-8"))
     rows = {r["id"]: r for r in manifest["rows"]}
-    assert rows["C1"]["writes_under"] == [PREFIX + "/"] or rows["C1"]["writes_under"] == [PREFIX]
+    assert rows["C1"]["writes_under"] == [PREFIX + "/"]
     assert "writes_under" not in rows["C2"]
     briefs = list((staged / "scratch" / "warp" / RUN).rglob("C1*.md")) + list(
         (record_dir(staged, RUN)).rglob("C1*.md")

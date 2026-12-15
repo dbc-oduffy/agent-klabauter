@@ -312,6 +312,15 @@ def test_a_base_that_is_not_the_pinned_base_refuses_with_a_typed_cause(tmp_path)
     assert info.value.pinned == ["8" * 40]
 
 
+def test_the_halted_record_run_base_is_accepted_beside_the_run_base_file(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    run_base, halt_base = "3" * 40, "e" * 40
+    _base_run(tmp_path, pinned=run_base, manifest_head="6" * 40)
+    monkeypatch.setattr(halted_run, "halted_run_base", lambda _record: halt_base)
+    assert _verify_with_base(tmp_path, halt_base)["tests_run"] == 1
+
+
 def _fixable_run(tmp_path, monkeypatch, targets, measured, owned, on_disk=()):
     for name in on_disk:
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
@@ -620,3 +629,64 @@ def test_reverify_clears_failing_only_when_all_failing_are_pre_existing(
     assert result["failing"] == expected_failing
     assert result["failing_detail"] == ([] if not expected_failing else detail)
     assert result["pre_existing"] == ["test_x.py::test_a"]
+
+
+def _two_run_inventories(repo, base):
+    from coordinator_core.ops.review_slice_id import run_prep_slice_prefix
+
+    (repo / "test_reviewed.py").write_text("def test_ok():\n    assert True\n", encoding="utf-8")
+    own = {"edited": ["module.py", "test_reviewed.py"], "created": [], "owned": ["test_reviewed.py"],
+           "tripwires": [], "tripwires_not_selected": [], "error": None,
+           "run_key": "run-a", "slice_prefix": run_prep_slice_prefix("run-a", base)}
+    foreign = {"edited": [], "created": [], "owned": [], "tripwires": [], "tripwires_not_selected": [],
+               "error": None, "run_key": "run-b", "slice_prefix": run_prep_slice_prefix("run-b", base)}
+    return own, foreign
+
+
+def test_host_reverify_refuses_another_runs_inventory_by_name(tmp_path, monkeypatch):
+    base = "a" * 40
+    own, foreign = _two_run_inventories(tmp_path, base)
+    ran = []
+
+    def fake(*args, **kwargs):
+        ran.append(args[3])
+        return 0, {"status": "pass", "status_after": "pass", "tests_run": 1}
+
+    monkeypatch.setattr(headless, "_run_pinned_test_leg", fake)
+    params = {"base": base, "slice_prefixes": ["p0", "p1"], "run_key": "run-a"}
+    for inventories in ([foreign], [own, foreign], [foreign, own]):
+        monkeypatch.setattr(headless, "_invoke_source", lambda *_a, inv=inventories: {"inventories": inv})
+        with pytest.raises(ValueError, match="run-b"):
+            headless._reverify_test_leg(params, str(tmp_path), tmp_path / "ops", 30)
+    assert ran == []
+
+    monkeypatch.setattr(headless, "_invoke_source", lambda *_a: {"inventories": [own]})
+    result = headless._reverify_test_leg(params, str(tmp_path), tmp_path / "ops", 30)
+    assert result["tests_run"] == 1 and result["status_before"] == "pass"
+    assert ran == [["test_reviewed.py"]]
+
+
+def test_host_reverify_refuses_a_foreign_slice_prefix_even_without_a_run_key_stamp(tmp_path, monkeypatch):
+    base = "a" * 40
+    own, foreign = _two_run_inventories(tmp_path, base)
+    foreign.pop("run_key")
+    monkeypatch.setattr(headless, "_invoke_source", lambda *_a: {"inventories": [foreign]})
+    with pytest.raises(ValueError, match="run-b"):
+        headless._reverify_test_leg(
+            {"base": base, "slice_prefixes": ["p0"], "run_key": "run-a"}, str(tmp_path), tmp_path / "ops", 30,
+        )
+
+
+def test_review_reverify_batch_stamps_each_inventory_with_the_run_it_was_asked_for(tmp_path):
+    from coordinator_core.ops import review_reverify
+    from coordinator_core.ops.review_slice_id import run_prep_slice_prefix
+
+    base = "a" * 40
+    foreign_prefix = run_prep_slice_prefix("run-b", base)
+    reply = review_reverify._handler(
+        {"base": base, "slice_prefixes": [foreign_prefix, "p1"], "session_id": "s", "run_key": "run-a"}, tmp_path,
+    )
+    assert [r["run_key"] for r in reply["inventories"]] == ["run-a", "run-a"]
+    assert reply["inventories"][0]["slice_prefix"] == run_prep_slice_prefix("run-a", base)
+    assert review_reverify.prefix_belongs_to_run(run_prep_slice_prefix("run-a", base), "run-a", base)
+    assert not review_reverify.prefix_belongs_to_run(foreign_prefix, "run-a", base)

@@ -1092,6 +1092,24 @@ def test_an_admit_credits_the_callers_own_grant_held_reservation(monkeypatch):
     assert verdict.admitted, verdict.reason
 
 
+def test_an_admit_credits_the_callers_own_vacant_seat_capacity_admission(monkeypatch):
+    from coordinator_core.group_em import box_registry, slot_grant
+
+    monkeypatch.setattr(box_registry, "admission_session_id", lambda requested=None: "goalnet-em")
+    monkeypatch.setattr(
+        slot_grant, "own_admission_selector",
+        lambda sid, run, peak_mb: {"kind": "own-capacity", "session_id": sid, "run": run,
+                                   "grant": {"issuer_session_id": None, "declared_peak_mb": 22 * 1024}})
+    host = _own_grant_host("goalnet-em")
+    host._holdings = lambda *a: [
+        {"session_id": "goalnet-em", "run": "GoalNet-Visual-CloseCamera-237", "pid": None, "bytes": 22 * _GIB}]
+    assert _hcc._own_grant_credit(host, "adm", "GoalNet-Visual-CloseCamera-237", 22.0, "goalnet-em") == 22 * _GIB
+    host._holdings = lambda *a: [
+        {"session_id": "goalnet-em", "run": "GoalNet-Visual-CloseCamera-237", "pid": None, "bytes": 22 * _GIB,
+         "grant_issuer_session_id": "gem-169"}]
+    assert _hcc._own_grant_credit(host, "adm", "GoalNet-Visual-CloseCamera-237", 22.0, "goalnet-em") == 0
+
+
 def test_the_same_reservation_under_a_foreign_session_still_holds(monkeypatch):
     _authenticate(monkeypatch, "goalnet-em")
     verdict = _hcc.admit_before_spawn("GoalNet-Visual-CloseCamera-237", 22.0, host=_own_grant_host("someone-else"))

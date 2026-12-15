@@ -457,6 +457,41 @@ def _resolve_land_record(record: dict) -> Optional[dict]:
 _ack_store.set_land_resolver(_resolve_land_record)
 
 
+def _writers_ended_probe(pid: Optional[int]) -> Callable[[], bool]:
+    """Probe for `AckStore.stamp_killing(writers_ended=...)`: True only once every descendant of
+    worker `pid` seen now (a git or hook child can outlive the worker and still write) has ended.
+    Fails closed: no psutil or an unreadable subtree reads False, never ended. A child spawned after
+    this snapshot is not covered."""
+    if pid is None:
+        return lambda: False
+    try:
+        import psutil
+
+        seen = [(c.pid, c.create_time()) for c in psutil.Process(pid).children(recursive=True)]
+    except Exception:  # noqa: BLE001 -- an unknowable subtree keeps the retry gate closed
+        return lambda: False
+
+    def _ended() -> bool:
+        import psutil
+
+        for child_pid, born in seen:
+            try:
+                proc = psutil.Process(child_pid)
+                if (
+                    proc.is_running()
+                    and proc.status() != psutil.STATUS_ZOMBIE
+                    and abs(proc.create_time() - born) < 1.0
+                ):
+                    return False
+            except psutil.NoSuchProcess:
+                continue
+            except Exception:  # noqa: BLE001 -- an unreadable child may still write
+                return False
+        return True
+
+    return _ended
+
+
 def _land_resume_outcome(response: Any) -> str:
     """Classify a resumed `dispatch.land_run` reply: `landed`, `requeued` (land_run re-enqueued it),
     `retry` (transient: transport error, no pool slot, byte-gate queue, no reply) or `final`."""
@@ -2649,6 +2684,14 @@ def _claim_stall_episode(stall_dir, window: float = STALL_EPISODE_WINDOW_SECS) -
         return True
 
 
+def _claim_worker_pid(claim: Optional[Path]) -> Optional[int]:
+    """The pid a worker recorded in `claim` when it took the request, else None. Never raises."""
+    try:
+        return int(claim.read_text(encoding="ascii").strip()) if claim is not None else None
+    except (OSError, ValueError):
+        return None
+
+
 def _write_stall_record(
     stall_dir,
     claim: Optional[Path],
@@ -2663,6 +2706,7 @@ def _write_stall_record(
     repo_root_source: str = "op-worktree",
     stall_class: Optional[str] = None,
     sample_box: bool = True,
+    key_claim: Optional[Path] = None,
 ) -> Optional[Path]:
     """One file per stall: sink line, blocked leg json, fs probe, repo-drive probe
     (`repo_root`, the op's repo), a bounded box-side sample (`box_sample`), op timing, every
@@ -2677,7 +2721,9 @@ def _write_stall_record(
             full = _claim_stall_episode(stall_dir)
         if not full:
             try:
-                stub = _write_stall_stub(stall_dir, claim, key=key, leg=leg, stall_class=stall_class)
+                stub = _write_stall_stub(
+                    stall_dir, claim, key=key, leg=leg, stall_class=stall_class, key_claim=key_claim
+                )
             except Exception:  # noqa: BLE001 -- diagnostics never stop an op
                 stub = None
             _restart_check(stall_dir)
@@ -2713,7 +2759,9 @@ def _write_stall_record(
         final = stall_dir / f"{stamp}-{os.getpid()}-{key}.txt"
         tmp = final.with_name(final.name + ".tmp")
         tmp.write_text(
-            f"{_stall_class_line(stall_class)}{_read_engine_stamp_lines()}{_open_path_line()}sinks: {sinks}\nleg: {leg}\nfs-probe-ms: {probe}\nrepo-drive-probe-ms: {repo_probe}\n"
+            f"{_stall_class_line(stall_class)}{_read_engine_stamp_lines()}{_open_path_line()}"
+            f"{stall_writer.key_worker_header(key, _claim_worker_pid(key_claim or claim))}"
+            f"sinks: {sinks}\nleg: {leg}\nfs-probe-ms: {probe}\nrepo-drive-probe-ms: {repo_probe}\n"
             f"repo-drive-probe-root: {repo_root_source} {repo_root}\n{box_lines}"
             f"{_stall_timing_lines(op_ident, elapsed, cpu_delta)}--- threads ---\n{threads}",
             encoding="utf-8",
@@ -2793,12 +2841,21 @@ def _write_stall_stub(
     key: Optional[str],
     leg: Optional[str],
     stall_class: Optional[str] = None,
+    key_claim: Optional[Path] = None,
 ) -> Optional[Path]:
     """Light record for a stall inside an episode whose full dump exists: names the episode's
-    full record and this stall's key/leg. Counts toward the hang restart like a full record."""
+    full record and this stall's key/leg, plus the stack of the worker that claimed this key (its
+    own, never the episode's). Counts toward the hang restart like a full record."""
     stall_dir = _ensure_stall_dir(stall_dir)
     if key is None:
         key = claim.name if claim is not None else "nokey"
+    key_pid = _claim_worker_pid(key_claim or claim)
+    key_block = ""
+    # Only the server process collects stacks; a pool worker (_WORKER_STALL_DIR set) writes the header alone.
+    if key_pid is not None and _WORKER_STALL_DIR is None:
+        key_block = stall_writer.key_worker_block(key, key_pid, _collect_worker_stacks(stall_dir, pids=[key_pid]))
+    else:
+        key_block = stall_writer.key_worker_header(key, key_pid)
     try:
         episode = (stall_dir / _STALL_EPISODE_MARKER).read_text(encoding="utf-8").strip()
     except OSError:
@@ -2808,7 +2865,7 @@ def _write_stall_stub(
     tmp = final.with_name(final.name + ".tmp")
     tmp.write_text(
         f"{_stall_class_line(stall_class)}stub: full dump written by the episode's first stall\n{_read_engine_stamp_lines()}"
-        f"{_open_path_line()}episode-full-dump: {episode or 'pending'}\nleg: {leg or ''}\n",
+        f"{_open_path_line()}episode-full-dump: {episode or 'pending'}\nleg: {leg or ''}\n{key_block}",
         encoding="utf-8",
         newline="\n",
     )
@@ -3022,6 +3079,7 @@ def _arm_accept_stall(
             cpu_delta=time.process_time() - cpu0,
             repo_root=repo_root,
             stall_class=stall_class,
+            key_claim=claim,
         )
 
     try:
@@ -3261,17 +3319,29 @@ def _is_hook_prefixed(method: Any) -> bool:
 
 
 #: Short ops that take a reserved slot like a hook, so heavy wedged holders cannot starve them.
-_LIGHT_MUTATING_OPS = frozenset({"memo.send", "ping", "groupem.roll_call", "groupem.roll_call_status"})
+_LIGHT_MUTATING_OPS = frozenset(
+    {"memo.send", "ping", "groupem.roll_call", "groupem.roll_call_status", "host_session.handle"})
 
 #: Ops whose body runs a pytest subprocess: they take the long-op lane, never a dispatch-pool slot.
 _LONG_OP_OPS = frozenset(
     {
         "review.reverify",
         "dispatch.test_leg",
+        "dispatch.land_run",
         "cutover.gate",
         "repo_setup.copy_console_subprocess_tripwire",
     }
 )
+
+#: Ops that land a commit (the op names and the CLI entrypoint that fronts them): they never wait on
+#: a dispatch worker held by a long op, and answer `lane_busy` naming the occupant instead.
+_COMMIT_CLASS_OPS = frozenset({"ceremony.commit_v2", "session.safe_commit_offer", "coordinator-safe-commit"})
+
+
+def _is_commit_class(method: Any) -> bool:
+    """True for a `_COMMIT_CLASS_OPS` member."""
+    return isinstance(method, str) and method in _COMMIT_CLASS_OPS
+
 
 #: Lane keys of the pool lifecycle helpers. The dispatch and guard lanes keep their bool keys
 #: (False / True) so a caller passing the historical `guard` flag still addresses the same lane.
@@ -3731,6 +3801,31 @@ def _saturation_holders_sentence(diagnosis: dict) -> str:
     if diagnosis.get("stall_dump"):
         parts.append(f"stall_dir={diagnosis['stall_dump']}")
     return (" Holders -- " + "; ".join(parts) + ".") if parts else ""
+
+
+def _lane_busy_envelope(msg: dict, occupants: list) -> dict:
+    """Determinate refusal (POOL_NOT_STARTED_ERROR): the request was never submitted because every
+    dispatch worker is held and a long op is among the holders. `occupants` are
+    `{op, age_secs, dispatch_key, worker_pid}` rows from the worker claim table; the message names
+    them because the door relays `error.message` only."""
+    named = ", ".join(
+        f"{o.get('op')} (key {o.get('dispatch_key') or 'none'}, worker pid {o.get('worker_pid') or 'unknown'}, "
+        f"{float(o.get('age_secs') or 0.0):.0f}s)"
+        for o in occupants
+    )
+    return {
+        "jsonrpc": "2.0",
+        "id": msg.get("id"),
+        "error": {
+            "code": POOL_NOT_STARTED_ERROR,
+            "message": (
+                f"lane_busy: every dispatch worker is held and {named or 'a long op'} occupies one, so this "
+                "commit-class request was not submitted. Nothing was executed or written; it is safe to re-run "
+                "once the occupant finishes."
+            ),
+            "data": {"diagnosis": {"phase": "lane_busy", "op": msg.get("method"), "occupants": occupants}},
+        },
+    }
 
 
 def _pool_saturated_envelope(
@@ -4326,12 +4421,13 @@ def _register_stack_pool(pool) -> None:
         pass
 
 
-def _collect_worker_stacks(stall_dir, wait: float = WORKER_STACK_WAIT_SECS) -> str:
+def _collect_worker_stacks(stall_dir, wait: float = WORKER_STACK_WAIT_SECS, pids=None) -> str:
     """Every live pool worker's stack, pulled now, as one `--- pool workers ---` block.
 
     Only workers that are children of a registered live pool are signalled (a recycled pid is never
-    a target); one that appends nothing within `wait` in total is named as unanswering. Consumes
-    each stack file it reads and removes files of workers no live pool holds. Never raises.
+    a target); one that appends nothing within `wait` in total is named as unanswering. `pids`, when
+    given, narrows the pull to those workers (a pid no live pool holds is named as not live).
+    Consumes each stack file it reads and removes files of workers no live pool holds. Never raises.
     """
     try:
         live: dict = {}
@@ -4344,7 +4440,12 @@ def _collect_worker_stacks(stall_dir, wait: float = WORKER_STACK_WAIT_SECS) -> s
                     continue
         lines = ["--- pool workers ---\n"]
         pending: dict = {}
-        for pid in sorted(live):
+        live_all = set(live)
+        wanted = sorted(live) if pids is None else sorted({int(p) for p in pids})
+        for pid in wanted:
+            if pid not in live:
+                lines.append(f"worker-pid: {pid}\nnot a live pool worker\n\n")
+                continue
             path = _worker_stack_path(stall_dir, pid)
             try:
                 size = path.stat().st_size
@@ -4384,7 +4485,7 @@ def _collect_worker_stacks(stall_dir, wait: float = WORKER_STACK_WAIT_SECS) -> s
                 lines.append(f"worker-pid: {pid}\nstack file unreadable\n\n")
         try:
             for stale in (Path(stall_dir) / _WORKER_STACKS_DIRNAME).glob("*.*"):
-                if stale.suffix in (".txt", ".fifo") and stale.stem.isdigit() and int(stale.stem) not in live:
+                if stale.suffix in (".txt", ".fifo") and stale.stem.isdigit() and int(stale.stem) not in live_all:
                     stale.unlink(missing_ok=True)
         except OSError:
             pass
@@ -7094,6 +7195,35 @@ class _ServerContext:
             and _ServerContext._on_live_pool(self, fut)
         ]
 
+    def _dispatch_lane_long_op_occupants(self) -> list:
+        """`{op, age_secs, dispatch_key, worker_pid}` of every long op holding a dispatch-pool worker
+        when every dispatch worker is held; `[]` while a worker is free or no long op holds one. A long op
+        reaches the dispatch pool only where no long-op pool applies; the claim table names its worker."""
+        now = time.monotonic()
+        guard_futs = self.__dict__.get("_guard_futs", ())
+        long_futs = self.__dict__.get("_long_futs", ())
+        held = [
+            (fut, row)
+            for fut, row in list(self.__dict__.get("_pool_tasks", {}).items())
+            if not fut.done()
+            and fut not in guard_futs
+            and fut not in long_futs
+            and _ServerContext._on_live_pool(self, fut)
+        ]
+        if len(held) < _dispatch_pool_size():
+            return []
+        claim_dir = getattr(self, "_claim_dir", None)
+        return [
+            {
+                "op": op,
+                "age_secs": round(max(0.0, now - started), 1),
+                "dispatch_key": key,
+                "worker_pid": _claim_worker_pid(_claim_path(claim_dir, key)) if key else None,
+            }
+            for _fut, (op, started, key, _root) in held
+            if _is_long_op(op)
+        ]
+
     def _on_live_pool(self, future: Any) -> bool:
         """False when `future` ran on a heavy pool that has since been swapped out (an overdue-worker
         kill or a recycle): a task abandoned there holds no slot of the replacement, so it is neither
@@ -7339,7 +7469,8 @@ class _ServerContext:
             return False
         if dispatch_key is not None:
             dispatch_fence.write(claim.parent, dispatch_key)
-            _ack_store.stamp_killing(dispatch_key, pid, proc.is_alive)
+            # Process.is_alive covers only the worker; a child may still hold the write.
+            _ack_store.stamp_killing(dispatch_key, pid, proc.is_alive, writers_ended=_writers_ended_probe(pid))
         self._drop_pool(pool)
         neighbours = _pool_neighbour_futures(pool, overdue_future)
         _reap_after_neighbours(
@@ -7450,7 +7581,7 @@ class _ServerContext:
         pid, proc, children = target
         if dispatch_key is not None and claim is not None:
             dispatch_fence.write(claim.parent, dispatch_key)
-            _ack_store.stamp_killing(dispatch_key, pid, proc.is_alive)
+            _ack_store.stamp_killing(dispatch_key, pid, proc.is_alive, writers_ended=_writers_ended_probe(pid))
         self._drop_pool(pool)
         neighbours = _pool_neighbour_futures(pool, overdue_future)
         # trap: a dead worker fails every neighbour future on its executor, so with neighbours still
@@ -7709,6 +7840,12 @@ class _ServerContext:
                     return _guard_held_verdict(msg, self._guard_overdue_holders(), over_cap=True)
             else:
                 pool = self._ensure_dispatch_pool()
+                if _is_commit_class(_eff):
+                    _occupants = self._dispatch_lane_long_op_occupants()
+                    if _occupants:
+                        if dispatch_key is not None:
+                            _ack_store.stamp(dispatch_key, dispatch_ack.OUTCOME_NOT_DISPATCHED)
+                        return _lane_busy_envelope(msg, _occupants)
                 hung, io_wait = self._classify_stalled_holders()
                 holders = hung + io_wait
                 _heavy_size = _dispatch_pool_size()
@@ -8255,7 +8392,7 @@ class _ServerContext:
         retires the server otherwise.
         """
         from coordinator_core.ops.workflow_fire import completion
-        from coordinator_core.session import external_registry
+        from coordinator_core.session import host_session_registry
         from coordinator_core.warm import recovery_roots
 
         push_cadence = _push_cadence()
@@ -8266,7 +8403,7 @@ class _ServerContext:
             if recovery_roots.eligible(root, registered) and _idle_workable(root, exclusion_checked=True)
         ]
         idle_work_repos = _idle_work_repos(self.served_repos())
-        with external_registry.tick_scope():
+        with host_session_registry.tick_scope():
             self._drain_trigger.maintain_fire_owners(recoverable_repos)
             if completion.on_idle_tick(_idle_work_repos(push_cadence.registry_sweep_repos(self.served_repos()))):
                 # Completion delivery is engine work, even when no caller invokes an op.

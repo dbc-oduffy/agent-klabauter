@@ -878,6 +878,10 @@ def _landing_integrity_gate(
         if ran and all(f.path in ran for f in red):
             red = []
     findings += red
+    disagreement = landing_targeted_tests.verdict_disagreement(params, fresh=fresh_any)
+    if disagreement is not None:
+        findings.append(disagreement)
+        extra["verdict_check"] = "disagree"
     findings, provenance = _claim_provenance(findings)
     if provenance:
         extra["provenance"] = [{"path": f.path, "reason": f.reason, "detail": f.detail} for f in provenance]

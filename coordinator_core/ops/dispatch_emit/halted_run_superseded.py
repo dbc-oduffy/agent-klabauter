@@ -151,6 +151,25 @@ def _blob_ids(root: Path, specs: list) -> Optional[list]:
 _LOST_REASON = "kept blob absent from the object store; no content left to protect"
 DISPOSITION_UNKEPT = "unkept"
 _UNKEPT_REASON = "no kept entry recorded for the path; no kept content left to protect"
+DISPOSITION_RECORD = "record"
+_RECORD_REASON = "the run's own record (its sizing or run-record file), not product work"
+
+
+def _own_record_paths(root: Path, record: Path, marker: dict, paths: list) -> frozenset:
+    """The withheld *paths* that are the run's own record: the marker's ``sizing_rel`` or a path under the run's
+    record directory. Compared by normalized posix spelling; a path with ``..`` or a backslash never matches."""
+    own = set()
+    sizing = marker.get("sizing_rel")
+    if isinstance(sizing, str) and sizing:
+        own.add(sizing)
+    try:
+        prefix = record.relative_to(root).as_posix().rstrip("/") + "/"
+    except ValueError:
+        prefix = None
+    return frozenset(
+        p for p in paths
+        if "\\" not in p and posixpath.normpath(p) == p and (p in own or (prefix is not None and p.startswith(prefix)))
+    )
 _SCRATCH_PREFIX = "scratch/"
 _SCRATCH_REASON = "under scratch/, never tracked at halt or HEAD"
 
@@ -167,7 +186,7 @@ def _non_canonical_scratch(raw: dict) -> list:
     return sorted(p for p in raw if not _is_scratch_path(p) and posixpath.normpath(p.replace("\\", "/")).startswith(_SCRATCH_PREFIX))
 
 
-def _classify_paths(paths: list, touched: dict, head: dict, keep: dict, base: dict, anchor: str, unkept: frozenset = frozenset()) -> tuple:
+def _classify_paths(paths: list, touched: dict, head: dict, keep: dict, base: dict, anchor: str, unkept: frozenset = frozenset(), records: frozenset = frozenset()) -> tuple:
     """``(dispositions, unclassified)``: ``{path: {disposition, blob|sha|reason}}`` for the classified paths and
     ``["path (reason)", ...]`` for the rest. ``head``/``base`` map a path to its blob id at HEAD / the halt anchor
     (None when absent); a path missing from ``head`` was not read (legacy touched path: never landed or scratch).
@@ -191,6 +210,8 @@ def _classify_paths(paths: list, touched: dict, head: dict, keep: dict, base: di
                 done[p] = {"disposition": halted_run.DISPOSITION_SUPERSEDED, "sha": touched[p][0][0]}
         elif _is_scratch_path(p) and p in head and h is None and base.get(p) is None:
             done[p] = {"disposition": halted_run.DISPOSITION_SCRATCH, "reason": _SCRATCH_REASON}
+        elif p in records:
+            done[p] = {"disposition": DISPOSITION_RECORD, "reason": _RECORD_REASON}
         else:
             bad.append(f"{p} (no commit after the halt ({anchor[:12]}) touched it, and it is neither landed nor untracked scratch)")
     return done, bad
@@ -213,6 +234,8 @@ def _refuse_without_supersession(done: dict) -> Optional[dict]:
     from coordinator_core.ops.dispatch_emit import halted_run
 
     if any(d["disposition"] in (halted_run.DISPOSITION_SUPERSEDED, halted_run.DISPOSITION_LOST, DISPOSITION_UNKEPT) for d in done.values()):
+        return None
+    if done and all(d["disposition"] == DISPOSITION_RECORD for d in done.values()):
         return None
     scratch = sorted(p for p, d in done.items() if d["disposition"] == halted_run.DISPOSITION_SCRATCH)
     if not scratch:
@@ -293,7 +316,11 @@ def _legacy_close(root: Path, record: Path, marker: dict, run_id: str, paths: li
     blob at the anchor. Three git spawns."""
     from coordinator_core.ops.dispatch_emit import halted_run, halted_withheld_index
 
-    shas, why = _evidence_shas(params)
+    records = _own_record_paths(root, record, marker, paths)
+    if records and records == frozenset(paths):
+        shas, why = [], None
+    else:
+        shas, why = _evidence_shas(params)
     if shas is None:
         return _refuse(why)
     anchor, _ = _first_record_anchor(root, run_id)
@@ -316,7 +343,9 @@ def _legacy_close(root: Path, record: Path, marker: dict, run_id: str, paths: li
     base_all = dict(zip(probed, ids[len(probed):]))
     head = {p: head_all[p] for p in scratchy}
     base = {p: base_all[p] for p in scratchy}
-    dispositions, bad = _classify_paths(paths, touching, head, {}, base, anchor)
+    dispositions, bad = _classify_paths(
+        paths, touching, head, {}, base, anchor, records=records,
+    )
     if bad:
         return _refuse_unclassified(bad)
     why = _refuse_without_supersession(dispositions)
@@ -412,7 +441,7 @@ def _end_parent_ask(root: Path, run_id: str, sizing_rel: object) -> None:
         print(f"advisory: parent ask of {run_id} left live: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
-def _refused_at_stage(root: Path, record: Path, run_id: str) -> Optional[dict]:
+def _refused_at_stage(root: Path, record: Path, run_id: str) -> dict:
     """The close reply for a run that refused at the nested-chain start (no ``halted.json``), else a refusal.
 
     Fail-closed: the run-stage record is ``minted``/``staged`` and idle past ``UNLAUNCHED_GRACE_SECONDS``, the
@@ -454,6 +483,26 @@ def _refused_at_stage(root: Path, record: Path, run_id: str) -> Optional[dict]:
     halted_run.stamp_run_stage_at(record, "halted")
     if landed:
         halted_withheld_index.remove_run(root, run_id)
+    reply = {"ok": True, "run_id": run_id, "evidence": {}, "dispositions": {}, "recorded": (record / halted_run.HALTED_FILE).relative_to(root).as_posix()}
+    return _land_closure(root, record, run_id, reply, OP_NAME, "superseded")
+
+
+def _close_orphan_terminal_fires(root: Path, record: Path, run_id: str) -> Optional[dict]:
+    """The close reply for a marker-less run whose every fire is terminal (``blocker_check.orphan_fires_terminal``)
+    and which has no live successor; None when it is no such orphan. Writes a ``closed`` marker and stamps the
+    run-stage ``halted``. Fail-closed: an unreadable source reads as no orphan."""
+    from datetime import datetime, timezone
+
+    from coordinator_core.ops.dispatch_emit import blocker_check, halted_run
+    from coordinator_core.ops.dispatch_emit.halted_run_landed import _live_successor
+
+    if not blocker_check.orphan_fires_terminal(root, run_id) or _live_successor(root, run_id):
+        return None
+    halted_run._write(record, {
+        "status": halted_run.STATUS_CLOSED, "halted": run_id, "sizing_rel": None,
+        "closed": {"reason": "all-fires-terminal", "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
+    })
+    halted_run.stamp_run_stage_at(record, "halted")
     reply = {"ok": True, "run_id": run_id, "evidence": {}, "dispositions": {}, "recorded": (record / halted_run.HALTED_FILE).relative_to(root).as_posix()}
     return _land_closure(root, record, run_id, reply, OP_NAME, "superseded")
 
@@ -508,7 +557,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     except ValueError as exc:
         return _refuse(str(exc))
     if marker is None:
-        return _refused_at_stage(root, record, run_id)
+        staged = _refused_at_stage(root, record, run_id)
+        if staged.get("ok"):
+            return staged
+        return _close_orphan_terminal_fires(root, record, run_id) or staged
     status = marker.get("status")
     if status not in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED):
         return _refuse(f"{run_id} is {status}; only a halted or resumed run closes superseded")
@@ -542,6 +594,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _refuse("git cat-file failed; retry")
     dispositions, bad = _classify_paths(
         paths, touched, dict(zip(paths, ids[:n])), dict(zip(kept_paths, ids[n:n + m])), dict(zip(paths, ids[n + m:])), anchor, unkept,
+        _own_record_paths(root, record, marker, paths),
     )
     if bad:
         return _refuse_unclassified(bad)

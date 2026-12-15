@@ -142,6 +142,46 @@ def nearest(name, names, limit=5) -> list:
     return [candidate for _score, candidate in scored[:limit]]
 
 
+NEAR_MISS_MIN_LEN = 4
+
+
+def _tokens_truncate_to_match(typed, registered) -> bool:
+    """True when both hyphen-token lists have equal length and every pair is equal or one token is a prefix of the other (a slug truncated at registration)."""
+    if len(typed) != len(registered):
+        return False
+    return all(a == b or (min(len(a), len(b)) >= 3 and (a.startswith(b) or b.startswith(a))) for a, b in zip(typed, registered))
+
+
+def near_misses(name, names) -> list:
+    """The sorted distinct `names` that `name` is a near-miss of; [] when none.
+
+    A near-miss is a casefolded name that is not equal to `name` yet either matches it token by token with a
+    truncated repo slug (`example-game-repo` vs `holode`), or is a prefix of it or contains it or is contained in it,
+    the shorter side at least `NEAR_MISS_MIN_LEN` characters. No similarity scoring. Non-str or empty `name` gives [].
+    """
+    if not isinstance(name, str) or not name:
+        return []
+    typed = name.casefold()
+    found = set()
+    for candidate in names:
+        if not isinstance(candidate, str) or not candidate:
+            continue
+        cand = candidate.casefold()
+        if cand == typed:
+            continue
+        shorter = min(len(cand), len(typed))
+        if _tokens_truncate_to_match(typed.split("-"), cand.split("-")) or (
+                shorter >= NEAR_MISS_MIN_LEN and (cand in typed or typed in cand)):
+            found.add(candidate)
+    return sorted(found)
+
+
+def did_you_mean(name, names) -> str:
+    """`; did you mean <name>` when exactly one of `names` is a near-miss of `name`, else ''. Never a routing decision."""
+    found = near_misses(name, names)
+    return f"; did you mean {found[0]}" if len(found) == 1 else ""
+
+
 def stem(name) -> str:
     """The casefolded name before its first dot, minus one trailing `-<token>` (`agent-klabauter-e7.box` -> `agent-klabauter`).
 

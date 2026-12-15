@@ -290,12 +290,116 @@ def test_foreign_third_repo_root_doctrine_is_protected(foreign_third_repo, name)
     assert _verdict(third_repo / name) == "advisory"
 
 
-def test_nested_claude_md_in_a_foreign_repo_stays_unprotected(foreign_third_repo) -> None:
-    """Exact-match, not substring/basename: a CLAUDE.md below a foreign repo's root does not match."""
+def test_nested_claude_md_in_a_foreign_repo_is_protected_by_the_shared_predicate(foreign_third_repo) -> None:
+    """A CLAUDE.md at any depth is labelled by exact basename; a lookalike basename is not."""
     _session_repo, third_repo = foreign_third_repo
     nested = third_repo / "coordinator" / "tests" / "CLAUDE.md"
     nested.parent.mkdir(parents=True)
-    assert _verdict(nested) == "quiet"
+    assert _verdict(nested) == "advisory"
+    lookalike = third_repo / "install" / "coordinator-content-repo.md"
+    lookalike.parent.mkdir(parents=True)
+    assert _verdict(lookalike) == "quiet"
+
+
+# ---------------------------------------------------------------------------
+# Shared predicate (doctrine_deny_label): sentinel-gated deny on labelled targets.
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def shared_roots(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from coordinator_core.write_guards import _doctrine_edit_sentinel as sentinel
+    from coordinator_core.write_guards import _doctrine_surface_paths as dsp
+
+    doe = tmp_path / "DoE-claude"
+    cfg = tmp_path / "claude-home"
+    repo = tmp_path / "project-peer"
+    for d in (doe / ".git", cfg, repo / ".git"):
+        d.mkdir(parents=True)
+    dsp._content_root_memo.clear()
+    guard._content_root_memo.clear()
+    monkeypatch.setattr(dsp, "read_content_root", lambda: str(doe))
+    monkeypatch.setattr(dsp, "claude_config_dir", lambda: cfg)
+    monkeypatch.setattr(sentinel, "read_content_root", lambda: str(doe))
+    monkeypatch.setattr(guard, "read_content_root", lambda: str(doe))
+    monkeypatch.setattr(guard, "_git_root", lambda: str(repo))
+    monkeypatch.setattr(guard, "gem_admitted", lambda payload, target: False)
+    monkeypatch.setattr(guard, "_caller_is_subagent", lambda payload: False)
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): False)
+    monkeypatch.setattr(
+        guard, "compute_repo_identity_gate", lambda *a, **k: {"verdict": "MATCH", "message": ""}
+    )
+    monkeypatch.setenv("HOME", str(tmp_path / "nohome"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "nohome"))
+    yield doe, repo
+    dsp._content_root_memo.clear()
+    guard._content_root_memo.clear()
+
+
+def _edit_payload(target, cwd) -> dict:
+    return {
+        "tool_name": "Edit",
+        "session_id": "t",
+        "cwd": str(cwd),
+        "tool_input": {"file_path": str(target), "old_string": "a", "new_string": "b"},
+    }
+
+
+def _decision(result) -> str:
+    return "none" if result is None else result["hookSpecificOutput"].get("permissionDecision", "advisory")
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "coordinator/templates/global-doctrine/CLAUDE.md",
+        "coordinator/templates/global-doctrine/rules/x.md",
+        "coordinator/templates/global-doctrine/other.md",
+        "global-doctrine/rules/x.md",
+        "sub/deep/CLAUDE.md",
+        "sub/AGENTS.md",
+    ],
+)
+def test_shared_predicate_labelled_edit_is_denied_without_sentinel(shared_roots, monkeypatch, rel) -> None:
+    doe, repo = shared_roots
+    target = doe / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("a", encoding="utf-8")
+    assert _decision(guard.check(_edit_payload(target, repo))) == "deny"
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): True)
+    assert _decision(guard.check(_edit_payload(target, repo))) == "advisory"
+
+
+def test_template_claude_md_edit_payload_replay_denies_through_the_guard_entry(shared_roots) -> None:
+    doe, repo = shared_roots
+    target = doe / "coordinator" / "templates" / "global-doctrine" / "CLAUDE.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("a", encoding="utf-8")
+    payload = json.loads(json.dumps(_edit_payload(target, repo)))
+    assert _decision(guard.check(payload)) == "deny"
+
+
+def test_subagent_edit_of_a_template_claude_md_is_denied_even_with_the_sentinel(
+    shared_roots, monkeypatch
+) -> None:
+    doe, repo = shared_roots
+    target = doe / "coordinator" / "templates" / "global-doctrine" / "CLAUDE.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("a", encoding="utf-8")
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): True)
+    monkeypatch.setattr(guard, "_caller_is_subagent", lambda payload: True)
+    assert _decision(guard.check(_edit_payload(target, repo))) == "deny"
+
+
+@pytest.mark.parametrize(
+    "rel", ["scratch/x.md", "src/app.py", "install/coordinator-content-repo.md", "coordinator/docs/wiki/x.md"]
+)
+def test_shared_predicate_leaves_non_claude_class_targets_undenied(shared_roots, rel) -> None:
+    doe, repo = shared_roots
+    target = doe / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("a", encoding="utf-8")
+    assert _decision(guard.check(_edit_payload(target, repo))) != "deny"
 
 
 # ---------------------------------------------------------------------------

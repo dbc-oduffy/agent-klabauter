@@ -31,6 +31,7 @@ def test_in_footprint_paths_accepted(tmp_path):
     r = rpb.check_bind(tmp_path, RUN, ["src/a.py", "./src/b.py", "pkg/deep/x.py", "src/c.py"])
     assert r["ok"] is True and r["refusal"] is None
     assert r["paths"] == ["pkg/deep/x.py", "src/a.py", "src/b.py", "src/c.py"]
+    assert r["added"] == ["src/c.py"]
 
 
 def test_undeclared_path_refused_naming_it(tmp_path):
@@ -38,6 +39,12 @@ def test_undeclared_path_refused_naming_it(tmp_path):
     r = rpb.check_bind(tmp_path, RUN, ["src/a.py", "src/zzz.py", "other/q.py"])
     assert r["ok"] is False
     assert "src/zzz.py" in r["refusal"] and "other/q.py" in r["refusal"] and "src/a.py" not in r["refusal"]
+
+
+def test_directory_footprint_does_not_match_a_sibling_prefix(tmp_path):
+    _stage(tmp_path)
+    r = rpb.check_bind(tmp_path, RUN, ["pkgx/y.py"])
+    assert r["ok"] is False and "pkgx/y.py" in r["refusal"]
 
 
 def test_add_write_without_witness_refused(tmp_path):
@@ -66,6 +73,12 @@ def test_record_bind_writes_frozen_bind(tmp_path):
     assert json.loads(target.read_text(encoding="utf-8")) == {
         "base": "abc123", "slice_prefix": "run-prefix", "paths": ["a.py", "b.py"], "added": ["b.py"],
     }
+    named = rpb.record_bind(
+        d, "abc123", "run-prefix", ["a.py"], [], "sess/pre-review/manifest.json",
+    )
+    body = json.loads(named.read_text(encoding="utf-8"))
+    assert body["pre_review_manifest"] == "sess/pre-review/manifest.json"
+    assert body["paths"] == ["a.py"] and body["added"] == []
 
 
 def test_regenerate_without_a_recorded_bind_refuses(tmp_path):

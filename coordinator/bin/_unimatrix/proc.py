@@ -644,11 +644,13 @@ def lock_holder_pids(path) -> "list[int] | None":
         return None
 
 
-# invariant: a Windows holder query walks the system handle table (~40ms) and the router rescans every
-# LEG_SCAN_SECONDS, so a lock's holders are reused for the TTL unless one of them died; a holder exit is seen at once,
-# an attach or release by a still-live process within the TTL.
+# invariant: a Windows holder query walks the system handle table (~40-55ms) and the router and each inbox mirror
+# rescan every tick, so a lock's holders are reused for the TTL unless one of them died; a holder exit is seen at
+# once. A held lock keeps its holders for _WIN_HOLDERS_HELD_TTL_S (a release by a still-live process is seen within
+# it); an unheld one only for _WIN_HOLDERS_TTL_S, so a new attach is seen quickly.
 _WIN_HOLDERS: "dict[str, tuple[float, tuple[int, ...]]]" = {}
 _WIN_HOLDERS_TTL_S = 15.0
+_WIN_HOLDERS_HELD_TTL_S = 300.0
 
 
 def lock_holders_by_path(paths) -> "dict":
@@ -658,7 +660,8 @@ def lock_holders_by_path(paths) -> "dict":
         now = time.monotonic()
         for path in paths:
             hit = _WIN_HOLDERS.get(str(path))
-            if hit is not None and now - hit[0] < _WIN_HOLDERS_TTL_S and all(pid_alive(p) for p in hit[1]):
+            ttl = _WIN_HOLDERS_HELD_TTL_S if hit and hit[1] else _WIN_HOLDERS_TTL_S
+            if hit is not None and now - hit[0] < ttl and all(pid_alive(p) for p in hit[1]):
                 results[path] = list(hit[1])
                 continue
             try:

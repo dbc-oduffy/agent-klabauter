@@ -19,7 +19,7 @@ from typing import Optional
 
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import halted_run
-from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
+from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_baton, read_run_stage
 from coordinator_core.ops.dispatch_emit.halted_hold_release import supersession_reason
 
 TAKEOVER_LOG = "takeover.jsonl"
@@ -227,7 +227,7 @@ def _terminal_fire_evidence(root: Path, run_id: str) -> dict | None:
 def driver_verdict(root: Path, sid: str, run_id: str | None = None) -> dict:
     """Is `sid`, a recorded driver, proven dead on this box? `{session, live, basis, dead, evidence}`.
 
-    Dead only on local evidence: `stable-pid`, `harness-registry-superseded`, or a dead external host
+    Dead only on local evidence: `stable-pid`, `harness-registry-superseded`, or a dead host-session host
     identity (`host-gone`); or a matching terminal headless-driver receipt with a dead PID;
     or no process or registry record behind a not-live verdict and the
     newest activity this box holds for the session predates its last boot by `BOOT_MARGIN_S`. A live
@@ -243,10 +243,10 @@ def driver_verdict(root: Path, sid: str, run_id: str | None = None) -> dict:
         if basis in _PROCESS_GONE_BASES:
             out.update(dead=True, evidence=_process_evidence(root, sid))
             return out
-        from coordinator_core.session import external_registry
+        from coordinator_core.session import host_session_registry
 
-        if external_registry.lookup(sid) is not None:
-            out.update(live=True, basis="external-registry")
+        if host_session_registry.lookup(sid) is not None:
+            out.update(live=True, basis="host-session-registry")
             return out
         if run_id:
             receipt = _terminal_receipt_evidence(Path(root), sid, run_id)
@@ -321,6 +321,13 @@ def resolve_resume(
             "evidence": {"parent": ancestor["run_id"], "from_session": ancestor.get("from_session"),
                          "reason": ancestor.get("reason")},
         }
+    if _pickup_claim(Path(root), run_id, caller_session) and not _live_fire(Path(root), run_id):
+        baton = read_run_baton(Path(root), run_id)
+        return driver, {
+            "reason": "pickup: caller claimed the run's baton",
+            "liveness_basis": "pickup-claim",
+            "evidence": {"baton": baton, "claimed_by": caller_session},
+        }
     adopted = stage.get("adopted_from")
     lost = {s for s in adopted if isinstance(s, str)} if isinstance(adopted, list) else set()
     others = sorted(_owners(stage, Path(root), run_id) - lost - {driver})
@@ -337,6 +344,40 @@ def resolve_resume(
         auto["other_dead_drivers"] = [
             {"session": v["session"], "liveness_basis": v["basis"], "evidence": v["evidence"]} for v in verdicts[1:]]
     return driver, auto
+
+
+def _pickup_claim(root: Path, run_id: str, caller_session: str) -> bool:
+    """True when the run's resolved baton carries `claimed_by` equal to `caller_session`; any read error is False."""
+    from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
+
+    try:
+        recorded = read_run_baton(Path(root), run_id)
+        resolved = resolve_baton_record(Path(root), recorded) if recorded else None
+        if resolved is None:
+            return False
+        split = split_frontmatter((Path(root) / resolved).read_text(encoding="utf-8", errors="replace"))
+        holder = read_fm_field_unquoted(split.fm_text, "claimed_by") if split is not None else None
+    except Exception:
+        return False
+    return isinstance(holder, str) and bool(holder.strip()) and holder.strip() == caller_session
+
+
+def _live_fire(root: Path, run_id: str) -> bool:
+    """True when another fire of `run_id` is running or pending with a live pid. invariant: fails closed, so a
+    running or pending record whose pid is missing or not a positive int counts as live, as does a read error."""
+    from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
+    from coordinator_core.ops.workflow_fire.fire import _pid_alive
+
+    try:
+        for path, record in fire_records_for_run(Path(root), run_id):
+            if record.get("state") not in ("running", "pending") or _own_fire(path, record):
+                continue
+            pid = record.get("pid")
+            if type(pid) is not int or pid <= 0 or _pid_alive(pid):
+                return True
+    except Exception:
+        return True
+    return False
 
 
 def _ancestor_takeover(root: Path, run_id: str, caller_session: str, driver: Optional[str] = None) -> Optional[dict]:

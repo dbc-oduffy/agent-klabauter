@@ -24,6 +24,7 @@ HALT_UE_PHASE_RETRIEVAL_MISSING = rag_use.HALT_UE_PHASE_RETRIEVAL_MISSING
 _STAGE_PHASE = {"sizing": "sizing", "plan": "planning", "review": "review"}
 _STRUCTURAL_TOOLS = frozenset(
     f"mcp__project-rag__{n}" for n in ("project_code_outline", "project_symbol", "project_referencers", "project_trace"))
+_CODEX_WORKER_TYPE = "research-scout"  # a rollout with no recorded agent role is judged as a gated worker
 _HEALTH_UNJUDGED = ("health_unreadable", "health_unknown_repo")
 
 
@@ -182,6 +183,7 @@ def _unreadable(reason: str) -> dict:
 
 
 FIRE_UNAVAILABLE = "headless_fire_unavailable"
+GATE_UNVERIFIED = "unverified"  # gate_verdict of a transcript_unreadable reply
 
 
 def pinned_fire(params: dict) -> Optional[str]:
@@ -249,6 +251,64 @@ def _headless_gate(root: str, run_id: str, labels: Optional[set], params: dict, 
     return out
 
 
+def _codex_gate(root: str, run_id: str, params: dict, stamp: dict, session_id: str, unread: dict) -> dict:
+    """The gate of a Codex caller read from its own rollout transcript; `unread` (with the reason) when the rollout cannot be read whole."""
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    row, reason = headless_transcript.read_codex_rollout(Path(stamp["caller_session_file"]), session_id)
+    if row is None:
+        return {**unread, "reason": f"{unread.get('reason')}; {reason}"}
+    row = {**row, "agent_type": row.get("agent_type") or _CODEX_WORKER_TYPE}
+    out = _judge(root, stamp["tier"], [row], params.get("plugin_root"), stamp, session_id=session_id)
+    phase = _STAGE_PHASE.get(stamp.get("stage"))
+    if phase and rag_use.is_ue_repo(root):
+        try:
+            _apply_ue_phase(out, root, run_id, phase, [row], [], headless=True)
+        except Exception as exc:  # noqa: BLE001 -- an unreadable phase check is reported, never a pass
+            out["ue_phase"] = {"phase": phase, "agents": [], "error": f"{type(exc).__name__}: {exc}"}
+    return out
+
+
+def mark_gate_evaluation(out: dict) -> dict:
+    """`out` (mutated in place and returned) with `gate_evaluated: False` when the reply is `transcript_unreadable` (no verdict was reached).
+
+    The `transcript_unreadable` token stays so callers that switch on it keep working; the field is the
+    distinct "gate not evaluated" signal, never a content verdict. A reply with a content verdict carries no `gate_evaluated` field."""
+    if out.get("verdict") == rag_use.TRANSCRIPT_UNREADABLE or out.get("error") == rag_use.TRANSCRIPT_UNREADABLE:
+        out["gate_evaluated"] = False
+        out["gate_verdict"] = GATE_UNVERIFIED
+        if out.get("rag_calls") == 0:
+            out["rag_calls"] = None
+    return out
+
+
+def _codex_session_file(session_id: str) -> Optional[Path]:
+    """The one `rollout-*-<session_id>.jsonl` under `$CODEX_HOME/sessions` (else `~/.codex/sessions`); None when absent or ambiguous."""
+    if Path(session_id).name != session_id or any(c in session_id for c in "*?[]"):
+        return None
+    base = os.environ.get("CODEX_HOME")
+    root = (Path(base) if base else Path.home() / ".codex") / "sessions"
+    try:
+        hits = list(root.glob(f"*/*/*/rollout-*-{session_id}.jsonl"))
+    except OSError:
+        return None
+    return hits[0] if len(hits) == 1 and hits[0].is_file() else None
+
+
+def caller_store(session_id: str) -> dict:
+    """`{caller_store: "codex", caller_session_file}` when the session is in the Codex store, else `{}`."""
+    found = _codex_session_file(session_id) if session_id else None
+    return {"caller_store": "codex", "caller_session_file": str(found)} if found else {}
+
+
+def _session_note(session_id: str, store: dict) -> str:
+    if store:
+        return f"caller session {session_id!r} is a Codex session (no Claude projects entry)"
+    if session_id:
+        return f"session dir not located for session {session_id!r} under the Claude projects root or the Codex session store"
+    return "session dir not located"
+
+
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Per-agent example-retrieval-repo verdict for the workers of run `run_id`, armed by `rag_use.rag_tier`.
@@ -267,11 +327,23 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     Tier none is ``not_applicable``; tier rag or ue arms the gate even when the repo is stale or
     unserved. Returns ``{verdict: not_applicable|ok|degraded|rag_not_used|transcript_unreadable,
     tier, rag_calls, per_worker, roles_source, halted_by?, reason?}``; ``verdict`` is rag_not_used
-    when any gated agent made zero calls, and ``halted_by`` (from `rag_use.agent_rag_halt`) is set
-    when a halt applies. Unknown (no session, run or transcript) is ``transcript_unreadable``,
-    never zero, and never halts.
+    when any gated agent made zero calls (a flag: unused or under-cadence example-retrieval-repo never halts), and
+    ``halted_by`` (from `rag_use.agent_rag_halt`) is set only for example_retrieval_repo_not_serving or
+    ue_corpus_gap. Unknown (no session, run or transcript) is ``transcript_unreadable``,
+    never zero, and never halts. A ``transcript_unreadable`` reply carries
+    ``gate_evaluated: false`` (the gate did not run; never a content verdict). A caller
+    session absent from the Claude projects root but present in the Codex session store is recorded as
+    ``caller_store: codex`` and its gate is read from the run's headless fire record, else from its
+    own Codex rollout transcript (one worker row, judged as ``research-scout`` unless the
+    rollout records a role); an unreadable rollout stays ``transcript_unreadable``.
     """
-    root = str(params.get("repo_root") or repo_root or Path.cwd())
+    return mark_gate_evaluation(_gate(params, repo_root))
+
+
+def _gate(params: dict, repo_root: Optional[Path]) -> dict:
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    root = headless_transcript.checkout_text(params.get("repo_root") or repo_root or Path.cwd())
     stage = params.get("stage")
     tier = rag_use.TIER_NONE if stage == "research" and params.get("web_only") is True else rag_use.rag_tier(root)
     stamp: dict[str, Any] = {"tier": tier}
@@ -291,8 +363,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         session_id = str(params.get("session_id") or core.resolve_session_id(root) or "")
         session_dir = run_locate.session_dir_for(session_id) if session_id else None
         if pinned_fire(params) or session_dir is None:
-            return _headless_gate(root, run_id, labels, params, stamp, session_id,
-                                  {**_unreadable("session dir not located"), **stamp})
+            store = caller_store(session_id) if session_dir is None else {}
+            stamp = {**stamp, **store}
+            out = _headless_gate(root, run_id, labels, params, stamp, session_id,
+                                 {**_unreadable(_session_note(session_id, store)), **stamp})
+            if store and not pinned_fire(params) and "fire_id" not in out:
+                return _codex_gate(root, run_id, params, stamp, session_id, out)
+            return out
         rows: list[dict[str, Any]] = []
         wf_dirs = _run_dirs(session_dir, run_id)
         for wf in wf_dirs:
@@ -356,7 +433,10 @@ def _structural_calls(wf_dirs: list[Path], agent_id: str) -> int:
 
 def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[dict], wf_dirs: list[Path],
                     *, headless: bool = False) -> None:
-    """Join the stage's agents with example-game-repo metrics rows, set `out["ue_phase"]`, and halt on a missing phase retrieval."""
+    """Join the stage's agents with example-game-repo metrics rows and set `out["ue_phase"]`.
+
+    An outage report or a gate denial halts; a phase with no UE-corpus retrieval is `ue_phase["flag"]`, never a halt.
+    """
     from coordinator_core.ops.dispatch_emit import run_rag_use_op, ue_phase_map
 
     metrics = ue_phase_map.read_gate_metrics(root, run_id)
@@ -390,7 +470,8 @@ def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[di
                   if run_rag_use_op._outage_asserted(line)]
     else:
         outage = run_rag_use_op._outage_reports(wf_dirs, in_phase)
-    out["ue_phase"] = {"phase": phase, "agents": agents, "semantic_lane_down": lane_down}
+    ue_phase: dict[str, Any] = {"phase": phase, "agents": agents, "semantic_lane_down": lane_down}
+    out["ue_phase"] = ue_phase
     if outage:
         cause = rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
         halt: dict[str, Any] = {"halted": cause, "cause": cause, "phase": phase, "agents": agents, "reports": outage}
@@ -400,10 +481,9 @@ def _apply_ue_phase(out: dict, root: str, run_id: str, phase: str, rows: list[di
     elif headless and any(r.get("final_text") is None for r in in_phase):
         out["ue_phase"]["error"] = "headless phase reports unavailable"
         return
-    elif not any(a["retrievals"] > 0 for a in agents):
-        cause = HALT_UE_PHASE_RETRIEVAL_MISSING
-        halt = {"halted": cause, "cause": cause, "phase": phase, "agents": agents}
     else:
+        if not any(a["retrievals"] > 0 for a in agents):
+            ue_phase["flag"] = {"flag": HALT_UE_PHASE_RETRIEVAL_MISSING, "phase": phase, "agents": agents}
         return
     if out.get("halted_by"):
         out["rag_halted_by"] = out["halted_by"]
@@ -421,7 +501,7 @@ def _judge(root: str, tier: str, rows: list[dict], plugin_root: Any, stamp: dict
 
         serving = bool(serves_repo(root))
     halted_by = rag_use.agent_rag_halt(halt_rows, tier=tier, roles=roles, serving=serving)
-    failed_ids = {a.get("agent_id") for a in (halted_by or {}).get("agents", [])}
+    failed_ids = {a.get("agent_id") for a in rag_use.agent_rag_flags(halt_rows, tier=tier, roles=roles)}
     per_worker: list[dict] = []
     calls = bad = 0
     silent_gated = False

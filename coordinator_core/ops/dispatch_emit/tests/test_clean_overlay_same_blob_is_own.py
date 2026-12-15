@@ -92,7 +92,7 @@ def _delta(root):
 
 
 def _main_mirror(root, capsys, rel) -> str:
-    probe = f"import sys; sys.stdout.write(open({rel!r}, 'rb').read().decode())"
+    probe = f"import sys; sys.stdout.buffer.write(open({rel!r}, 'rb').read())"
     code = cov.main(["--run-id", RUN, "--repo-root", str(root), "--export-run", "--", sys.executable, "-c", probe])
     out = capsys.readouterr()
     assert code == 0, out.err

@@ -185,3 +185,68 @@ def test_an_adopted_run_keeps_its_started_at_clock_and_is_halted_again(repo):
     assert wrd._past_wall_timeout(repo, RUN) is not None
     _tail(repo)
     assert json.loads((peer / "halted.json").read_text(encoding="utf-8"))["halted"] == wrd.WALL_TIMEOUT
+
+
+def _refuse_fire(peer: Path) -> None:
+    (peer / "resume.json").write_text(
+        json.dumps({"gate_verdict": {
+            "refused": ["sizing status draft, expects sized or routed"],
+            "halt": {"kind": "SizingFireRefused", "reason": "sizing status draft, expects sized or routed"},
+        }}),
+        encoding="utf-8",
+    )
+
+
+def _assert_refused_terminal(repo: Path, peer: Path) -> None:
+    marker = json.loads((peer / "halted.json").read_text(encoding="utf-8"))
+    assert marker["halted"] == wrd.SIZING_REFUSED
+    assert "sizing status draft" in marker["reason"]
+    assert "sizing status draft" in marker["next_action"]["reason"]
+    assert not (peer / wrd.ABANDON_RETRY_FILE).exists()
+    assert not wrd.retry_pending(repo, RUN)
+    spool = repo / ".coordinator-local" / "ask-spool"
+    entries = [p for p in spool.rglob("*") if p.is_file() and "notices" not in p.parts] if spool.exists() else []
+    assert entries == []
+
+
+def test_the_wall_is_unchanged_at_four_hours():
+    assert wrd.RUN_WALL_TIMEOUT_SECONDS == 14400
+
+
+def test_the_live_sweep_halts_a_sizing_refused_run_past_the_wall_as_refused_not_wall_timeout(repo):
+    peer = _run(repo, stage="staged", age=OVER)
+    _refuse_fire(peer)
+    path = f"{wrd.RECORD_DIR_ROOT}/{RUN}/halted.json"
+    assert wrd.live_record_dir_owners(repo, [path], exclude_session=SELF, cwd=str(repo)) == {}
+    _assert_refused_terminal(repo, peer)
+
+
+def test_the_live_sweep_halts_a_sizing_refused_run_stale_at_minted_without_an_abandon_retry(repo):
+    peer = _run(repo, stage="minted", age=OVER, active=False)
+    _refuse_fire(peer)
+    path = f"{wrd.RECORD_DIR_ROOT}/{RUN}/halted.json"
+    assert wrd.live_record_dir_owners(repo, [path], exclude_session=SELF, cwd=str(repo)) == {}
+    _assert_refused_terminal(repo, peer)
+
+
+def test_a_sizing_refused_run_under_the_wall_is_also_terminal_refused(repo):
+    peer = _run(repo, stage="staged", age=60)
+    _refuse_fire(peer)
+    assert _tail(repo) is False
+    _assert_refused_terminal(repo, peer)
+
+
+def test_a_run_with_another_recorded_halt_kind_still_gets_the_wall_halt(repo):
+    peer = _run(repo, stage="staged", age=OVER)
+    (peer / "resume.json").write_text(
+        json.dumps({"gate_verdict": {"halt": {"kind": "SizingHandBack", "reason": "x"}}}), encoding="utf-8"
+    )
+    assert _tail(repo) is False
+    assert json.loads((peer / "halted.json").read_text(encoding="utf-8"))["halted"] == wrd.WALL_TIMEOUT
+
+
+def test_spool_retry_refuses_a_sizing_refused_run(repo):
+    peer = _run(repo, stage="minted", age=OVER, active=False)
+    _refuse_fire(peer)
+    assert wrd._spool_retry(repo, RUN, "state/sizings/x.yaml") is False
+    assert not (peer / wrd.ABANDON_RETRY_FILE).exists()

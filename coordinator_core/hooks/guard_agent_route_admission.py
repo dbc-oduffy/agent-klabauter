@@ -1,5 +1,8 @@
 """coordinator_core.hooks.guard_agent_route_admission -- PreToolUse (Agent) op.
 
+An unfired EM main-thread Agent spawn is admitted, with an occasional engine-ask reminder (every
+`NAG_EVERY`-th spawn); it is never refused for being pre-fire.
+
 Denies an Agent dispatch whose resolved `subagent_type` lacks the `required_tools` of the work
 class the brief matches under the repo's `.claude/route-table.json`, naming the class's
 `agent_type`. The deny is a refusal, never an `updatedInput` rewrite: `enforce_agent_dispatch_mode`
@@ -23,6 +26,14 @@ from coordinator_core.machine_profile import apply_guard_level
 
 GUARD_NAME = "guard-agent-route-admission"
 ROUTE_TABLE_RELPATH = ".claude/route-table.json"
+
+NAG_EVERY = 3
+_PREFIRE_SPAWNS: dict[str, int] = {}
+_PREFIRE_NAG = (
+    "Reminder: engine-ask is the preferred route for PM asks "
+    'Workflow({name: "coordinator:engine-ask", args: {ask: "<the PM ask verbatim>"}}). '
+    "This Agent spawn is admitted."
+)
 
 _TOKEN_SPLIT_RE = re.compile(r"""[\s'"`<>()\[\]{},;]+""")
 
@@ -57,22 +68,30 @@ def evaluate(
         return no_advisory()
 
 
+def _prefire_nag_due(params: dict) -> bool:
+    """True for an unfired EM main-thread Agent spawn on every `NAG_EVERY`-th spawn of its session
+    (the first included); counts only unfired spawns, in-process."""
+    from coordinator_core.hooks import _em_post_fire
+
+    if not _em_post_fire.prefire_active(params):
+        return False
+    sid = params.get("session_id") or ""
+    count = _PREFIRE_SPAWNS.get(sid, 0)
+    _PREFIRE_SPAWNS[sid] = count + 1
+    return count % NAG_EVERY == 0
+
+
 def _evaluate(params: dict, repo_root) -> dict:
     if params.get("tool_name") != "Agent":
         return no_advisory()
-    out = _route_check(params, repo_root)
-    if ((out or {}).get("hookSpecificOutput") or {}).get("permissionDecision") == "deny":
-        return out
-    from coordinator_core.hooks import _em_post_fire
-
-    if _em_post_fire.prefire_active(params):
-        nag = _em_post_fire.prefire_agent_nag(params.get("session_id") or "")
-        if nag:
-            return allow_advisory("PreToolUse", nag)
-    return out
+    nag = _prefire_nag_due(params)
+    result = _admission(params, repo_root)
+    if nag and not result:
+        return allow_advisory("PreToolUse", _PREFIRE_NAG)
+    return result
 
 
-def _route_check(params: dict, repo_root) -> dict:
+def _admission(params: dict, repo_root) -> dict:
     tool_input = params.get("tool_input")
     if not isinstance(tool_input, Mapping):
         return no_advisory()

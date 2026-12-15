@@ -192,7 +192,6 @@ _SPAN_MODULES = (
     "coordinator_core.ops.dispatch_emit.terminal_commit_ledger",
     "coordinator_core.ops.dispatch_emit.upstream_behind",
     "coordinator_core.ops.dispatch_emit.run_artifacts",
-    "coordinator_core.ops.dispatch_emit.emit",
     "coordinator_core.ops.dispatch_emit.edit_guarded",
     "coordinator_core.ops.dispatch_emit.agent_route",
     "coordinator_core.ops.review_mint.wave_bookkeeping",
@@ -226,3 +225,29 @@ def test_the_span_body_holds_no_function_local_import_of_its_hoisted_modules() -
     span = src[start:end]
     for name in ("credit_gate", "requirements_ledger", "upstream_behind", "wave_bookkeeping", "run_artifacts", "run_token", "MARKER_PREFIX"):
         assert not any(ln.lstrip().startswith("from ") and name in ln for ln in span.splitlines()), name
+
+
+@pytest.mark.parametrize("plan_path", [None, "", "docs/plans/2026-12/p-1.md", "docs\\plans\\p-2.md"])
+def test_emit_sidecar_dir_matches_emits_own_derivation(plan_path) -> None:
+    from coordinator_core.ops.dispatch_emit import emit
+
+    assert land_run._emit_sidecar_dir(plan_path, "C1") == emit._sidecar_dir_memo(
+        emit._SIDECAR_WORKFLOW, emit._sidecar_run_key(plan_path), "C1"
+    )
+
+
+@pytest.mark.spawns_process
+def test_artifact_delivery_validation_does_not_import_emit() -> None:
+    import subprocess
+    import sys
+
+    code = (
+        "import sys, coordinator_core.ops.dispatch_emit.land_run as lr;"
+        "d = lr._emit_sidecar_dir('docs/plans/p.md', 'C1');"
+        "print(d.endswith('/emit/p/C1/'), 'coordinator_core.ops.dispatch_emit.emit' in sys.modules)"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.stdout.strip().splitlines()[-1] == "True False", proc.stderr[-400:] or proc.stdout

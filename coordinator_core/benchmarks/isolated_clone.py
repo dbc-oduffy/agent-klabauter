@@ -69,7 +69,10 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Iterator, List, NamedTuple, Optional, Tuple
+
+if TYPE_CHECKING:
+    from coordinator_core.git.run import GitResult
 
 from coordinator_core.owner_safe_rmtree import make_removable
 from coordinator_core.win_portability import no_console_creationflags
@@ -215,6 +218,158 @@ def fresh_git_clone(source_root: Path, *, prefix: str, label: str) -> Iterator[P
             )
         _silence_clone_git_daemons(dest)
         yield dest
+    finally:
+        reaped = reap_processes_under(tmp)
+        rmtree_or_raise(tmp, label=label, reaped=reaped)
+
+
+_REUSE_SLOT_NAME = "ccp"
+_REUSE_GIT_FLAGS = ("-c", "core.fsmonitor=false", "-c", "core.longpaths=true")
+
+#: Recorded on every `VerifiedCheckout`: why the persistent clean_overlay_verify mirror pool does not serve a proof.
+POOL_UNSUITABLE_NOTE = (
+    "clean_overlay_verify mirror pool not used: its worktrees are sparse (warp/, plan-blitz/, queue-grind/, "
+    "cross-repo/, archive/ excluded) and its slot state belongs to that pool, while a proof needs the full tree"
+)
+
+
+class VerifiedCheckout(NamedTuple):
+    """A checkout verified at a sha: its path, whether a persistent slot was reused, and the recorded reasons."""
+
+    path: Path
+    reused: bool
+    note: str
+
+
+def _common_objects_dir(root: Path) -> Optional[Path]:
+    """`<common git dir>/objects` of the checkout at `root`, read from `.git` / `commondir` files; None if unreadable."""
+    dot_git = root / ".git"
+    try:
+        if dot_git.is_dir():
+            return dot_git / "objects"
+        gitdir = None
+        for line in dot_git.read_text(encoding="utf-8", errors="replace").splitlines():
+            if line.startswith("gitdir:"):
+                gitdir = Path(line[len("gitdir:"):].strip())
+                gitdir = gitdir if gitdir.is_absolute() else root / gitdir
+        if gitdir is None:
+            return None
+        common = (gitdir / "commondir").read_text(encoding="utf-8").strip()
+        common_dir = Path(common)
+        return (common_dir if common_dir.is_absolute() else gitdir / common_dir) / "objects"
+    except OSError:
+        return None
+
+
+def _slot_git(args: List[str], slot: Path) -> "GitResult":
+    from coordinator_core.git.run import run_git
+
+    return run_git([*_REUSE_GIT_FLAGS, "-C", str(slot), *args], cwd=str(slot.parent), remote=True)
+
+
+def _verify_slot(slot: Path, source_root: Path, sha: str) -> Optional[str]:
+    """Reset `slot` to `sha` and prove it: alternates name `source_root`'s object dir, then `checkout -f --detach`,
+    `clean -fdx`, an empty `status --porcelain` and `HEAD == sha`. None when verified, else the failing reason."""
+    expected = _common_objects_dir(source_root)
+    try:
+        alternates = (slot / ".git" / "objects" / "info" / "alternates").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return "slot has no objects/info/alternates"
+    want = os.path.normcase(os.path.realpath(str(expected))) if expected is not None else None
+    base = slot / ".git" / "objects"
+    named = {
+        os.path.normcase(os.path.realpath(str(Path(e) if Path(e).is_absolute() else base / e)))
+        for e in (line.strip() for line in alternates)
+        if e
+    }
+    if want is None or want not in named:
+        return "slot alternates do not name the source object dir"
+    for step in (["checkout", "-q", "-f", "--detach", sha], ["clean", "-fdxq"]):
+        done = _slot_git(step, slot)
+        if not done.ok:
+            return f"git {step[0]} failed: {done.stderr.strip()}"
+    status = _slot_git(["status", "--porcelain"], slot)
+    if not status.ok or status.stdout.strip():
+        return "slot is dirty after reset"
+    head = _slot_git(["rev-parse", "HEAD"], slot)
+    if not head.ok or not head.stdout.strip().lower().startswith(sha.lower()):
+        return "slot HEAD is not the requested sha"
+    return None
+
+
+def _clone_shared(source_root: Path, dest: Path, label: str) -> None:
+    """`git clone --shared --no-checkout` of `source_root` into `dest`, with the no-daemon settings appended."""
+    from coordinator_core.git.run import run_git
+
+    clone = run_git(
+        [*_REUSE_GIT_FLAGS, "clone", "-q", "--shared", "--no-checkout", str(source_root), str(dest)],
+        cwd=str(dest.parent),
+        remote=True,
+    )
+    if not clone.ok:
+        raise RuntimeError(f"{label}: git clone failed rc={clone.returncode}: {clone.stderr.strip()}")
+    _silence_clone_git_daemons(dest)
+
+
+def _acquire_slot(stack: contextlib.ExitStack, source_root: Path, sha: str, label: str) -> Tuple[Optional[VerifiedCheckout], str]:
+    """Lock the reuse slot without waiting and verify it (cloning it when absent) into `stack`; (None, why) when
+    the lock is held or verification fails. A slot that fails verification is removed so the next call rebuilds it."""
+    from coordinator_core.locked_write import LockTimeout, held_lock
+    from coordinator_core.ops.fleet.checkout_inventory_contract import REUSE_SLOT_RELPATH
+
+    slot = source_root.joinpath(*REUSE_SLOT_RELPATH, _REUSE_SLOT_NAME)
+    try:
+        stack.enter_context(held_lock(slot, timeout=0, holder_label=label))
+    except LockTimeout:
+        return None, "reuse slot lock held by another process"
+    existed = (slot / ".git").exists()
+    try:
+        if not existed:
+            _assert_under_git_root(slot.parent)
+            if slot.exists():
+                _rmtree_clearing_readonly(slot)
+            slot.parent.mkdir(parents=True, exist_ok=True)
+            _clone_shared(source_root, slot, label)
+        reason = _verify_slot(slot, source_root, sha)
+    except (RuntimeError, OSError) as exc:
+        reason = str(exc)
+    if reason is None:
+        return VerifiedCheckout(slot, existed, ""), ""
+    if slot.exists():
+        _rmtree_clearing_readonly(slot)
+    return None, f"reuse slot failed verification: {reason}"
+
+
+@contextlib.contextmanager
+def verified_reuse_checkout(source_root: Path, sha: str, *, label: str, prefix: str = "ccp-") -> Iterator[VerifiedCheckout]:
+    """Yield a verified checkout of `source_root` at `sha`, reusing one persistent `--shared` slot when it can.
+
+    The slot is `<source_root>/scratch/checkout-reuse/ccp` (outside `scratch/benchmark-clones`, whose stale
+    reaper would delete it), taken under a non-blocking lock and verified by `_verify_slot`; an absent slot is
+    cloned and verified (reused=False), a verified existing one is reused (reused=True). A held lock or a failed
+    verification falls back to a fresh `mkdtemp_for_clone` clone torn down on exit (reused=False). The slot is
+    kept after use; processes rooted under either checkout are reaped. `note` records why the mirror pool and,
+    on a fallback, the slot did not serve."""
+    source_root = Path(source_root)
+    stack = contextlib.ExitStack()
+    try:
+        slot_checkout, why = _acquire_slot(stack, source_root, sha, label)
+        if slot_checkout is not None:
+            try:
+                yield slot_checkout._replace(note=POOL_UNSUITABLE_NOTE)
+            finally:
+                reap_processes_under(slot_checkout.path)
+            return
+    finally:
+        stack.close()
+    tmp = mkdtemp_for_clone(source_root, prefix=prefix)
+    try:
+        dest = tmp / "c"
+        _clone_shared(source_root, dest, label)
+        reason = _verify_slot(dest, source_root, sha)
+        if reason is not None:
+            raise RuntimeError(f"{label}: fresh clone failed verification at {sha}: {reason}")
+        yield VerifiedCheckout(dest, False, f"{POOL_UNSUITABLE_NOTE}; {why}")
     finally:
         reaped = reap_processes_under(tmp)
         rmtree_or_raise(tmp, label=label, reaped=reaped)

@@ -1477,3 +1477,23 @@ def test_a_research_close_whose_run_id_is_the_ask_id_settles_it(repo, scratch):
     assert out["exit_code"] == 0 and out["committed"] is True, out
     assert ask_contract.read_run_stage(repo, ask)["stage"] == "landed"
     assert not (ask_contract.record_dir(repo, ask) / "run-outcome.json").exists()
+
+
+_ANSWER = "## Q\n\nThe answer is yes.\nEvidence: {cite}\n"
+
+
+@pytest.mark.parametrize("cite,cited,ok", [
+    ("outputs/x.md", {"outputs/x.md"}, True),
+    ("x.md", {"outputs/x.md"}, True),
+    ("outputs/x.md", {"outputs/outputs/x.md"}, False),
+    ("y.md", {"outputs/x.md"}, False),
+])
+def test_citation_check_resolves_scratch_paths_through_child_for(cite, cited, ok):
+    from coordinator_core.ops import research_close as rc_mod
+
+    body = _ANSWER.format(cite=cite)
+    if ok:
+        rc_mod._verify_answer(body, ("Q",), cited)
+    else:
+        with pytest.raises(rc_mod.ResearchEvidenceRefused):
+            rc_mod._verify_answer(body, ("Q",), cited)

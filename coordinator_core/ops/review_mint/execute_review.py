@@ -357,21 +357,58 @@ def _carry_op_replies(line: str) -> str:
     )
 
 
-def _direct_or_folded_op(op: str, plan_path: str, run_base_sha: str) -> str:
+def _test_leg_poll_budget_ms() -> int:
+    from coordinator_core.ops.test_leg_run import TEST_LEG_MINUTES_BUDGET
+
+    return TEST_LEG_MINUTES_BUDGET * 60 * 1000
+
+
+#: JS: true while a test-leg reply names a job still measuring (no `verdict` yet).
+_TEST_LEG_PENDING_JS = (
+    "((r) => !!r && (r.status === 'test-leg-started' || r.status === 'test-leg-running') "
+    "&& typeof r.verdict !== 'string')"
+)
+
+
+def _test_leg_poll_js(call_js: str, first_js: str | None = None) -> str:
+    """JS expression (a promise) re-calling ``call_js`` after a bounded delay while the reply is a
+    test-leg receipt status, until a reply carries `verdict` or the leg budget elapses.
+
+    ``first_js`` is an already-obtained first reply; the loop only re-calls after it."""
+    first = first_js if first_js is not None else f"await ({call_js})()"
+    return (
+        "(async () => { "
+        f"let _r = {first}; let _polls = 0; const _maxPolls = Math.ceil({_test_leg_poll_budget_ms()} / (typeof _testLegPollMs === 'number' && _testLegPollMs > 0 ? _testLegPollMs : 20000)); "
+        f"while ({_TEST_LEG_PENDING_JS}(_r) && _polls++ < _maxPolls) {{ "
+        "await new Promise(res => setTimeout(res, typeof _testLegPollMs === 'number' ? _testLegPollMs : 20000)); "
+        f"_r = await ({call_js})(); }} return _r; }})()"
+    )
+
+
+def _direct_or_folded_op(op: str, plan_path: str, run_base_sha: str, relay_call: str | None = None) -> str:
     """``() => ...`` yielding a deterministic engine op's reply for the review wave.
 
     A direct run (`engineOp.directRun`) calls the op in-process. Any other runner reads the reply
     from the carrier agent's `op_replies` (the op command rides that agent's prompt); an unusable
-    reply is logged (it is otherwise indistinguishable from "returned no review")."""
+    reply is logged (it is otherwise indistinguishable from "returned no review"). A test-leg
+    receipt status (started/running) is polled: directly via `engineOp`, otherwise by re-relaying
+    the same command through ``relay_call``; neither passes `wait`."""
     params = (
         f"{{ plan_path: {_js_string_literal(plan_path)}, "
         f"run_base_sha: {prompt_literal(run_base_sha)} }}"
     )
     label = _js_string_literal(f"{op} folded reply unusable: ")
+    direct = _test_leg_poll_js(f"() => engineOp({_js_string_literal(op)}, {params})")
+    first = f"m ? m[{_js_string_literal(op)}] ?? null : null"
+    if relay_call is not None:
+        relay = relay_call[len("() => "):] if relay_call.startswith("() => ") else relay_call
+        resolved = _test_leg_poll_js("() => " + relay, first)
+    else:
+        resolved = f"({first})"
     return (
         f"() => ({_DIRECT_RUN_JS} "
-        f"? engineOp({_js_string_literal(op)}, {params}) "
-        f": {_OP_CARRIER_PROMISE_JS}.then(m => {{ const _r = m ? m[{_js_string_literal(op)}] ?? null : null; "
+        f"? {direct} "
+        f": {_OP_CARRIER_PROMISE_JS}.then(m => {resolved}).then(_r => {{ "
         "if (!_r || typeof _r.verdict !== 'string') { "
         f"log({label} + JSON.stringify(_r)); }} return _r; }}))"
     )
@@ -415,7 +452,11 @@ def _direct_or_relayed_op(op: str, plan_path: str, run_base_sha: str, relay_call
         "if (!_r || typeof _r.verdict !== 'string') { "
         f"log({label} + JSON.stringify(_r) + '; re-relaying once'); _r = await _relay(); "
         "if (!_r || typeof _r.verdict !== 'string') { "
-        f"log({label} + JSON.stringify(_r)); }} if (_opFailed(_r)) throw new Error(_opFailed(_r)); }} return _r; }})())"
+        f"log({label} + JSON.stringify(_r)); }} if (_opFailed(_r)) throw new Error(_opFailed(_r)); }} "
+        f"let _polls = 0; const _maxPolls = Math.ceil({_test_leg_poll_budget_ms()} / (typeof _testLegPollMs === 'number' && _testLegPollMs > 0 ? _testLegPollMs : 20000)); "
+        f"while ({_TEST_LEG_PENDING_JS}(_r) && _polls++ < _maxPolls) {{ "
+        "await new Promise(res => setTimeout(res, typeof _testLegPollMs === 'number' ? _testLegPollMs : 20000)); "
+        f"_r = await _relay(); if (_opFailed(_r)) throw new Error(_opFailed(_r)); }} return _r; }})())"
     )
 
 
@@ -953,6 +994,7 @@ _PREP_GUARDS_JS = (
     "if (typeof _manifest !== 'undefined') { "
     "for (const r of [...(_manifest?.owed ?? []), ...(_manifest?.gated ?? []), ...(_manifest?.slot_withheld ?? [])]) "
     "if (r?.id) _prepWithheld.add(r.id); } "
+    "if (typeof _alreadyDeliveredPrep !== 'undefined') _alreadyDeliveredPrep = _reviewPrep; "
     "if (!(typeof _metBySinceHaltSkip === 'function' && _metBySinceHaltSkip()) && "
     "!(typeof _alreadyDeliveredClose === 'function' && await _alreadyDeliveredClose())) "
     "return { halted: _prepHead + ' (' + _prepCause.join('; ') + ')' + "
@@ -2623,20 +2665,22 @@ def compose_execute_review(
             else _not_run_expr(f"{_js_string_literal(_WAVE_REJECTED)} + String(e && e.message || e)") + ";"
         )
         if agent.op is not None:
+            relay_call = _agent_call_literal(
+                _OP_RELAY_AGENT_TYPE,
+                "Run this one engine command exactly and return its bare JSON reply. Run nothing else.\n"
+                "If the command fails, return only {\"op_error\": \"<its error text, verbatim>\"}; never write a review verdict for it.\n"
+                + _op_command(agent.op, plan_path, run_base_sha),
+                wave_phase,
+                schema=True,
+                as_arrow=True,
+                agent_opts={_OP_RELAY_AGENT_TYPE: {"model": _OP_RELAY_MODEL, "effort": "low"}},
+                schema_literal=_op_relay_schema_literal(_schema_literal(agent.schema, stage_schemas)),
+            )
             if op_fold_js is not None:
-                op_line = _degrading(_direct_or_folded_op(agent.op, plan_path, run_base_sha), degrade_on_error)
-            else:
-                relay_call = _agent_call_literal(
-                    _OP_RELAY_AGENT_TYPE,
-                    "Run this one engine command exactly and return its bare JSON reply. Run nothing else.\n"
-                    "If the command fails, return only {\"op_error\": \"<its error text, verbatim>\"}; never write a review verdict for it.\n"
-                    + _op_command(agent.op, plan_path, run_base_sha),
-                    wave_phase,
-                    schema=True,
-                    as_arrow=True,
-                    agent_opts={_OP_RELAY_AGENT_TYPE: {"model": _OP_RELAY_MODEL, "effort": "low"}},
-                    schema_literal=_op_relay_schema_literal(_schema_literal(agent.schema, stage_schemas)),
+                op_line = _degrading(
+                    _direct_or_folded_op(agent.op, plan_path, run_base_sha, relay_call), degrade_on_error
                 )
+            else:
                 op_line = _degrading(
                     _direct_or_relayed_op(agent.op, plan_path, run_base_sha, relay_call), degrade_on_error
                 )

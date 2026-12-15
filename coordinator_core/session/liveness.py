@@ -620,7 +620,7 @@ def _decide_session_live(
         ``stable_pid`` present but BOTH witnesses ABSENT (partial write /
         TOCTOU between the meta writes) is NOT treated as dead — fall
         through to Layer 2 to preserve the safety net (A-F1).
-      Host-gone (before Layer 2): ``external_registry.host_gone(sid)`` reads
+      Host-gone (before Layer 2): ``host_session_registry.host_gone(sid)`` reads
         DEAD (``"host-gone"``) outranking recency.
       Layer 2 (recency fallback): read ``pid`` + ``last_activity``, convert via
         ``core.iso_to_epoch``, ``elapsed = now - last`` clamped ``>= 0``,
@@ -651,8 +651,8 @@ def _decide_session_live(
     """
     if not sid:
         return (False, "unknown", None)
-    from coordinator_core.session import external_registry
-    if external_registry.is_ended(sid):
+    from coordinator_core.session import host_session_registry
+    if host_session_registry.is_ended(sid):
         # The explicit host binding is superseded by SessionEnd; a shared
         # surviving PID does not revive that closed thread.
         return (False, "harness-registry-superseded", None)
@@ -797,9 +797,9 @@ def _decide_session_live(
                 return (True, "unknown", None)
         # Neither witness present — fall through to Layer 2.
 
-    if external_registry.host_gone(sid):
+    if host_session_registry.host_gone(sid):
         return (False, "host-gone", None)
-    if external_registry.terminal_receipt_dead(sid):
+    if host_session_registry.terminal_receipt_dead(sid):
         return (False, "terminal-receipt", None)
 
     # Layer 2: recency fallback (stable_pid absent, legacy meta, or Guard-1 miss).
@@ -1429,8 +1429,8 @@ def _verdict_for_sdir(
     3ef3bc90e012.yaml) because that asymmetry let the claim layer and this
     verdict surface disagree in the wrongful-takeover direction. This
     function's stable-pid check was never gated by it and is unchanged."""
-    from coordinator_core.session import external_registry
-    if external_registry.is_ended(sid):
+    from coordinator_core.session import host_session_registry
+    if host_session_registry.is_ended(sid):
         return (False, "harness-registry-superseded", None)
     if record is not None:
         try:
@@ -1497,9 +1497,9 @@ def _verdict_for_sdir(
             return (live, basis, None)
         # stable_pid present, neither witness present -- session_live's
         # Layer-2 fallthrough (A-F1): CLAMPED elapsed.
-        if external_registry.host_gone(sid):
+        if host_session_registry.host_gone(sid):
             return (False, "host-gone", None)
-        if external_registry.terminal_receipt_dead(sid):
+        if host_session_registry.terminal_receipt_dead(sid):
             return (False, "terminal-receipt", None)
         pid = core.read_meta_field(sdir, "pid")
         last_iso = core.read_meta_field(sdir, "last_activity")
@@ -1517,9 +1517,9 @@ def _verdict_for_sdir(
         return (is_session_live(pid, elapsed), basis, elapsed)
 
     # stable_pid absent -- Layer-2 arm, CLAMPED elapsed like the arm above.
-    if external_registry.host_gone(sid):
+    if host_session_registry.host_gone(sid):
         return (False, "host-gone", None)
-    if external_registry.terminal_receipt_dead(sid):
+    if host_session_registry.terminal_receipt_dead(sid):
         return (False, "terminal-receipt", None)
     pid = core.read_meta_field(sdir, "pid")
     last_iso = core.read_meta_field(sdir, "last_activity")
@@ -1694,8 +1694,8 @@ def session_verdict(
         return None
     if not _SID_ALLOWED_CHARS.issuperset(sid):
         return None
-    from coordinator_core.session import external_registry
-    if external_registry.is_ended(sid):
+    from coordinator_core.session import host_session_registry
+    if host_session_registry.is_ended(sid):
         return (False, "harness-registry-superseded", None)
     sdir = core.session_dir(sid, cwd)
     if not sdir or not Path(sdir).is_dir():

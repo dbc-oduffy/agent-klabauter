@@ -94,13 +94,40 @@ def test_codex_own_run_chain_emit_does_not_hit_the_generic_engine_fire_refusal(c
 def test_codex_chain_emit_with_the_token_stripped_is_refused_and_names_its_cause(codex_fire, monkeypatch) -> None:
     out = _chain_emit(codex_fire["repo"], codex_tool_shell_env(AGENT_ENV), monkeypatch)
     assert REFUSAL in out["chain_emit"]["error"]
-    assert "receipt token does not match" in out["chain_emit"]["error"] or "caller holds no active" in out["chain_emit"]["error"]
+    assert "caller holds no active assigned fire for this run" in out["chain_emit"]["error"]
 
 
-def test_direct_dispatch_emit_with_the_codex_env_stays_refused(codex_fire) -> None:
-    params = {"ask": True, "chain_parent": RUN_ID, "launcher_child": True, "_own_run_chain_verified": True}
+def test_direct_dispatch_emit_for_the_codex_callers_own_run_is_not_refused(codex_fire, monkeypatch) -> None:
+    monkeypatch.setattr(emit_op, "_dispatch_emit_body", lambda params, *a, **k: {"path": "p.mjs", "run_id": "child"})
+    params = {"ask": True, "chain_parent": RUN_ID, "launcher_child": True}
     with bind_caller_env(_codex_shell_env()):
-        assert REFUSAL in emit_op._dispatch_emit(params, codex_fire["repo"])["error"]
+        reply = emit_op._dispatch_emit(params, codex_fire["repo"])
+    assert REFUSAL not in json.dumps(reply)
+
+
+def test_direct_dispatch_emit_for_an_unrelated_chain_parent_stays_refused(codex_fire) -> None:
+    params = {"ask": True, "chain_parent": "ask-20261213T000000-other0", "launcher_child": True}
+    with bind_caller_env(_codex_shell_env()):
+        error = emit_op._dispatch_emit(params, codex_fire["repo"])["error"]
+    assert REFUSAL in error and re.search(r"\[own-run delegation: .+\]$", error)
+
+
+def test_direct_dispatch_emit_without_a_chain_parent_stays_refused(codex_fire) -> None:
+    with bind_caller_env(_codex_shell_env()):
+        error = emit_op._dispatch_emit({"ask": True, "launcher_child": True}, codex_fire["repo"])["error"]
+    assert REFUSAL in error and re.search(r"\[own-run delegation: .+\]$", error)
+
+
+def test_codex_dispatch_emit_with_payload_agent_id_is_decided_by_the_own_run_chain(codex_fire, monkeypatch) -> None:
+    monkeypatch.setattr(emit_op, "_dispatch_emit_body", lambda params, *a, **k: {"path": "p.mjs", "run_id": "child"})
+    own = {"ask": True, "chain_parent": RUN_ID, "launcher_child": True, "agent_id": "codex-agent-1"}
+    with bind_caller_env(_codex_shell_env()):
+        reply = emit_op._dispatch_emit(own, codex_fire["repo"])
+    assert REFUSAL not in json.dumps(reply)
+    for chain_parent in ("ask-20261213T000000-other0", None):
+        with bind_caller_env(_codex_shell_env()):
+            error = emit_op._dispatch_emit({**own, "chain_parent": chain_parent}, codex_fire["repo"])["error"]
+        assert REFUSAL in error and re.search(r"\[own-run delegation: .+\]$", error)
 
 
 def test_unrelated_run_id_stays_refused(codex_fire, monkeypatch) -> None:
@@ -113,6 +140,55 @@ def test_duplicate_chain_emit_stays_refused(codex_fire, monkeypatch) -> None:
     monkeypatch.setattr(minted_run, "chained_child", lambda root, run_id: "ask-20261213T000001-child0")
     out = _chain_emit(codex_fire["repo"], _codex_shell_env(), monkeypatch)
     assert REFUSAL in out["chain_emit"]["error"]
+
+
+@pytest.fixture
+def real_fire(tmp_path: Path) -> dict:
+    """A real reserved headless fire record and stamped receipt in a git repo with a linked worktree."""
+    import subprocess
+
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.ops.workflow_fire.receipt import stamp_fire_ownership
+
+    main = tmp_path / "main"
+    main.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=main, check=True, capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    git("init", "-q")
+    git("-c", "user.email=a@b", "-c", "user.name=n", "commit", "-q", "--allow-empty", "-m", "x")
+    side = tmp_path / "side"
+    git("worktree", "add", "-q", str(side), "-b", "side")
+    script = main / "state" / "warp" / RUN_ID / f"{RUN_ID}.workflow.mjs"
+    script.parent.mkdir(parents=True)
+    script.write_text("export const meta={}; return {};")
+    script.with_name(script.name + ".emitted.json").write_text(json.dumps({"sha256": "x"}))
+    script = script.resolve()
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    repo = fire._resolve_target_repo(script, str(main))
+    _reg, fire_id, record_path, record = fire.reserve_fire(script, repo, digest, expected=digest)
+    record.update(backend="codex", executor="headless", run_id=RUN_ID, caller_session_id=OWNER, state="running")
+    fire._write_record(record_path, record)
+    assert stamp_fire_ownership(script, fire_id, FIRE_TOKEN)
+    return {"main": main, "side": side}
+
+
+@pytest.mark.parametrize("root", ["main", "side"])
+def test_own_run_chain_emit_is_admitted_from_the_main_tree_and_a_linked_worktree(real_fire, root) -> None:
+    ok, reason = authority.own_run_chain_emit_delegation(RUN_ID, real_fire[root], _codex_shell_env())
+    assert ok, reason
+
+
+@pytest.mark.parametrize("root", ["main", "side"])
+def test_real_fire_record_refuses_an_unrelated_run_and_a_stripped_token(real_fire, root) -> None:
+    other = authority.own_run_chain_emit_delegation(
+        "ask-20261213T000000-other0", real_fire[root], _codex_shell_env())
+    assert other[0] is False
+    stripped = authority.own_run_chain_emit_delegation(
+        RUN_ID, real_fire[root], codex_tool_shell_env(AGENT_ENV))
+    assert stripped[0] is False
 
 
 @pytest.mark.parametrize("module", [native_agents, headless_agents])

@@ -5,6 +5,8 @@ Pure file reads: globs each registered repo's state/warp/*/run-stage.json; spawn
 
 from __future__ import annotations
 
+from coordinator_core.timestamps import with_age as _with_age
+
 import json
 import os
 import re
@@ -102,11 +104,11 @@ def _owner_live(session_id: object, memo: Optional[dict] = None) -> bool:
         return False
     if memo is not None and session_id in memo:
         return memo[session_id]
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     from coordinator_core.session.liveness import session_live
 
     try:
-        gone = bool(external_registry.host_gone(session_id))
+        gone = bool(host_session_registry.host_gone(session_id))
     except Exception:
         gone = False
     try:
@@ -326,7 +328,7 @@ def find_live_runs(
 def format_refusal(runs: list[LiveRun], held_s: float = 0.0) -> str:
     """The refusal text for a warm-pair handover held up by mid-stage runs: one line per run, id and repo."""
     lines = [
-        f"  {r.repo} {r.run_id} stage={r.stage} last_activity={r.last_activity_at}"
+        f"  {r.repo} {r.run_id} stage={r.stage} last_activity={_with_age(r.last_activity_at)}"
         for r in runs
     ]
     return (

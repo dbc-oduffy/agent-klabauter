@@ -29,13 +29,15 @@ def _params_file(root: Path, params: dict = _ASK_PARAMS, name: str = "hand-param
     return path
 
 
-def _call(root: Path, params: dict) -> dict:
+def _call(root: Path, params: dict, *, caller_env: dict | None = None) -> dict:
     """The op through the registry at default params, keyed the way the engine keys it."""
     from coordinator_core.ipc import get_op_handler, resolve_op_repo_key
+    from coordinator_core.session.caller_env import bind_caller_env
 
     handler = get_op_handler(OP_NAME)
     assert handler is not None, f"op {OP_NAME} is not registered (unknown op)"
-    return handler(params, resolve_op_repo_key(OP_NAME, root))
+    with bind_caller_env(caller_env):
+        return handler(params, resolve_op_repo_key(OP_NAME, root))
 
 
 def _script_of(root: Path, out: dict) -> Path:
@@ -59,18 +61,15 @@ def test_default_call_has_no_import_error_and_names_a_script_path(tmp_path):
     assert isinstance(out["script_path"], str) and out["script_path"].strip()
 
 
-def test_handler_never_imports_the_removed_deferred_emit_script_writer():
-    import ast
+def test_worker_request_is_refused_before_writing_a_script(tmp_path):
+    from coordinator_core.session.agent_role import WORKER_MARKER_ENV
 
-    from coordinator_core.ops.dispatch_emit import reemit
-
-    tree = ast.parse(Path(reemit.__file__).read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.ImportFrom):
-            assert "deferred_emit_script" not in (node.module or ""), node.lineno
-            assert all(a.name != "write_deferred_script" for a in node.names), node.lineno
-        elif isinstance(node, ast.Import):
-            assert all("deferred_emit_script" not in a.name for a in node.names), node.lineno
+    root = _repo(tmp_path)
+    out = _call(root, {"params": _ASK_PARAMS}, caller_env={WORKER_MARKER_ENV: "1"})
+    assert out["ok"] is False
+    assert out["script_path"] is None
+    assert out["refusal"].startswith("emit-refused: engine-fire-refused:")
+    assert not (root / "scratch" / "warp").exists()
 
 
 def test_inline_params_reply_ok(tmp_path):

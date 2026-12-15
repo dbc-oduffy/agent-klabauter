@@ -73,7 +73,7 @@ def test_hook_projects_only_engine_record_and_preserves_legacy_aliases(tmp_path,
     binding = write_binding(directory, address())
     before = binding.read_bytes()
     peers.write_text(json.dumps([{'name': 'old-safe-alias', 'vendor': 'codex', 'target': SID}]))
-    out = hook.run({'session_id': SID, 'cwd': str(tmp_path)}, peers_file=peers, registry_dir=directory)
+    out = hook.run({'session_id': SID, 'cwd': str(tmp_path), 'thread_source': 'cli'}, peers_file=peers, registry_dir=directory)
     rows = pc.load_peers(peers)
     assert len(rows) == 1
     assert rows[0]['name'] == address()['name'] and rows[0]['target'] == SID
@@ -85,18 +85,18 @@ def test_hook_projects_only_engine_record_and_preserves_legacy_aliases(tmp_path,
 
 def test_default_registration_cannot_replace_an_owned_alias(tmp_path):
     peers = tmp_path / 'peers.json'
-    hook.register_peer(peers, address()['name'], 'codex', SID, address=address())
+    hook.register_peer(peers, address()['name'], 'codex', SID, address=address(), role='em')
     before = peers.read_bytes()
-    assert hook.register_peer(peers, 'default-name', 'codex', SID) == 'present'
+    assert hook.register_peer(peers, 'default-name', 'codex', SID, role='em') == 'present'
     assert peers.read_bytes() == before
 
 
 def test_engine_cannot_change_owned_alias_on_resume(tmp_path):
     peers = tmp_path / 'peers.json'
-    hook.register_peer(peers, address()['name'], 'codex', SID, address=address())
+    hook.register_peer(peers, address()['name'], 'codex', SID, address=address(), role='em')
     before = peers.read_bytes()
     with pytest.raises(ValueError, match='immutable'):
-        hook.register_peer(peers, 'new-name', 'codex', SID, address=address(name='agent-klabauter-codex-machine-a-29'))
+        hook.register_peer(peers, 'new-name', 'codex', SID, address=address(name='agent-klabauter-codex-machine-a-29'), role='em')
     assert peers.read_bytes() == before
 
 
@@ -105,7 +105,7 @@ def test_alias_conflict_is_refused_without_rebinding_other_target(tmp_path):
     peers.write_text(json.dumps([{'name': address()['name'], 'vendor': 'codex', 'target': OTHER}]))
     before = peers.read_bytes()
     with pytest.raises(ValueError, match='conflict'):
-        hook.register_peer(peers, address()['name'], 'codex', SID, address=address())
+        hook.register_peer(peers, address()['name'], 'codex', SID, address=address(), role='em')
     assert peers.read_bytes() == before
 
 
@@ -114,18 +114,18 @@ def test_malformed_owned_binding_does_not_fall_back_to_legacy_allocator(tmp_path
     directory, peers = tmp_path / 'bindings', tmp_path / 'peers.json'
     write_binding(directory, address(provider='other'))
     with pytest.raises(ValueError, match='engine-owned'):
-        hook.run({'session_id': SID, 'cwd': str(tmp_path)}, peers_file=peers, registry_dir=directory)
+        hook.run({'session_id': SID, 'cwd': str(tmp_path), 'thread_source': 'cli'}, peers_file=peers, registry_dir=directory)
     assert not peers.exists()
 
 
 def test_picker_accepts_owned_name_legacy_alias_and_native_uuid(tmp_path, monkeypatch):
     monkeypatch.setattr(router, 'codex_thread_metadata', lambda home, targets=None: CLI_ROOTS)
-    peer = {**address(), 'vendor': 'codex', 'target': SID, 'aliases': ['legacy-safe'], 'codexPid': os.getpid()}
+    peer = {**address(), 'vendor': 'codex', 'role': 'em', 'target': SID, 'aliases': ['legacy-safe'], 'codexPid': os.getpid()}
     r = router.Router([peer], sessions_dir=tmp_path, state_dir=tmp_path, endpoint_dir=tmp_path)
     for name in (peer['name'], 'legacy-safe', SID, f'codex-{SID}'):
         assert r.pick_peer(name) == peer['name']
     assert r.pick_peer('missing') is None
-    async def turn(name, text, *, deliver_only=False, source_name=None):
+    async def turn(name, text, *, deliver_only=False, source_name=None, **_kw):
         assert name == peer['name']
         return 'delivered'
     r.turn = turn
@@ -194,7 +194,7 @@ def test_discovery_refuses_malformed_owned_binding(tmp_path, monkeypatch, capsys
 
 
 def test_face_exports_owned_identity_for_read_only_mirror_projection(tmp_path):
-    peer = {**address(), 'vendor': 'codex', 'target': SID, 'aliases': ['legacy-safe'], 'codexPid': os.getpid()}
+    peer = {**address(), 'vendor': 'codex', 'role': 'em', 'target': SID, 'aliases': ['legacy-safe'], 'codexPid': os.getpid()}
     face = router.Registration(peer['name'], 'test-endpoint', str(tmp_path), vendor='codex', peer=peer)
     assert face.data['sessionId'].startswith('peer-')  # harness identity remains its genuine face
     assert face.data['session_id'] == SID and face.data['target'] == SID

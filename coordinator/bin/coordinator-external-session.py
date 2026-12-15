@@ -223,37 +223,78 @@ def _engine_root(args: 'list[str]') -> Path:
     return effective_engine_root(__file__, explicit)
 
 
+_HELD_DRAIN: list = []
+
+
+def held_drain(payload: dict) -> str:
+    """additionalContext for the held Unimatrix messages this Codex session's PostToolUse claims; '' when none or on any fault.
+
+    invariant: the claim renames each spool row to `.hooked`, so the router records the delivery and never re-sends it."""
+    try:
+        if not _HELD_DRAIN:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location(
+                'unimatrix_codex_held_drain', Path(__file__).resolve().parent / 'unimatrix-codex-held-drain.py')
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            _HELD_DRAIN.append(module)
+        module = _HELD_DRAIN[0]
+        # trap: a settings home installed before codex_held_spool was published carries only held_context().
+        return module.drain(payload)[0] if hasattr(module, 'drain') else module.held_context(payload)
+    except Exception:  # noqa: BLE001 -- the drain never breaks the hook
+        return ''
+
+
+def with_held(output: dict, held: str) -> dict:
+    """`output` with `held` appended to its PostToolUse additionalContext; `output` itself when `held` is empty."""
+    if not held:
+        return output
+    nested = output.get('hookSpecificOutput') if isinstance(output.get('hookSpecificOutput'), dict) else {}
+    prior = nested.get('additionalContext')
+    return {**output, 'hookSpecificOutput': {**nested, 'hookEventName': 'PostToolUse',
+                                             'additionalContext': f'{prior}\n\n{held}' if prior else held}}
+
+
+def handle(root: Path, event: str, payload: dict, env: dict) -> 'tuple[dict, list]':
+    """One warm-engine round trip for one lifecycle event: (hook output, notices). Raises on any miss."""
+    if not isinstance(payload, dict):
+        raise ValueError('hook payload must be an object')
+    request = {'jsonrpc': '2.0', 'id': 1, 'method': OP,
+               'params': {'event': event, 'payload': payload, 'env': env, 'caller_pid': os.getpid()},
+               '_caller': {'cwd': os.getcwd(), 'pid': os.getpid()},
+               '_dispatch_key': f'{os.getpid()}-1-{time.monotonic_ns()}'}
+    response = _dial(root, request)
+    if isinstance(response, Exception):
+        raise response
+    result = response.get('result')
+    error = response.get('error')
+    if isinstance(error, dict) and error.get('code') == ENGINE_TOKEN_SKEW:
+        raise _remote_skew(error, str(request.get('_engine_token', '?')))
+    if 'error' in response or not isinstance(result, dict) or not isinstance(result.get('output'), dict):
+        raise RuntimeError(f'warm engine refused {OP}: {str(response.get("error", response))[:200]}')
+    return result['output'], list(result.get('notices') or ())
+
+
 def main(argv: 'list[str] | None' = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    held = ''
     try:
         event = args[args.index('--event') + 1]
         root = _engine_root(args)
         if event not in EVENTS or not root.is_absolute():
             raise ValueError('absolute engine root and lifecycle event are required')
         payload = json.load(sys.stdin)
-        if not isinstance(payload, dict):
-            raise ValueError('hook payload must be an object')
-        request = {'jsonrpc': '2.0', 'id': 1, 'method': OP,
-                   'params': {'event': event, 'payload': payload, 'env': dict(os.environ), 'caller_pid': os.getpid()},
-                   '_caller': {'cwd': os.getcwd(), 'pid': os.getpid()},
-                   '_dispatch_key': f'{os.getpid()}-1-{time.monotonic_ns()}'}
-        response = _dial(root, request)
-        if isinstance(response, Exception):
-            raise response
-        result = response.get('result')
-        error = response.get('error')
-        if isinstance(error, dict) and error.get('code') == ENGINE_TOKEN_SKEW:
-            raise _remote_skew(error, str(request.get('_engine_token', '?')))
-        if 'error' in response or not isinstance(result, dict) or not isinstance(result.get('output'), dict):
-            raise RuntimeError(f'warm engine refused {OP}: {str(response.get("error", response))[:200]}')
-        for notice in result.get('notices') or ():
+        held = held_drain(payload) if event == 'PostToolUse' else ''
+        output, notices = handle(root, event, payload, dict(os.environ))
+        output = with_held(output, held)
+        for notice in notices:
             sys.stderr.write(f'{notice}\n')
-        sys.stdout.write(json.dumps(result['output']) + '\n')
+        sys.stdout.write(json.dumps(output) + '\n')
         return 0
     except BaseException as exc:  # noqa: BLE001 -- a hook must never break the session
         text = _degrade_text(exc)
         sys.stderr.write(f'external session context unavailable: degraded: {text}\n')
-        sys.stdout.write(json.dumps({'systemMessage': f'{HOOK}: degraded: {text}'}) + '\n')
+        sys.stdout.write(json.dumps(with_held({'systemMessage': f'{HOOK}: degraded: {text}'}, held)) + '\n')
         return 0
 
 

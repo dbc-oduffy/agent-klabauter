@@ -140,6 +140,15 @@ REGISTER: tuple[LegDecl, ...] = (
     _earns("ask", "plan-prep-repair", "edits the refused plan in place against the gate's findings", _TIER_AUTHORS_PLAN),
     _earns("ask", "plan-patch", "applies a pulled plan's mechanical readiness repairs in place when its review did not find it unsaveable; no re-plan, no second blitz", _TIER_AUTHORS_PLAN),
     _earns("ask", "work:", "executes one row"),
+    _earns(
+        "ask", "lost-reply-reask:",
+        "re-asks a row whose final reply reached the engine empty for its one-line status after inspecting what the row wrote",
+        "inspects the row's report sidecar and changed files with its own tools, so it runs on the executor tier",
+    ),
+    _earns(
+        "ask", "stale-rerun-wait",
+        "waits out the landing's detached stale-test rerun to a terminal verdict on a test-runner so the commit stage re-sends the landing",
+    ),
     _earns("ask", "verify:", "runs a row's or a wave's scoped tests and reports; composed only on the XS arm or with no declared test targets, where no terminal verify-tests leg runs"),
     _earns(
         "ask", "verify",
@@ -168,6 +177,10 @@ REGISTER: tuple[LegDecl, ...] = (
     _earns(
         "ask", "owed-run", "performs the work an em-performed or memo-send owed row names, then records it with em-discharge",
         "performs real work with its own tools that no relay or script can do, so it runs on the executor tier",
+    ),
+    _earns(
+        "ask", "cross-repo-route", "stages the owner-EM cross-repo-memo draft for a run whose whole footprint lies in a sibling repo and whose owner-root tests ran green; never sends",
+        "writes a memo body with its own tools into the outbox, which no relay or script can do, so it runs on the executor tier",
     ),
     _earns(
         "dispatch", "walk-leg:",
@@ -236,6 +249,11 @@ REGISTER: tuple[LegDecl, ...] = (
     _floor("ask", "commit:wave-", _COMMIT_FLOOR),
     *_review_legs("ask"),
     _earns("emit", "work:", "executes one row"),
+    _earns(
+        "emit", "lost-reply-reask:",
+        "re-asks a row whose final reply reached the engine empty for its one-line status after inspecting what the row wrote",
+        "inspects the row's report sidecar and changed files with its own tools, so it runs on the executor tier",
+    ),
     _earns("emit", "seam:wave-", "relays the wave's seam record and runs reachability over its landed range; "
           "runs the landed python test files when any landed"),
     _earns("emit", "seam-fix:wave-", "repairs an execution-failed seam drift inside the wave's declared "
@@ -406,6 +424,24 @@ def _string_option(scrubbed_args: str, raw_args: str, key: str) -> Optional[str]
     return _literal_prefix(value)
 
 
+_EFFORT_ORDER = ("low", "medium", "high", "xhigh", "max")
+_EFFORT_LITERAL = re.compile(r"'(" + "|".join(_EFFORT_ORDER) + r")'")
+
+
+def _effort_option(scrubbed_args: str, raw_args: str) -> Optional[str]:
+    """The `effort:` literal; a parenthesised conditional of literals reads as its most expensive branch."""
+    literal = _string_option(scrubbed_args, raw_args, "effort")
+    if literal is not None:
+        return literal
+    value = _option_value(scrubbed_args, raw_args, "effort")
+    if value is None or not value.startswith("("):
+        return None
+    scrubbed_value = scrubbed_args[len(scrubbed_args) - len(value):]
+    close = _find_matching_paren(scrubbed_value, 0)
+    found = _EFFORT_LITERAL.findall(value[:close])
+    return max(found, key=_EFFORT_ORDER.index) if found else None
+
+
 def _label(scrubbed_args: str, raw_args: str) -> str:
     value = _option_value(scrubbed_args, raw_args, "label")
     if value is None:
@@ -488,7 +524,7 @@ def emitted_legs(script: str) -> list[EmittedLeg]:
                 phase=_string_option(s_args, r_args, "phase"),
                 agent_type=_string_option(s_args, r_args, "agentType"),
                 model=_string_option(s_args, r_args, "model"),
-                effort=_string_option(s_args, r_args, "effort"),
+                effort=_effort_option(s_args, r_args),
                 prompt=_literal_prefix(r_args[1:]),
             )
         )

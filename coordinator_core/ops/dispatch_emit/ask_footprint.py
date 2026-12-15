@@ -7,7 +7,8 @@ from __future__ import annotations
 
 import json
 import re
-from typing import Optional, Sequence
+from pathlib import Path
+from typing import Collection, Mapping, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit.ledger_remaining_paths import _clean
 from coordinator_core.ops.dispatch_emit.sizing_fire import ARM_XS
@@ -16,7 +17,10 @@ from coordinator_core.ops.dispatch_emit.sizing_fire import ARM_XS
 FOOTPRINT_SCHEMA = {
     "type": "object",
     "required": ["writes"],
-    "properties": {"writes": {"type": "array", "items": {"type": "string"}}},
+    "properties": {
+        "writes": {"type": "array", "items": {"type": "string"}},
+        "created_dirs": {"type": "array", "items": {"type": "string"}},
+    },
 }
 
 
@@ -39,6 +43,39 @@ def is_admitted_write(path: object) -> bool:
 def admit_writes_js() -> str:
     """JS predicate source `(w) => ...` equal to `is_admitted_write`, for the composed script's filter."""
     return f"((w) => typeof w === 'string' && new RegExp({json.dumps(ADMIT_WRITE_PATTERN)}).test(w))"
+
+
+def admit_created_dirs_js() -> str:
+    """JS expression `((d) => ...)` admitting a `created_dirs` entry: the file rule applied to the entry minus one trailing slash, re-suffixed `/`."""
+    return (
+        "((d) => typeof d === 'string' && d.endsWith('/') && "
+        f"new RegExp({json.dumps(ADMIT_WRITE_PATTERN)}).test(d.replace(/\\/+$/, '')))"
+    )
+
+
+def expand_run_created_dirs(
+    repo_root: Path, dirs: Sequence[str], *, existing_at_start: Collection[str] = ()
+) -> list[str]:
+    """POSIX repo-relative files now under each directory in *dirs* that the run created.
+
+    A directory present in *existing_at_start* (the run-start snapshot, POSIX, no trailing slash) is
+    skipped: its files stay governed by the lexical admit rule. A directory failing the lexical rule,
+    absent on disk or resolving outside *repo_root* contributes nothing. Pathlib walk, sorted, deduplicated.
+    """
+    root = Path(repo_root).resolve()
+    start = {str(d).replace("\\", "/").strip("/") for d in existing_at_start}
+    found: dict[str, None] = {}
+    for entry in dirs:
+        rel = str(entry).replace("\\", "/").rstrip("/")
+        if not is_admitted_write(rel) or rel in start:
+            continue
+        base = (root / rel).resolve()
+        if not base.is_dir() or root not in base.parents:
+            continue
+        for path in sorted(base.rglob("*")):
+            if path.is_file() and not path.is_symlink():
+                found.setdefault(path.relative_to(root).as_posix(), None)
+    return list(found)
 
 
 _BATON_SECTIONS = frozenset({"what this covers", "specification", "acceptance criteria"})
@@ -68,12 +105,24 @@ def declared_footprint(baton_text: str) -> tuple[str, ...]:
     return tuple(found)
 
 
-def footprint_owed(*, arm: Optional[str], writes: Sequence[str], sized_in_run: bool) -> bool:
+def memo_send_only(sizing: Mapping, *, writes: Sequence[str] = (), ledger_paths: Sequence[str] = ()) -> bool:
+    """True when the sizing's only owed act is a memo send: it names a receiver (`memo_to`), every given write is a memo-outbox draft, and no open register row names a product file (*ledger_paths*)."""
+    from coordinator_core.ops.fleet.memo_wire import memo_outbox_topic
+
+    to = sizing.get("memo_to")
+    return (
+        isinstance(to, str) and bool(to.strip()) and not ledger_paths
+        and all(memo_outbox_topic(str(w).replace("\\", "/")) for w in writes)
+    )
+
+
+def footprint_owed(*, arm: Optional[str], writes: Sequence[str], sized_in_run: bool, memo_send: bool = False) -> bool:
     """True when an existing XS sizing reaches the gate with no file footprint.
 
     A raw or intake ask is sized in run and its scout already authors `writes`, so it is never owed.
+    A memo-send-only sizing (`memo_send_only`) owes no product footprint: its one row is the memo's own draft.
     """
-    return arm == ARM_XS and not writes and not sized_in_run
+    return arm == ARM_XS and not writes and not sized_in_run and not memo_send
 
 
 def footprint_prompt(*, sizing_rel: str, baton_path: Optional[str]) -> str:
@@ -87,7 +136,9 @@ def footprint_prompt(*, sizing_rel: str, baton_path: Optional[str]) -> str:
         )
     parts.append(
         "Return `writes`: the repo-relative FILE paths this ask will create or modify, tests included. "
-        "List files only: no globs and no directories. Every path is inside this repo. "
+        "List files only in `writes`: no globs and no directories. Every path is inside this repo. "
+        "A directory the ask will create that does not exist in the repo now goes in `created_dirs` "
+        "with a trailing slash (e.g. `tests/fixtures/new_dir/`); never list an existing directory there. "
         "Write nothing yourself and run no command."
     )
     return " ".join(parts)

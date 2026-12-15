@@ -40,6 +40,27 @@ def _cancel(root, **params):
     return run_cancel._handler({"run_id": RUN, **params}, repo_root=root)
 
 
+def test_cancelled_check_reads_cancel_marker_and_fails_open(tmp_path):
+    root = _root(tmp_path)
+    check = lambda run=RUN: run_cancel._cancelled_check_handler({"run_id": run}, repo_root=root)  # noqa: E731
+    assert check() == {"cancelled": False, "run_id": RUN}
+    _live_run(root)
+    assert check() == {"cancelled": False, "run_id": RUN}
+    _cancel(root)
+    reply = check()
+    assert reply["cancelled"] is True and reply["run_id"] == RUN and "cancelled by workflow.cancel" in reply["error"]
+    assert run_cancel.cancelled_stop(root, RUN) == reply
+    assert "error" in run_cancel._cancelled_check_handler({"run_id": "../x"}, repo_root=root)
+    assert "error" in run_cancel._cancelled_check_handler({"run_id": RUN}, repo_root=None)
+
+
+def test_cancelled_stop_returns_none_for_a_corrupt_marker(tmp_path):
+    root = _root(tmp_path)
+    d = _live_run(root)
+    (d / hr.HALTED_FILE).write_text("{not json", encoding="utf-8")
+    assert run_cancel.cancelled_stop(root, RUN) is None
+
+
 def test_cancel_writes_cancelled_halt_with_refire_next_action(tmp_path):
     root = _root(tmp_path)
     d = _live_run(root)

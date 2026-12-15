@@ -28,6 +28,18 @@ def test_non_uniform_large_scope_still_floors_to_l(kwargs):
     assert "scope floor" in decision["tie_break"]
 
 
+def test_many_files_few_lines_does_not_floor():
+    decision = sa.route(estimate=_M, scope_files=5, scope_lines=180)
+    assert decision["resolved_estimate"]["tshirt"] == "M"
+    assert "scope floor" not in (decision["tie_break"] or "")
+
+
+def test_many_files_at_min_lines_floors_to_l():
+    decision = sa.route(estimate=_M, scope_files=5, scope_lines=sa.SCOPE_FILES_FLOOR_MIN_LINES)
+    assert decision["resolved_estimate"]["tshirt"] == "L"
+    assert "scope floor" in decision["tie_break"]
+
+
 def test_uniform_flag_without_reason_still_refused():
     with pytest.raises(sa.SizingAssembleError):
         sa.route(estimate=_M, scope_files=40, mechanically_uniform=True)

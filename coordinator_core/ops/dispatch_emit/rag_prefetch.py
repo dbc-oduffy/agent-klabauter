@@ -105,7 +105,7 @@ def rag_use_receipt(
 ) -> dict:
     """The `rag_use` field of the doe-wake-digest 1.6.0 schema from an `agent_usage.scan_run` result.
 
-    verdict: "exempt" when the agent is not gated or the tier is none; "fail" when `rag_use.agent_rag_halt`
+    verdict: "exempt" when the agent is not gated or the tier is none; "fail" when `rag_use.agent_rag_flags`
     names it (tier rag: zero attempts; tier ue: also cadence); else "pass". Fleet-wide gates
     (not_serving, ue_corpus_gap) are the halt's, never a per-agent verdict.
     """
@@ -124,8 +124,7 @@ def rag_use_receipt(
         gated = rag_use.is_gated(row.get("agent_type"), roles)
         verdict = "exempt"
         if gated and tier != rag_use.TIER_NONE:
-            halt = rag_use.agent_rag_halt([{**row, "rag_empty": 0}], tier=tier, roles=roles)
-            named = {a.get("agent_id") for a in (halt or {}).get("agents") or []}
+            named = {a.get("agent_id") for a in rag_use.agent_rag_flags([row], tier=tier, roles=roles)}
             verdict = "fail" if str(row.get("agent_id") or "") in named else "pass"
         agents_out.append({
             "agent_id": str(row.get("agent_id") or "")[:100],

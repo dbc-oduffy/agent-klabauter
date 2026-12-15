@@ -225,6 +225,48 @@ def test_refreshed_config_is_rekeyed_again(tmp_path: Path, monkeypatch: pytest.M
     assert f"[hooks.state.'{home / 'hooks.json'}:stop:0:0']" in (home / "config.toml").read_text()
 
 
+_EXAMPLE_RETRIEVAL_REPO = '[mcp_servers.example_retrieval_repo]\nurl = "http://127.0.0.1:8767/mcp"\n\n[mcp_servers.example_retrieval_repo.env]\nA = "1"\n'
+
+
+def test_newer_isolated_config_gains_real_mcp_servers_table(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sandbox_preflight, "_is_windows", lambda: False)
+    real, hooks, _ = _real_home(tmp_path)
+    home, _ = _isolated(tmp_path, real)
+    cfg = real / "config.toml"
+    cfg.write_text(cfg.read_text() + "\n" + _EXAMPLE_RETRIEVAL_REPO)
+    old = (home / "config.toml").stat().st_mtime - 10
+    os.utime(cfg, (old, old))
+    _isolated(tmp_path, real)
+    text = (home / "config.toml").read_text()
+    assert _EXAMPLE_RETRIEVAL_REPO in text
+    assert text.count("[mcp_servers.example_retrieval_repo]") == 1
+    assert f"[hooks.state.'{home / 'hooks.json'}:pre_tool_use:0:0']" in text
+    assert str(hooks) not in text
+    before = text
+    _isolated(tmp_path, real)
+    assert (home / "config.toml").read_text() == before
+
+
+def test_isolated_mcp_server_changed_or_removed_follows_real_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sandbox_preflight, "_is_windows", lambda: False)
+    real, _, _ = _real_home(tmp_path)
+    cfg = real / "config.toml"
+    cfg.write_text(_EXAMPLE_RETRIEVAL_REPO + "\n" + cfg.read_text())
+    home, _ = _isolated(tmp_path, real)
+    assert "8767" in (home / "config.toml").read_text()
+    cfg.write_text(cfg.read_text().replace("8767", "9999"))
+    older = (home / "config.toml").stat().st_mtime - 10
+    os.utime(cfg, (older, older))
+    _isolated(tmp_path, real)
+    assert "9999" in (home / "config.toml").read_text()
+    cfg.write_text(cfg.read_text().replace(_EXAMPLE_RETRIEVAL_REPO.replace("8767", "9999"), ""))
+    os.utime(cfg, (older, older))
+    _isolated(tmp_path, real)
+    text = (home / "config.toml").read_text()
+    assert "mcp_servers" not in text
+    assert "[hooks.state." in text
+
+
 def test_stale_pre_rekey_home_is_rekeyed_in_place(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sandbox_preflight, "_is_windows", lambda: False)
     real, hooks, _ = _real_home(tmp_path)
@@ -239,3 +281,38 @@ def test_stale_pre_rekey_home_is_rekeyed_in_place(tmp_path: Path, monkeypatch: p
     assert f"[hooks.state.'{home / 'hooks.json'}:pre_tool_use:0:0']" in cfg
     assert str(hooks) not in cfg
     assert (home / "hooks.json").is_file()
+
+
+_TEN_SKILLS = tuple(f"skill{i}" for i in range(10))
+
+
+def _stale_manifest_root(tmp_path: Path) -> Path:
+    """A plugin root listing ten core skills whose manifest carries a stale pin for an unrelated file."""
+    import hashlib
+    import json
+
+    root = tmp_path / "installed"
+    files = {f"skills/{n}/SKILL.md": f"{n}\n" for n in _TEN_SKILLS}
+    files["skills/codex-core-skills.txt"] = "# core\n" + "".join(f"{n}\n" for n in _TEN_SKILLS)
+    for rel, text in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_text(text, encoding="utf-8", newline="")
+    paths = {rel: hashlib.sha1(b"blob %d\0" % len(t.encode()) + t.encode()).hexdigest() for rel, t in files.items()}
+    paths[".claude-plugin/plugin.json"] = "ef9603ea" + "0" * 32
+    (root / ".coordinator").mkdir()
+    (root / ".coordinator" / "expected-manifest.json").write_text(json.dumps({"schema": 1, "paths": paths}), encoding="utf-8")
+    return root
+
+
+def test_mismatched_manifest_installed_root_projects_all_ten_skills(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.codex_runner import codex_spawn_env as cse
+
+    root = _stale_manifest_root(tmp_path)
+    monkeypatch.setattr(cse, "live_plugin_root", lambda: "")
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(root))
+    monkeypatch.setattr(cse, "installed_plugin_root", lambda: "")
+    projection = cse.project_core_skills(tmp_path / "home", {})
+    receipt = cse.projection_receipt(projection)
+    assert receipt["status"] == "projected" and receipt["reason"] == ""
+    assert sorted(receipt["skills"]) == sorted(_TEN_SKILLS)
+    assert os.path.normcase(receipt["root"]) == os.path.normcase(str(root))

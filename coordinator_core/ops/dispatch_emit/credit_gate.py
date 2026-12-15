@@ -199,3 +199,36 @@ def no_credited_landing(
     if not stranded_ids:
         return False
     return not ((set(contributing_ids) | set(landed_ids)) - BOOKKEEPING_CHUNK_IDS)
+
+
+def configured_root_evidence_ids(
+    declared: Mapping[str, Sequence[str]],
+    product_under_root: AbstractSet[str],
+    changed: Optional[AbstractSet[str]],
+    landing: Optional[AbstractSet[str]] = None,
+    tracked: AbstractSet[str] = frozenset(),
+) -> list[str]:
+    """Chunk ids, in input order, whose product is wholly under a configured out-of-tree root and whose
+    tracked evidence file has landed: changed and carried in the commit (when ``landing`` is given), or
+    already tracked and unchanged.
+
+    ``declared`` maps a chunk id to its tracked paths; ``product_under_root`` holds the ids whose every
+    runtime write resolved under a configured root; ``tracked`` the declared paths tracked at HEAD. A chunk
+    qualifies when it declares a path whose name carries ``evidence`` and every declared path has landed.
+    ``changed`` None (unanswerable change state) credits nothing.
+    """
+    if changed is None:
+        return []
+
+    def landed(p: str) -> bool:
+        if p in changed:
+            return landing is None or p in landing
+        return p in tracked
+
+    out: list[str] = []
+    for cid, paths in declared.items():
+        if cid not in product_under_root or not paths:
+            continue
+        if any("evidence" in p.lower() for p in paths) and all(landed(p) for p in paths):
+            out.append(cid)
+    return out

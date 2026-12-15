@@ -190,9 +190,30 @@ def _peers_lock(peers_file, *, wait=True):
         lock.close()
 
 
-def register_peer(peers_file, name, vendor, target, address=None, holder=None, *, recovery=False):
-    """Upsert {name, vendor, target} into peers_file atomically; return "added", "rebound" or "present".
+def legacy_row_is_em(row) -> bool:
+    """True when a role-less peers row's session record, `<delivery_settings_home>/host-sessions/<vendor>/<target>.json`, names an EM.
 
+    An absent, unreadable or non-EM record, or one carrying a `session_role.WORKER_MARKS` mark, is False."""
+    if not isinstance(row, dict):
+        return False
+    vendor, target = row.get("vendor"), row.get("target")
+    if not all(isinstance(v, str) and v and not any(bad in v for bad in ("/", "\\", ".."))
+               for v in (vendor, target)):
+        return False
+    try:
+        record = json.loads((load_sibling("unimatrix-roster").delivery_settings_home()
+                             / "host-sessions" / vendor / f"{target}.json").read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return False
+    from _unimatrix.session_role import WORKER_MARKS
+    return (isinstance(record, dict) and record.get("role") == "em" and "ended_at" not in record
+            and not any(record.get(k) for k in WORKER_MARKS))
+
+
+def register_peer(peers_file, name, vendor, target, address=None, holder=None, *, role, recovery=False) -> str:
+    """Upsert {name, vendor, target, role} into peers_file atomically; return "added", "rebound", "present" or "not-em".
+
+    role must be "em": any other value returns "not-em" before the lock is taken and leaves peers_file untouched.
     name may be a callable taking the current rows and returning the name, so it is chosen under the lock.
     holder ({codexPid, codexProcStart}) is written onto the row and refreshes a prior one on rebind.
 
@@ -200,6 +221,8 @@ def register_peer(peers_file, name, vendor, target, address=None, holder=None, *
     address is projected. Conflicts, unreadable JSON and non-list files raise ValueError without
     writing the peers file.
     """
+    if role != "em":
+        return "not-em"
     peers_file = Path(peers_file)
     with (_peers_lock(peers_file, wait=False) if recovery else _peers_lock(peers_file)):
         if recovery and (peers_file.parent / "DISABLED").exists():
@@ -227,7 +250,7 @@ def register_peer(peers_file, name, vendor, target, address=None, holder=None, *
             name = name(rows)
         if address:
             name = address['name']
-        row = {"name": name, "vendor": vendor, "target": target}
+        row = {"name": name, "vendor": vendor, "target": target, "role": "em"}
         if holder:
             row.update(holder)
         if address:
@@ -526,7 +549,7 @@ def _register(payload, peers_file=None, registry_dir=None, *, binding=None, hold
         return chosen[0]
 
     status = register_peer(peers_file, pick, VENDOR, thread, address=address,
-                           holder=holder if holder is not None else recorded_holder(thread))
+                           holder=holder if holder is not None else recorded_holder(thread), role="em")
     if (isinstance(binding, dict) and binding.get("role") == "em"
             and binding.get("session_id") == thread and binding.get("name") == chosen[0]):
         try:
@@ -578,7 +601,8 @@ def recover_bound_peer(thread: str, caller_pid: int) -> None:
         with held_lock(registry / f"{thread}.json", timeout=0, holder_label="external-registry-peer-recovery"):
             if external_registry.lookup(thread, registry) != row:
                 return
-            register_peer(peers_file, address["name"], VENDOR, thread, address, holder, recovery=True)
+            role = "agent" if _is_child({"session_id": thread}, registry, launched=True) else "em"
+            register_peer(peers_file, address["name"], VENDOR, thread, address, holder, role=role, recovery=True)
     except (LockTimeout, BlockingIOError, psutil.NoSuchProcess, psutil.AccessDenied):
         return  # The next prompt retries a contended write.
 

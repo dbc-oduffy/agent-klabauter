@@ -128,3 +128,19 @@ def test_posix_both_candidates_present_settings_home_wins(tmp_path, monkeypatch)
         str(settings_home_cand),
         "plugins",
     ]
+
+
+def test_engine_register_appends_section_through_replace_verb_and_keeps_keys(tmp_path):
+    from coordinator_core.ops import register_coordinator_mirror as engine_mirror
+
+    reg = tmp_path / "ml" / "registry.local.toml"
+    reg.parent.mkdir()
+    reg.write_text('schema = 1\n[repos]\nkeep = "/x"\n', encoding="utf-8")
+
+    assert engine_mirror.register(reg, "/live/path", check_only=False) == 0
+    text = reg.read_text(encoding="utf-8")
+    assert 'keep = "/x"' in text and engine_mirror._SECTION_HEADER in text
+    assert 'live_path = "/live/path"' in text
+    assert sorted(p.name for p in reg.parent.iterdir() if p.name != ".registry-write.lock") == ["registry.local.toml"]
+    assert engine_mirror.register(reg, "/live/path", check_only=False) == 0
+    assert reg.read_text(encoding="utf-8") == text

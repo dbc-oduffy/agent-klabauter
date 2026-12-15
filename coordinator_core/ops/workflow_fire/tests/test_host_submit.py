@@ -6,7 +6,7 @@ import pytest
 
 from coordinator_core.ops.workflow_fire import headless_em_grant as grant
 from coordinator_core.ops.workflow_fire import host_submit
-from coordinator_core.session import external_registry
+from coordinator_core.session import host_session_registry
 
 
 @pytest.fixture
@@ -24,7 +24,7 @@ def allocation(tmp_path, monkeypatch):
     assert grant.observe_codex_registration(env, env["CODEX_THREAD_ID"], pid, str(work))
     row = dict(session_id=env["CODEX_THREAD_ID"], provider="codex", role="em", pid=pid,
                start_epoch=birth, cwd=str(work))
-    monkeypatch.setattr(external_registry, "lookup", lambda native_id: row)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda native_id: row)
     params = dict(ask="Aggregate duplicate Elm values", ask_source="relayed", caller="codex-em")
     def receiver():
         return host_submit.HostSubmit(authorized_params=params, workspace=work,

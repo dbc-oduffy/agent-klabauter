@@ -30,7 +30,7 @@ import os
 import re
 import threading
 from pathlib import Path
-from typing import Iterable, Mapping, Optional
+from typing import Iterable, Iterator, Mapping, Optional
 
 from coordinator_core.ops.dispatch_emit import land_deadline
 from coordinator_core.ops.dispatch_emit.reach_claims import ReachClaim, ReachVerdict
@@ -165,19 +165,28 @@ def _line_scan(b: bytes, tok: bytes, pat: re.Pattern) -> bool:
 
 
 class _Tree:
-    def __init__(self, root: Path, files: set[str], withheld_only: set[str], head) -> None:
+    def __init__(self, root: Path, files: "_TreeFiles", withheld_only: set[str], head) -> None:
         self.root = root
         self.files = files
         self.withheld_only = withheld_only
         self.head = head
-        self.dirs: set[str] = set()
-        for f in files:
-            d = os.path.dirname(f)
-            while d and d not in self.dirs:
-                self.dirs.add(d)
-                d = os.path.dirname(d)
+        self._dirs: Optional[set[str]] = None
         self.cache: dict[str, bytes] = {}
         self.info: dict[str, tuple[list[str], list[str], list[str]]] = {}
+
+    @property
+    def dirs(self) -> set[str]:
+        """Directories of the tree's production files; built on first use so a judge that never
+        resolves an import never walks the whole file set."""
+        if self._dirs is None:
+            dirs: set[str] = set()
+            for f in self.files:
+                d = os.path.dirname(f)
+                while d and d not in dirs:
+                    dirs.add(d)
+                    d = os.path.dirname(d)
+            self._dirs = dirs
+        return self._dirs
 
     def bytes(self, rel: str) -> bytes:
         got = self.cache.get(rel)
@@ -449,13 +458,92 @@ def _judge_tree(
 ) -> tuple[ReachVerdict, ...]:
     root = Path(root)
     try:
-        from coordinator_core.git.git_state import read_index
-
-        indexed = set(read_index(root))
-    except Exception as exc:
-        why = f"tree index unreadable ({type(exc).__name__})"
+        return _judge_tree_files(
+            root, claims, landing_paths=landing_paths, deleted_paths=deleted_paths, withheld_paths=withheld_paths
+        )
+    except _IndexUnreadable as exc:
+        why = f"tree index unreadable ({exc})"
         return tuple(ReachVerdict(c, "undecidable", why) for c in claims)
 
+
+class _IndexUnreadable(Exception):
+    """The git index could not be read; the claims that needed it are `undecidable`."""
+
+
+class _TreeFiles:
+    """The production files of the landed tree: (index | landing) - deleted, withheld paths at HEAD.
+
+    Membership of a landing, deleted or withheld path is answered without the index; any other path
+    reads the index paths once (`read_index_paths`, no per-entry objects) on first need. The full
+    set (`all`) is built only for the directory set and the file count, so a landing whose claims
+    resolve from the landing/withheld definers alone never touches the index.
+    """
+
+    def __init__(self, root: Path, landing: set[str], deleted: set[str], withheld_only: set[str], head) -> None:
+        self.root = root
+        self.landing = landing
+        self.deleted = deleted
+        self.withheld_only = withheld_only
+        self.head = head
+        self._indexed: Optional[frozenset] = None
+        self._all: Optional[set[str]] = None
+
+    def indexed(self) -> frozenset:
+        if self._indexed is None:
+            try:
+                from coordinator_core.git.git_state import read_index_paths
+
+                self._indexed = read_index_paths(self.root)
+            except Exception as exc:
+                raise _IndexUnreadable(type(exc).__name__) from exc
+        return self._indexed
+
+    def __contains__(self, p: str) -> bool:
+        if self._all is not None:
+            return p in self._all
+        if p in self.deleted:
+            return False
+        if p in self.withheld_only:
+            return self.head is not None and self.head.in_head(p)
+        if p in self.landing:
+            return _prod(p)
+        return p in self.indexed() and _prod(p)
+
+    def all(self) -> set[str]:
+        if self._all is None:
+            present = set((self.indexed() | self.landing) - self.deleted)
+            for w in self.withheld_only:
+                if self.head is not None and self.head.in_head(w) and w not in self.deleted:
+                    present.add(w)
+                else:
+                    present.discard(w)
+            self._all = {p for p in present if _prod(p)}
+        return self._all
+
+    def __len__(self) -> int:
+        return len(self.all())
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self.all())
+
+    def within(self, cap: int) -> bool:
+        """True when the tree holds at most `cap` production files. Bounded question: "is the index
+        small enough for a tree-wide grep" -- the count stops past `cap`, never walking the rest."""
+        if self._all is not None:
+            return len(self._all) <= cap
+        if len(self.indexed()) + len(self.landing) <= cap:
+            return True
+        return len(self.all()) <= cap
+
+
+def _judge_tree_files(
+    root: Path,
+    claims: tuple[ReachClaim, ...],
+    *,
+    landing_paths: Iterable[str],
+    deleted_paths: Iterable[str],
+    withheld_paths: Iterable[str] | Mapping[str, str],
+) -> tuple[ReachVerdict, ...]:
     landing = {_norm(p) for p in landing_paths}
     deleted = {_norm(p) for p in deleted_paths}
     from coordinator_core.ops.dispatch_emit.shipped_claims import content_withheld
@@ -470,13 +558,7 @@ def _judge_tree(
             head = HeadView(root, withheld_only)
         except Exception:
             head = None
-    present = (indexed | landing) - deleted
-    for w in withheld_only:
-        if head is not None and head.in_head(w) and w not in deleted:
-            present.add(w)
-        else:
-            present.discard(w)
-    files = {p for p in present if _prod(p)}
+    files = _TreeFiles(root, landing, deleted, withheld_only, head)
     tree = _Tree(root, files, withheld_only, head)
 
     # A claim whose target is a scratch/sidecar write target the landed tree does not track is not
@@ -503,7 +585,7 @@ def _judge_tree(
                     syms.setdefault(sym, _def_re(sym))
     tokens = [(s.encode(), pat, s) for s, pat in syms.items()]
     defs: dict[str, list[str]] = {s: [] for s in syms}
-    direct = (landing | withheld_only) & files
+    direct = {p for p in landing | withheld_only if p in files}
     for f in direct:
         land_deadline.step_check()
         b = tree.bytes(f)
@@ -568,7 +650,7 @@ def _unhinted(claim: ReachClaim) -> bool:
 
 
 def _grep_pathspec(
-    claims: tuple[ReachClaim, ...], files: set[str], direct: set[str]
+    claims: tuple[ReachClaim, ...], files: _TreeFiles, direct: set[str]
 ) -> tuple[Optional[list[str]], bool]:
     """(pathspec for the definition grep, scoped) over the claims' symbols.
 
@@ -589,10 +671,10 @@ def _grep_pathspec(
                     has_open = True
                 else:
                     qualified.add(file)
-    qualified &= files
+    qualified = {q for q in qualified if q in files}
     if not has_open:
         return sorted(qualified), False
-    if len(files) <= INDEX_SCAN_FILE_CAP:
+    if files.within(INDEX_SCAN_FILE_CAP):
         return None, False
     scope: set[str] = set()
     for p in direct | qualified:

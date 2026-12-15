@@ -185,8 +185,10 @@ def test_search_degraded_key_and_failed_attempt_never_halts_unused():
     row = {"agent_id": "a", "agent_type": "coordinator:scout", "label": "s", "rag_calls": 2, "rag_errors": 2}
     assert rag_use.agent_rag_halt([row], tier=rag_use.TIER_RAG, roles=roles) is None
     silent = {**row, "rag_calls": 0, "rag_errors": 0}
-    assert rag_use.agent_rag_halt([silent], tier=rag_use.TIER_RAG, roles=roles)["halted"] == \
-        rag_use.HALT_PROJECT_RAG_UNUSED
+    assert rag_use.agent_rag_halt([silent], tier=rag_use.TIER_RAG, roles=roles) is None
+    flagged = rag_use.agent_rag_flags([silent], tier=rag_use.TIER_RAG, roles=roles)
+    assert [a["agent_id"] for a in flagged] == ["a"]
+    assert rag_use.agent_rag_flags([row], tier=rag_use.TIER_RAG, roles=roles) == []
 
 
 def test_stage_verdict_all_calls_failed_is_degraded():
@@ -308,10 +310,11 @@ def test_tier_none_never_halts_even_with_zero_calls():
     assert rag_use.agent_rag_halt([_arow("plan-author", 0)], tier="none", roles=ROLES) is None
 
 
-def test_tier_rag_halts_only_on_zero_attempts_of_a_gated_agent():
-    halt = rag_use.agent_rag_halt([_arow("plan-author", 0), _arow("enricher", 3)], tier="rag", roles=ROLES)
-    assert halt == {"halted": "project_rag_unused", "agents": [
-        {"agent_id": "id-plan-author", "agent_type": "plan-author", "label": "plan-author", "rag_calls": 0}]}
+def test_tier_rag_flags_zero_attempts_of_a_gated_agent_without_halting():
+    rows = [_arow("plan-author", 0), _arow("enricher", 3)]
+    assert rag_use.agent_rag_halt(rows, tier="rag", roles=ROLES) is None
+    assert rag_use.agent_rag_flags(rows, tier="rag", roles=ROLES) == [
+        {"agent_id": "id-plan-author", "agent_type": "plan-author", "label": "plan-author", "rag_calls": 0}]
     assert rag_use.agent_rag_halt([_arow("plan-author", 2), _arow("enricher", 1)], tier="rag", roles=ROLES) is None
 
 
@@ -341,16 +344,19 @@ def test_cadence_boundary_at_tier_ue():
     ok = _arow("plan-author", 3, positions=[0, 5, 9], total=10)
     assert rag_use.agent_rag_halt([ok], tier="ue", roles=roles) is None  # gaps of exactly 5 hold one call per window
     low = _arow("plan-author", 3, positions=[0, 6, 9], total=10)
-    halt = rag_use.agent_rag_halt([low], tier="ue", roles=roles)
-    assert halt["halted"] == "project_rag_cadence" and halt["agents"][0]["rag_calls"] == 3
-    # The same sparse agent is not a cadence halt at tier rag.
-    assert rag_use.agent_rag_halt([low], tier="rag", roles=roles) is None
+    assert rag_use.agent_rag_halt([low], tier="ue", roles=roles) is None
+    flagged = rag_use.agent_rag_flags([low], tier="ue", roles=roles)
+    assert flagged and flagged[0]["rag_calls"] == 3
+    assert rag_use.agent_rag_flags([ok], tier="ue", roles=roles) == []
+    # The same sparse agent is not cadence-flagged at tier rag.
+    assert rag_use.agent_rag_flags([low], tier="rag", roles=roles) == []
 
 
 def test_cadence_counts_the_silent_tail_and_min_rag_calls():
     roles = {**ROLES, "ue_cadence": {"window_tool_calls": 4, "min_rag_calls": 2}}
     tail = _arow("plan-author", 4, positions=[0, 1, 2, 3], total=12)
-    assert rag_use.agent_rag_halt([tail], tier="ue", roles=roles)["halted"] == "project_rag_cadence"
+    assert rag_use.agent_rag_halt([tail], tier="ue", roles=roles) is None
+    assert rag_use.agent_rag_flags([tail], tier="ue", roles=roles)
     steady = _arow("plan-author", 6, positions=[0, 1, 4, 5, 8, 9], total=10)
     assert rag_use.agent_rag_halt([steady], tier="ue", roles=roles) is None
 
@@ -360,9 +366,10 @@ def test_short_agent_is_one_window():
     assert rag_use.agent_rag_halt([_arow("plan-author", 1, positions=[2], total=3)], tier="ue", roles=roles) is None
 
 
-def test_ue_zero_calls_is_unused_not_cadence():
-    halt = rag_use.agent_rag_halt([_arow("plan-author", 0, total=8)], tier="ue", roles=ROLES)
-    assert halt["halted"] == "project_rag_unused"
+def test_ue_zero_calls_is_a_flag_not_a_halt():
+    rows = [_arow("plan-author", 0, total=8)]
+    assert rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES) is None
+    assert len(rag_use.agent_rag_flags(rows, tier="ue", roles=ROLES)) == 1
 
 
 def test_ue_not_serving_names_the_layer():
@@ -394,21 +401,23 @@ def test_ue_verdict_cause_constants_pinned():
         "ue_retrieval_missing", "ue_retrieval_check_failed", "project_rag_outage_reported")
 
 
-def test_ue_verdict_zero_ue_calls_is_missing_and_names_the_silent_agents():
-    v = rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", 0), _urow("b", 2)], friction_rows=[], outage_reports=[])
-    assert v["halted"] == v["cause"] == "ue_retrieval_missing"
+def test_ue_zero_ue_calls_is_a_flag_naming_the_silent_agents_and_never_a_halt():
+    rows = [_urow("a", 0), _urow("b", 2)]
+    assert rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[], outage_reports=[]) is None
+    v = rag_use.ue_retrieval_flag(ue=True, rows=rows, friction_rows=[], outage_reports=[])
+    assert v["flag"] == "ue_retrieval_missing" and "halted" not in v
     assert [a["label"] for a in v["agents"]] == ["a"] and v["agents"][0]["ue_calls"] == 0
-    assert v["friction_count"] == 0 and v["reports"] == []
 
 
 def test_ue_verdict_one_call_per_agent_passes_and_non_ue_never_fails():
-    assert rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", 1), _urow("b", 1)], friction_rows=[], outage_reports=[]) is None
-    assert rag_use.ue_retrieval_verdict(ue=False, rows=[_urow("a", 0)], friction_rows=[{"x": 1}], outage_reports=["down"]) is None
-    assert rag_use.ue_retrieval_verdict(ue=True, rows=[], friction_rows=[], outage_reports=[]) is None
-    assert rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", None)], friction_rows=[], outage_reports=[]) is None
+    for fn in (rag_use.ue_retrieval_verdict, rag_use.ue_retrieval_flag):
+        assert fn(ue=True, rows=[_urow("a", 1), _urow("b", 1)], friction_rows=[], outage_reports=[]) is None
+        assert fn(ue=False, rows=[_urow("a", 0)], friction_rows=[{"x": 1}], outage_reports=["down"]) is None
+        assert fn(ue=True, rows=[], friction_rows=[], outage_reports=[]) is None
+        assert fn(ue=True, rows=[_urow("a", None)], friction_rows=[], outage_reports=[]) is None
 
 
-def test_ue_verdict_priority_friction_then_outage_then_missing():
+def test_ue_verdict_priority_friction_then_outage_and_missing_is_no_halt():
     rows = [_urow("a", 0)]
     both = rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[{"r": 1}, {"r": 2}], outage_reports=["example-retrieval-repo down"])
     assert both["halted"] == "ue_retrieval_check_failed" and both["friction_count"] == 2
@@ -419,6 +428,8 @@ def test_ue_verdict_priority_friction_then_outage_then_missing():
         "ue_retrieval_check_failed"
     assert rag_use.ue_retrieval_verdict(ue=True, rows=passing, friction_rows=[], outage_reports=["x"])["halted"] == \
         "project_rag_outage_reported"
+    assert rag_use.ue_retrieval_flag(ue=True, rows=rows, friction_rows=[{"r": 1}], outage_reports=[]) is None
+    assert rag_use.ue_retrieval_flag(ue=True, rows=rows, friction_rows=[], outage_reports=["x"]) is None
 
 
 def test_ue_verdict_breaks_out_denies_and_metrics_rows_per_agent():
@@ -491,39 +502,49 @@ def test_check_command_names_the_op_and_the_run():
     assert cmd == "coordinator-invoke dispatch.run_rag_use '{\"repo_root\":\"/r\",\"run_id\":\"run-1\"}'"
 
 
-def test_ue_verdict_findings_unmatched_halts_naming_missing_ids_and_check_command():
+def test_ue_flag_findings_unmatched_names_missing_ids_and_check_command_without_halting():
     rows = [{**_urow("a", 2), "tool_names": ["Read"], "final_text": "nothing"}]
-    v = rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[], outage_reports=[],
-                                     findings=FINDINGS, check_command="CMD")
-    assert v["halted"] == "ue_retrieval_missing"
+    assert rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[], outage_reports=[],
+                                        findings=FINDINGS, check_command="CMD") is None
+    v = rag_use.ue_retrieval_flag(ue=True, rows=rows, friction_rows=[], outage_reports=[],
+                                  findings=FINDINGS, check_command="CMD")
+    assert v["flag"] == "ue_retrieval_missing"
     assert v["missing_finding_ids"] == ["example-game-repo#0", "example-game-repo#1"]
     assert len(v["expected"]) == 2 and v["observed"] == [] and v["check_command"] == "CMD"
 
 
-def test_ue_verdict_findings_matched_passes_but_zero_ue_calls_still_halts():
+def test_ue_flag_findings_matched_passes_but_zero_ue_calls_still_flags():
     rows = [{**_urow("a", 2), "tool_names": ["project_engine_symbol_graph"], "cited": ["Engine/Source/Y.h:20"]}]
-    assert rag_use.ue_retrieval_verdict(ue=True, rows=rows, friction_rows=[], outage_reports=[],
-                                        findings=FINDINGS, check_command="CMD") is None
+    assert rag_use.ue_retrieval_flag(ue=True, rows=rows, friction_rows=[], outage_reports=[],
+                                     findings=FINDINGS, check_command="CMD") is None
     silent = [{**rows[0], "ue_calls": 0}]
-    v = rag_use.ue_retrieval_verdict(ue=True, rows=silent, friction_rows=[], outage_reports=[],
-                                     findings=FINDINGS, check_command="CMD")
-    assert v["halted"] == "ue_retrieval_missing" and v["missing_finding_ids"] == [] and len(v["expected"]) == 2
+    v = rag_use.ue_retrieval_flag(ue=True, rows=silent, friction_rows=[], outage_reports=[],
+                                  findings=FINDINGS, check_command="CMD")
+    assert v["flag"] == "ue_retrieval_missing" and v["missing_finding_ids"] == [] and len(v["expected"]) == 2
 
 
-def test_ue_verdict_findings_with_unjudgeable_rows_do_not_halt_on_findings():
-    assert rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", 2)], friction_rows=[], outage_reports=[],
-                                        findings=FINDINGS, check_command="CMD") is None
-    v = rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", 0)], friction_rows=[], outage_reports=[],
+def test_ue_flag_findings_with_unjudgeable_rows_do_not_flag_on_findings():
+    assert rag_use.ue_retrieval_flag(ue=True, rows=[_urow("a", 2)], friction_rows=[], outage_reports=[],
+                                     findings=FINDINGS, check_command="CMD") is None
+    v = rag_use.ue_retrieval_flag(ue=True, rows=[_urow("a", 0)], friction_rows=[], outage_reports=[],
                                      findings=FINDINGS, check_command="CMD")
     assert v["findings_unjudgeable"] is True and v["missing_finding_ids"] == []
 
 
-def test_ue_verdict_without_findings_is_unchanged_and_carries_empty_evidence():
-    v = rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", 0)], friction_rows=[], outage_reports=[])
+def test_ue_flag_without_findings_carries_empty_evidence():
+    v = rag_use.ue_retrieval_flag(ue=True, rows=[_urow("a", 0)], friction_rows=[], outage_reports=[])
     assert v["expected"] == [] and v["observed"] == [] and v["missing_finding_ids"] == [] and v["check_command"] == ""
     assert "findings_unjudgeable" not in v
-    assert rag_use.ue_retrieval_verdict(ue=True, rows=[_urow("a", 1)], friction_rows=[], outage_reports=[],
-                                        findings=[], check_command="CMD") is None
+    assert rag_use.ue_retrieval_flag(ue=True, rows=[_urow("a", 1)], friction_rows=[], outage_reports=[],
+                                     findings=[], check_command="CMD") is None
+
+
+def test_ue_gate_applies_only_to_ue_territory_writes_and_unknown_writes_stay_gated(tmp_path):
+    assert rag_use.ue_gate_applies(tmp_path, None) is True
+    assert rag_use.ue_gate_applies(tmp_path, ["scratch/cleanup/notes.md", "docs/delivery/x.md"]) is False
+    assert rag_use.ue_gate_applies(tmp_path, []) is False
+    assert rag_use.ue_gate_applies(tmp_path, ["docs/x.md", "Plugins/Holo/Source/Foo.cpp"]) is True
+    assert rag_use.ue_gate_applies(tmp_path, ["Game.uproject"]) is True
 
 
 def test_expectation_uses_finding_index_when_present_else_list_position():

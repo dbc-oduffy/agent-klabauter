@@ -1,5 +1,5 @@
-"""`xs-lane-shell-write`: an EM Bash write to a product path is hard-denied unless recovery or a PM
-hand-work turn admits it, and an admitted write is counted against the XS lane budget the Edit/Write
+"""`xs-lane-shell-write`: an EM Bash write to a product path is advised (never denied; `_denied`
+means the advisory came back) unless recovery or a PM hand-work turn admits it, and a write is counted against the XS lane budget the Edit/Write
 hook enforces. Repos are hand-built loose git objects; the guard is driven directly through `check`."""
 
 from __future__ import annotations
@@ -73,7 +73,13 @@ def _heredoc(path: str, body: str = "x = 1\ny = 2\n", op: str = ">") -> str:
 
 
 def _run(root: Path, cmd: str, **payload):
-    return guard.check(cmd, SID, str(root), {"session_id": SID, "cwd": str(root), **payload})
+    """The hand-write judgement advisory the guard issues for `cmd` (the envelope), else None. `check`
+    never denies; a judged product write now surfaces as this advisory instead."""
+    body = {"session_id": SID, "cwd": str(root), **payload}
+    envelope = guard.verdict(cmd, SID, str(root), body)
+    text = str((envelope or {}).get("hookSpecificOutput", {}))
+    judged = "Judged write:" in text and "hand write is allowed" not in text
+    return envelope if judged else None
 
 
 def _spend_the_budget(root: Path) -> None:
@@ -118,7 +124,7 @@ def test_a_budget_verdict_is_logged_and_never_returned(env, monkeypatch: pytest.
     root, sha = env
     assert xb.open_xs_lane(root, SID, sha)
     monkeypatch.setattr(hook, "shell_write_budget", lambda *a, **k: envelope)
-    assert _run(root, _heredoc(str(root / "pkg" / "mod.py"))) is None
+    assert guard.check(_heredoc(str(root / "pkg" / "mod.py")), SID, str(root), {"session_id": SID, "cwd": str(root)}) is None
     assert logged == [("xs-lane-shell-write", SID)]
 
 
@@ -329,7 +335,7 @@ def test_advised_session_at_warn_is_not_denied(env, monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(mp, "guard_level", lambda name: "warn")
     arm_advised(str(root), SID)
     record = _run(root, _heredoc("pkg/new_mod.py"))
-    assert record is None or record.verdict_kind != "deny"
+    assert not _denied(record)
 
 
 def test_cold_chain_forwards_the_envelope_and_stays_silent_for_a_subagent(env) -> None:
@@ -382,17 +388,18 @@ def undirected(env, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, str]:
 
 
 def _denied(record) -> bool:
-    return record is not None and record.verdict_kind == "deny"
+    """True when `_run` returned the hand-write judgement advisory (the write the guard used to deny)."""
+    return record is not None
 
 
-def test_em_product_shell_write_is_hard_denied_with_no_lane_and_no_ask(undirected) -> None:
+def test_em_product_shell_write_is_advised_with_no_lane_and_no_ask(undirected) -> None:
     root, _ = undirected
     assert _denied(_run(root, _heredoc(str(root / "pkg" / "mod.py"))))
     assert xb.read_lane(root, SID) is None
 
 
 @pytest.mark.parametrize("cmd", list(_WRITE_SHAPES.values()), ids=list(_WRITE_SHAPES))
-def test_em_interpreter_body_write_to_product_path_is_hard_denied(undirected, cmd) -> None:
+def test_em_interpreter_body_write_to_product_path_is_advised(undirected, cmd) -> None:
     root, _ = undirected
     assert _denied(_run(root, cmd))
 
@@ -466,7 +473,7 @@ def test_a_state_record_heredoc_is_admitted_and_never_judged_through_dispatch(un
     assert _run(root, _heredoc(str(root / dest))) is None
     assert seen == []
     product = _decision(_dispatch_run(root, "cat > pkg/mod.py <<'EOF'\nx = 1\nEOF"))
-    assert product.get("permissionDecision") == "deny"
+    assert product.get("permissionDecision") != "deny"
     assert _denied(_run(root, f"cat > {dest} <<'EOF'\nk: v\nEOF\nprintf x >> pkg/mod.py"))
 
 
@@ -877,8 +884,8 @@ def test_the_scratch_target_never_reaches_hand_write_deny(pad, monkeypatch: pyte
     assert [os.path.normpath(p) for p in seen] == [str(root / "pkg" / "mod.py")]
 
 
-def test_the_session_scratch_root_is_a_coordination_artifact_and_a_repo_path_is_not(pad, undirected) -> None:
-    root, _ = undirected
+def test_the_session_scratch_root_is_a_coordination_artifact_and_a_sibling_of_it_is_not(pad, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(hook, "_enclosing_repo_root", lambda p: str(tmp_path))  # a `scratch` ancestor of tmp_path must not decide the verdict
     assert hook.is_coordination_artifact(str(pad / "x.py"))
     assert hook.is_coordination_artifact(str(pad.parent / "x.py"))
     assert not hook.is_coordination_artifact(str(tmp_path / "scratch-root-sibling" / "x.py"))
@@ -1103,7 +1110,7 @@ def test_a_record_of_another_session_ceremony_or_repo_owes_nothing(scaffolded, t
 def test_the_owed_fill_passes_dispatch_and_a_non_owed_write_is_denied_through_dispatch(scaffolded) -> None:
     root, _ = scaffolded
     assert _decision(_dispatch_run(root, _FILL_PY)).get("permissionDecision") != "deny"
-    assert _decision(_dispatch_run(root, _heredoc(str(root / "pkg" / "mod.py")))).get("permissionDecision") == "deny"
+    assert _decision(_dispatch_run(root, _heredoc(str(root / "pkg" / "mod.py")))).get("permissionDecision") != "deny"
 
 
 def test_apostrophes_in_an_earlier_heredoc_body_do_not_hide_a_later_interpreter_body_write() -> None:
@@ -1257,3 +1264,442 @@ def test_a_systemctl_mutating_or_verbless_command_is_not_read_only(cmd) -> None:
 def test_a_systemctl_query_redirected_into_a_product_path_is_still_denied(undirected) -> None:
     root, _ = undirected
     assert _denied(_run(root, "systemctl show x.service > pkg/mod.py"))
+
+
+_PLAN_REL = "docs/plans/2026-12/2026-12-11-landing-d8e848"
+_RECONSTRUCT_BODY = (
+    "import os, subprocess, sys, tempfile\n"
+    "src = sys.argv[1]\n"
+    "tmp = tempfile.mkdtemp()\n"
+    "env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, 'index'), GIT_OBJECT_DIRECTORY=os.path.join(tmp, 'obj'))\n"
+    "for name in os.listdir(src):\n"
+    "    subprocess.run(['git', 'update-index', '--add', name], env=env, cwd=src)\n"
+    "print(subprocess.run(['git', 'write-tree'], env=env, capture_output=True, text=True).stdout)\n"
+)
+
+
+def _plan_dir(root: Path) -> str:
+    plan = root / _PLAN_REL
+    plan.mkdir(parents=True)
+    (plan / "plan.md").write_text("# plan\n")
+    return str(plan).replace("\\", "/")
+
+
+def _reconstruct(plan: str, body: str = _RECONSTRUCT_BODY) -> str:
+    return f"python3 - {plan} <<'EOF'\n{body}EOF"
+
+
+def test_a_disposable_reconstruction_reading_a_plan_dir_names_no_write_target(env) -> None:
+    root, _ = env
+    plan = _plan_dir(root)
+    cmd = _reconstruct(plan)
+    assert projection.shell_writes(cmd, str(root), str(root)) == []
+    assert guard._unprojectable_extras(cmd, str(root), str(root), []) == []
+
+
+def test_a_disposable_reconstruction_reading_a_plan_dir_is_allowed_at_default_arguments(undirected) -> None:
+    root, _ = undirected
+    assert _run(root, _reconstruct(_plan_dir(root))) is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "import os, sys\nopen(os.path.join(sys.argv[1], 'x.md'), 'w').write('x')\n",
+        "import sys\nfrom pathlib import Path\nd = Path(sys.argv[1])\n(d / 'x.md').write_text('x')\n",
+        "import sys\nopen(sys.argv[1] + '/x.md', 'w').write('x')\n",
+        "import shutil, sys\nshutil.copy('a.py', sys.argv[1])\n",
+        "import shutil, sys\ndst = sys.argv[1]\nshutil.rmtree(dst)\n",
+        "import sys\nfor p in sys.argv[1:]:\n    open(p, 'w').write('x')\n",
+        "import sys\na, b = sys.argv[1:3]\nopen(b, 'w').write('x')\n",
+        "import sys\nfor p in [q for q in sys.argv[1:]]:\n    open(p, 'w').write('x')\n",
+        "import subprocess, sys\nsubprocess.run(['cp', 'a', sys.argv[1] + '/x.md'])\n",
+        "import os, sys\nos.system('cp a ' + sys.argv[1])\n",
+        "import os, sys\nos.makedirs(sys.argv[1])\n",
+        "import shutil, sys\nshutil.copytree('a', sys.argv[1])\n",
+    ],
+    ids=[
+        "open-join", "path-write-text", "open-concat", "copy-dest", "rmtree-bound", "for-loop", "tuple-unpack",
+        "comprehension", "subprocess-cp", "os-system", "makedirs", "copytree",
+    ],
+)
+def test_a_heredoc_that_writes_through_its_argument_still_names_the_plan_dir(undirected, body) -> None:
+    root, _ = undirected
+    plan = _plan_dir(root)
+    cmd = _reconstruct(plan, body)
+    extras = guard._unprojectable_extras(cmd, str(root), str(root), [])
+    assert os.path.normpath(plan) in [os.path.normpath(e.abs_path) for e in extras]
+
+
+def test_a_heredoc_that_writes_a_literal_plan_path_is_still_judged(undirected) -> None:
+    root, _ = undirected
+    plan = _plan_dir(root)
+    cmd = _reconstruct(plan, f"open('{plan}/x.md', 'w').write('x')\n")
+    paths = {os.path.normpath(e.abs_path) for e in guard._unprojectable_extras(cmd, str(root), str(root), [])}
+    assert os.path.normpath(plan + "/x.md") in paths
+
+
+def test_a_plan_dir_argument_to_a_separate_write_command_is_still_judged(undirected) -> None:
+    root, _ = undirected
+    plan = _plan_dir(root)
+    cmd = f"cp a.py {plan}/x.md; " + _reconstruct(plan)
+    paths = {os.path.normpath(t.abs_path) for t in projection.shell_writes(cmd, str(root), str(root))}
+    paths |= {os.path.normpath(e.abs_path) for e in guard._unprojectable_extras(cmd, str(root), str(root), [])}
+    assert os.path.normpath(plan + "/x.md") in paths
+
+
+_TEMP_HEAD = "import os, subprocess, sys, tempfile\nimport pathlib, shutil\ntd = tempfile.mkdtemp()\n"
+_TEMP_BASED_INPUT_BODIES = {
+    "join-mirror": "os.makedirs(os.path.join(td, sys.argv[1]))\n",
+    "path-mirror": "(pathlib.Path(td) / sys.argv[1]).mkdir(parents=True)\n",
+    "copytree-into-temp": "shutil.copytree(sys.argv[1], os.path.join(td, 'p'))\n",
+    "git-string-spawn": "os.system(f'GIT_INDEX_FILE={td}/i git --work-tree={sys.argv[1]} add -A')\n",
+    "git-concat-spawn": "subprocess.run('git --work-tree=' + sys.argv[1] + ' ls-files', shell=True)\n",
+    "with-tempdir": "with tempfile.TemporaryDirectory() as d:\n    os.makedirs(os.path.join(d, sys.argv[1]))\n",
+}
+
+
+@pytest.mark.parametrize("body", list(_TEMP_BASED_INPUT_BODIES.values()), ids=list(_TEMP_BASED_INPUT_BODIES))
+def test_a_plan_dir_argument_used_as_input_or_under_an_os_temp_base_is_no_write(undirected, body) -> None:
+    root, _ = undirected
+    cmd = _reconstruct(_plan_dir(root), _TEMP_HEAD + body)
+    assert guard._unprojectable_extras(cmd, str(root), str(root), []) == []
+    assert _run(root, cmd) is None
+
+
+_STILL_JUDGED_BODIES = {
+    "git-checkout-string": "os.system('git checkout -- ' + sys.argv[1])\n",
+    "git-then-rm": "os.system('git ls-files ' + sys.argv[1] + '; rm -rf ' + sys.argv[1])\n",
+    "git-list-checkout": "subprocess.run(['git', 'checkout', '--', sys.argv[1]])\n",
+    "git-bisect-list": "subprocess.run(['git', 'bisect', sys.argv[1]])\n",
+    "git-filter-branch-list": "subprocess.run(['git', 'filter-branch', sys.argv[1]])\n",
+    "git-mergetool-string": "os.system('git mergetool ' + sys.argv[1])\n",
+    "git-config-file-string": "os.system('git config --file ' + sys.argv[1] + ' k v')\n",
+    "unknown-base-join": "os.makedirs(os.path.join(os.getcwd(), sys.argv[1]))\n",
+    "temp-copy-back": "shutil.copytree(os.path.join(td, 'p'), sys.argv[1])\n",
+    "temp-src-literal-dst": f"shutil.copytree(td, '{_PLAN_REL}/mirror')\n",
+}
+
+
+@pytest.mark.parametrize("body", list(_STILL_JUDGED_BODIES.values()), ids=list(_STILL_JUDGED_BODIES))
+def test_a_plan_dir_write_beside_an_os_temp_base_is_still_judged(undirected, body) -> None:
+    root, _ = undirected
+    plan = _plan_dir(root)
+    cmd = _reconstruct(plan, _TEMP_HEAD + body)
+    paths = {os.path.normpath(e.abs_path) for e in guard._unprojectable_extras(cmd, str(root), str(root), [])}
+    assert any(p.startswith(os.path.normpath(plan)) for p in paths)
+
+
+_PATHLIB_HEAD = "from pathlib import Path; "
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "root = Path('.coordinator-local'); n = 1; (root/f'x-{n}.json').write_text('x')",
+        "root = Path('.coordinator-local'); (root/'x').write_text('x')",
+        "root = Path('.coordinator-local'); n = 1; open(root/f'x-{n}.json', 'w').write('x')",
+        "n = 1; p = Path('.coordinator-local')/f'x-{n}.json'; p.write_text('x')",
+    ],
+    ids=["fstring-write-text", "constant-write-text", "fstring-open", "inline-bind"],
+)
+def test_pathlib_division_under_an_untracked_scratch_root_is_not_denied(undirected, body) -> None:
+    root, _ = undirected
+    cmd = f'python3 -c "{_PATHLIB_HEAD}{body}"'
+    assert not _denied(_run(root, cmd))
+    literals = guard._py_write_literals(_PATHLIB_HEAD + body)
+    assert literals and all(p.startswith(".coordinator-local/") for p in literals)
+    assert "root/f" not in literals
+
+
+def test_pathlib_division_with_a_dynamic_suffix_under_a_tracked_root_is_still_caught(undirected) -> None:
+    root, _ = undirected
+    body = "root = Path('pkg'); n = 1; (root/f'x-{n}.py').write_text('x')"
+    assert guard._py_write_literals(_PATHLIB_HEAD + body) == ["pkg/x-_.py"]
+    assert _denied(_run(root, f'python3 -c "{_PATHLIB_HEAD}{body}"'))
+
+
+def test_pathlib_division_with_no_static_prefix_is_never_denied(undirected) -> None:
+    root, _ = undirected
+    body = "n = 1; (Path(sys.argv[1])/f'x-{n}.py').write_text('x')"
+    assert guard._py_write_literals(_PATHLIB_HEAD + body) == []
+    assert not _denied(_run(root, f'python3 -c "{_PATHLIB_HEAD}{body}"'))
+
+
+def test_a_division_suffix_is_not_a_cwd_relative_write_but_a_real_open_of_it_still_is(undirected) -> None:
+    root, _ = undirected
+    suffix_only = "root = Path('pkg'); (root/'mod.py').write_text('x')"
+    assert _denied(_run(root, f'python3 -c "{_PATHLIB_HEAD}{suffix_only}"'))
+    both = "root = Path('.coordinator-local'); (root/'mod.py').write_text('x'); open('mod.py', 'w').write('y')"
+    assert _denied(_run(root, f'python3 -c "{_PATHLIB_HEAD}{both}"'))
+
+
+def _scratchpad_revise(root: Path) -> str:
+    pad = Path(tempfile.gettempdir()) / "claude" / "s" / SID / "scratchpad"
+    params = (pad / "rev-x.json").as_posix()
+    return (
+        f"python3 - <<'PY'\nimport json\nopen('{params}', 'w').write(json.dumps({{'run_id': 'warp-x'}}))\nPY\n"
+        f"coordinator-invoke workflow.revise --params-file {params}"
+    )
+
+
+@pytest.mark.parametrize("advised", [False, True], ids=["no-lane", "advised-lane"])
+def test_a_scratchpad_heredoc_then_coordinator_invoke_is_not_denied_through_dispatch(undirected, advised) -> None:
+    root, _ = undirected
+    if advised:
+        hook.arm_advised(str(root), SID)
+    cmd = _scratchpad_revise(root)
+    assert _run(root, cmd) is None
+    assert guard.verdict(cmd, SID, str(root), {"session_id": SID, "cwd": str(root)}) is None
+    assert _decision(_dispatch_run(root, cmd)).get("permissionDecision") != "deny"
+
+
+def test_the_steering_op_name_is_not_read_as_a_repo_path_in_a_heredoc_command(undirected) -> None:
+    root, _ = undirected
+    cmd = _scratchpad_revise(root)
+    assert guard._unprojectable_extras(cmd, str(root), str(root), []) == []
+
+
+@pytest.mark.parametrize("advised", [False, True], ids=["no-lane", "advised-lane"])
+@pytest.mark.parametrize("cmd", [_heredoc("pkg/mod.py"), "printf x >> pkg/mod.py", *_WRITE_SHAPES.values()])
+def test_no_recoverable_write_is_ever_denied(undirected, advised, cmd) -> None:
+    root, _ = undirected
+    if advised:
+        hook.arm_advised(str(root), SID)
+    body = {"session_id": SID, "cwd": str(root)}
+    assert guard.check(cmd, SID, str(root), body) is None
+    envelope = guard.verdict(cmd, SID, str(root), body)
+    inner = (envelope or {}).get("hookSpecificOutput", envelope or {})
+    assert inner.get("permissionDecision") != "deny"
+    assert _decision(_dispatch_run(root, cmd)).get("permissionDecision") != "deny"
+    assert not hasattr(envelope, "verdict_kind") or envelope.verdict_kind != "deny"
+
+
+def test_a_hard_hand_write_verdict_is_rewritten_to_an_advisory_carrying_its_text(undirected) -> None:
+    root, _ = undirected
+    hard = []
+    cmd = _heredoc(str(root / "pkg" / "mod.py"))
+    envelope = guard.verdict(cmd, SID, str(root), {"session_id": SID, "cwd": str(root)}, hard)
+    inner = envelope["hookSpecificOutput"]
+    assert "permissionDecision" not in inner
+    assert "Judged write:" in inner["additionalContext"]
+    assert hard == []
+
+
+def test_a_hand_write_advisory_does_not_skip_later_product_targets(undirected, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _ = undirected
+    from coordinator_core._hook_envelope import context_only, deny
+
+    seen = []
+
+    def hand_verdict(payload, session_id, path):
+        name = Path(path).name
+        seen.append(name)
+        return deny("PreToolUse", name)
+
+    monkeypatch.setattr(hook, "hand_write_deny", hand_verdict)
+    cmd = "printf x > pkg/mod.py; printf y > pkg/other.py"
+    envelope = guard.verdict(cmd, SID, str(root), {"cwd": str(root)})
+    assert seen == ["mod.py", "other.py"]
+    assert envelope == context_only("PreToolUse", "mod.py")
+
+
+def test_is_coordination_artifact_covers_the_temp_dir_the_session_scratchpad_and_the_scratch_root(
+    undirected, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core import run_scratch
+
+    scratch = tmp_path / "configured-scratch"
+    monkeypatch.setenv(run_scratch.SCRATCH_PIN_ENV, str(scratch))
+    pad = tmp_path / "elsewhere" / "claude" / "s" / SID / "scratchpad" / "rev-x.json"
+    assert hook.is_coordination_artifact(str(Path(tempfile.gettempdir()) / "x" / "rev.json"))
+    assert hook.is_coordination_artifact(str(scratch / "run" / "out.json"))
+    assert hook.is_coordination_artifact(str(pad))
+    root, _ = undirected
+    assert not hook.is_coordination_artifact(str(root / "pkg" / "mod.py"))
+    assert not hook.is_coordination_artifact(str(root / "pkg" / "scratchpad" / "mod.py"))
+
+
+def test_the_xs_lane_shell_write_guard_is_advisory_by_ruling_in_the_deny_registry() -> None:
+    from coordinator_core import deny_registry
+
+    assert "xs-lane-shell-write" in deny_registry.ADVISORY_BY_RULING
+    assert deny_registry.guard_deny_class("xs-lane-shell-write") is None
+    assert guard.check("printf x >> pkg/mod.py", "s", ".") is None
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "$run/logs/uv-export.log",
+        "${run}/probe.py",
+        "state/warp/some-run/logs/uv-export.log",
+        "state/warp/some-run/logs/probe.py",
+    ],
+)
+@pytest.mark.parametrize("agent_id", [None, "agent-1"], ids=["em", "agent"])
+def test_an_unexpanded_var_or_run_logs_write_is_never_judged_or_counted(undirected, target, agent_id) -> None:
+    root, sha = undirected
+    assert xb.open_xs_lane(root, SID, sha)
+    cmd = f"uv export > {target}"
+    payload = {"session_id": SID, "cwd": str(root), "agent_id": agent_id}
+    assert guard.verdict(cmd, SID, str(root), payload) is None
+    assert guard.check(cmd, SID, str(root), payload) is None
+    assert xb.read_lane(root, SID)["paths"] == []
+
+
+def test_a_product_py_write_is_judged_but_check_still_returns_none(undirected) -> None:
+    root, _ = undirected
+    cmd = _heredoc(str(root / "pkg" / "mod.py"))
+    assert _denied(_run(root, cmd))
+    assert guard.check(cmd, SID, str(root), {"session_id": SID, "cwd": str(root)}) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "Get-FileHash -Algorithm SHA256 -LiteralPath 'build.dll'",
+        "git diff --name-status --no-renames -z HEAD^ HEAD -- Source Plugins Config '*.uproject' "
+        "'Tests/GoalNet/GoalNetAttachmentTests.cpp'",
+        "git rev-parse HEAD; git status --porcelain -- Source Plugins Config '*.uproject'; "
+        "git diff --name-status --no-renames -z HEAD^ HEAD -- 'Tests/GoalNet/GoalNetAttachmentTests.cpp'; "
+        "Get-FileHash -Algorithm SHA256 -LiteralPath 'Binaries/Win64/UnrealEditor-SoccerSimulator.dll'",
+    ],
+)
+def test_a_read_only_powershell_preflight_does_not_consume_the_write_budget(undirected, command) -> None:
+    from coordinator_core.host_hooks import cold_chain
+
+    root, sha = undirected
+    assert xb.open_xs_lane(root, SID, sha)
+    for _ in range(9):
+        xb.increment_code_streak(root, SID)
+    before = xb.read_lane(root, SID)
+    assert cold_chain.shell_write_advisory({
+        "tool_name": "PowerShell", "tool_input": {"command": command},
+        "session_id": SID, "cwd": str(root),
+    }) is None
+    assert _decision(_dispatch_run(root, command, tool_name="PowerShell")).get("permissionDecision") != "deny"
+    assert xb.read_lane(root, SID) == before
+
+
+def test_a_multitarget_shell_wrapper_advisory_does_not_advance_the_edit_streak(undirected, monkeypatch) -> None:
+    from coordinator_core.host_hooks import cold_chain
+
+    root, sha = undirected
+    monkeypatch.setattr(hook, "_session_sizing_state", lambda payload, sid: (False, False))
+    assert xb.open_xs_lane(root, SID, sha)
+    for _ in range(9):
+        xb.increment_code_streak(root, SID)
+    before = xb.read_lane(root, SID)
+    command = "printf 'return compile_from_root(project, output_dir)\\n' > wrapper.py; printf x > launcher.py"
+    out = _decision(cold_chain.shell_write_advisory({
+        "tool_name": "Bash", "tool_input": {"command": command},
+        "session_id": SID, "cwd": str(root),
+    }))
+    assert out.get("permissionDecision") != "deny"
+    assert "wrapper.py" in out["additionalContext"]
+    assert "temporary pause" not in out["additionalContext"]
+    assert xb.read_lane(root, SID) == before
+
+
+_NEVER_COUNTED = [
+    "rg x transcript.jsonl",
+    "rg -n 'foo|bar' ~/transcripts/s.jsonl | head -20",
+    "rg -c x transcript.jsonl 2>&1 | tail -3",
+    "cat f",
+    "cat a.py b.py | grep -c def",
+    "git log --oneline -5",
+    "git -C . show HEAD --stat | head",
+    "unimatrix-send peer-1 'rebased > cp mv tee'",
+    "unimatrix-send peer-1 \"$(cat notes.txt)\"",
+    "unimatrix-send peer-1 <<'EOF'\nstatus: cp a b; sed -i x\nEOF",
+    "coordinator-invoke dispatch.status '{\"run_id\": \"r\"}'",
+    "python tools/x.py",
+    "python3 tools/x.py --flag value | tail -5",
+    "python -m coordinator_core.invoke plan.status '{}'",
+    "sed -n 1,20p a.py",
+    "find . -name '*.py' | wc -l",
+    "jq . state.json",
+    "ls -la && pwd",
+    "stat a.py",
+    "diff a.py b.py",
+    "test -f a.py && echo yes",
+]
+
+
+@pytest.mark.parametrize("cmd", _NEVER_COUNTED)
+def test_a_read_message_engine_or_script_command_is_never_counted_nagged_or_denied(undirected, monkeypatch, cmd) -> None:
+    from coordinator_core.host_hooks import cold_chain
+
+    root, sha = undirected
+    monkeypatch.setattr(hook, "_session_sizing_state", lambda payload, sid: (False, False))
+    assert xb.open_xs_lane(root, SID, sha)
+    for _ in range(9):
+        xb.increment_code_streak(root, SID)
+    before = xb.read_lane(root, SID)
+    event = {"tool_name": "Bash", "tool_input": {"command": cmd}, "session_id": SID, "cwd": str(root)}
+    assert guard.verdict(cmd, SID, str(root), {"session_id": SID, "cwd": str(root)}) is None
+    assert guard.check(cmd, SID, str(root), {"session_id": SID, "cwd": str(root)}) is None
+    assert cold_chain.shell_write_advisory(event) is None
+    out = _decision(_dispatch_run(root, cmd))
+    assert out.get("permissionDecision") != "deny"
+    assert not any(t in str(out) for t in ("Judged write", "Engine-first", "Prose edits", "XS budget"))
+    assert xb.read_lane(root, SID) == before
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "sed -i 's/a/b/' pkg/mod.py",
+        "find . -name '*.py' -delete",
+        "rg x f > pkg/out.py",
+        "unimatrix-send peer-1 msg > pkg/out.py",
+    ],
+    ids=["sed-inplace", "find-delete", "rg-redirect", "send-redirect"],
+)
+def test_a_command_that_writes_a_product_path_is_still_judged(undirected, monkeypatch, cmd) -> None:
+    root, sha = undirected
+    monkeypatch.setattr(hook, "_session_sizing_state", lambda payload, sid: (False, False))
+    assert xb.open_xs_lane(root, SID, sha)
+    assert not guard.is_steering_or_read_only(cmd)
+
+
+def _prose_nags(root: Path, commands: list) -> list:
+    """1-based positions of the commands whose verdict carries the prose-edit reminder."""
+    nags = []
+    for n, cmd in enumerate(commands, 1):
+        envelope = guard.verdict(cmd, SID, str(root), {"session_id": SID, "cwd": str(root)})
+        body = (envelope or {}).get("hookSpecificOutput", {})
+        assert body.get("permissionDecision") != "deny"
+        if "Prose edits" in str(body.get("additionalContext", "")):
+            nags.append(n)
+    return nags
+
+
+def test_heredoc_appends_to_prose_never_deny_and_nag_exactly_at_the_tenth_and_twentieth(undirected, monkeypatch) -> None:
+    root, sha = undirected
+    monkeypatch.setattr(hook, "_session_sizing_state", lambda payload, sid: (False, False))
+    assert xb.open_xs_lane(root, SID, sha)
+    cmds = [_heredoc(str(root / "docs" / ("reply.txt" if n % 2 else "notes.md")), f"line {n}\n", op=">>") for n in range(25)]
+    assert _prose_nags(root, cmds) == [10, 20]
+    assert xb.code_streak(xb.read_lane(root, SID)) == 0
+
+
+def test_an_out_of_repo_prose_log_is_counted_and_only_ever_advised(undirected, monkeypatch, tmp_path: Path) -> None:
+    root, sha = undirected
+    monkeypatch.setattr(hook, "_session_sizing_state", lambda payload, sid: (False, False))
+    assert xb.open_xs_lane(root, SID, sha)
+    log = tmp_path / "builds" / "review-assertions" / "reviewer-reply.txt"
+    log.parent.mkdir(parents=True)
+    cmds = [_heredoc(str(log), f"reply {n}\n", op=">>") for n in range(21)]
+    assert _prose_nags(root, cmds) == [10, 20]
+
+
+def test_a_subagent_prose_append_is_never_counted(undirected, monkeypatch) -> None:
+    root, sha = undirected
+    monkeypatch.setattr(hook, "_session_sizing_state", lambda payload, sid: (False, False))
+    assert xb.open_xs_lane(root, SID, sha)
+    for n in range(12):
+        body = {"session_id": SID, "cwd": str(root), "agent_id": "sub"}
+        assert guard.verdict(_heredoc(str(root / "notes.md"), f"x{n}\n", op=">>"), SID, str(root), body) is None
+    assert not xb.read_lane(root, SID).get("prose_streak")

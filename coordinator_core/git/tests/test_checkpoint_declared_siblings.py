@@ -28,7 +28,7 @@ SPINE = """# plan
   title: two directories
   disposition: open
   writes:
-    - schema/a.json
+    - docs/plans/a.json
     - tool/b.py
     - tool/unchanged.py
 - id: C2
@@ -62,9 +62,9 @@ def repo(plan_root, monkeypatch):
     _git(["config", "user.email", "t@example.com"], root)
     _git(["config", "user.name", "t"], root)
     _git(["config", "core.autocrlf", "false"], root)
-    (root / "schema").mkdir()
+    (root / "docs" / "plans").mkdir(parents=True, exist_ok=True)
     (root / "tool").mkdir()
-    rels = ("schema/a.json", "tool/b.py")
+    rels = ("docs/plans/a.json", "tool/b.py")
     for rel in rels:
         (root / rel).write_bytes(b"v1\n")
     _git(["add", "."], root)
@@ -85,7 +85,7 @@ def _checkpoint(repo: Path) -> dict:
     base = _git(["rev-parse", "HEAD"], repo).strip()
     return commit_v2._handler(
         {
-            "paths": ["schema/a.json", "tool/b.py"], "skip_missing": True,
+            "paths": ["docs/plans/a.json", "tool/b.py"], "skip_missing": True,
             "message": f"{MESSAGE}Checkpoint-Base: {base}\n",
         },
         repo_root=repo / ".git",
@@ -106,7 +106,7 @@ def test_commit_carries_a_row_split_by_a_foreign_hunk(repo, monkeypatch):
     assert result["committed"] is True, result
     assert result["checkpoint_withheld_paths"] == ["tool/b.py"], result
     assert result["checkpoint_withheld_reasons"]["tool/b.py"], result
-    assert _git(["show", "--name-only", "--format=", "HEAD"], repo).split() == ["schema/a.json"]
+    assert _git(["show", "--name-only", "--format=", "HEAD"], repo).split() == ["docs/plans/a.json"]
     message = _git(["log", "-1", "--format=%B"], repo)
     assert message.splitlines()[0] == "checkpoint(wave 1): 0 rows — (none)", message
     assert "Checkpoint-Withheld-Rows: C1" in message, message

@@ -91,6 +91,7 @@ ROWS: Dict[str, GuardRow] = {
     "guard-uncapped-pytest-plugin": GuardRow("guard_uncapped_pytest_plugin", _CMD, CRASH_TRIGGERS["guard-uncapped-pytest-plugin"]),
     "block-stash-destruction": GuardRow("block_stash_destruction", _CMD, CRASH_TRIGGERS["block-stash-destruction"]),
     "block-noncanonical-branch-creation": GuardRow("block_noncanonical_branch_creation", _CMD, ALWAYS),
+    "deny-subagent-engine-fire": GuardRow("deny_subagent_engine_fire", _CMD, ALWAYS),
     "inprocess-search": GuardRow("guard_inprocess_search", _CMD, ALWAYS),
     "offer-invoke-params-stdin": GuardRow("guard_offer_invoke_params_stdin", ("Bash",), ADVISORY_TRIGGERS["offer-invoke-params-stdin"]),
     "background-publish": GuardRow("guard_background_publish", _CMD, ADVISORY_TRIGGERS["background-publish"]),

@@ -78,6 +78,12 @@ _TECHNICAL_NONBLOCKING_RE = re.compile(
     r"|\b(?:acquir\w*|lock\w*|attempt\w*|reads?|writes?|opens?|calls?|polls?)\s+(?:it\s+|them\s+|the\s+\w+\s+)?non-?blocking(?:ly)?\b",
     re.IGNORECASE,
 )
+_FLAG_NOT_ABORT_RE = re.compile(
+    r"\bnon-?blocking\s+(?:flag|flags|flagging)\b"
+    r"|\bflag(?:s|ged|ging)?\b[^.;\n]{0,40}?\b(?:never|not|rather\s+than|instead\s+of|without|and\s+(?:does\s+not|doesn't|do\s+not|don't))\s+"
+    r"(?:to\s+)?abort(?:s|ed|ing)?\b",
+    re.IGNORECASE,
+)
 _K_ITEM_RE = re.compile(r"^\s*(?:[-*]\s*)?\*{0,2}K\d+\b")
 _K_ASK_TOKENS = ("ask", "the", "PM", "to", "confirm")
 _K_OTHER_RE = re.compile(
@@ -379,11 +385,39 @@ def _paragraph(lines: list, i: int) -> str:
     return " ".join(block)
 
 
+_COMMON_DF = 0.2
+_COMMON_DF_MIN_CORPUS = 8
+_TOPIC_COVERAGE = 0.4
+
+
+def _distinctive_tokens(text: str) -> set:
+    return {t for t in _subject_tokens(text) if len(t) >= 5 and t not in _GENERIC_TOKENS}
+
+
 def _best_verbatim(paragraph: str, verbatims: Sequence) -> Optional[str]:
-    tokens = {t for t in _subject_tokens(paragraph) if len(t) >= 5 and t not in _GENERIC_TOKENS}
-    for vid, vtext in verbatims:
-        shared = tokens & {t for t in _subject_tokens(vtext) if len(t) >= 5 and t not in _GENERIC_TOKENS}
-        if len(shared) >= 3:
+    """Id of the first standing verbatim ``paragraph`` shares a topic with, else ``None``.
+
+    A shared topic is >= 3 distinctive tokens in common, none of them vocabulary common across
+    the standing corpus (in more than ``_COMMON_DF`` of >= ``_COMMON_DF_MIN_CORPUS`` entries),
+    and those tokens making up at least ``_TOPIC_COVERAGE`` of the paragraph's own distinctive
+    tokens, so incidental words in a long cross-topic paragraph do not bind it to a ruling. Accepted
+    false negatives: a ruling restated inside a much longer paragraph, or in vocabulary the corpus
+    shares widely, can fall under the thresholds."""
+    tokens = _distinctive_tokens(paragraph)
+    if len(tokens) < 3:
+        return None
+    sets = [(vid, _distinctive_tokens(vtext)) for vid, vtext in verbatims]
+    common: set = set()
+    if len(sets) >= _COMMON_DF_MIN_CORPUS:
+        counts: dict = {}
+        for _, vt in sets:
+            for t in vt:
+                counts[t] = counts.get(t, 0) + 1
+        common = {t for t, n in counts.items() if n > _COMMON_DF * len(sets)}
+    kept = tokens - common
+    for vid, vt in sets:
+        shared = kept & vt
+        if len(shared) >= 3 and len(shared) >= _TOPIC_COVERAGE * len(tokens):
             return str(vid)
     return None
 
@@ -412,7 +446,7 @@ def detect_authority_and_k_rewrites(text: str, verbatims: Sequence) -> list:
             defects.append(CitationDefect(
                 KIND_AUTHORITY_LAUNDERING, "engine-size-rule", n, "engine-size-rule is not authority over a recorded PM verbatim or ruling"))
             continue
-        if _NOT_BLOCKER_RE.search(_TECHNICAL_NONBLOCKING_RE.sub(" ", line)):
+        if _NOT_BLOCKER_RE.search(_FLAG_NOT_ABORT_RE.sub(" ", _TECHNICAL_NONBLOCKING_RE.sub(" ", line))):
             vid = _best_verbatim(_paragraph(lines, i), verbatims)
             if vid is not None:
                 defects.append(CitationDefect(

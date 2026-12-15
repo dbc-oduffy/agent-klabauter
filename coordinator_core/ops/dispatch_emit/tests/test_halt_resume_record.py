@@ -21,7 +21,8 @@ def _setup(tmp_path):
 
 def _record(fp):
     return hrr.build_record(
-        composed_script_rel="s.py", hoisted_fragments=["f"], gate_verdict={"ok": True}, landed_state_sha="deadbeef", fingerprint=fp
+        composed_script_rel="s.py", hoisted_fragments={"p-f": "0" * 64}, gate_verdict={"ok": True},
+        landed_state_sha="deadbeef", fingerprint=fp,
     )
 
 
@@ -31,6 +32,7 @@ def test_round_trip(tmp_path: Path) -> None:
     hrr.write(rd, _record(fp))
     rec = hrr.read(rd, 1000)
     assert rec["composed_script_rel"] == "s.py" and rec["landed_state_sha"] == "deadbeef"
+    assert rec["hoisted_fragments"] == {"p-f": "0" * 64}
     assert hrr.matches(rec, fp)
 
 

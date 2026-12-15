@@ -305,7 +305,7 @@ def test_ask_with_a_brief_file_keeps_its_synchronous_emit(repo):
     (repo / "brief.md").write_text("BRIEF-FILE", encoding="utf-8")
     env = mod.evaluate(real._payload(repo, {"ask": "build the thing", "source": "relayed", "brief_file": "brief.md"}))
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
-    assert not list((repo / "scratch" / "warp").glob("defer-*"))
+    assert not list((repo / "scratch" / "warp").glob("defer-*.mjs"))
 
 
 def test_non_stalled_emit_mints_its_record(repo, monkeypatch):
@@ -414,27 +414,6 @@ function _withRelayArgv(prompt, reply) {
 _NODE_HARNESS = _RECEIPT_FAKE_JS + _RELAY_ARGV_FAKE_JS + _NODE_HARNESS
 
 
-def _run_deferred(tmp_path, params, replies, results):
-    import json
-    import shutil
-    import subprocess
-
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node is not installed")
-    script = mod._write_deferred_script(tmp_path, params)
-    harness = tmp_path / "harness.js"
-    harness.write_text(_NODE_HARNESS, encoding="utf-8")
-    proc = subprocess.run(
-        [node, str(harness), str(script), json.dumps({"replies": replies, "results": results})],
-        capture_output=True, text=True, timeout=30, check=True,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    return json.loads(proc.stdout)
-
-
-def _reply(path="scratch/warp/ask-1.workflow.mjs", run_id="ask-1"):
-    return {"path": path, "run_id": run_id, "fire_args": {}}
 
 
 

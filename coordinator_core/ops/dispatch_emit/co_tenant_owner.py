@@ -133,10 +133,18 @@ def _recent_heartbeat(root: Path, run_id: str) -> bool:
     return (datetime.now(timezone.utc) - last).total_seconds() < _HEARTBEAT_WINDOW_S
 
 
-def holder_liveness(root: Path, run_id: str) -> str:
-    """`LIVE`, `NOT_LIVE` or `INDETERMINATE` for `run_id` as a path holder, from live evidence (a held run token, a live Workflow or fire, a heartbeat), never from `last_activity_at` or a halt marker alone.
+def holder_liveness(root: Path, run_id: str, *, fresh: bool = False) -> str:
+    """`LIVE`, `NOT_LIVE` or `INDETERMINATE` for `run_id` as a path holder, from live evidence (a held run token, a live Workflow or fire, a heartbeat), never from `last_activity_at` or a halt marker alone. Inside a `call_io_scope` one probe per `(root, run_id)` serves every caller; `fresh=True` probes again (a recheck after a state change), outside a scope every call probes.
 
     A held token with an executing workflow is `LIVE` whatever a stale marker or stamp says. A held token with no halt marker, or one minted after the marker, is `LIVE`. A held token minted before a halt marker with no executing proof is `INDETERMINATE` on a recent heartbeat, else `NOT_LIVE`. No held token and no executing workflow is `NOT_LIVE`; an executing workflow with no held token is `INDETERMINATE`. Callers treat `INDETERMINATE` as a holder to wait on, never as "no live run holds"."""
+    if fresh:
+        return _probe_liveness(root, run_id)
+    from coordinator_core.git import call_io_scope
+
+    return call_io_scope.memo("holder-liveness", f"{root}\0{run_id}", lambda: _probe_liveness(root, run_id))
+
+
+def _probe_liveness(root: Path, run_id: str) -> str:
     executing = _workflow_executing(root, run_id)
     if not run_token.is_live(root, run_id):
         return INDETERMINATE if executing else NOT_LIVE
@@ -357,6 +365,7 @@ def _owner_of(root: Path, path: str, exclude_run_id: str, include_waiting: bool)
         if rid != exclude_run_id and rid not in skipped and run_token.is_live(root, rid)
         and (include_waiting or exclude_run_id not in ((stage_wait.read(root, rid) or {}).get("blockers") or ()))
     )
+    candidates = [rid for rid in candidates if not _run_withholds_path(root, rid, path)]
     kin = run_lineage.chain_kin(root, exclude_run_id, candidates)
     for rid in candidates:
         if rid not in kin:
@@ -364,6 +373,18 @@ def _owner_of(root: Path, path: str, exclude_run_id: str, include_waiting: bool)
                 return {"run_id": rid, "state": INDETERMINATE}
             return {"run_id": rid, "state": "live"}
     return {"run_id": None, "state": None}
+
+
+def _run_withholds_path(root: Path, run_id: str, path: str) -> bool:
+    """True when `run_id`'s withhold.jsonl names `path` or an ancestor of it: a withhold recorded after staging
+    never reached the indexed footprint, and a withheld path is never held by its run. Unreadable: not withheld."""
+    from coordinator_core.ops.dispatch_emit import run_withhold
+
+    try:
+        withheld = run_withhold.read([record_dir(root, run_id)])
+    except Exception:  # noqa: BLE001 -- an unreadable withhold list keeps the hold
+        return False
+    return not live_run_writes.without_withheld([path], withheld)
 
 
 def _park_behind(root: Path, run_id: str, owner: str, exc) -> bool:
@@ -377,7 +398,7 @@ def _park_behind(root: Path, run_id: str, owner: str, exc) -> bool:
     )
     if parked is None:
         return False
-    if not run_token.is_live(root, owner) and holder_liveness(root, owner) == NOT_LIVE:
+    if not run_token.is_live(root, owner) and holder_liveness(root, owner, fresh=True) == NOT_LIVE:
         stage_wait.clear(root, run_id)
         return False
     return True
@@ -581,12 +602,15 @@ def foreign_untracked(root: Path, run_id: str, paths, *, own=()) -> dict:
     root = Path(root)
     if not run_id:
         return {}
+
+    def compute() -> dict:
+        index = _snapshotted(root, lambda: _claim_index(root, run_id))
+        if not index:
+            raise LookupError("empty claim index is never memoized: a failed record read reads as no claim")
+        return index  # type: ignore[return-value]
+
     try:
-        claims = call_io_scope.memo(
-            "foreign-untracked-claims", f"{root}\0{run_id}", lambda: _snapshotted(root, lambda: _claim_index(root, run_id))
-        )
-        if not claims:
-            return {}
+        claims = call_io_scope.memo("foreign-untracked-claims", f"{root}\0{run_id}", compute)
         tracked = test_reach._tracked(root)
         mine = _own_claims(root, run_id) | {_norm(p) for p in own}
     except Exception:  # noqa: BLE001 -- an unreadable record excludes nothing

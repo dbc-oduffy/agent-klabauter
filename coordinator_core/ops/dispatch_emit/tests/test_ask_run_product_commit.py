@@ -9,11 +9,13 @@ import json
 import re
 import subprocess
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from coordinator_core.benchmarks.terminal_commit_full_path import INLINE_REVIEW, PLAN_ID
 from coordinator_core.completion_receipts import store
+from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit import completion_receipt as cr
 from coordinator_core.ops.dispatch_emit import land_run
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
@@ -458,7 +460,8 @@ def _composed_digest(ledger_js: str) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    script = _compose()
+    with patch.object(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9):
+        script = _compose()
     start = script.index("function _terminalCommitCli")
     ret = script.rindex("return { arm:")
     stop = script.index("get terminal_commit_cli", ret)

@@ -181,3 +181,15 @@ def test_held_run_is_never_silent(tmp_path):
     _hold(d)
     result = hsc.census(tmp_path)
     assert result["silent_halts"] == [] and result["population"] == 1
+
+
+def test_stranded_green_halt_classifies_as_stranded_green_unlanded_not_handled(tmp_path):
+    d = _run(tmp_path, "sg", {"status": "halted", "halted": "stranded_green_unlanded",
+                              "reason": "run r is green but unlanded: stranded writes: a/orphan_tree.py"},
+             files={"test-leg.json": GREEN_LEG})
+    r = hsc.classify(d)
+    assert r["cause"] == "stranded-green-unlanded" and r["green"] is True
+    assert r["evidence"]["handled"] is False
+    other = _run(tmp_path, "ok", {"status": "halted", "halted": "commit", "reason": "unrelated"})
+    assert hsc.classify(other)["cause"] != "stranded-green-unlanded"
+    assert "stranded-green-unlanded" not in hsc.HANDLED_CAUSES

@@ -59,7 +59,7 @@ def test_grok_stage_argv_is_exactly_the_kept_flags_plus_the_table_entry(
     allows = [flag for i, tok in enumerate(argv) if tok == "--allow" for flag in ("--allow", argv[i + 1])]
     assert argv == [
         "/bin/grok-x", "--prompt-file", str(tmp_path / "prompt.txt"), "--output-format", "json",
-        "--permission-mode", "acceptEdits" if profile == "relay" else "bypassPermissions", *allows,
+        "--permission-mode", "bypassPermissions", *allows,
         "--no-subagents", "--no-auto-update", *table, "--model", "m", "--reasoning-effort", "low",
     ]
     from coordinator_core.codex_runner import grok

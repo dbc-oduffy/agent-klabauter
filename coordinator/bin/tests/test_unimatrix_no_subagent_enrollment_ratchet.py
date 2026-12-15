@@ -252,6 +252,55 @@ def test_helpers_are_called_only_from_gated_functions():
             assert functions[caller][1], f"{filename}::{caller} calls {helper} without a session_role gate"
 
 
+def _register_peer_calls_without_role():
+    missing = []
+    for path in sorted(BIN.glob("*.py")) + sorted((BIN / "_unimatrix").rglob("*.py")):
+        source = path.read_text(encoding="utf-8")
+        if "register_peer" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", None)
+            if name == "register_peer" and not any(k.arg == "role" for k in node.keywords):
+                missing.append(f"{path.name}:{node.lineno}")
+    return missing
+
+
+def test_every_register_peer_call_carries_a_role_keyword():
+    assert _register_peer_calls_without_role() == []
+
+
+def test_agy_bind_peer_stamps_the_session_role_on_the_row(home, monkeypatch):
+    sess = _load("unimatrix-agy-hook-sessionstart.py")
+    seen = {}
+
+    class Hook:
+        @staticmethod
+        def register_peer(peers_file, name, vendor, target, *a, **kw):
+            seen.update(kw)
+            return "added"
+
+    class Router:
+        @staticmethod
+        def readable_peer_name(vendor, conv, cwd):
+            return "agy-x"
+
+        @staticmethod
+        def default_peers_file():
+            return home / "peers.json"
+
+    record = home / "leg.json"
+    record.write_text(json.dumps({"cwd": str(home)}))
+    monkeypatch.setattr(sess, "load_sibling", lambda n: Router if n == "unimatrix-peer-router" else Hook)
+    monkeypatch.setattr(sess, "reap_dead_peers", lambda *a, **k: [])
+    assert sess.bind_peer(EM_CONV, record, {"conversationId": EM_CONV}) == "added"
+    assert seen["role"] == "em"
+    assert sess.bind_peer(CHILD_CONV, record, {"conversationId": CHILD_CONV}) == "added"
+    assert seen["role"] == "agent"
+
+
 def test_grok_discovery_and_the_launched_codex_bind_stay_behind_the_gate():
     grok_source = (BIN / "_unimatrix" / "adapters" / "grok.py").read_text(encoding="utf-8")
     discover = ast.get_source_segment(grok_source, next(

@@ -212,6 +212,17 @@ def _plan_body_provenance(plan_path: Optional[str]) -> dict:
     return {"plan_body_sha": sha, "plan_relpath": rel}
 
 
+def _emitting_host() -> Optional[str]:
+    """The host kind of the emitting caller (``claude``, ``codex`` ...) on a positive signal, else None. Never raises."""
+    try:
+        from coordinator_core.ops.workflow_fire import native_route
+        from coordinator_core.session.caller_env import effective_caller_env
+
+        return native_route.resolve(effective_caller_env()).host
+    except Exception:  # noqa: BLE001 - an unresolved host records nothing
+        return None
+
+
 def _write_emission_receipt(
     guarded_script_path: Path,
     plan_path: Optional[str],
@@ -277,6 +288,9 @@ def _write_emission_receipt(
             "plan": Path(plan_path).name if plan_path else None,
         }
         receipt.update(_plan_body_provenance(plan_path))
+        host = _emitting_host()
+        if host:
+            receipt["emit_host"] = host
         if extras:
             receipt.update(extras)
         receipt.pop("landed", None)

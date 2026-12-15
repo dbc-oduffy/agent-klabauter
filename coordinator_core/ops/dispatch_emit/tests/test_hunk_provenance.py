@@ -383,14 +383,12 @@ def _record_writes(world, *paths: str) -> None:
     )
 
 
-def test_peer_split_attributes_a_baseline_held_hunk_to_the_run_whose_kept_blob_carries_it(world, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import co_declared_settle
-
-    monkeypatch.setattr(co_declared_settle, "settled_blob", lambda *a, **k: "d" * 40)
+def test_peer_split_attributes_a_baseline_held_hunk_to_the_run_whose_kept_blob_carries_it(world):
     world.head(_text({}))  # run base: lacks the edit
     world.baseline(_text({2: "OWN"}))  # re-staged after the run's own edit
     world.tree(_text({2: "OWN"}))
-    assert hp.peer_split(world.root, ME, [PATH]) == ({PATH: {"blob": "d" * 40, "owner": hp.UNKNOWN_OWNER, "lines": "2,1"}}, {})
+    assert hp.peer_split(world.root, ME, [PATH]) == ({}, {})
+    assert [finding.reason for finding in _run(world)] == [hp.FOREIGN_HUNK_UNPRODUCED]
     world.kept(world.store(_text({2: "OWN", 5: "KEPT"})))
     assert hp.peer_split(world.root, ME, [PATH]) == ({}, {})
     assert hp.unproduced_hunks(world.root, ME, [PATH], own_plan="plan-a") == []
@@ -451,16 +449,13 @@ def test_a_hunk_inside_the_baseline_delta_stays_own_beside_an_unattributed_basel
     assert found[0].detail.startswith("committed lines 2 ")
 
 
-def test_peer_split_still_names_a_baseline_hunk_when_the_record_lists_another_path(world, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import co_declared_settle
-
-    monkeypatch.setattr(co_declared_settle, "settled_blob", lambda *a, **k: "d" * 40)
+def test_peer_split_keeps_a_baseline_hunk_when_the_record_lists_another_path(world):
     world.head(_text({}))
-    world.baseline(_text({2: "PEER"}))
-    world.tree(_text({2: "PEER"}))
+    world.baseline(_text({2: "UNATTRIBUTED"}))
+    world.tree(_text({2: "UNATTRIBUTED"}))
     _record_writes(world, "src/other.py")
-    split, _ = hp.peer_split(world.root, ME, [PATH])
-    assert split == {PATH: {"blob": "d" * 40, "owner": hp.UNKNOWN_OWNER, "lines": "2,1"}}
+    assert hp.peer_split(world.root, ME, [PATH]) == ({}, {})
+    assert [finding.reason for finding in _run(world)] == [hp.FOREIGN_HUNK_UNPRODUCED]
 
 
 def _foreign_baseline_tree(world):

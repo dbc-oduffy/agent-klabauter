@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.session import core
-from coordinator_core.session import external_registry as registry
+from coordinator_core.session import host_session_registry as registry
 from coordinator_core.session import harness_registry, liveness
 
 SID = "01a233f1-2520-73c1-b6c8-030ae61642da"
@@ -341,7 +341,7 @@ def test_session_claim_cli_retire_codex_thread_subcommand(world, monkeypatch, tm
     spec = importlib.util.spec_from_file_location("_sc_cli_retire_test", cli_path)
     cli = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cli)
-    monkeypatch.setattr(cli, "_dispatch_import", lambda name: registry if name.endswith("external_registry") else __import__(name, fromlist=["*"]))
+    monkeypatch.setattr(cli, "_dispatch_import", lambda name: registry if name.endswith("host_session_registry") else __import__(name, fromlist=["*"]))
 
     assert cli.main(["retire-codex-thread", "bad/sid", "--justification", "bad"]) == 4
     capsys.readouterr()

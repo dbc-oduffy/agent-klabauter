@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from coordinator_core.session import external_registry
+from coordinator_core.session import host_session_registry
 from coordinator_core.tui_status import agy, fields
 from pathlib import Path
 import pytest
@@ -19,7 +19,7 @@ def peers(tmp_path, monkeypatch, rows) -> None:
     routes = {"agy": {row["target"]: row["name"] for row in rows}}
     (tmp_path / "router" / "footer-routes.json").write_text(json.dumps(routes), encoding="utf-8")
     monkeypatch.setattr(fields, "peers_path", lambda: path)
-    monkeypatch.setattr(external_registry, "lookup", lambda sid: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: None)
     monkeypatch.setattr(agy, "terminal_columns", lambda: int(os.environ["COLUMNS"]) if os.environ.get("COLUMNS") else None)
 
 

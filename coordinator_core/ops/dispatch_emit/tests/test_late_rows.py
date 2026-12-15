@@ -238,3 +238,62 @@ def test_reopen_stamp_reads_closed_when_the_emitted_script_lacks_the_reopen_leg(
     assert rl.reopen_closed_at_of(dir_) == ""
     (dir_ / COMPOSED_SCRIPT_FILE).write_text(f"const {rl._REOPEN_LEG_MARKER} (x) => x", encoding="utf-8")
     assert rl.reopen_closed_at_of(dir_) is None
+
+
+_PLAN_REL = "docs/plans/2026-10/2026-10-15-late.md"
+
+
+def _engine_plan(root, regs) -> None:
+    """Bind the run's sizing to a plan whose rows C1 (executor) and C5 (engine plane) carry `regs` = {row id: [ids]}."""
+    (root / "docs" / "plans" / "2026-10").mkdir(parents=True)
+    spine = "".join(f"- id: {rid}\n  title: t\n  register_rows: {json.dumps(ids)}\n" for rid, ids in regs.items())
+    (root / _PLAN_REL).write_text(f"# plan\n\n## Tasks\n\n```yaml plan-tasks\n{spine}```\n", encoding="utf-8")
+    sizing = yaml.safe_load((root / REL).read_text(encoding="utf-8"))
+    sizing["plan"] = _PLAN_REL
+    (root / REL).write_text(yaml.safe_dump(sizing, sort_keys=False), encoding="utf-8")
+
+
+def _manifest(root, **fields) -> None:
+    (record_dir(root, RUN) / "manifest.json").write_text(json.dumps(fields), encoding="utf-8")
+
+
+def _ids(root) -> list[str]:
+    return [i.id for i in rl.read_ledger(root, record_dir(root, RUN)).items]
+
+
+def test_an_id_served_only_by_a_manifest_engine_row_is_not_late_on_the_served_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    _two_rows(root, monkeypatch)
+    every = _ids(root)
+    served, engine, orphan = every[:3]
+    assert len(every) >= 3
+    every_rest = every[3:]
+    _engine_plan(root, {"C1": [served], "C5": [engine]})
+    _manifest(root, rows=[{"id": "C1"}], engine_rows=[{"id": "C5"}])
+    assert rl.late_rows(root, RUN, served=[served]) == [orphan, *every_rest]
+    assert rl.late_rows(root, RUN, served=every_rest + [served, orphan]) == []
+
+
+def test_an_id_served_only_by_a_staged_manifest_row_absent_from_served_still_reads_late(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    _two_rows(root, monkeypatch)
+    a, b, *rest = _ids(root)
+    c = rest[0]
+    _engine_plan(root, {"C1": [a], "C5": [b]})
+    _manifest(root, rows=[{"id": "C1"}, {"id": "C5"}], engine_rows=[])
+    assert rl.late_rows(root, RUN, served=[a, *rest]) == [b]
+
+
+def test_the_engine_row_union_does_not_reach_the_judged_path_and_unreadable_inputs_add_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    _two_rows(root, monkeypatch)
+    a, b, *rest = _ids(root)
+    c = rest[0]
+    _engine_plan(root, {"C1": [a], "C5": [b]})
+    _manifest(root, rows=[], engine_rows=[{"id": "C5"}])
+    assert rl.late_rows(root, RUN, judged=[a, *rest]) == [b]
+    (record_dir(root, RUN) / "manifest.json").write_text("{not json", encoding="utf-8")
+    assert rl.late_rows(root, RUN, served=[a, *rest]) == [b]
+    (root / _PLAN_REL).unlink()
+    _manifest(root, rows=[], engine_rows=[{"id": "C5"}])
+    assert rl.late_rows(root, RUN, served=[a, *rest]) == [b]

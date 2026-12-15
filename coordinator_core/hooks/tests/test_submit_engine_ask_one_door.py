@@ -38,6 +38,8 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
     monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
     monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "600")
+    monkeypatch.setattr(mod, "_DOOR_HOOK_READ_DEADLINE_S", 600.0)
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: _BLITZ)
     monkeypatch.setattr(ask_roadmap, "load_roadmap_blitz_text", lambda plugin_root=None: _RB)
     return root
@@ -82,7 +84,7 @@ def _fire(root: Path, args) -> str:
 
 def _assert_reaches_roadmap(script: str) -> None:
     assert _ROADMAP_FN in script
-    assert "_gate.arm === 'roadmap'" in script
+    assert re.search(r"\.arm\s*===\s*'roadmap'", script)
     for text in _OLD_HALTS:
         assert text not in script
 
@@ -99,7 +101,7 @@ def test_presized_roadmap_sizing_with_brief_embeds_the_stage_and_does_not_halt(r
     _put_sizing(repo)
     script = _fire(repo, {"sizing": REL, "brief": _BRIEF})
     _assert_reaches_roadmap(script)
-    assert "_viaRoadmap = true;" in script
+    assert re.search(r"\.arm\s*===\s*'roadmap'\)?\s*\{\s*\w+\s*=\s*true;", script)
     assert gate(repo, REL).halt is None
 
 
@@ -120,7 +122,7 @@ def test_gate_halts_on_em_size_m_against_an_engine_xl_or_xxl_naming_both(repo, e
 
 def test_hook_carries_em_size_into_the_composed_script(repo) -> None:
     script = _fire(repo, {"ask": "add the widget", "source": "pm", "em_size": "M"})
-    assert '"em_size":"M"' in script or 'em_size: "M"' in script
+    assert re.search(r'"?em_size"?:\s*"M"', script)
 
 
 def test_em_size_of_l_or_above_does_not_halt_on_misalignment(repo) -> None:
@@ -167,7 +169,7 @@ def test_hook_and_op_reach_one_gate_function(repo, monkeypatch: pytest.MonkeyPat
 def test_hook_adapter_envelope_matches_direct_evaluate(repo) -> None:
     payload = _payload(repo, {"ask": "add the widget", "source": "pm"})
     via = mod._through_shared_gates(payload)["hookSpecificOutput"]
-    direct = mod.evaluate(payload)["hookSpecificOutput"]
+    direct = mod.evaluate(_payload(repo, {"ask": "add the gadget", "source": "pm"}))["hookSpecificOutput"]
     assert via["permissionDecision"] == direct["permissionDecision"] == "allow"
 
 

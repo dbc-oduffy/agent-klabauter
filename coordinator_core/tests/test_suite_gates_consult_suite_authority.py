@@ -117,7 +117,7 @@ def repo(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(guard, "resolve_git_root", lambda cwd: str(tmp_path))
     monkeypatch.delenv(guard._OVERRIDE_ENV_VAR, raising=False)
-    monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
     return tmp_path
 
 

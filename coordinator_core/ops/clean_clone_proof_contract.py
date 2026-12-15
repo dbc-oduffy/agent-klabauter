@@ -36,7 +36,8 @@ VERDICT_OUTCOMES = (
 class CleanCloneVerdict:
     """What the tests covering `run_base_sha..sha` did in a clean clone at `sha`.
 
-    `masked_paths` are the shared-tree uncommitted paths the clone lacked.
+    `masked_paths` are the shared-tree uncommitted paths the clone lacked. `reused` is True when the proof ran
+    in a verified persistent checkout instead of a fresh clone; `reuse_note` records why a reuse source did not serve.
     """
 
     sha: str
@@ -46,6 +47,8 @@ class CleanCloneVerdict:
     outcome: str
     failing_ids: Tuple[str, ...] = ()
     masked_paths: Tuple[str, ...] = ()
+    reused: bool = False
+    reuse_note: str = ""
 
     def to_json(self) -> dict:
         return {
@@ -56,6 +59,8 @@ class CleanCloneVerdict:
             "outcome": self.outcome,
             "failing_ids": list(self.failing_ids),
             "masked_paths": list(self.masked_paths),
+            "reused": self.reused,
+            "reuse_note": self.reuse_note,
         }
 
 

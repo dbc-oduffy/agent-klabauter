@@ -79,7 +79,8 @@ def test_a_worker_killed_after_the_commit_resolves_finished_with_the_sha(repo, j
     head = _git(["rev-parse", "HEAD"], repo).strip()
 
     record = dispatch_ack.read_land_intent(journal, KEY)
-    assert record["phase"] == land_intent.PHASE_COMMITTING and record["expected_blobs"]
+    assert record["kind"] == "halted_record_commit"
+    assert record["phase"] == land_intent.PHASE_COMMITTED and record["sha"] == head
     status = _status_of_lost_worker(journal)
 
     assert status["state"] == dispatch_ack.STATE_FINISHED

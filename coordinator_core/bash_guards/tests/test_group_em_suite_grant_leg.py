@@ -26,7 +26,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     )
     monkeypatch.setattr(guard, "resolve_git_root", lambda cwd: str(tmp_path))
     monkeypatch.delenv(guard._OVERRIDE_ENV_VAR, raising=False)
-    monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
     monkeypatch.setattr(grant, "check_tier_u_grant", lambda cwd=None, **k: (False, None))
     return tmp_path
 
@@ -118,3 +118,80 @@ def test_em_issuing_group_em_grant_is_not_denied_by_this_leg(repo) -> None:
 
 def test_subagent_other_grant_verbs_are_not_denied_by_this_leg(repo) -> None:
     assert _enveloped(guard.check)(_payload('tier-u-grant-cli read', repo, agent_id=_AGENT)) is None
+
+
+@pytest.fixture
+def carried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from coordinator_core.session import core
+    from coordinator_core.session import measured_test_grant
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "pyproject.toml").write_text(
+        "[tool.pytest.ini_options]\ntestpaths = [\"coordinator_core\"]\n", encoding="utf-8"
+    )
+    sid = "11111111-2222-3333-4444-555555555555"
+    sdir = repo / ".coordinator-local" / "coordinator-sessions" / sid
+    sdir.mkdir(parents=True)
+    monkeypatch.setattr(core, "resolve_session_id", lambda cwd=None: sid)
+    monkeypatch.setattr(core, "session_dir", lambda s, cwd=None: str(sdir))
+    monkeypatch.setattr(core, "ensure_session", lambda s, cwd=None: str(sdir))
+    monkeypatch.setattr(grant.liveness, "session_live", lambda s, cwd=None: True)
+    monkeypatch.setattr(guard, "resolve_git_root", lambda cwd: str(repo))
+    monkeypatch.delenv(guard._OVERRIDE_ENV_VAR, raising=False)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
+    monkeypatch.setattr(suite_grant, "check_group_em_suite_grant", lambda *a, **k: (False, None))
+    out = measured_test_grant.carry_measured_test_grant(
+        ["coordinator_core/session"], "measured leg", session_id=sid, cwd=str(repo)
+    )
+    assert out["granted"] is True
+    return repo
+
+
+def _judged(cwd: str, positionals):
+    return guard._scope_narrowed_grant(cwd, positionals, *guard._tier_u_grant(cwd))
+
+
+def test_carried_measured_grant_admits_scoped_leg(carried) -> None:
+    cwd = str(carried)
+    scoped = guard._command_pytest_positionals(
+        [["python", "-m", "pytest", "coordinator_core/session/tests/test_x.py::test_a", "-q"]]
+    )
+    assert scoped == ["coordinator_core/session/tests/test_x.py::test_a"]
+    assert _judged(cwd, scoped)[0] is True
+
+
+def test_carried_measured_grant_denies_unscoped_and_out_of_scope(carried) -> None:
+    cwd = str(carried)
+    assert _judged(cwd, [])[0] is False
+    assert _judged(cwd, ["coordinator_core/bash_guards/tests"])[0] is False
+    assert _judged(cwd, ["coordinator_core/session/tests", "tests/other.py"])[0] is False
+
+
+def test_carried_grant_whole_suite_command_is_denied_through_check(carried) -> None:
+    from coordinator_core.session import grant_scope
+
+    denied = "did not authorize this run"
+    assert denied in _reason(_enveloped(guard.check)(_payload(_FULL, carried)))
+    assert grant_scope.revoke_tier_u_grant_scope(str(carried)) is True
+    assert denied not in _reason(_enveloped(guard.check)(_payload(_FULL, carried)))
+
+
+def test_wrapped_pytest_positionals_are_found() -> None:
+    argv = [["with-suite-mutex", "--", "python", "-m", "pytest", "a/b.py", "-k", "x"]]
+    assert guard._command_pytest_positionals(argv) == ["a/b.py"]
+    assert guard._command_pytest_positionals([["ls", "a"]]) == []
+
+
+def test_no_scope_sidecar_leaves_a_live_grant_unnarrowed(carried) -> None:
+    from coordinator_core.session import grant_scope
+
+    assert grant_scope.revoke_tier_u_grant_scope(str(carried)) is True
+    assert _judged(str(carried), [])[0] is True
+    assert _judged(str(carried), ["anything/at/all.py"])[0] is True
+    assert guard._tier_u_grant(str(carried))[0] is True
+
+
+def test_group_em_grant_still_admits_when_the_scope_denies(carried, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(suite_grant, "check_group_em_suite_grant", lambda *a, **k: (True, {"k": 1}))
+    assert _judged(str(carried), []) == (True, {"k": 1})

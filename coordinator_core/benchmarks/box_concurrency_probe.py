@@ -76,7 +76,16 @@ def _read_interval(stamp: Path) -> Optional[tuple[float, float]]:
 
 
 def suite_job_type(root: Path, collection: str) -> str:
-    return f"suite:{root.resolve().as_posix().lower()}:{collection}"
+    """The ``job_peaks`` key the wrapper books ``collection`` under for the worktree at ``root``.
+
+    Delegates to ``suite_admission`` so the shortage pair seeds the exact key the wrapper looks up;
+    a base build without ``suite_admission`` has no per-collection admission, so the legacy form stands.
+    """
+    try:
+        from coordinator_core.testing import suite_admission
+    except ImportError:
+        return f"suite:{root.resolve().as_posix().lower()}:{collection}"
+    return suite_admission.job_type(suite_admission.resource_key(root), collection)
 
 
 def _launch(wrapper: Path, root: Path, collection: str, stamp: Path, hold_s: float, home: Path) -> subprocess.Popen:

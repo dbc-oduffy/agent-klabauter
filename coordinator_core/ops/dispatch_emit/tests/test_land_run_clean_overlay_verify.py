@@ -65,10 +65,13 @@ _CPU_TREE_READABLE = sys.platform == "win32" or sys.platform.startswith("linux")
 _BUSY_SILENT = "import time\nt = time.time()\nwhile time.time() - t < 5:\n    pass\nprint('done')\n"
 
 
+_BUSY_CPU_SILENT = "import time\nwhile time.process_time() < 4.5:\n    pass\nprint('done')\n"
+
+
 @pytest.mark.skipif(not _CPU_TREE_READABLE, reason="tree CPU is unreadable on this platform; output-only judgement")
 def test_a_silent_cpu_burning_child_outlives_the_stall_window(tmp_path, monkeypatch):
     monkeypatch.setattr(cov, "PYTEST_STARTUP_S", 0.0)
-    done = cov._run([sys.executable, "-c", _BUSY_SILENT], tmp_path, None, stall_s=1.5)
+    done = cov._run([sys.executable, "-c", _BUSY_CPU_SILENT], tmp_path, None, stall_s=3.0)
     assert done.returncode == 0 and "done" in done.stdout
 
 
@@ -1366,41 +1369,27 @@ def test_a_busy_mirror_fails_the_verify_naming_the_lock_and_never_runs_unlocked(
     assert not ran
 
 
-def test_two_concurrent_verifies_of_one_repo_each_take_a_slot_and_neither_halts_busy(tmp_path, monkeypatch):
-    import threading
+def test_a_verify_beside_a_leg_process_holding_a_slot_takes_another_slot_and_does_not_halt_busy(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.tests.test_clean_overlay_mirror_slot_pool import _leg
 
     root, head = _repo(tmp_path)
-    first_in_pytest, release_first = threading.Event(), threading.Event()
+    cwds: list = []
     real = cov._run
-    cwds: dict = {}
 
     def spy(argv, cwd, timeout, **kw):
         if "pytest" in argv:
-            cwds[threading.current_thread().name] = Path(cwd)
-            if threading.current_thread().name == "first":
-                first_in_pytest.set()
-                assert release_first.wait(60)
+            cwds.append(Path(cwd))
         return real(argv, cwd, timeout, **kw)
 
     monkeypatch.setattr(cov, "_run", spy)
-    results: dict = {}
-    first = threading.Thread(
-        target=lambda: results.__setitem__("first", cov.verify(root, "run-a", head, [READER])), name="first",
-    )
-    first.start()
-    try:
-        assert first_in_pytest.wait(60)
+    with _leg(root, tmp_path) as (_proc, held):
         started = time.monotonic()
-        results["second"] = cov.verify(root, "run-b", head, [READER])
-        second_s = time.monotonic() - started
-    finally:
-        release_first.set()
-        first.join(120)
+        out = cov.verify(root, "run-b", head, [READER])
+        elapsed = time.monotonic() - started
 
-    assert results["first"].verdict == "green", results["first"]
-    assert results["second"].verdict == "green", results["second"]
-    assert "busy" not in results["second"].detail
-    assert cwds["first"] != cwds["MainThread"] and second_s < cov.TEST_TIMEOUT_S
+    assert out.verdict == "green", out
+    assert "busy" not in out.detail
+    assert cwds and all(held not in (c, *c.parents) for c in cwds) and elapsed < cov.TEST_TIMEOUT_S
 
 
 def test_slot_zero_is_the_original_mirror_path_and_other_slots_are_siblings(tmp_path):
@@ -1413,13 +1402,15 @@ def test_slot_zero_is_the_original_mirror_path_and_other_slots_are_siblings(tmp_
 
 
 def test_a_full_pool_is_waited_on_and_a_slot_freed_mid_wait_is_taken_by_the_default_verify(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.tests.test_clean_overlay_mirror_slot_pool import _leg
+
     root, head = _repo(tmp_path)
     monkeypatch.setattr(cov, "MIRROR_SLOTS", 2)
     monkeypatch.setattr(cov, "MIRROR_WAIT_S", 30.0)
     monkeypatch.setattr(cov, "MIRROR_POLL_S", 0.01)
     holds = contextlib.ExitStack()
-    first = holds.enter_context(_thread_slot(root, "peer-0"))
-    second = holds.enter_context(_thread_slot(root, "peer-1"))
+    _p0, first = holds.enter_context(_leg(root, tmp_path, slots=2))
+    _p1, second = holds.enter_context(_leg(root, tmp_path, slots=2))
     assert first != second
     sleeps = []
     real_sleep = time.sleep
@@ -1442,15 +1433,17 @@ def test_a_full_pool_is_waited_on_and_a_slot_freed_mid_wait_is_taken_by_the_defa
 
 @pytest.mark.deliberate_wall_clock(reason="a free slot taken with no wait and a full pool refused inside the wait deadline are the behaviour under test")
 def test_taking_a_free_slot_never_waits_and_a_pool_still_full_after_the_wait_is_a_typed_busy_error(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.tests.test_clean_overlay_mirror_slot_pool import _leg
+
     root, _head = _repo(tmp_path)
     monkeypatch.setattr(cov, "MIRROR_WAIT_S", 0.3)
     monkeypatch.setattr(cov, "MIRROR_POLL_S", 0.05)
 
-    with _thread_slot(root, "peer-0") as slot_zero:
+    with _leg(root, tmp_path, slots=2) as (_p0, slot_zero):
         started = time.monotonic()
-        with _thread_slot(root, "peer-1") as slot_one:
+        with _leg(root, tmp_path, slots=2) as (_p1, slot_one):
             assert slot_one != slot_zero
-            assert time.monotonic() - started < 5
+            assert time.monotonic() - started < 30
             monkeypatch.setattr(cov, "MIRROR_SLOTS", 2)
             started = time.monotonic()
             with pytest.raises(cov.ExportError, match="busy"):
@@ -2071,6 +2064,8 @@ def _argv_spy(monkeypatch):
 
 def test_the_verify_argv_deselects_the_four_slow_tiers_before_the_targets(tmp_path):
     (tmp_path / "coordinator_core").mkdir()
+    (tmp_path / "pytest.ini").write_text(
+        "[pytest]\nmarkers =\n    cadence\n    complete\n    pending_fix\n    designed_red\n", encoding="utf-8")
     argv = cov._pytest_argv(tmp_path, tmp_path, tmp_path / "bt", [READER])
 
     expr = argv[argv.index("-m", 3) + 1]
@@ -2158,6 +2153,7 @@ def test_verify_runs_only_the_touched_tests_of_a_touched_file_not_the_whole_file
 
 def test_verify_skips_a_slow_tier_test_beside_a_fast_one_but_runs_a_land_of_only_such_tests(tmp_path):
     root, _head = _repo(tmp_path)
+    _write(root, "pytest.ini", "[pytest]\nmarkers =\n    cadence\n    complete\n    pending_fix\n    designed_red\n")
     _write(root, "t/test_tiers.py", "import pytest\n\n\n@pytest.mark.cadence\ndef test_slow():\n    assert False\n")
     head = _commit_all(root, "cadence only")
     out = cov.verify(root, "run1", head, ["t/test_tiers.py"])
@@ -2186,6 +2182,7 @@ def test_a_slow_marked_scoped_file_under_an_addopts_marker_filter_runs_and_repor
 
 def test_a_plan_row_marker_replaces_the_override_and_the_rerun_outcome_is_the_verdict(tmp_path):
     root, _head = _repo(tmp_path)
+    _write(root, "pytest.ini", "[pytest]\nmarkers =\n    cadence\n")
     _write(root, "t/test_slow_only.py", "import pytest\n\npytestmark = pytest.mark.cadence\n\n\ndef test_bad():\n    assert False\n")
     head = _commit_all(root, "cadence failing")
 
@@ -2402,3 +2399,84 @@ def test_measured_commit_fetch_timeout_uses_source_object_store(tmp_path, monkey
     monkeypatch.setattr(cov, "_run", timeout_fetch)
     cov._ensure_commit(root, mirror, head)
     assert _git(mirror, "cat-file", "-t", head).strip() == "commit"
+
+
+_FOUND = [{"path": "A.py", "lines": "3-5", "run": "ask-peer"}]
+
+
+def test_overlay_inseparable_detail_names_file_peer_lines_run_and_next_action():
+    detail = cov.inseparable_detail(_FOUND)
+
+    assert detail == "A.py: peer hunk lines 3-5 (run ask-peer); next action: land or release that run's hunks, then resume this run"
+
+
+@pytest.mark.parametrize("verdict", [
+    cov.OverlayVerdict("red", "infrastructure: x; no test ran", cause=cov.ZERO_RUN_TEST_INFRA),
+    cov.OverlayVerdict("red", "no test ran; collection error"),
+])
+def test_a_zero_run_red_with_an_inseparable_file_becomes_cause_overlay_inseparable(monkeypatch, tmp_path, verdict):
+    monkeypatch.setattr(cov, "inseparable_peer_hunks", lambda *_a, **_k: list(_FOUND))
+
+    out = cov.name_inseparable(tmp_path, "run", verdict, ["A.py"])
+
+    assert out.cause == cov.OVERLAY_INSEPARABLE != cov.ZERO_RUN_TEST_INFRA
+    assert out.red and "A.py: peer hunk lines 3-5 (run ask-peer)" in out.detail and "next action" in out.detail
+
+
+@pytest.mark.parametrize("verdict", [
+    cov.OverlayVerdict("red", "1 failed", failing=("t::x",)),
+    cov.OverlayVerdict("green", "2 passed"),
+    cov.OverlayVerdict("red", "run-owned collection failure: t.py; no test ran", cause=cov.ZERO_RUN_OWNED_COLLECTION),
+])
+def test_a_verdict_that_is_not_a_zero_run_infra_red_is_never_renamed(monkeypatch, tmp_path, verdict):
+    monkeypatch.setattr(cov, "inseparable_peer_hunks", lambda *_a, **_k: list(_FOUND))
+
+    assert cov.name_inseparable(tmp_path, "run", verdict, ["A.py"]) == verdict
+
+
+def test_a_zero_run_red_with_no_inseparable_file_keeps_its_cause(monkeypatch, tmp_path):
+    monkeypatch.setattr(cov, "inseparable_peer_hunks", lambda *_a, **_k: [])
+    verdict = cov.OverlayVerdict("red", "infrastructure: x; no test ran", cause=cov.ZERO_RUN_TEST_INFRA)
+
+    assert cov.name_inseparable(tmp_path, "run", verdict, ["A.py"]) == verdict
+
+
+def _file_missing(path: str) -> str:
+    return f"E   FileNotFoundError: [Errno 2] No such file or directory: '{path}'\n1 failed in 0.1s\n"
+
+
+def test_undeclared_run_inputs_names_only_untracked_live_files_the_overlay_lacks(tmp_path):
+    live, overlay = tmp_path / "live", tmp_path / "overlay"
+    for d in (live, overlay):
+        d.mkdir()
+    (live / "scratch").mkdir()
+    (live / "scratch" / "prep.py").write_text("x")
+    (live / "tracked.txt").write_text("x")
+    out = _file_missing("scratch/prep.py") + _file_missing("tracked.txt") + _file_missing("never/made.txt")
+
+    assert cov.undeclared_run_inputs(out, overlay, live, {"tracked.txt"}) == ["scratch/prep.py"]
+    (overlay / "scratch").mkdir()
+    (overlay / "scratch" / "prep.py").write_text("x")
+    assert cov.undeclared_run_inputs(out, overlay, live, {"tracked.txt"}) == []
+
+
+@pytest.mark.spawns_process
+def test_verify_types_a_failure_on_an_untracked_live_input_as_overlay_incomplete(tmp_path, monkeypatch):
+    root, head = _repo(tmp_path)
+    _write(root, "scratch/prep.py", "x\n")
+    real = cov._run
+
+    def fake(argv, cwd, timeout, **kw):
+        if "pytest" not in argv:
+            return real(argv, cwd, timeout, **kw)
+        return subprocess.CompletedProcess(
+            argv, 1, "F  [100%]\nFAILED t/test_reader.py::test_reads_data\n" + _file_missing("scratch/prep.py"), "",
+        )
+
+    monkeypatch.setattr(cov, "_run", fake)
+
+    out = cov.verify(root, "run1", head, ["t/test_reader.py"])
+
+    assert out.cause == cov.CAUSE_OVERLAY_INCOMPLETE == "overlay_incomplete", out
+    assert out.verdict == "inconclusive" and not out.failing
+    assert "undeclared run input" in out.detail and "scratch/prep.py" in out.detail

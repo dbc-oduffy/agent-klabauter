@@ -381,6 +381,8 @@ def _unlanded_run_ids(
         except halted_run.UnreadableHaltRecord:
             found.append(run_id)
             continue
+        if marker is not None and halted_hold_release.supersession_reason(root, run_id) is not None:
+            continue
         if marker is not None and marker.get("status") == halted_run.STATUS_HALTED:
             if covering is not None and not _withholds_any(marker, covering):
                 continue
@@ -696,8 +698,14 @@ def sibling_run_claims(
             halted = warp_run_deliverable.halted_run_write_claims(
                 root, wanted, exclude_run=own_run_id, own_plan=own_plan,
             ) or {}
+            superseded: dict = {}
             for path, run_ids in sorted(halted.items()):
-                claims.setdefault(path, run_ids[0])
+                for r in run_ids:
+                    if r not in superseded:
+                        superseded[r] = halted_hold_release.supersession_reason(root, r) is not None
+                holders = [r for r in run_ids if not superseded[r]]
+                if holders:
+                    claims.setdefault(path, holders[0])
             if wanted <= claims.keys():  # first claimant wins: nothing later can change a claimed path
                 return claims
             submitter = submitting_session(root, own_run_id)

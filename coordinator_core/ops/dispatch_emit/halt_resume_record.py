@@ -22,6 +22,7 @@ from coordinator_core.atomic_replace import atomic_write_bytes
 
 RESUME_FILE = "resume.json"
 REFIRE_LOG_FILE = "refire-launches.jsonl"
+REFIRE_PENDING_FILE = "refire-pending.json"
 BUILDING_FILE = "resume.building"
 RECOMPOSE_TTL_S = 300.0
 RECLAIM_DEADLINE_S = RECOMPOSE_TTL_S
@@ -766,16 +767,9 @@ def write(record_dir: Union[str, Path], record: dict) -> Path:
     return target
 
 
-def write_refire_record(
-    record_dir: Union[str, Path], script_path: Union[str, Path], kind: str, composed_by: Optional[str], now: float
-) -> None:
-    """Append one line to `refire-launches.jsonl` in `record_dir`: the script a refire launched, its
-    sha256 (None when unreadable), `kind` ("stored" or "launcher"), `composed_by` (the engine sha that
-    composed it, None when unknown), the running `engine_sha` and `now`. Dropped for a `landed` or `closed` run. Raises OSError on a failed write."""
-    record_dir = Path(record_dir)
-    if _run_ended(record_dir):
-        return
-    record_dir.mkdir(parents=True, exist_ok=True)
+def _refire_line(
+    script_path: Union[str, Path], kind: str, composed_by: Optional[str], now: float, tool_use_id: Optional[str],
+) -> dict:
     line = {
         "script_path": Path(script_path).as_posix(),
         "script_sha256": _sha256_file(Path(script_path)),
@@ -784,16 +778,132 @@ def write_refire_record(
         "engine_sha": engine_sha(),
         "launched_at": now,
     }
+    if tool_use_id:
+        line["tool_use_id"] = tool_use_id
+    return line
+
+
+def stage_refire_record(
+    record_dir: Union[str, Path], script_path: Union[str, Path], kind: str, composed_by: Optional[str], now: float,
+    tool_use_id: Optional[str] = None,
+) -> None:
+    """Park the launch line of a refire in `refire-pending.json` (one slot, newest launch wins) instead of
+    `refire-launches.jsonl`: the log gains a line only when `promote_pending_refire` binds it to a fire. A launch
+    that never binds leaves this file as its receipt. Dropped for a `landed` or `closed` run. Raises OSError on a
+    failed write."""
+    record_dir = Path(record_dir)
+    if _run_ended(record_dir):
+        return
+    record_dir.mkdir(parents=True, exist_ok=True)
+    line = _refire_line(script_path, kind, composed_by, now, tool_use_id)
+    atomic_write_bytes(record_dir / REFIRE_PENDING_FILE, (json.dumps(line) + "\n").encode("utf-8"))
+
+
+def _read_pending(record_dir: Union[str, Path]) -> Optional[dict]:
+    try:
+        entry = json.loads((Path(record_dir) / REFIRE_PENDING_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def promote_pending_refire(record_dir: Union[str, Path], fire_id: str) -> bool:
+    """Append the parked refire line to `refire-launches.jsonl` stamped with `fire_id`, then remove the parked
+    file. True when a line was appended; False when nothing is parked, the parked launch was refused, or the run
+    ended. Never raises."""
+    record_dir = Path(record_dir)
+    pending = _read_pending(record_dir)
+    if pending is None or not fire_id:
+        return False
+    try:
+        if pending.get("refused") is True or _run_ended(record_dir):
+            return False
+        with open(record_dir / REFIRE_LOG_FILE, "a", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps({**pending, "fire_id": fire_id}) + "\n")
+        (record_dir / REFIRE_PENDING_FILE).unlink(missing_ok=True)
+    except OSError:
+        return False
+    return True
+
+
+def write_refire_record(
+    record_dir: Union[str, Path], script_path: Union[str, Path], kind: str, composed_by: Optional[str], now: float,
+    tool_use_id: Optional[str] = None,
+) -> None:
+    """Append one line to `refire-launches.jsonl` in `record_dir`: the script a refire launched, its
+    sha256 (None when unreadable), `kind` ("stored" or "launcher"), `composed_by` (the engine sha that
+    composed it, None when unknown), the running `engine_sha` and `now`, and `tool_use_id` when given
+    (what `mark_refire_refused` matches on). Dropped for a `landed` or `closed` run. Raises OSError on a failed write."""
+    record_dir = Path(record_dir)
+    if _run_ended(record_dir):
+        return
+    record_dir.mkdir(parents=True, exist_ok=True)
+    line = _refire_line(script_path, kind, composed_by, now, tool_use_id)
     with open(record_dir / REFIRE_LOG_FILE, "a", encoding="utf-8", newline="\n") as fh:
         fh.write(json.dumps(line) + "\n")
+
+
+def mark_refire_refused(record_dir: Union[str, Path], tool_use_id: Optional[str] = None) -> bool:
+    """Stamp `refused: true` on the newest `refire-launches.jsonl` line carrying `tool_use_id` (the newest line
+    when None); True when a line was rewritten, False when the log is missing, unreadable or has no such line or it
+    is already refused. A parked unbound launch (`refire-pending.json`) is stamped in preference to the log when it
+    matches. Idempotent; never raises OSError."""
+    pending = _read_pending(record_dir)
+    if pending is not None and (tool_use_id is None or pending.get("tool_use_id") == tool_use_id):
+        if pending.get("refused") is True:
+            return False
+        try:
+            atomic_write_bytes(
+                Path(record_dir) / REFIRE_PENDING_FILE, (json.dumps({**pending, "refused": True}) + "\n").encode("utf-8"),
+            )
+        except OSError:
+            return False
+        return True
+    path = Path(record_dir) / REFIRE_LOG_FILE
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    for i in range(len(lines) - 1, -1, -1):
+        try:
+            entry = json.loads(lines[i])
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if tool_use_id is not None and entry.get("tool_use_id") != tool_use_id:
+            continue
+        if entry.get("refused") is True:
+            return False
+        lines[i] = json.dumps({**entry, "refused": True})
+        try:
+            atomic_write_bytes(path, ("\n".join(lines) + "\n").encode("utf-8"))
+        except OSError:
+            return False
+        return True
+    return False
 
 
 _REFIRE_TAIL_BYTES = 65536
 
 
 def latest_launcher(record_dir: Union[str, Path]) -> Optional[dict]:
-    """The newest line of `refire-launches.jsonl` as `{script_path, launched_at, kind}`, or None when the
-    log is missing, empty, unreadable or its last line is corrupt. Reads only the file's last 64 KiB; spawns nothing."""
+    """The newest launch of a refire as `{script_path, launched_at, kind}`: the parked, not-yet-bound launch when
+    one exists (`refire-pending.json`, always newer than the log), else the newest line of `refire-launches.jsonl`;
+    None when neither is readable. Reads only the log's last 64 KiB; spawns nothing."""
+    pending = _read_pending(record_dir)
+    if pending is not None:
+        script_path, launched_at, kind = pending.get("script_path"), pending.get("launched_at"), pending.get("kind")
+        if (
+            isinstance(script_path, str) and isinstance(kind, str)
+            and not isinstance(launched_at, bool) and isinstance(launched_at, (int, float))
+        ):
+            return {"script_path": script_path, "launched_at": launched_at, "kind": kind}
+    return _latest_logged_launcher(record_dir)
+
+
+def _latest_logged_launcher(record_dir: Union[str, Path]) -> Optional[dict]:
+    """`latest_launcher` over the log only."""
     try:
         with open(Path(record_dir) / REFIRE_LOG_FILE, "rb") as fh:
             size = fh.seek(0, 2)

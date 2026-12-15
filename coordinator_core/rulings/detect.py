@@ -56,6 +56,8 @@ A tripwire, not a judge. Limits, stated so a caller never over-reads a pass:
     an `apm-rulings` memo whose `clears: [{text_sha256, ruling}]` frontmatter names the defect's
     `clearance_sha256` (the whitespace-collapsed paragraph the line sits in, never its line number)
     and its ruling drops that one defect; a reworded paragraph or another ruling is not cleared.
+    An entry that also carries `plan: <repo-relative path>` clears that ruling for every wording of
+    that plan (matched against `path`) and never for another plan.
   - Citation defects: a `pm_turn:` line whose ref does not resolve, a lesson citation that resolves
     to no file, `engine-size-rule` authority, a "not a blocker" / "non-blocking" relaxation of a
     standing verbatim, and an EM-drafted `K<n>` rewrite of one refuse with `citation_defects`;
@@ -86,7 +88,9 @@ _HANDOFF_GAP = r"(?:(?!\b(?:ends?|when|whenever|once|after|as\s+soon\s+as)\b)[^.
 DEFER_RE = re.compile(
     r"pending\s+an?\s+PM\s+ruling|PM\s+to\s+decide|needs?\s+an?\s+PM\s+ruling"
     r"|deferred\s+to\s+the\s+PM"
-    rf"|\b(?:defer\w*|park(?:ed|ing|s)?|punt\w*|await\w*|wait(?:s|ing)?\s+(?:on|for)){_HANDOFF_GAP}\b{_ACTOR}"
+    rf"|\b(?:defer\w*|punt\w*|await\w*|wait(?:s|ing)?\s+(?:on|for)){_HANDOFF_GAP}\b{_ACTOR}"
+    # A closed status parenthetical cannot hand off to the owner of the next item.
+    rf"|\bpark(?:ed|ing|s)?\b(?!\s*\)\s*[,;]){_HANDOFF_GAP}\b{_ACTOR}"
     rf"|\bleav(?:e|es|ing)\b{_GAP}\b(?:to|with|for|up\s+to)\s+{_ACTOR}"
     rf"|\b{_ACTOR}\s+(?:should|must|needs?\s+to|to|will|can)\s+(?:weigh\s+in|decide|rule|call|choose|confirm|approve)"
     r"|\bTBD\b|\bopen\s+questions?\b",
@@ -798,21 +802,28 @@ def cleared_ids(text: str, rulings: Iterable[Ruling], root: Path) -> set[str]:
 _RULING_IN_DETAIL_RE = re.compile(r"ruling (\S+)")
 
 
-def _citation_defects(text: str, accepted: list[Ruling], cleared: set[str], root: Path, missing: list) -> list:
+def _citation_defects(
+    text: str, accepted: list[Ruling], cleared: set[str], root: Path, missing: list, path: str | None = None
+) -> list:
     """Every citation defect of `text`: unresolvable `pm_turn:` lines, nonexistent lessons,
-    authority laundering and K-item rewrites; a relaxation aimed at a cleared ruling is no defect."""
+    authority laundering and K-item rewrites; a relaxation aimed at a cleared ruling is no defect.
+    With `path`, a defect whose (plan, ruling) the APM cleared is no defect either, however the text is worded."""
     from coordinator_core.rulings import citations
 
     out = list(missing)
     out.extend(citations.verify_lesson_citations(root, text))
     found = citations.detect_authority_and_k_rewrites(text, [(r.id, r.text) for r in accepted])
     clearances = store.line_clearances(root) if found else set()
+    plan_cleared = store.plan_clearances(root) if found and path else set()
+    plan_key = store.normalize_plan_path(path) if path else ""
     raw_lines = text.splitlines()
     for d in found:
         named = _RULING_IN_DETAIL_RE.search(d.detail)
         if named is not None and named.group(1) in cleared:
             continue
         if d.record and (clearance_sha256(raw_lines, d.line), d.record) in clearances:
+            continue
+        if d.record and plan_key and (plan_key, d.record) in plan_cleared:
             continue
         out.append(d)
     return sorted(out, key=lambda d: d.line)
@@ -862,9 +873,11 @@ def _defect_row(d, path: str, by_id: dict[str, str], raw_lines: list[str] | None
             if raw_lines is not None and d.kind in _CLEARABLE_KINDS and d.record and d.line:
                 sha = clearance_sha256(raw_lines, d.line)
                 row["clearance_sha256"] = sha
+                plan_part = f", plan: {path}" if path else ""
                 row["question"] += (
                     f" If it does not, submit apm.consult with clears "
-                    f"[{{text_sha256: {sha}, ruling: {d.record}}}] so the ruling is recorded against this sentence."
+                    f"[{{text_sha256: {sha}, ruling: {d.record}{plan_part}}}] so the ruling is recorded against this sentence"
+                    + (f"; with plan it stays cleared for {path} however that plan is later reworded." if path else ".")
                 )
         else:
             row["question"] = (
@@ -1047,7 +1060,7 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path, *, path: str | None
                 _flag(r.id, "silent_override_negation", _sentence_loc(pbase + para_spans[i][0], para_spans[i][1]))
 
     unnamed = list(dict.fromkeys(unnamed))
-    defects = _citation_defects(text, accepted, cleared, root, missing_turns)
+    defects = _citation_defects(text, accepted, cleared, root, missing_turns, path)
     for rid, n in non_override.items():
         if rid in deferred or rid in contradicted:
             reasons.setdefault(rid, []).append("non_override_pm_turn")

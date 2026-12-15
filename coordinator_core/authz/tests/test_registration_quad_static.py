@@ -102,7 +102,7 @@ def test_p2_no_coordinator_core_skips() -> None:
 
 
 def test_no_surfaces_in_tree_skips() -> None:
-    files = {OPFILE: b'@register_op("x.y")\n'}
+    files = {OPFILE: b'@register_op("x.y")\ndef h(): ...\n'}
     assert registration_violations(_reader(files), [OPFILE]).outcome == "skip"
 
 
@@ -179,6 +179,65 @@ def test_docstring_placeholder_is_not_an_op_key() -> None:
     assert _REGISTER_OP_KEY_RE.match('@register_op("...") async def _handler(params)') is None
     assert _REGISTER_OP_KEY_RE.match('@register_op("ping")').group(1) == "ping"
     assert _REGISTER_OP_KEY_RE.match('@register_op("distill.scope")').group(1) == "distill.scope"
+
+
+_CONTRACT_PATH = "coordinator_core/ops/x/contract.py"
+_CONSTANT_SHAPES = {
+    "imported_constant": (
+        "from coordinator_core.ops.x.contract import OP_X\n\n@register_op(OP_X)\ndef h(): ...\n"
+    ),
+    "module_attribute": (
+        "from coordinator_core.ops.x import contract\n\n@register_op(contract.OP_X)\ndef h(): ...\n"
+    ),
+    "local_constant": 'OP_X = "a.b"\n\n@register_op(OP_X, params_schema={})\ndef h(): ...\n',
+    "alias_of_module_attribute": (
+        "from coordinator_core.ops.x import contract\nOP_NAME = contract.OP_X\n\n"
+        "@register_op(OP_NAME)\ndef h(): ...\n"
+    ),
+    "literal_with_kwargs":'@register_op("a.b", params_schema={})\nasync def h(): ...\n',
+}
+
+
+def _shape_tree(shape: str, mapped: bool) -> dict[str, bytes]:
+    files = _tree(("a.b",)) if mapped else _tree()
+    files[OPFILE] = _CONSTANT_SHAPES[shape].encode()
+    files[_CONTRACT_PATH] = b'OP_X = "a.b"\n'
+    return files
+
+
+@pytest.mark.parametrize("shape", sorted(_CONSTANT_SHAPES))
+def test_constant_op_name_without_map_row_refuses(shape: str) -> None:
+    v = registration_violations(_reader(_shape_tree(shape, mapped=False)), [OPFILE])
+    assert v.outcome == "refuse"
+    assert [q.op_key for q in v.violations] == ["a.b"]
+
+
+@pytest.mark.parametrize("shape", sorted(_CONSTANT_SHAPES))
+def test_constant_op_name_with_map_row_passes(shape: str) -> None:
+    v = registration_violations(_reader(_shape_tree(shape, mapped=True)), [OPFILE])
+    assert v.outcome == "pass"
+
+
+def test_unresolvable_op_name_refuses_naming_it() -> None:
+    files = _tree(("a.b",))
+    files[OPFILE] = b"@register_op(make_name())\ndef h(): ...\n"
+    v = registration_violations(_reader(files), [OPFILE])
+    assert v.outcome == "refuse"
+    assert "make_name()" in v.reason and OPFILE in v.reason
+
+
+def test_imported_constant_from_absent_module_refuses() -> None:
+    files = _shape_tree("imported_constant", mapped=True)
+    del files[_CONTRACT_PATH]
+    v = registration_violations(_reader(files), [OPFILE])
+    assert v.outcome == "refuse"
+    assert "OP_X" in v.reason
+
+
+def test_register_op_inside_docstring_is_not_a_key() -> None:
+    files = _tree()
+    files[OPFILE] = b'"""fires @register_op(OP_GHOST)"""\n'
+    assert registration_violations(_reader(files), [OPFILE]).outcome == "skip"
 
 
 CATALOG = "coordinator_core/contract/op-catalog.json"

@@ -59,11 +59,10 @@ PHASES = {
     "sizing_read": "_load_sizing_doc",
     "resume_route": "_resume_route",
     "overlap_check": "_live_write_overlap_hits",
-    "premint": "_premint_marker",
     "emit": "_default_emit",
     "minted_run_scan": "_run_dirs",
 }
-_TOP_LEVEL = ("sizing_read", "resume_route", "overlap_check", "premint", "emit")
+_TOP_LEVEL = ("sizing_read", "resume_route", "overlap_check", "emit")
 #: Legs below `emit`, outside the hook: phase name -> (module, attribute) wrapped where the caller looks it up.
 #: Importing the module is timed apart (`imports_ms`): the first import in a process is the cold cost.
 EXTRA_PHASES = {
@@ -177,26 +176,19 @@ SHAPES[NAMED_RESUME_SHAPE] = lambda repo: _payload(repo, {
     "ask": "bench: resume the named halted run", "source": "relayed", "resume_run_id": HALTED_RUN,
 })
 ENVELOPE_OVERRUN = "started after an emit overrun"
-ENVELOPE_PREMINT_DEFERRED = "premint-deferred"
-ENVELOPE_DEFERRED = "deferred"
 ENVELOPE_SYNCHRONOUS = "synchronous"
 #: The text of the hook's spool envelope ("SPOOLED as <id>: ...").
 SPOOL_MARKER = "SPOOLED as"
 
 
 def envelope_branch(reason: str | None) -> str:
-    """Which envelope the hook returned, read off its reason text: the overrun start, a premint-deferred
-    or unminted-overrun deferred emit (the run's emit happens in the background), else a synchronous emit."""
-    text = reason or ""
-    if "emit overrun" in text:
+    """Which envelope the hook returned, read off its reason text: the overrun start, else the EM-process emit."""
+    if "emit overrun" in (reason or ""):
         return ENVELOPE_OVERRUN
-    if "deferred emit" in text:
-        return ENVELOPE_PREMINT_DEFERRED if text.startswith("Engine submission: run ") else ENVELOPE_DEFERRED
     return ENVELOPE_SYNCHRONOUS
 #: Record-write primitives the hook path calls: (module, attribute). One call is one durable write.
 WRITE_PRIMITIVES = (
     ("coordinator_core.ops.dispatch_emit.run_token", "mint"),
-    ("coordinator_core.hooks.submit_engine_ask", "_write_deferred_script"),
     ("coordinator_core.ops.dispatch_emit.ask_fanout", "_stage_text"),
 )
 _EM_CONTEXT = ("EM context line: constraint, live checkout, land files atomically. " * 30)[:2048]
@@ -374,7 +366,7 @@ def measure_shape(repo: Path, shape: str, runs: int = DEFAULT_RUNS) -> dict:
         "decision": mid["decision"],
         "reason": mid["reason"],
         "envelope": envelope_branch(mid["reason"]),
-        "reached_emit_or_launch": bool(mid["launch_stub_called"] or "emit" in mid["phases"] or "premint" in mid["phases"]),
+        "reached_emit_or_launch": bool(mid["launch_stub_called"] or "emit" in mid["phases"]),
     }
 
 

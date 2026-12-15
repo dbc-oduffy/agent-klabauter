@@ -17,6 +17,7 @@ from coordinator_core.ops.dispatch_emit import (
     run_token,
     staged_stall,
 )
+from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.session_hub_path import hub_for_common
 
 RUN = "warp-2026-12-03-validate-held-out-stock-heads-401d6c-20261203T152445-d13cae"
@@ -73,6 +74,7 @@ def test_revise_and_staged_stall_match_emitted_root_on_deferred_fire(root: Path)
             "fire_id": "3abd1802ce344d958d382d31fd01bf03",
             "state": "running",
             "pid": os.getpid(),
+            "pid_birth": fire._pid_birth(os.getpid()),
             "script_path": DEFER_SCRIPT,
             "emitted_root": {"run_id": RUN, "script_path": RUN_SCRIPT},
         },

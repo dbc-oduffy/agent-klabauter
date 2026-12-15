@@ -182,6 +182,8 @@ def test_premise_verdict_never_contradicts_the_runs_own_kept_or_returned_paths(t
 def test_one_pack_read_stall_in_the_recompose_is_retried_and_the_run_id_reused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path, orphan=False)  # an orphan composed run would itself make the recompose gate refuse
     monkeypatch.chdir(root)
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
     monkeypatch.setattr(ask_compose, "_read_plan_blitz", lambda: BLITZ)
     real_gate = op._gate_sizing_at_emit
     gate_calls: list = []
@@ -208,6 +210,6 @@ def test_one_pack_read_stall_in_the_recompose_is_retried_and_the_run_id_reused(t
     assert emitted == [] and _runs(root) == [RUN]
     (run_id, text, why), = recomposed
     assert run_id == RUN and why == "" and RUN in text
-    assert len(gate_calls) == 2
+    assert len(gate_calls) == 3  # stalled recompose read, its retry, the inline child emit
     stored = hrr.read(root / RECORD_DIR_ROOT / RUN, 1000)
     assert isinstance(stored, dict) and stored["composed_script_rel"]

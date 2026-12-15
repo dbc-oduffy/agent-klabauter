@@ -1514,7 +1514,8 @@ def em_discharge_closes(row: dict, entry: object) -> bool:
     """True when a recorded discharge closes ``row``: the row is em-performed, or ``entry`` is a
     dict carrying a non-empty ``evidence`` and either a non-empty ``commit`` or
     ``writes_verified: true`` (the discharge found every declared write on disk), or the entry
-    and the row both carry ``deliverable_outside_repo: true``."""
+    and the row both carry ``deliverable_outside_repo: true``, or the entry carries
+    ``writes_empty: true`` and the row declares ``writes: []`` (nothing on disk to verify)."""
     from coordinator_core.ops.dispatch_emit.em_only_act import row_is_em_performed
 
     if row_is_em_performed(row):
@@ -1524,6 +1525,7 @@ def em_discharge_closes(row: dict, entry: object) -> bool:
         and (
             (isinstance(entry.get("commit"), str) and bool(entry["commit"].strip()))
             or entry.get("writes_verified") is True
+            or (entry.get("writes_empty") is True and row.get("writes") == [])
             or (entry.get("deliverable_outside_repo") is True and row.get("deliverable_outside_repo") is True)
         )
         and isinstance(entry.get("evidence"), str)
@@ -1534,7 +1536,7 @@ def em_discharge_closes(row: dict, entry: object) -> bool:
 _DISCHARGE_ACCEPTS = (
     "an executor row is discharged by 'evidence' plus 'commit', or by 'evidence' with every "
     "declared write on disk and changed against HEAD; a row with `deliverable_outside_repo: true` "
-    "needs 'evidence' alone"
+    "needs 'evidence' alone; a row declaring `writes: []` needs 'evidence' alone"
 )
 
 _HEX_PREFIX = re.compile(r"[0-9a-f]{4,39}")
@@ -1728,7 +1730,17 @@ def _em_discharge(
     executor_row = not row_is_em_performed(row)
     writes_verified = False
     outside_repo = executor_row and row.get("deliverable_outside_repo") is True and bool(evidence_s)
-    if outside_repo:
+    writes_empty = (
+        executor_row
+        and not outside_repo
+        and bool(evidence_s)
+        and not commit_s
+        and isinstance(row.get("writes"), list)
+        and row["writes"] == []
+        and not row.get("writes_under")
+        and not row.get("appends")
+    )
+    if outside_repo or writes_empty:
         pass
     elif executor_row and evidence_s and not commit_s:
         absent = _writes_absent(row, worktree)
@@ -1766,7 +1778,7 @@ def _em_discharge(
         return _err(f"em-discharge: row {row_id!r} is execution_mode: operator; the operator releases it")
     if (row.get("disposition") or "open") != "open":
         return _err(f"em-discharge: row {row_id!r} disposition is {row.get('disposition')!r}, not open")
-    if executor_row and not writes_verified and not (outside_repo and not commit_s):
+    if executor_row and not writes_verified and not writes_empty and not (outside_repo and not commit_s):
         resolved = _commit_resolves(repo_root, commit_s)
         if resolved is None:
             return _err(
@@ -1789,6 +1801,8 @@ def _em_discharge(
         entry["writes_verified"] = True
     if outside_repo:
         entry["deliverable_outside_repo"] = True
+    if writes_empty:
+        entry["writes_empty"] = True
     if evidence_s:
         entry["evidence"] = relativize_text(evidence_s, [(str(worktree), "")])
     state = {"applied": False}

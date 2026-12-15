@@ -46,7 +46,7 @@ def pick(rows):
                 raise TimeoutError("test did not release the first hook")
             time.sleep(0.01)
     return "peer-" + ident
-hook.register_peer(peers, pick, "codex", ident)
+hook.register_peer(peers, pick, "codex", ident, role="em")
 '''
 
     def wait_for(path) -> None:

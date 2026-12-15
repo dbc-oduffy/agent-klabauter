@@ -122,8 +122,17 @@ class _PsutilWithProcess:
         return getattr(self._real, name)
 
 
-def _lock_dir(settings_home: Path) -> Path:
+def _legacy_lock_dir(settings_home: Path) -> Path:
     return settings_home / "test-suite-mutex.lock"
+
+
+def _lock_dir(settings_home: Path, cwd: "Path | None" = None) -> Path:
+    """The resource lock a wrapper run started in ``cwd`` (default: the settings home, as ``_run`` does) holds."""
+    from coordinator_core.testing import suite_admission, suite_mutex
+
+    with mock.patch.dict(os.environ, {"COORDINATOR_SETTINGS_HOME": str(settings_home)}):
+        key = suite_admission.resource_key(Path(cwd if cwd is not None else settings_home))
+        return suite_mutex.lock_path(key[0])
 
 
 def test_missing_separator_is_rejected(tmp_path):
@@ -433,7 +442,7 @@ def test_non_interrupt_exception_before_resume_reaps_child(tmp_path):
 
         with mock.patch.object(module.subprocess, "Popen", return_value=real_process), \
              mock.patch.object(module, "psutil", _PsutilWithProcess(module.psutil, fake_ps_process)), \
-             mock.patch.object(module.suite_mutex, "held", return_value=_FakeHeld()):
+             mock.patch.object(module.suite_admission, "held", return_value=_FakeHeld()):
             with pytest.raises(RuntimeError, match="simulated lock I/O failure"):
                 module.main(["--", sys.executable, "-c", "print(1)"])
 
@@ -666,7 +675,9 @@ def test_wait_times_out_naming_the_holder(tmp_path):
 
 
 def _queue_names(settings_home: Path) -> list:
-    qdir = settings_home / "test-suite-mutex.lock.queue"
+    from coordinator_core.testing import suite_mutex
+
+    qdir = suite_mutex._queue_dir(_lock_dir(settings_home))
     return sorted(os.listdir(qdir)) if qdir.is_dir() else []
 
 
@@ -701,27 +712,29 @@ def _wait_then_release(tmp_path, monkeypatch):
 def test_wait_then_run_keeps_its_place_ahead_of_a_releasers_retry(tmp_path, monkeypatch):
     suite_mutex = _wait_then_release(tmp_path, monkeypatch)
 
-    # --wait has exited, so only the adoptable ticket stands between the peer and the mutex.
+    # --wait has exited, so only the adoptable ticket stands between the peer and the worktree's lock.
+    lock = _lock_dir(tmp_path)
     assert len(_queue_names(tmp_path)) == 1
-    assert suite_mutex.acquire("sess-peer", "peer-suite") is False
-    assert suite_mutex.acquire("sess-peer", "peer-suite", timeout=0.2) is False
+    assert suite_mutex.acquire("sess-peer", "peer-suite", path=lock) is False
+    assert suite_mutex.acquire("sess-peer", "peer-suite", timeout=0.2, path=lock) is False
 
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-w")
-    assert suite_mutex.acquire("sess-w", "run", timeout=0) is True
-    assert suite_mutex.holder()["owner"] == "sess-w"
+    assert suite_mutex.acquire("sess-w", "run", timeout=0, path=lock) is True
+    assert suite_mutex.holder(path=lock)["owner"] == "sess-w"
     assert _queue_names(tmp_path) == []
-    suite_mutex.release("sess-w")
+    suite_mutex.release("sess-w", path=lock)
 
 
 def test_unadopted_wait_ticket_expires_after_the_grace(tmp_path, monkeypatch):
     suite_mutex = _wait_then_release(tmp_path, monkeypatch)
-    assert suite_mutex.acquire("sess-peer", "peer-suite") is False
+    lock = _lock_dir(tmp_path)
+    assert suite_mutex.acquire("sess-peer", "peer-suite", path=lock) is False
 
     monkeypatch.setattr(suite_mutex, "_TICKET_ADOPT_GRACE_SECS", 0.0)
     time.sleep(0.05)
-    assert suite_mutex.acquire("sess-peer", "peer-suite") is True
+    assert suite_mutex.acquire("sess-peer", "peer-suite", path=lock) is True
     assert _queue_names(tmp_path) == []
-    suite_mutex.release("sess-peer")
+    suite_mutex.release("sess-peer", path=lock)
 
 
 def test_timed_out_wait_drops_its_ticket(tmp_path):
@@ -1031,6 +1044,7 @@ def test_contended_acquire_timeout_refuses_exit_75_and_never_runs_child(
     module = _load_wrapper_module()
     monkeypatch.setattr(module.suite_mutex, "holder", lambda *a, **k: {"owner": "peer-x"})
     monkeypatch.setattr(module.suite_mutex, "acquire", lambda *a, **k: False)
+    monkeypatch.setattr(module.suite_mutex, "MUTEX_WAIT_SECS", 0.3)
     assert _in_process_main(module, monkeypatch, repo, ["--", *cmd]) == 75
     err = capfd.readouterr().err
     assert "peer-x" in err and "--wait" in err
@@ -1265,7 +1279,7 @@ def test_wrapper_refreshes_the_lock_heartbeat_while_the_child_runs(tmp_path, mon
     def spy(owner, *, path=None):
         beats.append(owner)
         ok = real_touch(owner, path=path)
-        meta = _lock_dir(home) / "meta.json"
+        meta = _lock_dir(home, tmp_path) / "meta.json"
         if meta.exists():
             seen_meta.append(json.loads(meta.read_text()))
         return ok
@@ -1274,7 +1288,7 @@ def test_wrapper_refreshes_the_lock_heartbeat_while_the_child_runs(tmp_path, mon
     assert module.main(["--", sys.executable, "-c", "import time; time.sleep(1)"]) == 0
     assert len(beats) >= 3
     assert any("heartbeat_at" in m for m in seen_meta)
-    assert not _lock_dir(home).exists()
+    assert not _lock_dir(home, tmp_path).exists()
 
 
 class _FakeKernel32:
@@ -1324,12 +1338,13 @@ def test_a_failed_job_object_step_leaves_no_job_handle(failing):
     assert len(module._JOB_HANDLES) == before
 
 
-def test_windows_job_assignment_failure_reaps_the_suspended_child(monkeypatch, capsys):
+@pytest.mark.parametrize("binding_error", [None, OSError("assignment interrupted")])
+def test_windows_job_assignment_failure_reaps_the_suspended_child(monkeypatch, capsys, binding_error):
     module = _load_wrapper_module()
     monkeypatch.setattr(module.sys, "platform", "win32")
     child = mock.Mock()
     launch = mock.Mock(return_value=child)
-    bind = mock.Mock(return_value=False)
+    bind = mock.Mock(return_value=False, side_effect=binding_error)
     held = mock.Mock(side_effect=AssertionError("uncontained launch reached admission"))
     monkeypatch.setattr(module.subprocess, "Popen", launch)
     monkeypatch.setattr(module.suite_run_record, "repo_root_for", lambda _: None)
@@ -1343,6 +1358,40 @@ def test_windows_job_assignment_failure_reaps_the_suspended_child(monkeypatch, c
     child.kill.assert_called_once_with()
     child.wait.assert_called_once()
     assert "could not assign the child to a Windows Job Object" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="native Windows job API")
+@pytest.mark.parametrize("failure", ["terminate", "query", "active"])
+def test_windows_timeout_records_unconfirmed_job_cleanup(tmp_path, monkeypatch, capsys, failure):
+    import ctypes
+
+    module = _load_wrapper_module()
+    child = mock.Mock(pid=1234, _suite_mutex_job=99)
+    child.wait.side_effect = subprocess.TimeoutExpired("child", 0.25)
+    child.poll.return_value = 0
+    slot = tmp_path / "slot"
+    kernel32 = mock.Mock()
+    kernel32.TerminateJobObject.return_value = failure != "terminate"
+
+    def query(job, info_class, buffer, size, returned_size):
+        assert job == 99 and info_class == 1
+        buffer._obj.ActiveProcesses = 1
+        return failure != "query"
+
+    kernel32.QueryInformationJobObject.side_effect = query
+    monkeypatch.setattr(ctypes.windll, "kernel32", kernel32)
+    monkeypatch.setattr(module, "_HARD_KILL_WAIT_SECS", 0)
+    monkeypatch.setattr(module, "_live_tree", lambda *args: [])
+    monkeypatch.setattr(module, "_tree_cpu_secs", lambda _: None)
+    monkeypatch.setattr(module, "_dump_process_tree", lambda _: None)
+    monkeypatch.setattr(module.suite_mutex, "lock_path", lambda resource=None: slot)
+
+    assert module._wait_interruptible(child, 0.01, slot_owner="focused-slot") == 124
+    [path] = (tmp_path / "suite-mutex-timeouts").glob("timeout-*.json")
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    assert receipt["outcome"] == "timeout_cleanup_failed"
+    assert receipt["slot"] == str(slot) and receipt["wrapper_pid"] == os.getpid()
+    assert "Could not confirm cleanup" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="native Windows process creation")
@@ -1796,7 +1845,7 @@ time.sleep(120)
     assert wrapper.returncode == 124, stderr
     assert seen.keys() == {"root", "parent", "orphan"}, seen
     assert not alive, f"owned tree survived the ceiling: {alive}"
-    assert not _lock_dir(settings).exists()
+    assert not _lock_dir(settings, tmp_path).exists()
     wait = _run(["--wait", "--wait-timeout", "5"], env=env, timeout=10)
     assert wait.returncode == 0, wait.stderr
 
@@ -1805,8 +1854,169 @@ time.sleep(120)
     assert len(outcomes) == 1, outcomes
     record = json.loads(outcomes[0].read_text(encoding="utf-8"))
     assert record["outcome"] == "timeout"
-    assert record["slot"] == str(_lock_dir(settings))
+    if sys.platform == "win32":
+        assert "Windows Job Object is empty" in stderr
+    assert record["slot"] == str(_lock_dir(settings, tmp_path))
     assert "focused-slot" in record["slot_owner"]
     assert record["wrapper_pid"] == wrapper.pid
     current = json.loads((record_dir / "current.json").read_text(encoding="utf-8"))
     assert current["log_truncated"] is False
+
+
+def test_resource_class_flag_is_repeatable_and_validated(tmp_path):
+    module = _load_wrapper_module()
+    parsed = module._parse_args(["--resource-class", "editor", "--resource-class=gpu", "--", "x"])
+    assert parsed[5] == ["editor", "gpu"]
+    assert module._parse_args(["--", "x"])[5] == []
+    bad = _run(["--resource-class", "bogus", "--", sys.executable, "-c", "pass"], env=_base_env(tmp_path))
+    assert bad.returncode == 2
+    assert "--resource-class" in bad.stderr
+    missing = _run(["--resource-class"], env=_base_env(tmp_path))
+    assert missing.returncode == 2
+
+
+def _worktree(root: Path, name: str) -> Path:
+    path = root / name
+    (path / ".git").mkdir(parents=True)
+    return path
+
+
+def _stamp_fresh_box(job_types) -> None:
+    """A fresh capacity sample plus a measured peak per job type, so admission is measured, not unmeasured."""
+    from coordinator_core.group_em import capacity_record, job_peaks
+
+    assert capacity_record.stamp(
+        {
+            "cores_logical": 16, "cores_physical": 8, "load_pct": 10.0,
+            "ram_total_mb": 65536.0, "ram_avail_mb": 40000.0, "gpus": [],
+        }
+    )
+    for job_type in job_types:
+        assert job_peaks.record(job_type, {"ram_mb": 100.0})
+
+
+def _hold_resources(resources, job_type):
+    from coordinator_core.testing import suite_admission
+
+    return suite_admission.held(
+        "peer-holder", "UnrealEditor-Cmd.exe Proj.uproject", resources=resources,
+        job_type=job_type, pid=os.getpid(), timeout=5.0, declared={"ram_mb": 1.0},
+    )
+
+
+def _reuse_fresh_in_process(tmp_path, monkeypatch, cwd: Path, flags, tail=()):
+    """Run main() in ``cwd`` with --reuse-fresh and the tier-U gate waved through; returns the exit code."""
+    from coordinator_core.session.tier_u_gate import TierUGateResult
+
+    module = _load_wrapper_module()
+    monkeypatch.setattr(
+        module, "enforce_tier_u_gate", lambda *a, **k: TierUGateResult(proceed=True)
+    )
+    argv = ["--reuse-fresh", *flags, "--", sys.executable, "-c", "pass", *tail]
+    return _in_process_main(module, monkeypatch, cwd, argv)
+
+
+def test_editor_free_run_is_admitted_while_an_editor_class_holder_holds_another_worktree(
+    tmp_path, monkeypatch
+):
+    from coordinator_core.testing import suite_admission as sa
+
+    home = tmp_path / "home"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    editor_tree = _worktree(tmp_path, "editor-tree")
+    (tmp_path / "free").mkdir()
+    free_tree = _make_repo(tmp_path / "free")
+    holder_resources = (*sa.resource_key(editor_tree), *sa.class_resources(["UnrealEditor-Cmd.exe"]))
+    assert holder_resources[-1] == "class:editor"
+    _stamp_fresh_box([sa.job_type(sa.resource_key(free_tree), "c")])
+    with _hold_resources(holder_resources, sa.job_type(sa.resource_key(editor_tree), "c")) as got:
+        assert got.admitted
+        result = _run_in(
+            free_tree, ["--collection", "c", "--", sys.executable, "-c", "print('ran')"],
+            env=_base_env(home), timeout=60,
+        )
+    assert result.returncode == 0, result.stderr
+    assert b"ran" in result.stdout
+    assert b"[REFUSED]" not in result.stderr
+
+
+@pytest.mark.parametrize(
+    "flags, tail",
+    [(["--resource-class", "editor"], ()), ([], ("UnrealEditor-Cmd.exe",))],
+    ids=["declared", "inferred-from-argv"],
+)
+def test_second_editor_class_run_anywhere_is_refused_while_the_first_holds(
+    tmp_path, monkeypatch, capfd, flags, tail
+):
+    from coordinator_core.testing import suite_admission as sa
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    editor_tree = _worktree(tmp_path, "editor-tree")
+    other_tree = _worktree(tmp_path, "other-tree")
+    _stamp_fresh_box([sa.job_type(sa.resource_key(editor_tree), "c")])
+    resources = (*sa.resource_key(editor_tree), "class:editor")
+    with _hold_resources(resources, sa.job_type(sa.resource_key(editor_tree), "c")) as got:
+        assert got.admitted
+        code = _reuse_fresh_in_process(tmp_path, monkeypatch, other_tree, flags, tail)
+    assert code == 75
+    assert "--wait" in capfd.readouterr().err
+
+
+def test_same_worktree_run_is_refused_while_the_holder_holds_it(tmp_path, monkeypatch, capfd):
+    from coordinator_core.testing import suite_admission as sa
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    tree = _worktree(tmp_path, "tree")
+    _stamp_fresh_box([sa.job_type(sa.resource_key(tree), "c")])
+    with _hold_resources(sa.resource_key(tree), sa.job_type(sa.resource_key(tree), "c")) as got:
+        assert got.admitted
+        code = _reuse_fresh_in_process(tmp_path, monkeypatch, tree, [])
+    assert code == 75
+    assert "--wait" in capfd.readouterr().err
+
+
+def test_editor_free_run_in_another_worktree_passes_the_reuse_fresh_precheck(tmp_path, monkeypatch):
+    from coordinator_core.testing import suite_admission as sa
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    editor_tree = _worktree(tmp_path, "editor-tree")
+    other_tree = _worktree(tmp_path, "other-tree")
+    _stamp_fresh_box([
+        sa.job_type(sa.resource_key(editor_tree), "c"), sa.job_type(sa.resource_key(other_tree), "c"),
+    ])
+    with _hold_resources(
+        (*sa.resource_key(editor_tree), "class:editor"), sa.job_type(sa.resource_key(editor_tree), "c")
+    ) as got:
+        assert got.admitted
+        assert sa.holder_for(sa.resource_key(other_tree)) is None
+        assert _reuse_fresh_in_process(tmp_path, monkeypatch, other_tree, ["--collection", "c"]) == 0
+
+
+def test_a_live_legacy_lock_still_blocks_a_wrapper_run(tmp_path, monkeypatch, capfd):
+    from coordinator_core.testing import suite_mutex
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    tree = _worktree(tmp_path, "tree")
+    assert suite_mutex.acquire("legacy-peer", "validate-fast", pid=os.getpid())
+    try:
+        code = _reuse_fresh_in_process(tmp_path, monkeypatch, tree, [])
+    finally:
+        suite_mutex.release("legacy-peer")
+    assert code == 75
+    assert "--wait" in capfd.readouterr().err
+
+
+def test_wrapper_takes_the_worktree_resource_lock_not_the_legacy_lock(tmp_path):
+    env = _base_env(tmp_path)
+    seen = tmp_path / "seen.json"
+    script = (
+        "import json, pathlib, sys\n"
+        "pathlib.Path(sys.argv[3]).write_text(json.dumps({\n"
+        "    'resource': pathlib.Path(sys.argv[1]).is_dir(), 'legacy': pathlib.Path(sys.argv[2]).exists()}))\n"
+    )
+    result = _run(
+        ["--", sys.executable, "-c", script, str(_lock_dir(tmp_path)), str(_legacy_lock_dir(tmp_path)), str(seen)],
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(seen.read_text()) == {"resource": True, "legacy": False}

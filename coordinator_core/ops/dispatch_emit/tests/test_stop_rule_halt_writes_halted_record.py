@@ -17,7 +17,7 @@ pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _LIFT = "  if (!_halted && _stoppedBy.length) {\n"
-_CLOSE = "stopped_rows: _stoppedRows }; }\n"
+_CLOSE = ": {}) }; }\n"
 
 
 def _script(monkeypatch) -> str:
@@ -42,6 +42,7 @@ def _run(script: str, stopped: list, halted, plan_reasons: dict) -> dict:
         f"const _haltedPlanReasons = new Map(Object.entries({json.dumps(plan_reasons)}));\n"
         "const _rows = {}; for (const k of " + json.dumps(stopped) + ") _rows[k] = Promise.resolve('STOP-RULE-FIRED');\n"
         "const _sizingRel = 's.yaml', _runId = 'r';\n"
+        "const _limitTextIn = () => null; const _haltOnUsageLimit = () => {};\n"
         + wrap
         + "\nconsole.log(JSON.stringify({ halted: _halted }));\n})();"
     )

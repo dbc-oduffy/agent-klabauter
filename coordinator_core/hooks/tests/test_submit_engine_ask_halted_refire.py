@@ -104,6 +104,11 @@ def _halted_repo(root: Path, tag: str) -> Halted:
     _git(repo, "add", "-A")
     message = halted_record_message(halted_run, {"halted": "ledger-check", "plan": plan_rel})
     _git(repo, "commit", "-q", "-m", message + "\nLands-Chunks: C1\n")
+    # The halted run's own script is still on disk: an absent one makes the manifest twin recompose it, and the
+    # recompose stages the same manifest again.
+    script = repo / "scratch" / "warp" / f"{halted_run}.workflow.mjs"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("// halted run script\n", encoding="utf-8")
     rl.bind(repo, halted_run, sizing_rel)
     reply = rl._handler({"run_id": halted_run, "verbatim": f"also cover {tag}"}, repo_root=repo)
     return Halted(repo, sizing_rel, halted_run, reply)
@@ -271,13 +276,27 @@ def test_ask_run_halt_takes_the_plain_emit_and_spawns_no_recompose(tmp_path, mon
     assert len(seen) == 1 and spawned == []
 
 
+def _hintless_halted_repo(tmp_path) -> Halted:
+    """A revised halted repo whose resume hint is gone: the detached resume build writes it once, first, and the
+    stalled-lookup tests need a refire without one."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    halted = _halted_repo(tmp_path, "alpha")
+    hint = hrr._hint_path(halted.repo, halted.sizing_rel)
+    deadline = time.monotonic() + 30.0
+    while not hint.exists() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    hint.unlink(missing_ok=True)
+    assert hrr.read_hint(halted.repo, halted.sizing_rel) is None
+    return halted
+
+
 def _stalled_lookup_refire(tmp_path, monkeypatch):
     from coordinator_core.hooks import submit_engine_ask as hook
     from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
     from coordinator_core.ops.dispatch_emit import halted_run
 
-    halted = _halted_repo(tmp_path, "alpha")
-    assert hrr.read_hint(halted.repo, halted.sizing_rel) is None
+    halted = _hintless_halted_repo(tmp_path)
     monkeypatch.setattr(halted_run, "halted_run_to_resume", lambda *a, **k: hrr.STALLED)
     seen: list = []
 
@@ -315,7 +334,42 @@ def test_a_stalled_halted_lookup_whose_spool_write_fails_refuses_without_submit_
     assert hso["permissionDecision"] == "deny"
     assert "pending ask spool" in hso["permissionDecisionReason"]
     assert "submit again" not in hso["permissionDecisionReason"]
+    assert "unknown" not in hso["permissionDecisionReason"]
     assert seen == []
+
+
+def _stalled_route(tmp_path, monkeypatch, *, named: bool):
+    from coordinator_core.hooks import submit_engine_ask as hook
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    halted = _hintless_halted_repo(tmp_path)
+    monkeypatch.setattr(halted_run, "halted_run_to_resume", lambda *a, **k: hrr.STALLED)
+    payload = _named_payload(halted) if named else json.loads(_payload(halted))
+    env, emitted = hook._resume_route(
+        halted.repo, halted.sizing_rel, payload, {}, _SESSION, None, named_ask_form=named,
+    )
+    return halted, env, emitted
+
+
+def test_a_stalled_lookup_on_the_named_ask_form_hands_off_to_the_ask_spool(tmp_path, monkeypatch):
+    from coordinator_core.hooks import submit_engine_ask as hook
+
+    sentinel = {"hookSpecificOutput": {"permissionDecision": "allow", "additionalContext": "SPOOLED"}}
+    monkeypatch.setattr(hook, "_refire_fallback_spool", lambda *a, **k: sentinel)
+    _, env, emitted = _stalled_route(tmp_path, monkeypatch, named=True)
+    assert env is sentinel and emitted is None
+
+
+def test_a_stalled_lookup_whose_spool_write_detaches_says_the_outcome_is_unknown(tmp_path, monkeypatch):
+    from coordinator_core.hooks import submit_engine_ask as hook
+
+    monkeypatch.setattr(hook, "_write_leg", lambda *a, **k: ("detached", None))
+    halted, env, emitted = _stalled_route(tmp_path, monkeypatch, named=True)
+    reason = env["hookSpecificOutput"]["permissionDecisionReason"]
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny" and emitted is None
+    assert "unknown" in reason and "pending ask spool" in reason and halted.halted_run in reason
+    assert "submit again" not in reason
 
 
 
@@ -812,7 +866,9 @@ def _refire_repo(tmp_path, with_record: bool):
 
 def _log(rd):
     path = rd / "refire-launches.jsonl"
-    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    lines = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+    pending = rd / "refire-pending.json"  # a launch no fire has bound yet is parked here, not in the log
+    return lines + ([json.loads(pending.read_text(encoding="utf-8"))] if pending.exists() else [])
 
 
 def test_a_stored_script_refire_records_the_script_it_launched(tmp_path, monkeypatch):

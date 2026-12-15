@@ -136,7 +136,10 @@ def test_a_witness_is_never_denied_and_never_cites_the_stale_sizing(door: dict, 
     assert "scorecard-05" not in _text(result)
 
 
-def test_a_product_write_in_an_unfired_s_session_is_denied_naming_its_target(door: dict) -> None:
+def test_a_product_write_in_an_unfired_s_session_is_denied_naming_its_target(
+    door: dict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_em_post_fire, "prefire_active", lambda *a, **k: False)
     root = door["root"]
     _sizing(root, OWN)
     _touch(root, OWN, hour=13)

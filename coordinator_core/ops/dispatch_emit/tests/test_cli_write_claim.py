@@ -21,8 +21,29 @@ ROW = "C1"
 DECLARED = "data/out.json"
 
 
+def _pin_locations(tmp_path: Path, monkeypatch) -> Path:
+    """Pin every location the hub, fire-registry and attribution readers resolve to ``tmp_path``."""
+    from coordinator_core.ops.workflow_fire import session_runs
+
+    for var in ("GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CEILING_DIRECTORIES", "COORDINATOR_SVC_ROOT"):
+        monkeypatch.delenv(var, raising=False)
+    home = tmp_path / "settings"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    monkeypatch.delenv("CLAUDE_HOME", raising=False)
+    monkeypatch.delenv("MACHINE_LOCAL_REGISTRY_DIR", raising=False)
+    monkeypatch.chdir(tmp_path)
+    from coordinator_core.git import repo_root as git_repo_root
+
+    git_repo_root.clear_memo()
+    session_core.reset_sessions_dir_cache()
+    session_runs._FIRE_INDEX.clear()
+    return home
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
+    _pin_locations(tmp_path, monkeypatch)
     root = tmp_path / "repo"
     root.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=str(root), check=True, **no_console_creationflags())
@@ -145,6 +166,29 @@ def test_a_sibling_prefix_is_refused(repo):
     assert _claim(repo, path="store/objects-old/f")["ok"] is False
 
 
+def test_a_pending_sibling_of_a_declared_write_is_claimed(repo):
+    _put(repo, DECLARED + ".pending")
+    out = _claim(repo, path=DECLARED + ".pending")
+    assert out["ok"] is True and out["claimed"] == DECLARED + ".pending"
+
+
+def test_a_pending_sibling_of_an_undeclared_path_is_refused_with_the_reissue_path(repo):
+    _put(repo, "data/other.json.pending")
+    out = _claim(repo, path="data/other.json.pending")
+    assert out["ok"] is False
+    assert "declared writes_under" in out["error"] and "re-fire" in out["error"]
+    assert _sink_events(repo) == []
+
+
+def test_a_refusal_for_a_row_that_carries_prefixes_omits_the_reissue_hint(repo):
+    _set_manifest(repo, {"writes_under": ["store/objects/"]})
+    _put(repo, "store/other/f")
+    out = _claim(repo, path="store/other/f")
+    assert out["ok"] is False
+    assert "declared writes_under" in out["error"] and "store/objects" in out["error"]
+    assert "re-fire" not in out["error"]
+
+
 def test_the_prefix_directory_itself_and_a_traversal_are_refused(repo):
     _set_manifest(repo, {"writes_under": ["store/objects/"]})
     _put(repo, "store/secret")
@@ -155,6 +199,89 @@ def test_the_prefix_directory_itself_and_a_traversal_are_refused(repo):
 def test_a_root_writes_under_admits_nothing(repo):
     _set_manifest(repo, {"writes_under": [".", ""]})
     assert _claim(repo, path=DECLARED)["ok"] is False
+
+
+THREAD = "01a26b32-be99-77a3-9265-e9b946e7a154"
+FIRE_OWNER = "7a7a0000-0000-4000-8000-0000000000aa"
+
+
+@pytest.fixture
+def placed(repo):
+    """A live fire of RUN owned by FIRE_OWNER and an attribution record naming THREAD as row ROW's worker."""
+    from coordinator_core.codex_runner import worker_attribution
+
+    registry = Path(session_core.sessions_dir(str(repo))) / "workflow-fires"
+    registry.mkdir(parents=True)
+    (registry / "fire1.json").write_text(
+        json.dumps({"fire_id": "fire1", "run_id": RUN, "state": "running", "caller_session_id": FIRE_OWNER}),
+        encoding="utf-8",
+    )
+    worker_attribution.write_attribution(THREAD, RUN, ROW, FIRE_OWNER)
+    return worker_attribution
+
+
+def _thread_events(root: Path) -> list:
+    sink = touch_record.sink_path(Path(session_core.sessions_dir(str(root))) / ".agents" / THREAD)
+    if not sink.exists():
+        return []
+    return [touch_record.decode_line(line) for line in touch_record.iter_complete_lines(sink.read_bytes())]
+
+
+def test_an_engine_placed_worker_without_a_back_pointer_claims_under_its_fires_owner(repo, placed):
+    out = _claim(repo, agent_id=THREAD)
+    assert out["ok"] is True and out["claimed"] == DECLARED
+    assert [(e.path, e.agent_id, e.session_id) for e in _thread_events(repo)] == [(DECLARED, THREAD, FIRE_OWNER)]
+
+
+def test_a_placed_worker_still_cannot_claim_an_undeclared_path(repo, placed):
+    (repo / "data" / "other.json").write_text("{}\n", encoding="utf-8", newline="")
+    out = _claim(repo, agent_id=THREAD, path="data/other.json")
+    assert out["ok"] is False and DECLARED in out["error"]
+    assert _thread_events(repo) == []
+
+
+def test_a_thread_no_attribution_record_names_is_refused(repo, placed):
+    out = _claim(repo, agent_id="01a26b32-be99-77a3-9265-e9b946e7a999")
+    assert out["ok"] is False and "no recorded owning session" in out["error"]
+
+
+def test_a_thread_attributed_to_another_row_is_refused(repo, placed):
+    placed.write_attribution(THREAD, RUN, "C2", FIRE_OWNER)
+    placed.write_attribution("01a26b32-be99-77a3-9265-e9b946e7a888", RUN, ROW, FIRE_OWNER)
+    out = _claim(repo, agent_id=THREAD)
+    assert out["ok"] is False and "no recorded owning session" in out["error"]
+
+
+def test_a_named_thread_with_no_fire_record_for_the_run_is_refused(repo, placed):
+    (Path(session_core.sessions_dir(str(repo))) / "workflow-fires" / "fire1.json").unlink()
+    out = _claim(repo, agent_id=THREAD)
+    assert out["ok"] is False and "no recorded owning session" in out["error"]
+    assert _thread_events(repo) == []
+
+
+def test_a_named_thread_whose_run_has_two_fire_records_is_refused(repo, placed):
+    (Path(session_core.sessions_dir(str(repo))) / "workflow-fires" / "fire2.json").write_text(
+        json.dumps({"fire_id": "fire2", "run_id": RUN, "state": "running", "caller_session_id": SELF}),
+        encoding="utf-8",
+    )
+    assert _claim(repo, agent_id=THREAD)["ok"] is False
+
+
+def test_a_codex_worker_launched_with_no_fire_record_claims_its_exact_write_under_the_launch_owner(repo, tmp_path):
+    import types
+
+    from coordinator_core.codex_runner import worker_attribution, workflow
+
+    assert _claim(repo, agent_id=THREAD)["ok"] is False
+    env = {worker_attribution.RUN_ENV: RUN, worker_attribution.ROW_ENV: ROW}
+    workflow._record_worker_attribution(
+        env, types.SimpleNamespace(pid=1), SELF, tmp_path / "artifact", thread_id=THREAD, repo_root=repo
+    )
+    out = _claim(repo, agent_id=THREAD)
+    assert out["ok"] is True and out["claimed"] == DECLARED
+    assert [(e.path, e.agent_id, e.session_id) for e in _thread_events(repo)] == [(DECLARED, THREAD, SELF)]
+    (repo / "data" / "other.json").write_text("{}\n", encoding="utf-8", newline="")
+    assert _claim(repo, agent_id=THREAD, path="data/other.json")["ok"] is False
 
 
 def test_a_repeat_claim_replaces_the_entry_and_appends_a_newer_event(repo):

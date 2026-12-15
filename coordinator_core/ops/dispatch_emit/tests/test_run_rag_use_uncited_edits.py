@@ -204,10 +204,13 @@ def test_non_ue_repo_and_no_example_game_repo_omit_the_key(env):
     assert "ue_uncited_edits" not in env()
 
 
-def test_reply_lists_on_halted_and_unhalted_alike_and_is_never_inside_rag_use(env):
+def test_reply_lists_on_halted_and_unhalted_alike_and_is_never_inside_rag_use(env, monkeypatch):
     env.add("a1", "scout", _edit(), agent_type="coordinator:scout")
     out = env()
-    assert out["halted_by"] and "ue_uncited_edits" in out and "ue_uncited_edits" not in out["rag_use"]
+    assert "halted_by" not in out and "ue_uncited_edits" in out and "ue_uncited_edits" not in out["rag_use"]
+    monkeypatch.setattr("coordinator_core.bash_guards._rag_serving.serves_repo", lambda _cwd=None: False)
+    halted = env()
+    assert halted["halted_by"] and "ue_uncited_edits" in halted and "ue_uncited_edits" not in halted["rag_use"]
 
 
 def test_unresolved_or_unreadable_transcript_is_listed_never_silent(env):
@@ -218,6 +221,18 @@ def test_unresolved_or_unreadable_transcript_is_listed_never_silent(env):
     assert _rows(out)[("", "a2")] == "transcript_unreadable"
     assert ue_edit_citations.uncited_edits(env.wf / "agent-a2.jsonl", env.repo) == [
         {"path": "", "reason": "transcript_unreadable"}]
+
+
+def test_native_codex_stdout_transcript_resolves_and_is_not_unreadable(env):
+    env.add("a0", "anchor", [])
+    env.add("a1", "work", _edit())
+    os.remove(env.wf / "agent-a1.jsonl")
+    codex = env.wf / "agents" / "a1" / "stdout.jsonl"
+    codex.parent.mkdir(parents=True)
+    codex.write_text(json.dumps({"type": "thread.started", "thread_id": "t"}) + "\n", encoding="utf-8")
+    assert ("", "a1") not in _rows(env())
+    os.remove(codex)
+    assert _rows(env())[("", "a1")] == "transcript_unreadable"
 
 
 def test_empty_transcript_and_relay_agents_make_no_row(env):

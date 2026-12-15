@@ -221,11 +221,26 @@ def test_claude_alternate_structured_output(tmp_path: Path, monkeypatch: pytest.
     original = agents.subprocess.Popen
     monkeypatch.setattr(agents.shutil, "which", lambda *_a, **_k: "claude")
     def launch(argv, **kwargs) -> Popen[str]:
-        assert argv[:4] == ["claude", "-p", "--output-format", "json"]
+        assert argv[:5] == ["claude", "-p", "--output-format", "stream-json", "--verbose"]
         assert "--json-schema" in argv
         return original([sys.executable, str(script)], **kwargs)
     monkeypatch.setattr(agents.subprocess, "Popen", launch)
     assert agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude") == {"ok": True}
+
+
+def test_claude_stream_json_result_event_carries_the_structured_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = tmp_path / "fake-claude-stream.py"
+    script.write_text(
+        "import json,sys\nsys.stdin.read()\n"
+        "print(json.dumps({'type':'system','subtype':'init'}))\n"
+        "print(json.dumps({'type':'assistant','message':{'content':[{'type':'tool_use','id':'t1','name':'Read','input':{}}]}}))\n"
+        "print(json.dumps({'type':'result','is_error':False,'structured_output':{'ok':True}}))\n")
+    original = agents.subprocess.Popen
+    monkeypatch.setattr(agents.shutil, "which", lambda *_a, **_k: "claude")
+    monkeypatch.setattr(agents.subprocess, "Popen", lambda argv, **kw: original([sys.executable, str(script)], **kw))
+    artifact = tmp_path / "agent"
+    assert agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=artifact, backend="claude") == {"ok": True}
+    assert len((artifact / "stdout.jsonl").read_text().splitlines()) == 3
 
 
 _RAG_ENTRY = {"type": "stdio", "command": "/opt/rag/project-rag-mcp", "args": []}
@@ -391,7 +406,7 @@ def test_unresolved_plugin_root_launches_as_before_with_an_advisory(
 def test_claude_worker_argv_grants_example_retrieval_repo_read_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     argv = _claude_argv(tmp_path, monkeypatch, "claude")
     granted = argv[argv.index("--allowedTools") + 1:]
-    assert argv[:4] == ["claude", "-p", "--output-format", "json"]
+    assert argv[:5] == ["claude", "-p", "--output-format", "stream-json", "--verbose"]
     assert "mcp__project-rag__project_symbol" in granted
     assert "mcp__project-rag__project_semantic_search" in granted
     assert tuple(t for t in granted if t.startswith("mcp__")) == headless_agents.CLAUDE_WORKER_RAG_TOOLS
@@ -469,6 +484,65 @@ def test_muse_backend_delegates_to_workflow_muse_argv(tmp_path: Path, monkeypatc
     assert "--prompt-file" in argv and "--contributor-mode" in argv
     assert argv[argv.index("--model") + 1] == model_tiers.resolve("muse", 2)[1]
     assert "JSON Schema" in (tmp_path / "agent/prompt.txt").read_text(encoding="utf-8")
+
+
+def test_non_claude_leg_records_its_transcript_and_exports_the_index_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script = tmp_path / "fake-muse.py"
+    event = {"payload_type": "run.terminal.completed", "payload": {"text": '{"ok":true}'}}
+    script.write_text(f"import json,sys\nsys.stdin.read()\nprint(json.dumps({event!r}))\n")
+    original = headless_agents.subprocess.Popen
+    spawn_env: list[dict] = []
+    monkeypatch.setattr(agents, "resolve_native_cli", lambda family: "muse")
+
+    def launch(argv, **kwargs):
+        spawn_env.append(dict(kwargs.get("env") or {}))
+        return original([sys.executable, str(script)], **kwargs)
+
+    monkeypatch.setattr(headless_agents.subprocess, "Popen", launch)
+    artifact_dir = tmp_path / "agents" / "scout-a"
+    assert headless_agents.run_agent("x", {"schema": SCHEMA, "label": "A"}, repo_root=tmp_path,
+                                     artifact_dir=artifact_dir, backend="muse") == {"ok": True}
+    index = tmp_path / "agents" / "transcript-index.jsonl"
+    assert spawn_env[0]["COORDINATOR_TRANSCRIPT_INDEX"] == str(index)
+    rows = [json.loads(line) for line in index.read_text(encoding="utf-8").splitlines()]
+    assert len(rows) == 1
+    assert rows[0]["chunk_label"] == "A" and rows[0]["host"] == "muse"
+    assert Path(rows[0]["transcript_path"]) == artifact_dir.resolve() / "stdout.jsonl"
+    assert rows[0]["exists"] is True and Path(rows[0]["transcript_path"]).is_file()
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_claude_scout_records_its_chunk_and_transcript_on_exit(tmp_path, monkeypatch, exit_code):
+    artifact_dir = tmp_path / "agents" / "request-17"
+    index = artifact_dir.parent / "transcript-index.jsonl"
+    event = {"type": "result", "structured_output": {"ok": True}}
+    monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_kw: "claude")
+
+    def launch(_argv, _prompt, *, env, stdout, **_kwargs):
+        assert env["COORDINATOR_TRANSCRIPT_INDEX"] == str(index)
+        assert not index.exists()
+        stdout.write((json.dumps(event) + "\n").encode("utf-8"))
+        return SimpleNamespace(pid=1, returncode=exit_code)
+
+    monkeypatch.setattr(headless_agents, "_run_admitted", launch)
+    options = {"schema": SCHEMA, "label": "project:scout-sonnet:2", "chunkKey": "A", "mcpServers": []}
+
+    def run():
+        return headless_agents.run_agent("Scout A", options, repo_root=tmp_path,
+                                         artifact_dir=artifact_dir, backend="claude")
+
+    if exit_code:
+        with pytest.raises(headless_agents.AgentFailed, match="claude agent exited 1"):
+            run()
+    else:
+        assert run() == {"ok": True}
+
+    row = json.loads(index.read_text(encoding="utf-8"))
+    assert row["chunk_key"] == "A" and row["chunk_label"] == options["label"]
+    assert row["host"] == row["backend"] == "claude"
+    assert row["exists"] is True
+    assert Path(row["transcript_path"]) == artifact_dir / "stdout.jsonl"
+    assert json.loads(Path(row["transcript_path"]).read_text(encoding="utf-8")) == event
 
 
 def test_muse_non_completed_terminal_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1361,3 +1435,35 @@ def test_vibe_harness_denial_is_a_policy_denial(tmp_path):
                       "decision": "Tool execution denied by approval policy"}
     err = headless_agents.AgentPolicyDenied(denial)
     assert isinstance(err, headless_agents.AgentFailed) and "file_system.read_file" in str(err)
+
+
+def _workflow_agent_emit(tmp_path, monkeypatch, delegation, env=None):
+    from coordinator_core.ops.dispatch_emit import op as emit_op
+    from coordinator_core.ops.workflow_fire import authority, headless
+    from coordinator_core.session.caller_env import bind_caller_env
+    from coordinator_core.warm import skew
+
+    monkeypatch.setattr(skew, "compute_client_token", lambda root: "fixture")
+    monkeypatch.setattr(authority, "own_run_chain_emit_delegation", lambda *a, **k: delegation, raising=False)
+    monkeypatch.setattr(emit_op, "_dispatch_emit_body", lambda *a, **k: {"path": "p.mjs", "run_id": "child"})
+    with bind_caller_env(env or {"COORDINATOR_AGENT_ROLE": "workflow-agent"}):
+        return headless._invoke_source("dispatch.emit", {"ask": "x", "chain_parent": "run"},
+                                       str(tmp_path), tmp_path / "op", 5)
+
+
+def test_headless_source_emit_under_workflow_agent_passes_when_run_bound(tmp_path, monkeypatch) -> None:
+    got = _workflow_agent_emit(tmp_path, monkeypatch, (True, "own run"))
+    assert got == {"path": "p.mjs", "run_id": "child"}
+
+
+def test_headless_source_emit_under_workflow_agent_refuses_outside_own_run(tmp_path, monkeypatch) -> None:
+    got = _workflow_agent_emit(tmp_path, monkeypatch, (False, "not mine"))
+    assert "engine-fire-refused" in got["error"] and "own-run delegation: not mine" in got["error"]
+
+
+def test_headless_source_emit_under_workflow_agent_worker_flag_stays_refused(tmp_path, monkeypatch) -> None:
+    from coordinator_core.session.agent_role import WORKER_MARKER_ENV
+
+    env = {"COORDINATOR_AGENT_ROLE": "workflow-agent", WORKER_MARKER_ENV: "1"}
+    got = _workflow_agent_emit(tmp_path, monkeypatch, (True, "own run"), env)
+    assert "engine-fire-refused" in got["error"]

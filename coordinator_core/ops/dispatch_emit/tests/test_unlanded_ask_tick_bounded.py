@@ -92,7 +92,7 @@ def test_the_snapshot_ttl_is_the_default_outside_a_sweep(monkeypatch) -> None:
 
 
 def test_a_host_gone_witness_is_never_answered_from_the_cache(monkeypatch) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     from coordinator_core.warm import live_runs
 
     live_row = SimpleNamespace(pid=1, start_epoch=1)
@@ -101,11 +101,11 @@ def test_a_host_gone_witness_is_never_answered_from_the_cache(monkeypatch) -> No
     monkeypatch.setattr(harness_registry, "snapshot", lambda: {"sess-x": live_row})
     monkeypatch.setattr(liveness.core, "stable_pid_alive", lambda *a, **k: True)
     monkeypatch.setattr(liveness.core, "session_dir", lambda sid, cwd: None)
-    monkeypatch.setattr(external_registry, "host_gone", lambda sid: True)
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid: True)
     with liveness.registry_snapshot_ttl(90.0):
         liveness._cached_registry_lookup("sess-x")
         assert live_runs._owner_live("sess-x") is False
-    monkeypatch.setattr(external_registry, "host_gone", lambda sid: False)
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid: False)
     with liveness.registry_snapshot_ttl(90.0):
         assert live_runs._owner_live("sess-x") is True
 

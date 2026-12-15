@@ -61,7 +61,7 @@ def _roster():
 
 
 def _judge_kwargs(root: Path) -> dict:
-    return rd._rejudge_judge_kwargs(_roster()[1], _PLAN_REL, "a" * 40, "b" * 40, root, False)
+    return rd._rejudge_judge_kwargs(_roster()[1], _PLAN_REL, "a" * 40, "b" * 40, root, False, None)
 
 
 def test_rejudge_kwargs_carry_the_computed_coverage_report_and_the_recorded_pm_verbatims(tmp_path):

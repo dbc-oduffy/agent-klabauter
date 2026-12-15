@@ -407,13 +407,9 @@ def _plugin(root: Path, names=_CORE) -> Path:
 
 @pytest.fixture
 def projecting(env):
-    """execute.run through the real shape_codex_child with the published pin bound to a full four-skill plugin."""
+    """execute.run through the real shape_codex_child, with a full four-skill plugin available to bind."""
     root, plan, argv_out, tmp_path, mp = env
     full = _plugin(tmp_path / "full")
-    pin = {"coordinator": "182bd4cceeae",
-           "manifest_blob": _blob((full / ".coordinator" / "expected-manifest.json").read_bytes()),
-           "required": list(_CORE), "files": {}}
-    mp.setattr(codex_spawn_env, "_load_pin", lambda: pin)
     mp.setattr(codex_spawn_env, "check_pwsh_launchable", lambda env: None)
     _jsonl(tmp_path, mp, [str(root / "src" / "a.py")])
     real_child_env = execute._child_env
@@ -426,28 +422,27 @@ def projecting(env):
     return root, plan, tmp_path, full, bind
 
 
-def test_run_pinned_source_receipt_projected_all_four(projecting) -> None:
+def test_run_source_receipt_projected_all_four(projecting) -> None:
     root, plan, tmp_path, full, bind = projecting
     bind(full)
     res, _ = _run(root, plan, "C1", tmp_path)
     assert res.status == "ok", res.error
     assert res.skills_projection["status"] == "projected"
-    assert res.skills_projection["skills"] == list(_CORE) and res.skills_projection["missing"] == []
-    assert res.skills_projection["pin"] == "182bd4cceeae" and res.skills_projection["root"] == str(full)
+    assert res.skills_projection["skills"] == list(_CORE) and res.skills_projection["root"] == str(full)
     assert res.to_dict()["skills_projection"] == res.skills_projection
     from coordinator_core.codex_runner.contract import RunResult
     assert RunResult.from_dict(json.loads(json.dumps(res.to_dict()))) == res
 
 
-def test_run_stale_source_receipt_names_missing(projecting) -> None:
+def test_run_with_a_differing_skill_set_projects_it_and_spawns(projecting) -> None:
     root, plan, tmp_path, full, bind = projecting
-    bind(_plugin(tmp_path / "stale", names=("pickup", "sizing")))
+    differing = _plugin(tmp_path / "differing", names=("pickup", "sizing", "brand-new-skill"))
+    bind(differing)
     res, pids = _run(root, plan, "C1", tmp_path)
     assert res.status == "ok", res.error
     assert pids == [res.codex_pid]
-    receipt = res.skills_projection
-    assert receipt["status"] == "stale" and receipt["missing"] == ["handoff", "workstream-complete"]
-    assert receipt["reason"] and receipt["pin"] == "182bd4cceeae"
+    assert res.skills_projection["status"] == "projected" and res.skills_projection["root"] == str(differing)
+    assert sorted(res.skills_projection["skills"]) == ["brand-new-skill", "pickup", "sizing"]
 
 
 def test_run_with_no_root_launches_and_records_unavailable(projecting) -> None:

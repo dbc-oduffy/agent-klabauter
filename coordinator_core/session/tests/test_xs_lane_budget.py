@@ -429,6 +429,49 @@ def test_code_streak_increments_resets_once_and_opens_a_lane_when_absent(repo, m
     assert xb.reset_code_streak(root, "absent", "fire-1") is False
 
 
+def test_the_edit_limit_is_ten_and_prose_nags_every_tenth() -> None:
+    assert xb.CONSECUTIVE_LIMIT == 10
+    assert xb.PROSE_NAG_EVERY == 10
+
+
+def test_code_nag_starts_fresh_restarts_at_the_threshold_and_engine_evidence_clears_it_once(repo):
+    root, sha = repo
+    sid = "code-nag-cycle"
+    assert xb.open_xs_lane(root, sid, sha)
+    for _ in range(9):
+        xb.increment_code_streak(root, sid)
+
+    xb.mark_code_nag_delivered(root, sid)
+    assert xb.code_streak(xb.read_lane(root, sid)) == 1
+    xb.increment_code_streak(root, sid)
+    xb.mark_code_nag_delivered(root, sid)
+    assert xb.code_streak(xb.read_lane(root, sid)) == 2
+
+    xb.restart_code_streak(root, sid)
+    record = xb.read_lane(root, sid)
+    assert xb.code_streak(record) == 0 and record["code_nag_delivered"] is True
+
+    xb.increment_prose_streak(root, sid)
+    assert xb.reset_code_streak(root, sid, "new-fire")
+    record = xb.read_lane(root, sid)
+    assert "code_nag_delivered" not in record
+    assert xb.code_streak(record) == 0
+    assert record["prose_streak"] == 0
+    assert not xb.reset_code_streak(root, sid, "new-fire")
+
+
+def test_prose_streak_counts_never_opens_a_corrupt_record_and_reads_zero_when_untrusted(repo):
+    root, sha = repo
+    sid = "prose-count"
+    assert xb.open_xs_lane(root, sid, sha)
+    assert [xb.increment_prose_streak(root, sid) for _ in range(3)] == [1, 2, 3]
+    assert xb.code_streak(xb.read_lane(root, sid)) == 0
+    path = xb.lane_path(root, sid)
+    path.write_text(__import__("json").dumps({**xb.read_lane(root, sid), "prose_streak": "ten"}))
+    assert xb.read_lane(root, sid)["corrupt"]
+    assert xb.increment_prose_streak(root, sid) == 0
+
+
 def test_a_bad_code_streak_field_reads_corrupt_and_fails_closed(repo):
     root, sha = repo
     xb.open_xs_lane(root, "s", sha)

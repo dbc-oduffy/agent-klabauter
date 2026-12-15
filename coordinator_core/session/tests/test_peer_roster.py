@@ -43,7 +43,7 @@ def _no_real_cmdline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class TestPrintProcessRole:
     def _roles(self, monkeypatch: pytest.MonkeyPatch, cmdline) -> dict:
-        from coordinator_core.session import external_registry as er
+        from coordinator_core.session import host_session_registry as er
 
         monkeypatch.setattr(hr, "snapshot", lambda: {"sid": _record("c-1", "/sock/a.sock", pid=77)})
         monkeypatch.setattr(hr, "self_record", lambda: None)
@@ -96,10 +96,10 @@ class TestLiveProcessFilter:
 
         born = psutil.Process(os.getpid()).create_time()
         snap = {
-            "codex:live": hr.ExternalRegistryRecord(
+            "codex:live": hr.HostSessionRegistryRecord(
                 pid=os.getpid(), start_epoch=float(int(born)), cwd="/repo", name="cx"
             ),
-            "codex:dead": hr.ExternalRegistryRecord(
+            "codex:dead": hr.HostSessionRegistryRecord(
                 pid=2**22 + 12345, start_epoch=float(int(born)), cwd="/repo", name="ghost"
             ),
         }
@@ -169,7 +169,10 @@ class TestCwdFiltering:
         real_root = tmp_path / "real_repo"
         real_root.mkdir()
         link_root = tmp_path / "link_repo"
-        link_root.symlink_to(real_root)
+        try:
+            link_root.symlink_to(real_root)
+        except OSError as ex:
+            pytest.skip(f"symlink creation needs a privilege this host lacks: {ex}")
 
         snap = {
             "sid-a": _record("agent-klabauter-57", "/sock/a.sock", cwd=str(link_root)),
@@ -497,13 +500,13 @@ class TestStatusAndRunningSeconds:
 
 class TestRole:
     def test_em_worker_leg_and_subagent_are_distinguished(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from coordinator_core.session import external_registry as er
+        from coordinator_core.session import host_session_registry as er
 
         snap = {
             "sid-claude": _record("claude-1", "/sock/a.sock"),
-            "agy-em": hr.ExternalRegistryRecord(pid=2, start_epoch=1.0, cwd="/repo", name="a", provider="agy"),
-            "agy-leg": hr.ExternalRegistryRecord(pid=3, start_epoch=1.0, cwd="/repo", name="b", provider="agy"),
-            "agy-sub": hr.ExternalRegistryRecord(pid=4, start_epoch=1.0, cwd="/repo", name="c", provider="agy"),
+            "agy-em": hr.HostSessionRegistryRecord(pid=2, start_epoch=1.0, cwd="/repo", name="a", provider="agy"),
+            "agy-leg": hr.HostSessionRegistryRecord(pid=3, start_epoch=1.0, cwd="/repo", name="b", provider="agy"),
+            "agy-sub": hr.HostSessionRegistryRecord(pid=4, start_epoch=1.0, cwd="/repo", name="c", provider="agy"),
         }
         ext = {
             "agy-em": {"role": "em"},
@@ -541,7 +544,7 @@ CODEX_SID = "01a1ce91-7714-7dd1-9f19-41e0cecd6ed8"
 
 
 def _binding(provider, name, sid_cwd="/repo/muse", pid=11):
-    return hr.ExternalRegistryRecord(pid=pid, start_epoch=1000.0, cwd=sid_cwd, name=name, provider=provider)
+    return hr.HostSessionRegistryRecord(pid=pid, start_epoch=1000.0, cwd=sid_cwd, name=name, provider=provider)
 
 
 def _face(name, vendor, *, target=None, pid=900, cwd="/", socket="/tmp/f.sock", leg_mode=None,
@@ -722,7 +725,7 @@ class TestDiscoveryFaceRows:
         assert (row.kind, row.address, row.send_via, row.messaging_available) == ("codex", None, None, False)
 
     def test_bound_codex_face_is_dropped_and_keeps_its_own_address(self, monkeypatch, home) -> None:
-        binding = hr.ExternalRegistryRecord(
+        binding = hr.HostSessionRegistryRecord(
             pid=11, start_epoch=1000.0, cwd="/repo", name="codex-x", provider="codex",
             unimatrix_address="codex-x", unimatrix_ready=True,
         )
@@ -793,13 +796,13 @@ class TestJoinedDiscoveryFields:
         local = peer_roster._local_box()
         snap = {
             "sid-a": _record("shared-1", "/sock/a.sock"),
-            "peer-far": _face("shared-1", "claude", box="Machine-a.local", far=True, cwd="/repo"),
+            "peer-far": _face("shared-1", "claude", box="Elsewhere.local", far=True, cwd="/repo"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snap)
         rows = {r.session_id: r for r in peer_roster.build_roster("/repo")}
         assert rows["sid-a"].box == local and rows["sid-a"].unimatrix_address == "shared-1"
-        assert rows["peer-far"].box == "machine-a"
-        assert rows["peer-far"].unimatrix_address == "shared-1.machine-a"
+        assert rows["peer-far"].box == "elsewhere"
+        assert rows["peer-far"].unimatrix_address == "shared-1.elsewhere"
 
     def test_ready_follows_endpoint_existence(self, monkeypatch, home, tmp_path) -> None:
         live = tmp_path / "live.sock"
@@ -818,7 +821,7 @@ class TestJoinedDiscoveryFields:
         assert rows["f"].repo is None
 
     def test_codex_binding_carries_its_projected_address_and_readiness(self, monkeypatch, home) -> None:
-        binding = hr.ExternalRegistryRecord(pid=11, start_epoch=1000.0, cwd="/repo/c", name="codex-n",
+        binding = hr.HostSessionRegistryRecord(pid=11, start_epoch=1000.0, cwd="/repo/c", name="codex-n",
                                             provider="codex", unimatrix_address="codex-n", unimatrix_ready=True)
         row = _discover(monkeypatch, {CODEX_SID: binding})[CODEX_SID]
         assert (row.provider, row.unimatrix_address, row.ready) == ("codex", "codex-n", True)

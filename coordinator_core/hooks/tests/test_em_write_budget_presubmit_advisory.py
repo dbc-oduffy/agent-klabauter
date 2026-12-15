@@ -66,14 +66,45 @@ def test_a_write_after_the_submission_is_told_to_wait_and_names_no_second_submit
     assert "wait" in text and "engine-ask" not in text, text
 
 
-def test_repeated_presubmit_edits_speak_once_per_session_with_no_counter(_isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(xlb, "increment_code_streak", lambda root, sid: 1)
-    first = _text(mod.op(_write(_isolated)))
+class _Lane:
+    """A stateful stand-in for the session's XS lane record: the delivered-warning mark and the streak."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.rec = {"kind": "xs", "state": "open", "base_sha": "0" * 40, "paths": []}
+        monkeypatch.setattr(xlb, "read_lane", lambda root, sid: self.rec)
+        monkeypatch.setattr(xlb, "mark_code_nag_delivered", self._mark)
+        monkeypatch.setattr(xlb, "increment_code_streak", self._increment)
+        monkeypatch.setattr(xlb, "restart_code_streak", lambda root, sid: self.rec.__setitem__("code_streak", 0))
+
+    def _mark(self, root, sid) -> None:
+        self.rec["code_nag_delivered"] = True
+        self.rec["code_streak"] = 1
+
+    def _increment(self, root, sid) -> int:
+        self.rec["code_streak"] = self.rec.get("code_streak", 0) + 1
+        return self.rec["code_streak"]
+
+    def edit(self, root: Path, sid: str = SID) -> dict:
+        """One edit through the hook; a qualifying warning in the answer is recorded as delivered."""
+        payload = _write(root, sid)
+        answer = mod.op(payload)
+        leaf.mark_code_nag_delivered(payload, answer or {})
+        return answer
+
+
+def test_repeated_presubmit_edits_speak_until_the_warning_is_delivered_then_go_silent(
+    _isolated: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lane = _Lane(monkeypatch)
+    first = _text(lane.edit(_isolated))
     assert "Engine-first reminder" in first and "consecutive" not in first and "/" + str(xlb.CONSECUTIVE_LIMIT) not in first, first
-    assert mod.op(_write(_isolated)) == {}
-    assert mod.op(_write(_isolated)) == {}
-    other = _text(mod.op(_write(_isolated, "sess-other")))
-    assert "Engine-first reminder" in other
+    assert lane.rec["code_nag_delivered"] is True
+    assert lane.edit(_isolated) == {}
+    assert lane.edit(_isolated) == {}
+    undelivered = _Lane(monkeypatch)
+    assert "Engine-first reminder" in _text(mod.op(_write(_isolated, "sess-other")))
+    assert "Engine-first reminder" in _text(mod.op(_write(_isolated, "sess-other")))
+    assert "code_nag_delivered" not in undelivered.rec
 
 
 def test_a_wait_reminder_after_the_submission_speaks_once_per_session(_isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,16 +114,18 @@ def test_a_wait_reminder_after_the_submission_speaks_once_per_session(_isolated:
     assert mod.op(_write(_isolated)) == {}
 
 
-def test_the_fourth_consecutive_edit_still_denies_after_the_advisory_went_silent(
+def test_the_threshold_edit_speaks_again_without_denying_then_the_count_restarts(
     _isolated: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    streak = iter(range(1, xlb.CONSECUTIVE_LIMIT + 1))
-    monkeypatch.setattr(xlb, "increment_code_streak", lambda root, sid: next(streak))
-    answers = [mod.op(_write(_isolated)) for _ in range(xlb.CONSECUTIVE_LIMIT)]
-    assert answers[0]["hookSpecificOutput"].get("permissionDecision") != "deny"
-    assert answers[1] == {} and answers[2] == {}
-    assert answers[-1]["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert "Engine-first" not in answers[-1]["hookSpecificOutput"]["permissionDecisionReason"]
+    lane = _Lane(monkeypatch)
+    answers = [lane.edit(_isolated) for _ in range(xlb.CONSECUTIVE_LIMIT)]
+    assert "Engine-first reminder" in _text(answers[0])
+    assert all(answer == {} for answer in answers[1:-1])
+    threshold = answers[-1]["hookSpecificOutput"]
+    assert threshold.get("permissionDecision") != "deny"
+    assert "Judged write" in threshold["additionalContext"]
+    assert lane.rec["code_streak"] == 0
+    assert lane.edit(_isolated) == {}
 
 
 def test_a_post_landing_fix_up_is_tolerated(_isolated: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -15,6 +15,7 @@ import hashlib
 import itertools
 import json
 import os
+import shlex
 import shutil
 import threading
 import time
@@ -229,6 +230,10 @@ _retention_started_lock = threading.Lock()
 LAND_VERDICT_COMMITTED = "committed"
 LAND_VERDICT_NEVER_RAN = "never-ran"
 LAND_VERDICT_UNRESOLVED = "unresolved"
+LAND_VERDICT_NOT_COMMITTED = "not_committed"
+LAND_VERDICT_INCONCLUSIVE = "inconclusive"
+#: The `kind` of a commit-class key's land record (`land_intent.KIND_SAFE_COMMIT`).
+LAND_KIND_SAFE_COMMIT = "safe_commit"
 _JOURNAL_SAFE_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_")
 
 
@@ -587,6 +592,13 @@ def _intent_owner_alive(intent: dict) -> bool:
         if isinstance(recorded, (int, float)):
             return abs(now - float(recorded)) <= _START_TIME_TOLERANCE_SECS
         return True
+    try:
+        import psutil
+
+        if not psutil.pid_exists(pid):
+            return False
+    except Exception:  # noqa: BLE001 -- no psutil: fall through to the platform probe
+        pass
     if os.name == "nt":
         return True
     try:
@@ -627,6 +639,8 @@ def reconcile_intent(
         root = intent.get("repo_root")
         before = intent.get("head")
         land = read_land_intent(journal_dir, key)
+        if land is not None and land.get("kind") == LAND_KIND_SAFE_COMMIT:
+            return None
         if outcome is not None and outcome.get("outcome") == OUTCOME_RESULT:
             verdict = RESOLUTION_LANDED
         else:
@@ -988,12 +1002,17 @@ class AckStore:
                 self._pin(key)
             self._changed.notify_all()
 
-    def stamp_killing(self, key: str, worker_pid: Optional[int], is_alive: Callable[[], bool]) -> None:
+    def stamp_killing(
+        self, key: str, worker_pid: Optional[int], is_alive: Callable[[], bool],
+        *, writers_ended: Optional[Callable[[], bool]] = None,
+    ) -> None:
         """The accept process is terminating `key`'s worker: stamp `killed` and keep
         `worker_pid` and the `is_alive` probe on the record. `status` reads `killed`
         only once the probe reads dead; while it reads alive the record reads
         `executing`/overdue and a late result/error `stamp` still lands. Same
-        no-op rules as `stamp` for an unknown, non-admitted or restarted record."""
+        no-op rules as `stamp` for an unknown, non-admitted or restarted record.
+        For a commit, `writers_ended` may attest that its mutation-capable descendants
+        and outstanding writes have drained."""
         with self._lock:
             record = self._records.get(key)
             if record is None or record["state"] != _ADMITTED or record.get("restarted"):
@@ -1003,6 +1022,8 @@ class AckStore:
             record["error_code"] = None
             record["worker_pid"] = worker_pid
             record["is_alive"] = is_alive
+            if writers_ended is not None:
+                record["writers_ended"] = writers_ended
             record["worker_start"] = pid_start_time(worker_pid)
             record.pop("locate", None)
             self._changed.notify_all()
@@ -1066,23 +1087,29 @@ class AckStore:
         return count
 
     @staticmethod
-    def _worker_alive(record: dict) -> bool:
+    def _worker_alive(record: dict, unanswerable_alive: bool = False) -> bool:
         """Whether the record's worker still runs: its probe reads alive and the pid's start time is
-        the one captured when the record was bound (a reused pid is another process). No probe or a
-        raising probe reads dead."""
+        the one captured when the record was bound (a reused pid is another process). No probe reads
+        dead; a raising probe reads dead, or alive when `unanswerable_alive` (a commit-class key,
+        whose worker may still write)."""
         probe = record.get("is_alive")
         if probe is None:
             return False
         try:
-            if not probe():
+            alive = probe()
+            if alive is None:
+                return unanswerable_alive
+            if not alive:
                 return False
-        except Exception:  # noqa: BLE001 -- a probe that cannot answer reads dead
-            return False
+        except Exception:  # noqa: BLE001 -- a probe that cannot answer reads dead unless failing closed
+            return unanswerable_alive
         start = record.get("worker_start")
         if start is None:
             return True
         now = pid_start_time(record.get("worker_pid"))
-        return now is not None and abs(now - start) <= _START_TIME_TOLERANCE_SECS
+        if now is None:
+            return unanswerable_alive
+        return abs(now - start) <= _START_TIME_TOLERANCE_SECS
 
     @classmethod
     def _alive_of(cls, record: dict, alive: Optional[bool]) -> bool:
@@ -1151,9 +1178,9 @@ class AckStore:
 
     def mark_withdrawn(self, key: str) -> None:
         """The caller's wait ended while the handler still runs: `status` reads
-        `unknowable/abandoned` at once. The record stays _ADMITTED, so a late
-        result/error `stamp` still lands. A no-op on an unknown or non-admitted
-        key; never raises."""
+        `executing` with `withdrawn: True`, settling from a late stamp or the
+        worker's end. The record stays _ADMITTED, so a late result/error `stamp`
+        still lands. A no-op on an unknown or non-admitted key; never raises."""
         with self._lock:
             record = self._records.get(key)
             if record is not None and record["state"] == _ADMITTED:
@@ -1255,7 +1282,11 @@ class AckStore:
         outcome replaces a non-final one (`unknowable`, or `executing`: a worker that
         landed its op before it was killed, lost or its engine restarted)."""
         self._resolve_worker(key)
-        answer = self._status_in_memory(key, expect_engine, self._probe_worker(key))
+        land = read_land_intent(self._journal_dir, key) if self._journal_dir else None
+        commit_class = land is not None and land.get("kind") == LAND_KIND_SAFE_COMMIT
+        answer = self._status_in_memory(key, expect_engine, self._probe_worker(key, commit_class))
+        if commit_class and answer.get("state") == STATE_NOT_RECEIVED:
+            answer = {"state": STATE_UNKNOWABLE, "reason": OUTCOME_ABANDONED}
         if (
             self._journal_dir
             and answer.get("state") == STATE_FINISHED
@@ -1272,6 +1303,8 @@ class AckStore:
             journaled = read_outcome(self._journal_dir, key)
             if journaled is not None:
                 return journaled
+            if commit_class and land is not None:
+                return self._safe_commit_answer(key, answer, land)
             if answer.get("state") == STATE_UNKNOWABLE:
                 return self._with_reconciled_intent(key, self._with_land_record(key, answer))
         return answer
@@ -1305,6 +1338,8 @@ class AckStore:
         record = read_land_intent(self._journal_dir, key)
         if record is None:
             return answer
+        if record.get("kind") == LAND_KIND_SAFE_COMMIT:
+            return self._safe_commit_answer(key, answer, record)
         verdict: Optional[dict] = None
         resolver = self._land_resolver
         if resolver is not None:
@@ -1313,7 +1348,7 @@ class AckStore:
             except Exception:  # noqa: BLE001 -- a resolver that cannot answer is unresolved
                 verdict = None
         name = verdict.get("verdict") if isinstance(verdict, dict) else None
-        if name == LAND_VERDICT_COMMITTED:
+        if name == LAND_VERDICT_COMMITTED and verdict is not None:
             land = {"verdict": name}
             if verdict.get("sha"):
                 land["sha"] = verdict["sha"]
@@ -1326,7 +1361,7 @@ class AckStore:
             }
         return {**answer, "land_record": {"verdict": LAND_VERDICT_UNRESOLVED}}
 
-    def _probe_worker(self, key: str) -> Optional[bool]:
+    def _probe_worker(self, key: str, unanswerable_alive: bool = False) -> Optional[bool]:
         """`key`'s worker liveness read without the store lock (the probe and the pid start time are
         kernel queries a stalled box blocks on); None when the record carries no probe."""
         with self._lock:
@@ -1334,7 +1369,67 @@ class AckStore:
             if record is None or "is_alive" not in record:
                 return None
             snapshot = {k: record.get(k) for k in ("is_alive", "worker_pid", "worker_start")}
-        return self._worker_alive(snapshot)
+        return self._worker_alive(snapshot, unanswerable_alive)
+
+    def _retry_command(self, key: str, land: dict) -> Optional[str]:
+        """The exact re-run of a safe_commit key's op: its method (the in-memory record's, else the
+        land record's) and the journaled `retry_params`; None when either is missing."""
+        with self._lock:
+            record = self._records.get(key)
+            method = record.get("method") if record is not None else None
+        method = method or land.get("method")
+        params = land.get("retry_params")
+        if not method or not isinstance(params, dict):
+            return None
+        return f"coordinator-invoke {method} {shlex.quote(json.dumps(params, sort_keys=True))}"
+
+    def _safe_commit_answer(self, key: str, answer: dict, land: dict) -> dict:
+        """The poll answer for a commit-class `key` (`land.kind == safe_commit`): never `unknowable`
+        without a `land_record.verdict`. `executing` stays `executing` and reads `inconclusive`: the
+        worker may still write. Retry eligibility fails closed: only `not_committed` with the worker
+        and all of its writers provably ended offers a re-run. Never raises."""
+        from coordinator_core.ops.dispatch_emit.land_intent import retry_gate
+
+        inconclusive: dict = {"verdict": LAND_VERDICT_INCONCLUSIVE, "settles_on": ["attributable_commit"]}
+        verdict: dict = inconclusive
+        resolver = self._land_resolver
+        ended = False
+        if answer.get("worker_alive") is False:
+            with self._lock:
+                probe = self._records.get(key, {}).get("writers_ended")
+            if probe is not None:
+                try:
+                    ended = probe() is True
+                except Exception:  # An unreadable writer probe leaves the attempt open.
+                    pass
+        if ended and resolver is not None:
+            try:
+                resolved = resolver(land)
+            except Exception:  # noqa: BLE001 -- a resolver that cannot answer is inconclusive
+                resolved = None
+            if isinstance(resolved, dict) and (
+                resolved.get("verdict") == LAND_VERDICT_NOT_COMMITTED
+                or (resolved.get("verdict") == LAND_VERDICT_COMMITTED and resolved.get("sha"))
+                or resolved.get("verdict") == LAND_VERDICT_INCONCLUSIVE
+            ):
+                verdict = resolved
+        name = verdict["verdict"]
+        command = (
+            self._retry_command(key, land)
+            if name == LAND_VERDICT_NOT_COMMITTED and not verdict.get("committed_shas")
+            else None
+        )
+        gate = retry_gate(verdict, ended, command)
+        keep = ("sha", "base", "attempt_id", "committed_shas", "settles_on")
+        record = {"verdict": name, **{k: verdict[k] for k in keep if verdict.get(k) is not None}}
+        if name == LAND_VERDICT_INCONCLUSIVE:
+            record["settles_on"] = gate.get("settles_on", record.get("settles_on", []))
+        record["retry"] = gate
+        if name == LAND_VERDICT_COMMITTED:
+            return {"state": STATE_FINISHED, "outcome": OUTCOME_RESULT, "land_record": record}
+        if name == LAND_VERDICT_NOT_COMMITTED:
+            return {"state": STATE_FINISHED, "land_record": record}
+        return {**answer, "land_record": record}
 
     def _status_in_memory(
         self, key: str, expect_engine: Optional[dict] = None, alive: Optional[bool] = None
@@ -1385,10 +1480,11 @@ class AckStore:
                         "worker_pid": record.get("worker_pid"),
                         **self._killed_facts(record),
                     }
-                if record.get("withdrawn"):
-                    return {"state": STATE_UNKNOWABLE, "reason": OUTCOME_ABANDONED}
+                # A withdrawn record's handler may still run and stamp: it reads like any live
+                # record, with the flag carried, and settles from the late stamp or worker end.
+                carried = {"withdrawn": True} if record.get("withdrawn") else {}
                 if record.get("queued"):
-                    return {"state": STATE_QUEUED}
+                    return {"state": STATE_QUEUED, **carried}
                 bound_secs = record.get("bound_secs")
                 # TRAP: the pool done-callback may never fire -- a worker blocked
                 # in `_run_joining_handler` never resolves its future -- so this
@@ -1397,10 +1493,10 @@ class AckStore:
                 if bound_secs is not None:
                     age = time.monotonic() - record["admitted_mono"]
                     if age >= bound_secs * OVERDUE_CEILING_FACTOR:
-                        return {"state": STATE_UNKNOWABLE, "reason": OUTCOME_ABANDONED}
+                        return {"state": STATE_UNKNOWABLE, "reason": OUTCOME_ABANDONED, **carried}
                     if age >= bound_secs:
-                        return {"state": STATE_EXECUTING, "overdue": True}
-                return {"state": STATE_EXECUTING}
+                        return {"state": STATE_EXECUTING, "overdue": True, **carried}
+                return {"state": STATE_EXECUTING, **carried}
 
             outcome = record["outcome"]
             if outcome == OUTCOME_NOT_DISPATCHED:

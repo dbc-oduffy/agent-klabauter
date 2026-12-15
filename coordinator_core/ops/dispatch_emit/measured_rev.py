@@ -252,6 +252,51 @@ def _run_owning_root(root: Path, run_id: str) -> Path:
     return root
 
 
+def manifest_declared_paths(root: Path, run_id: str) -> list[str] | None:
+    """The run manifest's `review_declared_paths` list, or None when the manifest is absent, unreadable
+    or carries no list of strings. Raises ValueError on an unsafe `run_id`."""
+    owning = _run_owning_root(root, run_id)
+    manifest = measured_rev_record_path(owning, run_id).with_name("manifest.json")
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    declared = data.get("review_declared_paths") if isinstance(data, dict) else None
+    if not isinstance(declared, list) or not all(isinstance(p, str) for p in declared):
+        return None
+    return declared
+
+
+def _undetermined_writers(root: Path, run_id: str, paths: Sequence[str]) -> dict[str, bool]:
+    if not paths:
+        return {}
+
+    from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, hunk_provenance
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.halt_resume_record import RESUME_FILE, bounded_json_object, resolve_fingerprint_plan
+
+    directory = record_dir(root, run_id)
+    resume = bounded_json_object(directory / RESUME_FILE) or {}
+    own_plan = resume.get("resume_plan_rel")
+    if not isinstance(own_plan, str) or not own_plan.strip():
+        sizing = record_sizing_rel(root, run_id)
+        own_plan = resolve_fingerprint_plan(root, directory, sizing) if sizing else None
+
+    writers = {}
+    token = hunk_provenance._OWNER_BATCH.set({"paths": frozenset(paths), "holds": None, "halted": None})
+    try:
+        with hunk_provenance.invariants_scope(root, run_id), halted_hold_release.release_scope():
+            for path in paths:
+                try:
+                    writers[path] = hunk_provenance._other_writer(root, run_id, path, own_plan)
+                except (OSError, ValueError) as exc:
+                    raise MeasuredRevRefused(f"{path}: other-writer provenance could not be read ({exc})") from exc
+    finally:
+        hunk_provenance._OWNER_BATCH.reset(token)
+    return writers
+
+
 def _clean_filtered_head_blobs(root: Path, blobs: Mapping[str, str]) -> set[str]:
     """The `blobs` paths proven unchanged: worktree and index match HEAD, HEAD's entry is the recorded
     blob, and HEAD did not move while this read. In-process (`scoped_changed`, `read_tree_spine`,
@@ -295,7 +340,10 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     reach, a path outside the repo, a directory, glob or submodule path in `paths`, or an unsupported
     checkin filter. A requested path under a `filter.*.clean` driver reuses its HEAD blob and is listed in
     `filtered_head` only when worktree, index and HEAD are proven unchanged; no HEAD entry, a dirty
-    worktree or a staged change refuses "clean filter requires a verified unchanged HEAD blob".
+    worktree or a staged change refuses "clean filter requires a verified unchanged HEAD blob" unless the
+    path is a declared write of the run: that path rides the same batched `git hash-object` (git's own
+    clean filter, e.g. the LFS pointer) and the record adds `filtered_worktree` `{path: raw-bytes blob sha}`
+    for `measured_rev_drift`.
     `repo_root` defaults to the current directory."""
     root = Path(repo_root) if repo_root is not None else Path.cwd()
     # Trap: called for its ValueError on an unsafe run_id, so `_run_owning_root` never stats a path built from it.
@@ -332,6 +380,11 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
     broken = []
     refused: list = []
     filtered: dict[str, str] = {}
+    declared_set = set(declared)
+    raw_sha_by_rel: dict[str, str] = {}
+    declared_new: list[str] = []
+    filtered_entries: dict[str, tuple[int, str]] = {}
+    filtered_worktree: dict[str, str] = {}
 
     def _record_entry(rel: str, head_entry: Any, sha: str) -> None:
         mode = head_entry[0] if head_entry is not None else commit._mode_for(root / rel)
@@ -370,7 +423,13 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
             except commit.FilterUnsupported as exc:
                 if _is_clean_driver(exc):
                     if head_entry is None:
-                        raise MeasuredRevRefused(str(exc)) from exc
+                        if rel not in declared_set:
+                            raise MeasuredRevRefused(str(exc)) from exc
+                        raw_sha_by_rel[rel] = _blob_sha(raw)
+                        declared_new.append(rel)
+                        continue
+                    raw_sha_by_rel[rel] = _blob_sha(raw)
+                    filtered_entries[rel] = (head_entry[0], head_entry[1])
                     filtered[rel] = head_entry[1]
                     _record_entry(rel, head_entry, head_entry[1])
                     continue
@@ -384,21 +443,37 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
                 sha = write_object(gitdir, b"blob", data)
             _record_entry(rel, head_entry, sha)
 
-        if refused:
+        declared_unproven: list[str] = []
+        if filtered:
+            unproven = filtered.keys() - _clean_filtered_head_blobs(root, filtered)
+            undeclared_unproven = unproven - declared_set
+            staying = filtered.keys() - unproven
+            if undeclared_unproven or (staying and head_sha(root, fresh=True) != base):
+                raise MeasuredRevRefused(
+                    "clean filter requires a verified unchanged HEAD blob for: "
+                    + ", ".join(sorted(undeclared_unproven or staying))
+                )
+            declared_unproven = sorted(unproven & declared_set)
+        to_hash = [*(r for r, _ in refused), *declared_new, *declared_unproven]
+        if to_hash:
             try:
-                git_blobs = commit.hash_worktree_blobs_via_spawn([r for r, _ in refused], cwd=root)
+                git_blobs = commit.hash_worktree_blobs_via_spawn(to_hash, cwd=root)
             except commit.CommitRefused as exc:
                 raise MeasuredRevRefused(str(exc)) from exc
             for rel, head_entry in refused:
                 _record_entry(rel, head_entry, git_blobs[rel])
-
-        if filtered:
-            unproven = filtered.keys() - _clean_filtered_head_blobs(root, filtered)
-            if unproven or head_sha(root, fresh=True) != base:
-                raise MeasuredRevRefused(
-                    "clean filter requires a verified unchanged HEAD blob for: "
-                    + ", ".join(sorted(unproven or filtered.keys()))
-                )
+            for rel in declared_new:
+                _record_entry(rel, None, git_blobs[rel])
+                filtered_worktree[rel] = raw_sha_by_rel[rel]
+            for rel in declared_unproven:
+                mode, head_blob = filtered_entries[rel]
+                blob = git_blobs[rel]
+                assembled[rel] = (mode, blob)
+                blobs[rel] = blob
+                if blob != head_blob:
+                    changed.append(rel)
+                del filtered[rel]
+                filtered_worktree[rel] = raw_sha_by_rel[rel]
         if broken:
             raise MeasuredRevRefused(
                 "measured-rev refused: py-unparseable: " + "; ".join(f"{f.path} {f.detail}" for f in broken)
@@ -431,26 +506,29 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
         absent_at_head: dict = {}
         from coordinator_core.ops.dispatch_emit import own_delta_live
 
+        other_writer = _undetermined_writers(root, run_id, undetermined)
         for p in undetermined:
+            unsettled.pop(p, None)
+            if not other_writer[p]:
+                unattributable.pop(p, None)
+                continue
             head_entry = spine.get(p.rpartition("/")[0], {}).get(p.rpartition("/")[2])
             own_sha = own_delta_live.own_blob(root, run_id, p)
             if own_sha is not None:
                 if own_sha != assembled.get(p, (None, None))[1]:
                     split[p] = {"blob": own_sha, "owner": UNKNOWN_OWNER, "lines": "unreadable"}
                     unattributable[p] = "unreadable"
-                unsettled.pop(p, None)
                 continue
             reason = unattributable.get(p) or "unreadable"
             unattributable[p] = reason
-            unsettled.pop(p, None)
             if _journal_records_write(root, run_id, p):
                 continue
             if head_entry is None:
                 absent_at_head[p] = _ABSENT
                 continue
             raise MeasuredRevRefused(
-                f"{p}: the run's own edit journal records no write to it and no peer holds it, so its "
-                f"hunks are unattributable ({reason}); it is neither mapped to HEAD nor landed whole"
+                f"{p}: other-writer evidence exists and the run's own edit journal records no write; "
+                f"its hunks are unattributable ({reason})"
             )
         overlay_sha = None
         if split or absent_at_head:
@@ -474,6 +552,8 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
         result["dropped_git_paths"] = dropped_git
     if filtered:
         result["filtered_head"] = sorted(filtered)
+    if filtered_worktree:
+        result["filtered_worktree"] = dict(sorted(filtered_worktree.items()))
     if split or unsettled:
         result["peer_hunks"] = {
             **{p: {"owner": e["owner"], "lines": e["lines"], "split": False} for p, e in unsettled.items()},
@@ -496,19 +576,30 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
 
 @register_op(MEASURED_REV_OP)
 def _handler(params: dict, repo_root: Path | None = None) -> Dict[str, Any]:
-    """JSON-RPC "dispatch.measured_rev": params `run_id` (str) and `paths` (list[str]); replies
-    the `MEASURED_REV_KEYS` dict, or `{error, refused: "measured-rev"}` on a refusal. Verify runs
+    """JSON-RPC "dispatch.measured_rev": params `run_id` (str) and optional `paths` (list[str]); replies
+    the `MEASURED_REV_KEYS` dict, or `{error, refused: "measured-rev"}` on a refusal. Without `paths`
+    the run manifest's `review_declared_paths` stand in. Absent `run_id`, a bad `paths`, or a manifest
+    with no string list returns that refusal. Verify runs
     in the worktree, where the write set's blobs are the recorded ones by construction and
     `measured_rev_drift` backstops later change; no tree is exported."""
     run_id, paths = params.get("run_id"), params.get("paths")
-    if not isinstance(run_id, str) or not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
-        return {"error": "params.run_id (str) and params.paths (list of str) are required", "refused": "measured-rev"}
+    if not isinstance(run_id, str) or (paths is not None and (
+        not isinstance(paths, list) or not all(isinstance(p, str) for p in paths)
+    )):
+        return {"error": "params.run_id (str) is required and params.paths, when given, must be a list of str", "refused": "measured-rev"}
     try:
         # The op is "common_dir"-scoped, so IPC hands over the .git directory; measuring needs the worktree.
         if repo_root is not None:
             from coordinator_core.lifecycle import main_worktree_root
 
             repo_root = main_worktree_root(repo_root)
+        if paths is None:
+            paths = manifest_declared_paths(Path(repo_root) if repo_root is not None else Path.cwd(), run_id)
+            if paths is None:
+                return {
+                    "error": f"params.paths is absent and the run manifest for {run_id} declares no review_declared_paths",
+                    "refused": "measured-rev",
+                }
         from coordinator_core.git.call_io_scope import call_io_scope
         from coordinator_core.git.git_state import index_read_cache_scope
 
@@ -591,7 +682,7 @@ def _diagnose_bounded(
 
 
 def _is_clean_driver(exc: "commit.FilterUnsupported") -> bool:
-    """True for the refusal of a `filter.*.clean` driver: that blob is produced by a program, so it stays refused."""
+    """True when `exc` is the refusal of a `filter.*.clean` driver."""
     return "filter.*.clean" in (getattr(exc, "shape", "") or "")
 
 
@@ -630,7 +721,8 @@ def measured_rev_drift(run_dir: Path, repo_root: Path, reread_deadline: float | 
     """Recorded paths whose worktree blob no longer matches the record, plus each `removed` path
     that exists again. `[]` when `run_dir` holds no record. Spawns nothing and never runs a filter: a
     `filtered_head` path is rechecked in-process against worktree, index and HEAD
-    (`_clean_filtered_head_blobs`), every other path by worktree hash. A None bounded read of a path
+    (`_clean_filtered_head_blobs`), a `filtered_worktree` path by its raw worktree bytes against the
+    recorded raw sha, every other path by worktree hash. A None bounded read of a path
     that still exists is re-read once under a second bound (a dropped deadline is never an answer); only a path that read also
     cannot hash or stalls on raises `MeasureUnavailable` (an OSError, so fail-closed callers stay safe). A
     path gone from the worktree is drift. Raises OSError/ValueError on an unreadable or malformed record; callers fail closed."""
@@ -651,8 +743,26 @@ def measured_rev_drift(run_dir: Path, repo_root: Path, reread_deadline: float | 
         p: blobs[p] for p in data.get("filtered_head") or []
         if p in blobs and checkin_attrs.clean_filter_may_apply(root, p)
     }
+    filtered_worktree = data.get("filtered_worktree") or {}
+    if not isinstance(filtered_worktree, dict) or any(
+        not isinstance(k, str) or not isinstance(v, str) for k, v in filtered_worktree.items()
+    ):
+        raise ValueError(f"{record} filtered_worktree is not a path-to-sha object")
     clean_filtered = _clean_filtered_head_blobs(root, filtered) if filtered else set()
     for p, sha in blobs.items():
+        if p in filtered_worktree:
+            try:
+                raw = (root / p).read_bytes()
+            except FileNotFoundError:
+                drifted.append(p)
+                continue
+            except OSError as exc:
+                unavailable.append(p)
+                causes[p] = f"{type(exc).__name__}: {exc}"
+                continue
+            if _blob_sha(raw) != filtered_worktree[p]:
+                drifted.append(p)
+            continue
         if p in filtered:
             if p not in clean_filtered:
                 drifted.append(p)

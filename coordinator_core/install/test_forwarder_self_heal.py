@@ -368,6 +368,9 @@ class TestSelfHealIsSilentOnEveryPath:
             print("printed before raising")
             raise RuntimeError("resolution failed")
 
+        from pathlib import Path
+
+        (Path.home() / ".agent-coordinator-settings").mkdir(exist_ok=True)
         monkeypatch.setattr(mod, "_self_heal_forwarders_inner", _boom)
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -449,7 +452,7 @@ class TestSwallowedFailureIsRecorded:
 
 
 class TestDriftedDoorIsRefreshedOncePerEngineStamp:
-    NAME = "coordinator-external-session"
+    NAME = "coordinator-host-session"
 
     def _setup(self, tmp_path, monkeypatch, *, installed_stamp="sha:old", engine_stamp="sha:new"):
         import json
@@ -461,7 +464,9 @@ class TestDriftedDoorIsRefreshedOncePerEngineStamp:
         (agent_klabauter_root / "coordinator_core" / "_engine_stamp").write_text(engine_stamp + "\n", encoding="utf-8")
         bin_dst = tmp_path / "settings-home" / "bin"
         bin_dst.mkdir(parents=True)
-        (bin_dst / self.NAME).write_bytes(b"\x7fELF native door image stand-in")
+        from coordinator_core.install.door_install import named_forwarder_path
+
+        named_forwarder_path(bin_dst, self.NAME).write_bytes(b"\x7fELF native door image stand-in")
         (bin_dst / "_native-forwarder-manifest.json").write_text(json.dumps({"names": [self.NAME]}), encoding="utf-8")
         from coordinator_core.install.door_install import installed_provenance_path
 
@@ -545,7 +550,7 @@ class TestDriftedDoorIsRefreshedOncePerEngineStamp:
 
         assert len(calls) == 1
 
-    def test_a_stale_external_session_py_is_recopied_from_the_engine(self, tmp_path, monkeypatch):
+    def test_a_stale_host_session_py_is_recopied_from_the_engine(self, tmp_path, monkeypatch):
         agent_klabauter_root, bin_dst = self._setup(tmp_path, monkeypatch, installed_stamp="sha:new")
         self._fake_cutover(monkeypatch, heals=True)
         installed = bin_dst / (self.NAME + ".py")
@@ -556,10 +561,36 @@ class TestDriftedDoorIsRefreshedOncePerEngineStamp:
         engine_bytes = (agent_klabauter_root / "coordinator" / "bin" / (self.NAME + ".py")).read_bytes()
         assert installed.read_bytes() == engine_bytes
 
-    def test_an_absent_external_session_py_is_not_created(self, tmp_path, monkeypatch):
+    def test_an_absent_host_session_py_is_not_created(self, tmp_path, monkeypatch):
         _, bin_dst = self._setup(tmp_path, monkeypatch, installed_stamp="sha:new")
         self._fake_cutover(monkeypatch, heals=True)
 
         forwarder_self_heal.self_heal_forwarders()
 
         assert not (bin_dst / (self.NAME + ".py")).exists()
+
+    def test_an_old_name_script_trio_is_stale_and_retired_when_no_codex_session_is_live(self, tmp_path, monkeypatch):
+        from coordinator_core.install import legacy_host_names
+
+        _, bin_dst = self._setup(tmp_path, monkeypatch, installed_stamp="sha:new")
+        self._fake_cutover(monkeypatch, heals=True)
+        monkeypatch.setattr(legacy_host_names, "live_codex_sessions", lambda: 0)
+        for name in legacy_host_names.TRIO:
+            (bin_dst / name).write_text("old bridge\n", encoding="utf-8")
+
+        forwarder_self_heal.self_heal_forwarders()
+
+        assert legacy_host_names.installed_trio(bin_dst) == []
+
+    def test_an_old_name_script_trio_stays_while_a_codex_session_may_still_call_it(self, tmp_path, monkeypatch):
+        from coordinator_core.install import legacy_host_names
+
+        _, bin_dst = self._setup(tmp_path, monkeypatch, installed_stamp="sha:new")
+        self._fake_cutover(monkeypatch, heals=True)
+        monkeypatch.setattr(legacy_host_names, "live_codex_sessions", lambda: 1)
+        for name in legacy_host_names.TRIO:
+            (bin_dst / name).write_text("old bridge\n", encoding="utf-8")
+
+        forwarder_self_heal.self_heal_forwarders()
+
+        assert len(legacy_host_names.installed_trio(bin_dst)) == 3

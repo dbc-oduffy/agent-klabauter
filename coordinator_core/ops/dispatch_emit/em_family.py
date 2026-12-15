@@ -7,8 +7,10 @@ Neither takes an opt-in: an agent-file pin outside the family never survives, an
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 from pathlib import Path
-from typing import Optional
+from typing import Generator, Optional
 
 from coordinator_core.ops.workflow_fire.backends import BACKENDS
 
@@ -46,9 +48,9 @@ def interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] 
         if principal.env.get(key) is None:
             continue
         try:
-            from coordinator_core.session import external_registry
+            from coordinator_core.session import host_session_registry
 
-            row = external_registry.lookup(principal.session_id)
+            row = host_session_registry.lookup(principal.session_id)
         except (ImportError, OSError, ValueError, TypeError):
             row = None
         for candidate in (row.get("provider") if isinstance(row, dict) else None, principal.env.get("COORDINATOR_AGENT_PROVIDER"), default):
@@ -79,9 +81,9 @@ def _has_codex_marker(env: dict) -> bool:
 def _registered_family(session_id: str) -> Optional[str]:
     """The backend family of the session's live, birth-verified registry row, else None."""
     try:
-        from coordinator_core.session import external_registry
+        from coordinator_core.session import host_session_registry
 
-        row = external_registry.lookup(session_id)
+        row = host_session_registry.lookup(session_id)
     except (ImportError, OSError, ValueError, TypeError):
         return None
     provider = row.get("provider") if isinstance(row, dict) else None
@@ -136,6 +138,31 @@ def em_family(repo_root: Optional[Path]) -> Optional[str]:
                 and (not has_sid or sid == thread)):
             return "codex"
     return None
+
+
+_RECORDED_FAMILY: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("recorded_em_family", default=None)
+
+
+@contextlib.contextmanager
+def bind_recorded_family(family: Optional[str]) -> Generator[None, None, None]:
+    """Bind the family recorded for the submitting EM for the in-process block; None binds nothing.
+
+    Raises ValueError for a family outside BACKENDS. The binding is in-process only: a spawned child never sees it."""
+    if family is None:
+        yield
+        return
+    if family not in BACKENDS:
+        raise ValueError(f"unknown family {family!r}; known: {', '.join(BACKENDS)}")
+    token = _RECORDED_FAMILY.set(family)
+    try:
+        yield
+    finally:
+        _RECORDED_FAMILY.reset(token)
+
+
+def recorded_family() -> Optional[str]:
+    """The family bound by `bind_recorded_family` in this context, else None."""
+    return _RECORDED_FAMILY.get()
 
 
 def host_family() -> Optional[str]:

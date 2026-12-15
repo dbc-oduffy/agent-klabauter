@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from coordinator_core.install.host_install_codex import DEFAULT_PORT, expected_url
+from coordinator_core.install.host_install_codex import expected_url
+from coordinator_core.install.host_targets import MCP_SERVER_NAME
 from coordinator_core.install.example_retrieval_repo_mcp_timeout import EXAMPLE_RETRIEVAL_REPO_SERVER_NAME
 from coordinator_core.ops.workflow_fire.worker_mcp_config import fenced_entry
 
@@ -30,25 +31,12 @@ def _port(url: str) -> int | None:
     return port
 
 
-def forbidden_ports() -> list[int]:
-    """Sorted ports no private listener may use: the held shared default plus the env-derived shared port.
-
-    The default port comes from the module constant, never from env, so a process-local
-    ``PROJECT_RAG_HTTP_PORT`` cannot un-forbid it.
-    """
-    ports = {int(DEFAULT_PORT)}
-    env_port = _port(expected_url(os.environ))
-    if env_port is not None:
-        ports.add(env_port)
-    return sorted(ports)
-
-
 def validate(value: Any) -> dict[str, str] | None:
     """``None`` for ``None``; else ``{"example_retrieval_repo_url": url}``.
 
     Raises ``ValueError`` naming ``mcp_isolation`` when ``value`` is not a dict, carries an unknown
     key, names a non-http(s) or non-loopback url, or names the shared listener's port on any
-    loopback spelling (the shared address is ``host_install_codex.expected_url(os.environ)``).
+    loopback spelling (the shared address is ``host_install_codex.expected_url`` under the environment and under the default).
     """
     if value is None:
         return None
@@ -64,14 +52,14 @@ def validate(value: Any) -> dict[str, str] | None:
     try:
         parts = urlsplit(url)
         port = _port(url)
-        forbidden = forbidden_ports()
+        shared_ports = {_port(expected_url(os.environ)), _port(expected_url({}))}
     except ValueError as exc:
         raise ValueError(f"{FIELD}.example_retrieval_repo_url is not a valid url: {exc}") from exc
     if parts.scheme not in ("http", "https"):
         raise ValueError(f"{FIELD}.example_retrieval_repo_url must be an http(s) url")
     if (parts.hostname or "").lower() not in _LOOPBACK_HOSTS:
         raise ValueError(f"{FIELD}.example_retrieval_repo_url must name a loopback host (127.0.0.1, localhost, ::1)")
-    if port is not None and port in forbidden:
+    if port is not None and port in shared_ports:
         raise ValueError(f"{FIELD}.example_retrieval_repo_url names the shared example-retrieval-repo listener (port {port})")
     return {"example_retrieval_repo_url": url}
 
@@ -93,18 +81,18 @@ def codex_argv(spec: dict[str, str]) -> list[str]:
     """
     return [
         "-c", "mcp_servers={}",
-        "-c", f"mcp_servers.{EXAMPLE_RETRIEVAL_REPO_SERVER_NAME}.url=" + json.dumps(spec["example_retrieval_repo_url"]),
+        "-c", f"mcp_servers.{MCP_SERVER_NAME}.url=" + json.dumps(spec["example_retrieval_repo_url"]),
     ]
 
 
 def write_receipt(agent_dir: Path, backend: str, spec: dict[str, str], argv_tail: list[str]) -> Path:
-    """Write ``agent_dir/mcp-isolation.json`` recording the backend, private url, applied argv and forbidden ports."""
+    """Write ``agent_dir/mcp-isolation.json`` recording the backend, private url, applied argv and refused shared url."""
     path = Path(agent_dir) / RECEIPT_NAME
     receipt = {
         "backend": backend,
         "example_retrieval_repo_url": spec["example_retrieval_repo_url"],
         "applied": list(argv_tail),
-        "forbidden_ports": forbidden_ports(),
+        "shared_url_refused": expected_url(os.environ),
     }
     path.write_text(json.dumps(receipt, indent=2), encoding="utf-8")
     return path

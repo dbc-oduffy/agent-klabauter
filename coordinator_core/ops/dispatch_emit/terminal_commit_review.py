@@ -516,6 +516,23 @@ def _ledger_rows(text: str) -> list:
     return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
 
 
+_FINDINGS_HEADING_RE = re.compile(r"^#{1,6}[ \t]*Findings\b[^\n]*\n(.*?)(?=^#{1,6}[ \t]|\Z)", re.MULTILINE | re.DOTALL)
+_FM_FINDINGS_RE = re.compile(r"^findings:[ \t]*(?:\[[ \t]*[^\]\s]|[1-9]|\n[ \t]*-)", re.MULTILINE)
+
+
+def _sidecar_owes_nothing(text: str, stated: Optional[str]) -> bool:
+    """True when a sidecar carries nothing to owe: empty text, or no verdict of its own (``stated`` None) and no
+    findings content (no ledger block, no ``## Findings`` section with content, no frontmatter ``findings:`` list)."""
+    if not text.strip():
+        return True
+    if stated is not None or _LEDGER_BLOCK_RE.search(text):
+        return False
+    head = text.split("\n---", 2)[0] if text.startswith("---") else ""
+    if _FM_FINDINGS_RE.search(head):
+        return False
+    return not any(m.group(1).strip() for m in _FINDINGS_HEADING_RE.finditer(_FENCE_RE.sub("", text)))
+
+
 def _slash_path(path: str) -> str:
     """``path`` with forward slashes and no leading ``./``: the key form a pin and a ledger row share."""
     norm = path.replace("\\", "/")
@@ -670,7 +687,7 @@ def _unverifiable_standing(worktree_root: Path, inline_review: object) -> list:
             standing = _claimed_standing(stated)
         else:
             standing = bool(claims.get(w))
-        if standing and not _ledger_rows(text):
+        if standing and not _ledger_rows(text) and not _sidecar_owes_nothing(text, stated):
             out.append(f"{w}:no-ledger-rows")
     return out
 

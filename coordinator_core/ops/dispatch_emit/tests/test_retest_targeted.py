@@ -54,6 +54,9 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _repo_template) -> Pat
     root = tmp_path / "repo"
     shutil.copytree(_repo_template, root)
     monkeypatch.setenv("COORDINATOR_FAST_TEST_CMD", "pytest -q")
+    settings_home = tmp_path / "settings-home"
+    settings_home.mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
     return root
 
 
@@ -164,6 +167,24 @@ def test_all_targets_missing_records_no_tests_not_error(repo, tmp_path: Path) ->
     record = json.loads(li.fresh_verdict_path(repo, RUN_ID).read_text(encoding="utf-8"))
     assert record["status"] == "no-tests" and record["tests_run"] == 0
     assert record["dropped"] == ["nope.py"] and "nope.py" in record["note"]
+
+
+def test_run_pass_drops_an_absent_path_so_it_never_sinks_the_batch(repo, tmp_path: Path) -> None:
+    seen = []
+    status, _reason, codes, _used = retest_targeted._run_pass(
+        lambda argv, cwd, **_kw: seen.append(argv) or 0,
+        repo, ["test_a.py", "deleted_test.py"], tmp_path / "pass.log", time.monotonic() + 60,
+    )
+    assert status == "pass" and codes == [0]
+    assert seen[0][-1] == "test_a.py" and "deleted_test.py" not in seen[0]
+
+
+def test_run_pass_with_only_absent_paths_records_no_tests_and_never_launches(repo, tmp_path: Path) -> None:
+    status, reason, _codes, _used = retest_targeted._run_pass(
+        lambda *a, **k: pytest.fail("must not run"),
+        repo, ["deleted_test.py"], tmp_path / "pass.log", time.monotonic() + 60,
+    )
+    assert status == retest_targeted.NO_TESTS_STATUS and "deleted_test.py" in reason
 
 
 def test_launcher_collecting_nothing_records_no_tests(repo, tmp_path: Path) -> None:
@@ -1360,8 +1381,10 @@ def _run_pytest_argv_twice(tmp_path, monkeypatch, argv):
         scoped_pytest.machine_resolver, "registry_get",
         lambda key: str(tmp_path / "ptbase") if key == scoped_pytest.RUN_ROOT_KEY else None,
     )
+    work = tmp_path / "work"
+    work.mkdir(exist_ok=True)
     for _ in range(2):
-        assert retest_targeted._run_argv(list(argv), tmp_path) == 0
+        assert retest_targeted._run_argv(list(argv), work) == 0
     return spawned
 
 

@@ -7,10 +7,11 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from unittest.mock import patch
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import land_run
+from coordinator_core.ops.dispatch_emit import ask_compose, land_run
 from coordinator_core.ops.dispatch_emit.ask_contract import LEG_FOOTPRINT_FILE, RUN_DIR_ROOT, UNCHANGED_SINCE_HALT_REASON
 from coordinator_core.ops.dispatch_emit.grind_commit_contract import ALREADY_LANDED_KEY
 from coordinator_core.ops.dispatch_emit.pre_halt_ancestry import EMPTY_STAGE_RESUME_FIELD
@@ -45,11 +46,16 @@ console.log(JSON.stringify({ halted: _halted, allLanded: _allLanded, xsTail: _xs
 """
 
 
+def _compose_readable(**kwargs) -> str:
+    with patch.object(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9):
+        return _compose(**kwargs)
+
+
 def _drive(manifest: dict, **compose_kw) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    script = _compose(**compose_kw).split("\n")
+    script = _compose_readable(**compose_kw).splitlines()
     # trap: the halt line calls hoisted `_shared_exprs` arrows (e.g. `_owedHandback`); carry their declarations.
     lines = [ln for ln in script if ln.startswith("const _owedHandback = ")]
     lines += [ln for ln in script if _BRANCH_MARK in ln or ln.startswith(_HALT_PREFIX)]
@@ -86,7 +92,7 @@ def test_every_other_empty_stage_keeps_the_refusal(manifest, kw):
 
 
 def test_the_empty_stage_tail_hands_the_gate_a_resume_ledger_over_the_rulable_rows():
-    script = _compose(prior_run_ids=("run-0",))
+    script = _compose_readable(prior_run_ids=("run-0",))
     assert f"{EMPTY_STAGE_RESUME_FIELD}: true" in script
     assert "blocking: _manifest.rulable_ids" in script
 

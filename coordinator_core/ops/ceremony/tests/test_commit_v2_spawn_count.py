@@ -86,7 +86,7 @@ def test_a_new_file_held_by_the_index_needs_no_check_ignore(repo, monkeypatch: p
     assert calls == []
 
 
-def test_a_new_file_outside_the_index_costs_exactly_one_check_ignore(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_new_file_outside_the_index_the_matcher_decides_needs_no_check_ignore(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list = []
     real = commit_v2.run_git
 
@@ -96,6 +96,25 @@ def test_a_new_file_outside_the_index_costs_exactly_one_check_ignore(repo, monke
 
     monkeypatch.setattr(commit_v2, "run_git", counting)
 
+    _w(repo / "d.txt", "new\n")
+    out = commit_v2._handler({"paths": ["d.txt"], "message": "add d"}, repo_root=repo / ".git")
+
+    assert out["committed"] is True, out
+    assert calls == []
+
+
+def test_a_new_file_the_matcher_declines_costs_exactly_one_check_ignore(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list = []
+    real = commit_v2.run_git
+
+    def counting(argv, *args, **kwargs):
+        calls.append(list(argv))
+        return real(argv, *args, **kwargs)
+
+    monkeypatch.setattr(commit_v2, "run_git", counting)
+
+    # A POSIX character class is a shape the in-process ignore matcher declines (a gap).
+    _w(repo / ".gitignore", "[[:digit:]]*.log\n")
     _w(repo / "d.txt", "new\n")
     out = commit_v2._handler({"paths": ["d.txt"], "message": "add d"}, repo_root=repo / ".git")
 

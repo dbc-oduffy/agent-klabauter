@@ -235,6 +235,16 @@ def _fire_rows():
         corpus.CONFINEMENT_ROWS
         + corpus.PLATFORM_CONDITIONED_ROWS
         + band_shape._EXTRA_FIRING_ROWS
+        + [
+            corpus.CorpusRow(
+                "refuse-unrecordable-detached-spawn",
+                "refuse-unrecordable-detached-spawn-fire",
+                "nohup $CMD &",
+                True,
+                dispatch.GuardBand.CONFINEMENT_DENY,
+                False,
+            ),
+        ]
     )
     return {r.guard: r for r in rows if r.expected_speaker and r.row_id.endswith("-fire")}
 
@@ -290,6 +300,8 @@ def test_every_fail_closed_guard_has_a_fire_row_or_a_ledger_entry():
 )
 def test_a_deny_the_guard_issues_survives_the_chain(name):
     isolated, via_chain = _fire(_fire_rows()[name])
+    if name == "refuse-unrecordable-detached-spawn":
+        assert isolated == "deny"
     if isolated != "deny":
         assert via_chain != "deny"
         return

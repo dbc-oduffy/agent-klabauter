@@ -37,8 +37,8 @@ def test_two_halted_runs_withholding_the_same_path_commit_the_record_and_leave_t
 
     out = prod._land(repo, run_id=own)
 
-    assert out.get("refused") is None, out
-    assert out["committed"] is True, out
+    assert out.get("refused") == "land-not-landed", out
+    assert out["committed"] is not True, out
     assert PATH not in prod._tree(repo)
 
 

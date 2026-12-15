@@ -311,9 +311,29 @@ def repo(tmp_path: Path) -> tuple[Path, list[str]]:
     return Path(os.path.realpath(root)), shas[-3:]
 
 
+def _checkout_entry(toplevel: Path, sha: str, root: Path) -> None:
+    """Fixture-only: the entry tree shape `baseline_cache` moves (init, alternates, DATA_DIRS skip-worktree, detached checkout)."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+
+    git_dir = root / ".git"
+    be._git_checked(["init", "-q"], root, "init")
+    object_store = (resolve_git_common_dir(str(toplevel)) / "objects").resolve().as_posix()
+    (git_dir / "objects/info/alternates").write_text(f"{object_store}\n", encoding="utf-8", newline="\n")
+    info = git_dir / "info"
+    info.mkdir(exist_ok=True)
+    patterns = ["/*", *(f"!/{d}/" for d in be.DATA_DIRS)]
+    (info / "sparse-checkout").write_text("\n".join(patterns) + "\n", encoding="utf-8", newline="\n")
+    (info / "exclude").write_text("".join(f"/{d}\n" for d in be.DATA_DIRS), encoding="utf-8", newline="\n")
+    with open(git_dir / "config", "a", encoding="utf-8", newline="\n") as cfg:
+        cfg.write("[core]\n\tsparseCheckout = true\n\tautocrlf = false\n")
+    be._git_checked(["checkout", "-q", "--detach", sha], root, "checkout")
+    with open(git_dir / "config", "a", encoding="utf-8", newline="\n") as cfg:
+        cfg.write("[core]\n\tsparseCheckout = false\n")
+
+
 def _real_extract(toplevel: Path, sha: str):
     def extract(partial: Path) -> None:
-        be.clone_tree(str(toplevel), sha, partial)
+        _checkout_entry(toplevel, sha, partial)
         be.link(str(toplevel), partial, ("state",))
 
     return extract

@@ -45,7 +45,6 @@ from __future__ import annotations
 
 GENERATES = []
 
-import os
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -94,20 +93,22 @@ def register(reg_path: Path, live_path: str, check_only: bool) -> int:
         print("plugin.mirrors.coordinator-claude already registered — skipping.")
         return 0
 
-    reg_path.parent.mkdir(parents=True, exist_ok=True)
-    if not existing:
-        existing = "schema = 1\n"
+    from coordinator_core.install._shared import ml_replace_registry
 
-    new_text = existing.rstrip("\n") + "\n" + _section_body(live_path)
-    tmp = reg_path.parent / (reg_path.name + f".tmp.{os.getpid()}")
-    tmp.write_text(new_text, encoding="utf-8", newline="\n")
-    if reg_path.exists():
-        try:
-            tmp.chmod(reg_path.stat().st_mode)
-        except OSError:
-            print(f"skip: register: tmp.chmod(reg_path.stat().st_mode) failed: {sys.exc_info()[1]}", file=sys.stderr)
-            pass
-    os.replace(tmp, reg_path)
+    def _append_section(old_text: str) -> str:
+        if _SECTION_HEADER in old_text:
+            return old_text
+        base = old_text or "schema = 1\n"
+        return base.rstrip("\n") + "\n" + _section_body(live_path)
+
+    ok, reason = ml_replace_registry(
+        _append_section,
+        registry_dir=str(reg_path.parent),
+        plugin_root=str(Path(__file__).resolve().parents[2] / "coordinator"),
+    )
+    if not ok:
+        print(f"{_PROG}: registering the coordinator mirror failed: {reason}", file=sys.stderr)
+        return 1
     print(
         "Coordinator plugin registered (source_is_live mode). "
         "Drift probe will skip it as n/a-by-design."

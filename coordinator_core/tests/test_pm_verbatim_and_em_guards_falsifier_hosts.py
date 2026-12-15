@@ -43,6 +43,9 @@ def em_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(tmp_path / "registry"))
     monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "warm"))
     monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
+    from coordinator_core.session import xs_lane_budget as xlb
+
+    monkeypatch.setattr(xlb, "increment_code_streak", lambda root, sid: xlb.CONSECUTIVE_LIMIT)
     return repo
 
 

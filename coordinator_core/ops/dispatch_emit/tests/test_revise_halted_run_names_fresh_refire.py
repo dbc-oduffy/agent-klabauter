@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import re
+
 import yaml
 
 from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
-from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+from coordinator_core.ops.dispatch_emit.ask_contract import RELAYED_ASK_FILE, record_dir, write_stop_after_marker
+from coordinator_core.ops.dispatch_emit.halt_refire import host_native_call
 from coordinator_core.warp_fire import fire_command
 from pathlib import Path
 
@@ -30,33 +34,89 @@ def _repo(tmp_path, *, emit: bool = True):
     return tmp_path
 
 
-def _revise(root):
-    return rl._handler({"run_id": RUN, "verbatim": "also cover Windows"}, repo_root=root)
+ASK = "build the op, relayed by an EM"
 
 
-def test_halted_marker_makes_the_run_not_live_and_names_the_fresh_refire(tmp_path: Path) -> None:
+def _revise(root, **extra):
+    return rl._handler({"run_id": RUN, "verbatim": "also cover Windows", **extra}, repo_root=root)
+
+
+def _named_args(call: str) -> dict:
+    match = re.fullmatch(r'Workflow\(\{name: "coordinator:engine-ask", args: (\{.*\})\}\)', call, re.S)
+    assert match, call
+    return json.loads(match.group(1))
+
+
+def _record_relayed_ask(root) -> None:
+    dir_ = record_dir(root, RUN)
+    dir_.mkdir(parents=True, exist_ok=True)
+    (dir_ / RELAYED_ASK_FILE).write_text(ASK + "\n", encoding="utf-8")
+
+
+def test_halted_marker_makes_the_run_not_live_and_names_the_named_refire(tmp_path: Path) -> None:
     root = _repo(tmp_path)
+    _record_relayed_ask(root)
     dir_ = record_dir(root, RUN)
     halted_run.write_halt_marker(dir_, halted="stalled", sizing_rel=REL)
     out = _revise(root)
     assert out["run_live"] is False
-    assert out["next"] == {"kind": "refire", "call": fire_command(REL)}
+    assert out["next"]["kind"] == "refire"
+    assert _named_args(out["next"]["call"]) == {
+        "ask": ASK, "source": "relayed", "resume_run_id": RUN, "resume_in_place": True,
+    }
     assert "resumeFromRunId" in out["note"] and "never reads this revision" in out["note"]
     assert halted_run.revised_halt(dir_)
 
 
-def test_a_revise_on_a_resumed_marker_is_recorded_unread_and_names_the_refire(tmp_path: Path) -> None:
+def test_a_revise_on_a_resumed_marker_is_recorded_unread_and_names_the_named_refire(tmp_path: Path) -> None:
     root = _repo(tmp_path)
+    _record_relayed_ask(root)
     dir_ = record_dir(root, RUN)
     halted_run.write_halt_marker(dir_, halted="stalled", sizing_rel=REL)
     halted_run.mark_resumed(dir_)
     assert halted_run.revised_halt(dir_) is None
-    out = _revise(root)
+    out = _revise(root, stop_after="plan")
     assert halted_run.revised_halt(dir_)
     assert halted_run._read(dir_)["status"] == "resumed"
     assert out["run_live"] is False
-    assert out["next"] == {"kind": "refire", "call": fire_command(REL)}
+    args = _named_args(out["next"]["call"])
+    assert args == {
+        "ask": ASK, "source": "relayed", "resume_run_id": RUN, "resume_in_place": True, "stop_after": "plan",
+    }
+    assert "sizing" not in args and "fresh" not in args
     assert "never reads this revision" in out["note"]
+
+
+def test_a_live_park_marker_rides_into_the_named_refire_without_a_revise_param(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    _record_relayed_ask(root)
+    dir_ = record_dir(root, RUN)
+    write_stop_after_marker(dir_, "plan", "em")
+    halted_run.write_halt_marker(dir_, halted="stalled", sizing_rel=REL)
+    assert _named_args(_revise(root)["next"]["call"])["stop_after"] == "plan"
+
+
+def test_the_named_refire_carries_the_native_codex_submit(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    _record_relayed_ask(root)
+    halted_run.write_halt_marker(record_dir(root, RUN), halted="stalled", sizing_rel=REL)
+    call = _revise(root, stop_after="plan")["next"]["call"]
+    native = host_native_call(call, "codex")
+    assert native != call and not native.startswith("Workflow(")
+    assert f'"resume_run_id":"{RUN}"' in native and '"resume_in_place":true' in native
+
+
+def test_a_halted_run_with_no_recorded_ask_keeps_the_sizing_refire(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    halted_run.write_halt_marker(record_dir(root, RUN), halted="stalled", sizing_rel=REL)
+    assert _revise(root)["next"] == {"kind": "refire", "call": fire_command(REL)}
+
+
+def test_a_finished_run_keeps_the_sizing_refire(tmp_path: Path) -> None:
+    root = _repo(tmp_path)
+    _record_relayed_ask(root)
+    out = _revise(root)
+    assert out["next"] == {"kind": "refire", "call": fire_command(REL)}
 
 
 def test_a_finished_marker_is_left_alone(tmp_path: Path) -> None:

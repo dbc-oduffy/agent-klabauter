@@ -60,9 +60,12 @@ from coordinator_core.git.git_objects import read_object
 from coordinator_core.git.git_state import (
     IndexParseError,
     head_blobs,
+    head_branch,
+    head_sha,
     read_index,
     read_tree_spine,
 )
+from coordinator_core.git.run import run_git
 from coordinator_core.ops.handoff_carry_gate import CarryGateError, evaluate_gate, read_carried_items
 from coordinator_core.session import record_homes
 
@@ -1732,32 +1735,99 @@ def _module_parts(rel: str) -> Tuple[str, ...]:
     return tuple(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
-def _head_py_blobs(root: Union[str, Path]) -> Optional[Dict[str, str]]:
-    """`{path: blob sha}` of every `.py` file in HEAD's tree, one in-process tree walk; None when a tree is unreadable."""
-    from coordinator_core.git.git_state import _parse_tree_entries, head_tree_sha
+class _HeadReadError(Exception):
+    """A batched read of HEAD's tree or blobs failed; the message names the failure."""
 
+
+def _literal_object_env() -> Dict[str, str]:
+    """Process environment with Git replace refs suppressed, so HEAD reads see literal object IDs."""
+    return {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
+
+
+_COMMIT_SHA_RE = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
+
+
+def _literal_head_commit(root: Union[str, Path]) -> Optional[str]:
+    """HEAD's commit SHA, read once in-process (no spawn) so every HEAD read of one gate run sees one snapshot.
+
+    Returns None for an unborn branch or a supplied tree with no Git metadata.
+    Raises `_HeadReadError` for an unreadable repository HEAD."""
     try:
-        common = resolve_git_common_dir(Path(root))
-        tree = head_tree_sha(root)
+        sha = head_sha(root, fresh=True)
     except (OSError, ValueError):
-        return None
-    if tree is None:
-        return None
-    found: Dict[str, str] = {}
-    stack: List[Tuple[str, str]] = [("", tree)]
-    while stack:
-        prefix, sha = stack.pop()
-        obj = read_object(common, sha)
-        entries = _parse_tree_entries(obj[1]) if obj is not None and obj[0] == "tree" else None
-        if entries is None:
+        sha = None
+    if sha and _COMMIT_SHA_RE.fullmatch(sha):
+        return sha
+    if sha is None:
+        try:
+            (Path(root) / ".git").lstat()
+        except FileNotFoundError:
             return None
-        for name, (mode, child) in entries.items():
-            rel = f"{prefix}/{name}" if prefix else name
-            if mode == 0o40000:
-                stack.append((rel, child))
-            elif name.endswith(".py") and mode in (0o100644, 0o100755):
-                found[rel] = child
-    return found
+        branch = head_branch(root)
+        if branch and branch != "HEAD" and not branch.startswith("refs/"):
+            probe = run_git(["for-each-ref", "--format=%(refname)", "--", f"refs/heads/{branch}"], cwd=str(root))
+            if probe.returncode == 0 and not probe.timed_out and not (probe.stdout or probe.stderr):
+                return None
+    raise _HeadReadError("HEAD does not resolve to a commit")
+
+
+def _head_py_matching(root: Union[str, Path], needles: Sequence[bytes], commit: str) -> List[str]:
+    """Paths of every `.py` file in `commit`'s tree whose bytes contain any of `needles`, from one `git grep -l`.
+
+    Raises `_HeadReadError` when git fails (exit 1 is git's "no match" and returns `[]`) or its output is malformed."""
+    proc = run_git(
+        ["grep", "--threads=1", "-l", "-z", "-a", "-F", "-f", "-", commit, "--", "*.py"], cwd=str(root), binary=True,
+        input=b"\n".join(needles) + b"\n", env=_literal_object_env(),
+    )
+    if proc.returncode not in (0, 1) or proc.timed_out or proc.stderr:
+        raise _HeadReadError(f"`git grep -l HEAD` exited {proc.returncode}{' (timed out)' if proc.timed_out else ''}")
+    out = proc.stdout_bytes
+    if out and not out.endswith(b"\0"):
+        raise _HeadReadError("`git grep -l HEAD` output was cut short")
+    prefix = commit.encode("ascii") + b":"
+    paths: List[str] = []
+    for raw in out.split(b"\0")[:-1]:
+        if not raw.startswith(prefix) or b"\n" in raw:
+            raise _HeadReadError("`git grep -l HEAD` printed an unreadable path")
+        paths.append(raw[len(prefix):].decode("utf-8", "surrogateescape"))
+    return paths
+
+
+def _read_head_blobs(root: Union[str, Path], paths: Sequence[str], commit: str) -> Dict[str, bytes]:
+    """`{path: bytes}` of each `<commit>:<path>` blob, from one `git cat-file --batch`.
+
+    Raises `_HeadReadError` on a non-zero exit, a missing object, a non-blob, or short or surplus output."""
+    wanted = list(dict.fromkeys(paths))
+    if not wanted:
+        return {}
+    proc = run_git(
+        ["cat-file", "--batch", "--buffer"], cwd=str(root), env=_literal_object_env(),
+        input=b"".join(commit.encode("ascii") + b":" + w.encode("utf-8", "surrogateescape") + b"\n" for w in wanted),
+    )
+    if proc.returncode != 0 or proc.timed_out:
+        raise _HeadReadError(f"`git cat-file --batch` exited {proc.returncode}{' (timed out)' if proc.timed_out else ''}")
+    out = proc.stdout_bytes
+    pos = 0
+    blobs: Dict[str, bytes] = {}
+    for path in wanted:
+        nl = out.find(b"\n", pos)
+        if nl == -1:
+            raise _HeadReadError("`git cat-file --batch` output ended before every blob was read")
+        header = out[pos:nl].split(b" ")
+        if len(header) != 3 or header[1] != b"blob":
+            raise _HeadReadError(f"`git cat-file --batch` could not read blob {path}")
+        try:
+            size = int(header[2])
+        except ValueError:
+            raise _HeadReadError(f"`git cat-file --batch` printed a malformed size for blob {path}") from None
+        body_end = nl + 1 + size
+        if size < 0 or body_end >= len(out) or out[body_end:body_end + 1] != b"\n":
+            raise _HeadReadError(f"`git cat-file --batch` output was short for blob {path}")
+        blobs[path] = out[nl + 1 : body_end]
+        pos = body_end + 1
+    if pos != len(out):
+        raise _HeadReadError("`git cat-file --batch` printed more output than requested")
+    return blobs
 
 
 def _removed_names_dangling(
@@ -1770,43 +1840,56 @@ def _removed_names_dangling(
     """Report each landed-tree `.py` outside `candidates` that imports a name a changed module drops at HEAD.
 
     Names bound at HEAD (`_module_bindings`) but absent from the landed bytes are removed; the importers are
-    found by one in-process walk of HEAD's tree (unchanged files equal HEAD). Returns a diagnostic when the
-    check could not decide (unreadable tree), else None. Spawns nothing."""
+    found by one `git grep -l` plus one `git cat-file --batch` over HEAD (unchanged files equal HEAD).
+    Returns a diagnostic when the check could not decide (a failed HEAD read), else None."""
     try:
-        head = head_blobs(worktree_root, list(candidates))
-        common = resolve_git_common_dir(Path(worktree_root)) if head else None
-    except (OSError, ValueError):
-        return None
-    removed: Dict[Tuple[str, ...], Tuple[str, Set[str]]] = {}
-    for rel, (_mode, sha) in head.items():
-        landed = landed_bindings(rel)
-        if landed is None or landed[1]:
-            continue
-        obj = read_object(common, sha)
-        if obj is None or obj[0] != "blob":
+        commit = _literal_head_commit(worktree_root)
+        if commit is None:
+            return None
+        common = resolve_git_common_dir(Path(worktree_root))
+        head = read_object(common, commit)
+        tree_line = head[1].partition(b"\n")[0] if head and head[0] == "commit" else b""
+        tree_sha = tree_line.removeprefix(b"tree ").decode("ascii", "replace")
+        if not tree_line.startswith(b"tree ") or not _COMMIT_SHA_RE.fullmatch(tree_sha):
+            raise _HeadReadError("HEAD commit has no readable tree")
+        spine = read_tree_spine(worktree_root, candidates, root_tree_sha=tree_sha)
+        if spine is None:
+            raise _HeadReadError("HEAD tree could not be enumerated")
+        removed: Dict[Tuple[str, ...], Tuple[str, Set[str]]] = {}
+        for rel in candidates:
+            parent, _, leaf = rel.rpartition("/")
+            entry = spine.get(parent, {}).get(leaf)
+            if entry is None or entry[0] in (0o40000, 0o160000):
+                continue
+            landed = landed_bindings(rel)
+            if landed is None or landed[1]:
+                continue
+            obj = read_object(common, entry[1])
+            if obj is None or obj[0] != "blob":
+                raise _HeadReadError(f"original blob could not be read: {rel}")
+            try:
+                before, _open = _module_bindings(ast.parse(obj[1]))
+            except (SyntaxError, ValueError, RecursionError):
+                continue
+            gone = before - landed[0]
+            if gone:
+                removed[_module_parts(rel)] = (rel, gone)
+        if not removed:
+            return None
+        skip = set(candidates)
+        needles = sorted({n.encode("utf-8") for _rel, names in removed.values() for n in names})
+        # Python normalizes identifiers and honors encoding cookies. Keep those
+        # sources in the candidate set even without a literal UTF-8 name match.
+        needles.extend([b"coding", *(bytes([lead]) for lead in range(0xC2, 0xF5))])
+        importers = [p for p in _head_py_matching(worktree_root, needles, commit) if p not in skip]
+        data = _read_head_blobs(worktree_root, importers, commit)
+    except (_HeadReadError, OSError, ValueError) as exc:
+        return f"import_closure_gate: HEAD could not be read ({exc}); names removed by this commit were not checked against unchanged importers"
+    for importer, source in sorted(data.items()):
+        if b"import" not in source:
             continue
         try:
-            before, _open = _module_bindings(ast.parse(obj[1]))
-        except (SyntaxError, ValueError, RecursionError):
-            continue
-        gone = before - landed[0]
-        if gone:
-            removed[_module_parts(rel)] = (rel, gone)
-    if not removed:
-        return None
-    blobs = _head_py_blobs(worktree_root)
-    if blobs is None:
-        return "import_closure_gate: HEAD's tree was unreadable; names removed by this commit were not checked against unchanged importers"
-    skip = set(candidates)
-    needles = {n.encode("utf-8") for _rel, names in removed.values() for n in names}
-    for importer, sha in sorted(blobs.items()):
-        if importer in skip:
-            continue
-        obj = read_object(common, sha)
-        if obj is None or obj[0] != "blob" or b"import" not in obj[1] or not any(n in obj[1] for n in needles):
-            continue
-        try:
-            tree = ast.parse(obj[1])
+            tree = ast.parse(source)
         except (SyntaxError, ValueError, RecursionError):
             continue
         pkg = importer.split("/")[:-1]
@@ -1842,8 +1925,8 @@ def import_closure_gate(
 
     Not covered: keyword arguments, dynamic imports, attribute access, third-party modules,
     `except ImportError`-guarded imports, importers outside the commit that import the module itself
-    (`import pkg.x`), a deleted module's importers; dynamically provided names pass. An unreadable HEAD tree
-    passes with a diagnostic.
+    (`import pkg.x`), a deleted module's importers; dynamically provided names pass. A failed HEAD read
+    (git exits non-zero, a blob is missing or short) refuses.
     """
     candidates = [p for p in gate_paths if p.endswith(".py")]
     if not candidates:
@@ -1954,8 +2037,10 @@ def import_closure_gate(
             check_from(rel, node.lineno, parts, [a.name for a in node.names])
 
     undecided = _removed_names_dangling(worktree_root, candidates, bindings_of, is_submodule, report)
+    if undecided:
+        diagnostics.append(undecided)
     if not diagnostics:
-        return GateOutcome(passed=True, skipped=False, diagnostics=[undecided] if undecided else [])
+        return GateOutcome(passed=True, skipped=False, diagnostics=[])
     return GateOutcome(passed=False, skipped=False, diagnostics=diagnostics)
 
 

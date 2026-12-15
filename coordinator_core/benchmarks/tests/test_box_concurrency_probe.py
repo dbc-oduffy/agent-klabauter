@@ -96,6 +96,13 @@ def test_suite_job_type_is_per_repo_and_collection(tmp_path: Path) -> None:
     assert probe.suite_job_type(tmp_path, "c1").startswith("suite:")
 
 
+def test_suite_job_type_matches_the_key_the_wrapper_books(tmp_path: Path) -> None:
+    from coordinator_core.testing import suite_admission
+
+    root = Path(__file__).resolve().parents[3]
+    assert probe.suite_job_type(root, "c1") == suite_admission.job_type(suite_admission.resource_key(root), "c1")
+
+
 def test_shortage_pair_seeds_a_peak_above_any_headroom(tmp_path: Path) -> None:
     from coordinator_core.group_em import job_peaks
 

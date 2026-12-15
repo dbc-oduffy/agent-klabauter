@@ -260,6 +260,19 @@ def _contract():
     return _core_module("protocol")
 
 
+def _is_em_row(row, *, legacy=True) -> bool:
+    """True for a peers row that may be listed and addressed: role "em", or (when `legacy`) a role-less row with a live EM session record.
+
+    `legacy=False` rejects only an explicit non-EM role; it is the check for rows already admitted in memory."""
+    if not isinstance(row, dict):
+        return False
+    if row.get("role") is not None:
+        return row["role"] == "em"
+    if not legacy:
+        return True
+    return bool(_sibling("unimatrix-codex-hook-sessionstart.py", "unimatrix_codex_hook_for_router").legacy_row_is_em(row))
+
+
 def _box_id_aliases(row) -> list:
     """Every `<stem>.<box alias>` that names a far mirror: the box id (`<name>.machine-a`), its `-lan` and
     `.local` forms and the host spelled in the row's box fields (`.Machine-b.local`), so each roster alias
@@ -971,6 +984,8 @@ class HeldReply(str):
 
 INFLIGHT_AGE_BOUND_S = 900  # sized above a Codex turn gap; the doctor's undrained bound reads it
 HOLD_BOUND_S = 120  # how long a held message waits before the mid-turn steer attempt
+HOOK_POLL_S = 10.0  # how often a TUI peer's held message is re-checked for a hook claim after the hold bound, until INFLIGHT_AGE_BOUND_S
+HOOK_CLAIM_POLL_S = 1.0  # how often a held message's spool row is checked for a hook claim inside the bound wait
 AGED_OUTCOME = "inflight-aged-undelivered"
 LATE_OUTCOME = "queued-late-after-timeout"
 HELD_EXPIRED_RESTART = "held-expired-router-restart"  # message_status.HELD_EXPIRED_RESTART: closes a held id whose router restarted and whose text was lost
@@ -1766,7 +1781,8 @@ def default_adapters() -> dict:
         boundary_token = m.TURN_BOUNDARY_SINK.set(peer.get("on_turn_boundary"))
         try:
             return await m.codex_turn(m.socket_path(), peer["target"], text, tui_held=bool(peer.get("tui")),
-                                      on_queued=peer.get("on_queued"), on_echoed=peer.get("on_echoed"))
+                                      on_queued=peer.get("on_queued"), on_echoed=peer.get("on_echoed"),
+                                      cwd=peer.get("cwd"))
         finally:
             m.TURN_BOUNDARY_SINK.reset(boundary_token)
             m.CLIENT_ID_SINK.reset(token)
@@ -1838,6 +1854,8 @@ class Router:
         self.refused_codex_addresses = set()
         accepted = []
         for peer in peers:
+            if not _is_em_row(peer, legacy=False):
+                continue
             if peer.get('vendor') == 'codex' and not codex_is_sendable_root(metadata.get(peer.get('target'), {})):
                 self.refused_codex_addresses.update([peer['name'], peer['target'], 'codex-' + peer['target'], *peer.get('aliases', [])])
                 continue
@@ -1901,7 +1919,86 @@ class Router:
         self.dead_holders = set()  # Codex peers whose recorded holder is gone: no face, not listed
         self.queue_full_reconciled = {}  # Codex thread -> monotonic time of its last queue-full reconcile
         self.superseded = {}  # Codex peer name -> name of the face of the same holder that replaced it
+        self.codex_recent_senders = {}  # Codex peer name -> (codexPid, codexProcStart, monotonic time of its last verified send)
         self.footer_routes = None
+
+    CODEX_RECENT_SENDER_WINDOW_S = 600
+
+    async def rebind_codex_sender(self, name, pid, proc_start) -> bool:
+        """Bind Codex peer `name` to the live process (pid, proc_start) that just sent as it; False leaves every row untouched.
+
+        invariant: the new holder is verified (alive, proc_start matches, still a Codex holder) before peers.json is
+        written, and peers.json is written before the in-memory row is refreshed, because the holder scan re-reads
+        both keys from that file on every pass."""
+        peer = self.peers.get(name)
+        if (not self.peers_file or not isinstance(peer, dict) or peer.get("vendor") != "codex"
+                or name in self.discovered or not _is_em_row(peer, legacy=False)
+                or type(pid) is not int or not proc_start):
+            return False
+        roster = _roster()
+        if not (roster.pid_alive(pid) and roster.proc_start(pid) == proc_start
+                and _liveness().codex_holder_live({**peer, "codexPid": pid, "codexProcStart": proc_start}) is True):
+            return False
+        hook = _sibling("unimatrix-codex-hook-sessionstart.py", "unimatrix_codex_hook_for_router")
+        try:
+            await asyncio.to_thread(hook.register_peer, self.peers_file, name, "codex", peer["target"], None,
+                                    {"codexPid": pid, "codexProcStart": proc_start}, role="em")
+        except (OSError, ValueError, TimeoutError) as exc:
+            self.log("REBIND-WRITE-FAILED", name, type(exc).__name__, exc)
+            return False
+        self._peer_file_snapshot, self._adopted_stamp = (None, None), None
+        await self.adopt_peers_file()
+        current = self.peers.get(name) or {}
+        if current.get("codexPid") != pid or current.get("codexProcStart") != proc_start or name in self.dead_holders:
+            return False
+        self.codex_recent_senders[name] = (pid, proc_start, time.monotonic())
+        box = self.outbox.get(name)
+        if box is not None:
+            box["p"] = current
+        self._flush_held(name)
+        self.log("REBOUND-ON-SEND", name, pid)
+        return True
+
+    async def _rebind_on_send(self, req) -> None:
+        """A send whose `as_target` is a registered Codex peer's native session id records that peer as a recent sender, re-binding its row first when its recorded holder is not the live one."""
+        # trust bound: `as_target` is caller-asserted, not authenticated; a rebind needs the session's writer lock held by
+        # a live process whose proc_start verifies, and a recent-sender credit expires after CODEX_RECENT_SENDER_WINDOW_S.
+        target = req.get("as_target")
+        if not (isinstance(target, str) and target and self.codex_locks_dir):
+            return
+        for name, peer in list(self.peers.items()):
+            if (peer.get("vendor") != "codex" or peer.get("target") != target or name in self.discovered
+                    or name in self.superseded):
+                continue
+            if name not in self.dead_holders and _liveness().codex_holder_live(peer) is True:
+                self.codex_recent_senders[name] = (peer.get("codexPid"), peer.get("codexProcStart"), time.monotonic())
+                continue
+            lock = os.path.join(self.codex_locks_dir, f"{target}.lock")
+            for pid in await asyncio.to_thread(_liveness().lock_holder_pids, lock) or []:
+                start = _roster().proc_start(pid)
+                if start and await self.rebind_codex_sender(name, pid, start):
+                    break
+
+    def _recent_sender_endpoint(self, name) -> str:
+        """The face endpoint of Codex peer `name` when it sent within CODEX_RECENT_SENDER_WINDOW_S from the holder its row still records and that holder verifies live, else "".
+
+        invariant: never resolves a name that left self.peers, is dead, discovered or superseded, or whose recorded holder differs from the verified sender."""
+        record, peer = self.codex_recent_senders.get(name), self.peers.get(name)
+        if (record is None or not isinstance(peer, dict) or peer.get("vendor") != "codex" or name in self.discovered
+                or name in self.superseded or name in self.dead_holders or not _is_em_row(peer, legacy=False)):
+            return ""
+        pid, start, at = record
+        if time.monotonic() - at > self.CODEX_RECENT_SENDER_WINDOW_S:
+            self.codex_recent_senders.pop(name, None)
+            return ""
+        if ((peer.get("codexPid"), peer.get("codexProcStart")) != (pid, start)
+                or _liveness().codex_holder_live(peer) is not True):
+            return ""
+        face = self.faces.get(name)
+        if face is not None and face.poll() is not None:
+            return ""
+        self.last_resolved_row, self.last_resolved_far = (name, _contract().local_box()), False
+        return self.endpoint_of(name)
 
     def peer_stale(self, name) -> bool:
         """True for a Codex peer without a live attached holder: dead (False) or unrecorded (None).
@@ -2052,7 +2149,8 @@ class Router:
                     else:
                         peer.pop(key, None)
         holders = _liveness().codex_holders_live({name: row for name, row in self.peers.items()
-                                                  if row.get("vendor") == "codex" and name not in self.discovered})
+                                                  if row.get("vendor") == "codex" and name not in self.discovered
+                                                  and _is_em_row(row, legacy=False)})
         for name, peer in list(self.peers.items()):
             if peer.get("vendor") == "agy" and self.legs_dir and name not in self.discovered:
                 if leg_target_live(self.legs_dir, peer.get("target")):
@@ -2070,7 +2168,7 @@ class Router:
                 self.log("leg-gone", name)
                 await self.start_pending_leg(name, peer)
                 continue
-            if peer.get("vendor") != "codex" or name in self.discovered:
+            if peer.get("vendor") != "codex" or name in self.discovered or not _is_em_row(peer, legacy=False):
                 continue
             live = holders[name]
             if name in self.superseded:
@@ -2521,7 +2619,7 @@ class Router:
         if rows is None or stamp == self._adopted_stamp:
             return
         self._adopted_stamp = stamp
-        rows = [r for r in rows if r.get("vendor") == "codex"]
+        rows = [r for r in rows if r.get("vendor") == "codex" and _is_em_row(r)]
         if not rows:
             return
         metadata = await asyncio.to_thread(codex_thread_metadata, self.codex_home, [r["target"] for r in rows])
@@ -3287,7 +3385,8 @@ class Router:
                     failed = {rec["box"] for rec in failures}
                     stems = [n for n in stems if "." not in n or _contract().box_id(n.partition(".")[2]) not in failed]
                 if failures and "." not in to:
-                    resp = {**resp, "error": str(resp.get("error") or f"no session is registered under the name {to!r}")
+                    resp = {**resp, "error": str(resp.get("error") or
+                                                 f"no session is registered under the name {to!r}{addressing.did_you_mean(to, names)}")
                             + "".join(f"; roster failed for {r['box']} (verb={r.get('verb') or 'roster'} rc={r.get('rc')})"
                                       for r in failures)}
                 return {**resp, "same_stem": stems}
@@ -3467,6 +3566,10 @@ class Router:
                                       for n, p in listed.items() if p.get("vendor") == "codex"}}
         if op == "send":
             peer, text = req.get("to"), req.get("text")
+            try:
+                await self._rebind_on_send(req)
+            except Exception as exc:  # noqa: BLE001 - a rebind fault never blocks the send
+                self.log("REBIND-ON-SEND-FAILED", type(exc).__name__, exc)
             by_target = {}
             for name, peer_row in self.peers.items():
                 target = peer_row.get("target")
@@ -3666,15 +3769,16 @@ class Router:
             return {"ok": True, "pid": os.getpid(), "stopping": True}
         return {"ok": False, "error": "unknown op"}
 
-    def pick_peer(self, address):
+    def pick_peer(self, address) -> "str | None":
         """Project safe legacy aliases and the native target onto one peer, never retarget."""
         if not isinstance(address, str):
             return None
         if address in self.refused_codex_addresses:
             raise ValueError('Codex target is not an independently sendable root')
-        matches = [name for name, peer in self.peers.items() if address == name
-                   or address == peer.get('target') or address in peer.get('aliases', [])
-                   or (peer.get('vendor') == 'codex' and address == 'codex-' + peer.get('target', ''))]
+        matches = [name for name, peer in self.peers.items()
+                   if (name in self.discovered or _is_em_row(peer, legacy=False))
+                   and (address == name or address == peer.get('target') or address in peer.get('aliases', [])
+                        or (peer.get('vendor') == 'codex' and address == 'codex-' + peer.get('target', '')))]
         owners = {(self.peers[name]['vendor'], self.peers[name]['target']) for name in matches}
         if len(owners) > 1:
             raise ValueError(f'peer alias conflict for {address!r}')
@@ -3690,13 +3794,14 @@ class Router:
         Codex holder (None) is unknown, not dead, and keeps its row.
         """
         ready = {}
-        codex = {n: p for n, p in self.peers.items() if p.get("vendor") == "codex" and n not in self.dead_holders}
+        codex = {n: p for n, p in self.peers.items() if p.get("vendor") == "codex" and n not in self.dead_holders
+                 and (n in self.discovered or _is_em_row(p, legacy=False))}
         metadata = codex_thread_metadata(self.codex_home, [p["target"] for p in codex.values()]) if codex else {}
         roots = {n: p for n, p in codex.items() if codex_is_sendable_root(metadata.get(p["target"], {}))}
         holders = _liveness().codex_holders_live(roots)
         orphaned = self._orphaned_agy_targets() if any(p.get('vendor') == 'agy' for p in self.peers.values()) else set()
         for name, p in self.peers.items():
-            if name in self.dead_holders:
+            if name in self.dead_holders or (name not in self.discovered and not _is_em_row(p, legacy=False)):
                 continue
             ok = p.get('vendor') != 'codex' or (name in holders and holders[name] is not False)
             if p.get("vendor") == "agy" and os.name != "nt":
@@ -3856,9 +3961,9 @@ class Router:
     async def _steer_msg(self, peer, p, msg) -> bool:
         """Append `msg` to the peer's running Codex turn; True when it landed (STEERED logged), never raises.
 
-        Skipped for a TUI-held thread and when no steer adapter is wired."""
+        Skipped when no steer adapter is wired; a thread the app-server does not run refuses it (None)."""
         steer = self.adapters.get("codex_steer")
-        if steer is None or p.get("tui"):
+        if steer is None:
             return False
         try:
             turn_id = await steer(p, self._coalesce([msg]))
@@ -3883,16 +3988,39 @@ class Router:
 
         invariant: the message leaves box["held"] before the steer await and returns only on a refusal, so a
         concurrent _on_echo -> _flush_held can never coalesce a message that was also steered."""
-        try:
-            await asyncio.wait_for(msg["flushed"].wait(), max(0.0, msg["deliver_by"] - time.time()))
-            return
-        except asyncio.TimeoutError:
-            pass
-        box = self.outbox.get(peer)
-        if box is None or msg not in box["held"]:
-            return
+        while True:
+            remaining = msg["deliver_by"] - time.time()
+            try:
+                await asyncio.wait_for(msg["flushed"].wait(), max(0.0, min(remaining, HOOK_CLAIM_POLL_S)))
+                return
+            except asyncio.TimeoutError:
+                pass
+            box = self.outbox.get(peer)
+            if box is None or msg not in box["held"]:
+                return
+            self._take_hooked(peer, box)
+            if msg not in box["held"]:
+                return
+            if remaining <= HOOK_CLAIM_POLL_S:
+                break
+        while (box.get("p") or {}).get("tui") and time.time() - msg["received"] < INFLIGHT_AGE_BOUND_S:
+            if self._peer_idle(box):
+                break
+            try:
+                await asyncio.wait_for(msg["flushed"].wait(), HOOK_POLL_S)
+                return
+            except asyncio.TimeoutError:
+                pass
+            box = self.outbox.get(peer)
+            if box is None or msg not in box["held"]:
+                return
+            self._take_hooked(peer, box)
+            if msg not in box["held"]:
+                return
         if self._peer_idle(box):
             self._flush_held(peer, at_boundary=True)
+            return
+        if (box.get("p") or {}).get("tui") and time.time() - msg["received"] < INFLIGHT_AGE_BOUND_S:
             return
         box["held"].remove(msg)
         steered = False
@@ -3910,9 +4038,7 @@ class Router:
         stuck = box["inflight"]
         if stuck is not None and not stuck["echoed"]:
             if time.time() - stuck["received"] < INFLIGHT_AGE_BOUND_S:
-                msg["deliver_by"] = stuck["received"] + INFLIGHT_AGE_BOUND_S
-                self._schedule_bound_check(peer, msg)
-                return
+                return  # the stuck item's age watch ages it out and flushes what is held
             self._age_out(peer, box, stuck)
         self._flush_held(peer)
 
@@ -3927,6 +4053,8 @@ class Router:
         box["outcomes"] = dict(list(box["outcomes"].items())[-BOX_HISTORY_BOUND:])
         self._journal_codex(peer, ids, "held", {i: {"outcome": AGED_OUTCOME} for i in ids})
         self._record_undelivered(peer, item["msgs"], AGED_OUTCOME)
+        for i in ids:
+            self._held_spool_path(i).unlink(missing_ok=True)
         if time.time() - box.get("aged_while_sending_at", 0.0) > INFLIGHT_AGE_BOUND_S:
             box.pop("aged_while_sending", None)
         sent = box.get("last_send_at")
@@ -4029,6 +4157,9 @@ class Router:
         if box is None or item["echoed"]:
             return
         item["echoed"] = True
+        age_task = item.pop("age_task", None)
+        if age_task is not None:
+            age_task.cancel()
         now = time.time()
         ids = [m["id"] for m in item["msgs"]]
         aged = self._reconcile_late(peer, box, item, now)
@@ -4069,6 +4200,24 @@ class Router:
                  f"latency_s={max(now - m['received'] for m in late):.1f}")
         return {i: {"outcome": LATE_OUTCOME, "late_latency_s": lat[i]} for i in ids}
 
+    def _take_hooked(self, peer, box) -> bool:
+        """Drop from box["held"] every message the peer's PostToolUse hook claimed (spool row renamed `.hooked`) and journal `delivered-hook` for it; True when any was.
+
+        invariant: a hooked message reached the model, so it never gets a later queue/add."""
+        hooked = [m for m in box["held"] if self._held_spool_path(m["id"]).with_suffix(".hooked").exists()]
+        if not hooked:
+            return False
+        box["held"] = [m for m in box["held"] if m not in hooked]
+        ids = [m["id"] for m in hooked]
+        for m in hooked:
+            if "flushed" in m:
+                m["flushed"].set()
+            self._held_spool_path(m["id"]).with_suffix(".hooked").unlink(missing_ok=True)
+            self.log("INJECTED", peer, m["id"], "via=hook-drain", f"latency_s={time.time() - m['received']:.1f}")
+        box["outcomes"] = {**box.get("outcomes", {}), **{i: "delivered-hook" for i in ids}}
+        self._journal_codex(peer, ids, "delivered-hook")
+        return True
+
     @staticmethod
     def _tail_lines(path, limit=HELD_BACKLOG_TAIL_BYTES) -> list:
         """The lines of the last `limit` bytes of `path` (the first, possibly partial, line dropped when the file is longer); raises OSError when unreadable."""
@@ -4087,7 +4236,9 @@ class Router:
         try:
             path = self._held_spool_path(msg["id"])
             path.parent.mkdir(parents=True, exist_ok=True)
-            _roster().write_json_atomic(path, {k: msg[k] for k in ("id", "sender", "received", "text")})
+            row = {"peer": peer, "thread_id": (self.peers.get(peer) or {}).get("target"),
+                   **{k: msg[k] for k in ("id", "sender", "received", "text")}}
+            _roster().write_json_atomic(path, row)
             files = sorted(path.parent.glob("*.json"), key=lambda p: p.stat().st_mtime)
             for stale in files[:max(0, len(files) - UNDELIVERED_BOUND * 8)]:
                 stale.unlink(missing_ok=True)
@@ -4194,6 +4345,9 @@ class Router:
         box = self.outbox.get(peer)
         if box is None or not box["held"]:
             return
+        self._take_hooked(peer, box)
+        if not box["held"]:
+            return
         stuck = box["inflight"]
         if stuck is not None:
             if not at_boundary or stuck["echoed"]:
@@ -4204,13 +4358,21 @@ class Router:
         for m in msgs:
             if "flushed" in m:
                 m["flushed"].set()
+            self._held_spool_path(m["id"]).unlink(missing_ok=True)
         now = time.time()
         item = {"msgs": msgs, "text": self._coalesce(msgs), "echoed": False, "started": now, "received": now}
         box["inflight"] = item
-        for coro in (self._flush_task(peer, item), self._age_watch(peer, item)):
-            task = asyncio.get_running_loop().create_task(coro)
-            self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
+        task = asyncio.get_running_loop().create_task(self._flush_task(peer, item))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        self._start_age_watch(peer, item)
+
+    def _start_age_watch(self, peer, item) -> None:
+        """Track `item`'s age watch as item["age_task"]; `_on_echo` cancels it."""
+        task = asyncio.get_running_loop().create_task(self._age_watch(peer, item))
+        item["age_task"] = task
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
 
     async def _flush_task(self, peer, item) -> None:
         ids = ",".join(m["id"] for m in item["msgs"])
@@ -4325,10 +4487,13 @@ class Router:
                     box = self.outbox.setdefault(peer, {"inflight": None, "held": [], "failed": [], "p": p})
                     box["p"] = p
                     await self._journal_codex_wait(peer, [msg_id], "enqueued")
+                    steerable = box["inflight"] is not None or p.get("tui")
+                    if steerable and await self._steer_msg(peer, p, msg):
+                        await self._journal_codex_wait(peer, [msg_id], "injected")
+                        return {"injected": True, "steered": True, "msg_id": msg_id}
                     if box["inflight"] is not None:
-                        if await self._steer_msg(peer, p, msg):
-                            await self._journal_codex_wait(peer, [msg_id], "injected")
-                            return {"injected": True, "steered": True, "msg_id": msg_id}
+                        # trap: a held message is also spooled, so a TUI thread's next PostToolUse hook claims it
+                        # before the bound check queues it (_take_hooked).
                         msg["deliver_by"] = msg["received"] + min(HOLD_BOUND_S, INFLIGHT_AGE_BOUND_S)
                         msg["flushed"] = asyncio.Event()
                         box["held"].append(msg)
@@ -4346,6 +4511,7 @@ class Router:
                     item = {"msgs": [msg], "text": text, "echoed": False, "started": time.time(),
                             "received": msg["received"]}
                     box["inflight"] = item
+                    self._start_age_watch(peer, item)
                     if on_reply is None:
                         return await self._run_codex_item(peer, item, on_queued=release)
                     reply = await self._run_detached(peer, item, release, on_reply, addressed)
@@ -5124,7 +5290,7 @@ class Router:
             reason = self.last_refusal or "no live session"
             self.log("RELAY-REFUSED", name, reason)
             error = (f"no unique live session named {name}: {reason}" if self.last_refusal
-                     else f"no session is registered under the name {name}")
+                     else f"no session is registered under the name {name}{self._did_you_mean(name, self._session_rows())}")
             return {"ok": False, "error": error, "recorded": True}
         row = self.last_resolved_row or (name, "")
         self.log("RELAY-TARGET", name, "->", row[0], row[1])
@@ -5195,11 +5361,21 @@ class Router:
             return ""
         return self.resolve_sender(source, rows=pinned)
 
+    def _did_you_mean(self, name, rows) -> str:
+        """`; did you mean <registered name>` when `name` is a near-miss of exactly one registered session name, else ''."""
+        if not isinstance(name, str) or not name:
+            return ""
+        try:
+            return _core_module("addressing").did_you_mean(name, [r.get("name") for r in rows])
+        except Exception as exc:  # noqa: BLE001 - a hint never turns a miss into a fault
+            self.log("NEAR-MISS-FAILED", name, type(exc).__name__, exc)
+            return ""
+
     def resolve_send_target(self, name, *, rows=None) -> dict:
         """{"ok": True, "endpoint", "name", "box"} when `name` is a session the roster listing shows, else
         {"ok": False, "error"} naming it. A ghost or unknown name never reaches a bridge."""
         rows = self._session_rows() if rows is None else self._minted_rows(rows)
-        endpoint = self.resolve_sender(name, rows=rows) if isinstance(name, str) and name else ""
+        endpoint = self._resolve_addressed(name, rows) if isinstance(name, str) and name else ""
         if not endpoint:
             endpoint = self._released_origin_endpoint(name, rows=rows)
         if endpoint:
@@ -5212,13 +5388,49 @@ class Router:
             if ambiguous:
                 self.last_resolved_far, self.last_resolved_row = False, None
                 return {"ok": False, "error": ambiguous}
+        if not endpoint and not self.last_refusal and isinstance(name, str):
+            endpoint = self._recent_sender_endpoint(name)
         if not endpoint:
             self.last_resolved_far, self.last_resolved_row = False, None
             if self.last_refusal:
                 return {"ok": False, "error": f"no unique live session named {name}" + self._refusal_suffix()}
-            return {"ok": False, "error": f"no session is registered under the name {name}", "miss": True}
+            return {"ok": False, "error": f"no session is registered under the name {name}{self._did_you_mean(name, rows)}",
+                    "miss": True}
         row = self.last_resolved_row or (name, "")
         return {"ok": True, "endpoint": endpoint, "name": row[0], "box": row[1]}
+
+    SID_ADDRESS_PREFIX = "sid:"
+
+    def _resolve_addressed(self, name, rows) -> str:
+        """The endpoint `name` addresses: a plain name, `sid:<session id>` (what `--sid` sends), or the `<name>@<endpoint>` form an ambiguity error lists.
+
+        A pinned form narrows `rows` to one session id or one endpoint before the ordinary name resolution runs, so it
+        selects among live carriers and never reaches a row the plain name would refuse. Several distinct endpoints
+        under one `sid:` leave `last_refusal` set and return ''."""
+        pinned, names = None, [name]
+        if name.startswith(self.SID_ADDRESS_PREFIX):
+            sid = name[len(self.SID_ADDRESS_PREFIX):]
+            pinned = [r for r in rows if sid and sid in (r.get("sessionId"), r.get("target"))]
+            names = list(dict.fromkeys(r["name"] for r in pinned if isinstance(r.get("name"), str)))
+        elif "@" in name:
+            left, _, endpoint = name.rpartition("@")
+            pinned = [r for r in rows if left and r.get("messagingSocketPath") == endpoint]
+            names = [left]
+        if pinned is None:
+            return self.resolve_sender(name, rows=rows)
+        hits = {}
+        for candidate in names:
+            endpoint = self.resolve_sender(candidate, rows=pinned)
+            if endpoint:
+                hits.setdefault(endpoint, candidate)
+        if len(hits) > 1:
+            self.last_refusal = f"ambiguous: {len(hits)} live sessions carry {name}: " + ", ".join(sorted(hits))
+            return ""
+        if hits:
+            endpoint, candidate = next(iter(hits.items()))
+            return self.resolve_sender(candidate, rows=pinned)
+        self.last_refusal = ""
+        return ""
 
     SELF_NAME_PREFIX_MIN = 8
 
@@ -6128,7 +6340,7 @@ def cmd_serve(argv) -> int:
     peers_file = a.peers or default_peers_file()
     try:
         unsupported = []
-        peers = _contract().load_peers(peers_file, unsupported=unsupported)
+        peers = [p for p in _contract().load_peers(peers_file, unsupported=unsupported) if _is_em_row(p)]
         for reason in unsupported:
             print(reason, file=sys.stderr)
     except FileNotFoundError:

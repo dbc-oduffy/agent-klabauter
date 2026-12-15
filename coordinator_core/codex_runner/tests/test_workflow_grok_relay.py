@@ -182,7 +182,8 @@ def test_relay_child_gets_only_the_coordinator_invoke_allow_rule(tmp_path: Path,
     assert _run(tmp_path, "coordinator:op-relay") == {"a": 1}
     argv = seen[0]
     assert _allows(argv) == _invoke_allow()
-    assert not {"--always-approve", "--dangerously-skip-permissions", "--yolo"} & set(argv)
+    assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
+    assert not {"--dangerously-skip-permissions", "--yolo"} & set(argv)
 
 
 def _invoke_allow() -> list:
@@ -211,7 +212,8 @@ def test_commit_stage_child_gets_only_the_coordinator_invoke_allow_rule(tmp_path
     argv = seen[0]
     assert any(_rule_matches(rule, "coordinator-invoke dispatch.land_run --params-file p.json") for rule in _allows(argv))
     assert _allows(argv) == _invoke_allow()
-    assert not {"--always-approve", "--dangerously-skip-permissions", "--yolo"} & set(argv)
+    assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions" and "acceptEdits" not in argv
+    assert not {"--dangerously-skip-permissions", "--yolo"} & set(argv)
 
 
 def test_the_rule_admits_the_bare_command_the_commit_prompt_emits_and_nothing_wider() -> None:
@@ -354,12 +356,26 @@ def test_headless_grok_stage_may_call_example_retrieval_repo_tools(tmp_path: Pat
     assert "MCPTool(example_retrieval_repo__*)" in _allows(seen[0])
 
 
+def test_general_grok_stage_pre_approves_project_engine_examples_by_the_example_retrieval_repo_glob(tmp_path: Path, stub) -> None:
+    import fnmatch
+
+    seen, box = stub
+    box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
+    assert _run(tmp_path, "coordinator:executor") == {"a": 1}
+    argv = seen[0]
+    assert argv[argv.index("--permission-mode") + 1] == "bypassPermissions"
+    mcp_rules = [r for r in _allows(argv) if r.startswith("MCPTool(") and r.endswith(")")]
+    tool = "example_retrieval_repo__project_engine_examples"
+    assert any(fnmatch.fnmatchcase(tool, r[len("MCPTool("):-1]) for r in mcp_rules)
+    assert not any("example_retrieval_repo" in r for r in mcp_rules)
+
+
 def test_headless_grok_code_stage_pre_approves_the_shell_tool_it_is_told_to_call(tmp_path: Path, stub) -> None:
     seen, box = stub
     box.update(STUB_ENVELOPE=json.dumps({"text": '{"a": 1}', "stopReason": "end_turn"}))
     assert _run(tmp_path, "coordinator:executor") == {"a": 1}
     assert {"Bash", "MCPTool(example_retrieval_repo__*)"} <= set(_allows(seen[0]))
-    assert "--always-approve" not in seen[0]
+    assert seen[0][seen[0].index("--permission-mode") + 1] == "bypassPermissions"
     prompt = (tmp_path / "art" / "prompt.txt").read_text(encoding="utf-8")
     assert "run_terminal_command for commands" in prompt
     assert "The working directory is already the repo. Never run cd or pushd, even where the task text says to." in prompt

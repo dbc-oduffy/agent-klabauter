@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_gate, deferred_emit_script, minted_run, run_token
+from coordinator_core.ops.dispatch_emit import ask_gate, minted_run, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX
-from coordinator_core.ops.dispatch_emit.tests._receipt_check_fake import with_receipt
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put as _put_sizing, repo  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_deferred_twin_reader_never_nests_incident import (
-    _node, _put, _reader_holding_script,
+    _put, _reader_holding_script,
 )
 from coordinator_core.ops.dispatch_emit.tests.test_refire_ledger_halted_sizing_resumes import _git
 
@@ -36,13 +35,6 @@ def _start_relay(root) -> dict:
     reply = minted_run._handler({"run_id": RUN, "action": "start"}, root)
     assert reply["ok"] is True, reply
     return {k: reply[k] for k in ("ok", "fire_args") if reply.get(k) is not None}
-
-
-def _handoff(root, tmp_path, start_relay: dict) -> dict:
-    script = deferred_emit_script.write_deferred_script(root, {"ask": "build the thing", "preminted_run_id": RUN})
-    stale = {"repoRoot": root.as_posix(), "runToken": "0" * 32}
-    emit = with_receipt({"path": (root / RUN_REL).as_posix(), "run_id": RUN, "fire_args": stale})
-    return _node(script, tmp_path, {"agentReplies": {"deferred-emit": emit, "handoff-start": start_relay}})
 
 
 def _fire(root, fire_args: dict) -> dict:

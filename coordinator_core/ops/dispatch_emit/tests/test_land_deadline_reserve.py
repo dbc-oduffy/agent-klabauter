@@ -258,27 +258,23 @@ def test_ledger_gate_credits_prior_passes_before_flagging_dirt(tmp_path: Path, m
     assert prior_calls == [1]
 
 
-def test_a_land_whose_own_cpu_fits_completes_under_peer_contention(monkeypatch: pytest.MonkeyPatch) -> None:
-    import threading
-    import time
+def test_a_land_whose_own_cpu_fits_completes_under_peer_contention(clock, cpu) -> None:
+    started_at = clock.now
+    reverify_reserve = land_deadline.REVERIFY_RESERVE_SECS
+    sibling_leg = "peer_hunk_gate.sibling_spine"
 
-    monkeypatch.setattr(land_deadline, "LAND_BUDGET_SECS", 0.2)
-    stop = threading.Event()
+    with land_deadline.scope():
+        land_deadline.check("land_run.integrity")
+        cpu.now += BUDGET / 2
+        clock.now = started_at + BUDGET + (RESERVE - reverify_reserve) / 2
+        land_deadline.check(sibling_leg)
 
-    def spin() -> None:
-        while not stop.is_set():
-            sum(range(2000))
+        clock.now = started_at + BUDGET + RESERVE - reverify_reserve / 2
+        with pytest.raises(land_deadline.LandDeadlineExceeded) as exc:
+            land_deadline.check(sibling_leg)
+        assert exc.value.bound_by == land_deadline.BOUND_BUDGET
 
-    peers = [threading.Thread(target=spin, daemon=True) for _ in range(3)]
-    for peer in peers:
-        peer.start()
-    try:
-        with land_deadline.scope():
-            land_deadline.check("land_run.integrity")
-            time.sleep(0.5)
-            land_deadline.check("peer_hunk_gate.sibling_spine")
-            land_deadline.check("land_run.commit")
-    finally:
-        stop.set()
-        for peer in peers:
-            peer.join()
+        with land_deadline.step(land_deadline.REVERIFY_LEG):
+            land_deadline.check("clean_overlay_verify.check_verdict")
+        land_deadline.check(sibling_leg)
+        land_deadline.check("land_run.commit")

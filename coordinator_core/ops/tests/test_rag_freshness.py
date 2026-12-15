@@ -95,27 +95,23 @@ def _fixture():
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-_spawn_cores: list = []
+_admit_extra_kwargs: list = []
 
 
 def _fake_capacity(monkeypatch, events, admitted=True):
     from coordinator_core.bash_guards import _heavy_command_class as cap
 
-    _spawn_cores.clear()
+    _admit_extra_kwargs.clear()
 
     monkeypatch.setattr(cap, "_load_box_memory_host", lambda: "host")
 
     def admit(key, peak, host=None, register_pid=None, **kw):
         events.append(("admit", key))
-        _spawn_cores.append(("admit", key, kw.get("cores", 1)))
+        _admit_extra_kwargs.append(kw)
         return cap.SpawnAdmission(admitted, "held" if not admitted else "ok", key, peak)
 
     monkeypatch.setattr(cap, "admit_before_spawn", admit)
-    monkeypatch.setattr(
-        cap,
-        "register_spawn",
-        lambda key, peak, pid, host=None, cores_=1: (events.append(("register", key)), _spawn_cores.append(("register", key, cores_))),
-    )
+    monkeypatch.setattr(cap, "register_spawn", lambda key, peak, pid, host=None: events.append(("register", key)))
     monkeypatch.setattr(cap, "release_spawn", lambda key, pid, host=None: events.append(("release", key)))
 
 
@@ -370,7 +366,7 @@ def test_verdict_spawn_is_admitted_closed_argv_detached(monkeypatch, tmp_path):
     rf.default_verdict_spawn_fn(rf._worker_argv(str(tmp_path)), str(tmp_path))
     assert [e[0] for e in events] == ["admit", "popen", "register", "release"]
     assert events[0][1] == rf.VERDICT_ADMISSION_KEY
-    assert _spawn_cores == [("admit", rf.VERDICT_ADMISSION_KEY, rf.VERDICT_CORES), ("register", rf.VERDICT_ADMISSION_KEY, rf.VERDICT_CORES)]
+    assert _admit_extra_kwargs == [{}]
     assert isinstance(seen["argv"], list) and not seen.get("shell")
     assert seen["stdin"] is subprocess.DEVNULL and seen["cwd"] == str(tmp_path)
     assert all(seen[k] == v for k, v in rf.detach_kwargs().items())
@@ -382,8 +378,7 @@ def test_remedy_spawn_is_admitted_and_held_admission_never_spawns(monkeypatch, t
     _popen(monkeypatch, events, seen)
     rf.default_spawn_fn(["a", "b"], str(tmp_path))
     assert events[0] == ("admit", rf.REMEDY_ADMISSION_KEY) and seen["argv"] == ["a", "b"]
-    assert _spawn_cores == [("admit", rf.REMEDY_ADMISSION_KEY, rf.REMEDY_CORES), ("register", rf.REMEDY_ADMISSION_KEY, rf.REMEDY_CORES)]
-    assert rf.REMEDY_CORES > 1
+    assert _admit_extra_kwargs == [{}]
     held, popens = [], []
     _fake_capacity(monkeypatch, held, admitted=False)
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: popens.append(a))
@@ -404,7 +399,7 @@ def test_spawn_with_owner_set_records_one_ledger_entry_and_registers_child_pid(m
     _fake_capacity(monkeypatch, events)
     from coordinator_core.bash_guards import _heavy_command_class as cap
 
-    monkeypatch.setattr(cap, "register_spawn", lambda key, peak, pid, host=None, cores_=1: registered.append(pid))
+    monkeypatch.setattr(cap, "register_spawn", lambda key, peak, pid, host=None: registered.append(pid))
     _popen(monkeypatch, events, seen)
     rf.default_spawn_fn(["a", "b"], str(tmp_path))
     entries = engine_children._read_entries(engine_children.ledger_path("777:1.0"))

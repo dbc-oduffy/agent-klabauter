@@ -647,7 +647,7 @@ def _fire(repo) -> dict:
     from coordinator_core.ops.dispatch_emit import ask_gate
 
     _put(repo, tshirt="S", route="spec-dispatch")
-    return ask_gate._handler({"sizing_path": REL, "run_id": _UP_RUN}, repo)
+    return ask_gate._handler({"sizing_path": REL, "run_id": _UP_RUN, "writes": ["o1"]}, repo)
 
 
 def _base(repo: Path) -> Path:
@@ -674,7 +674,9 @@ def _land_ref_refusal(out: dict) -> str:
 @pytest.mark.cadence
 def test_fire_refuses_a_land_ref_behind_its_upstream_with_unique_commits_naming_the_counts(repo) -> None:
     ub, origin = _upstream_world(repo)
-    ub.commit(repo, "local-1")
+    (repo / "o1").write_text("local clash\n", encoding="utf-8", newline="\n")
+    ub.git(repo, "add", "o1")
+    ub.git(repo, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "local-1")
     ub.origin_advances(repo, origin, _base(repo), "o1")
     ub.origin_advances(repo, origin, _base(repo), "o2")
     head = ub.git(repo, "rev-parse", "HEAD")

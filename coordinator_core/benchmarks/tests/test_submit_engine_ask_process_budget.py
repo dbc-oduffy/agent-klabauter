@@ -29,7 +29,7 @@ def test_report_carries_process_ms_spawns_and_phase_split(report) -> None:
         assert key in sizing
     assert "emit" in sizing["phases_ms"]
     assert sizing["warm_process_ms"] >= 0.0
-    assert "premint" in report["ask"]["phases_ms"]
+    assert "premint" not in report["ask"]["phases_ms"] and "emit" in report["ask"]["phases_ms"]
 
 
 def test_cold_call_splits_into_legs_and_names_the_largest(report) -> None:
@@ -49,20 +49,15 @@ def test_asks_flag_reports_process_ms_spawns_and_counted_durable_writes() -> Non
     assert "asks:3" not in B.SHAPES
 
 
-#: Raw-ask premint leg's spawn ceiling: baseline.json (docs/research/emit-outran-hook-budget/2026-11-12-emit-budget/outputs/baseline.json), `ask` shape, spawns 0.
-RAW_ASK_SPAWN_CEILING = 0
-
-
-def test_raw_ask_premint_leg_is_premint_deferred_under_the_bar_and_the_spawn_ceiling(tmp_path: Path) -> None:
+def test_raw_ask_emits_in_the_em_process_and_reports_the_synchronous_envelope(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     B.build_fixture(repo)
     with fixture_settings_home(tmp_path):
-        res = B.measure_shape(repo, "ask", runs=3)
+        res = B.measure_shape(repo, "ask", runs=1)
     assert res["decision"] == "allow", res["reason"]
-    assert res["envelope"] == B.ENVELOPE_PREMINT_DEFERRED, res["reason"]
-    assert res["warm_process_ms"] < B.BAR_MS
-    assert res["spawns"] <= RAW_ASK_SPAWN_CEILING
+    assert res["envelope"] == B.ENVELOPE_SYNCHRONOUS, res["reason"]
+    assert "emit" in res["phases_ms"] and "premint" not in res["phases_ms"]
 
 
 def test_named_resume_ask_shape_is_an_ask_form_submit_naming_the_seeded_halted_run(tmp_path: Path) -> None:

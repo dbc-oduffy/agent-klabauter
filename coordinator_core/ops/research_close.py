@@ -1235,7 +1235,7 @@ def _verify_answer(body: str, headings: tuple[str, ...], cited_paths: set[str]) 
         answer = [line if not line.startswith(("#", ">", "Evidence:")) else "" for line in lines]
         if heading not in block_answers and not _answer_has_text(parser, answer):
             raise ResearchEvidenceRefused("missing_output")
-        if not citations or not set(citations) <= cited_paths:
+        if not citations or not all(c in cited_paths or layout.child_for(c) in cited_paths for c in citations):
             raise ResearchEvidenceRefused("missing_citation")
 
 

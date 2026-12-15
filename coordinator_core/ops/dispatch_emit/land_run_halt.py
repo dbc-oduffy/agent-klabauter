@@ -195,20 +195,130 @@ def missing_code_writes(root: Path, sha: str, writes: Sequence[str]) -> list:
 
 def not_landed_reply(root: Path, reply: dict, writes: Optional[Sequence[str]]) -> dict:
     """``reply`` unchanged unless it reports a commit while a declared code write of the run is absent
-    from the landed tree; then ``ok``/``landed`` false with ``missing_code_writes`` and an ``error``
-    naming them, ``already_landed`` dropped. The commit itself stands: the records are in."""
+    from the landed tree; then ``committed`` false and ``sha`` None, ``ok``/``landed`` false, the records
+    commit under ``halt_commit``, ``missing_code_writes`` and an ``error`` naming them, ``already_landed``
+    dropped."""
     sha = reply.get("sha")
     if not writes or not reply.get("committed") or not isinstance(sha, str):
         return reply
     missing = missing_code_writes(root, sha, writes)
     if not missing:
         return reply
-    out = {k: v for k, v in reply.items() if k != ALREADY_LANDED_KEY}
+    out = {k: v for k, v in reply.items() if k not in (ALREADY_LANDED_KEY, "committed", "sha")}
     names = ", ".join(missing)
     return {
-        **out, "ok": False, "landed": False, "missing_code_writes": missing,
+        **out, "committed": False, "sha": None, "ok": False, "landed": False, "committed_product": False,
+        "halt_commit": {"committed": True, "sha": sha, "paths": list(reply.get("paths") or [])},
+        "missing_code_writes": missing,
         "error": f"not landed: the halt commit {sha[:10]} holds the run's records only; declared code write(s) "
                  f"absent from its tree: {names}",
+    }
+
+
+#: The one existing call that lands a halted run's code writes once its ledger is met.
+RESEND_LANDS_CALL = (
+    "re-send dispatch.land_run with the run's run_id, run_token and script_path and a ledger_verdict "
+    "whose every row is met"
+)
+
+
+def ledger_met(verdict: object) -> bool:
+    """True when ``verdict`` lists at least one item and every item reads ``met``."""
+    items = verdict.get("items") if isinstance(verdict, dict) else None
+    return isinstance(items, list) and bool(items) and all(
+        isinstance(i, dict) and i.get("status") == "met" for i in items
+    )
+
+
+def _only_stale_unmet(verdict: object) -> bool:
+    """True when `verdict` has at least one item not met and every such item's reason starts with
+    `STALE_TESTS_REASON` (mirrors `land_run._only_stale_tests`)."""
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_TESTS_REASON
+
+    items = verdict.get("items") if isinstance(verdict, dict) else None
+    unmet = [i for i in items if not (isinstance(i, dict) and i.get("status") == "met")] if isinstance(items, list) else []
+    return bool(unmet) and all(
+        isinstance(i, dict) and str(i.get("reason") or "").startswith(STALE_TESTS_REASON) for i in unmet
+    )
+
+
+def _stale_tests_note(worktree_root: Path, run_id: str, missing: Sequence[str]) -> Optional[str]:
+    """None when the run's scoped tests are fresh or re-run green for `missing` (the writes may land);
+    else why they are not. A test record newer than the writes already on record counts as the fresh one."""
+    from coordinator_core.ops.dispatch_emit import ledger_stale_rerun, ledger_test_freshness
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        if ledger_test_freshness.stale_tests_refusal(worktree_root, list(missing), {}, run_id) is None:
+            return None
+        with land_deadline.excepted():
+            rerun = ledger_stale_rerun.rerun_stale_tests(worktree_root, record_dir(worktree_root, run_id), run_id, list(missing))
+    except Exception as exc:  # noqa: BLE001 -- tests that cannot be measured are not green
+        return f"the scoped tests could not be re-run: {type(exc).__name__}: {exc}"
+    if rerun.get("green"):
+        return None
+    failing = ", ".join(rerun.get("failing") or []) or "none named"
+    return f"the scoped tests re-run was not green: {rerun.get('detail')}; failing: {failing}"
+
+
+def _refire_call(worktree_root: Path, run_id: str) -> str:
+    """The `Workflow coordinator:engine-ask` refire call for the run's sizing."""
+    from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
+    from coordinator_core.warp_fire import fire_command
+
+    try:
+        return fire_command(record_sizing_rel(worktree_root, run_id) or None)
+    except Exception:  # noqa: BLE001 -- a run without a readable sizing still names the route
+        return fire_command(None)
+
+
+def resend_reply(worktree_root: Path, params: dict, answer: dict) -> dict:
+    """``answer`` (a re-sent halted run's reply that reports a commit) shaped against the run's declared
+    code writes: unchanged when its tree carries them all. Else, when ``params.ledger_verdict`` is met,
+    the missing writes land in one further commit (``committed`` true, that commit's ``sha``, the records
+    commit under ``halt_commit``); otherwise ``not_landed_reply`` with ``RESEND_LANDS_CALL`` named in the
+    ``error``. Never reports a records-only commit as a landing."""
+    sha = answer.get("sha")
+    run_id = params.get("run_id")
+    if not answer.get("committed") or not isinstance(sha, str) or not isinstance(run_id, str) or not safe_id(run_id):
+        return answer
+    writes = declared_code_writes(worktree_root, params, run_id)
+    missing = missing_code_writes(worktree_root, sha, writes) if writes else []
+    if not missing:
+        return answer
+    refused = not_landed_reply(worktree_root, answer, writes)
+    verdict = params.get("ledger_verdict")
+    if not ledger_met(verdict):
+        stale_only = _only_stale_unmet(verdict)
+        rerun_note = _stale_tests_note(worktree_root, run_id, missing) if stale_only else None
+        if not stale_only or rerun_note is not None:
+            refused["error"] += (
+                "; the ledger is not met, so nothing more lands (re-sending dispatch.land_run commits the "
+                f"records again and lands nothing). Refire the run: {_refire_call(worktree_root, run_id)}"
+                + (f" ({rerun_note})" if rerun_note else "")
+            )
+            return refused
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit.halted_record_commit import _commit_v2_retrying_ref_cas
+
+    try:
+        second = _commit_v2_retrying_ref_cas(worktree_root, resolve_git_common_dir(worktree_root), {
+            "paths": missing, "message": f"halted: land the verified code writes of {run_id}",
+            "carry_stopped_runs": False,
+        })
+    except Exception as exc:  # noqa: BLE001 -- a commit that cannot run is the not-landed answer, named
+        second = {"committed": False, "error": f"{type(exc).__name__}: {exc}"}
+    reply = second if isinstance(second, dict) else {}
+    new_sha = reply.get("sha")
+    if not (reply.get("committed") and isinstance(new_sha, str)):
+        why = reply.get("error") or reply.get("refused") or "no commit"
+        refused["error"] += f"; landing them failed ({why}). To land it: {RESEND_LANDS_CALL}"
+        return refused
+    return {
+        **{k: v for k, v in answer.items() if k != ALREADY_LANDED_KEY},
+        "sha": new_sha, "committed_product": True, "landed_code_writes": missing,
+        "paths": [*(answer.get("paths") or []), *missing],
+        "halt_commit": {"committed": True, "sha": sha, "paths": list(answer.get("paths") or [])},
     }
 
 
@@ -357,6 +467,31 @@ def done_chunks(worktree_root: Path, params: dict) -> list:
         out.append(chunk)
     skip = withheld | (incomplete or set()) | {c.id for c in out}
     return out + row_returns.inband_done_chunks(worktree_root, request.chunks, params, skip)
+
+
+def _done_owners(worktree_root: Path, params: dict) -> tuple:
+    """``(owner, done_ids, report_cache, inband)``: ``owner`` maps each path a finished chunk declares
+    to its first declaring chunk id."""
+    owner: dict = {}
+    cache: dict = {}
+    inband = row_returns.inband_reports(params)
+    done_ids: set = set()
+    for chunk in done_chunks(worktree_root, params):
+        done_ids.add(chunk.id)
+        row_returns.seed_report_cache(worktree_root, [chunk], inband, cache)
+        for path in [*chunk.paths, *_own_prefix_files(worktree_root, chunk, cache)]:
+            owner.setdefault(path, chunk.id)
+    return owner, done_ids, cache, inband
+
+
+def declared_code_writes(worktree_root: Path, params: dict, run_id: str) -> list:
+    """The code writes the run's finished chunks declare in this worktree: sorted, outside the run's
+    record dir and any sibling repo."""
+    from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import split_sibling_paths
+
+    owner = _done_owners(worktree_root, params)[0]
+    home, _siblings = split_sibling_paths(list(owner), worktree_root)
+    return sorted(p for p in home if not p.startswith(f"{RECORD_DIR_ROOT}/{run_id}/"))
 
 
 def _held_reason(halted: dict) -> Optional[str]:
@@ -829,7 +964,7 @@ def _land(
     from coordinator_core.ops.dispatch_emit import landing_integrity
     from coordinator_core.ops.dispatch_emit.cross_repo_write_refusal import split_sibling_paths
     from coordinator_core.ops.dispatch_emit.halted_run import record_withheld, write_halt_marker
-    from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
+    from coordinator_core.ops.warp_run_deliverable import journal_gate_sizing_rel, record_sizing_rel
 
     root = worktree_root
     base = {"record_dir": record_dir_rel, "halted": halted["halted"]}
@@ -842,7 +977,7 @@ def _land(
 
     # Trap: the halt marker is written before any leg that reads the tree or the claims, so a land
     # that never returns still leaves the record dispatch.record_halted_run_landed accepts.
-    sizing_rel = record_sizing_rel(root, run_id)
+    sizing_rel = record_sizing_rel(root, run_id) or journal_gate_sizing_rel(root, run_id, session_id or "")
     outcome_rel = _persist_run_outcome(root, run_id, halted, params)
     plan_rel = None
     if (root / record_dir_rel).is_dir():
@@ -859,15 +994,7 @@ def _land(
             held_rows=held_rows_for(repo_root, run_id, plan_rel),
         )
 
-    owner: dict = {}  # declared path -> owning chunk id, first declarer wins
-    cache: dict = {}
-    inband = row_returns.inband_reports(params)
-    done_ids: set = set()
-    for chunk in done_chunks(root, params):
-        done_ids.add(chunk.id)
-        row_returns.seed_report_cache(root, [chunk], inband, cache)
-        for path in [*chunk.paths, *_own_prefix_files(root, chunk, cache)]:
-            owner.setdefault(path, chunk.id)
+    owner, done_ids, cache, inband = _done_owners(root, params)
     home, _siblings = split_sibling_paths(list(owner), root)
     declared = [p for p in home if not p.startswith(record_dir_rel + "/")]
     code_writes = {CODE_WRITES_KEY: sorted(declared)}

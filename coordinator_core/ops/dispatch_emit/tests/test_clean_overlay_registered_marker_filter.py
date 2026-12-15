@@ -58,6 +58,42 @@ def test_malformed_config_contributes_nothing(tmp_path):
     assert cov.tier_marker_expr(root) == ""
 
 
+def test_tox_ini_registers(tmp_path):
+    root = tmp_path / "repo"
+    root.mkdir()
+    (root / "tox.ini").write_text("[pytest]\nmarkers =\n    pending_fix: p\n", encoding="utf-8")
+    assert cov.tier_marker_expr(root) == "not pending_fix"
+
+
+def test_config_edit_is_seen_by_the_warm_cache(tmp_path):
+    import os
+
+    root = tmp_path / "repo"
+    root.mkdir()
+    ini = root / "pytest.ini"
+    ini.write_text("[pytest]\nmarkers =\n    cadence\n", encoding="utf-8")
+    assert cov.tier_marker_expr(root) == "not cadence"
+    ini.write_text("[pytest]\nmarkers =\n    cadence\n    complete\n", encoding="utf-8")
+    st = ini.stat()
+    os.utime(ini, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+    assert cov.tier_marker_expr(root) == "not cadence and not complete"
+
+
+def test_agent_klabauter_root_yields_the_four_clause_expression():
+    from pathlib import Path
+
+    root = Path(cov.__file__).resolve().parents[3]
+    assert cov.tier_marker_expr(root) == FOUR
+
+
+def test_tier_empty_note_names_only_the_argv_tiers():
+    import subprocess
+
+    proc = subprocess.CompletedProcess(["py", "-m", "not cadence and not complete"], 5, "1 deselected", "")
+    out = cov._tier_empty_as_green(proc)
+    assert out.returncode == 0 and "(cadence, complete)" in out.stdout
+
+
 def test_explicit_empty_marker_keeps_the_m_pair(tmp_path):
     root = tmp_path / "repo"
     root.mkdir()

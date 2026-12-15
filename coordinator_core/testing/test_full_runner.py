@@ -152,28 +152,56 @@ def test_timeout_surfaces_as_failed_in_tally(tmp_path: Path) -> None:
     assert "[FAIL]" in proc.stdout
 
 
-def test_run_holds_the_suite_mutex_for_the_duration_of_the_run(fixture_tree, monkeypatch):
-    from coordinator_core.testing import full_runner, suite_mutex
+@pytest.fixture
+def admission_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "admission-home"
+    home.mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    return home
 
+
+def test_run_holds_the_repo_resource_for_the_duration_of_the_run(
+    fixture_tree, monkeypatch, admission_home
+):
+    from coordinator_core.testing import full_runner, suite_admission, suite_mutex
+
+    tree = fixture_tree()
+    resources = suite_admission.resource_key(tree.repo_root)
     observed = {}
     real_run_suites = full_runner.run_suites
 
     def spy(*args, **kwargs):
-        observed["holder_during_run"] = suite_mutex.holder()
+        observed["holder_during_run"] = suite_admission.holder_for(resources)
+        observed["legacy_during_run"] = suite_mutex.holder()
         return real_run_suites(*args, **kwargs)
 
-    tree = fixture_tree()
     monkeypatch.setattr(full_runner, "run_suites", spy)
     assert full_runner.main(["--repo", str(tree.repo_root), "--jobs", "1"]) == 0
 
-    assert observed["holder_during_run"] is not None, (
-        "suite mutex was not held during the run — layer 6 is inert again"
+    held = observed["holder_during_run"]
+    assert held is not None and held["resource"] == resources[0] and held["legacy"] is False
+    assert observed["legacy_during_run"] is None, "the machine-wide lock must stay free"
+    assert suite_admission.holder_for(resources) is None, "resource not released after the run"
+
+
+def test_other_repo_resource_does_not_block_the_run(fixture_tree, tmp_path, admission_home):
+    from coordinator_core.testing import full_runner, suite_admission, suite_mutex
+
+    tree = fixture_tree()
+    other = tmp_path / "other-repo"
+    (other / ".git").mkdir(parents=True)
+    other_key = suite_admission.resource_key(other)
+    assert suite_mutex.acquire(
+        "other-owner", "other-suite-run", path=suite_mutex.lock_path(other_key[0])
     )
-    assert suite_mutex.holder() is None, "mutex not released after the run"
+    try:
+        assert full_runner.main(["--repo", str(tree.repo_root), "--jobs", "1"]) == 0
+    finally:
+        suite_mutex.release("other-owner", path=suite_mutex.lock_path(other_key[0]))
 
 
-def test_mutex_released_when_the_run_raises(fixture_tree, monkeypatch):
-    from coordinator_core.testing import full_runner, suite_mutex
+def test_resource_released_when_the_run_raises(fixture_tree, monkeypatch, admission_home):
+    from coordinator_core.testing import full_runner, suite_admission
 
     def boom(*args, **kwargs):
         raise RuntimeError("injected")
@@ -183,25 +211,56 @@ def test_mutex_released_when_the_run_raises(fixture_tree, monkeypatch):
     with pytest.raises(RuntimeError):
         full_runner.main(["--repo", str(tree.repo_root), "--jobs", "1"])
 
-    assert suite_mutex.holder() is None
+    assert suite_admission.holder_for(suite_admission.resource_key(tree.repo_root)) is None
 
 
-def test_contended_run_refuses_exit_75_and_never_runs(fixture_tree, monkeypatch, capsys):
-    from coordinator_core.testing import full_runner
+def test_contended_run_refuses_exit_75_and_never_runs(
+    fixture_tree, monkeypatch, capsys, admission_home
+):
+    from coordinator_core.testing import full_runner, suite_admission, suite_mutex
 
     tree = fixture_tree()
+    key = suite_admission.resource_key(tree.repo_root)
     ran = []
     monkeypatch.setattr(full_runner, "run_suites", lambda *a, **k: ran.append(True) or [])
     monkeypatch.setattr(full_runner.suite_mutex, "MUTEX_WAIT_SECS", 0.0)
-    monkeypatch.setattr(full_runner.suite_mutex, "acquire", lambda *a, **k: False)
-    monkeypatch.setattr(
-        full_runner.suite_mutex, "holder", lambda **k: {"owner": "other-owner"}
+    assert suite_mutex.acquire(
+        "other-owner", "other-suite-run", path=suite_mutex.lock_path(key[0])
     )
-    assert full_runner.main(["--repo", str(tree.repo_root), "--jobs", "1"]) == 75
+    try:
+        assert full_runner.main(["--repo", str(tree.repo_root), "--jobs", "1"]) == 75
+    finally:
+        suite_mutex.release("other-owner", path=suite_mutex.lock_path(key[0]))
     assert ran == []
     err = capsys.readouterr().err
     assert "suite mutex held by other-owner" in err
     assert "proceeding unserialized" not in err
+
+
+def test_measured_shortage_refuses_exit_75_naming_the_axis(
+    fixture_tree, monkeypatch, capsys, admission_home
+):
+    from coordinator_core.group_em import capacity_record, job_peaks
+    from coordinator_core.testing import full_runner
+
+    tree = fixture_tree()
+    assert capacity_record.stamp(
+        {
+            "cores_logical": 16,
+            "cores_physical": 8,
+            "load_pct": 10.0,
+            "ram_total_mb": 65536.0,
+            "ram_avail_mb": 100.0,
+            "gpus": [],
+        }
+    )
+    assert job_peaks.record(full_runner._job_type(tree.repo_root), {"ram_mb": 50000.0})
+    ran = []
+    monkeypatch.setattr(full_runner, "run_suites", lambda *a, **k: ran.append(True) or [])
+    monkeypatch.setattr(full_runner.suite_mutex, "MUTEX_WAIT_SECS", 0.0)
+    assert full_runner.main(["--repo", str(tree.repo_root), "--jobs", "1"]) == 75
+    assert ran == []
+    assert "box headroom short on ram;" in capsys.readouterr().err
 
 
 def test_timeout_ends_a_gil_holding_test(tmp_path: Path) -> None:

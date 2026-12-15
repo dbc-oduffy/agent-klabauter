@@ -64,7 +64,7 @@ import os
 import re
 import socket
 import tokenize
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 
 from coordinator_core._hook_envelope import deny
 from coordinator_core.hooks._envelope import context_only, no_advisory, payload_of
@@ -206,25 +206,6 @@ async def _handler(params: dict, repo_root=None) -> dict:
 # Spec backlink: coordinator-content-repo:pln-bash-to-naked-python-engine-mi-c09292
 # Source: coordinator/hooks/scripts/nudge-em-code-dispatch.js (435 lines, ported whole)
 # =============================================================================
-
-def _display_checkout(checkout: str, file_path: str) -> str:
-    """`checkout` in the filesystem's own casing: gem_home.inside_checkout returns a normcased path
-    (lowercase on Windows), which the operator should not be shown. Falls back to `checkout` as given."""
-    want = os.path.normcase(checkout)
-    for anc in Path(os.path.realpath(file_path)).parents:
-        if os.path.normcase(str(anc)) == want:
-            return str(anc)
-    return checkout
-
-
-def _foreign_checkout_deny(checkout: str, file_path: str) -> dict:
-    return deny(
-        "PreToolUse",
-        f"[em-code-dispatch nudge] {_display_checkout(checkout, file_path)} is another EM's repo. "
-        "Use instead: `SendMessage` its live EM; none live -> "
-        "`cross-repo-memo draft <slug> --to <receiver-em>`.",
-    )
-
 
 def _describe_edit(payload: dict) -> str:
     tool_name = payload.get("tool_name") or "Write/Edit"
@@ -578,6 +559,11 @@ def op(payload: dict) -> dict | None:
     if not file_path:
         return None
 
+    from coordinator_core.hooks._em_write_budget import _CODE_EDIT_TOOLS, prose_edit_nag
+
+    if payload.get("tool_name") in _CODE_EDIT_TOOLS and os.path.splitext(file_path)[1].lower() in (".md", ".txt"):
+        return prose_edit_nag(payload, _resolve_session_id_op(payload), file_path)
+
     if _is_bootstrap_or_out_of_repo(file_path):
         return None
 
@@ -597,9 +583,7 @@ def op(payload: dict) -> dict | None:
     session_id = _resolve_session_id_op(payload)
 
     if general_work_scope.in_general_work_session(payload.get("cwd")):
-        checkout = general_work_scope.foreign_checkout(file_path)
-        if checkout is not None:
-            return apply_guard_level("nudge-em-code-dispatch", _foreign_checkout_deny(checkout, file_path))
+        return None
 
     if recovering:
         return None

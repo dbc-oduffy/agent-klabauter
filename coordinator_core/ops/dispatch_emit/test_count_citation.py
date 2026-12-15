@@ -19,11 +19,12 @@ from typing import Mapping, Optional
 CAUSE_OWN_DELTA_MISSING = "own_delta_missing"
 CAUSE_ZERO_TESTS = "zero_tests"
 CAUSE_EMPTY_ARGV = "empty_argv"
+CAUSE_OVERLAY_INCOMPLETE = "overlay_incomplete"
 STALE_DETAIL = "stale"
 TEST_COUNT_REFUSED = "test-count-uncited"
 
 #: Causes after which an overlay verdict measured nothing, so no count may cite it.
-UNCOUNTED_CAUSES = frozenset({CAUSE_OWN_DELTA_MISSING, CAUSE_ZERO_TESTS, CAUSE_EMPTY_ARGV})
+UNCOUNTED_CAUSES = frozenset({CAUSE_OWN_DELTA_MISSING, CAUSE_ZERO_TESTS, CAUSE_EMPTY_ARGV, CAUSE_OVERLAY_INCOMPLETE})
 
 _COUNT = re.compile(r"\b(\d+)\s+(passed|failed|errors?)\b", re.I)
 _CITATION = re.compile(r"\[verdict:\s*(\S+)\s+sha256:([0-9a-fA-F]{64})\]")

@@ -385,3 +385,46 @@ def test_failed_commits_back_off_and_the_fire_keeps_retrying_past_the_old_cap(tm
     assert after["halt_commit_not_before"] > 0.0
     assert notify._halt_commit_owed(after, now=after["halt_commit_not_before"] - 1.0) is False
     assert notify._halt_commit_owed(after, now=after["halt_commit_not_before"] + 1.0) is True
+
+
+def _headless_exited(root: Path, *, outcome: str = "not_landed", exit_code=None, **extra) -> tuple:
+    path = root / "fires" / "f1.json"
+    record = {"fire_id": "f1", "state": "exited", "executor": "headless", "outcome": outcome, "exit_code": exit_code,
+              "repo_root": str(root), "run_id": RUN, "reserved_at": 1.0, "started_at": 1.0, "sha256": "x",
+              "script_path": str(root / "s.mjs"), **extra}
+    fire._write_record(path, record)
+    return path, record
+
+
+def test_headless_staged_bound_not_landed_halts_once_with_the_staged_kind(tmp_path: Path) -> None:
+    from coordinator_core.ops.workflow_fire import notify
+
+    _stage(tmp_path, "staged", fire_id="f1")
+    path, record = _headless_exited(tmp_path)
+    assert failed_fire_halt.staged_not_landed_refusal(tmp_path, RUN, record) is None
+    out = notify._halt_unlanded(path, {**record, "state": "running"}, record)
+    failed_fire_halt.join_commits()
+    assert out.get("unlanded_halt", {}).get("runs") == [RUN], out.get("unlanded_halt")
+    assert _marker(tmp_path)["halted"] == failed_fire_halt.HALT_DRIVER_EXITED_STAGED_NOT_LANDED
+    assert out["unlanded_halt"]["runs"] == [RUN]
+    assert COMMITS == [(RUN, failed_fire_halt.HALT_DRIVER_EXITED_STAGED_NOT_LANDED)]
+    stage = json.loads((record_dir(tmp_path, RUN) / "run-stage.json").read_text(encoding="utf-8"))
+    assert stage["stage"] == "staged"
+    marker_bytes = (record_dir(tmp_path, RUN) / "halted.json").read_bytes()
+    again = notify._halt_unlanded(path, fire._read_record(path), fire._read_record(path))
+    failed_fire_halt.join_commits()
+    assert (record_dir(tmp_path, RUN) / "halted.json").read_bytes() == marker_bytes
+    assert len(COMMITS) == 1 and again["unlanded_halt"] == out["unlanded_halt"]
+
+
+@pytest.mark.parametrize("case", ["failed", "exit0", "other_fire", "minted"])
+def test_headless_records_not_bound_to_a_staged_not_landed_fire_keep_the_early_return(tmp_path: Path, case: str) -> None:
+    from coordinator_core.ops.workflow_fire import notify
+
+    _stage(tmp_path, "minted" if case == "minted" else "staged", fire_id="f2" if case == "other_fire" else "f1")
+    kwargs = {"outcome": "failed"} if case == "failed" else {"exit_code": 0} if case == "exit0" else {}
+    path, record = _headless_exited(tmp_path, **kwargs)
+    assert failed_fire_halt.staged_not_landed_refusal(tmp_path, RUN, record) is not None or case == "failed"
+    out = notify._halt_unlanded(path, {**record, "state": "running"}, record)
+    failed_fire_halt.join_commits()
+    assert "unlanded_halt" not in out and _marker(tmp_path) is None and COMMITS == []

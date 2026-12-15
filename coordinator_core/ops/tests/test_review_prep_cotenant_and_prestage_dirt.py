@@ -63,7 +63,7 @@ def _touch(repo: Path, *paths: str) -> None:
 
 
 def _write_later(repo: Path, rel: str, text: str) -> None:
-    (repo / rel).write_text(text, encoding="utf-8")
+    (repo / rel).write_bytes(text.encode("utf-8"))
     later = time.time() + 5
     os.utime(repo / rel, (later, later))
 
@@ -79,11 +79,11 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     }
     for rel, text in files.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text, encoding="utf-8")
+        (tmp_path / rel).write_bytes(text.encode("utf-8"))
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "init")
-    (tmp_path / BATCH).write_text(_body(x_10=PRE_LINE), encoding="utf-8")
-    (tmp_path / CROP).write_text(_body(x_20=CROP_PRE_LINE), encoding="utf-8")
+    (tmp_path / BATCH).write_bytes(_body(x_10=PRE_LINE).encode("utf-8"))
+    (tmp_path / CROP).write_bytes(_body(x_20=CROP_PRE_LINE).encode("utf-8"))
     rec_a = record_dir(tmp_path, RUN_A)
     rec_a.mkdir(parents=True, exist_ok=True)
     declared = [BATCH, CROP]
@@ -151,7 +151,7 @@ def test_declared_path_with_only_prestage_dirt_is_excluded_no_delta(repo: Path) 
 def test_undeclared_write_no_live_run_names_is_still_adopted(repo: Path) -> None:
     own = "scripts/helper.py"
     (repo / "scripts").mkdir()
-    (repo / own).write_text(_body(), encoding="utf-8")
+    (repo / own).write_bytes(_body().encode("utf-8"))
     _git(repo, "add", own)
     _git(repo, "commit", "-q", "-m", "helper")
     rec_a = record_dir(repo, RUN_A)

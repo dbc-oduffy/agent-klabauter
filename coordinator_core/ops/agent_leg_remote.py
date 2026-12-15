@@ -40,6 +40,7 @@ DEFAULT_BUDGET_S = 3600.0
 POLL_INTERVAL_S = 20.0
 REPLY_TAIL_CHARS = 8000
 EXIT_USAGE = 2
+_STRAY_WORDS_SHOWN = 200  # characters of stray --argv words echoed in the refusal
 CALL_RUN = "agent_leg.remote_run"
 CALL_POLL = "agent_leg.remote_poll"
 _TOOLS = {
@@ -69,6 +70,18 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--budget-s", type=float)
     p.add_argument("--writes", nargs="*", default=[])
     return p
+
+
+def _decode_argv_token(token: str) -> list[str]:
+    """Decode a `--argv` token (unpadded base64url of a UTF-8 JSON list of str); ValueError on any failure."""
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4))
+        value = json.loads(raw.decode("utf-8"))
+    except (ValueError, TypeError) as exc:
+        raise ValueError(f"--argv token is not decodable: {exc}") from exc
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        raise ValueError("--argv token must decode to a JSON list of strings")
+    return value
 
 
 def _receipt_path(out: Path) -> Path:
@@ -170,12 +183,21 @@ def main(argv: list[str], *, chooser: Callable[..., dict] = leg_placement.choose
          remote: Remote = box_transport.run_remote_payload, clock: Callable[[], float] = time.monotonic,
          sleep: Callable[[float], None] = time.sleep) -> int:
     try:
-        args = _parser().parse_args(list(argv))
+        argv = list(argv)
+        if len(argv) >= 2 and argv[0] == "--argv":
+            stray = argv[2:]
+            argv = _decode_argv_token(argv[1])
+            if stray:
+                raise ValueError(f"words after the --argv token: {' '.join(stray)[:_STRAY_WORDS_SHOWN]}")
+        args = _parser().parse_args(argv)
     except ValueError as exc:
         print(f"agent_leg_remote: bad arguments: {exc}", file=sys.stderr)
+        print(json.dumps({"placed": False, "not_placeable": f"bad arguments: {exc}"}))
         return EXIT_USAGE
-    if not (args.leg and args.prompt_file and args.out):
+    missing = [flag for flag, value in (("--leg", args.leg), ("--prompt-file", args.prompt_file), ("--out", args.out)) if not value]
+    if missing:
         print("agent_leg_remote: --leg, --prompt-file and --out are required", file=sys.stderr)
+        print(json.dumps({"placed": False, "not_placeable": "missing " + ", ".join(missing)}))
         return EXIT_USAGE
     out, leg = Path(args.out), args.leg
     started = clock()

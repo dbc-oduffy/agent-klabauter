@@ -2,7 +2,7 @@
 record dirs of ask runs that died before any terminal or halted commit, and the stranded plan,
 handoff, sidecar, delivery note or sizing of a run whose record dir already landed.
 
-Params: ``{}``, ``{"dry_run": bool}``, ``{"run_ids": [str]}`` (reap only those; combinable with dry_run),
+Params: ``{}``, ``{"dry_run": bool}``, ``{"run_ids": [str]}`` or ``{"run_id": str}`` (reap only those; combinable with dry_run),
 ``{"correct_closed": true}`` (rewrite each stored ``shipped`` outcome whose run's ``halted.json`` reads
 ``closed`` to ``closed`` and commit only those; no reap; reply ``{ok, corrected: [run_id], committed_sha}``).
 Reply: ``{ok, reaped: [run_id], sizings: [rel], artifacts: {run_id: [rel]}, committed_sha | null,
@@ -149,21 +149,28 @@ def _run_sizing(run_dir: Path) -> Optional[str]:
     return rel.replace("\\", "/") if isinstance(rel, str) and rel else None
 
 
-def _status(root: Path):
+_STDERR_DETAIL_MAX = 400
+
+
+def _status(root: Path, failure: Optional[list] = None) -> Optional[tuple]:
     """One scoped status read over ``STATUS_ROOTS``: ``(snapshot, tracked)`` where ``tracked`` is
-    the changed paths git already knows (modified, added, unmerged), or ``None`` on failure."""
+    the changed paths git already knows (modified, added, unmerged), or ``None`` on failure.
+
+    A failed read appends one line naming the git argv, exit status (or timeout) and stderr tail to *failure*."""
     from coordinator_core.ops.dispatch_emit.worktree_snapshot import Snapshot
 
     roots = [r.rstrip("/") for r in STATUS_ROOTS]
-    result = run_git(
-        [
-            "-C", str(root), "--no-optional-locks", "status",
-            "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all",
-            "--ignored=matching", "--", *[f":(literal){r}/" for r in roots],
-        ],
-        binary=True,
-    )
+    argv = [
+        "-C", str(root), "--no-optional-locks", "status",
+        "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all",
+        "--ignored=matching", "--", *[f":(literal){r}/" for r in roots],
+    ]
+    result = run_git(argv, binary=True)
     if not result.ok:
+        if failure is not None:
+            how = "timed out" if result.timed_out else f"exit {result.returncode}"
+            tail = (result.stderr or "").strip()[-_STDERR_DETAIL_MAX:] or "(no stderr)"
+            failure.append(f"git {' '.join(argv[:10])} -- <{len(roots)} roots> {how}: {tail}")
         return None
     changed: set = set()
     tracked: set = set()
@@ -416,6 +423,23 @@ def mark_abandoned_if_stopped(root: Path, run_id: str, sizing_rel: Optional[str]
     return True
 
 
+def _write_reap_halt_marker(root: Path, run_id: str, sizing_rel: Optional[str]) -> bool:
+    """Write the local ``abandoned`` halted marker for a reaped run that has none; False only when a write failed.
+
+    An existing marker is never overwritten and a run with no record directory has nothing to mark (both True)."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    rec = root / RECORD_DIR_ROOT / run_id
+    try:
+        if not rec.is_dir() or (rec / HALTED_FILE).exists():
+            return True
+        return halted_run.record_unrecorded_halt(
+            rec, {"halted": HALTED_KIND, "sizing_rel": sizing_rel, "reason": "owner exited with no terminal record; reaped"}
+        )
+    except Exception:  # noqa: BLE001 -- a marker failure must never stop the reap
+        return False
+
+
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.reap_abandoned_runs": one status read, at most one commit.
@@ -429,6 +453,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return {"error": f"{OP_NAME} requires repo_root"}
     params = params if isinstance(params, dict) else {}
     wanted = params.get("run_ids")
+    # trap: a singular run_id once fell through to an unscoped, box-wide reap.
+    if "run_id" in params:
+        single = params.get("run_id")
+        if not (isinstance(single, str) and single) or wanted is not None:
+            return {"error": f"{OP_NAME}: run_id must be one non-empty run id string, alone; for several use run_ids"}
+        wanted = [single]
     if wanted is not None and not (isinstance(wanted, list) and wanted and all(isinstance(r, str) and r for r in wanted)):
         return {"error": f"{OP_NAME}: run_ids must be a non-empty list of run id strings"}
     root = main_worktree_root(Path(repo_root))
@@ -437,9 +467,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _correct_closed(root, params, sid if isinstance(sid, str) and _UUID_RE.fullmatch(sid) else None)
     base: dict = {"ok": True, "reaped": [], "sizings": [], "committed_sha": None, "skipped": []}
 
-    status = _status(root)
+    failure: list = []
+    status = _status(root, failure)
     if status is None:
-        return {**base, "ok": False, "error": "git status over the record and sizing roots failed"}
+        detail = f": {failure[0]}" if failure else ""
+        return {**base, "ok": False, "error": f"git status over the record and sizing roots failed{detail}"}
     snapshot, tracked = status
     base["artifacts"] = {}
     records = _token_records(root)
@@ -567,6 +599,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             if run_id in terminal:
                 outcome = run_artifacts.write_tracked_outcome(root, run_id, terminal[run_id])
             else:
+                if not _write_reap_halt_marker(root, run_id, sizing_of.get(run_id)):
+                    base["skipped"].append({"run_id": run_id, "reason": "halt-marker-write-failed"})
                 outcome = run_artifacts.write_tracked_outcome(root, run_id, "abandoned", halt_kind=HALTED_KIND)
             if outcome and outcome not in paths:
                 paths.append(outcome)

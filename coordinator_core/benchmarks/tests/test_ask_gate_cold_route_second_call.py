@@ -21,14 +21,10 @@ HOLD_SECS = 0.8
 
 @pytest.fixture(scope="module")
 def report(tmp_path_factory: pytest.TempPathFactory):
-    import os
-
     home = tmp_path_factory.mktemp("settings-home")
-    os.environ["COORDINATOR_SETTINGS_HOME"] = str(home)
-    try:
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
         return bench.measure(dirs=DIRS, hold_secs=HOLD_SECS)
-    finally:
-        os.environ.pop("COORDINATOR_SETTINGS_HOME", None)
 
 
 def test_fixture_holds_the_requested_dir_count_plus_the_incident_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

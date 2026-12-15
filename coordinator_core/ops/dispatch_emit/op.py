@@ -296,6 +296,7 @@ from coordinator_core.ops.dispatch_emit import route_preference as _route_pref
 from coordinator_core.ops.dispatch_emit import run_pins as _run_pins
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import slice_ask_source
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, deliver_script
+from coordinator_core.ops.dispatch_emit.blob_pins import read_input_text
 from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
 from coordinator_core.ops.dispatch_emit.run_id_occupancy import spent_run_reason
 from coordinator_core.ops.dispatch_emit.run_token import normalize_sizing_rel
@@ -512,7 +513,7 @@ def _refuse_unapproved_body(plan_path: str) -> None:
     )
 
     try:
-        text = Path(plan_path).read_text(encoding="utf-8", errors="replace")
+        text = read_input_text(Path(plan_path), errors="replace")
     except OSError:
         return
     state, message = check_approved_body(text)
@@ -532,7 +533,7 @@ def _certified_plans(inventory_path) -> list:
     base = path.with_name(re.sub(r"-t\d+$", "", path.stem) + ".md")
     source = base if base.is_file() else path
     try:
-        rows = parse_chunk_table(source.read_text(encoding="utf-8"))
+        rows = parse_chunk_table(read_input_text(source))
     except (OSError, ValueError):
         return []
     return sorted({s for s in (_strip_backtick(r.get("spec path", "")) for r in rows) if s.endswith(".md")})
@@ -790,6 +791,34 @@ def _reserved_run_landed(root: Path, run_id: str) -> bool:
     return isinstance(prior, dict) and prior.get("status") == STATUS_LANDED
 
 
+def _resumed_unfired_run(root: Path, run_id: object, sizing_rel: str) -> bool:
+    """True when `run_id` is a run of `sizing_rel` whose halt marker reads `resumed` but nothing runs it: no
+    live fire, no live owning session, no live run on the sizing, no cleared stall. A refire that timed out
+    after flipping the marker leaves this shape; its launcher's own reservation is the one working exit.
+    Reads only the run's `halted.json` and run stage, the fire registry listing and the sizing's token records."""
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.warm.live_runs import run_owner_holds
+
+    if not isinstance(run_id, str) or not run_id:
+        return False
+    try:
+        marker = halted_run.read_strict(record_dir(root, run_id))
+    except ValueError:
+        return False
+    if not isinstance(marker, dict) or marker.get("status") != halted_run.STATUS_RESUMED:
+        return False
+    named = marker.get("sizing_rel")
+    if not isinstance(named, str) or halted_run._norm(named) != halted_run._norm(sizing_rel):
+        return False
+    if marker.get(halted_run.STALL_CLEARED_FIELD):
+        return False
+    if halted_run.fire_live(root, run_id) or run_owner_holds(root, run_id):
+        return False
+    return warp_live.live_run_for_sizing(root, sizing_rel) is None
+
+
 def _reserved_run(root: Path, reserved: object, sizing_doc: Optional[dict], sizing_rel: Optional[str]) -> tuple:
     """(run_id, parent_id) for a fan-out slice's reserved run id; ValueError when the id is not the
     sizing's own `em_analysis.ask_parent` run or is bound to a run that has not halted.
@@ -806,7 +835,9 @@ def _reserved_run(root: Path, reserved: object, sizing_doc: Optional[dict], sizi
         raise ValueError("dispatch.emit reserved_run_id takes a slice sizing_path, not a raw ask")
     marker = parse_ask_parent((sizing_doc.get("em_analysis") or {}).get("ask_parent"))
     if marker is None or marker[1] != reserved:
-        raise ValueError(f"dispatch.emit reserved_run_id {reserved!r} is not the run {sizing_rel} reserves")
+        if marker is None or not _resumed_unfired_run(root, reserved, sizing_rel):
+            raise ValueError(f"dispatch.emit reserved_run_id {reserved!r} is not the run {sizing_rel} reserves")
+        marker = (marker[0], str(reserved))
     run_id = marker[1]
     status = root / status_rel(run_id)
     try:
@@ -1408,7 +1439,9 @@ def _terminal_commit_script_path(
     return _script_path_under(guarded_path, target_root)
 
 
-def guard_against_fired_drift(script_path: Path, expected_sha256: str) -> None:
+def guard_against_fired_drift(
+    script_path: Path, expected_sha256: str, *, observed_sha256: str | None = None,
+) -> None:
     """Refuse to fire bytes this caller did not emit, ported from
     coordinator-content-repo's ``emit-dispatch-workflow.py ::
     _guard_against_fired_drift`` (this port's leg 3).
@@ -1448,17 +1481,23 @@ def guard_against_fired_drift(script_path: Path, expected_sha256: str) -> None:
     resume. The check is on the bytes' digest, never the filename. A
     missing ``script_path`` is a no-op here (``fire_workflow``'s own
     ``ScriptNotFoundError`` owns that refusal).
+
+    Pass ``observed_sha256`` when the caller already captured the script.
+    The comparison then uses that observation without reopening the path.
     """
-    if not script_path.is_file():
+    details = ""
+    if observed_sha256 is None:
+        if not script_path.is_file():
+            return
+        on_disk = script_path.read_bytes()
+        observed_sha256 = hashlib.sha256(on_disk).hexdigest()
+        if observed_sha256 != expected_sha256:
+            mtime = datetime.fromtimestamp(script_path.stat().st_mtime).isoformat(timespec="seconds")
+            details = f"written {mtime}, {len(on_disk)} bytes on disk, "
+    if observed_sha256 == expected_sha256:
         return
-    on_disk = script_path.read_bytes()
-    on_disk_sha256 = hashlib.sha256(on_disk).hexdigest()
-    if on_disk_sha256 == expected_sha256:
-        return
-    mtime = datetime.fromtimestamp(script_path.stat().st_mtime).isoformat(timespec="seconds")
     raise FiredDriftError(
-        f"{script_path} changed between emit and fire (written {mtime}, "
-        f"{len(on_disk)} bytes on disk, sha256 {on_disk_sha256}; we emitted "
+        f"{script_path} changed between emit and fire ({details}sha256 {observed_sha256}; we emitted "
         f"sha256 {expected_sha256}) -- refusing to fire. A peer overwrote this "
         "deterministic path after our emit, so firing would run THEIR wave "
         "map under our handle, silently. Re-emit and re-read the wave map "
@@ -3069,10 +3108,21 @@ def _dispatch_emit(
     """JSON-RPC "dispatch.emit". `_own_run_chain_verified` is an in-process flag only `ask_gate`'s chain_emit sets after verifying
     the caller's own assigned fire; it is never read from `params`."""
     from coordinator_core.session.caller_env import effective_caller_env
-    from coordinator_core.session.engine_fire_caller import engine_fire_refusal
+    from coordinator_core.session.engine_fire_caller import (
+        engine_fire_refusal, engine_fire_refused_message, workflow_agent_emit_exempt)
 
-    if not _own_run_chain_verified and (refusal := engine_fire_refusal("dispatch.emit", effective_caller_env())):
-        return {"error": refusal}
+    caller_env = effective_caller_env()
+    if not _own_run_chain_verified:
+        if refusal := engine_fire_refusal("dispatch.emit", caller_env, params):
+            return {"error": refusal}
+        if workflow_agent_emit_exempt("dispatch.emit", caller_env, params):
+            from coordinator_core.ops.workflow_fire.authority import own_run_chain_emit_delegation
+
+            chain_parent = params.get("chain_parent") if isinstance(params, dict) else None
+            own_run, own_run_reason = own_run_chain_emit_delegation(chain_parent, repo_root, caller_env)
+            if not own_run:
+                marker = "workflow-agent emit outside its own run"
+                return {"error": f"{engine_fire_refused_message('dispatch.emit', marker)} [own-run delegation: {own_run_reason}]"}
     carry_id = None
     if isinstance(params, dict) and ("_bind_chain_carry" in params or "_chain_carry" in params):
         params = dict(params)
@@ -3502,6 +3552,7 @@ def _dispatch_emit_body(
     if pins:
         from coordinator_core.ops.dispatch_emit.blob_pins import (
             BlobPinMismatchError,
+            bind_blob_reads,
             check_blob_pins,
             parse_blob_pins,
         )
@@ -3516,9 +3567,10 @@ def _dispatch_emit_body(
         if pin_root is None:
             return {"error": "BlobPinMismatchError: params.blob_pins needs a repo root and none resolved"}
         try:
-            check_blob_pins(pin_root, parse_blob_pins(pins))
+            captured = check_blob_pins(pin_root, parse_blob_pins(pins))
         except BlobPinMismatchError as exc:
             return {"error": f"BlobPinMismatchError: {exc}"}
+        _EMIT_LIVENESS.get().enter_context(bind_blob_reads(captured))
     plan_path = aliased_param(params, "plan_path", "plan")
     inventory_path = params.get("inventory_path")
     queue = params.get("queue")
@@ -4077,7 +4129,7 @@ def _dispatch_emit_body(
             done_unlanded: dict = {}
             accounting_item_ids = [
                 _strip_backtick(r["id"])
-                for r in parse_chunk_table(Path(inventory_path).read_text(encoding="utf-8"))
+                for r in parse_chunk_table(read_input_text(Path(inventory_path)))
             ]
             mint_budget = params.get("row_budget")
             while True:
@@ -4128,7 +4180,7 @@ def _dispatch_emit_body(
                 }
                 part_plans = frozenset(
                     _strip_backtick(r["spec path"])
-                    for r in parse_chunk_table(Path(inventory_path).read_text(encoding="utf-8"))
+                    for r in parse_chunk_table(read_input_text(Path(inventory_path)))
                     if _strip_backtick(r["id"]) in part_item_set
                 )
                 only_review_plans = (

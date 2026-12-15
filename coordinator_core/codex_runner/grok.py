@@ -62,7 +62,11 @@ PROVENANCE_SOURCE = "grok -p"
 
 # Write and exec tool rules passed as `--deny`; the explicit tool allowlist is the read-only boundary.
 DENY_RULES = ("Edit", "Write", "Bash", "MCPTool")
-FORBIDDEN_FLAGS = ("--always-approve", "--dangerously-skip-permissions", "--yolo")
+# Trap: always-approve is not a forbidden flag for a stage child (PM 2026-12-12: every headless grok child
+# runs always-approve; see docs/research/grok-permission-matching/2026-12-12-headless-allow-grammar/synthesis.md).
+# The read-only review lane below still refuses it: its --deny rules and --tools allowlist are the boundary.
+FORBIDDEN_FLAGS = ("--dangerously-skip-permissions", "--yolo")
+REVIEW_LANE_FORBIDDEN_FLAGS = ("--always-approve", *FORBIDDEN_FLAGS)
 
 _ENV_ALLOW = ("PATH", "LANG", "GROK_HOME") + USER_PROFILE_ENV + CREDENTIAL_CONTEXT_ENV
 _ENV_ALLOW_WINDOWS = _REVIEW_ENV_ALLOW_WINDOWS + CREDENTIAL_CONTEXT_ENV_WINDOWS
@@ -102,7 +106,7 @@ def build_argv(
         argv += ["--model", chosen]
     for rule in DENY_RULES:
         argv += ["--deny", rule]
-    bad = [f for f in FORBIDDEN_FLAGS if f in argv]
+    bad = [f for f in REVIEW_LANE_FORBIDDEN_FLAGS if f in argv]
     if bad:
         raise ValueError(f"grok argv must never carry {bad}")
     return argv

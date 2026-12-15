@@ -1,7 +1,9 @@
 """An executor leg of a composed ask run is placed as the executor agent type by leg name, never as the test runner."""
 from __future__ import annotations
 
+import base64
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -50,18 +52,24 @@ def test_the_placer_never_substitutes_the_test_runner():
     assert _placed("review", "[]")["t"] != emit._TEST_AGENT_TYPE
 
 
+def _argv_of(prefix: str) -> list[str]:
+    token = re.search(r"--argv ([A-Za-z0-9_-]+)", prefix).group(1)
+    return json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode("utf-8"))
+
+
 def test_the_executor_prefix_names_its_leg_out_and_writes():
     p = _placed("executor", "['a.py']")["p"]
-    assert "--leg executor" in p
+    argv = _argv_of(p)
+    assert argv[:2] == ["--leg", "executor"]
     assert "/fixture/repo/state/run/ask-x-1/executor-C8.result.json" in p
-    assert '--writes "a.py"' in p
+    assert argv[argv.index("--writes") + 1 :] == ["a.py"]
     assert p.endswith("BRIEF")
 
 
 def test_a_non_executor_leg_carries_no_writes():
-    p = _placed("review", "[]")["p"]
-    assert "--leg review" in p
-    assert "--writes" not in p
+    argv = _argv_of(_placed("review", "[]")["p"])
+    assert argv[:2] == ["--leg", "review"]
+    assert "--writes" not in argv
 
 
 @pytest.fixture(scope="module")

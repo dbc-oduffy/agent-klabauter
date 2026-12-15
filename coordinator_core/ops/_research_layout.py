@@ -71,7 +71,7 @@ def child_for(scratch_rel: str) -> str:
     """Run-dir-relative POSIX path a scratch-relative output lands at.
 
     synthesis.md and digest.md land at synthesis.md, verdict.md at verdict.md, everything else
-    (segment dirs included) under outputs/.
+    (segment dirs included) under outputs/ (a path already under outputs/ maps to itself).
     """
     rel = _parts(scratch_rel)
     joined = "/".join(rel)
@@ -79,6 +79,8 @@ def child_for(scratch_rel: str) -> str:
         return "synthesis.md"
     if joined == "verdict.md":
         return "verdict.md"
+    if rel and rel[0] == "outputs" and len(rel) > 1:
+        return joined
     return "outputs/" + joined
 
 

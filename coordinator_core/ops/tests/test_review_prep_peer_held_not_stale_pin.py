@@ -47,61 +47,52 @@ def repo(tmp_path, monkeypatch):
     return tmp_path
 
 
-def _stale(repo: Path, base: str) -> list:
-    held = {SHARED: ["59f2713a"]}
-    stale, _status = rp.stale_pins(repo, RUN, base, [OWN, SHARED], SESSION, held)
-    return stale
+def _stale(repo: Path, base: str, held=None) -> tuple:
+    held = {SHARED: ["59f2713a"]} if held is None else held
+    stale, repinned, _status = rp.stale_pins(repo, RUN, base, [OWN, SHARED], SESSION, held)
+    return stale, repinned
 
 
 def test_a_peer_s_uncommitted_hunk_on_a_pinned_path_is_not_a_stale_pin(repo):
     base = _git(repo, "rev-parse", "HEAD").strip()
     (repo / SHARED).write_text(PEER_TEXT, encoding="utf-8", newline="")
 
-    assert _stale(repo, base) == []
+    stale, repinned = _stale(repo, base)
+
+    assert stale == []
+    assert len(repinned) == 1 and repinned[0].startswith(SHARED)
 
 
-def test_a_foreign_commit_past_base_on_the_pinned_path_is_still_a_stale_pin(repo):
+def test_a_foreign_commit_past_base_on_a_pinned_path_outside_the_delta_is_re_pinned_not_stale(repo):
     base = _git(repo, "rev-parse", "HEAD").strip()
     (repo / SHARED).write_text(PEER_TEXT, encoding="utf-8", newline="")
     _git(repo, "add", SHARED)
     _git(repo, "commit", "-q", "-m", "foreign commit")
 
-    stale = _stale(repo, base)
+    stale, repinned = _stale(repo, base)
 
-    assert len(stale) == 1 and stale[0].startswith(SHARED)
+    assert stale == []
+    assert len(repinned) == 1 and repinned[0].startswith(SHARED)
 
 
-def test_an_undeclared_peer_free_drift_is_still_a_stale_pin(repo, monkeypatch):
+def test_an_undeclared_peer_free_drift_outside_the_delta_is_re_pinned_not_stale(repo, monkeypatch):
     base = _git(repo, "rev-parse", "HEAD").strip()
     monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: ())
     (repo / SHARED).write_text(PEER_TEXT, encoding="utf-8", newline="")
 
-    stale, _status = rp.stale_pins(repo, RUN, base, [OWN, SHARED], SESSION, {})
-
-    assert stale == [SHARED]
-
-
-def test_a_pinned_path_the_run_owns_as_a_coordination_artifact_is_not_a_stale_pin(repo, monkeypatch):
-    base = _git(repo, "rev-parse", "HEAD").strip()
-    monkeypatch.setattr(rp, "_own_coordination_artifacts", lambda *_a, **_k: frozenset({SHARED}))
-    (repo / SHARED).write_text(PEER_TEXT, encoding="utf-8", newline="")
-
-    stale, _status = rp.stale_pins(repo, RUN, base, [OWN, SHARED], SESSION, {})
+    stale, repinned = _stale(repo, base, {})
 
     assert stale == []
+    assert repinned == [SHARED]
 
 
-def test_an_unresolvable_own_artifact_lookup_exempts_no_pinned_path(repo, monkeypatch):
-    from coordinator_core.ops.dispatch_emit import run_artifact_ownership as rao
-
-    def _boom(*_a, **_k):
-        raise OSError("record unreadable")
-
+def test_a_pinned_path_in_the_delta_that_no_peer_holds_is_not_a_stale_pin(repo):
     base = _git(repo, "rev-parse", "HEAD").strip()
-    monkeypatch.setattr(rao, "own_artifact_paths", _boom)
+    record = record_dir(repo, RUN)
+    (record / "measured-touched.json").write_text(json.dumps([OWN, SHARED]), encoding="utf-8")
     (repo / SHARED).write_text(PEER_TEXT, encoding="utf-8", newline="")
 
-    assert rp._own_coordination_artifacts(repo, RUN) == frozenset()
-    stale, _status = rp.stale_pins(repo, RUN, base, [OWN, SHARED], SESSION, {})
+    stale, repinned = _stale(repo, base, {})
 
-    assert stale == [SHARED]
+    assert stale == []
+    assert repinned == []

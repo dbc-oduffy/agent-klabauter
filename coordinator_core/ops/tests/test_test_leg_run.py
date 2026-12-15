@@ -298,7 +298,7 @@ def test_usage_failure_keeps_bounded_stderr_and_process_exit(repo, monkeypatch):
     data = tlr.run([PASS_ID], base_sha=None, head_sha=None, base_export_out=None,
                    budget_s=20, cwd=str(repo))
     assert data["tests_run"] == 0
-    assert data["zero_run_cause"] == ltt.ZERO_RUN_PROCESS_ERROR
+    assert data["zero_run_cause"] == tlr.ZERO_RUN_SELECTOR_ERROR
     assert data["pytest_exit_code"] == 4
     assert len(data["pytest_stderr"]) == 4096 and data["pytest_stderr"].endswith("bad option")
 

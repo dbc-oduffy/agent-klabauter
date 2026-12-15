@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from coordinator_core.git import git_state
-from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov, halt_pauses, halted_run
+from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED, review_blocked_kind
 
@@ -117,10 +117,9 @@ def _run_repo_root(root: Path, pause: halt_pauses.Pause, marker: dict) -> Option
 
 
 def _mirror_slot_free(root: Path, pause: halt_pauses.Pause, marker: dict, now: float) -> bool:
-    """A `mirror_busy` pause clears once a clean-mirror slot of the halted run's own repo can be taken. The pool
-    is keyed on that repo, not on the engine `root`; a repo that cannot be resolved from the marker is not cleared."""
-    repo = _run_repo_root(root, pause, marker)
-    return repo is not None and cov.mirror_slot_free(repo)
+    """A legacy `mirror_busy` pause clears once the halted run's own repo resolves: verification runs in the
+    working tree, so no slot is held. A repo that cannot be resolved from the marker is not cleared."""
+    return _run_repo_root(root, pause, marker) is not None
 
 
 _PREDICATES: dict[str, Callable[[Path, halt_pauses.Pause, dict, float], bool]] = {

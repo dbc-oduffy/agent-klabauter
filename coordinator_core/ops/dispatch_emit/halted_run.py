@@ -31,6 +31,7 @@ from typing import Optional
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git import call_io_scope
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit.executor_error_halt import HALT_EXECUTOR_ERROR, HALT_PROVIDER_REFUSAL
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_BLOCKING_FIELD, HALT_BLOCKING_ITEMS_FIELD, HALT_HELD_ROWS_FIELD, HALT_LIVE_BREAKAGE_FIELD, HALT_PLAN_FIELD,
     HALT_JUDGE_MISSING, HALT_RAG_CORPUS_DOWN, RECORD_DIR_ROOT, RUN_DIR_ROOT, judge_missing_refire_next_action,
@@ -211,9 +212,78 @@ def resumed_marker_is_wedged(record_dir: Path, root: Optional[Path] = None) -> b
     rd = Path(record_dir)
     root = Path(root) if root is not None else rd.parents[2]
     stage = read_run_stage(root, rd.name) or {}
+    if stage.get("stage") in ("staged", "executing") and not stage.get("fire_id"):
+        return refire_unattached(rd, root)
     if stage.get("stage") != "halted":
         return False
     return not fire_live(root, rd.name) and not run_owner_holds(root, rd.name)
+
+
+def reconcile_terminal_fire_stage(record_dir: Path, root: Optional[Path] = None) -> bool:
+    """Stamp `halted` over a `staged`/`executing` run-stage whose recorded `fire_id` names a fire that is terminal
+    and while no other fire holds the run, so a dead fire's marker cannot withhold the next stage. True when it
+    stamped. Trap: the death witness is the stage's own fire record read as gone (a missing, unreadable or live
+    record is no witness), and an unreadable fire registry counts as a live fire, so both keep the stage as is.
+    Runs under the run-stage lock; `root` defaults as in `resumed_marker_is_wedged`."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import _locks_run_stage, read_run_stage
+    from coordinator_core.ops.dispatch_emit.halt_driver_liveness import GONE, halt_driver_state
+
+    rd = Path(record_dir)
+    root = Path(root) if root is not None else rd.parents[2]
+
+    @_locks_run_stage()
+    def _reconcile(record_path: Path) -> bool:
+        stage = read_run_stage(root, rd.name) or {}
+        fire_id = stage.get("fire_id")
+        if stage.get("stage") not in ("staged", "executing") or not isinstance(fire_id, str) or not fire_id:
+            return False
+        if halt_driver_state(root, rd.name, {HALT_FIRE_FIELD: fire_id})["state"] != GONE or fire_live(root, rd.name):
+            return False
+        stamp_run_stage_at(record_path, "halted")
+        return (read_run_stage(root, rd.name) or {}).get("stage") == "halted"
+
+    return _reconcile(rd)
+
+
+def refire_unattached(record_dir: Path, root: Optional[Path] = None) -> bool:
+    """True when the run's newest `refire-launches.jsonl` line launched a refire that no fire ever attached to and
+    no live owning session holds the run: the refire was refused after its door wrote. Trap: an unreadable fire
+    registry counts as a live fire (False), and `root` defaults as in `resumed_marker_is_wedged`."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+    from coordinator_core.warm.live_runs import run_owner_holds
+
+    rd = Path(record_dir)
+    root = Path(root) if root is not None else rd.parents[2]
+    launcher = halt_resume_record.latest_launcher(rd)
+    if launcher is None:
+        return False
+    return not fire_live(root, rd.name, since=launcher["launched_at"]) and not run_owner_holds(root, rd.name)
+
+
+def rollback_refused_refire(record_dir: Path, root: Optional[Path] = None, tool_use_id: Optional[str] = None) -> bool:
+    """Undo the `resumed` flip of a refire that was refused: stamp the matching refire line `refused`, and when the
+    marker reads `resumed` with no fire attached since that refire, rewrite it `halted`, stamp the run stage
+    `halted` and re-index the halt. True when the marker was rolled back; False (idempotent) otherwise. Never
+    raises OSError."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+    rd = Path(record_dir)
+    root = Path(root) if root is not None else rd.parents[2]
+    try:
+        launcher = halt_resume_record.latest_launcher(rd)
+        halt_resume_record.mark_refire_refused(rd, tool_use_id)
+        marker = _read(rd)
+        if marker is None or marker.get("status") != STATUS_RESUMED:
+            return False
+        since = launcher["launched_at"] if launcher else None
+        if fire_live(root, rd.name, since=since):
+            return False
+        _write(rd, {**marker, "status": STATUS_HALTED})
+    except OSError:
+        return False
+    stamp_run_stage_at(rd, "halted")
+    _index_call("add_run", rd, halted_withheld(rd), sizing_rel=marker.get("sizing_rel"))
+    return True
 
 
 def repair_marker(record_dir: Path, root: Optional[Path] = None) -> Optional[dict]:
@@ -236,6 +306,13 @@ def repair_marker(record_dir: Path, root: Optional[Path] = None) -> Optional[dic
     elif not wedged:
         return None
     _write(Path(record_dir), data)
+    if wedged:
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+        rd = Path(record_dir)
+        if (read_run_stage(Path(root) if root is not None else rd.parents[2], rd.name) or {}).get("stage") != "halted":
+            stamp_run_stage_at(rd, "halted")
+            _index_call("add_run", rd, halted_withheld(rd), sizing_rel=data.get("sizing_rel"))
     return data
 
 
@@ -824,6 +901,8 @@ _KIND_REASONS = {
     "commit": "the run's commit step did not complete",
     HALT_PARKED: "run parked until its blockers finish or the stop-after phase is resumed",
     HALT_RAG_CORPUS_DOWN: "the example-retrieval-repo corpus was unavailable; restore it and refire",
+    HALT_EXECUTOR_ERROR: "a row's executor threw; a refire re-dispatches the row",
+    HALT_PROVIDER_REFUSAL: "the model provider refused a row's turn; PM review decides",
     HALT_JUDGE_MISSING: "the run finished without a terminal judge verdict; refire to record one",
     HALT_REVIEWER_UNREADY: "plan-blitz returned no usable reviewer verdict; a refire can clear it",
     HALT_DEPENDENTS_UNSTARTED: "dependent rows were never started",
@@ -882,6 +961,15 @@ def _with_noted_add_writes(record_dir: Path, envelope: dict) -> dict:
         return with_add_writes_route(envelope, requirements_ledger.noted_paths(root, record_dir))
     except Exception:  # noqa: BLE001 -- the route hint never blocks a halt record
         return envelope
+
+
+#: The reason prefix of a halt whose stage reply reached the script without a whole manifest handle.
+STAGE_RELAY_GAP_PREFIX = "stage manifest relay is not whole"
+
+
+def _is_stage_relay_gap(reason: object) -> bool:
+    """True for a halt reason naming a stage reply relay that was not whole (its staged manifest is kept on disk)."""
+    return isinstance(reason, str) and reason.startswith(STAGE_RELAY_GAP_PREFIX)
 
 
 def write_halt_marker(
@@ -964,10 +1052,20 @@ def write_halt_marker(
         next_action, accepted = refire_next_action_for(
             halted, run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel), detail=RESTORE_MESSAGE
         ), True
+    if not accepted and halted == HALT_EXECUTOR_ERROR and sizing_rel:
+        next_action, accepted = refire_next_action_for(
+            halted, run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel), detail=str(payload[HALT_REASON_FIELD])
+        ), True
     if not accepted and halted == HALT_JUDGE_MISSING and sizing_rel:
         next_action, accepted = judge_missing_refire_next_action(
             run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel)
         ), True
+    if not accepted and sizing_rel and _is_stage_relay_gap(payload.get(HALT_REASON_FIELD)):
+        relay_refire = refire_next_action_for(
+            halted, run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel), detail=str(payload[HALT_REASON_FIELD])
+        )
+        if is_refire_next_action(relay_refire):
+            next_action, accepted = relay_refire, True
     if accepted:
         payload[HALT_NEXT_ACTION_FIELD] = next_action
     run_base_sha = _earliest_run_base(Path(record_dir), run_base_sha)
@@ -1784,7 +1882,7 @@ def record_withheld(record_dir: Path, withheld: dict) -> bool:
     )
     _index_call(
         "add_run", record_dir, withheld,
-        sizing_rel=marker.get("sizing_rel") or "", prints=_withheld_prints(record_dir, withheld),
+        sizing_rel=marker.get("sizing_rel") or "", prints=_withheld_prints(record_dir, withheld), reasons=withheld,
     )
     return True
 
@@ -1828,11 +1926,11 @@ def fresh_index_entry(record_dir: Path) -> "Optional[halted_withheld_index.RunEn
 
 def halted_withheld_strict(record_dir: Path) -> dict:
     """`halted_withheld` over the strict read: empty when the marker is absent, `UnreadableHaltRecord` when corrupt.
-    A run with a fresh `halted_withheld_index` entry (`fresh_index_entry`) is answered without opening its
-    marker: `{path: ""}`. Trap: the reasons are empty on that path; a caller needing them reads the marker."""
+    A run with a fresh `halted_withheld_index` entry (`fresh_index_entry`) that recorded a reason for every
+    path is answered without opening its marker, with those reasons; an entry without them reads the marker."""
     entry = fresh_index_entry(record_dir)
-    if entry is not None:
-        return {p: "" for p in entry.paths}
+    if entry is not None and entry.reasons is not None and all(p in entry.reasons for p in entry.paths):
+        return {p: entry.reasons[p] for p in entry.paths}
     return _withheld_of(read_strict_run(record_dir))
 
 
@@ -2099,7 +2197,8 @@ def rehalt_if_resumer_dead(repo_root: Path, run_id: str, reason: str) -> bool:
     if marker is None or marker.get("status") != STATUS_RESUMED or fire_live(repo_root, run_id):
         return False
     sizing_rel = marker.get("sizing_rel") if isinstance(marker.get("sizing_rel"), str) else None
-    _write(rd, {**marker, "status": STATUS_HALTED, "halted": HALT_FIRE_ENDED, HALT_REASON_FIELD: reason[:500]})
+    earlier = {k: v for k, v in marker.items() if k != HALT_NEXT_ACTION_FIELD}
+    _write(rd, {**earlier, "status": STATUS_HALTED, "halted": HALT_FIRE_ENDED, HALT_REASON_FIELD: reason[:500]})
     _index_call("add_run", rd, halted_withheld(rd), sizing_rel=sizing_rel)
     stamp_run_stage_at(rd, "halted")
     if sizing_rel:
@@ -2207,7 +2306,9 @@ def reopen_red(record_dir: Path, sha: str, reds: list) -> Path:
     try:
         marker = _read(rd) or {}
         if marker.get("status") in (None, STATUS_LANDED):
-            payload = {**marker, "status": STATUS_HALTED, "halted": HALT_POST_LAND_TRIPWIRE_RED, "sha": sha, "reds": list(reds)}
+            earlier = {k: v for k, v in marker.items() if k not in (HALT_REASON_FIELD, HALT_NEXT_ACTION_FIELD)}
+            payload = {**earlier, "status": STATUS_HALTED, "halted": HALT_POST_LAND_TRIPWIRE_RED, "sha": sha, "reds": list(reds),
+                       HALT_REASON_FIELD: halt_reason_for(HALT_POST_LAND_TRIPWIRE_RED)}
         else:
             payload = {**marker, "reds": list(reds)}
         _write(rd, payload)

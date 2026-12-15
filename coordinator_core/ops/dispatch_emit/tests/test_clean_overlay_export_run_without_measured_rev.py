@@ -64,8 +64,8 @@ def test_neither_record_nor_declared_paths_exits_2_naming_both_files(tmp_path, c
     assert "measured-rev" in err and "manifest.json" in err
 
 
-def test_the_non_export_overlay_still_requires_the_record(tmp_path):
+def test_the_non_export_overlay_without_record_or_declared_paths_exits_2(tmp_path):
     root = _repo(tmp_path)
-    _manifest(root, {"review_declared_paths": ["t/a.txt"]})
+    _manifest(root, {"other": 1})
 
     assert cov.main(["--run-id", RUN, "--repo-root", str(root)]) == 2

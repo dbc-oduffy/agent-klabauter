@@ -45,8 +45,9 @@ def _within(path: str, footprint: Iterable[str]) -> bool:
 def check_bind(repo_root, run_id: str, paths) -> dict:
     """Check explicit `paths` against the halted run's footprint (manifest footprint plus witnessed add_writes).
 
-    Returns `{"ok": bool, "paths": [normalised paths], "refusal": str | None}`; the refusal names the run
-    or every path outside the footprint.
+    Returns `{"ok": bool, "paths": [normalised paths], "added": [witnessed-only paths], "refusal": str | None}`.
+    `added` is present on acceptance: accepted paths that came only from a witnessed add_writes line.
+    The refusal names the run or every path outside the footprint.
     """
     def refuse(text: str, normed=()) -> dict:
         return {"ok": False, "paths": list(normed), "refusal": text}
@@ -64,17 +65,22 @@ def check_bind(repo_root, run_id: str, paths) -> dict:
     if not isinstance(paths, (list, tuple)) or not paths or not all(isinstance(p, str) and p for p in paths):
         return refuse(f"paths for run {run_id} must be a non-empty list of path strings")
     normed = sorted({halted_withheld_index._norm(p) for p in paths})
-    footprint = set(halted_withheld_index._manifest_declared(record_dir)) | set(_witnessed_add_writes(record_dir))
-    outside = [p for p in normed if not _within(p, footprint)]
+    declared = set(halted_withheld_index._manifest_declared(record_dir))
+    witnessed = set(_witnessed_add_writes(record_dir))
+    outside = [p for p in normed if not _within(p, declared | witnessed)]
     if outside:
         return refuse(
             f"paths outside run {run_id} declared writes and witnessed add_writes: " + ", ".join(outside),
             normed,
         )
-    return {"ok": True, "paths": normed, "refusal": None}
+    added =[p for p in normed if p in witnessed and not _within(p, declared)]
+    return {"ok": True, "paths": normed, "added": added, "refusal": None}
 
 
-def record_bind(record_dir, base: str, slice_prefix: str, paths, added: Optional[Iterable[str]] = None) -> Path:
+def record_bind(
+    record_dir, base: str, slice_prefix: str, paths, added: Optional[Iterable[str]] = None,
+    pre_review_manifest: Optional[str] = None,
+) -> Path:
     """Write `frozen-bind.json` atomically under `record_dir`; `added` are the witnessed add_writes paths bound."""
     payload = {
         "base": base,
@@ -82,13 +88,15 @@ def record_bind(record_dir, base: str, slice_prefix: str, paths, added: Optional
         "paths": sorted(paths),
         "added": sorted(added or ()),
     }
+    if isinstance(pre_review_manifest, str) and pre_review_manifest:
+        payload["pre_review_manifest"] = pre_review_manifest
     target = Path(record_dir) / FROZEN_BIND_FILE
     target.parent.mkdir(parents=True, exist_ok=True)
     atomic_write_bytes(target, (json.dumps(payload, indent=2) + "\n").encode("utf-8"))
     return target
 
 
-_PASS_VERDICTS = frozenset({"PASS", "PASSED", "APPROVED", "APPROVE", "CLEAN"})
+_PASS_VERDICTS = frozenset({"PASS", "PASSED", "APPROVED", "APPROVE", "CLEAN", "OK", "WARN"})
 BOUND_REASON = "bound frozen slice"
 
 
@@ -113,8 +121,9 @@ def _find_manifest(repo_root: Path, bind: dict) -> Optional[Path]:
 
     named = bind.get("pre_review_manifest")
     if isinstance(named, str) and named:
-        cand = Path(repo_root) / named
-        if cand.is_file():
+        root = Path(repo_root).resolve()
+        cand = (root / named).resolve()
+        if (cand == root or root in cand.parents) and cand.is_file():
             return cand
     for share in _share_sessions(repo_root):
         cand = pre_review_dir(share, bind["slice_prefix"]) / "manifest.json"
@@ -123,16 +132,35 @@ def _find_manifest(repo_root: Path, bind: dict) -> Optional[Path]:
     return None
 
 
-def _pass_verdict(repo_root: Path, slice_prefix: str) -> tuple:
-    """`(ok, detail)`: a reviewer sidecar named for `slice_prefix` states a passing verdict and none states another."""
+def _named_for_prefix(name: str, slice_prefix: str) -> bool:
+    """A review sidecar is the prefix, or the prefix plus a `-` or `.` boundary, then `.md`."""
+    if not name.endswith(".md") or not name.startswith(slice_prefix):
+        return False
+    rest = name[len(slice_prefix):-len(".md")]
+    return rest == "" or rest[:1] in "-."
+
+
+def _pass_verdict(repo_root: Path, slice_prefix: str, frozen_manifest: Optional[Path] = None) -> tuple:
+    """`(ok, detail)`: a reviewer sidecar named for `slice_prefix` states a passing verdict and none states another.
+
+    A sidecar older than `frozen_manifest` judged an earlier freeze and is ignored.
+    """
     from coordinator_core.ops.dispatch_emit.terminal_commit_review import _sidecar_verdict
 
+    floor = None
+    if frozen_manifest is not None:
+        try:
+            floor = frozen_manifest.stat().st_mtime
+        except OSError:
+            floor = None
     seen = []
     for share in _share_sessions(repo_root):
         for cand in sorted(share.glob(f"{slice_prefix}*.md")):
-            if cand.name.endswith(".review-prep.md"):
+            if not _named_for_prefix(cand.name, slice_prefix) or cand.name.endswith(".review-prep.md"):
                 continue
             try:
+                if floor is not None and cand.stat().st_mtime < floor:
+                    continue
                 verdict = _sidecar_verdict(cand.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError):
                 continue
@@ -208,10 +236,10 @@ def regenerate(repo_root, run_id: str) -> dict:
         return _refuse(f"run {run_id} is not halted: {exc}")
     if not isinstance(marker, dict) or marker.get("status") != STATUS_HALTED:
         return _refuse(f"run {run_id} is not halted")
-    ok, detail = _pass_verdict(root, prefix)
+    manifest = _find_manifest(root, {**bind, "slice_prefix": prefix})
+    ok, detail = _pass_verdict(root, prefix, manifest)
     if not ok:
         return _refuse(detail)
-    manifest = _find_manifest(root, {**bind, "slice_prefix": prefix})
     if manifest is None:
         return _refuse(f"no pre-review snapshot for {prefix}")
     paths = sorted({halted_withheld_index._norm(p) for p in bound if isinstance(p, str) and p})

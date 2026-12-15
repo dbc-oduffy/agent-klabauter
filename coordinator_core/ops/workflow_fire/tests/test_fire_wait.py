@@ -95,7 +95,8 @@ def test_cli_wait_refreshes_only_the_matching_bound_codex_title(tmp_path, monkey
     transition({"run_id": "r1", "fire_id": "f1"})
     captured = capsys.readouterr()
     assert not captured.out
-    assert [json.loads(line)["fire_id"] for line in captured.err.splitlines()] == ["other", "f1"]
+    assert [json.loads(line)["fire_id"] for line in captured.err.splitlines()
+            if line.startswith("{")] == ["other", "f1"]
     assert titles == [("f1", str(tmp_path))]
 
 
@@ -411,13 +412,23 @@ def test_headless_execute_projects_committed_broker_halt(registry, git_calls, ba
     assert git_calls == []
 
 
-@pytest.mark.parametrize("refusal", ["halt-root-pin", "halt-scope-pin"])
+@pytest.mark.parametrize("refusal", ["halt-root-pin", "halt-staged-binding", "halt-product-binding"])
 def test_headless_execute_projects_contract_refusal_on_failed_exit(registry, git_calls, refusal):
     put_headless(registry, exit_code=1, outcome="failed", error="private broker failure",
                  halt_commit_outcome=halt_outcome(committed=False, refused=refusal))
     assert execute({"fire_id": FIRE_ID})["result"] == {
         "fire_id": FIRE_ID, "run_id": "emitted-run", "state": "refused",
         "request_id": "21", "committed": False, "refused": refusal,
+    }
+    assert git_calls == []
+
+
+def test_headless_execute_projects_scope_drift_flag_on_committed_halt(registry, git_calls):
+    drift = {"check": "verify_durable_scope", "cause": "FinalizerRefused: scope differs"}
+    put_headless(registry, halt_commit_outcome={**halt_outcome(committed=True, sha=HALT_SHA), "scope_drift": drift})
+    assert execute({"fire_id": FIRE_ID})["result"] == {
+        "fire_id": FIRE_ID, "run_id": "emitted-run", "state": "committed",
+        "request_id": "21", "committed": True, "sha": HALT_SHA, "scope_drift": drift,
     }
     assert git_calls == []
 
@@ -720,7 +731,7 @@ print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
 
     result = headless.execute(record)
     assert (artifact_dir / "agents").is_dir(), result.get("error")
-    agents = sorted((artifact_dir / "agents").iterdir(), key=lambda path: int(path.name))
+    agents = sorted((p for p in (artifact_dir / "agents").iterdir() if p.is_dir()), key=lambda path: int(path.name))
     processes = [json.loads((agent / "process.json").read_text(encoding="utf-8")) for agent in agents]
     visited = [process["label"] for process in processes]
     assert all(process["exit_code"] == 0 and process["pid"] != os.getpid() for process in processes), [
@@ -736,17 +747,19 @@ print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
     assert json.loads(record.read_text(encoding="utf-8"))["halt_commit_outcome"] == outcome
     assert token not in json.dumps(outcome)
     assert headless.fire.fire_status(record.stem, cwd=str(repo))["halt_commit_outcome"] == outcome
+    drifted = damage in {"scope", "scope-caught", "live-twin"}
     if damage in {None, "root", "scope"}:
         # A fresh source CLI process must discover the RPC without test imports.
         source = Path(headless.__file__).resolve().parents[3]
         command = [sys.executable, "-m", "coordinator_core.invoke", "headless.execute",
-                   json.dumps({"fire_id": record.stem}), "--repo", str(repo), "--allow-unstamped-dispatch"]
+                   json.dumps({"fire_id": record.stem}), "--repo", str(repo), "--allow-unstamped-dispatch",
+                   "--full-reply"]
         completed = subprocess.run(command, cwd=source, capture_output=True, text=True, timeout=10,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         assert completed.returncode == 0, (completed.stdout, completed.stderr)
         report = json.loads(completed.stdout)["result"]
-        assert report == {**outcome, "state": "committed" if damage is None else "refused"}
-    if damage in {None, "receipt-indeterminate", "already-landed"}:
+        assert report == {**outcome, "state": "refused" if damage == "root" else "committed"}
+    if damage in {None, "receipt-indeterminate", "already-landed"} or drifted:
         assert visited == ["commit"] + ["halt-commit"] * (2 if damage == "already-landed" else 1), result.get("error")
         assert halt_origins == [str(twin)] * len(halt_requests)
         for request_id in halt_requests:
@@ -760,8 +773,17 @@ print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
         for elapsed, spawns in git_measurements:
             print(f"Git halt witness: {elapsed:.3f} ms process time, {spawns} spawns")
         sha = halt_reply["sha"]
-        assert outcome == {"fire_id": "a" * 32, "run_id": run_id, "request_id": halt_requests[-1],
-                           "committed": True, "sha": sha}
+        expected = {"fire_id": "a" * 32, "run_id": run_id, "request_id": halt_requests[-1],
+                    "committed": True, "sha": sha}
+        if drifted:
+            drift = outcome["scope_drift"]
+            assert drift["check"] in {"verify_contract", "verify_durable_scope"}
+            assert drift["cause"] and ": " in drift["cause"], drift
+            expected["scope_drift"] = drift
+        else:
+            assert "scope_drift" not in outcome
+        assert outcome == expected
+        assert "refused" not in outcome
         assert git("rev-parse", sha + "^") == base
         halt_blob = git("show", f"{sha}:{RECORD_DIR_ROOT}/{run_id}/halted.json")
         assert json.loads(halt_blob)["halted"] == "commit"
@@ -779,12 +801,12 @@ print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
     else:
         assert visited == (["retire"] if damage == "no-product" else ["commit"]), result
         assert result["state"] == "exited" and result["exit_code"] != 0
-        assert outcome["refused"] == {"root": "halt-root-pin", "scope": "halt-scope-pin", "scope-caught": "halt-scope-pin",
-                                      "live-twin": "halt-scope-pin", "live-root": "halt-root-pin",
+        assert outcome["refused"] == {"root": "halt-root-pin", "live-root": "halt-root-pin",
                                       "no-product": "halt-product-binding",
                                       "binding": "halt-staged-binding", "product-binding": "halt-product-binding",
                                       "missing-pin": "halt-root-pin",
                                       "stale-claim": "halt-product-binding", "foreign-claim": "halt-product-binding"}[damage]
+        assert "refused_detail" not in outcome and "scope_drift" not in outcome
         assert git("rev-parse", "HEAD") == base
         assert run_id in result["halted_runs"]
         assert not result["halt_commits"]

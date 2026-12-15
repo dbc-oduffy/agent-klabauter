@@ -64,6 +64,7 @@ class RunEntry(NamedTuple):
     prints: dict
     declared: tuple
     at_ns: int
+    reasons: Optional[dict] = None  # path -> recorded reason; None = never recorded, distinct from {}
 
 
 def _dir(repo_root: Path) -> Path:
@@ -156,12 +157,13 @@ def _persisted(repo: str) -> dict:
 
 
 def _pack(entry: RunEntry) -> list:
-    return [list(entry.paths), entry.sizing_rel, entry.prints, list(entry.declared), entry.at_ns]
+    return [list(entry.paths), entry.sizing_rel, entry.prints, list(entry.declared), entry.at_ns, entry.reasons]
 
 
 def _unpack(row) -> RunEntry:
-    paths, sizing, prints, declared, at_ns = row
-    return RunEntry(tuple(paths), sizing, dict(prints), tuple(declared), at_ns)
+    paths, sizing, prints, declared, at_ns, *rest = row
+    reasons = rest[0] if rest and isinstance(rest[0], dict) else None
+    return RunEntry(tuple(paths), sizing, dict(prints), tuple(declared), at_ns, dict(reasons) if reasons is not None else None)
 
 
 def _seed_from_persisted(root: str, index: str, listing: list) -> None:
@@ -219,6 +221,7 @@ def _parse_file(file) -> Optional[RunEntry]:
     prints = data.get("prints")
     sizing = data.get("sizing_rel")
     at_ns = data.get("at_ns")
+    reasons = data.get("reasons")
     return RunEntry(
         _norm_all(paths) if isinstance(paths, list) else (),
         sizing if isinstance(sizing, str) and sizing else None,
@@ -227,7 +230,12 @@ def _parse_file(file) -> Optional[RunEntry]:
         else {},
         _norm_all(declared) if isinstance(declared, list) else (),
         at_ns if isinstance(at_ns, int) and not isinstance(at_ns, bool) else 0,
+        _clean_reasons(reasons) if isinstance(reasons, dict) else None,
     )
+
+
+def _clean_reasons(reasons: Mapping) -> dict:
+    return {_norm(k): v for k, v in reasons.items() if isinstance(k, str) and k and isinstance(v, str)}
 
 
 def _marker_dir(repo_root: Path, path: str) -> Path:
@@ -280,6 +288,8 @@ def _store(repo_root: Path, run_id: str, entry: RunEntry, *, bulk: bool = False)
         body["prints"] = dict(sorted(entry.prints.items()))
     if entry.declared:
         body["declared"] = list(entry.declared)
+    if entry.reasons is not None:
+        body["reasons"] = dict(sorted(entry.reasons.items()))
     body["at_ns"] = entry.at_ns
     data = (json.dumps(body, separators=(",", ":")) + "\n").encode("utf-8")  # no indent: the C encoder, not the Python one
     file = _run_file(repo_root, run_id)
@@ -334,30 +344,37 @@ def add_run(
     prints: Optional[Mapping[str, str]] = None,
     declared: Optional[Iterable[str]] = None,
     at_ns: Optional[int] = None,
+    reasons: Optional[Mapping[str, str]] = None,
 ) -> None:
-    """Replace the run's `paths` (never merged). `sizing_rel`, `prints` and `declared` replace the
-    stored value when given and keep it when None; `prints` keeps only keys in `paths`. The entry is
+    """Replace the run's `paths` (never merged). `sizing_rel`, `prints`, `declared` and `reasons` replace the
+    stored value when given and keep it when None; `prints` and `reasons` keep only keys in `paths`. `reasons`
+    is `{path: recorded reason}`; an entry that never had it reads None, distinct from `{}`. The entry is
     removed when it ends with neither paths nor declared."""
-    _add_run(repo_root, run_id, paths, sizing_rel, prints, declared, at_ns)
+    _add_run(repo_root, run_id, paths, sizing_rel, prints, declared, at_ns, reasons)
 
 
 def _add_run(
     repo_root: Path, run_id: str, paths: Iterable[str], sizing_rel: Optional[str],
     prints: Optional[Mapping[str, str]], declared: Optional[Iterable[str]], at_ns: Optional[int],
-    bulk: bool = False,
+    reasons: Optional[Mapping[str, str]] = None, bulk: bool = False,
 ) -> None:
-    prior = _parse(_run_file(repo_root, run_id)) if None in (sizing_rel, prints, declared) else None
+    prior = _parse(_run_file(repo_root, run_id)) if None in (sizing_rel, prints, declared, reasons) else None
     normed = _norm_all(paths)
     if prints is None:
         kept = prior.prints if prior else {}
     else:
         kept = {_norm(k): v for k, v in prints.items() if isinstance(k, str) and k and isinstance(v, str) and v}
+    if reasons is not None:
+        kept_reasons: Optional[dict] = _clean_reasons(reasons)
+    else:
+        kept_reasons = prior.reasons if prior else None
     entry = RunEntry(
         normed,
         _clean_sizing(sizing_rel) if sizing_rel is not None else (prior.sizing_rel if prior else None),
         {k: v for k, v in kept.items() if k in normed},
         _norm_all(declared) if declared is not None else (prior.declared if prior else ()),
         at_ns if at_ns is not None else time.time_ns(),
+        {k: v for k, v in kept_reasons.items() if k in normed} if kept_reasons is not None else None,
     )
     _store(repo_root, run_id, entry, bulk=bulk)
 
@@ -375,6 +392,7 @@ def record_declared(
         prior.prints if prior else {},
         _norm_all(declared),
         prior.at_ns if prior and prior.at_ns else time.time_ns(),
+        prior.reasons if prior else None,
     )
     _store(repo_root, run_id, entry)
 
@@ -688,7 +706,7 @@ def rebuild(repo_root: Path, budget_secs: Optional[float] = None) -> None:
                 sizing = marker.get("sizing_rel")
                 _add_run(
                     root, name, withheld, sizing if isinstance(sizing, str) else "",
-                    _read_prints(record_dir), declared, at_ns, bulk=True,
+                    _read_prints(record_dir), declared, at_ns, withheld, bulk=True,
                 )
         if reads % BATCH == 0:
             _checkpoint(root, name)

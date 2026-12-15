@@ -18,13 +18,39 @@ _ID_KEYS = ('id', 'reqId', 'req_id', 'requirement', 'key', 'name', 'row')
 _LOCAL_EVIDENCE = re.compile(r'local|walk', re.IGNORECASE)
 _SHOWN_PLAIN_CHANGES = 40
 _BATCH = 200
+SOURCES_FILE = 'write_sources.json'
+UNKNOWN = {'root': None, 'pin': None, 'scope': 'unknown'}
 
 
-def scope_of(path: str) -> dict[str, str]:
-    """The write's source `root` (first path segment) and `scope`: `archive` when any segment names an archive, else `deploy`."""
-    parts = [p for p in path.replace('\\', '/').split('/') if p]
-    archived = any(p.lower().startswith('archive') for p in parts[:-1])
-    return {'root': parts[0] if parts else '', 'scope': 'archive' if archived else 'deploy'}
+def scope_of(source: Any) -> dict[str, Any]:
+    """`{root, pin, scope}` from a write's recorded generation/custody source (`{root, pin, scope?}`), never from its destination path.
+
+    `scope` is the record's own when given, else `archive` when the source root names an archive, else `deploy`;
+    no record (or none naming a root) reads `unknown`.
+    """
+    if not isinstance(source, dict) or not source.get('root'):
+        return dict(UNKNOWN)
+    root = str(source['root'])
+    declared = source.get('scope')
+    archived = any(p.lower().startswith('archive') for p in root.replace('\\', '/').split('/') if p)
+    scope = declared if isinstance(declared, str) and declared else ('archive' if archived else 'deploy')
+    pin = source.get('pin')
+    return {'root': root, 'pin': str(pin) if pin else None, 'scope': scope}
+
+
+def read_sources(repo: Path, run_id: str, paths: list[str], default: Any = None) -> dict[str, Any]:
+    """Per-path source records of the run: `write_sources.json` in its record dir (`{path: {root, pin}}`), else the run-level `default`
+    (the fire record's declared `--root` and pin) for paths with no entry; a path with neither is absent (scope unknown)."""
+    recorded: dict[str, Any] = {}
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        data = json.loads((record_dir(Path(repo), run_id) / SOURCES_FILE).read_text(encoding='utf-8'))
+        if isinstance(data, dict):
+            recorded = {str(k).replace('\\', '/'): v for k, v in data.items()}
+    except (OSError, ValueError):
+        pass
+    return {p: recorded.get(p, default) for p in paths if recorded.get(p, default)}
 
 
 def _batch_read(repo: Path, names: list[str]) -> dict[str, bytes | None]:
@@ -134,7 +160,7 @@ def _field_changes(row: str | None, old: dict, new: dict) -> list[dict]:
     return changes
 
 
-def diff_documents(path: str, baseline: Any, staged: Any) -> dict:
+def diff_documents(path: str, baseline: Any, staged: Any, source: Any = None) -> dict:
     """Changes of `staged` against `baseline`: per-row field changes keyed by row id plus the non-row fields, regressions first."""
     base_rows, new_rows = _row_collection(baseline), _row_collection(staged)
     changes: list[dict] = []
@@ -154,7 +180,7 @@ def diff_documents(path: str, baseline: Any, staged: Any) -> dict:
     else:
         raise ValueError('no comparable row or field structure')
     changes.sort(key=lambda c: 0 if c.get('regression') else 1)
-    return {'path': path, **scope_of(path), 'changes': changes, 'regressions': sum(1 for c in changes if c.get('regression'))}
+    return {'path': path, **scope_of(source), 'changes': changes, 'regressions': sum(1 for c in changes if c.get('regression'))}
 
 
 def _strip(doc: Any, where: str) -> dict:
@@ -171,7 +197,7 @@ def _strip(doc: Any, where: str) -> dict:
     return clone
 
 
-def diff_writes(repo: Path, prints: dict[str, str | None]) -> list[dict]:
+def diff_writes(repo: Path, prints: dict[str, str | None], sources: dict[str, Any] | None = None) -> list[dict]:
     """One entry per written path: its diff against the baseline blob at HEAD, or `{path, unparsed: reason}` when it cannot be compared."""
     paths = sorted(prints)
     names = [f'HEAD:{p}' for p in paths] + [sha for p in paths if (sha := prints[p])]
@@ -184,9 +210,9 @@ def diff_writes(repo: Path, prints: dict[str, str | None]) -> list[dict]:
                 raise ValueError('deleted by the run')
             if blobs.get(f'HEAD:{path}') is None:
                 raise ValueError('no baseline blob at HEAD')
-            entries.append(diff_documents(path, _parse(path, blobs[f'HEAD:{path}']), _parse(path, blobs.get(sha))))
+            entries.append(diff_documents(path, _parse(path, blobs[f'HEAD:{path}']), _parse(path, blobs.get(sha)), (sources or {}).get(path)))
         except Exception as exc:  # noqa: BLE001 -- an unparseable write falls back to the blob-prefix line
-            entries.append({'path': path, **scope_of(path), 'unparsed': str(exc)[:120]})
+            entries.append({'path': path, **scope_of((sources or {}).get(path)), 'unparsed': str(exc)[:120]})
     return entries
 
 
@@ -196,7 +222,8 @@ def render(entries: list[dict]) -> str:
     for entry in entries:
         if 'unparsed' in entry:
             continue
-        head = (f"{entry['path']} [root {entry['root']}, scope {entry['scope']}]: {len(entry['changes'])} field change(s), "
+        pin = f", pin {entry['pin']}" if entry.get('pin') else ''
+        head = (f"{entry['path']} [source root {entry['root'] or 'unrecorded'}{pin}, scope {entry['scope']}]: {len(entry['changes'])} field change(s), "
                 f"{entry['regressions']} regression(s) scoped to this {entry['scope']} write only")
         lines.append(head)
         plain = 0

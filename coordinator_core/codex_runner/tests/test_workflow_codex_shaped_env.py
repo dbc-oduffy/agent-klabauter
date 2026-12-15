@@ -157,10 +157,6 @@ def dispatch(rig, tmp_path, monkeypatch):
     real = tmp_path / "real-codex"
     real.mkdir()
     plugin = _pinned_plugin(tmp_path / "plugin")
-    manifest = plugin / ".coordinator" / "expected-manifest.json"
-    pin = {"coordinator": "182bd4cceeae", "manifest_blob": _blob(manifest.read_bytes()),
-           "required": list(_CORE), "files": {}}
-    monkeypatch.setattr(codex_spawn_env, "_load_pin", lambda: pin)
     _dir_with_pwsh(rig["pf"], "PowerShell", "7")
     monkeypatch.setattr(agents, "shape_codex_child", functools.partial(
         codex_spawn_env.shape_codex_child, environ={"ProgramFiles": str(rig["pf"]), "CODEX_HOME": str(real)}, windows=True))
@@ -187,9 +183,9 @@ def _dispatch_run(rig, name):
 
 def test_workflow_dispatch_carries_this_launchs_projection_into_its_receipt(dispatch):
     first = _dispatch_run(dispatch["rig"], "art1")
-    assert first["status"] == "projected" and first["skills"] == list(_CORE) and first["missing"] == []
+    assert first["status"] == "projected" and first["skills"] == list(_CORE)
     plugin = dispatch["plugin"]
-    _pinned_plugin(plugin, handoff_text="handoff changed\n")
+    (plugin / "skills" / "handoff" / "SKILL.md").write_text("handoff changed\n", encoding="utf-8", newline="")
     second = _dispatch_run(dispatch["rig"], "art2")
     assert second["status"] != "projected" and second["reason"]
     assert second["launch_id"] != first["launch_id"]
@@ -240,7 +236,7 @@ def test_run_agent_default_broker_receipt_carries_projection_and_attempts(dispat
     receipt = _process_json(dispatch["rig"], "art1")
     projection = receipt["skills_projection"]
     assert projection["status"] == "projected" and projection["skills"] == list(_CORE)
-    assert projection["launch_id"] and projection["pin"] == "182bd4cceeae" and projection["manifest_hash"]
+    assert projection["launch_id"] and "pin" not in projection and projection["manifest_hash"]
     assert projection["root"] == str(dispatch["plugin"])
     (attempt,) = receipt["attempts"]
     assert attempt == {"attempt": 0, "pid": 7001, "birth": 7001.5,

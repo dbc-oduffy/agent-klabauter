@@ -8,12 +8,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import stat
 import tempfile
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable, NamedTuple, Optional
 
 import yaml
 
+from coordinator_core.atomic_replace import atomic_write_bytes
+from coordinator_core.locked_write import LockTimeout, held_lock
 from coordinator_core.ops.dispatch_emit import artifact_outputs as ao
 from coordinator_core.ops.dispatch_emit import scratch_outputs as scratch_outputs_mod
 
@@ -29,6 +33,9 @@ CODES = (
     "settings-key-missing",
     "produce-missing",
     "destination-exists-differs",
+    "preimage-mismatch",
+    "reviewed-sha256-mismatch",
+    "delivery-busy",
 )
 
 
@@ -38,6 +45,13 @@ class ArtifactDeliveryError(ValueError):
     def __init__(self, code: str, detail: str) -> None:
         self.code = code
         super().__init__(f"{code}: {detail}")
+
+
+class _Delivery(NamedTuple):
+    entry: ao.ArtifactOutput
+    src: Path
+    dest: Path
+    digest: str
 
 
 def _sha256(path: Path) -> str:
@@ -76,37 +90,65 @@ def _check_authority(entry: ao.ArtifactOutput, repo_root: Path, cache: dict) -> 
 def _resolve(entry: ao.ArtifactOutput, get: Optional[Callable[[str], Optional[str]]], row_id: str = "?") -> tuple:
     try:
         return ao.resolve_destination(entry, get), ao.resolve_authorised_destination(entry, get, row_id)
-    except ao.ArtifactOutputError as exc:
+    except (ao.ArtifactOutputError, OSError, RuntimeError) as exc:
         text = str(exc)
         code = "settings-key-missing" if text.startswith("settings-key-missing") else "destination-unresolvable"
         raise ArtifactDeliveryError(code, f"row {row_id}: {text}") from exc
 
 
-def _copy_atomic(src: Path, dest: Path) -> None:
+@contextmanager
+def _stage_copy(item: _Delivery, row_id: str):
+    _, src, dest, digest = item
     dest.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    fd, name = tempfile.mkstemp(dir=dest.parent, prefix=f".{dest.name}.", suffix=".tmp")
+    tmp = Path(name)
     try:
+        copied = hashlib.sha256()
         with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
             for block in iter(lambda: inp.read(1 << 20), b""):
                 out.write(block)
-        os.replace(tmp, dest)
-    except BaseException:
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
+                copied.update(block)
+        if copied.hexdigest() != digest:
+            raise ArtifactDeliveryError("reviewed-sha256-mismatch", f"row {row_id}: {src} changed during staging")
+        yield tmp
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
-def _plan(row, run_dir, repo_root, get, produce_dir) -> tuple:
-    """Validate every entry and return `(plan, run_dir)`; copies nothing."""
+def _needs_publication(item: _Delivery, row_id: str) -> bool:
+    entry, _, dest, digest = item
+    try:
+        st = dest.stat()
+    except FileNotFoundError:
+        actual = None
+    except OSError as exc:
+        raise ArtifactDeliveryError("destination-unresolvable", f"row {row_id}: {dest}: {exc}") from exc
+    else:
+        if not stat.S_ISREG(st.st_mode):
+            raise ArtifactDeliveryError("destination-unresolvable", f"row {row_id}: {dest} is not a regular file")
+        actual = _sha256(dest)
+    if actual == digest:
+        return False
+    if entry.preimage_sha256 is not None:
+        if actual != entry.preimage_sha256:
+            raise ArtifactDeliveryError(
+                "preimage-mismatch", f"row {row_id}: {dest} expected {entry.preimage_sha256}, found {actual or 'missing'}",
+            )
+    elif actual is not None:
+        raise ArtifactDeliveryError("destination-exists-differs", f"row {row_id}: {dest} exists with different content")
+    return True
+
+
+def _plan(row, run_dir, repo_root, get, produce_dir) -> list[_Delivery]:
+    """Resolve the outputs and verify staged content and authority."""
     entries = tuple(getattr(row, "artifact_outputs", ()) or ())
     if not entries:
-        return [], Path(run_dir)
+        return []
     run_dir, repo_root = Path(run_dir), Path(repo_root)
     produce_dir = Path(produce_dir) if produce_dir is not None else run_dir
     cache: dict = {}
     plan = []
+    destinations: set[Path] = set()
     for entry in entries:
         try:
             _check_authority(entry, repo_root, cache)
@@ -117,21 +159,32 @@ def _plan(row, run_dir, repo_root, get, produce_dir) -> tuple:
         dest, authorised = _resolve(entry, get, row.id)
         if dest != authorised:
             raise ArtifactDeliveryError("destination-mismatch", f"row {row.id}: {entry.root}:{entry.rel} resolves to {dest}, authorised {authorised}")
-        src = scratch_outputs_mod.resolve(entry.produce, run_dir=produce_dir)
+        if dest in destinations or any(p in destinations or (p.exists() and not p.is_dir()) for p in dest.parents):
+            raise ArtifactDeliveryError("destination-unresolvable", f"row {row.id}: conflicting destination {dest}")
+        if any(dest in other.parents for other in destinations):
+            raise ArtifactDeliveryError("destination-unresolvable", f"row {row.id}: destination {dest} would be a directory")
+        if entry.root == "build" and any((p / ".git").exists() for p in dest.parents):
+            raise ArtifactDeliveryError("destination-unresolvable", f"row {row.id}: build destination {dest} is in a Git checkout")
+        destinations.add(dest)
+        try:
+            src = scratch_outputs_mod.resolve(entry.produce, run_dir=produce_dir)
+        except (scratch_outputs_mod.ScratchOutputError, OSError, RuntimeError) as exc:
+            raise ArtifactDeliveryError("produce-missing", f"row {row.id}: {exc}") from exc
         if not src.is_file():
             raise ArtifactDeliveryError("produce-missing", f"row {row.id}: {entry.produce.root}:{entry.produce.rel} was not produced")
         digest = _sha256(src)
-        if dest.exists() and _sha256(dest) != digest:
-            raise ArtifactDeliveryError("destination-exists-differs", f"row {row.id}: {dest} exists with different content")
-        plan.append((entry, src, dest, digest))
-    return plan, run_dir
+        if entry.reviewed_sha256 is not None and digest != entry.reviewed_sha256:
+            raise ArtifactDeliveryError("reviewed-sha256-mismatch", f"row {row.id}: {src} expected {entry.reviewed_sha256}, found {digest}")
+        plan.append(_Delivery(entry, src, dest, digest))
+    return plan
 
 
 def validate(
     row, run_dir, repo_root, get: Optional[Callable[[str], Optional[str]]] = None, produce_dir=None,
 ) -> None:
-    """Run every `deliver` refusal check for `row` and write nothing."""
-    _plan(row, run_dir, repo_root, get, produce_dir)
+    """Check authority, paths, and current digests without locking or staging writes."""
+    for item in _plan(row, run_dir, repo_root, get, produce_dir):
+        _needs_publication(item, row.id)
 
 
 def deliver(
@@ -143,26 +196,35 @@ def deliver(
     sidecar dir, where its brief tells the executor to write), defaulting to `run_dir`. Delivery is
     idempotent: a retry with unchanged content re-records it. Every refusal names the row.
 
-    Each record is {row, produce, destination, sha256, bytes}. Every entry is validated before any
-    file is copied, so a refusal leaves no partial delivery. An existing destination with the same
-    sha256 is recorded unchanged; one with a different sha256 raises `destination-exists-differs`.
+    Each record is {row, produce, destination, sha256, bytes}. Every entry is checked before
+    publication. Build replacements require the reviewed source and destination preimage digests.
+    Publishing is atomic per file. A retry can finish a batch interrupted between replacements.
     """
-    plan, run_dir = _plan(row, run_dir, repo_root, get, produce_dir)
+    plan = _plan(row, run_dir, repo_root, get, produce_dir)
     if not plan:
         return []
-    records = []
-    for entry, src, dest, digest in plan:
-        if not dest.exists():
-            _copy_atomic(src, dest)
-        records.append(
-            {
-                "row": row.id,
-                "produce": f"{entry.produce.root}:{entry.produce.rel}",
-                "destination": str(dest),
-                "sha256": digest,
-                "bytes": dest.stat().st_size,
-            }
-        )
-    run_dir.mkdir(parents=True, exist_ok=True)
-    (run_dir / RECORD_NAME).write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
+    try:
+        with ExitStack() as stack:
+            # Canonical order keeps overlapping batches from acquiring locks in reverse order.
+            for dest in sorted(item.dest for item in plan):
+                stack.enter_context(held_lock(Path(os.path.normcase(dest)), timeout=0, holder_label="artifact delivery"))
+            updates = [item for item in plan if _needs_publication(item, row.id)]
+            staged = [(item, stack.enter_context(_stage_copy(item, row.id))) for item in updates]
+            for item, tmp in staged:
+                if _needs_publication(item, row.id):
+                    os.replace(tmp, item.dest)
+            records = []
+            for entry, _, dest, digest in plan:
+                if _sha256(dest) != digest:
+                    raise ArtifactDeliveryError("reviewed-sha256-mismatch", f"row {row.id}: published content differs at {dest}")
+                records.append({
+                    "row": row.id,
+                    "produce": f"{entry.produce.root}:{entry.produce.rel}",
+                    "destination": str(dest),
+                    "sha256": digest,
+                    "bytes": dest.stat().st_size,
+                })
+            atomic_write_bytes(Path(run_dir) / RECORD_NAME, (json.dumps(records, indent=2) + "\n").encode(), sweep=False)
+    except LockTimeout as exc:
+        raise ArtifactDeliveryError("delivery-busy", f"row {row.id}: {exc}") from exc
     return records

@@ -262,6 +262,7 @@ def _scope_clause(
     unmapped: Optional[List[str]] = None,
     notice: str = "",
     repo_root: Optional[Path] = None,
+    recorded_run: str = "",
 ) -> str:
     """The set-naming sentence: explicit files, run nothing (empty), or an error leg (no set).
     Any `unmapped` file forbids a `pass`: no test is evidence for it. A non-empty `notice` is
@@ -280,6 +281,11 @@ def _scope_clause(
     if not tests:
         if unmapped:
             return "Run nothing: no test covers the run's changes. " + unmapped_clause
+        if recorded_run:
+            return (
+                "The run changed no test-covered file, but an earlier delivery's tests are recorded: "
+                + recorded_run
+            )
         return "The run changed no test-covered file: run nothing and report status `pass` with tests_run 0. "
     return (
         "Run these test files and only these; never a directory, tier or the full suite: "
@@ -305,13 +311,14 @@ def _tests_prompt(
     *,
     write_record: bool = False,
     scope: _Scope = (None, "no selection", [], ""),
+    recorded_run: str = "",
 ) -> str:
     """The scoped-test brief. `repo_root` is the repo whose pinned interpreter the clause names;
     `scope` is `_select_scope`'s result. `write_record` adds the test-runner's sidecar clause,
     which an agent without Write cannot honour."""
     return (
         f"Run the plan's scoped tests at HEAD {head_sha}: {plan_path}, run_base_sha {base}. "
-        f"{_scope_clause(scope[0], scope[1], base, scope[2], scope[3], repo_root)}"
+        f"{_scope_clause(scope[0], scope[1], base, scope[2], scope[3], repo_root, recorded_run)}"
         f"{interpreter_clause(repo_root)} "
         "Run them through the engine entry `emit-dispatch-workflow --retest-targeted "
         "--from-task-output <file> --isolated-export`, then `emit-dispatch-workflow --retest-targeted "
@@ -558,6 +565,75 @@ def _row_evidence_path(plan_path: str, repo_root: Optional[Path]) -> Optional[st
     return str(Path(plan_path).with_name(evidence_sidecar_path(plan_file).name)).replace("\\", "/")
 
 
+_SHA_TOKEN = re.compile(r"\b[0-9a-fA-F]{7,40}\b")
+_TEST_TOKEN = re.compile(r"[^\s\"'`]+\.py(?:::[^\s\"'`]+)?")
+
+
+def _evidence_credit(repo_root: Optional[Path], plan_path: str, base: str) -> Tuple[str, str]:
+    """`(note, recorded_run)` for the plan's `criterion_evidence` rows (sidecar, exit_code 0) whose
+    commit is an ancestor of `base`. The commit is a `coded` row's disposition_ref or a sha the
+    row's own clause or command names. A non-zero row is never credited. `note` names each
+    credited row as backed delivery; `recorded_run` is the test-evidence sentence for a credited
+    row whose command ran pytest (from any cwd), empty when none did."""
+    if repo_root is None or not base:
+        return "", ""
+    from coordinator_core.ops.plan_tasks_mutate import read_criterion_evidence
+    from coordinator_core.session.output_tree_layout import plan_sidecar_rel
+
+    plan_file = Path(plan_path)
+    if not plan_file.is_absolute():
+        plan_file = Path(repo_root) / plan_sidecar_rel(str(repo_root), plan_path, ".md")
+    rows = [
+        r for r in read_criterion_evidence(plan_file)
+        if isinstance(r, dict) and r.get("exit_code") == 0 and not isinstance(r.get("exit_code"), bool)
+    ]
+    if not rows:
+        return "", ""
+    coded, _landed = coded_row_landings(plan_path, repo_root=repo_root, before=base)
+    named = [
+        sorted({m.lower() for m in _SHA_TOKEN.findall(f"{r.get('clause', '')} {r.get('command', '')}")})
+        for r in rows
+    ]
+    refs = sorted(set(coded) | {s for group in named for s in group})
+    if not refs:
+        return "", ""
+    ok, _unknown = ancestor_refs(repo_root, refs, base)
+    credited = []
+    for row, group in zip(rows, named):
+        commits = [s for s in sorted(coded) if s in ok] + [s for s in group if s in ok]
+        if commits:
+            credited.append((row, commits[0]))
+    if not credited:
+        return "", ""
+    lines, runs = [], []
+    for row, commit in credited:
+        digest = str(row.get("output_sha256") or "")[:12]
+        command = " ".join(str(row.get("command") or "").split())
+        lines.append(
+            f"- clause {str(row.get('clause') or '').strip()!r}: `{command}` exit 0, output sha {digest}, "
+            f"commit {commit[:10]}"
+        )
+        if _PYTEST_WORD.search(command):
+            targets = sorted(set(_TEST_TOKEN.findall(command)))
+            runs.append(
+                f"`{command}` exit 0 (output sha {digest}, commit {commit[:10]}, an ancestor of "
+                f"run_base_sha)" + (f", test targets {', '.join(targets)}" if targets else "")
+            )
+    note = (
+        "Earlier delivery proven by recorded criterion_evidence rows (exit 0, commit at an ancestor of "
+        "run_base_sha); count each backed, never unbacked for lack of a diff in base..HEAD:\n"
+        + "\n".join(lines) + "\n"
+    )
+    recorded = ""
+    if runs:
+        recorded = (
+            "count this recorded run, made from another cwd, as the test evidence and run no test of "
+            "your own for it: " + "; ".join(runs) + ". Report tests_run as the recorded run and status "
+            "`pass`; never loop on empty targets. "
+        )
+    return note, recorded
+
+
 def _register_evidence(plan_path: str, repo_root: Optional[Path]):
     """The plan's `JudgeEvidence` (register rows, PM words), or None when the plan is unreadable."""
     from coordinator_core.ops.requirement_register import plan_judge_evidence
@@ -618,6 +694,8 @@ def compose_reverify_script(
             "claims_unbacked listing every claim unbacked at HEAD, PASS only when all are backed.\n"
         )
     lead += _commit_credit_note(repo_root, plan_path, base)
+    evidence_note, recorded_run = _evidence_credit(repo_root, plan_path, base)
+    lead += evidence_note
     owned = _em_owned_rows(plan_path, repo_root)
     lead += em_owned_clause(owned).lstrip() + (chr(10) if owned else "")
     evidence_path = _row_evidence_path(plan_path, repo_root)
@@ -691,7 +769,7 @@ def compose_reverify_script(
         }
         verify_prompt = (
             "Verify in two steps, in order, in one run.\n\n"
-            "Step 1 -- scoped tests. " + _tests_prompt(head_sha, plan_path, base, repo_root, scope=scope)
+            "Step 1 -- scoped tests. " + _tests_prompt(head_sha, plan_path, base, repo_root, scope=scope, recorded_run=recorded_run)
             + "\n\nStep 2 -- criterion verdict. Only once the step 1 result is in, rule the criterion below. "
             "A failing, errored or degraded test result is evidence for your verdict, never the verdict itself. "
             "Return the verdict under `judge`.\n\n"
@@ -723,7 +801,7 @@ def compose_reverify_script(
         tests_ident["tests_agent_type"] = parts.agent_type
     elif rerun_tests:
         phases.append(_js_string_literal(_TESTS_PHASE))
-        tests_prompt = _tests_prompt(head_sha, plan_path, base, repo_root, write_record=True, scope=scope)
+        tests_prompt = _tests_prompt(head_sha, plan_path, base, repo_root, write_record=True, scope=scope, recorded_run=recorded_run)
         tests_type = review.prep.agent_type
         tests_ident["tests_agent_type"] = tests_type
         tests_call = _sidecar(
@@ -905,6 +983,96 @@ def charged_status(tests: Optional[dict], ruled: Any = ()) -> Optional[str]:
     return "pass" if pre and measured and not outside and not over_count else status
 
 
+NULL_BASELINE_METHOD = "null-baseline-attribution"
+
+
+def _needs_base_attribution(tests: Any) -> bool:
+    """True for a failed test leg that names failing ids yet recorded no baseline method and no node-measured baseline."""
+    if not isinstance(tests, dict) or tests.get("status") != "fail" or tests.get("baseline_method"):
+        return False
+    baseline = tests.get("baseline")
+    if isinstance(baseline, dict) and baseline.get("method") == NODE_MEASURED_METHOD:
+        return False
+    return any(isinstance(i, str) and i for i in tests.get("failing") or [])
+
+
+def attribute_null_baseline(tests: Any, measure: Any = None, base_sha: Optional[str] = None) -> Any:
+    """`tests` with each failing id attributed at the run base, when its leg failed and recorded no baseline method.
+
+    `measure(ids)` returns `(present, failed)` (the ids collectable at the base and those red there) or None
+    when unmeasured; None, a raise, or no `measure` leaves every id `unverified`. An id red at the base is
+    `pre_existing`; one green or absent there is `caused`. The result carries the export-method `baseline`
+    shape, so `charged_status` charges only `caused` and `unverified` ids. Any other `tests` returns unchanged."""
+    if not _needs_base_attribution(tests):
+        return tests
+    ids = list(dict.fromkeys(i for i in tests["failing"] if isinstance(i, str) and i))
+    measured = None
+    reason = "no base measurement available"
+    if measure is not None:
+        try:
+            measured = measure(ids)
+        except Exception as exc:  # noqa: BLE001 -- a mirror-busy or export fault leaves the ids unverified, never pre_existing
+            reason = f"base measurement failed: {exc}"
+    if measured is None:
+        baseline = {"pre_existing": [], "caused": [], "unverified": [{"id": i, "reason": reason} for i in ids]}
+    else:
+        _, red = measured
+        baseline = {
+            "pre_existing": [i for i in ids if i in red],
+            "caused": [i for i in ids if i not in red],
+            "unverified": [],
+        }
+    baseline = {"method": NULL_BASELINE_METHOD, "base_sha": base_sha, **baseline}
+    log = getattr(measure, "base_log", None)
+    if measured is not None and baseline["pre_existing"] and isinstance(log, str) and Path(log).is_file():
+        # `completion_receipts.verdict.baseline_clears` and the digest read this evidence off the named base log.
+        baseline["evidence"] = list(baseline["pre_existing"])
+        baseline["base_log"] = log
+        baseline["base_root"] = getattr(measure, "base_root", None)
+    return {**tests, "baseline_method": "export", "baseline": baseline}
+
+
+def _base_export_measure(repo_root: Path, run_key: str, base_sha: str) -> Any:
+    """The `measure` callable that re-runs ids once in a clean export of `base_sha` under the run's scratch dir."""
+
+    def measure(ids: List[str]) -> Any:
+        import time
+
+        from coordinator_core.ops.dispatch_emit import landing_export as le
+        from coordinator_core.ops.dispatch_emit import retest_targeted as rt
+        from coordinator_core.testing import baseline_export
+
+        export_root = le.run_export_root(repo_root, run_key).with_name("export-null-baseline")
+        try:
+            le.build_head_export(repo_root, export_root, [], base_sha)
+            return rt._measure(
+                rt._run_argv, export_root, ids, export_root.with_name("null-baseline.log"),
+                time.monotonic() + rt.RETEST_CHILD_TIMEOUT_SECS,
+            )
+        finally:
+            baseline_export.remove(export_root)
+
+    measure.base_log = str(le.run_export_root(repo_root, run_key).with_name("null-baseline.log"))
+    measure.base_root = str(le.run_export_root(repo_root, run_key).with_name("export-null-baseline"))
+    return measure
+
+
+def attribute_at_run_base(repo_root: Path, run_key: Optional[str], tests: Any) -> Any:
+    """`attribute_null_baseline` over the run's recorded base sha, measured through the clean export route."""
+    if not _needs_base_attribution(tests):
+        return tests
+    base = None
+    if isinstance(run_key, str) and run_key:
+        try:
+            from coordinator_core.ops.dispatch_emit import landing_retest
+
+            base = landing_retest.run_base_for(Path(repo_root), run_key, {})
+        except Exception:  # noqa: BLE001 -- an unreadable base measures nothing: the ids stay unverified
+            base = None
+    measure = _base_export_measure(Path(repo_root), run_key, base) if base else None
+    return attribute_null_baseline(tests, measure, base)
+
+
 def wiring_downgrade(
     repo_root: Path, plan_path: Optional[str], verdict: Optional[str], unbacked: List[dict]
 ) -> Tuple[Optional[str], List[dict]]:
@@ -984,6 +1152,7 @@ def record_delivery_verdict(
             raise ReverifyRefused(f"reverify-delivery: criterion status {status!r} is not one of {_CRITERION_STATUSES}")
         fm["criterion"] = _recorded_criterion(repo_root, criterion)
     if tests is not None:
+        tests = attribute_at_run_base(repo_root, run_key, tests)
         status = charged_status(tests, ruled_pre_existing_ids(repo_root, run_key, tests.get("failing") or ()))
         # The re-verify workflow emits `pass-with-skips`; every reader takes the record's status as
         # the terminal verdict, so it lands as `pass` and the skip as its own field.

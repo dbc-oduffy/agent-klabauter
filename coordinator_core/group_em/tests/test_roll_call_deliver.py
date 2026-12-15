@@ -126,12 +126,12 @@ def test_deliver_local_skips_claude_and_routes_others(tmp_path):
 
 
 def test_grok_row_name_from_the_registry_resolves_through_the_real_roster(tmp_path, monkeypatch):
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     name = "repo-grok-box-1"
     row = {"provider": "grok", "session_id": "11111111-1111-4111-8111-111111111111", "name": name}
-    monkeypatch.setattr(external_registry, "lookup", lambda key: None)
-    monkeypatch.setattr(external_registry, "snapshot", lambda: {row["session_id"]: row})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda key: None)
+    monkeypatch.setattr(host_session_registry, "snapshot", lambda: {row["session_id"]: row})
     _, record = _local_open(tmp_path, [{"session_id": row["session_id"], "name": name, "kind": "grok"}])
     routed = []
 

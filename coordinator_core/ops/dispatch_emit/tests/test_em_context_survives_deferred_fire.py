@@ -15,7 +15,7 @@ import pytest
 from coordinator_core.ops import sizing_intake_contract as contract
 from coordinator_core.ops.dispatch_emit import em_context_record as rec
 from coordinator_core.ops.dispatch_emit import minted_run
-from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+from coordinator_core.hooks.submit_engine_ask import _default_emit
 from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
 from coordinator_core.ops.dispatch_emit.tests.test_deferred_em_context_arrival import (  # noqa: F401 -- fixtures
     SENTINEL,
@@ -54,7 +54,7 @@ def _inline_params(root: Path, args: dict, monkeypatch) -> dict:
 
 
 def _mint(root: Path, params: dict) -> str:
-    result = _dispatch_emit({**params, "target_root": root.as_posix(), "session_id": SID}, repo_root=root)
+    result = _default_emit({**params, "target_root": root.as_posix(), "session_id": SID, "launcher_child": True}, root)
     assert result.get("ok", True) is not False, result
     return result["run_id"]
 

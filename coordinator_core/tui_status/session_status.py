@@ -75,11 +75,11 @@ class SessionStatus:
 
 def registered_session_owner(session_id: str) -> SessionOwner | None:
     """Resolve supported owners through the native host registry's keyed live lookup."""
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     if not _is_native_uuid(session_id):
         return None
-    row = external_registry.lookup(session_id)
+    row = host_session_registry.lookup(session_id)
     if row is None:
         return None
     observed_at = row.get("observed_at")

@@ -211,7 +211,7 @@ STAGE_CASES = [
 
 
 def test_infra_constants_and_exports():
-    assert ag.INFRA_STAGES == ("export", "launch") and ag.TAIL_CHARS == 800
+    assert ag.INFRA_STAGES == ("export", "launch", "overlay", "halted", "orphan") and ag.TAIL_CHARS == 800
     assert {"INFRA_STAGES", "TAIL_CHARS", "acceptance_stage"} <= set(ag.__all__)
 
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from coordinator_core.ops.dispatch_emit import ask_compose, design_route
+import pytest
+
+from coordinator_core.ops.dispatch_emit import ask_compose, design_route, emit
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ASK_SCOUT_SCHEMA,
     DESIGN_ROUTE_CLAUSE,
@@ -14,6 +16,12 @@ from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 
 def _stub_wrap(text):
     return "  async function planBlitz(args) {\n    return { ready: [] };\n  }", ["Size", "Plan"]
+
+
+@pytest.fixture(autouse=True)
+def _readable_script(monkeypatch):
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
 
 
 def _compose() -> str:
@@ -49,8 +57,9 @@ def test_helper_emits_the_flag_only_for_a_known_route():
 
 def test_composed_script_carries_flag_clause_and_template():
     script = _compose()
-    assert design_route_assemble_flags_js("_asmFields", "_q") in script
-    assert DESIGN_ROUTE_CLAUSE in script
+    flags = design_route_assemble_flags_js("_asmFields", "_q")
+    assert flags in script
+    assert DESIGN_ROUTE_CLAUSE.replace("`", "\\`") in script
     assert "a-large-design-ask-goes-to-the-canvas.md" in script
     assert "[--design-route <design_route> when design_route is returned]" in script
 

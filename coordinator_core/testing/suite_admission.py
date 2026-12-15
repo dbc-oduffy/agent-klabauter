@@ -25,8 +25,12 @@ from typing import Generator, Optional, Sequence
 from coordinator_core.group_em import capacity_admit, capacity_record, job_peaks
 from coordinator_core.testing import suite_mutex
 
-__all__ = ["Admission", "held", "holder_for", "holder_text", "job_type", "refusal_text", "resource_key"]
+__all__ = [
+    "Admission", "RESOURCE_CLASSES", "class_resources", "held", "holder_for", "holder_text", "job_type",
+    "refusal_text", "resource_key", "resource_key_at_root",
+]
 
+RESOURCE_CLASSES = ("editor", "gpu")
 SUITE_JOB_PREFIX = "suite:"
 UNMEASURED_RESOURCE = "suite-admission:unmeasured"
 _PEAK_AXES = ("ram_mb", "vram_mib", "cores")
@@ -82,6 +86,38 @@ def resource_key(repo_root: Path, extra: Sequence[str] = ()) -> tuple[str, ...]:
     root = _normalise(_worktree_root(Path(repo_root)))
     stores = sorted({_normalise(e) for e in extra} - {root})
     return (root, *stores)
+
+
+def resource_key_at_root(worktree_root: "str | os.PathLike[str]") -> tuple[str, ...]:
+    """``resource_key`` for a caller that already resolved the worktree root: one realpath, no ancestor walk.
+
+    Returns the same first element ``resource_key`` gives for any path inside that worktree, with
+    no declared stores.
+    """
+    return (_normalise(worktree_root),)
+
+
+def class_resources(argv: Sequence[str], declared: Sequence[str] = ()) -> tuple[str, ...]:
+    """Sorted ``class:<name>`` resources a command holds beyond its worktree, for ``resource_key``'s caller to append.
+
+    ``editor`` is inferred from any ``argv`` token whose basename, case-folded with a trailing
+    ``.exe``/``.sh`` stripped, starts with ``unrealeditor``; ``declared`` adds classes by name and
+    each must be in ``RESOURCE_CLASSES`` (else ValueError naming the value).
+    """
+    found = set()
+    for name in declared:
+        if name not in RESOURCE_CLASSES:
+            raise ValueError("unknown resource class %r (expected one of %s)" % (name, ", ".join(RESOURCE_CLASSES)))
+        found.add(name)
+    for token in argv:
+        base = re.split(r"[\\/]", str(token))[-1].casefold()
+        for suffix in (".exe", ".sh"):
+            if base.endswith(suffix):
+                base = base[: -len(suffix)]
+                break
+        if base.startswith("unrealeditor"):
+            found.add("editor")
+    return tuple("class:%s" % name for name in sorted(found))
 
 
 def job_type(resources: Sequence[str], collection: str) -> str:
@@ -240,11 +276,34 @@ def _admit(
             )
     except Exception:  # contract: a failed admission is a shortage, never a grant
         return False, _short_row("ledger_unavailable")
+    short = reply.get("short") or []
+    if reply.get("grant") is not True and short and all(row.get("resource") == "cores" for row in short):
+        # CPU is advisory: log the reading, then book against a sample whose cores reading is neutral.
+        _log_cores(run, reply)
+        try:
+            neutral = {**sample, "load_pct": 0.0}
+            reply = capacity_admit.admit(
+                run, job_type, neutral, peak, declared=declared, pid=pid, owner_sid=owner
+            )
+        except Exception:  # contract: a failed admission is a shortage, never a grant
+            return False, _short_row("ledger_unavailable")
     if reply.get("grant") is True and reply.get("recorded") is True:
         return True, {}
     if reply.get("grant") is True:
         return False, _short_row("ledger_unavailable")
     return False, _wait_row(reply)
+
+
+def _log_cores(run: str, reply: dict) -> None:
+    """Telemetry only: one stderr line naming the advisory cores reading."""
+    try:
+        row = next((r for r in reply.get("short") or [] if r.get("resource") == "cores"), {})
+        sys.stderr.write(
+            "[suite-admission] cores advisory (not refused) run=%s need=%s free=%s\n"
+            % (run, row.get("need"), row.get("free"))
+        )
+    except Exception:  # contract: telemetry never raises
+        pass
 
 
 @contextmanager

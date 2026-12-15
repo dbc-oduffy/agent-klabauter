@@ -119,6 +119,12 @@ BELT_SKIP_RAG_DEGRADED = "rag_degraded"
 #: Skips, not halt causes: a provider wrote no found file (a thin row stands in), and open commissions over a thin corpus became thin rows.
 BELT_SKIP_FOUND_MISSING = "found_missing"
 BELT_SKIP_COMMISSION_UNANSWERED = "commission_unanswered"
+#: A skip: an open commission answerable from the asking repo became a thin row instead of a `knowledge_gap` halt.
+BELT_SKIP_COMMISSION_REPO_LOCAL = "commission_repo_local"
+#: A skip: an open commission marked `not_needed` that the plan does not cite became a thin row instead of a `knowledge_gap` halt.
+BELT_SKIP_COMMISSION_NOT_NEEDED = "commission_not_needed"
+#: The refusal cause when a commission is marked `not_needed` but the plan names it.
+COMMISSION_DEPENDED_ON = "commission_depended_on"
 #: Halt text for research commissions still open (a `research_leg` reply or a `knowledge_gap` halt). The
 #: found material behind it is valid, so a refire reuses it rather than re-running the belt.
 BELT_COMMISSIONS_OPEN = "research belt commissions still need answers"
@@ -360,6 +366,8 @@ _RESUME_KEYS = ("resumes_ask", "resumed_from", "reserved_parent")
 #: Record-dir file of a run emitted without `stop_after` over an ancestor whose live marker it does not resume:
 #: `stop_after_source` follows no resume edge out of that run, so the park is not inherited at stage time either.
 RESUME_PARK_CUT_FILE = "stop-after-resume-cut.json"
+#: `halted.json` `status` of a halt a later fire resumed: past a cut such an ancestor still arms its live marker.
+_HALT_STATUS_RESUMED = "resumed"
 
 
 def write_resume_park_cut(root: Path, run_dir: Path) -> bool:
@@ -379,12 +387,13 @@ def stop_after_source(root: Path, run_id: str) -> Optional[dict]:
     depth-bounded, cycle-safe), as `{run_id, from, inherited}`; None when none arms a park. `from` is the
     marker's recorded sender ("" when none); `inherited` is False only for the run's own marker. An ancestor
     reached through a resume edge whose `halted.json` records `HALT_PARKED` has discharged its marker and
-    contributes neither it nor its own ancestry. An unsafe or unknown run id contributes nothing."""
+    contributes neither it nor its own ancestry. A run carrying `RESUME_PARK_CUT_FILE` drops a resume-edge
+    ancestor that no fire resumed (halt status not `resumed`); a resumed ancestor with a live marker still arms. An unsafe or unknown run id contributes nothing."""
     seen: set[str] = set()
-    frontier: list[tuple[str, bool]] = [(run_id, False)]
+    frontier: list[tuple[str, bool, bool]] = [(run_id, False, False)]
     for depth in range(_LINEAGE_MAX_DEPTH):
-        nxt: list[tuple[str, bool]] = []
-        for rid, via_resume in frontier:
+        nxt: list[tuple[str, bool, bool]] = []
+        for rid, via_resume, past_cut in frontier:
             if not isinstance(rid, str) or not rid or rid in seen:
                 continue
             seen.add(rid)
@@ -392,7 +401,10 @@ def stop_after_source(root: Path, run_id: str) -> Optional[dict]:
                 dir_ = record_dir(root, rid)
             except ValueError:
                 continue
-            if via_resume and (_read_json_object(dir_ / "halted.json") or {}).get("halted") == HALT_PARKED:
+            halt = _read_json_object(dir_ / "halted.json") or {}
+            if via_resume and halt.get("halted") == HALT_PARKED:
+                continue
+            if past_cut and halt.get("status") != _HALT_STATUS_RESUMED:
                 continue
             if stop_after_plan_live(dir_):
                 sender = (_read_json_object(dir_ / STOP_AFTER_FILE) or {}).get("from")
@@ -400,8 +412,7 @@ def stop_after_source(root: Path, run_id: str) -> Optional[dict]:
             run = _read_json_object(dir_ / "run.json") or {}
             cut = (dir_ / RESUME_PARK_CUT_FILE).is_file()
             nxt.extend(
-                (v, k in _RESUME_KEYS) for k in LINEAGE_KEYS
-                if isinstance(v := run.get(k), str) and not (cut and k in _RESUME_KEYS)
+                (v, k in _RESUME_KEYS, cut and k in _RESUME_KEYS) for k in LINEAGE_KEYS if isinstance(v := run.get(k), str)
             )
         if not nxt:
             return None
@@ -915,8 +926,8 @@ def _s_evidence_flags_js(scouted: str, quote: str) -> str:
         enum("precedent", "--precedent", ("shipped-before", "novel"))
         + enum("boundary_in_notch", "--boundary-in-notch", ("yes", "no"))
         + enum("probe_signal", "--probe-signal", ("collapse", "raise"))
-        + f" + (Array.isArray({ev}) ? {ev}.filter(function (v) {{ return typeof v === 'string' && v.trim() !== ''; }})"
-        f".map(function (v) {{ return ' --scout-evidence ' + {quote}(v); }}).join('') : '')"
+        + f" + [].concat({ev} || []).filter(function (v) {{ return typeof v === 'string' && v.trim() !== ''; }})"
+        f".map(function (v) {{ return ' --scout-evidence ' + {quote}(v); }}).join('')"
     )
 
 
@@ -927,7 +938,7 @@ def research_assemble_flags_js(scouted: str, quote: str) -> str:
     Starts with `` + `` so it follows the command literal directly."""
     r = f"{scouted}.research"
     each = lambda field, flag: (  # noqa: E731
-        f"({r}.{field} || []).map(function (v) {{ return ' {flag} ' + {quote}(v); }}).join('')"
+        f"[].concat({r}.{field} || []).map(function (v) {{ return ' {flag} ' + {quote}(v); }}).join('')"
     )
     return (
         f" + ({r} !== null && typeof {r} === 'object' ? ''"
@@ -963,6 +974,14 @@ def design_route_assemble_flags_js(scouted: str, quote: str) -> str:
     d = f"{scouted}.design_route"
     routes = ", ".join(f"'{r}'" for r in DESIGN_ROUTES)
     return f" + ([{routes}].includes({d}) ? ' --design-route ' + {quote}({d}) : '')"
+
+
+def _items(value: Any) -> list[Any]:
+    """A list-valued scout field as items: a list is its items, a falsy value none, any
+    other value (a string) one item. Mirrors the JS `[].concat(v || [])`."""
+    if isinstance(value, list):
+        return value
+    return [value] if value else []
 
 
 def scout_assemble_argv(
@@ -1002,17 +1021,16 @@ def scout_assemble_argv(
         if g(field_name) in values:
             argv += [flag, str(g(field_name))]
     evidence = g("scout_evidence")
-    if isinstance(evidence, list):
-        for item in evidence:
-            if isinstance(item, str) and item.strip() != "":
-                argv += ["--scout-evidence", item]
+    for item in _items(evidence):
+        if isinstance(item, str) and item.strip() != "":
+            argv += ["--scout-evidence", item]
     research = g("research")
     if isinstance(research, Mapping):
         argv += ["--research-class", str(research.get("class"))]
         if research.get("appetite"):
             argv += ["--research-appetite", str(research["appetite"])]
         for key, flag in (("sources", "--research-source"),):
-            for v in research.get(key) or []:
+            for v in _items(research.get(key)):
                 argv += [flag, str(v)]
         if research.get("depth"):
             argv += ["--research-depth", str(research["depth"])]
@@ -1022,7 +1040,7 @@ def scout_assemble_argv(
             ("questions", "--research-question"),
             ("question_targets", "--research-question-target"),
         ):
-            for v in research.get(key) or []:
+            for v in _items(research.get(key)):
                 argv += [flag, str(v)]
     if g("design_route") in DESIGN_ROUTES:
         argv += ["--design-route", str(g("design_route"))]
@@ -1177,13 +1195,26 @@ def halt_names_no_cause(halted: dict) -> bool:
     return halted.get("halted") == HALT_REVIEW_BLOCKED and not halt_cause_text(halted)
 
 
-def halted_record_message(run_id: str, halted: dict) -> str:
+def withheld_cause_text(withheld: Optional[Mapping]) -> str:
+    """`N product path(s) withheld: <path>: <reason>; ...`, whitespace collapsed; '' when nothing is withheld. Pure."""
+    parts = [" ".join(f"{p}: {why or 'unrecorded: withheld_cause_text'}".split()) for p, why in sorted((withheld or {}).items())]
+    if not parts:
+        return ""
+    return f"{len(parts)} path{'s' if len(parts) != 1 else ''} withheld from this record: " + "; ".join(parts)
+
+
+def halt_reason_line(halted: dict, withheld: Optional[Mapping] = None) -> str:
+    """The `Halt-Reason:` trailer line: `halt_cause_text`, else the withheld set (`withheld_cause_text`), else
+    `HALT_NO_REASON_TEXT`; cut to `HALT_REASON_MAX_CHARS`. Pure."""
+    text = halt_cause_text(halted) or withheld_cause_text(withheld) or HALT_NO_REASON_TEXT
+    return f"Halt-Reason: {text[:HALT_REASON_MAX_CHARS]}"
+
+
+def halted_record_message(run_id: str, halted: dict, withheld: Optional[Mapping] = None) -> str:
     """Commit message for a halted run's record-only commit: subject, blank line, `Halted-By:`
-    and always one non-empty `Halt-Reason:` line: `halt_cause_text`, else `HALT_NO_REASON_TEXT`;
-    cut to `HALT_REASON_MAX_CHARS`. Pure."""
+    and always one non-empty `Halt-Reason:` line (`halt_reason_line`). Pure."""
     lines = [f"warp: record halted {run_id} run artifacts", "", f"Halted-By: {halted.get('halted')}"]
-    text = halt_cause_text(halted) or HALT_NO_REASON_TEXT
-    lines.append(f"Halt-Reason: {text[:HALT_REASON_MAX_CHARS]}")
+    lines.append(halt_reason_line(halted, withheld))
     plan = halted.get(HALT_PLAN_FIELD)
     if isinstance(plan, str) and _relative_inside(plan) and plan == "".join(plan.split()):
         lines.append(f"{HALT_PLAN_TRAILER}: {plan}")
@@ -2238,6 +2269,9 @@ def stamp_run_fire(
         atomic_write_bytes(path, (json.dumps(data, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     except (ValueError, OSError):
         return False
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+    halt_resume_record.promote_pending_refire(path.parent, fire_id)  # a parked refire launch is now bound
     return True
 
 

@@ -677,7 +677,7 @@ def test_same_binding_is_idempotent_and_other_rows_survive(tmp_path):
     reg = _bind(tmp_path, T1, "w-codex-box-2")
     hook.run({"session_id": T1, "cwd": _checkout(tmp_path, "w")}, peers_file=pf, registry_dir=reg)
     address = contract.read_codex_address(reg, T1, socket.gethostname())
-    assert hook.register_peer(pf, address["name"], "codex", T1, address=address) == "present"
+    assert hook.register_peer(pf, address["name"], "codex", T1, address=address, role="em") == "present"
     assert [p["name"] for p in contract.load_peers(pf)] == ["a", "w-codex-box-2"]
 
 
@@ -720,7 +720,7 @@ def test_unparseable_peers_file_is_left_untouched(tmp_path):
     pf = tmp_path / "peers.json"
     pf.write_text("{not json")
     with pytest.raises(ValueError):
-        hook.register_peer(pf, "cx", "codex", "t1")
+        hook.register_peer(pf, "cx", "codex", "t1", role="em")
     assert pf.read_text() == "{not json"
 
 

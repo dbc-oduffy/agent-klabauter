@@ -808,3 +808,68 @@ def test_registry_get_reads_the_passed_environ_not_os_environ(monkeypatch, tmp_p
     assert mr.registry_get("repos.content_root", environ={"MACHINE_LOCAL_REPOS_CONTENT_ROOT": "/child/doe"}) == "/child/doe"
     assert mr.registry_get("repos.content_root", environ={}) is None
     assert mr.registry_get("repos.content_root", environ={"MACHINE_LOCAL_REPOS_CONTENT_ROOT": ""}) is None
+
+
+def _real_ml_cli():
+    import sys as _sys
+
+    return [_sys.executable, str(Path(__file__).resolve().parents[1] / "coordinator" / "templates" / "bin" / "_machine_local.py")]
+
+
+def test_registry_set_racing_a_concurrent_machine_local_set_keeps_both_keys(monkeypatch, tmp_path):
+    from coordinator_core import machine_local_spawn
+
+    reg_dir = tmp_path / "reg"
+    reg_dir.mkdir()
+    (reg_dir / "registry.local.toml").write_text("schema = 1\n\"repos.a\" = '/a'\n", encoding="utf-8")
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
+    real_run = machine_local_spawn.run_bounded
+    raced = []
+
+    def racing(argv, **kw):
+        if "replace" in argv and not raced:
+            raced.append(1)
+            assert real_run(_real_ml_cli() + ["set", "repos.b", "/b"], **kw).returncode == 0
+        return real_run(argv, **kw)
+
+    monkeypatch.setattr(machine_local_spawn, "run_bounded", racing)
+
+    mr.registry_set("repos.c", "/c")
+
+    flat = mr.merged_flat_registry()
+    assert raced and flat["repos.a"] == "/a" and flat["repos.b"] == "/b" and flat["repos.c"] == "/c"
+    assert sorted(p.name for p in reg_dir.iterdir() if (p.name.startswith(".") or p.suffix == ".tmp") and p.name != ".registry-write.lock") == []
+
+
+def test_registry_set_refused_write_raises_oserror_and_leaves_the_file_byte_identical(monkeypatch, tmp_path):
+    import subprocess
+
+    from coordinator_core import machine_local_spawn
+
+    reg_dir = tmp_path / "reg"
+    reg_dir.mkdir()
+    target = reg_dir / "registry.local.toml"
+    target.write_text("schema = 1\n\"repos.a\" = '/a'\n", encoding="utf-8")
+    before = target.read_bytes()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
+    monkeypatch.setattr(
+        machine_local_spawn, "run_bounded", lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "refused\n"),
+    )
+
+    with pytest.raises(OSError, match="refused"):
+        mr.registry_set("repos.c", "/c")
+    assert target.read_bytes() == before
+
+
+def test_registry_unset_removes_only_the_named_key_through_the_replace_verb(monkeypatch, tmp_path):
+    reg_dir = tmp_path / "reg"
+    reg_dir.mkdir()
+    target = reg_dir / "registry.local.toml"
+    target.write_text("schema = 1\n\"repos.a\" = '/a'\n\"repos.b\" = '/b'\n", encoding="utf-8")
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg_dir))
+
+    assert mr.registry_unset("repos.a") is True
+    assert mr.registry_unset("repos.a") is False
+
+    flat = mr.merged_flat_registry()
+    assert "repos.a" not in flat and flat["repos.b"] == "/b"

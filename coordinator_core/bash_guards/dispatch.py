@@ -497,6 +497,10 @@ _CRASH_DENY_EXEMPT: Tuple[Tuple[str, str], ...] = (
         "denies only for a subagent caller, which a command-text trigger cannot carry",
     ),
     (
+        "deny-subagent-engine-fire",
+        "denies only for a subagent caller, which a command-text trigger cannot carry",
+    ),
+    (
         "guard-subagent-heavy-ue-launch",
         "denies only for a subagent caller, which a command-text trigger cannot carry",
     ),
@@ -2614,6 +2618,10 @@ def _build_guard_chain(
         check as _check_block_noncanonical_branch_creation,
         MATCHERS as _matchers_noncanonical_branch_creation,
     )
+    from coordinator_core.bash_guards.deny_subagent_engine_fire import (
+        check as _check_deny_subagent_engine_fire,
+        MATCHERS as _matchers_deny_subagent_engine_fire,
+    )
     from coordinator_core.bash_guards.guard_post_executor_verification import (
         check as _check_post_executor_verification,
         MATCHERS as _matchers_post_executor_verification,
@@ -3033,6 +3041,15 @@ def _build_guard_chain(
             GuardBand.CONFINEMENT_DENY,
             AdvisoryValue.NOT_COST_ARGUED,
             matchers=tuple(_matchers_noncanonical_branch_creation),
+        ),
+        # A subagent never fires an engine run (coordinator-invoke engine_ask.submit|dispatch.emit|workflow.fire).
+        GuardEntry(
+            "deny-subagent-engine-fire",
+            lambda: _check_deny_subagent_engine_fire(payload),
+            True,
+            GuardBand.CONFINEMENT_DENY,
+            AdvisoryValue.NOT_COST_ARGUED,
+            matchers=tuple(_matchers_deny_subagent_engine_fire),
         ),
         GuardEntry(
             "block-subagent-plan-body-bash-write",

@@ -24,6 +24,7 @@ from coordinator_core.hooks import nudge_em_code_dispatch as nudge_mod
 from coordinator_core.write_guards import nudge_em_code_dispatch as write_guard
 
 NUDGE = "No sizing this session."
+FIRST_EDIT_NAG = "Engine-first reminder: the ask goes to the engine"
 BUDGET = "XS budget spent"
 GOAL_TURN = "/goal fix the parser"
 FAMILIES = ["claude", "codex", "grok", "agy", "mistral"]
@@ -188,7 +189,7 @@ def test_unsized_goal_session_edit_or_write_draws_the_nudge(monkeypatch, tmp_pat
     file_path = _spell(repo / "pkg" / "parser.py", shape)
     payload = _payload(family, sid, _spell(repo, shape), tool, _edit_input(file_path, tool, "unborn"))
     text = _drive_claude_write(payload) if family == "claude" else _drive_shim(monkeypatch, family, branch, payload)
-    assert NUDGE in text, f"{family} {tool} {branch}: no nag in {text!r}"
+    assert NUDGE in text or FIRST_EDIT_NAG in text, f"{family} {tool} {branch}: no nag in {text!r}"
 
 
 @pytest.mark.parametrize("shape", _SHAPES)

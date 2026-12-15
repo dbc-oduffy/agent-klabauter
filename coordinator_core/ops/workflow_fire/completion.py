@@ -71,10 +71,10 @@ def recipient_ended(target: str) -> bool:
     offline or unreadable binding is not terminal evidence and keeps retrying.
     """
     from coordinator_core.agent_pipe import roster
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     try:
-        return external_registry.is_ended(target) and roster.resolve(target) is None
+        return host_session_registry.is_ended(target) and roster.resolve(target) is None
     except (OSError, ValueError, TypeError):
         return False  # Unreadable routing is unknown, never confirmed ended.
 

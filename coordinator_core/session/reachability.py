@@ -315,7 +315,7 @@ class ResolveResult:
     fallback_channel: str | None = None
 
 
-def _codex_unimatrix_address(record: harness_registry.ExternalRegistryRecord) -> str | None:
+def _codex_unimatrix_address(record: harness_registry.HostSessionRegistryRecord) -> str | None:
     if record.provider == "codex" and record.unimatrix_ready and record.unimatrix_address == record.name:
         return record.unimatrix_address or None
     return None
@@ -361,7 +361,7 @@ def messaging_available(snapshot: dict) -> bool:
     folding either into the other is the collapse that module exists to undo.
     """
     return any(record.messaging_socket_path or (
-        isinstance(record, harness_registry.ExternalRegistryRecord) and _codex_unimatrix_address(record)
+        isinstance(record, harness_registry.HostSessionRegistryRecord) and _codex_unimatrix_address(record)
     ) for record in snapshot.values())
 
 
@@ -456,7 +456,7 @@ def _widen_ref(full12: str, other_full12s: list[str]) -> str:
 
 def _resolve_one(sid: str, snapshot: dict) -> Candidate | None:
     record = snapshot.get(sid)
-    if isinstance(record, harness_registry.ExternalRegistryRecord) and record.provider == "codex":
+    if isinstance(record, harness_registry.HostSessionRegistryRecord) and record.provider == "codex":
         address = _codex_unimatrix_address(record)
         if address:
             return Candidate(session_id=sid, name=address, ref=None, address=address)

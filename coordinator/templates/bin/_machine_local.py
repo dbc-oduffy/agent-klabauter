@@ -71,6 +71,7 @@ import argparse
 import re
 import stat
 import subprocess
+import tempfile
 import datetime
 import difflib
 import threading
@@ -1810,6 +1811,36 @@ def cmd_relocate_store(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+_CONTENT_ROOT_KEY = "repos.content_root"
+_THROWAWAY_PATH_RE = re.compile(
+    r"pytest-of-|[\\/]pytest-\d+[\\/]|[\\/]pytest[\\/]\d+-[0-9a-f]+[\\/]",
+    re.IGNORECASE,
+)
+
+
+def _is_throwaway_path(path: str) -> bool:
+    """True when `path` is under the system temp dir or has a pytest basetemp shape."""
+    if not path.strip():
+        return False
+    if _THROWAWAY_PATH_RE.search(path + os.sep):
+        return True
+    real = os.path.normcase(os.path.realpath(path))
+    temp = os.path.normcase(os.path.realpath(tempfile.gettempdir()))
+    return real == temp or real.startswith(temp.rstrip("\\/") + os.sep)
+
+
+def _refuse_temp_content_root(reg_dir: str, key: str, value: str) -> str | None:
+    """Reason `set` must refuse a throwaway content_root into a live registry (None to proceed)."""
+    if key != _CONTENT_ROOT_KEY or not _is_throwaway_path(value):
+        return None
+    if _is_throwaway_path(reg_dir):
+        return None
+    return (
+        f"refusing `set {key}`: '{value}' is under the system temp dir or a pytest "
+        f"basetemp, and registry dir '{reg_dir}' is not a throwaway location"
+    )
+
+
 def _external_collision_refusal(reg_dir: str, key: str, value: str) -> str | None:
     """Reason `set` must refuse (None when it may proceed): a `repos.*` path
     inside an external workspace, or an external-workspace root that is already
@@ -2278,9 +2309,15 @@ def _lost_keys(old_text: str, new_content: str, removes: tuple[str, ...]) -> lis
         old_keys = _leaf_keys(tomllib.loads(old_text))
     except tomllib.TOMLDecodeError:
         return []
+    def _reshaped(k: str) -> bool:        # A scalar that became a table (or the reverse) is a changed shape, not a drop.
+        if any(n.startswith(k + ".") for n in new_keys):
+            return True
+        return any(k.startswith(n + ".") for n in new_keys)
+
     return sorted(
         k for k in old_keys - new_keys
-        if not any(k == r or k.startswith(r + ".") for r in removes)
+        if not _reshaped(k)
+        and not any(k == r or k.startswith(r + ".") for r in removes)
     )
 
 
@@ -3078,7 +3115,9 @@ def cmd_set(args: argparse.Namespace) -> int:
     if rc != 0:
         return rc
 
-    refusal = _external_collision_refusal(reg_dir, key, value)
+    refusal = _external_collision_refusal(reg_dir, key, value) or _refuse_temp_content_root(
+        reg_dir, key, value
+    )
     if refusal:
         print(f"machine-local: {refusal}", file=sys.stderr)
         return EXIT_OPERATIONAL
@@ -3876,45 +3915,42 @@ def cmd_replace(args: argparse.Namespace) -> int:
 _MUTATING_COMMANDS = frozenset({"set", "unset", "retire-publisher", "array-append", "array-set", "migrate-publish-mirrors", "relocate-store", "replace"})
 
 
-def _pid_alive(pid: int) -> bool:
-    """True when a process with this pid exists (any state; permission errors count as alive)."""
-    if os.name == "nt":
-        try:
-            import ctypes
+_LOCK_BYTE_OFFSET = 1 << 30
+_LOCK_PAUSE_ENV = "MACHINE_LOCAL_LOCK_TEST_PAUSE_AFTER_CHECK"
 
-            k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-            k32.OpenProcess.restype = ctypes.c_void_p
-            handle = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
-            if not handle:
-                return ctypes.get_last_error() == 5  # access denied: exists
-            try:
-                code = ctypes.c_ulong()
-                if not k32.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code)):
-                    return True
-                return code.value == 259  # STILL_ACTIVE
-            finally:
-                k32.CloseHandle(ctypes.c_void_p(handle))
-        except Exception:
-            return True
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except OSError:
+
+def _try_os_lock(fd: int) -> bool:
+    """Take the exclusive non-blocking OS lock on the lock file; False when another handle holds it."""
+    if os.name == "nt":
+        import msvcrt
+
+        os.lseek(fd, _LOCK_BYTE_OFFSET, os.SEEK_SET)
+        try:
+            msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        finally:
+            os.lseek(fd, 0, os.SEEK_SET)
         return True
+    import fcntl
+
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return False
     return True
 
 
-def _lock_is_breakable(lock_path: str) -> bool:
-    """A lock may be broken when its owner pid is dead, or its pid is unreadable and it is 60 s old."""
-    try:
-        with open(lock_path, "rb") as f:
-            pid = int(f.read().strip())
-        if pid > 0:
-            return not _pid_alive(pid)
-    except (ValueError, UnicodeDecodeError):
-        pass
-    return time.time() - os.path.getmtime(lock_path) > 60
+def _test_pause_after_failed_check() -> None:
+    """Test seam, inert unless MACHINE_LOCAL_LOCK_TEST_PAUSE_AFTER_CHECK names a go-file: park a waiter between its failed lock check and its retry."""
+    go_file = os.environ.get(_LOCK_PAUSE_ENV)
+    if not go_file:
+        return
+    with open(go_file + ".paused", "w", encoding="utf-8") as marker:
+        marker.write(str(os.getpid()))
+    stop = time.monotonic() + 30
+    while not os.path.exists(go_file) and time.monotonic() < stop:
+        time.sleep(0.02)
 
 
 @contextlib.contextmanager
@@ -3923,47 +3959,32 @@ def _registry_write_lock(timeout_s: float = 10.0) -> Generator[None, None, None]
 
     Trap: every mutating verb reads the whole file, edits, and os.replace()s it. Two sessions
     setting different keys at once each write a copy lacking the other's key, so one entry
-    silently vanishes. An O_EXCL lock file is portable (no fcntl on Windows) and holds the
-    owner's pid. A lock is never broken while its owner's pid is alive, however old it is; a
-    dead owner's lock is broken at once. A lock whose pid cannot be read (empty, garbled) is
-    broken only once 60 s old. Residual: a crashed owner's pid reused by an unrelated live process
-    keeps the lock held; the timeout error names the lock file for manual removal. Residual race: two waiters breaking the same dead owner's lock
-    can remove each other's fresh lock; accepted because breaks follow a crash, not contention.
+    silently vanishes. The lock is an OS lock (msvcrt byte-range on Windows, flock elsewhere) on
+    a persistent .registry-write.lock that is never unlinked: the kernel drops a dead owner's
+    lock, so no process ever reclaims, ages or removes the file by pathname and a paused waiter
+    cannot erase a successor's lock. The file holds the owner's pid for diagnosis only.
     """
     lock_path = os.path.join(_registry_dir(), ".registry-write.lock")
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
     deadline = time.monotonic() + timeout_s
     while True:
-        try:
-            fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-            try:
-                os.write(fd, str(os.getpid()).encode())
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR)
+        if _try_os_lock(fd):
             break
-        except FileExistsError:
-            try:
-                if _lock_is_breakable(lock_path):
-                    os.remove(lock_path)
-                    continue
-            except FileNotFoundError:
-                continue
-            except OSError:
-                pass
-            if time.monotonic() > deadline:
-                raise SystemExit(f"machine-local: registry is locked by another writer ({lock_path}); retry")
-            time.sleep(0.05)
+        os.close(fd)
+        _test_pause_after_failed_check()
+        if time.monotonic() > deadline:
+            raise SystemExit(f"machine-local: registry is locked by another writer ({lock_path}); retry")
+        time.sleep(0.05)
     try:
-        yield
-    finally:
         try:
-            with open(lock_path, "rb") as f:
-                mine = f.read().strip() == str(os.getpid()).encode()
-            if mine:
-                os.remove(lock_path)
+            os.ftruncate(fd, 0)
+            os.write(fd, str(os.getpid()).encode())
         except OSError:
             pass
+        yield
+    finally:
+        os.close(fd)
 
 
 def main() -> int:

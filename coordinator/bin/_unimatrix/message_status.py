@@ -26,6 +26,7 @@ CODEX_EVENT_STATE = {
 
 ROUTER_LOG = "unimatrix-peer-router.log"
 ROUTER_LOG_TAIL_BYTES = 8 * 1024 * 1024  # a --status read looks back this far, never at the whole log
+ROUTER_SENT_EVENT = "SENT"  # `<ts> SENT <peer> -> <to> <msg_id>`: the router posted the frame; the msg id is the last token, not parts[3]
 ROUTER_LOG_EVENT_STATE = {"HANDED-ON-SEND": "handed", "INJECTED": "queued", "HARVESTED": "queued"}
 
 AGED_PREFIX = "inflight-aged"  # router AGED_OUTCOME: a held row carrying it is pending past the age bound, not a failure
@@ -213,7 +214,13 @@ def _router_log_candidates(key, home) -> list:
     for line in data.split(b"\n"):
         if token not in line:
             continue
-        parts = line.decode("utf-8", "replace").split(None, 4)
+        text = line.decode("utf-8", "replace")
+        tokens = text.split()
+        if len(tokens) == 6 and tokens[1] == ROUTER_SENT_EVENT and tokens[3] == "->" and tokens[5] == key:
+            found.append(("handed", "router-log", f"{path} ({ROUTER_SENT_EVENT})",
+                          {"event": ROUTER_SENT_EVENT, "peer": tokens[2], "to": tokens[4], "msg_id": key, "at": tokens[0]}))
+            continue
+        parts = text.split(None, 4)
         if len(parts) < 4:
             continue
         state = ROUTER_LOG_EVENT_STATE.get(parts[1])
@@ -289,6 +296,8 @@ def describe(result) -> str:
             return f"not handed: the turn to {who} failed after the router acked: {detail.get('error')}"
         if state == "handed":
             return f"delivered to {who}, seen not observable"
+    if state == "handed" and result.get("route") == "router-log" and detail.get("event") == ROUTER_SENT_EVENT:
+        return f"handed to {detail.get('to')} by the router (SENT), seen not observable from this box"
     if state == "handed":
         return "handed to a session on this box, seen not observable"
     base = observed_state.render(state, result.get("route"))

@@ -259,11 +259,16 @@ def _run_launchctl(*args: str) -> "Optional[subprocess.CompletedProcess]":
         return None
 
 
+def _uid() -> int:
+    """Numeric uid of the launchd domain; 0 where the platform has no uid (never reached for a real darwin boot-out)."""
+    return getattr(os, "getuid", lambda: 0)()
+
+
 def _bootout_launch_agent(blocked: Optional[str]) -> bool:
     """Boot the loaded launchd job out before its plist is unlinked. A refused bootout is reported
     cannot-reverse-safely with the exact command and returns True (a reported outcome); a failed
     bootout returns False; an unloaded job is success."""
-    command = f"launchctl bootout gui/{os.getuid()}/{PLIST_LABEL}"
+    command = f"launchctl bootout gui/{_uid()}/{PLIST_LABEL}"
     if blocked:
         print(f"[ADVISORY] {blocked}", file=sys.stderr)
         print(f"cannot-reverse-safely: pruner launchd job stays loaded; run: {command}", file=sys.stderr)
@@ -272,7 +277,7 @@ def _bootout_launch_agent(blocked: Optional[str]) -> bool:
     if reason is not None:
         print(f"[ADVISORY] pruner job not booted out: {reason} (the loaded job belongs to the default install)")
         return True
-    proc = _run_launchctl("bootout", f"gui/{os.getuid()}/{PLIST_LABEL}")
+    proc = _run_launchctl("bootout", f"gui/{_uid()}/{PLIST_LABEL}")
     if proc is not None and proc.returncode == 0:
         return True
     combined = ((proc.stderr or proc.stdout or "") if proc is not None else "").lower()

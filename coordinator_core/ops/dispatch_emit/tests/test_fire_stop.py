@@ -191,7 +191,7 @@ def test_cancel_keeps_run_indexed_when_driver_survives(tmp_path, monkeypatch):
     monkeypatch.setattr(fire_stop, "stop_run_fires", lambda r, run: real(r, run, ps))
     reply = run_cancel._handler({"run_id": RUN}, repo_root=tmp_path)
     assert reply["released"] is False and reply["fire_still_running"] == [DRIVER]
-    assert DRIVER not in reply["stopped"] and RUN in idx.read(tmp_path, 1000)
+    assert DRIVER not in reply["stopped_pids"] and RUN in idx.read(tmp_path, 1000)
 
 
 def test_argv_mismatch_is_refused_and_nothing_is_touched(tmp_path):
@@ -258,5 +258,22 @@ def test_cancel_reports_stopped_pids_and_releases(tmp_path, monkeypatch):
     real = fire_stop.stop_run_fires
     monkeypatch.setattr(fire_stop, "stop_run_fires", lambda r, run: real(r, run, ps))
     reply = run_cancel._handler({"run_id": RUN}, repo_root=tmp_path)
-    assert reply["released"] is True and reply["stopped"] == [DRIVER, 201, 301, 401]
+    assert reply["released"] is True and reply["stopped"] is True
+    assert reply["stopped_pids"] == [DRIVER, 201, 301, 401] and "task_id" not in reply
     assert "fire_still_running" not in reply and RUN not in idx.read(tmp_path, 1000)
+
+
+def test_cancel_of_in_session_fire_reports_stopped_false_with_task_identity(tmp_path):
+    (tmp_path / ".git").mkdir()
+    run_dir = tmp_path / RECORD_DIR_ROOT / RUN
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({"sizing_rel": SIZING}), encoding="utf-8")
+    assert idx.claim(tmp_path, RUN, ["a.py"]) == {}
+    path, record = _fire(tmp_path)
+    record.pop("pid"), record.pop("pid_birth")
+    record["task_id"] = "task-abc"
+    path.write_text(json.dumps(record), encoding="utf-8")
+    reply = run_cancel._handler({"run_id": RUN}, repo_root=tmp_path)
+    assert reply["ok"] is True and reply["stopped"] is False and reply["stopped_pids"] == []
+    assert reply["task_id"] == "task-abc" and reply["fire_id"] == "f" * 32
+    assert reply["task_still_running"] is True and "TaskStop" in reply["next_action"]

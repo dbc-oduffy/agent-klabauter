@@ -93,6 +93,21 @@ def test_real_runtime_parallel_journal_and_terminal_handoff(tmp_path: Path) -> N
     assert events[-1]['type'] == 'completed'
 
 
+def test_runtime_child_exit_is_checkpointed_before_the_terminal_action(tmp_path: Path) -> None:
+    path = record(tmp_path, "return {next_action:{op:'dispatch.terminal_commit',params:{run_id:'test'}}};")
+    seen = []
+
+    def land(value, script, repo):
+        seen.append(json.loads(path.read_text(encoding='utf-8')))
+        return {'committed': True, 'sha': 'abc'}
+
+    result = headless.execute(path, terminal_runner=land)
+
+    stderr = str(tmp_path / 'artifacts' / 'runtime.stderr')
+    assert seen and seen[0].get('runtime_exit_code') == 0 and seen[0].get('runtime_stderr_path') == stderr
+    assert result['runtime_exit_code'] == 0 and result['runtime_stderr_path'] == stderr
+
+
 def test_terminal_assignment_is_delivered_but_not_copied_to_fire_journal(tmp_path):
     from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import render_params_block
 
@@ -804,7 +819,7 @@ def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(
     from threading import Event
     from types import SimpleNamespace
     from coordinator_core.host_hooks import codex_lifecycle
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     from coordinator_core.tui_status import session_status
 
     path = record(tmp_path, "return {};")
@@ -814,7 +829,7 @@ def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(
     data.update(state="running", caller_session_id=sid, run_id="run-a", registration_generation=owner.generation)
     path.write_text(json.dumps(data), encoding="utf-8")
     trace = tmp_path / "rollout.jsonl"
-    monkeypatch.setattr(external_registry, "lookup", lambda sid: {"provider":"codex", "transcript_path":str(trace)})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: {"provider":"codex", "transcript_path":str(trace)})
     store = session_status.SessionStatusStore(tmp_path / "status", resolve_owner=lambda sid: owner)
     store.bind_run(owner, tmp_path, "run-a", fire_id="test")
     monkeypatch.setattr(session_status, "SessionStatusStore", lambda: store)
@@ -844,6 +859,7 @@ def test_workflow_phase_and_terminal_wake_the_bound_codex_owner_without_a_proxy(
             assert release.wait(2)
         else:
             followup.set()
+        return True
 
     def stdout():
         assert started.wait(1), "title did not refresh before the first phase"
@@ -886,7 +902,7 @@ def test_workflow_phase_refreshes_while_every_agent_slot_is_busy(tmp_path, monke
         assert release.wait(3)
         return {}
 
-    def refresh(current):
+    def refresh(current, remaining_s=None):
         if current.get("state") != "exited":
             seen.append(not release.is_set())
             refreshed.set()
@@ -917,14 +933,26 @@ def _owned_record(**extra) -> dict:
             'registration_generation': 'gen-1', 'run_id': 'run-1', 'state': 'running', 'started_at': 1.0, **extra}
 
 
-def test_save_record_indexes_the_owner_entry(tmp_path: Path) -> None:
+def test_save_record_indexes_the_owner_entry(tmp_path: Path, monkeypatch) -> None:
     from coordinator_core.ops.workflow_fire import fire_owner_index
 
+    monkeypatch.setattr(fire_owner_index, 'supports_coverage', lambda: True)
     registry = tmp_path / 'registry'
     registry.mkdir()
     headless._save_record(registry / 'f1.json', _owned_record())
     assert json.loads((registry / 'f1.json').read_text(encoding='utf-8'))['fire_id'] == 'f1'
     assert fire_owner_index.list_owner_fires(registry, 'sess-1', 'gen-1') == ['f1']
+
+
+def test_save_record_without_coverage_writes_the_receipt_only(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.ops.workflow_fire import fire_owner_index
+
+    monkeypatch.setattr(fire_owner_index, 'supports_coverage', lambda: False)
+    registry = tmp_path / 'registry'
+    registry.mkdir()
+    headless._save_record(registry / 'f1.json', _owned_record())
+    assert json.loads((registry / 'f1.json').read_text(encoding='utf-8'))['fire_id'] == 'f1'
+    assert fire_owner_index.list_owner_fires(registry, 'sess-1', 'gen-1') == []
 
 
 def test_save_of_an_artifact_creates_no_owners_entry(tmp_path: Path) -> None:
@@ -937,7 +965,7 @@ def _bound_owner(tmp_path, monkeypatch, run_status=None):
     from types import SimpleNamespace
     from coordinator_core.host_hooks import codex_lifecycle
     from coordinator_core.ops.workflow_fire.session_runs import SessionRun
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     from coordinator_core.tui_status import session_status
 
     path = record(tmp_path, "return {};")
@@ -945,12 +973,13 @@ def _bound_owner(tmp_path, monkeypatch, run_status=None):
     data.update(state="running", caller_session_id="00000000-0000-4000-8000-000000000003", run_id="run-a",
                 registration_generation="gen")
     path.write_text(json.dumps(data), encoding="utf-8")
-    monkeypatch.setattr(external_registry, "lookup", lambda sid: {"provider": "codex"})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: {"provider": "codex"})
     run = run_status or SessionRun("run-a", "running", fire_id="test")
     monkeypatch.setattr(session_status.SessionStatusStore, "read", lambda self, s: SimpleNamespace(
         owner=SimpleNamespace(generation="gen"), run=run))
     monkeypatch.setattr(codex_lifecycle, "refresh_status_detached", lambda *a: pytest.fail("spawned a status proxy"))
     monkeypatch.setattr(headless.subprocess, "Popen", lambda *a, **k: pytest.fail("spawned a process"))
+    monkeypatch.setattr(headless, "OWNER_REDIAL_WAIT_S", 0.0)
     return path, data
 
 
@@ -999,6 +1028,34 @@ def test_acknowledged_refresh_clears_a_prior_failed_marker(tmp_path, monkeypatch
                         lambda payload, event: seen.append(_marker(data).exists()) or True)
     assert headless._refresh_owner_workflow(data) == {"state": "ok"}
     assert seen == [False] and not _marker(data).exists()
+
+
+def test_owner_refresh_redials_once_after_the_server_vanished_and_clears_the_marker(tmp_path, monkeypatch):
+    from coordinator_core.host_hooks import codex_lifecycle
+
+    path, data = _bound_owner(tmp_path, monkeypatch)
+    monkeypatch.setattr(headless, "OWNER_REDIAL_WAIT_S", 0.01)
+    _marker(data).write_text(json.dumps({"state": "refresh_failed"}), encoding="utf-8")
+    answers = iter([False, True])
+    calls = []
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_warm", lambda payload, event: calls.append(1) or next(answers))
+    assert headless._refresh_owner_workflow(data) == {"state": "ok"}
+    assert len(calls) == 2 and not _marker(data).exists()
+    assert json.loads(path.read_text())["state"] == "running"
+
+
+def test_owner_refresh_redial_is_bounded_to_one_and_skipped_without_fire_time(tmp_path, monkeypatch):
+    from coordinator_core.host_hooks import codex_lifecycle
+
+    path, data = _bound_owner(tmp_path, monkeypatch)
+    monkeypatch.setattr(headless, "OWNER_REDIAL_WAIT_S", 0.01)
+    calls = []
+    monkeypatch.setattr(codex_lifecycle, "refresh_status_warm", lambda payload, event: calls.append(1) or False)
+    assert headless._refresh_owner_workflow(data)["state"] == headless.OWNER_REFRESH_FAILED
+    assert len(calls) == 2 and _marker(data).exists()
+    calls.clear()
+    assert headless._refresh_owner_workflow(data, 0.0)["state"] == headless.OWNER_REFRESH_FAILED
+    assert len(calls) == 1
 
 
 def test_stale_binding_skip_is_not_a_failed_refresh(tmp_path, monkeypatch):
@@ -1057,3 +1114,35 @@ def test_codex_owner_refresh_inside_the_budget_is_ok_with_the_real_warm_wrapper(
                         lambda *a, **k: {"jsonrpc": "2.0", "id": 1, "result": {"accepted": True}})
     assert headless._refresh_owner_workflow(data) == {"state": "ok"}
     assert not _marker(data).exists()
+
+
+def _warm_route_stubs(monkeypatch, replies, missed):
+    from coordinator_core.warm import client, skew
+
+    calls = []
+    monkeypatch.setattr(client, 'is_warm_enabled', lambda: True)
+    monkeypatch.setattr(skew, 'compute_client_token', lambda root: 'tok')
+    monkeypatch.setattr(client, 'try_warm_dispatch_no_spawn',
+                        lambda msg, read_deadline_secs=None: calls.append(1) or next(replies))
+    monkeypatch.setattr(client, 'spawn_wanted', lambda: missed)
+    monkeypatch.setattr(headless, 'OWNER_REDIAL_WAIT_S', 0.01)
+    return calls
+
+
+def test_warm_reply_redials_once_after_the_server_vanished(tmp_path, monkeypatch):
+    calls = _warm_route_stubs(monkeypatch, iter([None, {'result': 1}]), True)
+    assert headless._warm_reply('x.op', {}, str(tmp_path), tmp_path, 5.0) == {'result': 1}
+    assert len(calls) == 2
+    assert json.loads((tmp_path / 'warm_route.json').read_text())['route'] == 'warm'
+
+
+def test_warm_reply_redial_is_one_and_only_for_a_missing_server(tmp_path, monkeypatch):
+    calls = _warm_route_stubs(monkeypatch, iter([None, None, None]), True)
+    assert headless._warm_reply('x.op', {}, str(tmp_path), tmp_path, 5.0) is None
+    assert len(calls) == 2
+    calls = _warm_route_stubs(monkeypatch, iter([None, None]), False)
+    assert headless._warm_reply('x.op', {}, str(tmp_path), tmp_path, 5.0) is None
+    assert len(calls) == 1
+    calls = _warm_route_stubs(monkeypatch, iter([None, None]), True)
+    assert headless._warm_reply('x.op', {}, str(tmp_path), tmp_path, 0.0) is None
+    assert len(calls) == 1

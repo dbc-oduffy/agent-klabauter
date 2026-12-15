@@ -21,13 +21,16 @@ import jsonschema
 
 from coordinator_core import tenant_priority
 from coordinator_core.agent_pipe.start_context import reduction
-from coordinator_core.codex_runner.codex_spawn_env import projection_receipt, shape_codex_child, writeback_codex_auth
+from coordinator_core.codex_runner.codex_spawn_env import (
+    projection_receipt, shape_codex_child, writeback_codex_auth)
+from coordinator_core.codex_runner import transcript_record
 from coordinator_core.codex_runner.resolve import codex_family_stage_argv, preflight_auth, resolve_codex
 from coordinator_core.codex_runner.sandbox_preflight import SandboxSetupRefused
 from coordinator_core.codex_runner.review import _unattended_env
 from coordinator_core.bash_guards import _heavy_command_class as capacity
 from coordinator_core.group_em import admission_post, slot_grant, slot_wait
 from coordinator_core.ops.dispatch_emit import repo_gate_env
+from coordinator_core.ops.workflow_fire.receipt import carry_fire_token
 from coordinator_core.ops.workflow_fire.worker_mcp_config import WorkerMcpConfigRefused, servers_for
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core.ops.workflow_fire.worker_scope import resolve_worker_scope
@@ -111,6 +114,30 @@ _PROVIDER_STREAM_ERR = re.compile(
 #: (probe 021b24c8, agent 18: the commit leg's reads were refused and the reply
 #: prose quoted them, misread as a schema failure without this pattern).
 _VIBE_DENIAL = re.compile(r"Tool call denied: (?P<tool>[\w.]+) \((?P<decision>[^)]*)\)")
+
+
+#: A headless Claude worker streams one JSON event per line (`--verbose` is required with `-p`), so its tool calls are countable.
+_CLAUDE_STREAM = ("--output-format", "stream-json", "--verbose")
+
+
+def _claude_envelope(text: str) -> dict:
+    """The closing `result` event of a Claude worker's stream-json stdout, or the one JSON document a pre-stream worker wrote.
+
+    Raises `ValueError` when neither is present."""
+    try:
+        whole = json.loads(text)
+    except ValueError:
+        whole = None
+    if isinstance(whole, dict):
+        return whole
+    for line in reversed(text.splitlines()):
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "result":
+            return event
+    raise ValueError("claude stdout carries no result event")
 
 
 def policy_denial(artifact_dir: Path) -> dict[str, str] | None:
@@ -560,7 +587,7 @@ def _reask_unparsable(exc, last, prompt, options, schema, repo_root, artifact_di
             + json.dumps({"diagnostic": str(exc)[:400], "reply": text}, ensure_ascii=False)
         )
     try:
-        return run_agent(repair, {k: v for k, v in options.items() if k != "agentType"}, repo_root=repo_root,
+        return run_agent(repair, {k: v for k, v in options.items() if k not in ("agentType", "chunkKey")}, repo_root=repo_root,
                          artifact_dir=Path(artifact_dir) / "reply-reask", backend=backend, timeout_s=timeout_s,
                          on_spawn=on_spawn, parent_session_id=parent_session_id, _reask=True)
     except AgentFailed as second:
@@ -701,6 +728,7 @@ def run_agent(
             if not isinstance(model, str) or not model.strip():
                 raise AgentFailed("codexModel must be a non-empty native model ID")
             argv += ["--model", model]
+        carry_fire_token(env)
         argv += ["-"]
         try:
             shape_codex_child(env, writable_root=repo_root, projection_out=launch_projection)
@@ -715,13 +743,13 @@ def run_agent(
                 env[key] = os.environ[key]
         if options.get("mcpServers") == []:
             # An explicit empty set: no example-retrieval-repo grant, and strict mode with no config loads no server.
-            argv = [executable, "-p", "--output-format", "json", "--strict-mcp-config"]
+            argv = [executable, "-p", *_CLAUDE_STREAM, "--strict-mcp-config"]
         else:
             try:
                 mcp_config = servers_for(CLAUDE_WORKER_RAG_TOOLS, artifact_dir)
             except WorkerMcpConfigRefused as exc:
                 raise AgentFailed(str(exc)) from exc
-            argv = [executable, "-p", "--output-format", "json", "--allowedTools",
+            argv = [executable, "-p", *_CLAUDE_STREAM, "--allowedTools",
                     *CLAUDE_WORKER_RAG_TOOLS, "--strict-mcp-config", "--mcp-config", str(mcp_config)]
         lane_tools = options.get("tools")
         if lane_tools:
@@ -754,6 +782,7 @@ def run_agent(
             _workflow._mapped_model("muse", options), _workflow._muse_effort(options))
     else:
         raise AgentFailed(f"unknown agent backend: {backend}")
+    env[transcript_record.INDEX_ENV] = str(transcript_record.index_path(artifact_dir))
     try:
         attempt = 0
         attempts: list[dict[str, Any]] = []
@@ -789,6 +818,12 @@ def run_agent(
     except OSError as exc:
         raise AgentFailed(f"{backend} spawn failed: {exc}") from exc
     finally:
+        chunk_key = options.get("chunkKey")
+        transcript_record.record(
+            artifact_dir, backend=backend, label=str(options.get("label") or artifact_dir.name),
+            transcript=transcript_record.host_transcript_path(
+                "claude-headless" if backend == "claude" else backend, artifact_dir),
+            chunk_key=chunk_key if isinstance(chunk_key, str) and chunk_key else None)
         if backend == "codex":
             writeback_codex_auth(env)
     receipt = {"pid": proc.pid, "exit_code": proc.returncode, "backend": backend, "label": options.get("label")}
@@ -812,7 +847,7 @@ def run_agent(
         )
     try:
         if backend == "claude":
-            envelope = json.loads((artifact_dir / "stdout.jsonl").read_text(encoding="utf-8"))
+            envelope = _claude_envelope((artifact_dir / "stdout.jsonl").read_text(encoding="utf-8"))
             if envelope.get("is_error"):
                 raise AgentFailed(f"claude reported an error: {envelope.get('result', '')}")
             value = envelope.get("structured_output") if schema is not None else envelope.get("result")

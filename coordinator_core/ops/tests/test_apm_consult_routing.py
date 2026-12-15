@@ -111,7 +111,7 @@ def test_ruling_lands_in_the_caller_and_signoff_consumes_it_there(foreign, monke
 
 @pytest.fixture
 def warm_codex(tmp_path, monkeypatch):
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     scratch = tmp_path / "scratch"
     repo = _git_repo(tmp_path / "repo")
@@ -132,8 +132,8 @@ def warm_codex(tmp_path, monkeypatch):
     monkeypatch.setattr(workflow, "_run_admitted", run_admitted)
     monkeypatch.setattr(workflow, "_persona", lambda _agent_type: "")
     monkeypatch.setattr(workflow.shutil, "which", lambda name, path=None: f"/bin/{name}")
-    monkeypatch.setattr(external_registry, "lookup", lambda sid: {"session_id": sid, "role": "em"} if sid == THREAD else None)
-    monkeypatch.setattr(external_registry, "lookup_claude", lambda sid: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: {"session_id": sid, "role": "em"} if sid == THREAD else None)
+    monkeypatch.setattr(host_session_registry, "lookup_claude", lambda sid: None)
     return repo, spawned, argvs
 
 

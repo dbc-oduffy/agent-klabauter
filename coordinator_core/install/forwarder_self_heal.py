@@ -97,6 +97,7 @@ import traceback
 from pathlib import Path
 from typing import Optional
 
+from coordinator_core.install import legacy_host_names
 from coordinator_core.install.write_surface import (
     ShapedClause,
     StaticClause,
@@ -134,8 +135,13 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                 ),
                 WriteSurfaceEntry(
                     kind="file-path",
-                    path="<settings_home>/bin/coordinator-external-session.py",
+                    path="<settings_home>/bin/coordinator-host-session.py",
                     reason="re-copied from the engine when its bytes differ",
+                ),
+                WriteSurfaceEntry(
+                    kind="file-path",
+                    path="<settings_home>/bin/<retired host-session bridge scripts>",
+                    reason="deleted when no live Codex session may still call them",
                 ),
             ),
         ),
@@ -266,9 +272,10 @@ def _self_heal_forwarders_inner() -> None:
             stale[name] = target
 
     refresh = _door_refresh_names(bin_dst, door_root, target_map)
-    stale_py = _stale_external_session_copy(bin_dst, agent_bin)
+    stale_py = _stale_host_session_copy(bin_dst, agent_bin)
+    legacy_scripts = legacy_host_names.installed_trio(bin_dst)
 
-    if not missing and not stale and not refresh and stale_py is None:
+    if not missing and not stale and not refresh and stale_py is None and not legacy_scripts:
         return
 
     native_written: "set[str]" = set()
@@ -277,7 +284,9 @@ def _self_heal_forwarders_inner() -> None:
             if refresh:
                 _refresh_drifted_door(bin_dst, door_root, refresh, native_written)
             if stale_py is not None:
-                _recopy_external_session(*stale_py)
+                _recopy_host_session(*stale_py)
+            if legacy_scripts:
+                legacy_host_names.retire_installed_trio([bin_dst])
             for name, target in sorted(missing.items()):
                 if _installed_forwarder_present(bin_dst, name):
                     continue
@@ -306,7 +315,7 @@ def _self_heal_forwarders_inner() -> None:
         return
 
 
-_EXTERNAL_SESSION_NAME = "coordinator-external-session"
+_HOST_SESSION_NAME = "coordinator-host-session"
 _REFRESH_ATTEMPT_SUFFIX = ".refresh-attempted"
 
 
@@ -370,11 +379,11 @@ def _refresh_drifted_door(bin_dst: Path, door_root: Path, names: "list[str]", na
         )
 
 
-def _stale_external_session_copy(bin_dst: Path, agent_bin: Path) -> "Optional[tuple[Path, Path]]":
-    """`(installed, engine)` when an installed `coordinator-external-session.py`
+def _stale_host_session_copy(bin_dst: Path, agent_bin: Path) -> "Optional[tuple[Path, Path]]":
+    """`(installed, engine)` when an installed `coordinator-host-session.py`
     differs byte-for-byte from the engine's; None when absent or equal."""
-    installed = bin_dst / (_EXTERNAL_SESSION_NAME + ".py")
-    engine = agent_bin / (_EXTERNAL_SESSION_NAME + ".py")
+    installed = bin_dst / (_HOST_SESSION_NAME + ".py")
+    engine = agent_bin / (_HOST_SESSION_NAME + ".py")
     try:
         if installed.read_bytes() == engine.read_bytes():
             return None
@@ -383,7 +392,7 @@ def _stale_external_session_copy(bin_dst: Path, agent_bin: Path) -> "Optional[tu
     return installed, engine
 
 
-def _recopy_external_session(installed: Path, engine: Path) -> None:
+def _recopy_host_session(installed: Path, engine: Path) -> None:
     try:
         shutil.copyfile(engine, installed)
     except OSError:

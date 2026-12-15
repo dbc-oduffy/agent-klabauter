@@ -85,6 +85,7 @@ from coordinator_core.git.machine_local_paths import (
     tree_prefix_changes,
 )
 from coordinator_core.ops.ceremony import git_native
+from coordinator_core.session.record_homes import home_rel
 
 PUSH_MODE_SYNC = "sync"
 PUSH_MODE_DEFERRED = "deferred"
@@ -197,6 +198,23 @@ PUSH_RETRY_BUDGET_SECS: float = 18.0
 #: (`STALL_SILENCE_SECS`); it bounds every remote leg via the shared `deadline`. A single `push_streamed`
 #: call is bounded by the ladder's remaining deadline (`ipc.DISPATCH_TIMEOUT_SECS` only when no deadline).
 CADENCE_PUSH_RETRY_BUDGET_SECS: float = 16.0
+
+#: SIZING: the per-attempt network budget of the detached cadence push job. The in-process ladder above
+#: is bounded by the sweep's occupancy; a detached job is not, so one attempt may spend what a slow
+#: remote needs. 120.0s is a floor, never a cap: the scaled budget is
+#: `max(CADENCE_PUSH_ATTEMPT_BUDGET_SECS, resolve_push_ceiling(root, default_secs=CADENCE_PUSH_RETRY_BUDGET_SECS))`.
+CADENCE_PUSH_ATTEMPT_BUDGET_SECS: float = 120.0
+
+#: SIZING: attempts one detached push job makes before it records `failed`.
+PUSH_JOB_MAX_ATTEMPTS: int = 3
+
+#: SIZING: sleep before attempt 2 and attempt 3 (one entry per gap, `PUSH_JOB_MAX_ATTEMPTS - 1`); long
+#: enough for a transient remote or DNS blip to clear, short against the 600s cadence interval.
+PUSH_JOB_BACKOFF_SECS: tuple = (5.0, 15.0)
+
+#: SIZING: how long a job file in `launching` state is trusted before the launcher treats the spawn as lost
+#: (a cold interpreter start measures well under this at the load norm).
+PUSH_JOB_LAUNCH_GRACE_SECS: float = 30.0
 
 #: The push budget for a CEREMONY op, which is a different job from the cadence
 #: ladder above and deliberately carries a different number.
@@ -913,7 +931,9 @@ def _reset_regenerable_receipts_the_merge_changes(
 
 
 #: Engine-owned run records the engine may rewrite after committing them.
-_ENGINE_WARP_RECORD_PATHSPEC = ":(glob)state/warp/**"
+_WARP_HOME = home_rel("warp")
+_ENGINE_WARP_RECORD_PATHSPEC = f":(glob){_WARP_HOME}/**"
+_WARP_REQUIREMENTS = re.compile(rf"{re.escape(_WARP_HOME)}/[^/]+/requirements\.md")
 
 
 def _hold_engine_warp_records_the_merge_changes(
@@ -924,9 +944,9 @@ def _hold_engine_warp_records_the_merge_changes(
 
     Returns `{repo-relative path: bytes}` (None when the worktree copy is
     absent); the caller MUST write every entry back on every exit, so the
-    local run record is never discarded. Only `is_cross_box_record` paths
-    dirty against `old_sha` are held; any other dirty path is left for
-    read-tree to refuse. Best-effort: a failed probe holds nothing.
+    local run record can be restored. Only dirty cross-box records and
+    tracked, top-level run requirements are eligible. A record whose bytes
+    cannot be read is left for read-tree to refuse.
     """
     from coordinator_core.ops.state_commit_policy import is_cross_box_record
 
@@ -939,7 +959,10 @@ def _hold_engine_warp_records_the_merge_changes(
     )
     if not changed.ok:
         return {}
-    candidates = [p for p in changed.stdout.split("\0") if p and is_cross_box_record(p)]
+    candidates = [
+        p for p in changed.stdout.split("\0")
+        if p and (is_cross_box_record(p) or _WARP_REQUIREMENTS.fullmatch(p))
+    ]
     if not candidates:
         return {}
     dirty = git_native._git(
@@ -955,18 +978,23 @@ def _hold_engine_warp_records_the_merge_changes(
     for rel in paths:
         try:
             held[rel] = (Path(worktree_root) / rel).read_bytes()
-        except OSError:
+        except FileNotFoundError:
             held[rel] = None
+        except OSError:
+            continue
+    if not held:
+        return {}
     git_native._git(
         ["restore", f"--source={old_sha}", "--staged", "--worktree", "--",
-         *(f":(literal){p}" for p in paths)],
+         *(f":(literal){p}" for p in held)],
         cwd=worktree_root,
     )
     return held
 
 
-def _write_back_held_records(worktree_root: Path, held: "dict[str, Optional[bytes]]") -> None:
-    """Restore the worktree bytes `_hold_engine_warp_records_the_merge_changes` took."""
+def _write_back_held_records(worktree_root: Path, held: "dict[str, Optional[bytes]]") -> str:
+    """Restore held worktree bytes and return the first failure diagnostic, if any."""
+    failure = ""
     for rel, data in held.items():
         target = Path(worktree_root) / rel
         try:
@@ -976,10 +1004,11 @@ def _write_back_held_records(worktree_root: Path, held: "dict[str, Optional[byte
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_bytes(data)
         except OSError as exc:
-            print(
-                f"push: could not restore local run record {rel}: {exc}",
-                file=sys.stderr,
-            )
+            diagnostic = f"could not restore local run record {rel}: {exc}"
+            print(f"push: {diagnostic}", file=sys.stderr)
+            if not failure:
+                failure = diagnostic
+    return failure
 
 
 def _ladder_merge_message(worktree_root: Path, subject: str, trigger_sha: str) -> str:
@@ -1037,8 +1066,8 @@ def _rebase_onto_fetched_ref(
     name, so it is kept.
 
     Returns `(exit_code, reason)`; `0` means the branch now contains the
-    upstream and the caller may re-push. Every failure leaves refs, index and
-    worktree as found.
+    upstream, held records were restored, and the caller may re-push. A
+    write-back failure after the branch moves is reported with the merge in place.
     """
     if not branch:
         return 1, "merge recovery cannot run: no branch resolved to move (detached HEAD)"
@@ -1121,7 +1150,7 @@ def _rebase_onto_fetched_ref(
                 )
             return update_result.returncode or 1, f"git update-ref: {reason}"
     finally:
-        _write_back_held_records(worktree_root, held)
+        write_back_failure = _write_back_held_records(worktree_root, held)
 
     # Local import: apply_base imports back into ops.ceremony (module cycle).
     # Last step, after the branch moved; the writer never fails the merge.
@@ -1129,6 +1158,8 @@ def _rebase_onto_fetched_ref(
 
     record_ledger_entry(Path(worktree_root), [], new_sha)
 
+    if write_back_failure:
+        return 1, f"merge recovery advanced {branch}, but {write_back_failure}"
     return 0, ""
 
 

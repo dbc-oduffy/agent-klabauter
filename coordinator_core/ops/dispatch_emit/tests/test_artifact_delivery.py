@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -127,11 +129,20 @@ def test_missing_produce_refused(env) -> None:
     assert _code(env, _row()) == "produce-missing"
 
 
-def test_symlink_escape_refused(env, tmp_path) -> None:
+@pytest.mark.parametrize("kind", ["desktop", "build"])
+def test_symlink_escape_refused(env, tmp_path, kind) -> None:
     outside = tmp_path / "elsewhere"
     outside.mkdir()
-    (env.desktop / "reports").symlink_to(outside, target_is_directory=True)
-    assert _code(env, _row()) == "destination-unresolvable"
+    link = env.desktop / "reports"
+    if os.name == "nt":
+        from _winapi import CreateJunction
+
+        CreateJunction(str(outside), str(link))
+    else:
+        link.symlink_to(outside, target_is_directory=True)
+    env.get = lambda key: str(env.desktop) if key == f"paths.{kind}_root" else None
+    destination = f"{kind}:reports/r.html"
+    assert _code(env, _row(deliver_to=destination, destination=destination)) == "destination-unresolvable"
     assert not list(outside.iterdir())
 
 
@@ -144,3 +155,101 @@ def test_redelivery_same_sha_idempotent_and_differing_refused(env) -> None:
     dest.write_text("PM edited")
     assert _code(env, _row()) == "destination-exists-differs"
     assert dest.read_text() == "PM edited"
+
+
+@pytest.fixture
+def build_pair(env, tmp_path):
+    build = tmp_path / "build"
+    build.mkdir()
+    env.get = lambda key: str(build) if key == "paths.build_root" else None
+    entries = []
+    for name in ("baseline.py", "side.py"):
+        destination = f"build:{name}"
+        (build / name).write_bytes(b"prior\n")
+        (env.run / "out" / name).write_bytes(b"reviewed\n")
+        entries.append({
+            "produce": f"run_dir:out/{name}", "deliver_to": destination,
+            "authority": {"sizing": SIZING, "row": "R1", "quote": QUOTE, "destination": destination},
+            "preimage_sha256": hashlib.sha256(b"prior\n").hexdigest(),
+            "reviewed_sha256": hashlib.sha256(b"reviewed\n").hexdigest(),
+        })
+    return build, entries
+
+
+@pytest.mark.parametrize(
+    ("problem", "code"),
+    [
+        ("stale", "preimage-mismatch"),
+        ("missing", "preimage-mismatch"),
+        ("unreviewed", "reviewed-sha256-mismatch"),
+        ("unauthorised", "destination-exists-differs"),
+        ("wrong-target", "destination-mismatch"),
+        ("directory", "destination-unresolvable"),
+    ],
+)
+def test_refused_second_launcher_leaves_first_unchanged(env, build_pair, problem, code) -> None:
+    build, entries = build_pair
+    if problem == "stale":
+        (build / "side.py").write_bytes(b"changed\n")
+    if problem in {"missing", "directory"}:
+        (build / "side.py").unlink()
+    if problem == "directory":
+        (build / "side.py").mkdir()
+    if problem == "unreviewed":
+        (env.run / "out/side.py").write_bytes(b"unreviewed\n")
+    if problem == "unauthorised":
+        del entries[1]["preimage_sha256"]
+    if problem == "wrong-target":
+        entries[1]["authority"]["destination"] = "build:other.py"
+    row = SimpleNamespace(id="C2", artifact_outputs=ao.parse("C2", entries))
+    assert _code(env, row) == code
+    assert (build / "baseline.py").read_bytes() == b"prior\n"
+    assert not (env.run / ad.RECORD_NAME).exists()
+
+
+def test_interrupted_replacement_retries_under_both_destination_locks(env, build_pair, monkeypatch) -> None:
+    build, entries = build_pair
+    row = SimpleNamespace(id="C2", artifact_outputs=ao.parse("C2", entries))
+    locked = set()
+
+    @contextmanager
+    def lock(dest, **kwargs):
+        assert dest not in locked
+        locked.add(dest)
+        try:
+            yield
+        finally:
+            locked.remove(dest)
+
+    real_replace = ad.os.replace
+
+    def fail_second(src, dest):
+        assert locked == {build / "baseline.py", build / "side.py"}
+        if dest == build / "side.py":
+            raise OSError("interrupted after baseline.py")
+        real_replace(src, dest)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ad, "held_lock", lock)
+        patch.setattr(ad.os, "replace", fail_second)
+        with pytest.raises(OSError, match="interrupted after baseline.py"):
+            ad.deliver(row, env.run, env.repo, get=env.get)
+    assert not locked
+    assert not (env.run / ad.RECORD_NAME).exists()
+    assert (build / "baseline.py").read_bytes() == b"reviewed\n"
+    assert (build / "side.py").read_bytes() == b"prior\n"
+    mtime = (build / "baseline.py").stat().st_mtime_ns
+    records = ad.deliver(row, env.run, env.repo, get=env.get)
+    assert (build / "baseline.py").stat().st_mtime_ns == mtime
+    assert (build / "side.py").read_bytes() == b"reviewed\n"
+    assert [rec["sha256"] for rec in records] == [entry["reviewed_sha256"] for entry in entries]
+    assert not list(build.glob("*.tmp"))
+
+
+def test_competing_delivery_refuses_before_publishing(env, build_pair) -> None:
+    build, entries = build_pair
+    row = SimpleNamespace(id="C2", artifact_outputs=ao.parse("C2", entries))
+    with ad.held_lock(build / "side.py", timeout=0):
+        assert _code(env, row) == "delivery-busy"
+    assert (build / "baseline.py").read_bytes() == (build / "side.py").read_bytes() == b"prior\n"
+    assert not (env.run / ad.RECORD_NAME).exists()

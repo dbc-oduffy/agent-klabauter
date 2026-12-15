@@ -556,14 +556,14 @@ def test_bare_sid_still_takes_the_same_box_path(boxes) -> None:
 
 
 def test_codex_thread_wins_over_same_repo_router_alias(env):
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     name = "example-retrieval-repo-codex-machine-a-85"
     alias = f"peer-{name}-35332"
     router = _row(alias, name, env["repo"])
     thread = _row(PEER, name, env["repo"])
     env["mp"].setattr(session_registry, "read_rows", lambda: [router, thread])
-    env["mp"].setattr(external_registry, "lookup", lambda sid: {} if sid == PEER else None)
+    env["mp"].setattr(host_session_registry, "lookup", lambda sid: {} if sid == PEER else None)
     for address in (name, alias, PEER):
         assert _issue(env, address).record["grantee_session_id"] == PEER
 

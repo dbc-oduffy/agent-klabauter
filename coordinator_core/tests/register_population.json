@@ -15777,11 +15777,11 @@
       "_FROZEN_CORPUS_FIXTURE"
     ],
     [
-      "coordinator_core/session/tests/test_external_registry_agy.py",
+      "coordinator_core/session/tests/test_host_session_registry_agy.py",
       "_LAUNCHES"
     ],
     [
-      "coordinator_core/session/tests/test_external_registry_claude.py",
+      "coordinator_core/session/tests/test_host_session_registry_claude.py",
       "START"
     ],
     [
@@ -16279,10 +16279,6 @@
     [
       "coordinator_core/testing/test_baseline_export.py",
       "_NO_CONSOLE"
-    ],
-    [
-      "coordinator_core/testing/test_baseline_export_real_clone.py",
-      "_PROBE"
     ],
     [
       "coordinator_core/testing/test_collect.py",

@@ -1606,6 +1606,16 @@ _EMIT_INDETERMINATE_MESSAGE = (
 )
 
 
+#: Commit-class keyed ops: their poll answers a `land_record` verdict (committed / not_committed /
+#: inconclusive) with a `retry` gate; the indeterminate text points the caller at that gate.
+_COMMIT_CLASS_METHODS = frozenset({"ceremony.commit_v2", "session.safe_commit_offer"})
+_COMMIT_RETRY_GATE_SENTENCE = (
+    "For this commit-class op the poll's land_record.verdict and land_record.retry gate are the only "
+    "retry authority: re-run only when retry.eligible is true (run retry.command); committed means "
+    "do not retry, and inconclusive means wait for retry.settles_on (worker_end / attributable_commit)."
+)
+
+
 def _indeterminate_text_for(method: Any) -> str:
     """The indeterminate message text for `method`, selected by its declared
     completion-evidence class (docs/decisions/DR-442-completion-evidence-is-
@@ -1773,6 +1783,8 @@ def _indeterminate_envelope(
     if landed is not None and landed.get("result") is not None and landed.get("outcome") == "result":
         return {"jsonrpc": "2.0", "id": msg.get("id"), "result": landed["result"]}
     text = _indeterminate_text_for(msg.get("method"))
+    if msg.get("method") in _COMMIT_CLASS_METHODS:
+        text = f"{text} {_COMMIT_RETRY_GATE_SENTENCE}"
     message = f"{text} ({detail})"
     data: dict = {"retry_safe": False}
     if _abandoned_in_import(dispatch_key):

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -129,15 +130,23 @@ def test_subagent_rm_of_anything_else_still_denies_and_names_the_trash_op(repo, 
     assert "workflow.revise" not in reason and "EM runs the deletes" not in reason
 
 
-# --- guard_em_post_fire_shell_write: never denies the EM's own act ---------------------------------
+# --- guard_em_post_fire_shell_write: denies only writes to live-run product paths -----------------
 
 
 @pytest.fixture()
-def fired(monkeypatch: pytest.MonkeyPatch):
-    from coordinator_core.hooks import _em_post_fire
+def fired(repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.hooks import _em_post_fire, flag_em_poll_in_flight
 
-    monkeypatch.setattr(_em_post_fire, "fired", lambda _sid: True)
-    return _em_post_fire
+    sys_tmp = tmp_path / "sys-tmp"
+    sys_tmp.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(sys_tmp))
+    run = repo / "state" / "warp" / "run-1"
+    run.mkdir(parents=True)
+    (run / "manifest.json").write_text(
+        json.dumps({"rows": [{"id": "C1", "writes": ["owned.py"]}]}), encoding="utf-8"
+    )
+    monkeypatch.setattr(flag_em_poll_in_flight, "session_workflow_run_ids", lambda _sid: ["run-1"])
+    assert _em_post_fire.fired("sess-fates", str(repo))
 
 
 @pytest.mark.parametrize(
@@ -153,10 +162,15 @@ def fired(monkeypatch: pytest.MonkeyPatch):
 def test_em_own_act_after_engine_ask_is_never_denied(repo, fired, tmp_path: Path, cmd) -> None:
     sp = tmp_path / "scratchpad"
     sp.mkdir()
-    cmd = cmd.format(sp=sp)
+    cmd = cmd.format(sp=f'"{sp.as_posix()}"')
     assert guard_em_post_fire_shell_write.check(cmd, "sess-fates", str(repo), {"cwd": str(repo)}) is None
-    assert not _denies(fired.deny_envelope("sess-fates", str(repo)))
     assert not _denies(dispatch.evaluate_payload_json(json.dumps(_payload(cmd, repo))))
+
+
+def test_em_write_to_a_live_run_owned_path_is_denied(repo, fired) -> None:
+    result = dispatch.evaluate_payload_json(json.dumps(_payload("echo x > owned.py", repo)))
+    assert _denies(result)
+    assert "workflow.revise" in json.dumps(result)
 
 
 def test_neither_leg_routes_the_delete_to_the_other(repo) -> None:

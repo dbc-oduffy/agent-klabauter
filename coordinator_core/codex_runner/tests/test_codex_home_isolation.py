@@ -27,21 +27,6 @@ def _installed_plugin(tmp_path, monkeypatch):
     monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_plugin(tmp_path / "installed")))
 
 
-@pytest.fixture(autouse=True)
-def _synthetic_pin(tmp_path_factory, monkeypatch):
-    root = _plugin(tmp_path_factory.mktemp("pin-src"))
-    manifest = root / ".coordinator" / "expected-manifest.json"
-    required = ["pickup", "sizing", "handoff", "workstream-complete"]
-    paths = json.loads(manifest.read_text(encoding="utf-8"))["paths"]
-    pin = {
-        "coordinator": "182bd4cceeae",
-        "manifest_blob": _blob(manifest.read_bytes()),
-        "required": required,
-        "files": {k: v for k, v in paths.items() if k.split("/")[1] in required},
-    }
-    monkeypatch.setattr(cse, "_load_pin", lambda: pin)
-
-
 def _real_home(tmp_path: Path) -> Path:
     real = tmp_path / "real-codex"
     (real / "sessions").mkdir(parents=True)
@@ -162,7 +147,7 @@ def _no_root(tmp_path: Path, monkeypatch) -> None:
 
 
 def _record(home: Path) -> dict:
-    records = sorted(home.glob("skills-projection.*.json"), key=lambda p: p.stat().st_mtime)
+    records = sorted(home.glob("skills-projection.*.json"), key=lambda p: p.stat().st_mtime_ns)
     assert records, list(home.iterdir())
     return json.loads(records[-1].read_text(encoding="utf-8"))
 
@@ -219,86 +204,60 @@ def _launch(tmp_path: Path, env: dict, environ_extra=None, plugin=None):
     return projection
 
 
-def _stale_plugin(tmp_path: Path) -> Path:
-    root = _plugin(tmp_path / "stale-src", listed=("pickup", "sizing"))
+def _two_skill_plugin(tmp_path: Path) -> Path:
+    root = _plugin(tmp_path / "two-skill-src", listed=("pickup", "sizing"))
     for gone in ("handoff", "workstream-complete"):
         shutil.rmtree(root / "skills" / gone)
     files = {p.relative_to(root).as_posix(): p.read_bytes() for p in (root / "skills").rglob("*") if p.is_file()}
-    manifest = {"schema": 1, "paths": {rel: _blob(data) for rel, data in files.items()}, "stale": True}
+    manifest = {"schema": 1, "paths": {rel: _blob(data) for rel, data in files.items()}}
     (root / ".coordinator" / "expected-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     return root
 
 
-def test_pin_file_binds_the_published_content_for_the_four_required_skills():
-    pin = json.loads(cse.PIN_PATH.read_text(encoding="utf-8"))
-    assert (pin["coordinator"], pin["manifest_blob"]) == (
-        "182bd4cceeae656b8abe1f58a0e3e110d8129d66",
-        "d407f57ff948836ea1640b24b78b706b9b8e2243",
-    )
-    assert pin["required"] == ["pickup", "sizing", "handoff", "workstream-complete"]
-    assert {k.split("/")[1] for k in pin["files"]} == set(pin["required"])
-    assert all(k.startswith("skills/") and len(v) == 40 for k, v in pin["files"].items())
-
-
-def test_pinned_content_projects_all_four(tmp_path):
+def test_the_resolved_root_projects_whatever_skills_it_holds(tmp_path):
     env: dict[str, str] = {}
     projection = _launch(tmp_path, env, plugin=_plugin(tmp_path))
-    assert projection.status == "projected" and projection.pin == "182bd4cceeae"
+    assert projection.status == "projected"
     assert sorted(projection.skills) == ["handoff", "pickup", "sizing", "workstream-complete"]
     assert projection.launch_id and projection.generation
 
 
-def test_coherent_stale_cache_is_stale_naming_missing(tmp_path, monkeypatch):
+def test_a_root_with_a_different_skill_set_projects_that_set(tmp_path, monkeypatch):
     _no_root(tmp_path, monkeypatch)
-    stale = _stale_plugin(tmp_path)
-    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(stale))
+    short = _two_skill_plugin(tmp_path)
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(short))
     env: dict[str, str] = {}
     projection = _launch(tmp_path, env)
-    assert projection.status == "stale" and sorted(projection.missing) == ["handoff", "workstream-complete"]
-    assert env["COORDINATOR_SKILLS_PROJECTION"] == "skills-projection-stale:required-skills-missing"
-    assert not (Path(env["CODEX_HOME"]) / "skills" / "pickup").exists()
-    assert _record(Path(env["CODEX_HOME"]))["status"] == "stale"
+    assert projection.status == "projected" and sorted(projection.skills) == ["pickup", "sizing"]
+    assert env["COORDINATOR_SKILLS_PROJECTION"] == "projected"
+    assert not (Path(env["CODEX_HOME"]) / "skills" / "handoff").exists()
 
 
-def test_stale_cache_only_is_stale_naming_handoff_and_workstream_complete(tmp_path, monkeypatch):
+def test_a_differing_manifest_whose_own_pins_hold_projects(tmp_path, monkeypatch):
     _no_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_stale_plugin(tmp_path)))
-    projection = _launch(tmp_path, {})
-    assert (projection.status, sorted(projection.missing)) == ("stale", ["handoff", "workstream-complete"])
-
-
-def test_stale_cache_and_active_content_both_present_selects_content_all_four(tmp_path, monkeypatch):
-    _no_root(tmp_path, monkeypatch)
-    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_stale_plugin(tmp_path)))
-    shutil.copytree(_plugin(tmp_path / "src"), tmp_path / "doe" / "coordinator")
-    projection = _launch(tmp_path, {"MACHINE_LOCAL_REPOS_CONTENT_ROOT": str(tmp_path / "doe")})
-    assert projection.status == "projected" and projection.rung == "content_root"
-    assert sorted(projection.skills) == ["handoff", "pickup", "sizing", "workstream-complete"]
-
-
-def test_stale_cache_of_another_manifest_naming_every_skill_is_still_stale(tmp_path, monkeypatch):
-    _no_root(tmp_path, monkeypatch)
-    other = _plugin(tmp_path / "other")
-    (other / ".coordinator" / "expected-manifest.json").write_text(json.dumps({"paths": {}, "other": 1}), encoding="utf-8")
-    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(other))
-    projection = _launch(tmp_path, {})
-    assert (projection.status, projection.reason, projection.missing) == ("stale", "manifest-mismatch", ())
-
-
-def test_manifest_identity_requires_full_object_id(tmp_path, monkeypatch):
-    _no_root(tmp_path, monkeypatch)
-    plugin = _plugin(tmp_path / "prefix-only")
-    full = _blob((plugin / ".coordinator" / "expected-manifest.json").read_bytes())
-    pin = dict(cse._load_pin(), manifest_blob=full[:12])
-    monkeypatch.setattr(cse, "_load_pin", lambda: pin)
+    plugin = _plugin(tmp_path / "updated")
+    manifest = plugin / ".coordinator" / "expected-manifest.json"
+    body = json.loads(manifest.read_text(encoding="utf-8"))
+    body["paths"][".claude-plugin/plugin.json"] = "0" * 40
+    manifest.write_text(json.dumps(body), encoding="utf-8")
     monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(plugin))
-    projection = _launch(tmp_path, {})
-    assert (projection.status, projection.reason) == ("stale", "manifest-mismatch")
-    pin["manifest_blob"] = full
-    assert _launch(tmp_path / "again", {}).status == "projected"
+    projection = cse.project_core_skills(tmp_path / "home", {})
+    assert projection.status == "projected" and projection.reason == ""
+    assert sorted(projection.skills) == ["handoff", "pickup", "sizing", "workstream-complete"]
+    assert projection.manifest_hash == projection.generation == _blob(manifest.read_bytes())
 
 
-def test_git_checkout_with_no_manifest_validates_by_tracked_blobs(tmp_path, monkeypatch):
+def test_a_required_skill_file_off_its_own_pin_degrades_without_refusing(tmp_path, monkeypatch):
+    _no_root(tmp_path, monkeypatch)
+    plugin = _plugin(tmp_path / "tampered")
+    (plugin / "skills" / "sizing" / "SKILL.md").write_text("edited\n", encoding="utf-8", newline="")
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(plugin))
+    projection = cse.project_core_skills(tmp_path / "home", {})
+    assert (projection.status, projection.reason) == ("unavailable", "hash-mismatch")
+    assert not (tmp_path / "home" / "skill-generations").exists()
+
+
+def test_git_checkout_with_no_manifest_pins_from_tracked_blobs(tmp_path, monkeypatch):
     import subprocess
 
     _no_root(tmp_path, monkeypatch)
@@ -310,19 +269,16 @@ def test_git_checkout_with_no_manifest_validates_by_tracked_blobs(tmp_path, monk
     subprocess.run([*git, "init", "-q"], check=True)
     subprocess.run([*git, "add", "-A"], check=True)
     subprocess.run([*git, "commit", "-q", "-m", "x"], check=True)
-    files = {
-        f"skills/{rel}": _blob((doe / "skills" / rel).read_bytes())
-        for rel in ("pickup/SKILL.md", "sizing/SKILL.md", "handoff/SKILL.md", "handoff/residue/010-write.md", "workstream-complete/SKILL.md")
-    }
-    monkeypatch.setattr(cse, "_load_pin", lambda: {"coordinator": "c", "manifest_blob": "m", "required": ["pickup", "sizing", "handoff", "workstream-complete"], "files": files})
     child = {"MACHINE_LOCAL_REPOS_CONTENT_ROOT": str(doe.parent)}
-    assert _launch(tmp_path, dict(child)).status == "projected"
-    files["skills/handoff/SKILL.md"] = "0" * 40
-    assert _launch(tmp_path / "again", dict(child)).status == "stale"
+    first = _launch(tmp_path, dict(child))
+    assert first.status == "projected" and first.manifest_hash == first.generation == ""
+    (doe / "skills" / "handoff" / "SKILL.md").write_text("edited after commit\n", encoding="utf-8", newline="")
+    off_blob = _launch(tmp_path / "third", dict(child))
+    assert (off_blob.status, off_blob.reason) == ("unavailable", "hash-mismatch")
 
 
 def test_child_env_root_wins_over_parent_environ(tmp_path):
-    intended, wrong = _plugin(tmp_path / "intended"), _stale_plugin(tmp_path)
+    intended, wrong = _plugin(tmp_path / "intended"), _two_skill_plugin(tmp_path)
     env = {"CLAUDE_PLUGIN_ROOT": str(intended)}
     projection = _launch(tmp_path, env, {"CLAUDE_PLUGIN_ROOT": str(wrong)})
     assert projection.status == "projected" and projection.root == str(intended)
@@ -349,11 +305,11 @@ def test_explicit_validated_root_is_honoured(tmp_path):
     assert projection.status == "projected" and projection.rung == "plugin_root"
 
 
-def test_explicit_root_failing_pin_is_stale(tmp_path):
-    stale = _stale_plugin(tmp_path)
-    projection = _launch(tmp_path, {}, plugin=stale)
-    assert projection.status == "stale" and sorted(projection.missing) == ["handoff", "workstream-complete"]
-    assert projection.root == str(stale)
+def test_explicit_root_with_a_smaller_skill_set_projects_it(tmp_path):
+    short = _two_skill_plugin(tmp_path)
+    projection = _launch(tmp_path, {}, plugin=short)
+    assert projection.status == "projected" and sorted(projection.skills) == ["pickup", "sizing"]
+    assert projection.root == str(short)
 
 
 @pytest.mark.parametrize("victim", ["handoff/SKILL.md", "handoff/residue/010-write.md", "workstream-complete/SKILL.md"])
@@ -513,17 +469,6 @@ def _tree(path: Path) -> dict[str, bytes]:
     return {p.relative_to(path).as_posix(): p.read_bytes() for p in sorted(path.rglob("*")) if p.is_file()}
 
 
-def _pin_of(plugin: Path) -> dict:
-    manifest = plugin / ".coordinator" / "expected-manifest.json"
-    paths = json.loads(manifest.read_text(encoding="utf-8"))["paths"]
-    return {
-        "coordinator": "182bd4cceeae",
-        "manifest_blob": _blob(manifest.read_bytes()),
-        "required": list(_FOUR),
-        "files": {k: v for k, v in paths.items() if k.split("/")[1] in _FOUR},
-    }
-
-
 def _no_links(root: Path) -> None:
     assert not root.is_symlink()
     for p in root.rglob("*"):
@@ -544,7 +489,7 @@ def test_per_launch_home_holds_real_copy_of_generation(tmp_path):
 def test_child_env_public_root_wins_over_ambient_two_skill_tree(tmp_path, monkeypatch):
     _no_root(tmp_path, monkeypatch)
     monkeypatch.setattr(cse, "resolve_content_root_spawn_free", __import__("coordinator_core.resolve_coordinator_clone", fromlist=["x"]).resolve_content_root_spawn_free)
-    ambient = _stale_plugin(tmp_path)
+    ambient = _two_skill_plugin(tmp_path)
     public = _plugin(tmp_path / "public")
     monkeypatch.setenv("COORDINATOR_ROOT", str(ambient))
     env = {"COORDINATOR_ROOT": str(public)}
@@ -574,13 +519,8 @@ def test_source_mutation_after_seed_leaves_worker_bytes_unchanged(tmp_path):
 
 def test_two_generations_in_one_scratch_each_worker_reads_its_own_bytes(tmp_path, monkeypatch):
     a, b = _plugin(tmp_path / "a", handoff="handoff A\n"), _plugin(tmp_path / "b", handoff="handoff B\n")
-    pin = {}
-    monkeypatch.setattr(cse, "_load_pin", lambda: pin)
-    pin.update(_pin_of(a))
     env_a: dict[str, str] = {}
     first = _launch(tmp_path, env_a, plugin=a)
-    pin.clear()
-    pin.update(_pin_of(b))
     env_b: dict[str, str] = {}
     second = _launch(tmp_path, env_b, plugin=b)
     home_a, home_b = Path(env_a["CODEX_HOME"]), Path(env_b["CODEX_HOME"])
@@ -669,24 +609,13 @@ def test_verified_first_candidate_survives_later_lookup_oserror(tmp_path, monkey
     assert _scan(Path(env["CODEX_HOME"])) == {"pickup", "sizing", "handoff", "workstream-complete"}
 
 
-def test_list_only_candidate_is_unverifiable_later_verified_projects(tmp_path, monkeypatch):
-    _no_root(tmp_path, monkeypatch)
-    listed = _list_only_plugin(tmp_path)
-    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(listed))
-    shutil.copytree(_plugin(tmp_path / "src"), tmp_path / "doe" / "coordinator")
-    projection = _launch(tmp_path, {"MACHINE_LOCAL_REPOS_CONTENT_ROOT": str(tmp_path / "doe")})
-    assert projection.status == "projected" and projection.rung == "content_root"
-    assert f"installed_cache|{listed}|unverifiable" in projection.candidates
-    assert projection.candidates[-1].endswith("|verified")
-
-
-def test_list_only_candidate_alone_degrades_non_refusing_with_unverifiable_trail(tmp_path, monkeypatch):
+def test_list_only_first_candidate_degrades_non_refusing_with_a_selected_trail(tmp_path, monkeypatch):
     _no_root(tmp_path, monkeypatch)
     listed = _list_only_plugin(tmp_path)
     monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(listed))
     projection = _launch(tmp_path, {})
     assert projection.status == "unavailable" and projection.reason == "unverifiable"
-    assert projection.candidates == (f"installed_cache|{listed}|unverifiable",)
+    assert projection.candidates == (f"installed_cache|{listed}|selected",)
 
 
 def test_explicitly_bound_list_only_root_does_not_fall_through_to_the_ladder(tmp_path, monkeypatch):
@@ -700,7 +629,7 @@ def test_fresh_home_oserror_no_skills_nonempty_launch_id(tmp_path, monkeypatch):
     monkeypatch.setattr(cse, "_select_root", lambda *a, **k: (_ for _ in ()).throw(OSError("selector")))
     env: dict[str, str] = {}
     projection = _launch(tmp_path, env)
-    assert projection.status == "unavailable" and projection.launch_id and projection.pin == "182bd4cceeae"
+    assert projection.status == "unavailable" and projection.launch_id
     assert _scan(Path(env["CODEX_HOME"])) == set()
     assert _record(Path(env["CODEX_HOME"]))["launch_id"] == projection.launch_id
 
@@ -760,14 +689,16 @@ def test_plugin_root_is_exported_only_when_verified(tmp_path):
     assert degraded["COORDINATOR_SKILLS_PROJECTION"] == "skills-projection-unavailable:hash-mismatch"
 
 
-def test_receipt_records_root_pin_and_manifest_hash_of_the_validated_root(tmp_path):
-    projection = _launch(tmp_path, {}, plugin=_plugin(tmp_path))
+def test_receipt_records_root_and_the_manifest_hash_of_the_selected_root(tmp_path):
+    plugin = _plugin(tmp_path)
+    projection = _launch(tmp_path, {}, plugin=plugin)
     receipt = cse.projection_receipt(projection)
-    assert (receipt["pin"], receipt["root"]) == ("182bd4cceeae", projection.root)
-    assert receipt["manifest_hash"] == cse._load_pin()["manifest_blob"] and receipt["launch_id"]
+    assert receipt["root"] == projection.root and "pin" not in receipt and "missing" not in receipt
+    assert receipt["manifest_hash"] == _blob((plugin / ".coordinator" / "expected-manifest.json").read_bytes())
+    assert receipt["launch_id"]
 
 
-def test_user_skills_fallback_never_masks_miss(tmp_path, monkeypatch):
+def test_user_skills_never_fill_a_launch_with_no_plugin_root(tmp_path, monkeypatch):
     _no_root(tmp_path, monkeypatch)
     user = tmp_path / "user-home"
     (user / ".agents" / "skills" / "handoff").mkdir(parents=True)
@@ -776,9 +707,6 @@ def test_user_skills_fallback_never_masks_miss(tmp_path, monkeypatch):
     projection = _launch(tmp_path, env)
     assert projection.status == "unavailable"
     assert not (Path(env["CODEX_HOME"]) / "skills" / "handoff").exists()
-    masked = cse.projection_receipt(projection)["masked_by_user_skills"]
-    assert masked == {"pickup": False, "sizing": False, "handoff": True, "workstream-complete": False}
-    assert _record(Path(env["CODEX_HOME"]))["masked_by_user_skills"]["handoff"] is True
 
 
 def test_ambient_installed_plugin_env_is_not_a_child_env_rung(tmp_path, monkeypatch):
@@ -807,7 +735,7 @@ def _doe_box(tmp_path: Path, monkeypatch, *, breadcrumb: bool) -> Path:
     else:
         monkeypatch.setattr(inst, "doe_evidence_values", lambda: [str(clone)])
     monkeypatch.setattr(cse, "live_plugin_root", _real_live_root)
-    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_stale_plugin(tmp_path)))
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_two_skill_plugin(tmp_path)))
     return clone / "coordinator"
 
 
@@ -818,13 +746,13 @@ _real_live_root = cse.live_plugin_root
 def test_doe_box_resolves_the_doe_clone_ahead_of_a_stale_cache(tmp_path, monkeypatch, breadcrumb):
     _no_root(tmp_path, monkeypatch)
     live = _doe_box(tmp_path, monkeypatch, breadcrumb=breadcrumb)
-    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_stale_plugin(tmp_path)))
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_two_skill_plugin(tmp_path)))
     assert cse.live_plugin_root() == str(live)
     env: dict[str, str] = {}
     projection = _launch(tmp_path, env)
     assert (projection.status, projection.rung, projection.root) == ("projected", "live_root", str(live))
     assert env["COORDINATOR_SKILLS_PROJECTION"] == "projected"
-    assert not any("stale" in c for c in projection.candidates)
+    assert projection.candidates == (f"live_root|{live}|selected",)
 
 
 def test_non_doe_box_has_no_live_root_and_the_cache_stays_first(tmp_path, monkeypatch):
@@ -836,15 +764,15 @@ def test_non_doe_box_has_no_live_root_and_the_cache_stays_first(tmp_path, monkey
     monkeypatch.setattr(inst, "_registry_flat", lambda: {})
     monkeypatch.setattr(inst, "doe_evidence_values", lambda: [])
     monkeypatch.setattr(cse, "live_plugin_root", _real_live_root)
-    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_stale_plugin(tmp_path)))
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_two_skill_plugin(tmp_path)))
     assert cse.live_plugin_root() == ""
     projection = _launch(tmp_path, {})
-    assert (projection.status, projection.rung) == ("stale", "installed_cache")
+    assert (projection.status, projection.rung) == ("projected", "installed_cache")
 
 
 def test_bound_root_never_falls_through_to_the_live_root(tmp_path, monkeypatch):
     _no_root(tmp_path, monkeypatch)
     live = _doe_box(tmp_path, monkeypatch, breadcrumb=True)
-    projection = _launch(tmp_path, {}, plugin=_stale_plugin(tmp_path))
-    assert (projection.status, projection.rung) == ("stale", "plugin_root")
+    projection = _launch(tmp_path, {}, plugin=_two_skill_plugin(tmp_path))
+    assert (projection.status, projection.rung) == ("projected", "plugin_root")
     assert projection.root != str(live)

@@ -949,6 +949,10 @@ ALLOWLIST: dict[str, dict[str, object]] = {
         "reason": "release",
         "confirmed": True,
     },
+    "ops/dispatch_emit/land_remainder.py::_land_snapshot": {
+        "reason": "release",
+        "confirmed": True,
+    },
     "ops/dispatch_emit/run_close_parts.py::part_closes": {
         "reason": "ineligible: pure outcome computation; its commit_paths "
         "parameter is a read-only commit-to-files lookup, no commit is made",

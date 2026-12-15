@@ -1,4 +1,4 @@
-"""codex_runner.resolve -- locate the codex entry through fnm, PATH, or the POSIX user bin.
+"""codex_runner.resolve -- locate the codex entry: fnm [node_exe, codex_js], else PATH [codex].
 
 Pure filesystem reads: never spawns fnm or a shell. The fnm route has no cmd.exe / .cmd shim on
 Windows; the PATH fallback returns whatever which resolves (codex.cmd on Windows) as a bare argv.
@@ -27,41 +27,96 @@ class CodexUnavailable(RuntimeError):
 
 
 def fnm_root(platform: Optional[str] = None, env: Optional[dict] = None) -> Path:
-    """FNM_DIR, else the platform default (Windows %APPDATA%\\fnm, else ~/.local/share/fnm)."""
+    """FNM_DIR, else the first existing candidate root (see `_fnm_roots`), else the first candidate."""
+    roots = _fnm_roots(platform, env)
+    return next((r for r in roots if r.is_dir()), roots[0])
+
+
+def _fnm_roots(platform: Optional[str] = None, env: Optional[dict] = None) -> list[Path]:
+    """Candidate fnm roots in search order: FNM_DIR alone when set; Windows %APPDATA%\\fnm; else
+    XDG_DATA_HOME or ~/.local/share fnm, plus ~/Library/Application Support/fnm on darwin.
+    HOME is read from `env` before Path.home(). Raises CodexUnavailable on Windows without APPDATA."""
     platform = platform or sys.platform
     env = os.environ if env is None else env
     override = env.get("FNM_DIR")
     if override:
-        return Path(override)
+        return [Path(override)]
     if platform.startswith("win"):
         appdata = env.get("APPDATA")
         if not appdata:
             raise CodexUnavailable("APPDATA is unset; cannot locate the fnm root")
-        return Path(appdata) / "fnm"
+        return [Path(appdata) / "fnm"]
+    home = _home_dir(False, env, None)
     xdg = env.get("XDG_DATA_HOME")
-    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
-    return base / "fnm"
+    roots = [(Path(xdg) if xdg else home / ".local" / "share") / "fnm"]
+    if platform == "darwin":
+        roots.append(home / "Library" / "Application Support" / "fnm")
+    return roots
 
 
 def resolve_codex(platform: Optional[str] = None, env: Optional[dict] = None) -> list[str]:
-    """Resolve fnm first, then PATH, then the POSIX user's standalone install."""
+    """Return [node_exe, codex_js] for the fnm `default` alias, else [which("codex")] from PATH.
+
+    Raises CodexUnavailable only when both miss. The PATH hit is spawned directly, never via a shell;
+    on Windows it is the codex.cmd that which resolves.
+    """
     try:
         return _resolve_fnm(platform, env)
     except CodexUnavailable as fnm_miss:
-        effective_env = os.environ if env is None else env
-        path = effective_env.get("PATH", "")
+        e = os.environ if env is None else env
+        path = e.get("PATH", "")
         windows = (platform or sys.platform).startswith("win")
+        tried = [str(fnm_miss)]
+        try:
+            versioned = _resolve_fnm_versions(platform, env, tried)
+        except CodexUnavailable as root_miss:
+            versioned = None
+            if str(root_miss) not in tried:
+                tried.append(str(root_miss))
+        if versioned:
+            return versioned
+        if not windows:
+            which = lambda name: shutil.which(name, path=path)  # noqa: E731
+            prefix_hit = _search_user_prefixes("codex", e, None, which)
+            if prefix_hit:
+                return [prefix_hit]
+            tried.append("no codex in <home>/.local/bin, the npm global prefix bin or the brew bin")
         found = shutil.which("codex", path=path)
-        if not found and not windows:
-            user_codex = _home_dir(False, effective_env, None) / ".local" / "bin" / "codex"
-            if user_codex.is_file() and os.access(user_codex, os.X_OK):
-                found = str(user_codex)
         if found:
             if windows and Path(found).suffix.lower() in {".cmd", ".bat"}:
                 return [_native_npm_codex(Path(found))]
             return [found]
-        searched = "PATH" if windows else "PATH or ~/.local/bin"
-        raise CodexUnavailable(f"{fnm_miss}; codex not found on {searched}") from fnm_miss
+        raise CodexUnavailable("; ".join(tried) + "; codex not on PATH either") from fnm_miss
+
+
+def _version_key(name: str) -> tuple:
+    parts = name.lstrip("v").split(".")
+    return tuple(int(p) if p.isdigit() else -1 for p in parts)
+
+
+def _resolve_fnm_versions(platform: Optional[str], env: Optional[dict], tried: list[str]) -> Optional[list[str]]:
+    """[node, codex.js] of the highest fnm-installed node version carrying @openai/codex, else None.
+
+    Appends the searched directory to `tried`; raises CodexUnavailable only when the fnm root is unknowable.
+    """
+    platform = platform or sys.platform
+    windows = platform.startswith("win")
+    for root in _fnm_roots(platform, env):
+        versions = root / "node-versions"
+        tried.append(f"no fnm node version with @openai/codex under {versions}")
+        try:
+            names = sorted((p.name for p in versions.iterdir()), key=_version_key, reverse=True)
+        except OSError:
+            continue
+        for name in names:
+            install = versions / name / "installation"
+            if windows:
+                node, codex_js = install / "node.exe", install / "node_modules" / Path(*_CODEX_REL)
+            else:
+                node, codex_js = install / "bin" / "node", install / "lib" / "node_modules" / Path(*_CODEX_REL)
+            if node.is_file() and codex_js.is_file():
+                return [str(node), str(codex_js)]
+    return None
 
 
 def darwin_observed_exec(prefix: list[str]) -> list[str]:
@@ -268,10 +323,10 @@ def _native_npm_codex(shim: Path) -> str:
 def _resolve_fnm(platform: Optional[str], env: Optional[dict]) -> list[str]:
     platform = platform or sys.platform
     windows = platform.startswith("win")
-    root = fnm_root(platform, env)
-    alias = root / "aliases" / "default"
-    if not alias.exists():
-        raise CodexUnavailable(f"fnm default alias not found: {alias}")
+    aliases = [r / "aliases" / "default" for r in _fnm_roots(platform, env)]
+    alias = next((a for a in aliases if a.exists()), None)
+    if alias is None:
+        raise CodexUnavailable("fnm default alias not found: " + ", ".join(str(a) for a in aliases))
     # The alias is a symlink/junction to <version>/installation; realpath follows either.
     install = Path(os.path.realpath(alias))
     if windows:

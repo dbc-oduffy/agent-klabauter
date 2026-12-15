@@ -256,6 +256,67 @@ def recorded_own_delta(root: Path, run_id: str) -> dict:
         return {}
 
 
+def recorded_overlay_blobs(root: Path, run_id: str) -> dict:
+    """`{posix path: blob sha}` the run's `measured-rev.json` records as its own. A `peer_hunks` path takes the
+    blob of `overlay_sha`'s tree (the whole-worktree `blobs` entry carries the peer's hunks) and is omitted
+    when that entry is unreadable; `removed` paths are omitted. Empty when the record is absent or
+    unreadable; never raises."""
+    try:
+        import json
+        from pathlib import PurePosixPath
+
+        from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+        doc = json.loads(measured_rev_record_path(Path(root), run_id).read_text(encoding="utf-8"))
+
+        def norm(rel: str) -> str:
+            return PurePosixPath(rel.replace("\\", "/")).as_posix()
+
+        removed = {norm(p) for p in doc.get("removed") or [] if isinstance(p, str)}
+        peer = {norm(p) for p in (doc.get("peer_hunks") or {}) if isinstance(p, str)}
+        overlay = doc.get("overlay_sha")
+        in_overlay: dict = {}
+        if peer and isinstance(overlay, str) and overlay:
+            from coordinator_core.ops.dispatch_emit import landing_halted_view
+
+            entries = landing_halted_view.tree_entries(Path(root), overlay, sorted(peer)) or {}
+            in_overlay = {p: e[1] for p, e in entries.items()}
+        out: dict = {}
+        for rel, blob in (doc.get("blobs") or {}).items():
+            if not (isinstance(rel, str) and isinstance(blob, str) and blob):
+                continue
+            key = norm(rel)
+            if key in removed:
+                continue
+            if key in peer:
+                blob = in_overlay.get(key)
+                if not blob:
+                    continue
+            out[key] = blob
+        return out
+    except Exception:  # noqa: BLE001 -- unreadable evidence is none
+        return {}
+
+
+def recorded_unlandable(root: Path, run_id: str) -> list:
+    """The posix paths `run_id`'s `withheld-own-delta.json` lists under `unlandable` (no blob was nameable
+    when the halt recorded them). Empty when the record is absent or unreadable; never raises."""
+    try:
+        import json
+        from pathlib import PurePosixPath
+
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
+
+        doc = json.loads((record_dir(Path(root), run_id) / WITHHELD_OWN_DELTA_FILE).read_text(encoding="utf-8"))
+        return [
+            PurePosixPath(rel.replace("\\", "/")).as_posix()
+            for rel in (doc.get("unlandable") or []) if isinstance(rel, str) and rel
+        ]
+    except Exception:  # noqa: BLE001 -- unreadable evidence is none
+        return []
+
+
 def delta_attributed(root: Path, owner: str, path: str) -> Optional[tuple]:
     """`(blob, lines)` for `path` when `owner`'s recorded own delta names it and every block of that delta
     (HEAD against the delta blob) appears as a worktree hunk: `lines` the owner's worktree-side spans,
@@ -626,10 +687,9 @@ def peer_split(
     a path carrying a peer's hunks (or whose provenance is unreadable while a peer co-declares it) that cannot
     be split, naming the probable owner run. A path with no peer evidence appears in neither, nor does a
     declared path the run never rewrote (`untouched_declared`); a list passed as `untouched` receives those
-    paths. A list passed as `undetermined` receives each path whose recorded baseline could not be read
-    against its bytes and that no run owns: the caller must not treat it as own. Such a path whose records
-    (`attribute_run_hunks`) are readable instead splits to the run's own hunks, and a dict passed as
-    `unattributable` receives `{path: line spans}` for each hunk no record attributes. Zero spawn; never raises."""
+    paths. A list passed as `undetermined` receives paths with unreadable ownership evidence.
+    A dict passed as `unattributable` records unassigned spans on a split path or an unreadable
+    provenance reason. Zero spawn; never raises."""
     from coordinator_core.ops.dispatch_emit import halted_hold_release
 
     with invariants_scope(root, run_id), halted_hold_release.release_scope():  # one scope: the owner scan and the halted-holder scan share each run's records
@@ -744,9 +804,12 @@ def _peer_split_paths(
                     if unattributable is not None:
                         unattributable[path] = attributed["refused"]
                 elif attributed["unattributable"]:
-                    split[path] = {"blob": attributed["blob"], "owner": UNKNOWN_OWNER, "lines": attributed["unattributable"]}
-                    if unattributable is not None:
-                        unattributable[path] = attributed["unattributable"]
+                    if _split_has_other_writer(root, run_id, path, own_plan, undetermined, unattributable):
+                        lines = _recorded_peer_split(root, run_id, path, own_plan, split, unsettled)
+                        if lines is None:
+                            undetermined.append(path)
+                        if unattributable is not None:
+                            unattributable[path] = lines or attributed["unattributable"]
             continue
         if not bad:
             continue
@@ -757,7 +820,15 @@ def _peer_split_paths(
             continue
         if owner is not None and _own_measured_past_finished(root, run_id, own_plan, path, owner):
             continue
-        owner = owner or UNKNOWN_OWNER
+        if owner is None:
+            if not _split_has_other_writer(root, run_id, path, own_plan, undetermined, unattributable):
+                continue
+            lines = _recorded_peer_split(root, run_id, path, own_plan, split, unsettled)
+            if lines is None and undetermined is not None:
+                undetermined.append(path)
+            elif lines is not None and unattributable is not None:
+                unattributable[path] = lines
+            continue
         blob = None
         if head_bytes is not None:
             try:
@@ -772,6 +843,126 @@ def _peer_split_paths(
             split[path] = {"blob": blob, "owner": owner, "lines": lines}
         else:
             unsettled[path] = {"owner": owner, "lines": lines}
+
+
+def _split_has_other_writer(
+    root: Path, run_id: str, path: str, own_plan: Optional[str],
+    undetermined: Optional[list], unattributable: Optional[dict],
+) -> bool:
+    try:
+        return _other_writer(root, run_id, path, own_plan)
+    except Exception:  # noqa: BLE001 -- failed reads leave ownership undetermined
+        if undetermined is not None and path not in undetermined:
+            undetermined.append(path)
+        if unattributable is not None:
+            unattributable[path] = "unreadable"
+        return False
+
+
+def _other_writer(root: Path, run_id: str, path: str, own_plan: Optional[str] = None) -> bool:
+    """True for recorded evidence of another writer; lookup errors propagate to the caller."""
+    for holder in (_peer_owner, _parked_holder):
+        owner = holder(root, run_id, own_plan, path)
+        if owner is not None and owner != UNKNOWN_OWNER and not _own_chain(root, run_id, owner):
+            return True
+    if path in _inv(root, run_id).foreign_at_baseline():
+        return True
+    return any(path in journal or path in prints for journal, prints in _peer_records(root, run_id, own_plan))
+
+
+def _peer_records(root: Path, run_id: str, own_plan: Optional[str]) -> Iterator[tuple[dict, dict]]:
+    from coordinator_core.ops.dispatch_emit import sibling_claims
+
+    batch = _OWNER_BATCH.get()
+    if batch is not None and batch.get("unlanded") is not None:
+        unlanded = batch["unlanded"]
+    else:
+        unlanded = list(sibling_claims._unlanded_run_ids(root, run_id, own_plan))
+        if batch is not None:
+            batch["unlanded"] = unlanded
+    records = batch.setdefault("writer_records", {}) if batch is not None else {}
+    for rid in unlanded:
+        if rid not in records:
+            if rid == run_id or _own_chain(root, run_id, rid):
+                records[rid] = None
+                continue
+            records[rid] = _inv(root, run_id)._once(("writer_records", rid), lambda: _read_peer_records(root, rid))
+        if records[rid] is not None:
+            yield records[rid]
+
+
+def _read_peer_records(root: Path, run_id: str) -> tuple[dict, dict]:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal, run_write_prints
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    directory = record_dir(root, run_id)
+    journal = own_edit_journal.entries(directory)
+    prints = run_write_prints.read(root, run_id)
+    for missing, record, empty_allowed in (
+        (not journal, own_edit_journal.journal_path(directory), True),
+        (prints is None, directory / run_write_prints.PRINTS_FILE, False),
+    ):
+        if not missing:
+            continue
+        try:
+            size = record.stat().st_size
+        except FileNotFoundError:
+            continue
+        if size or not empty_allowed:
+            raise ValueError(f"unreadable provenance record: {record.name}")
+    return journal, prints or {}
+
+
+def _recorded_peer_split(
+    root: Path, run_id: str, path: str, own_plan: Optional[str], split: dict, unsettled: dict,
+) -> Optional[str]:
+    """Record proven peer spans and split their blocks out when a blob can be assembled."""
+    from coordinator_core.git import git_objects
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_state import head_blobs
+    from coordinator_core.ops.dispatch_emit import kept_work, own_edit_journal
+
+    try:
+        common = resolve_git_common_dir(root)
+        entry = head_blobs(root, [path]).get(path)
+        head_bytes = git_objects.read_object(common, entry[1])[1] if entry else b""
+        head = kept_work.checkin_form(root, path, head_bytes).splitlines(keepends=True)
+        current = kept_work.checkin_form(root, path, (root / path).read_bytes()).splitlines(keepends=True)
+        def blocks(image: bytes) -> set:
+            lines = kept_work.checkin_form(root, path, image).splitlines(keepends=True)
+            return {(i1, i2, tuple(lines[j1:j2])) for _, i1, i2, j1, j2 in _hunk_ops(head, lines)}
+
+        foreign = _inv(root, run_id).foreign_at_baseline().get(path)
+        peer = blocks(git_objects.read_object(common, foreign)[1]) if foreign else set()
+        for journal, prints in _peer_records(root, run_id, own_plan):
+            if path in journal:
+                image, bad = own_edit_journal.replay_path(path, head_bytes if entry else None, journal[path], root=root)
+                if bad or image is None:
+                    return None
+                peer.update(blocks(image))
+            if prints.get(path):
+                peer.update(blocks(git_objects.read_object(common, prints[path])[1]))
+        own, excluded = [], []
+        for _, i1, i2, j1, j2 in _hunk_ops(head, current):
+            block = (i1, i2, tuple(current[j1:j2]))
+            if block in peer:
+                excluded.append(f"{j1 + 1},{max(1, j2 - j1)}")
+                peer.remove(block)
+            else:
+                own.append((i1, i2, j1, j2))
+        if excluded and not peer:
+            lines = ", ".join(excluded)
+            evidence = {"owner": UNKNOWN_OWNER, "lines": lines}
+            try:
+                blob = _settled_blob(root, path, head_bytes, own)
+            except Exception:  # noqa: BLE001 -- proven spans survive an unsettleable split
+                unsettled[path] = evidence
+            else:
+                split[path] = {**evidence, "blob": blob}
+            return lines
+    except Exception:  # noqa: BLE001 -- unreadable blocks leave ownership undetermined
+        return None
+    return None
 
 
 def _baseline_names(root: Path, run_id: str, path: str) -> bool:

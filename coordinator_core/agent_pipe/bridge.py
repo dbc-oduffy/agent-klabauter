@@ -18,13 +18,15 @@ import json
 import os
 import subprocess
 import threading
+import time
 import uuid
 from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from coordinator_core.agent_pipe import codex_app_server, mailbox, roster
+from coordinator_core._settings_home import settings_home
+from coordinator_core.agent_pipe import codex_app_server, codex_held_spool, mailbox, roster
 from coordinator_core.agent_pipe.agy import AgyAdapter, SpoolRefused, claim_resume, take_spool
 from coordinator_core.agent_pipe.contract import (
     KIND_AGY,
@@ -44,6 +46,8 @@ from coordinator_core.agent_pipe.contract import (
 ORIGIN_BRIDGE = "bridge"
 LOOP_GUARD_PREFIX = "[reply"
 UNKNOWN_KIND = "unknown"
+HELD_REASON = "held for the PostToolUse hook drain (thread busy)"
+DIGEST_PREFIX = "bridge-digest-"
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _IDLE_POLL_S = 0.2
@@ -209,13 +213,64 @@ def _deliver_claude(binding: dict, msg: BridgeMessage) -> Delivery:
     return Delivery("delivered", None, msg)
 
 
+def _hold_notice(thread_id: str, msg: BridgeMessage, text: str) -> None:
+    """Spool `text` for the Codex PostToolUse drain as the thread's one digest row.
+
+    An unclaimed digest for `thread_id` is taken over (renamed away, so a concurrent drain claim
+    either wins it whole or never sees it) and rewritten with `text` appended; the hook then
+    delivers one block instead of one queued turn per notice.
+    """
+    home = settings_home()
+    received, texts, taken = time.time(), [], []
+    spool_dir = codex_held_spool.spool_dir(home)
+    if spool_dir.is_dir():
+        for path in sorted(spool_dir.glob(f"{DIGEST_PREFIX}*{codex_held_spool.RECORD_SUFFIX}")):
+            try:
+                prior = codex_held_spool.HeldRecord.from_row(json.loads(path.read_text(encoding="utf-8")))
+                if prior is None or prior.thread_id != thread_id:
+                    continue
+                merged = path.with_suffix(".merged")
+                path.replace(merged)
+            except (OSError, ValueError):
+                continue
+            taken.append((path, merged))
+            received = min(received, prior.received or received)
+            texts.append(prior.text)
+    texts.append(text)
+    try:
+        codex_held_spool.append(home, codex_held_spool.HeldRecord(
+            msg_id=f"{DIGEST_PREFIX}{msg.id}", sender="bridge", text="\n\n".join(texts), thread_id=thread_id, received=received))
+    except BaseException:
+        for path, merged in taken:  # a failed rewrite must not lose the taken-over notices
+            try:
+                merged.replace(path)
+            except OSError:
+                pass
+        raise
+    for _path, merged in taken:
+        merged.unlink(missing_ok=True)
+
+
 def _deliver_codex(binding: dict, msg: BridgeMessage) -> Delivery:
     argv = binding.get("argv")
     if not argv:
-        return Delivery("unroutable", "codex binding has no app-server argv", msg)
+        reason = "codex binding has no app-server argv"
+        if binding.get("argv_error"):
+            reason = f"{reason}: {binding['argv_error']}"
+        return Delivery("unroutable", reason, msg)
     text = _body(msg)
 
     if msg.from_identity in ("workflow.fire", "ceremony.run"):
+        try:
+            busy = codex_app_server.thread_busy(argv, binding["id"])
+        except Exception:  # noqa: BLE001 - a failed probe falls back to the queue, never drops
+            busy = False
+        if busy:
+            try:
+                _hold_notice(binding["id"], msg, text)
+                return Delivery("queued", HELD_REASON, msg)
+            except Exception:  # noqa: BLE001 - an unwritable spool falls back to the queue
+                pass
         try:
             codex_app_server.enqueue(argv, binding["id"], text, msg.id)
         except Exception as exc:  # queue acceptance must survive a short-lived caller

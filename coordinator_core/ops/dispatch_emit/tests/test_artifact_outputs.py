@@ -96,3 +96,33 @@ def test_authorised_and_delivery_destinations_differ_for_a_sibling(tmp_path: Pat
     (out,) = ao.parse("C1", [_entry(deliver_to="desktop:r/other.html")])
     get = lambda k: str(tmp_path)  # noqa: E731
     assert ao.resolve_destination(out, get=get) != ao.resolve_authorised_destination(out, get=get)
+
+
+def test_build_destination_requires_its_configured_root(tmp_path: Path) -> None:
+    destination = "build:reports/launcher.py"
+    (out,) = ao.parse("C2", [_entry(deliver_to=destination, authority={**AUTH, "destination": destination})])
+    assert ao.resolve_destination(out, get=lambda key: str(tmp_path) if key == "paths.build_root" else None) == (
+        tmp_path.resolve() / "reports/launcher.py"
+    )
+    with pytest.raises(ao.ArtifactOutputError, match="settings-key-missing: paths.build_root"):
+        ao.resolve_destination(out, get=lambda key: str(tmp_path) if key == "paths.scratch_root" else None)
+
+
+@pytest.mark.parametrize("relative", ["../launcher.py", "D:" + "/launcher.py", "/launcher.py"])
+def test_build_destination_refuses_escaping_paths(relative: str) -> None:
+    with pytest.raises(ao.ArtifactOutputError, match="deliver_to"):
+        ao.parse("C2", [_entry(deliver_to=f"build:{relative}")])
+
+
+@pytest.mark.parametrize(
+    ("destination", "digests"),
+    [
+        ("desktop:launcher.py", {"preimage_sha256": "a" * 64, "reviewed_sha256": "b" * 64}),
+        ("build:launcher.py", {"preimage_sha256": "a" * 64}),
+        ("build:launcher.py", {"preimage_sha256": "bad", "reviewed_sha256": "b" * 64}),
+        ("build:launcher.py", {"preimage_sha256": "a" * 64, "reviewed_sha256": "bad"}),
+    ],
+)
+def test_replacement_requires_a_build_destination_and_two_digests(destination, digests) -> None:
+    with pytest.raises(ao.ArtifactOutputError, match="sha256"):
+        ao.parse("C2", [_entry(deliver_to=destination, authority={**AUTH, "destination": destination}, **digests)])

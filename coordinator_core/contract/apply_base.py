@@ -1269,6 +1269,53 @@ def _committer_id_for_ledger(repo_root: Path) -> str:
     return session_core.resolve_session_id(str(repo_root))
 
 
+def _provenance_trail(repo_root: Path, paths: List[str]) -> List[dict]:
+    """Per-derived-artifact trail for the landed ``paths``, read from the on-disk
+    manifests and receipts. Best effort: any failure yields an empty trail."""
+    try:
+        import hashlib
+        import json
+
+        from coordinator_core.provenance.contract import (
+            load_config,
+            manifest_path_for,
+            parse_manifest,
+            receipt_path_for,
+        )
+
+        root = Path(repo_root)
+        cfg = load_config(root)
+        if cfg.inert:
+            return []
+        trail: List[dict] = []
+        for rel in sorted({p.replace("\\", "/") for p in paths}):
+            if not cfg.is_artifact(rel):
+                continue
+            mpath = root / manifest_path_for(rel)
+            if not mpath.is_file():
+                continue
+            mbytes = mpath.read_bytes()
+            manifest = parse_manifest(json.loads(mbytes.decode("utf-8")))
+            rpath = root / receipt_path_for(rel)
+            trail.append({
+                "artifact": rel,
+                "manifest_digest": hashlib.sha256(mbytes).hexdigest(),
+                "receipt_digest": hashlib.sha256(rpath.read_bytes()).hexdigest() if rpath.is_file() else "",
+                "inputs": [
+                    {"kind": i.kind.value, "ref": i.subject, "digest": i.digest, "pin": i.pin}
+                    for i in manifest.inputs
+                ],
+                "consumes": [
+                    {"producer": e.producer, "roster": e.roster, "output": e.output}
+                    for e in manifest.consumes
+                ],
+            })
+        return trail
+    except Exception:
+        _LOG.warning("contract.apply_base: provenance trail unreadable; ledger row omits it", exc_info=True)
+        return []
+
+
 def record_ledger_entry(
     repo_root: Path,
     paths: List[str],
@@ -1277,6 +1324,7 @@ def record_ledger_entry(
     committer_id_override: Optional[str] = None,
     closes: Optional[List[str]] = None,
     reverts_sha: Optional[str] = None,
+    provenance: Optional[List[dict]] = None,
 ) -> None:
     from coordinator_core.commit_ledger.resolve_owner import resolve_owner_handoff_id
     from coordinator_core.commit_ledger.store import append_entry as _ledger_append_entry
@@ -1303,6 +1351,7 @@ def record_ledger_entry(
                 cwd=str(repo_root),
                 closes=closes,
                 reverts_sha=reverts_sha,
+                provenance=provenance if provenance is not None else _provenance_trail(repo_root, paths),
             )
     except Exception:
         _LOG.warning(

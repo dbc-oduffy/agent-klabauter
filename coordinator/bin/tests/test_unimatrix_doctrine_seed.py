@@ -1511,3 +1511,31 @@ def test_windows_codex_seed_leaves_a_foreign_directory_untouched_and_reports_dri
     assert (dest / "alpha" / "SKILL.md").read_text() == "user owned"
     assert not ds._marker(dest / "alpha").exists()
     assert not (dest / "beta").exists()
+
+
+def test_doctrine_source_is_host_neutral_and_stays_out_of_the_seed_tuple() -> None:
+    assert ds.DOCTRINE_SOURCE == "global-doctrine/AGENTS.md"
+    assert ds.SOURCE_NAMES == ("AGENTS.md", "CLAUDE.md")
+    assert ds.DOCTRINE_SOURCE not in ds.DOCTRINE_SOURCES
+    assert ds.DOCTRINE_SOURCES == ("global-doctrine/rules/rules.md",)
+
+
+def test_rendered_coordinator_seed_stays_within_the_static_seed_cap(tmp_path: Path) -> None:
+    # The seed renders the compact rules entry (real file when this tree carries it) under the shared source.
+    rules_real = REPO / "global-doctrine" / "rules" / "rules.md"
+    rules = rules_real.read_text(encoding="utf-8") if rules_real.is_file() else "- compact rule.\n"
+    (tmp_path / "global-doctrine" / "rules").mkdir(parents=True)
+    (tmp_path / "global-doctrine" / "rules" / "rules.md").write_text(rules, encoding="utf-8")
+    (tmp_path / "global-doctrine" / "AGENTS.md").write_text("shared\n", encoding="utf-8")
+    block = ds.render_coordinator_doctrine(tmp_path, 4500)
+    assert len(block.encode("utf-8")) <= 4500
+    with pytest.raises(ValueError):
+        ds.render_coordinator_doctrine(tmp_path, 100)
+
+
+def test_the_generator_and_the_seed_name_the_same_doctrine_source() -> None:
+    spec = importlib.util.spec_from_file_location("gds_for_source_pin", REPO / "coordinator" / "lib" / "generate-doctrine-surfaces.py")
+    gds = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gds)
+    assert gds.DOCTRINE_SOURCE == ds.DOCTRINE_SOURCE
+    assert gds.GLOBAL_SOURCE_NAMES == ds.SOURCE_NAMES

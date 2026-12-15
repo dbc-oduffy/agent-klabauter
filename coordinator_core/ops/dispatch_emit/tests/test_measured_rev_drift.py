@@ -94,3 +94,43 @@ def test_deleted_recorded_path_drifts(tmp_path: Path) -> None:
     _record(run_dir, tmp_path)
     (tmp_path / "a.txt").unlink()
     assert mr.measured_rev_drift(run_dir, tmp_path) == ["a.txt"]
+
+
+def test_filtered_worktree_path_drifts_on_raw_bytes_not_the_recorded_pointer_blob(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _repo(tmp_path)
+    (tmp_path / "a.uasset").write_bytes(b"raw one\n")
+    (run_dir / MEASURED_REV_RECORD).write_text(json.dumps({
+        "sha": "s", "base_sha": "b", "paths": ["a.uasset"], "removed": [],
+        "blobs": {"a.uasset": "p" * 40}, "filtered_worktree": {"a.uasset": mr._blob_sha(b"raw one\n")},
+    }))
+
+    def boom(*a, **k):
+        raise AssertionError("spawned")
+
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    assert mr.measured_rev_drift(run_dir, tmp_path) == []
+    (tmp_path / "a.uasset").write_bytes(b"raw two\n")
+    assert mr.measured_rev_drift(run_dir, tmp_path) == ["a.uasset"]
+
+
+def test_filtered_worktree_path_locked_read_is_unavailable_not_a_bare_oserror(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run_dir = _repo(tmp_path)
+    (tmp_path / "a.uasset").write_bytes(b"raw one\n")
+    (run_dir / MEASURED_REV_RECORD).write_text(json.dumps({
+        "sha": "s", "base_sha": "b", "paths": ["a.uasset"], "removed": [],
+        "blobs": {"a.uasset": "p" * 40}, "filtered_worktree": {"a.uasset": mr._blob_sha(b"raw one\n")},
+    }))
+    real = Path.read_bytes
+
+    def locked(self: Path) -> bytes:
+        if self.name == "a.uasset":
+            raise PermissionError("share lock")
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", locked)
+    with pytest.raises(mr.MeasureUnavailable, match="a.uasset"):
+        mr.measured_rev_drift(run_dir, tmp_path)

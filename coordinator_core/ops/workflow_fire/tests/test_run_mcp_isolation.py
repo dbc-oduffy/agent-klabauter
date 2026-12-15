@@ -64,19 +64,12 @@ def test_every_loopback_spelling_of_the_shared_listener_is_refused(url):
         iso.validate({"example_retrieval_repo_url": url})
 
 
-def test_env_derived_shared_port_is_also_forbidden(monkeypatch):
+def test_shared_port_follows_the_environment(monkeypatch):
     monkeypatch.setenv("PROJECT_RAG_HTTP_PORT", "9911")
     with pytest.raises(ValueError, match="shared"):
         iso.validate(SPEC)
-
-
-def test_held_shared_port_stays_forbidden_under_a_private_env_override(monkeypatch):
-    monkeypatch.setenv("PROJECT_RAG_HTTP_PORT", "18867")
     with pytest.raises(ValueError, match="shared"):
         iso.validate({"example_retrieval_repo_url": "http://127.0.0.1:8767/mcp"})
-    with pytest.raises(ValueError, match="shared"):
-        iso.validate({"example_retrieval_repo_url": "http://[::1]:18867/mcp"})
-    assert iso.forbidden_ports() == [8767, 18867]
 
 
 def test_claude_argv_writes_only_the_private_server(tmp_path):
@@ -105,7 +98,7 @@ def test_codex_argv_blanks_then_adds_the_private_url():
     ]
 
 
-def test_receipt_records_backend_url_applied_and_forbidden_ports(tmp_path):
+def test_receipt_records_backend_url_applied_and_refused_shared(tmp_path):
     tail = iso.codex_argv(SPEC)
     path = iso.write_receipt(tmp_path, "codex", SPEC, tail)
     assert path == tmp_path / "mcp-isolation.json"
@@ -113,5 +106,5 @@ def test_receipt_records_backend_url_applied_and_forbidden_ports(tmp_path):
         "backend": "codex",
         "example_retrieval_repo_url": PRIVATE,
         "applied": tail,
-        "forbidden_ports": [8767],
+        "shared_url_refused": "http://127.0.0.1:8767/mcp",
     }

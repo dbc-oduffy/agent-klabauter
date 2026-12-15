@@ -104,12 +104,12 @@ def test_warm_native_codex_family_with_carried_identity(tmp_path, monkeypatch, e
     ("codex", "worker", None),
 ])
 def test_warm_mixed_host_markers_keep_the_registered_family(tmp_path, monkeypatch, provider, role, family):
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     from coordinator_core.warm.entry_seam import per_request_state
 
     thread = "00000000-0000-4000-8000-000000000001"
     row = {"session_id": thread, "provider": provider, "role": role}
-    monkeypatch.setattr(external_registry, "lookup", lambda sid: row if sid == thread else None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: row if sid == thread else None)
     with per_request_state(env={"CODEX_THREAD_ID": thread, "CLAUDECODE": "1"}, session_id=thread,
                            warm_served=True, isolated=False):
         assert ef.em_family(tmp_path) == family
@@ -191,11 +191,11 @@ def test_warm_native_codex_family_with_carried_identity(tmp_path, monkeypatch, e
 
 def _mixed(monkeypatch: pytest.MonkeyPatch, env: dict, principal, row) -> None:
     from coordinator_core.ops.workflow_fire import authority
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: dict(env))
     monkeypatch.setattr(authority, "caller_principal", lambda *a: principal)
-    monkeypatch.setattr(external_registry, "lookup", lambda sid, directory=None: row)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid, directory=None: row)
     monkeypatch.setattr("coordinator_core.ops.workflow_fire.headless_em_grant.headless_em_grant_matches", lambda *a, **k: False)
 
 

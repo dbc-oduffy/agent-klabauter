@@ -49,7 +49,9 @@ _RECOVERY_TERMINAL = frozenset({"abandoned", "cancelled", "closed", "complete", 
 _LOOKBACK_S = 120.0
 _LOOKAHEAD_S = 600.0
 _SAFE_NAME = re.compile(r"^[A-Za-z0-9_.-]+$")
-_ASK_RUN = re.compile(r"\bask-\d{8}T\d{6}-[0-9a-f]{6}\b")
+# trap: a resume mints a `warp-<date>-<slug>-<stamp>-<tag>` successor; matching only `ask-` ids left every such
+# released resume refused "named no run" on each retry.
+_ASK_RUN = re.compile(r"\b(?:ask|warp-\d{4}-\d{2}-\d{2}-[a-z0-9-]+?)-\d{8}T\d{6}-[0-9a-f]{6}\b")
 _FAILURE_NOTICE_EVERY = 10
 #: Also the child-activity bound of the sweep. Deliberately tighter than `warp_run_deliverable.MINTED_STALE_SECONDS`
 #: (the reaper's bound, 1800): the sweep notices the submitter, the reaper only releases peer claims.
@@ -700,7 +702,7 @@ def _mint(
         resume if resume and resume in reason else None
     ) or (named.group(0) if named else None) or _existing_run(root, header, payload.get("tool_use_id"), taken, key)
     if not run_id:
-        raise _Refused("the submit hook allowed the ask but named no run")
+        raise _Refused(f"the submit hook allowed the ask but named no run: {reason[:400]!r}")
     if not _payload_run_matches(root, payload, run_id):
         raise _Refused(f"released ask resolved run {run_id}, not the payload's {resume or key}")
     from coordinator_core.hooks._engine_ask_gates import _reply_of

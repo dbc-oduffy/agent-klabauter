@@ -90,15 +90,18 @@ def test_an_importer_deleted_by_the_same_commit_passes(tmp_path):
     assert _gate(root, landed, ["pkg/x.py", "pkg/y.py"]).passed
 
 
-def test_an_unreadable_head_tree_passes_with_the_undecided_diagnostic(tmp_path, monkeypatch):
+def test_an_unreadable_head_tree_refuses_with_the_undecided_diagnostic(tmp_path, monkeypatch):
     from coordinator_core.ops.ceremony import commit_gates
+
+    def unreadable(_root, _needles, _commit):
+        raise commit_gates._HeadReadError("tree gone")
 
     head = _head("from pkg.x import name\n")
     root = _repo(tmp_path, head)
-    monkeypatch.setattr(commit_gates, "_head_py_blobs", lambda _root: None)
+    monkeypatch.setattr(commit_gates, "_head_py_matching", unreadable)
     out = _gate(root, {**head, "pkg/x.py": LANDED_X}, ["pkg/x.py"])
-    assert out.passed
-    assert any("unreadable" in d for d in out.diagnostics), out.diagnostics
+    assert not out.passed
+    assert any("could not be read" in d and "tree gone" in d for d in out.diagnostics), out.diagnostics
 
 
 def test_the_importer_landing_in_the_same_commit_without_the_import_passes(tmp_path):

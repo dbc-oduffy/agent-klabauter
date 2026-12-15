@@ -102,9 +102,9 @@ def read_rows(directory: Optional[Path] = None) -> list[RegistryRow]:
         if row is not None:
             rows.append(row)
     if include_external:
-        from coordinator_core.session import external_registry
+        from coordinator_core.session import host_session_registry
         known = {row.session_id for row in rows}
-        for sid, record in external_registry.snapshot().items():
+        for sid, record in host_session_registry.snapshot().items():
             if sid not in known:
                 rows.append(RegistryRow(sid, str(record.get("name") or ""), record["pid"], record["cwd"], ""))
     return rows

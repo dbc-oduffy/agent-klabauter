@@ -509,6 +509,22 @@ def test_visible_markdown_answer_content(answer):
     _verify_answer(f"## Result\n\n{answer}\n\nEvidence: outputs/final.md\n", ("Result",), {"outputs/final.md"})
 
 
+@pytest.mark.parametrize("cited,archive,ok", [
+    ("outputs/root-tint-evidence.md", {"outputs/root-tint-evidence.md"}, True),
+    ("root-tint-evidence.md", {"outputs/root-tint-evidence.md"}, True),
+    ("outputs/missing.md", {"outputs/root-tint-evidence.md"}, False),
+])
+def test_citation_resolves_through_child_for(cited, archive, ok):
+    from coordinator_core.ops.research_close import ResearchEvidenceRefused, _verify_answer
+
+    body = f"## Result\n\nThe answer.\n\nEvidence: {cited}\n"
+    if ok:
+        _verify_answer(body, ("Result",), archive)
+    else:
+        with pytest.raises(ResearchEvidenceRefused):
+            _verify_answer(body, ("Result",), archive)
+
+
 @pytest.mark.parametrize("answer", ["The <em>measured</em> value was 3.", "<div>The study found a response.</div>",
                                     "<!-- editor\nnote --> A public sentence follows."])
 def test_html_adjacent_answer_closes_and_recovers(repo, tmp_path, answer):

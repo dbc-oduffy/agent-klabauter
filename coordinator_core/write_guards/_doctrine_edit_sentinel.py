@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterable, List, Optional
 
 from coordinator_core.content_root import read_content_root
+from coordinator_core.write_guards._doctrine_surface_paths import rules_roots
 
 SENTINEL_BASENAME = ".coordinator-doctrine-edit-approved"
 FRESH_SECONDS = 1800
@@ -125,15 +126,9 @@ def _under(target: str, root: str) -> bool:
 
 
 def is_rules_path(target: str) -> bool:
-    """True when ``target`` lies under ``~/.claude/rules`` or ``<content-root>/global-doctrine/rules``."""
-    roots = []
-    home = os.path.expanduser("~")
-    if home and home != "~":
-        roots.append(os.path.join(home, ".claude", "rules"))
+    """True when ``target`` lies under a rules root of ``_doctrine_surface_paths.rules_roots``."""
     try:
-        content_root = read_content_root() or None
+        roots = rules_roots(read_content_root() or None)
     except Exception:
-        content_root = None
-    if content_root:
-        roots.append(os.path.join(content_root, "global-doctrine", "rules"))
+        roots = rules_roots("")
     return any(_under(target, root) for root in roots)

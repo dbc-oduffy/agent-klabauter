@@ -65,6 +65,12 @@ def _by_label(out):
     return {w["label"]: w for w in out["per_worker"]}
 
 
+def _failed(out):
+    """Agent ids flagged as `fail` in the receipt: a flag never halts."""
+    assert "halted_by" not in out
+    return [w["agent_id"] for w in out["per_worker"] if w["verdict"] == "fail"]
+
+
 def test_silent_claim_agent_in_halted_segment_is_excused(env):
     env.add("a1", "specialist:1", 2, where="seg-b")
     env.add("a2", "notebooklm-research-scout", 0, where="seg-a")
@@ -74,26 +80,26 @@ def test_silent_claim_agent_in_halted_segment_is_excused(env):
     assert row["verdict"] == "excused" and row["excused_by"] == "halted_segment"
 
 
-def test_silent_claim_agent_in_live_segment_still_halts(env):
+def test_silent_claim_agent_in_live_segment_still_flags(env):
     env.add("a1", "specialist:1", 0, where="seg-b")
     env.add("a2", "other:1", 0, where="seg-a")
     out = env(halted_segments=["seg-a"])
     assert out["verdict"] == rag_use.RAG_NOT_USED
-    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a1"]
+    assert _failed(out) == ["a1"]
     assert _by_label(out)["specialist:1"]["verdict"] == "fail"
 
 
 def test_agent_naming_a_live_segment_as_well_is_not_excused(env):
     env.add("a1", "spec:1", 0, prompt=f"run {RUN_ID} {env.scratch}/seg-a/x and {env.scratch}/seg-b/y")
     out = env(halted_segments=["seg-a"])
-    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a1"]
+    assert _failed(out) == ["a1"]
     assert "excused_by" not in out["per_worker"][0]
 
 
 def test_empty_segment_dirs_excuses_nothing(env):
     env.add("a1", "spec:1", 0, where="seg-a")
     out = env(halted_segments=["seg-a"], segment_dirs=[])
-    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
+    assert _failed(out) == ["a1"]
     out = env(halted_segments=["seg-a"], segment_dirs=None, scratch_dir="")
     assert out["verdict"] == rag_use.RAG_NOT_USED
 
@@ -134,8 +140,8 @@ def test_halted_segment_agent_is_excused_from_ue_cadence_too(env, monkeypatch):
     path = next(env.scratch.parent.rglob("agent-a1.jsonl"))
     lines = path.read_text(encoding="utf-8").splitlines()
     path.write_text("\n".join(lines + [_tool_use(f"a1-r{i}", "Read") for i in range(6)]) + "\n", encoding="utf-8")
-    assert env()["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_CADENCE
-    assert "halted_by" not in env(halted_segments=["seg-a"])
+    assert _failed(env()) == ["a1"]
+    assert _failed(env(halted_segments=["seg-a"])) == []
 
 
 def test_silent_scout_with_a_passing_rescout_is_excused(env):
@@ -148,19 +154,19 @@ def test_silent_scout_with_a_passing_rescout_is_excused(env):
     assert _by_label(out)["rescout:1"]["verdict"] == "pass"
 
 
-def test_scout_without_a_rescout_halts(env):
+def test_scout_without_a_rescout_is_flagged(env):
     env.add("a1", "scout-haiku:1", 0)
     env.add("a2", "scout-haiku:2", 3)
     out = env()
-    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a1"]
+    assert _failed(out) == ["a1"]
 
 
-def test_a_silent_rescout_leaves_everything_halting(env):
+def test_a_silent_rescout_leaves_everything_flagged(env):
     env.add("a1", "scout-sonnet:1", 0)
     env.add("a2", "rescout:1", 2)
     env.add("a3", "rescout:2", 0)
     out = env()
-    assert {a["agent_id"] for a in out["halted_by"]["agents"]} == {"a1", "a3"}
+    assert set(_failed(out)) == {"a1", "a3"}
 
 
 def test_rescout_must_share_the_subject_and_segment(env):
@@ -168,7 +174,7 @@ def test_rescout_must_share_the_subject_and_segment(env):
     env.add("a2", "subj:rescout:1", 1, where="seg-b")
     env.add("a3", "other:rescout:1", 1, where="seg-a")
     out = env()
-    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a1"]
+    assert _failed(out) == ["a1"]
     env.add("a4", "subj:rescout:2", 1, where="seg-a")
     out = env()
     assert "halted_by" not in out and _by_label(out)["subj:scout:2"]["excused_by"] == "rescout"
@@ -184,7 +190,7 @@ def test_fallback_suffix_and_halted_segment_wins_over_rescout(env):
 def test_non_scout_silent_agent_is_not_rescued_by_a_rescout(env):
     env.add("a1", "specialist:1", 0)
     env.add("a2", "rescout:1", 2)
-    assert [a["agent_id"] for a in env()["halted_by"]["agents"]] == ["a1"]
+    assert _failed(env()) == ["a1"]
 
 
 def test_excused_rows_is_pure_and_skips_unknown_and_ungated():

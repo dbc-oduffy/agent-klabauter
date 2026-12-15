@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from coordinator_core.bash_guards import _rag_serving
 from coordinator_core.bash_guards._rewrite_support import _EXAMPLE_RETRIEVAL_REPO_HINT
 from coordinator_core.ops.dispatch_emit import emit
@@ -89,8 +91,11 @@ def _ask_script(tmp_path, monkeypatch, served: bool) -> str:
 
 def test_served_ask_briefs_carry_the_line_and_the_fallback_rule(tmp_path, monkeypatch):
     script = _ask_script(tmp_path, monkeypatch, True)
-    assert script.count(_MARK) >= 3
-    assert script.count("retry it once, then fall back to scoped grep and report the fallback") == script.count(_MARK)
+    assert "retry it once, then fall back to scoped grep and report the fallback" in script
+    # invariant: shared brief text is hoisted into one `const _BB<n>` the briefs interpolate, so each use counts.
+    held = re.findall(r"const (_BB\d+) = `" + re.escape(_MARK), script)
+    uses = script.count(_MARK) - len(held) + sum(len(re.findall(rf"\b{name}\b", script)) - 1 for name in held)
+    assert uses >= 3
 
 
 def test_unserved_ask_briefs_carry_neither(tmp_path, monkeypatch):
@@ -108,3 +113,28 @@ def test_preamble_already_carrying_the_line_is_not_doubled(monkeypatch: pytest.M
 def test_served_without_repo_root_leaves_preamble_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: True)
     assert emit._with_example_retrieval_repo_line("p", None) == "p"
+
+
+_KEY_MARK = "example-retrieval-repo repo key for this run:"
+
+
+def test_brief_line_names_the_canonical_repo_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: True)
+    monkeypatch.setattr(_rag_serving, "rag_repo_key", lambda cwd=None: "repos.claude_unreal_holodeck")
+    line = emit._example_retrieval_repo_brief_line("REPO")
+    assert line.count('repo="repos.claude_unreal_holodeck"') == 1 and _KEY_MARK in line
+
+
+def test_brief_line_omits_the_key_sentence_when_unregistered(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: True)
+    monkeypatch.setattr(_rag_serving, "rag_repo_key", lambda cwd=None: None)
+    assert _KEY_MARK not in emit._example_retrieval_repo_brief_line("REPO")
+
+
+def test_preamble_with_the_line_but_no_key_gets_only_the_key_sentence(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: True)
+    monkeypatch.setattr(_rag_serving, "rag_repo_key", lambda cwd=None: "repos.x")
+    carried = f"intro\n{_MARK} select it"
+    out = emit._with_example_retrieval_repo_line(carried, "REPO")
+    assert out.startswith(carried) and out.count(_KEY_MARK) == 1 and out.count(_MARK) == 1
+    assert emit._with_example_retrieval_repo_line(out, "REPO") == out

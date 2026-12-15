@@ -13,7 +13,7 @@ import pytest
 from coordinator_core.ask_spool import drain, minted_bound, record
 from coordinator_core.ask_spool.tests.test_drain import Engine, _spool
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, read_run_stage, write_run_stage
-from coordinator_core.session import external_registry
+from coordinator_core.session import host_session_registry
 
 LATE = drain.MINTED_DISPATCH_DEADLINE_SECONDS + 60
 
@@ -21,8 +21,8 @@ LATE = drain.MINTED_DISPATCH_DEADLINE_SECONDS + 60
 @pytest.fixture(autouse=True)
 def _isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
-    monkeypatch.setattr(external_registry, "host_gone", lambda sid, directory=None: False)
-    monkeypatch.setattr(external_registry, "terminal_receipt_dead", lambda sid, directory=None, **kw: False)
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid, directory=None: False)
+    monkeypatch.setattr(host_session_registry, "terminal_receipt_dead", lambda sid, directory=None, **kw: False)
     minted_bound._LAST_TICK.clear()
 
 
@@ -47,7 +47,7 @@ def _run_dir_with_content(root, run_id):
 def test_session_dead_on_host_gone(tmp_path, monkeypatch):
     _, run_id, _ = _minted(tmp_path)
     _run_dir_with_content(tmp_path, run_id)
-    monkeypatch.setattr(external_registry, "host_gone", lambda sid, directory=None: sid == "sess-x")
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid, directory=None: sid == "sess-x")
     cause, witness = minted_bound.classify_cause(tmp_path, run_id, {"session_id": "sess-x"}, engine_boot_epoch=None)
     assert cause == "session_dead" and "sess-x" in witness
     cause, _ = minted_bound.classify_cause(tmp_path, run_id, {"session_id": "sess-alive"}, engine_boot_epoch=None)
@@ -56,7 +56,7 @@ def test_session_dead_on_host_gone(tmp_path, monkeypatch):
 
 def test_session_dead_on_terminal_receipt(tmp_path, monkeypatch):
     _, run_id, _ = _minted(tmp_path)
-    monkeypatch.setattr(external_registry, "terminal_receipt_dead", lambda sid, directory=None, **kw: True)
+    monkeypatch.setattr(host_session_registry, "terminal_receipt_dead", lambda sid, directory=None, **kw: True)
     assert minted_bound.classify_cause(tmp_path, run_id, {"session_id": "s"}, engine_boot_epoch=None)[0] == "session_dead"
 
 

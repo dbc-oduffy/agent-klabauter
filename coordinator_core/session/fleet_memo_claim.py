@@ -21,7 +21,7 @@ from typing import Optional
 
 from coordinator_core.group_em import box_registry
 from coordinator_core.ops.ceremony.git_native import GitResult, _git
-from coordinator_core.session import external_registry
+from coordinator_core.session import host_session_registry
 
 REF_PREFIX = "refs/coordinator/memo-claims/"
 CLAIM_FILE = "claim.json"
@@ -125,7 +125,7 @@ def _build_commit(repo_root, record: dict) -> tuple[Optional[str], str]:
     blob = _run(["hash-object", "-w", "--stdin"], repo_root, input_data=json.dumps(record, sort_keys=True) + "\n")
     if not blob.ok:
         return None, blob.stderr.strip()
-    tree = _run(["mktree"], repo_root, input_data=f"100644 blob {blob.stdout.strip()}\t{CLAIM_FILE}\n")
+    tree = _run(["mktree", "-z"], repo_root, input_data=f"100644 blob {blob.stdout.strip()}\t{CLAIM_FILE}\0")
     if not tree.ok:
         return None, tree.stderr.strip()
     commit = _run(
@@ -305,7 +305,7 @@ def take_over(
         )
     if not box_registry.same_box(holder.holder_box, box):
         return _refused(holder, f"holder is on box {holder.holder_box}; run the takeover on that box, where its host binding can be probed")
-    if not external_registry.host_gone(holder.holder_sid):
+    if not host_session_registry.host_gone(holder.holder_sid):
         return _refused(holder, "no positive host-gone witness for the holder; recency alone never grants a takeover")
     at = _stamp()
     sha, err = _build_commit(

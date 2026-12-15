@@ -424,15 +424,14 @@ def test_home_boot_claims_over_a_remote_holder_with_no_ssh(
     assert result["standing"]["claimed"] is True and spawned == []
 
 
-@pytest.mark.parametrize("entrypoint", [None, "sdk-cli"])
+@pytest.mark.parametrize("entrypoint", ["sdk-cli"])
 def test_unverified_home_start_leaves_incumbent_records_intact(env, tmp_path: Path, entrypoint):
     config, home = env
     repo = _repo(tmp_path)
     _transcript(config, home)
     assert _enter(repo, entry_evidence="home-start")["standing"]["claimed"] is True
     original = nomination.read_record(str(repo))
-    if entrypoint is not None:
-        _transcript(config, home, entrypoint=entrypoint, session_id=INCUMBENT_SID)
+    _transcript(config, home, entrypoint=entrypoint, session_id=INCUMBENT_SID)
 
     result = gee._group_em_enter({
         "repo_root": str(repo), "caller_session_id": INCUMBENT_SID, "entry_evidence": "home-start",
@@ -444,13 +443,34 @@ def test_unverified_home_start_leaves_incumbent_records_intact(env, tmp_path: Pa
     assert nomination.box_holder()["session_id"] == SID
 
 
-def test_unverified_home_start_leaves_a_remote_holder_standing(env, tmp_path: Path) -> None:
+def test_pending_home_start_displaces_a_remote_holder(env, tmp_path: Path) -> None:
     config, home = env
     _publish_remote(nomination._box_record_path().parent.parent)
     repo = _repo(tmp_path)
     result = _enter(repo, entry_evidence="home-start")
-    assert result["standing"]["claimed"] is False
-    assert result["nomination"]["entry_status"] == "pending"
-    assert result["nomination"]["holder"] == INCUMBENT_SID
-    assert nomination.read_record(str(repo)) is None
-    assert nomination.box_holder() is None
+    assert result["standing"]["claimed"] is True
+    assert result["standing"]["displaced_holder"] == INCUMBENT_SID
+    assert result["nomination"]["displaced"]["session_id"] == INCUMBENT_SID
+    assert nomination.read_record(str(repo))["session_id"] == SID
+    assert nomination.entry_status(nomination.read_record(str(repo)))["status"] == "pending"
+    assert nomination.box_holder()["session_id"] == SID
+    assert nomination.read_authoritative(str(repo))["session_id"] == SID
+
+
+def test_pending_home_start_displaces_a_local_holder_and_prompt_claim_stays_refused(
+    env, tmp_path: Path
+) -> None:
+    config, home = env
+    repo = _repo(tmp_path)
+    _transcript(config, home)
+    assert _enter(repo, entry_evidence="home-start")["standing"]["claimed"] is True
+    result = gee._group_em_enter({
+        "repo_root": str(repo), "caller_session_id": INCUMBENT_SID, "entry_evidence": "home-start",
+    })
+    assert result["standing"]["claimed"] is True
+    assert result["standing"]["displaced_holder"] == SID
+    assert nomination.box_holder()["session_id"] == INCUMBENT_SID
+    refused = _enter(repo, prompt_id="p-pending")
+    assert refused["standing"]["claimed"] is False
+    assert refused["nomination"]["entry_status"] == "pending"
+    assert nomination.box_holder()["session_id"] == INCUMBENT_SID

@@ -112,6 +112,19 @@ def test_prompt_injects_literal_first_line(env):
     assert marker["prompt"] == PROMPT and marker["advised"] is False and marker["submitted"] is False
 
 
+def test_prompt_advisory_states_clarity_rule_after_literal(env):
+    lines = ctx(run(env.prompt())).splitlines()
+    assert lines[0].removeprefix("[coordinator] ") == LITERAL
+    assert lines[1] == inj._FOLLOW_UP
+    rule = lines[-1]
+    assert rule == inj._CLARITY_RULE
+    assert "submit it as-is, verbatim" in rule
+    assert "look around first" in rule
+    assert "as context beside it" in rule
+    assert "ask the PM" in rule
+    assert "unclear" in rule.lower()
+
+
 def test_headless_entrypoint_is_unattended(env):
     p = env.prompt(env={"CLAUDE_CODE_ENTRYPOINT": "sdk-cli"})
     assert first_line(run(p)) == LITERAL
@@ -127,7 +140,10 @@ def test_process_env_job_mode_is_read(env, monkeypatch):
 def test_first_probe_advises_once_then_silent(env):
     run(env.prompt())
     first = run(env.tool("Read", {"file_path": "calc.py"}))
-    assert ctx(first).removeprefix("[coordinator] ") == "Pre-submit probe: submit first. " + LITERAL
+    assert ctx(first).removeprefix("[coordinator] ") == (
+        "Pre-submit probe: a clear ask submits first. An unclear ask looks around first, "
+        "then submits the PM's words verbatim; if still unclear, it asks the PM before submitting. " + LITERAL
+    )
     assert first["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
     _assert_no_deny(first)
     assert run(env.tool("Grep", {"pattern": "x"})) == {}

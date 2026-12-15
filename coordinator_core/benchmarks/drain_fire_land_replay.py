@@ -23,7 +23,10 @@ import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
-import pytest
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import pytest
 
 CASES = ("token_carried_to_land", "land_route_matches_wrapper", "verdicts_agree_or_refuse", "no_custodian_stops_staged",
          "live_custodian_lands")
@@ -72,7 +75,7 @@ def _repo(root: Path) -> tuple:
     return root, script, token
 
 
-class _World:
+class World:
     """One inherited run, its fire params, the record the headless start would have written, and what the land relayed."""
 
     def __init__(self, base: Path, mp: "pytest.MonkeyPatch", *, live: bool) -> None:
@@ -112,6 +115,8 @@ class _World:
             seen.update(params)
             return real(params, repo_root, principal, **kw)
 
+        import pytest
+
         with pytest.MonkeyPatch.context() as inner:
             inner.setattr(self.op, "_fire_authorized", capture)
             self.drain._fire_entry(self.root, self.header, RUN_ID, lambda *_a: {}, b"")
@@ -144,7 +149,7 @@ class _World:
 def token_carried_to_land(base: Path, mp: "pytest.MonkeyPatch") -> Optional[str]:
     from coordinator_core.ops.dispatch_emit import run_token
 
-    world = _World(base, mp, live=True)
+    world = World(base, mp, live=True)
     fired = world.fire()
     refusal = world.land()
     if not world.invoked:
@@ -158,7 +163,7 @@ def token_carried_to_land(base: Path, mp: "pytest.MonkeyPatch") -> Optional[str]
 
 
 def land_route_matches_wrapper(base: Path, mp: "pytest.MonkeyPatch") -> Optional[str]:
-    world = _World(base, mp, live=True)
+    world = World(base, mp, live=True)
     world.fire()
     refusal = world.land()
     if not world.invoked:
@@ -174,7 +179,7 @@ def _verdict_params(*, agree: bool) -> dict:
     node = "coordinator_core/x/tests/test_a.py::test_one"
     aggregate = {"status": "fail" if not agree else "pass", "tests_run": 26, "tests_failed": 0 if agree else 1,
                  "failing": [] if agree else [node]}
-    reverify = {"status_before": aggregate["status"] if agree else "pass", "status_after": None,
+    reverify = {"status_before": aggregate["status"], "status_after": None,
                 "tests_run": 26, "failing": []}
     return {"targeted_tests": aggregate, "inline_review": {"reverify": reverify}}
 
@@ -196,7 +201,7 @@ def verdicts_agree_or_refuse(base: Path, mp: "pytest.MonkeyPatch") -> Optional[s
 
 
 def no_custodian_stops_staged(base: Path, mp: "pytest.MonkeyPatch") -> Optional[str]:
-    world = _World(base, mp, live=False)
+    world = World(base, mp, live=False)
     fired = world.fire()
     if world.start_kwargs.get("land_mode") != "staged_only":
         return f"fire carried land_mode={world.start_kwargs.get('land_mode')!r} (params land_mode={fired.get('land_mode')!r}), not staged_only"
@@ -209,7 +214,7 @@ def no_custodian_stops_staged(base: Path, mp: "pytest.MonkeyPatch") -> Optional[
 
 
 def live_custodian_lands(base: Path, mp: "pytest.MonkeyPatch") -> Optional[str]:
-    world = _World(base, mp, live=True)
+    world = World(base, mp, live=True)
     fired = world.fire()
     if world.start_kwargs.get("custodian") != OWNER:
         return f"fire named custodian={world.start_kwargs.get('custodian')!r}, not the live owner {OWNER} (params custodian={fired.get('custodian')!r})"
@@ -226,6 +231,8 @@ _RUNNERS: dict = {name: globals()[name] for name in CASES}
 
 def replay(base: Path) -> list:
     """Run the cases under `base` and return their printed lines."""
+    import pytest
+
     lines = []
     for name in CASES:
         runner: Callable = _RUNNERS[name]

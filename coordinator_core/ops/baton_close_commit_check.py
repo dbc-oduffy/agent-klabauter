@@ -9,6 +9,7 @@ and a frontmatter parse of the corpus texts that can reference a candidate.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 from pathlib import Path
@@ -43,6 +44,8 @@ from coordinator_core.ops.deliverable_cascade import (
     handoff_state_refusal,
 )
 from coordinator_core.session import record_homes
+
+_LOG = logging.getLogger(__name__)
 
 _CONTINUED = "continued"
 
@@ -177,6 +180,28 @@ def _leg_b_refusals(
         return {rel: detail for rel in survivors}
 
 
+def _derived_artifact_refusal(fm: dict, rel: str, worktree_root: Path) -> str | None:
+    """Refusal detail when a commit this baton's ledger records changed a derived artifact whose
+    inputs are not durable or whose receipt is not current; None to allow. A receipt check over
+    git objects in-process, never a rebuild. A check that cannot run allows and logs (DR-402)."""
+    try:
+        from coordinator_core.commit_ledger import store as ledger_store
+        from coordinator_core.provenance import gate
+
+        raw_id = fm.get("handoff_id")
+        hid = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else Path(rel).stem
+        shas = [e["sha"] for e in ledger_store.read_entries(hid, str(worktree_root)) if isinstance(e.get("sha"), str)]
+        if not shas:
+            return None
+        outcome = gate.refusal_for_shas(worktree_root, shas)
+    except Exception as exc:  # noqa: BLE001 - DR-402: a guard that cannot run allows, and says so
+        _LOG.warning("baton.close_commit derived-artifact check did not run for %s: %s", rel, exc)
+        return None
+    if outcome.note and not outcome.inert:
+        _LOG.warning("baton.close_commit derived-artifact check for %s: %s", rel, outcome.note)
+    return outcome.refusal
+
+
 def select(
     rows: list[Any],
     headers: dict[str, BatonHeader],
@@ -267,6 +292,10 @@ def select(
         )
         if early is not None:
             refuse(i, rel, RefusalReason.PREDICATE_REFUSED, early, fresh_ev)
+            continue
+        derived = _derived_artifact_refusal(fm, rel, worktree_root)
+        if derived is not None:
+            refuse(i, rel, RefusalReason.DERIVED_ARTIFACT, derived, fresh_ev)
             continue
         survivors.append((i, rel, did))
         shipped_in[rel] = ship_ref[:_SHIPPED_IN_WIDTH]

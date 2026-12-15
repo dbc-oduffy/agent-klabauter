@@ -216,7 +216,7 @@ class TestRecoverableScratchClone:
         _git("clone", "-q", origin, dest, cwd=str(tmp_path))
         reason = _reason(f"rm -rf {dest}")
         assert "ROOT of a git repository" in reason
-        assert "not recoverable by re-clone" not in reason
+        assert "exists only here, failed" not in reason
 
 
 class TestCleanRepoRootStillDenied:

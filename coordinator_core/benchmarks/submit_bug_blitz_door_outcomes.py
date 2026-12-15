@@ -71,7 +71,7 @@ _WEDGE_HOLD_S = 12.0
 _DOOR_BACKSTOP_S = 60.0
 _STUB_REPLY_ERROR = (
     '{"jsonrpc":"2.0","id":1,"error":{"code":-32004,"message":"warm dispatch indeterminate: '
-    'the op ran past its budget","data":{"reconcile_command":"coordinator-invoke ops.reconcile"}}}\n'
+    'the op ran past its budget","data":{"reconcile_command":"coordinator-invoke warm.request_status"}}}\n'
 )
 _RUN_MINTED = re.compile(r"Submitted to the engine as runs? \S")
 _SPOOLED = re.compile(r"SPOOLED as \S|the ask was spooled;")

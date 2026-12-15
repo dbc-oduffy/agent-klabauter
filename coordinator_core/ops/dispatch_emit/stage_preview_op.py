@@ -107,7 +107,7 @@ def _requirements_digest(root: Path, run_id: str) -> str:
             break
         seen.add(cur)
         record = _record(root, cur)
-        for name in ("requirements.md", "notes.jsonl", "accept_partial.jsonl", "order.jsonl"):
+        for name in ("requirements.md", "notes.jsonl", "accept_partial.jsonl", "parked_rows.jsonl", "order.jsonl"):
             parts.append(f"{cur}/{name}:{_sha_file(record / name)}")
         prev = (requirements_ledger.read_run(record) or {}).get(requirements_ledger.RESUMED_FROM_FIELD)
         cur = prev if isinstance(prev, str) else None
@@ -156,16 +156,38 @@ def _copy_record(root: Path, mirror: Path, run_id: str) -> None:
             _copy_file(entry, dst / entry.name)
 
 
-def _build_mirror(
-    root: Path, mirror: Path, run_id: str, plan_text: str, sizing_rel: Optional[str],
-) -> None:
-    """Copy into `mirror` the run's record dirs, the plan, its sizings and the repo files its rows name."""
+def _write_mirror_git_dir(root: Path, mirror: Path) -> None:
+    """Hand-write a minimal `mirror/.git` whose `objects/info/alternates` names the authoritative object store, so reads of
+    run-base and HEAD blobs resolve; writes land in the mirror's own `objects/`. Spawns no git; opens nothing in the real repo for writing."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_state import head_sha
+
+    git_dir = mirror / ".git"
+    (git_dir / "objects" / "info").mkdir(parents=True, exist_ok=True)
+    (git_dir / "refs" / "heads").mkdir(parents=True, exist_ok=True)
+    try:
+        real_objects = resolve_git_common_dir(root) / "objects"
+        head = head_sha(root, fresh=True)
+    except (OSError, ValueError):
+        return
+    head_line = f"{head}\n" if head else "ref: refs/heads/main\n"
+    (git_dir / "HEAD").write_text(head_line, encoding="utf-8", newline="\n")
+    (git_dir / "config").write_text("[core]\n\trepositoryformatversion = 0\n\tbare = false\n", encoding="utf-8", newline="\n")
+    if real_objects.is_dir():
+        (git_dir / "objects" / "info" / "alternates").write_text(
+            real_objects.resolve().as_posix() + "\n", encoding="utf-8", newline="\n"
+        )
+
+
+def _build_mirror(root: Path, mirror: Path, run_id: str, plan_rel: str) -> None:
+    """Copy into `mirror` the run's record dirs, the plan, its sizings and the repo files its rows name; the mirror's `.git`
+    carries `objects/info/alternates` (see `_write_mirror_git_dir`) so run-base blobs resolve."""
     from coordinator_core.ops.dispatch_emit import requirements_ledger
     from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo as load_rows
 
     cur: Optional[str] = run_id
     seen: set = set()
-    sizings = [sizing_rel] if sizing_rel else []
+    sizings: list[str] = []
     for _ in range(_MAX_LINEAGE):
         if not cur or cur in seen or not safe_id(cur):
             break
@@ -180,9 +202,11 @@ def _build_mirror(
             sizings.append(halted_sizing)
         prev = run.get(requirements_ledger.RESUMED_FROM_FIELD)
         cur = prev if isinstance(prev, str) else None
+    plan_path = root / plan_rel
+    _copy_file(plan_path, mirror / plan_rel)
+    plan_text = plan_path.read_text(encoding="utf-8")
     for s in dict.fromkeys(sizings):
-        if _contained_rel(s):
-            _copy_file(root / s, mirror / s)
+        _copy_file(root / s, mirror / s)
     copied = 0
     for row in load_rows(plan_text).rows:
         if not isinstance(row, dict):
@@ -191,7 +215,7 @@ def _build_mirror(
             for rel in row.get(key) or ():
                 if copied < _MAX_REPO_FILES and isinstance(rel, str) and rel and _contained_rel(rel):
                     copied += _copy_file(root / rel, mirror / rel)
-    (mirror / ".git").mkdir(exist_ok=True)
+    _write_mirror_git_dir(root, mirror)
     warp = mirror / "scratch" / "warp"
     warp.mkdir(parents=True, exist_ok=True)
     (warp / f"{run_id}.workflow.mjs").write_text("export const meta = { name: 'x' }\nreturn 1;\n", encoding="utf-8")
@@ -225,24 +249,23 @@ def parity_of(saved: dict, current: dict) -> dict:
     return {"parity": NO_PARITY if changed else PARITY, "changed": changed}
 
 
-def _selection_of(manifest: dict, only_rows: Optional[list]) -> dict:
+def _selection_of(root: Path, mirror: Path, manifest: dict) -> dict:
     return {
         "rows": [r.get("id") for r in _rows_of(manifest)],
         "register_rows": {str(r.get("id")): list(r.get("register_rows") or ()) for r in _rows_of(manifest)},
-        "only_rows": only_rows,
+        "only_rows": manifest.get("only_rows"),
     }
 
 
 def preview(root: Path, params: dict) -> dict:
     """The `dispatch.stage_preview` reply for `params` over the main worktree `root`; refusals reply `{ok: False, refusal}`."""
     from coordinator_core.ops.dispatch_emit import ask_stage
-    from coordinator_core.ops.dispatch_emit.ask_contract import REGISTER_ROWS_UNCLAIMED_REFUSAL
 
     run_id = params.get("run_id")
     if not isinstance(run_id, str) or not safe_id(run_id):
         return {"ok": False, "refusal": "run_id must be a single safe path segment"}
     plan_rel = _plan_rel(root, run_id, params)
-    if not plan_rel or not _contained_rel(plan_rel) or not (root / plan_rel).is_file():
+    if not plan_rel or not (root / plan_rel).is_file():
         return {"ok": False, "run_id": run_id, "refusal": "no plan to preview: name plan_path or record one in halted.json"}
     scratch = root / PREVIEW_ROOT_REL / run_id
     receipt_path = scratch / RECEIPT_FILE
@@ -253,38 +276,17 @@ def preview(root: Path, params: dict) -> dict:
         current = {**_receipt_for(root, run_id, plan_rel, saved.get("selection") or {})}
         return {"ok": True, "run_id": run_id, **parity_of(saved, current), "receipt": saved}
 
-    with (root / plan_rel).open("rb") as plan_file:
-        plan_bytes = plan_file.read(_MAX_COPY_BYTES + 1)
-    if len(plan_bytes) > _MAX_COPY_BYTES:
-        return {"ok": False, "run_id": run_id, "refusal": f"plan exceeds the preview copy limit: {plan_rel}"}
     before = protected_state(root, run_id, plan_rel)
-    plan_text = plan_bytes.decode("utf-8").replace("\r\n", "\n")
-    sizing_rel = ask_stage._run_sizing_rel(ask_stage._recorded_sizing_rel(root, run_id), plan_text)
-    split = ask_stage.split_frontmatter(plan_text)
-    if split is not None and sizing_rel:
-        _, missing = ask_stage._missing_register_rows(
-            split.fm_text, sizing_rel, ask_stage._run_sizing(root, sizing_rel),
-        )
-        if missing:
-            return {
-                "ok": False, "run_id": run_id,
-                "refusal": f"{REGISTER_ROWS_UNCLAIMED_REFUSAL}: {plan_rel} omits register row(s) "
-                           f"{', '.join(missing)} in register_claims.rows",
-                "state_hashes": _state_hashes(before, protected_state(root, run_id, plan_rel)),
-            }
     if scratch.exists():
         shutil.rmtree(scratch)
     mirror = scratch / "root"
     mirror.mkdir(parents=True)
-    mirror_plan = mirror / plan_rel
-    mirror_plan.parent.mkdir(parents=True, exist_ok=True)
-    mirror_plan.write_bytes(plan_bytes)
-    _build_mirror(root, mirror, run_id, plan_text, sizing_rel)
+    _build_mirror(root, mirror, run_id, plan_rel)
     only_rows = params.get("only_rows")
-    only_rows = list(only_rows) if isinstance(only_rows, list) else None
     try:
         ask_stage.stage(
-            mirror, run_id=run_id, plan_rel=plan_rel, only_rows=only_rows,
+            mirror, run_id=run_id, plan_rel=plan_rel,
+            only_rows=list(only_rows) if isinstance(only_rows, list) else None,
         )
     except ask_stage.AskStageError as exc:
         return {"ok": False, "run_id": run_id, "refusal": str(exc), "state_hashes": _state_hashes(before, protected_state(root, run_id, plan_rel))}
@@ -304,7 +306,7 @@ def preview(root: Path, params: dict) -> dict:
             "brief_sha256": _sha_file(out),
             "brief_path": out.relative_to(root).as_posix(),
         })
-    receipt = _receipt_for(root, run_id, plan_rel, _selection_of(manifest, only_rows))
+    receipt = _receipt_for(root, run_id, plan_rel, _selection_of(root, mirror, manifest))
     receipt["briefs"] = {r["row_id"]: r["brief_sha256"] for r in rows}
     receipt_path.write_text(json.dumps({"receipt": receipt}, indent=2, sort_keys=True), encoding="utf-8", newline="\n")
     return {

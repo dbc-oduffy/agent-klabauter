@@ -725,6 +725,7 @@ def _write_no_tests(root, path, run_id, dropped, note, dirty, head_sha, params) 
     reason = note or "no tests to run"
     _write_record(path, {
         "run_id": run_id, "head": head_sha(root), "tests": [], "tests_run": 0, "dropped": dropped,
+        RE_COLLECT_KEY: list(dropped),
         "covered": landing_retest.landing_fingerprint(root, covered_paths), "covered_source": covered_source,
         "status": NO_TESTS_STATUS, "note": reason, "at": datetime.now(timezone.utc).isoformat(),
         landing_targeted_tests.ZERO_RUN_CAUSE_KEY: landing_targeted_tests.ZERO_RUN_EMPTY,
@@ -1012,6 +1013,81 @@ def _classify_reds(
     return {"baseline": baseline, NODE_VERDICTS_KEY: verdicts}
 
 
+#: Record key holding the pytest outcome a landable record replaced (``fail``).
+PYTEST_STATUS_KEY = "pytest_status"
+#: Record key naming dropped targets no current node id could be found for; a re-collect owes them.
+RE_COLLECT_KEY = "re_collect"
+
+
+def _landable_when_uncaused(record: dict) -> bool:
+    """True when ``record`` names failing ids, a ``baseline`` with empty ``caused``, and a ``node_verdicts``
+    entry of ``foreign`` or ``pre_existing`` for every failing id. A missing or unreadable classification is
+    False (the record stays ``fail``)."""
+    ids = record.get(landing_retest.FAILED_TESTS_PARAM)
+    baseline = record.get("baseline")
+    verdicts = record.get(NODE_VERDICTS_KEY)
+    if not isinstance(ids, list) or not ids or not isinstance(baseline, dict) or not isinstance(verdicts, dict):
+        return False
+    if baseline.get("caused") != []:
+        return False
+    return all(verdicts.get(str(i)) in ("foreign", "pre_existing") for i in ids)
+
+
+def _land_if_uncaused(record: dict) -> str:
+    """Rewrite a ``fail`` ``record`` whose classification holds no caused id to the landable ``pass`` (the
+    pytest outcome kept under ``PYTEST_STATUS_KEY``); returns the record's status."""
+    if record.get("status") == "fail" and _landable_when_uncaused(record):
+        record[PYTEST_STATUS_KEY] = "fail"
+        record["status"] = "pass"
+    return str(record.get("status"))
+
+
+def _tracked_by_name(root: Path) -> dict[str, list[str]]:
+    """``{file name: [repo-relative POSIX paths]}`` over tracked and untracked-unignored files; empty when git
+    cannot be read."""
+    try:
+        done = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--cached", "--others", "--exclude-standard"],
+            capture_output=True, text=True, timeout=60, **no_console_creationflags(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    names: dict[str, list[str]] = {}
+    for line in done.stdout.splitlines() if done.returncode == 0 else []:
+        if not (root / line).is_file():
+            continue
+        names.setdefault(PurePosixPath(line).name, []).append(line)
+    return names
+
+
+def _re_resolve(root: Path, missing: Sequence[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """``(resolved, unresolved)`` for targets whose file is gone: a target whose bare file name is carried by
+    exactly one current file maps to that file (its ``::node`` suffix kept); any other stays unresolved, to be
+    named for a re-collect. Text after ``": "`` in the file part is a label, not a path."""
+    if not missing:
+        return {}, []
+    names = _tracked_by_name(root)
+    resolved: dict[str, list[str]] = {}
+    unresolved: list[str] = []
+    for target in missing:
+        file_part, sep, node = target.partition("::")
+        label = file_part.partition(": ")[0].replace("\\", "/")
+        found = names.get(PurePosixPath(label).name, []) if label.endswith(".py") else []
+        if len(found) == 1:
+            resolved[target] = [found[0] + (sep + node if sep and file_part == label else "")]
+        else:
+            unresolved.append(target)
+    return resolved, unresolved
+
+
+def _stamp_dropped(record: dict, dropped: Sequence[str], drop_note: str) -> None:
+    """Name ``dropped`` targets on ``record`` under ``dropped``, ``note`` and ``RE_COLLECT_KEY``."""
+    if dropped:
+        record["dropped"] = list(dropped)
+        record["note"] = drop_note
+        record[RE_COLLECT_KEY] = list(dropped)
+
+
 def _summary_failures(log: Path) -> int:
     """Failed plus errored counts over every pytest summary line of ``log``."""
     try:
@@ -1088,6 +1164,7 @@ def _finalise_from_log(path: Path, record: dict, root: Path, run_id: str, params
     if status == "fail":
         out[landing_retest.FAILED_TESTS_PARAM] = ids
         out.update(_classify_reds(root, run_id, params, log, ids))
+        status = _land_if_uncaused(out)
     latest = _read_record(path)
     if latest is not None and latest.get("status") != landing_retest.RETEST_RUNNING:
         return None
@@ -1368,6 +1445,11 @@ def _run_pass(
     ``(status, reason, codes, log_used)``. A session that exits 5 with its log reporting deselection
     (every collected id deselected by an ini ``addopts`` ``-m``) is re-run once with ``-m <marker>``,
     which overrides that filter (``""`` selects every marker); a session collecting nothing stays 5."""
+    absent = [t for t in tests if not (root / t.split("::")[0]).exists()]
+    if absent:
+        tests = [t for t in tests if t not in absent]
+        if not tests:
+            return NO_TESTS_STATUS, f"every target is absent from {root.as_posix()}: {', '.join(absent)}", [NO_TESTS_COLLECTED], False
     plan = _launch_plan(root, tests)
     if isinstance(plan, str):
         return "error", plan, [], False
@@ -2133,9 +2215,7 @@ def _write_dual(
     _stamp_retry(record["live"], log_path)
     if status in ("fail", "error") and export_failed:
         record[landing_retest.FAILED_TESTS_PARAM] = export_failed
-    if dropped:
-        record["dropped"] = dropped
-        record["note"] = drop_note
+    _stamp_dropped(record, dropped, drop_note)
     record["log"] = str(export_log)
     record["live_log"] = str(log_path)
     _write_record(path, record)
@@ -2209,9 +2289,16 @@ def main(
     if escaping:
         print("retest_targeted: test path escapes the repo: " + ", ".join(escaping), file=sys.stderr)
         return 2
-    dropped = list(dict.fromkeys([*args.dropped, *(t for t in tests if not (root / t.split("::")[0]).exists())]))
-    tests = [t for t in tests if t not in dropped]
+    missing = [t for t in tests if not (root / t.split("::")[0]).exists()]
+    resolved, unresolved = _re_resolve(root, missing)
+    dropped = list(dict.fromkeys([*args.dropped, *unresolved]))
+    tests = list(dict.fromkeys([
+        *(t for t in tests if t not in missing), *(n for t in missing for n in resolved.get(t, [])),
+    ]))
     drop_note = ("dropped nonexistent target(s): " + ", ".join(dropped)) if dropped else ""
+    if resolved:
+        drop_note += ("; " if drop_note else "") + "re-resolved: " + ", ".join(
+            f"{k} -> {' '.join(v)}" for k, v in resolved.items())
     if drop_note:
         print(f"retest_targeted: {drop_note}", file=sys.stderr)
 
@@ -2278,11 +2365,10 @@ def _child(args, root, path, log_path, run_id, params, tests, dropped, drop_note
                 root, run_id, params, log_path, failed,
                 lambda ids: _head_red_ids(run, root, ids, log_path, deadline),
             ))
-    if dropped:
-        record["dropped"] = dropped
-        record["note"] = drop_note
+    _stamp_dropped(record, dropped, drop_note)
     if log_used:
         record["log"] = str(log_path)
+    status = _land_if_uncaused(record)
     _write_record(path, record)
     print(f"{path} {status}" + (f": {reason}" if reason else ""))
     return {"pass": 0, "fail": 1, NO_TESTS_STATUS: 0}.get(status, 2)

@@ -14,6 +14,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import re
+from bisect import bisect_right
 from typing import Callable
 
 from coordinator_core.ops.dispatch_emit.land_run_contract import OP_NAME as LAND_RUN_OP
@@ -53,6 +54,86 @@ def _record_prompt(name: str, text: str, sink: dict[str, str]) -> None:
     if sink.get(name, text) != text:
         raise ValueError(f"staged prompt {name!r} already recorded with different text")
     sink[name] = text
+
+
+#: File under `<record_dir>/prompts/` holding the flat `{name: sha256}` map of every staged body (name without `.md`).
+MANIFEST_FILE = "manifest.json"
+
+
+class StagedBodyRefused(Exception):
+    """A staged body failed its hash check: ``name`` is the body, ``kind`` is `missing` or `changed`."""
+
+    def __init__(self, name: str, kind: str) -> None:
+        super().__init__(f"StagedBodyRefused: staged body {name!r} is {kind}")
+        self.name = name
+        self.kind = kind
+
+
+def body_sha256(text: str) -> str:
+    """The sha256 hex of ``text`` as written to a staged file (UTF-8)."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def manifest_of(sink: dict[str, str]) -> dict[str, str]:
+    """The name -> sha256 map of every body in ``sink``."""
+    return {name: body_sha256(text) for name, text in sink.items()}
+
+
+def write_manifest(prompts_dir, manifest: dict[str, str]) -> None:
+    """Write ``manifest`` as `MANIFEST_FILE` in ``prompts_dir`` (created if absent), sorted, LF newlines."""
+    import json
+    from pathlib import Path
+
+    target = Path(prompts_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    (target / MANIFEST_FILE).write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8", newline="\n")
+
+
+def verify(record_dir) -> None:
+    """Check every body named in ``<record_dir>/prompts/manifest.json`` exists and hashes to its entry.
+
+    Raises `StagedBodyRefused` naming the first body (sorted) that is `missing` or `changed`. Fail-closed: a
+    manifest that is unreadable, not a flat name -> sha map, or empty beside staged `.md` bodies is refused as
+    name `MANIFEST_FILE`, kind `changed`. No manifest at all is not checked (the emit route writes none).
+    A hash pass over the manifest only: no git, no directory-wide read of bodies the manifest does not name.
+    """
+    import json
+    from pathlib import Path
+
+    prompts = Path(record_dir) / PROMPTS_DIR
+    try:
+        manifest = json.loads((prompts / MANIFEST_FILE).read_bytes().decode("utf-8"))
+    except FileNotFoundError:
+        return  # a run whose staging wrote no manifest (the emit route) has nothing hash-bound to check
+    except (OSError, ValueError):
+        raise StagedBodyRefused(MANIFEST_FILE, "changed") from None
+    if not isinstance(manifest, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in manifest.items()):
+        raise StagedBodyRefused(MANIFEST_FILE, "changed")
+    if not manifest and any(prompts.glob("*.md")):
+        raise StagedBodyRefused(MANIFEST_FILE, "changed")
+    for name in sorted(manifest):
+        try:
+            data = (prompts / f"{name}.md").read_bytes()
+        except OSError:
+            raise StagedBodyRefused(name, "missing") from None
+        if hashlib.sha256(data).hexdigest() != manifest[name]:
+            raise StagedBodyRefused(name, "changed")
+
+
+def main(argv: list[str]) -> int:
+    """`verify <record_dir>`: exit 0 when every staged body verifies, 1 printing the refusal, 2 on bad usage."""
+    import sys
+
+    if len(argv) != 2 or argv[0] != "verify":
+        print("usage: python -m coordinator_core.ops.dispatch_emit.ask_staged_prompts verify <record_dir>", file=sys.stderr)
+        return 2
+    try:
+        verify(argv[1])
+    except StagedBodyRefused as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    print("verify: ok")
+    return 0
 
 
 def compact_staging(sink: dict[str, str], record_dir: str) -> tuple[Stager, str]:
@@ -123,7 +204,7 @@ def _code_span_edges(js: str, run: list[tuple[int, int]], text: str) -> tuple[in
                     tail = cut + len(_SENTENCE_BOUNDARY)
         else:
             seg = _last_sentence_start(text)
-            if "[" in text[seg:] or "--" in text[seg:] or (not text.endswith("\n") and "\n" in text):
+            if "[" in text[seg:] or "--" in text[seg:] or "coordinator-invoke" in text[seg:] or (not text.endswith("\n") and "\n" in text):
                 tail = seg
     return lead, max(lead, tail)
 
@@ -351,16 +432,168 @@ def _in_object_literal(js: str, skips: list[tuple[int, int]], starts: list[int])
 _PROSE = re.compile(r"\S\s+\S")
 
 
+#: Decoded bytes from which a literal is text whatever its shape: no id, path or op name approaches it.
+LONG_TEXT_BYTES = 4096
+
+
+def is_long_text(text: str) -> bool:
+    """True when ``text`` is at least `LONG_TEXT_BYTES` of UTF-8: a body that long is content, never a token the script compares."""
+    return len(text) * 4 >= LONG_TEXT_BYTES and len(text.encode("utf-8")) >= LONG_TEXT_BYTES
+
+
 def is_prompt_prose(text: str) -> bool:
-    """True when ``text`` reads as prose (two whitespace-separated words). A run id, path, op name or other
-    single token is a data constant the script passes or compares, never prompt text, so it is never staged."""
-    return _PROSE.search(text) is not None
+    """True when ``text`` reads as prose (two whitespace-separated words) or is long text. A run id, path, op name or
+    other short single token is a data constant the script passes or compares, never prompt text, so it is never staged."""
+    return _PROSE.search(text) is not None or is_long_text(text)
 
 
 def data_run_starts(js: str, runs: list[list[tuple[int, int]]]) -> set[int]:
     """Start offsets of the ``runs`` that sit inside an object literal (a data value, never prompt text)."""
     literals, dead = _scan(js)
     return _in_object_literal(js, [*literals, *dead], [run[0][0] for run in runs])
+
+
+_IDENT_BEFORE = re.compile(r"[A-Za-z_$][\w$]*\s*$")
+
+
+def _property_keys(js: str, skips: list[tuple[int, int]], starts: list[int]) -> dict[int, str]:
+    """The property name each of ``starts`` is the value (or part of the value expression) of, for those that sit in an
+    object literal's property value reached only through parentheses, brackets and `?:` branches; a start inside a
+    block, a call's own object argument key position or outside any object is absent."""
+    out: dict[int, str] = {}
+    want = sorted(starts)
+    spans = sorted(skips)
+    stack: list[list] = []  # [kind, key, open `?` count]
+    si = wi = i = 0
+    n = len(js)
+
+    def resolve() -> str | None:
+        for frame in reversed(stack):
+            if frame[0] == "obj":
+                return frame[1]
+            if frame[0] == "blk":
+                return None
+        return None
+
+    while wi < len(want):
+        if i >= want[wi]:
+            if i == want[wi]:
+                key = resolve()
+                if key is not None:
+                    out[i] = key
+            wi += 1
+            continue
+        while si < len(spans) and spans[si][1] <= i:
+            si += 1
+        if si < len(spans) and spans[si][0] <= i:
+            i = spans[si][1]
+            continue
+        if i >= n:
+            break
+        stop = min(want[wi], spans[si][0] if si < len(spans) else n)
+        while i < stop:
+            c = js[i]
+            top = stack[-1] if stack else None
+            if c == "{":
+                j = i
+                while j > 0 and js[j - 1].isspace():
+                    j -= 1
+                before = js[:j]
+                is_obj = j == 0 or before[-1] in _OBJECT_OPENERS or before.endswith(("...", "return"))
+                stack.append(["obj" if is_obj else "blk", None, 0])
+            elif c == "(":
+                stack.append(["par", None, 0])
+            elif c == "[":
+                stack.append(["brk", None, 0])
+            elif c in "})]" and stack:
+                stack.pop()
+            elif top is not None and top[0] == "obj":
+                if c == "?":
+                    nxt = js[i + 1 : i + 2]
+                    if nxt == "?":
+                        i += 1
+                    elif not (nxt == "." and not js[i + 2 : i + 3].isdigit()):
+                        top[2] += 1
+                elif c == ":":
+                    if top[2]:
+                        top[2] -= 1
+                    else:
+                        m = _IDENT_BEFORE.search(js, max(0, i - 64), i)
+                        top[1] = m.group(0).rstrip() if m else None
+                elif c == ",":
+                    top[1], top[2] = None, 0
+            i += 1
+    return out
+
+
+#: Reads of a property that decide something: a comparison, a membership or pattern test, a split or a parse.
+_BRANCHED_READ = re.compile(
+    r"\s*(?:(?:===|!==|==|!=)(?!=)(?!\s*(?:null|undefined|void 0)(?![\w$]))"
+    r"|\.(?:includes|startsWith|endsWith|match|matchAll|test|split|indexOf|lastIndexOf|search|replace|replaceAll|localeCompare)\b)"
+)
+_COMPARED_BEFORE = re.compile(r"(?:===|!==|==|!=)\s*$")
+_MEMBER_PATH_TAIL = re.compile(r"[\w$?.\[\]]*$")
+
+
+def _key_is_content_only(js: str, key: str, skips: list[tuple[int, int]]) -> bool:
+    """True when every use of the name ``key`` in ``js`` code is a property definition (`key:`) or a member read
+    (`.key`) whose value is neither compared with, tested against nor parsed. Trap: a shorthand property, a
+    destructured name or a bare variable of that name is a use this cannot follow, so the key is not content-only."""
+    spans = sorted(skips)
+    starts = [s for s, _ in spans]
+    for m in re.finditer(rf"(?<![\w$]){re.escape(key)}(?![\w$])", js):
+        k = bisect_right(starts, m.start()) - 1
+        if k >= 0 and spans[k][1] > m.start():
+            continue
+        before, after = js[max(0, m.start() - 80) : m.start()], js[m.end() : m.end() + 40]
+        if before.endswith(".") or before.endswith("?."):
+            if _MEMBER_PATH_TAIL.sub("", before).rstrip().endswith("typeof"):
+                continue  # a type test never reads the text
+            if _BRANCHED_READ.match(after) or _COMPARED_BEFORE.search(before[:-1].rstrip()):
+                return False
+        elif not after.lstrip().startswith(":"):
+            return False
+    return True
+
+
+#: Property names whose string values are guidance an agent reads, never a record field a script or op matches on.
+TEXT_VALUE_KEYS = frozenset({"next_action", "note", "evidence", "summary", "description", "blocked_reason"})
+
+
+def text_value_starts(js: str, runs: list[list[tuple[int, int]]], keys: frozenset[str]) -> set[int]:
+    """The subset of ``data_run_starts`` that is content: the run is (part of) the value of a property named in ``keys``,
+    and the script never compares, tests or parses that property's value (`_key_is_content_only`), so staging
+    the text to a pointer changes only what an agent reads."""
+    literals, dead = _scan(js)
+    skips = [*literals, *dead]
+    found = _property_keys(js, skips, [run[0][0] for run in runs])
+    safe: dict[str, bool] = {}
+    out: set[int] = set()
+    for start, key in found.items():
+        if key not in keys:
+            continue
+        if key not in safe:
+            safe[key] = _key_is_content_only(js, key, skips)
+        if safe[key]:
+            out.add(start)
+    return out
+
+
+def _own_line_edges(
+    text: str, lead: int, tail: int, after_operand: bool, before_operand: bool = False,
+) -> tuple[int, int] | None:
+    """``(lead, tail)`` snapped so the inline text before the staged body is empty or ends in a newline and the body
+    ends on a line boundary; ``None`` when no whole line is left to stage. ``after_operand``: a dynamic operand
+    sits directly before the run, so its line (the run's first) stays inline. ``before_operand``: one sits directly
+    after it, so a last line without a newline stays inline."""
+    if (lead and not text[:lead].endswith("\n")) or (not lead and after_operand):
+        nl = text.find("\n", lead)
+        if nl < 0 or nl + 1 > tail:
+            return None
+        lead = nl + 1
+    if tail < len(text) or (before_operand and not text.endswith("\n") and "\n" in text[lead:tail]):
+        tail = text.rfind("\n", 0, tail) + 1
+    return (lead, tail) if tail > lead else None
 
 
 def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_STAGE_BYTES) -> str:
@@ -385,8 +618,14 @@ def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_S
             continue
         lead, tail = _code_span_edges(js, run, text)
         tail = _before_land_run_command(text, lead, tail)
-        if lead == 0 and js[max(0, run[0][0] - len(_JOIN)) : run[0][0]] == _JOIN:
+        after_operand = js[max(0, run[0][0] - len(_JOIN)) : run[0][0]] == _JOIN
+        if lead == 0 and after_operand:
             lead = len(text[:tail]) - len(text[:tail].lstrip())
+        before_operand = js[run[-1][1] : run[-1][1] + len(_JOIN)] == _JOIN
+        edges = _own_line_edges(text, lead, tail, after_operand, before_operand)
+        if edges is None:
+            continue
+        lead, tail = edges
         body = text[lead:tail]
         if len(body.encode("utf-8")) < floor and not needs_binding(body):
             continue
@@ -418,6 +657,10 @@ def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_S
             tail = _before_land_run_command(text, lead, tail)
             if lead == 0 and a > ts + 1:
                 lead = len(text[:tail]) - len(text[:tail].lstrip())
+            edges = _own_line_edges(text, lead, tail, a > ts + 1)
+            if edges is None:
+                continue
+            lead, tail = edges
             body = text[lead:tail]
             if len(body.encode("utf-8")) < floor:
                 continue
@@ -440,3 +683,9 @@ def stage_literal_runs(js: str, name: str, stager: Stager, *, floor: int = MIN_S
 # Public names for cross-module callers (ask_compose, the bytes probe).
 decode_literal = _decode
 literal_runs = _literal_runs
+
+
+if __name__ == "__main__":
+    import sys
+
+    sys.exit(main(sys.argv[1:]))

@@ -43,7 +43,7 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(adm, "over_admit_ceiling", lambda payload: None)
     monkeypatch.setattr(suite_guard, "resolve_git_root", lambda cwd: str(tmp_path))
     monkeypatch.setattr(suite_guard, "_is_cloud_box", lambda payload: False)
-    monkeypatch.setattr(suite_guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(suite_guard, "_mutex_holder", lambda *a, **k: None)
     monkeypatch.setattr(suite_guard, "_configured_test_cmds", lambda root: [])
     monkeypatch.setattr(leases, "leases_dir", lambda: tmp_path / "leases")
     monkeypatch.setattr(heavy_guard, "_deny_log_path", lambda: tmp_path / "would-deny.jsonl")

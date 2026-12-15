@@ -79,6 +79,35 @@ def test_fire_indeterminate_entry_reads_indeterminate(repo: Path) -> None:
     assert "fire indeterminate" in _pauses(repo)[RUN]["cause"]
 
 
+CHILD = "pipeline-research-20261211T000100-cccccc"
+CHILD_FIRE = "255081efc7c14e6093d6469f0d7918b4"
+
+
+def _child_fire(repo: Path, *, outcome: str = "not_landed") -> None:
+    from coordinator_core.session_hub_path import hub_for_common
+
+    registry = hub_for_common(repo / ".git") / "workflow-fires"
+    registry.mkdir(parents=True, exist_ok=True)
+    record = {"fire_id": CHILD_FIRE, "run_id": CHILD, "outcome": outcome}
+    (registry / f"{CHILD_FIRE}.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_a_child_runner_that_fired_is_named_instead_of_no_successor_fire_id(repo: Path) -> None:
+    _minted_entry(repo, run_id=CHILD)
+    _child_fire(repo)
+    _ledger(repo, age=SUCCESSOR_DEADLINE_S + 1)
+    cause = _pauses(repo)[RUN]["cause"]
+    assert cause.startswith("failed-refire:")
+    assert CHILD in cause and CHILD_FIRE in cause and "not_landed" in cause
+    assert "produced no successor fire id" not in cause
+
+
+def test_a_child_run_without_a_fire_record_keeps_the_no_successor_wording(repo: Path) -> None:
+    _minted_entry(repo, run_id=CHILD)
+    _ledger(repo, age=SUCCESSOR_DEADLINE_S + 1)
+    assert "produced no successor fire id" in _pauses(repo)[RUN]["cause"]
+
+
 def test_ac4_a_later_run_of_the_sizing_is_not_failed_refire(repo: Path) -> None:
     _ledger(repo, age=SUCCESSOR_DEADLINE_S + 1, published=[NEWER, RUN])
     assert RUN not in _pauses(repo)

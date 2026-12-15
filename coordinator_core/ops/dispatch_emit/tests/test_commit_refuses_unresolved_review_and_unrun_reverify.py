@@ -113,13 +113,28 @@ def test_standing_verdict_whose_sidecar_is_unreadable_refuses(root) -> None:
     assert "sidecar-unreadable" in reply["error"]
 
 
-def test_claimed_standing_verdict_with_verdictless_sidecar_and_no_rows_refuses(root) -> None:
-    (root / SIDECAR).write_text("no frontmatter\n", encoding="utf-8")
-    review = _review(
+def _claimed_review():
+    return _review(
         wave_sidecar_paths=[SIDECAR],
         wave_reviews=[{"agent_type": "coordinator:reviewer", "verdict": "REQUIRES_CHANGES", "sidecar_path": SIDECAR}],
     )
-    reply = _refused(root, review, REFUSED_REVIEW_OWED)
+
+
+@pytest.mark.parametrize("text", ["", "  \n\n", "no frontmatter\n", "---\nagent: plugin\nfindings: []\n---\n# Review\n\n## Findings\n\n"])
+def test_claimed_standing_verdict_with_empty_or_findingless_sidecar_lands(root, text) -> None:
+    (root / SIDECAR).write_text(text, encoding="utf-8")
+    reply, _ = _fire(root, _claimed_review())
+    assert reply.get("refused") != REFUSED_REVIEW_OWED, reply
+    assert reply.get("committed") is True, reply
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["no frontmatter\n\n## Findings\n\n- route.py import is broken\n", "---\nfindings:\n  - route.py broken\n---\nbody\n"],
+)
+def test_claimed_standing_verdict_with_verdictless_sidecar_carrying_findings_and_no_rows_refuses(root, text) -> None:
+    (root / SIDECAR).write_text(text, encoding="utf-8")
+    reply = _refused(root, _claimed_review(), REFUSED_REVIEW_OWED)
     assert "no-ledger-rows" in reply["error"]
 
 

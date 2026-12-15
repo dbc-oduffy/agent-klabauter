@@ -34,7 +34,6 @@ LEGS = (
     ("  compose_ask_script", "coordinator_core.ops.dispatch_emit.ask_compose", "compose_ask_script"),
     ("  requirements_bind", "coordinator_core.ops.dispatch_emit.op", "_start_requirements"),
     ("  mint (run token)", "coordinator_core.ops.dispatch_emit.run_token", "mint"),
-    ("write_deferred_script", "coordinator_core.hooks.submit_engine_ask", "_write_deferred_script"),
     ("write_launcher", "coordinator_core.ops.dispatch_emit.fan_launcher", "write_launcher"),
     ("record_submission", "coordinator_core.warp_live", "record_submission"),
 )

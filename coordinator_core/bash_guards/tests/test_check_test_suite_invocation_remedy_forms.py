@@ -59,7 +59,7 @@ def box(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SESSION_ID", _SID)
     monkeypatch.delenv(guard._OVERRIDE_ENV_VAR, raising=False)
     monkeypatch.setattr(guard, "_is_cloud_box", lambda payload: False)
-    monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
     monkeypatch.setattr(adm, "over_admit_ceiling", lambda payload: None)
 
     sdir = hub_for_common(tmp_path / ".git") / _SID
@@ -114,7 +114,7 @@ def test_the_guard_re_exports_the_table_its_denial_text_is_rendered_from():
 def test_a_held_mutex_still_admits_the_wait_remedy_it_prints(box, monkeypatch):
     monkeypatch.setattr(
         guard, "_mutex_holder",
-        lambda: {"pid": 4242, "owner": "other", "started_at": "2026-11-28T10:00:00Z", "cmd": _FULL_SUITE},
+        lambda *a, **k: {"pid": 4242, "owner": "other", "started_at": "2026-11-28T10:00:00Z", "cmd": _FULL_SUITE},
     )
     command = adm.render_remedy("mutex-wait") + " -- " + _FULL_SUITE
     assert guard.check(_payload(command, box, adm.EM_CALLER)) is None

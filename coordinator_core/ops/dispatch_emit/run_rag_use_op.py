@@ -2,7 +2,7 @@
 
 Resolves the run's workflow dirs and worker rows exactly as `stage_rag_gate_op` does and builds the
 receipt with `rag_prefetch.rag_use_receipt`, so the receipt verdict and the build-gate halt read one
-rule (`rag_use.is_gated` / `rag_use.agent_rag_halt`). Read-only: no file written, no process spawned.
+rule (`rag_use.is_gated` / `rag_use.agent_rag_flags` / `rag_use.agent_rag_halt`). Read-only: no file written, no process spawned.
 """
 
 from __future__ import annotations
@@ -204,15 +204,16 @@ def _load_findings(root: str, run_id: str) -> tuple[Optional[list[dict]], Option
             for i, r in enumerate(rows) if r.get("bearing") is not False], None
 
 
-def _cited_lines(transcript: Optional[str]) -> list[str]:
-    """Lines of the agent's own assistant text that carry a `[rag: ...]` citation."""
+def _transcript_evidence(transcript: Optional[str]) -> tuple[list[str], list[str]]:
+    """`(cited, tool_names)` from the agent's own assistant messages: lines carrying a `[rag: ...]` citation and the tool names it called."""
     lines: list[str] = []
+    names: list[str] = []
     if not transcript:
-        return lines
+        return lines, names
     try:
         with open(transcript, encoding="utf-8", errors="replace") as fh:
             for raw in fh:
-                if "[rag:" not in raw:
+                if "[rag:" not in raw and '"tool_use"' not in raw:
                     continue
                 try:
                     msg = json.loads(raw).get("message") or {}
@@ -221,15 +222,19 @@ def _cited_lines(transcript: Optional[str]) -> list[str]:
                 if msg.get("role") != "assistant" or not isinstance(msg.get("content"), list):
                     continue
                 for block in msg["content"]:
-                    if isinstance(block, dict) and block.get("type") == "text":
+                    if not isinstance(block, dict):
+                        continue
+                    if block.get("type") == "text":
                         lines.extend(ln.strip() for ln in str(block.get("text") or "").splitlines() if "[rag:" in ln)
+                    elif block.get("type") == "tool_use" and isinstance(block.get("name"), str):
+                        names.append(block["name"])
     except OSError:
-        return lines
-    return lines
+        return lines, names
+    return lines, names
 
 
 def _with_citations(rows: list[dict], wf_dirs: list[Path]) -> list[dict]:
-    """Native rows with `cited` (the run's `[rag: ...]` citation lines per agent); headless rows are left as they are."""
+    """Native rows with `cited` (the run's `[rag: ...]` citation lines) and `tool_names` per agent; headless rows are left as they are."""
     from coordinator_core.workflow_watch.stall import _transcript_path
 
     out: list[dict] = []
@@ -240,7 +245,8 @@ def _with_citations(rows: list[dict], wf_dirs: list[Path]) -> list[dict]:
             for wf in wf_dirs:
                 transcript = _transcript_path(str(wf), aid)
                 if transcript:
-                    row["cited"] = _cited_lines(str(transcript))
+                    row["cited"], names = _transcript_evidence(str(transcript))
+                    row.setdefault("tool_names", names)
                     break
         out.append(row)
     return out
@@ -260,7 +266,7 @@ def _terminal_record(root: str, fire_id: Optional[str]) -> tuple[Optional[dict],
     if not fire_id or not re.fullmatch(r"[0-9a-f]{32}", str(fire_id)):
         return None, None
     try:
-        path = Path(root).resolve(strict=True) / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / f"{fire_id}.json"
+        path = headless_transcript.checkout_root(root) / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / f"{fire_id}.json"
         record = headless_transcript._object(headless_transcript._ReadBudget(_TERMINAL_BYTES).read(path, _TERMINAL_BYTES))
     except FileNotFoundError:
         return None, None
@@ -294,6 +300,28 @@ def _terminal_fields(record: dict, fire_id: str) -> dict:
     }
 
 
+def _driver_workflow_dirs(root: str, fire_id: str, run_id: str) -> tuple[Optional[str], list[Path]]:
+    """`(driver session id, workflow dirs)` of a native driver fire: the session its own fire record names, never the requester's.
+
+    Empty when the record is absent, names another fire or run, names a headless artifact dir (read by
+    `read_headless_evidence`), or names no driver session that holds the run's workflow dirs."""
+    if not re.fullmatch(r"[0-9a-f]{32}", fire_id):
+        return None, []
+    try:
+        from coordinator_core.usage import run_locate
+
+        path = headless_transcript.checkout_root(root) / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / f"{fire_id}.json"
+        record = headless_transcript._object(headless_transcript._ReadBudget(_TERMINAL_BYTES).read(path, _TERMINAL_BYTES))
+        driver = record.get("driver_session_id")
+        if (record.get("fire_id") != fire_id or record.get("run_id") not in (None, run_id)
+                or record.get("artifact_dir") or not isinstance(driver, str) or not driver):
+            return None, []
+        session_dir = run_locate.session_dir_for(driver)
+        return driver, stage_rag_gate_op._run_dirs(session_dir, run_id) if session_dir is not None else []
+    except (OSError, ValueError, RuntimeError):
+        return None, []
+
+
 def _attach_terminal(reply: dict, status: Optional[dict], error: Optional[dict]) -> None:
     if status:
         reply["terminal_status"] = status
@@ -317,9 +345,18 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     journal-derived receipt and never rewritten or masked by it (a fire record that is over its cap, changes
     during the read or embeds another fire id is ``terminal_status_error``, with no ``terminal_status``); an
     unreadable run (no run id, session dir or workflow dir) is ``{error: "transcript_unreadable",
-    reason}``, never zero counts. Tier none returns the receipt with no agents and never halts.
+    reason}``, never zero counts. Tier none returns the receipt with no agents and never halts. An unused or
+    under-cadence example-retrieval-repo is a ``fail`` agent verdict in the receipt (the flag), never a ``halted_by``; a UE run
+    whose agents made zero UE-corpus calls, or left a research finding unmatched, is ``ue_retrieval.flag``, never a ``halted_by``. A
+    transcript_unreadable reply is marked ``gate_evaluated: false``; a content verdict carries no ``gate_evaluated`` field.
+
+    Reconcile route: re-call this op with an explicit ``repo_root`` to re-run the classification against that checkout; it reads the journal only and fires no worker.
     """
-    root = str(params.get("repo_root") or repo_root or Path.cwd())
+    return stage_rag_gate_op.mark_gate_evaluation(_receipt(params, repo_root))
+
+
+def _receipt(params: dict, repo_root: Optional[Path]) -> dict:
+    root = headless_transcript.checkout_text(params.get("repo_root") or repo_root or Path.cwd())
     run_id = str(params.get("run_id") or "")
     if not run_id:
         return _unreadable("run_id is required")
@@ -332,10 +369,18 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         from coordinator_core.session import core
         from coordinator_core.usage import run_locate
 
-        session_id = str(params.get("session_id") or core.resolve_session_id(root) or "")
-        session_dir = run_locate.session_dir_for(session_id) if session_id else None
         pinned = stage_rag_gate_op.pinned_fire(params)
-        wf_dirs = stage_rag_gate_op._run_dirs(session_dir, run_id) if session_dir is not None and not pinned else []
+        if pinned:
+            driver_sid, wf_dirs = _driver_workflow_dirs(root, pinned, run_id)
+            session_id = driver_sid or ""
+            session_dir = None
+            if wf_dirs:
+                headless = {"fire_id": pinned, "backend": "claude", "driver_session_id": driver_sid, "unknown_workers": []}
+                terminal_status, terminal_error = _terminal_record(root, pinned)
+        else:
+            session_id = str(params.get("session_id") or core.resolve_session_id(root) or "")
+            session_dir = run_locate.session_dir_for(session_id) if session_id else None
+            wf_dirs = stage_rag_gate_op._run_dirs(session_dir, run_id) if session_dir is not None else []
         rows: list[dict[str, Any]] = []
         for wf in wf_dirs:
             rows.extend(stage_rag_gate_op._worker_rows(wf, labels))
@@ -354,7 +399,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                     for r in workers if r.get("rag_calls") is None
                 ]}
             if not rows and pinned:
-                reply = {"error": "transcript_unreadable", **stage_rag_gate_op.fire_unavailable(pinned, evidence.reason)}
+                reason = (f"no matching workflow in native Claude driver session {session_id!r}"
+                          if session_id else evidence.reason)
+                reply = {"error": "transcript_unreadable", **stage_rag_gate_op.fire_unavailable(pinned, reason)}
                 _attach_terminal(reply, terminal_status, terminal_error)
                 return {**reply, "headless_evidence": headless} if headless else reply
             if not rows:
@@ -381,21 +428,25 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         ue_rows = _with_citations(_with_metrics(rows, metrics), wf_dirs)
         friction = _friction_rows(root, rows, session_id)
         findings, findings_unreadable = _load_findings(root, run_id)
+        outage = _outage_reports(wf_dirs, rows) if wf_dirs else [
+            f"{r.get('label') or r.get('agent_id')}: {line.strip()[:240]}"
+            for r in rows for line in (r.get("final_text") or "").splitlines() if _outage_asserted(line)
+        ]
+        check_command = rag_use.ue_retrieval_check_command(root, run_id)
         ue_halt = rag_use.ue_retrieval_verdict(
-            findings=findings,
-            check_command=rag_use.ue_retrieval_check_command(root, run_id),
-            ue=True,
-            rows=ue_rows,
-            friction_rows=friction,
-            outage_reports=(_outage_reports(wf_dirs, rows) if wf_dirs else [
-                f"{r.get('label') or r.get('agent_id')}: {line.strip()[:240]}"
-                for r in rows for line in (r.get("final_text") or "").splitlines() if _outage_asserted(line)
-            ]),
-            metrics_rows=metrics,
+            findings=findings, check_command=check_command, ue=True, rows=ue_rows,
+            friction_rows=friction, outage_reports=outage, metrics_rows=metrics,
         )
-        out["ue_retrieval"] = {"by_phase": _by_phase(ue_rows, friction, metrics)}
+        ue_retrieval: dict[str, Any] = {"by_phase": _by_phase(ue_rows, friction, metrics)}
+        out["ue_retrieval"] = ue_retrieval
+        ue_flag = rag_use.ue_retrieval_flag(
+            findings=findings, check_command=check_command, ue=True, rows=ue_rows,
+            friction_rows=friction, outage_reports=outage, metrics_rows=metrics,
+        )
+        if ue_flag:
+            ue_retrieval["flag"] = ue_flag
         if findings_unreadable:
-            out["ue_retrieval"]["findings_unreadable"] = findings_unreadable
+            ue_retrieval["findings_unreadable"] = findings_unreadable
         if rag_use.example_game_repo_installed(root):
             out["ue_uncited_edits"] = _uncited_rows(wf_dirs, labels, root) if wf_dirs else [
                 {"path": "", "reason": ue_edit_citations.TRANSCRIPT_UNREADABLE,
@@ -403,10 +454,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                 for r in rows
             ]
         if ue_halt:
-            ue_halt["by_phase"] = out["ue_retrieval"]["by_phase"]
-    if ue_halt:
-        out["halted_by"] = ue_halt
-    elif tier != rag_use.TIER_NONE:
+            # invariant: PM 2026-12-14 "things that should just be a _flag_ should not _abort_ the run": the
+            # UE-retrieval verdict is the result's flag, never a halt.
+            out["ue_retrieval"]["flag"] = ue_halt
+    if tier != rag_use.TIER_NONE:
         serving: Any = None
         if tier == rag_use.TIER_UE:
             try:

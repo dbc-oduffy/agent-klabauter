@@ -111,18 +111,64 @@ def _write(path: Path, record: dict) -> None:
 
 
 def read(root: Path, run_id: str) -> Optional[dict]:
-    """The run's wait record, or None when it is absent, malformed or unreadable."""
+    """The run's wait record, or None when it is absent, malformed or unreadable.
+
+    A run with no record file whose `halted.json` is a `parked` halt naming `waits_on` run ids reads as a
+    `legacy_marker` record (`_legacy_wait`)."""
     path = _path(root, run_id)
     if path is None:
         return None
     try:
         record = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return _legacy_wait(root, run_id)
     except (OSError, ValueError):
         return None
     if not isinstance(record, dict):
         return None
     record["typed_blockers"] = typed_blockers(record)
     record["on_blocker_dead"] = DEAD_POLICY
+    return record
+
+
+def _legacy_wait(root: Path, run_id: str) -> Optional[dict]:
+    """The wait a legacy `parked` halt marker stands for: `halted.json` is `halted`/`parked` with a non-empty
+    `waits_on` list of run ids and no wait record file exists. A `run_end` blocker per id, `writes` from the
+    run's manifest footprint, `parked_at` the marker's mtime, a rolling deadline, `legacy_marker: true`. None
+    for any other marker, a `{stop_after: plan}` park, or an unreadable one. Writes nothing."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED, HALT_WAITS_ON_FIELD, record_dir
+    from coordinator_core.ops.dispatch_emit.halted_withheld_index import _manifest_declared
+
+    try:
+        rdir = record_dir(root, run_id)
+        marker = halted_run.read_strict(rdir)
+        if not marker or marker.get("status") != halted_run.STATUS_HALTED or marker.get("halted") != HALT_PARKED:
+            return None
+        waits = marker.get(HALT_WAITS_ON_FIELD)
+        refs = sorted({w for w in waits if isinstance(w, str) and w}) if isinstance(waits, list) else []
+        if not refs:
+            return None
+        parked_at = (rdir / halted_run.HALTED_FILE).stat().st_mtime
+        writes = sorted(w for w in _manifest_declared(rdir) if isinstance(w, str))
+    except (OSError, ValueError):
+        return None
+    record = {
+        "run_id": run_id,
+        "blockers": refs,
+        "typed_blockers": [{"kind": "run_end", "ref": ref} for ref in refs],
+        "resume_action": RESUME_ACTIONS[0],
+        "on_blocker_dead": DEAD_POLICY,
+        "writes": writes,
+        "session_id": "",
+        "parked_at": parked_at,
+        "deadline": time.time() + STAGE_WAIT_DEADLINE_S,
+        "started": False,
+        "last_activity": {},
+        "legacy_marker": True,
+    }
+    if isinstance(marker.get("sizing_rel"), str) and marker["sizing_rel"]:
+        record["sizing_rel"] = marker["sizing_rel"]
     return record
 
 
@@ -464,7 +510,9 @@ def recovery_blockers(wait: Mapping) -> list[dict]:
 
 
 def recovery_witness(root: Path, run_id: str, blockers: list[dict]) -> Optional[dict]:
-    """Read every predicate again and bind any landing receipt to its observed SHA."""
+    """Read every predicate again and bind any landing receipt to its observed SHA. A `run_end`/`run_landed`
+    blocker the wait recorded under `proceeded_without` (dropped by `_drop_holder` after the parked-path check
+    passed) counts as `{"blocker", "released": true}`, with no sha."""
     from coordinator_core.ops.dispatch_emit import blocker_check, halted_run, halted_run_landed
     from coordinator_core.ops.dispatch_emit.ask_contract import SAME_REASON_REHALT, record_dir
 
@@ -477,9 +525,13 @@ def recovery_witness(root: Path, run_id: str, blockers: list[dict]) -> Optional[
     if marker.get(halted_run_landed.PENDING_ORACLE_FIELD) and not halted_run_landed._oracle_clearance(run_id, marker):
         return None
     evidence = []
+    released = set((read(root, run_id) or {}).get("proceeded_without") or ())
     for blocker in blockers:
         if not isinstance(blocker, dict) or blocker.get("kind") not in BLOCKER_KINDS:
             return None
+        if blocker["kind"] in _END_KINDS and blocker.get("ref") in released:
+            evidence.append({"blocker": blocker, "released": True})
+            continue
         try:
             verdict = blocker_check.evaluate(root, blocker)
         except (OSError, ValueError):
@@ -515,7 +567,7 @@ def _holder_witness(root: Path, run_id: str, halt_kind: Optional[str]) -> Option
         witness = recovery_witness(root, run_id, blockers)
         if witness is not None and oracle is None and len(blockers) == 1:
             blocker = blockers[0]
-            if blocker["kind"] == "run_landed" and blocker.keys() == {"kind", "ref"}:
+            if blocker["kind"] == "run_landed" and blocker.keys() == {"kind", "ref"} and "sha" in witness["blockers"][0]:
                 return {**blocker, "sha": witness["blockers"][0]["sha"]}
         return witness
     clearance = oracle or halt_pauses.halt_clearance(root, run_id, halt_kind)
@@ -629,14 +681,120 @@ def _release_uncontended(root: Path, path: Path, ref: str, pause: object, pause_
             return None
         if not pause_resume.wait_released(root, path.stem, record.get("writes")):  # type: ignore[attr-defined]
             return None
-        typed = typed_blockers(record)
-        gone = [b for b in typed if b["ref"] == ref and b["kind"] in _END_KINDS]
-        record["proceeded_without"] = sorted({*(record.get("proceeded_without") or ()), ref})
-        woken = _drop_cleared(root, path, record, typed, gone)
+        woken = _drop_holder(root, path, record, ref)
     acted = {"waiter": path.stem, "owner": ref, "action": "release-uncontended"}
     if woken is not None:
         acted["woken"] = woken
     return acted
+
+
+def _drop_holder(root: Path, path: Path, record: dict, ref: str) -> Optional[dict]:
+    """Record `ref` as proceeded-without and drop its end/landed blockers from the wait at `path` (caller holds
+    the record lock); returns the started record when the drop left no blocker and the legacy resume is owed."""
+    typed = typed_blockers(record)
+    gone = [b for b in typed if b["ref"] == ref and b["kind"] in _END_KINDS]
+    record["proceeded_without"] = sorted({*(record.get("proceeded_without") or ()), ref})
+    record.pop("legacy_marker", None)
+    _write_quiet(path, record)  # trap: the halted waiter's start admission re-reads this record from disk
+    return _drop_cleared(root, path, record, typed, gone)
+
+
+def release_on_holder_release(root: Path, holder_run_id: str) -> list[dict]:
+    """Re-evaluate every un-started wait parked on `holder_run_id` (a `run_end`/`run_landed` blocker) after the
+    operator released that halted holder's path. A waiter passing `pause_resume.wait_released` drops the holder
+    and starts (`release-uncontended`, with `started` read back from its record: a run hold or a missing holder
+    witness leaves it unstarted); one with a live owner on any of its paths is untouched (`still-held`). Never
+    raises: an unreadable record is skipped."""
+    from coordinator_core.ops.dispatch_emit import pause_resume
+
+    directory = _wait_dir(root)
+    if directory is None or not isinstance(holder_run_id, str) or not holder_run_id:
+        return []
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
+    except OSError:
+        names = []
+    actions: list[dict] = []
+    for name in names:
+        path = directory / name
+        try:
+            with _lock, _record_lock(path):
+                record = read(root, path.stem)
+                if record is None or record.get("started"):
+                    continue
+                if not any(b["ref"] == holder_run_id and b["kind"] in _END_KINDS for b in typed_blockers(record)):
+                    continue
+                if not pause_resume.wait_released(root, path.stem, record.get("writes")):
+                    actions.append({"waiter": path.stem, "owner": holder_run_id, "action": "still-held"})
+                    continue
+                woken = _drop_holder(root, path, record, holder_run_id)
+                after = read(root, path.stem) or {}
+            acted = {
+                "waiter": path.stem, "owner": holder_run_id, "action": "release-uncontended",
+                "started": bool(after.get("started")),
+            }
+            if woken is not None:
+                acted["woken"] = woken
+            actions.append(acted)
+        except Exception as exc:  # noqa: BLE001 -- a bad record never blocks the release
+            actions.append({"waiter": path.stem, "owner": holder_run_id, "action": "error", "error": repr(exc)})
+    actions.extend(_release_legacy_waiters(root, holder_run_id))
+    return actions
+
+
+LEGACY_SCAN_BUDGET_S = 0.3
+
+
+def _release_legacy_waiters(root: Path, holder_run_id: str) -> list[dict]:
+    """The `release_on_holder_release` pass over legacy `parked` halt markers (`_legacy_wait`) that name
+    `holder_run_id` in `waits_on` and have no wait record file. One bounded scan of the record dirs: a raw-text
+    prefilter on `halted.json`, then the same `wait_released` check and `_drop_holder` start as a typed waiter.
+    A scan past `LEGACY_SCAN_BUDGET_S` stops and adds `{action: "scan-truncated"}`. Never raises."""
+    from coordinator_core.ops.dispatch_emit import halted_run, pause_resume
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    actions: list[dict] = []
+    deadline = time.monotonic() + LEGACY_SCAN_BUDGET_S
+    try:
+        with os.scandir(Path(root) / RECORD_DIR_ROOT) as it:
+            names = sorted(e.name for e in it if e.is_dir())
+    except OSError:
+        return actions
+    for name in names:
+        if name == holder_run_id:
+            continue
+        if time.monotonic() > deadline:
+            actions.append({"owner": holder_run_id, "action": "scan-truncated"})
+            break
+        try:
+            text = (Path(root) / RECORD_DIR_ROOT / name / halted_run.HALTED_FILE).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        if holder_run_id not in text:
+            continue
+        try:
+            path = _path(root, name)
+            if path is None:
+                continue
+            with _lock, _record_lock(path):
+                record = _legacy_wait(root, name) if not path.exists() else None
+                if record is None or not any(b["ref"] == holder_run_id for b in record["typed_blockers"]):
+                    continue
+                if not pause_resume.wait_released(root, name, record.get("writes")):
+                    actions.append({"waiter": name, "owner": holder_run_id, "action": "still-held"})
+                    continue
+                woken = _drop_holder(root, path, record, holder_run_id)
+                after = read(root, name) or {}
+            acted = {
+                "waiter": name, "owner": holder_run_id, "action": "release-uncontended",
+                "started": bool(after.get("started")), "legacy_marker": True,
+            }
+            if woken is not None:
+                acted["woken"] = woken
+            actions.append(acted)
+        except Exception as exc:  # noqa: BLE001 -- a bad marker never blocks the release
+            actions.append({"waiter": name, "owner": holder_run_id, "action": "error", "error": repr(exc)})
+    return actions
 
 
 def _write_quiet(path: Path, record: dict) -> None:

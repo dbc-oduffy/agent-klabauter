@@ -78,14 +78,17 @@ def test_worker_payload_owned_path_is_never_denied_as_an_em(root, monkeypatch: p
 
 
 @pytest.mark.parametrize("rel", ["CLAUDE.md", "sub/CLAUDE.md", ".claude/CLAUDE.md"])
-def test_fired_claude_md_write_names_the_grant_route(root, monkeypatch: pytest.MonkeyPatch, rel) -> None:
-    from coordinator_core.session.claude_md_grant import GRANT_CLI_NAME
-
+def test_fired_claude_md_write_is_a_doc_path_and_not_refused(root, monkeypatch: pytest.MonkeyPatch, rel) -> None:
     _fire(monkeypatch, ["run-1"])
     _declare(root, writes=(rel,))
-    result = mod.op(_payload(root, "Edit", rel))
-    assert _advised(result)
-    text = result["hookSpecificOutput"]["permissionDecisionReason"]
+    assert not _is_deny(mod.op(_payload(root, "Edit", rel)))
+
+
+@pytest.mark.parametrize("rel", ["CLAUDE.md", "sub/CLAUDE.md", ".claude/CLAUDE.md"])
+def test_claude_md_deny_text_names_the_grant_route(root, rel) -> None:
+    from coordinator_core.session.claude_md_grant import GRANT_CLI_NAME
+
+    text = _em_post_fire._deny_text((str(root / rel),))
     assert GRANT_CLI_NAME in text and "workflow.revise" in text
     assert "from the repo that holds the CLAUDE.md" in text
 

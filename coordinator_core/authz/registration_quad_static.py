@@ -7,6 +7,8 @@ AST-extracts the literal tables, and feeds them to `registration_quad.check_regi
 and `filter_known_violations`. Every rule stays in `registration_quad.py`; this module only
 extracts. It never imports `OP_CLASSIFICATION`, `_OP_KEY_SCOPE`, `OP_MODULE_MAP`,
 `_EAGER_OP_MODULES` or either debt ledger, so the verdict is a function of the bytes handed in.
+Op keys come from `@register_op(...)` decorator ast, so a constant or `module.ATTR` name
+resolves through `read_source` too.
 
 Zero subprocess spawns; the caller owns how `read_source` obtains bytes.
 """
@@ -24,11 +26,6 @@ from coordinator_core.authz.registration_quad import (
     check_registration_quad,
     filter_known_violations,
 )
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from re import Pattern
-
 _LEDGER_FILE = "coordinator_core/authz/registration_quad.py"
 _HOOKS_PACKAGE = "coordinator_core.hooks"
 _HOOKS_INIT_FILE = "coordinator_core/hooks/__init__.py"
@@ -58,25 +55,135 @@ def _norm(path: str) -> str:
     return path.replace("\\", "/")
 
 
-def _register_op_key_re() -> Pattern[str]:
-    # Deferred: commit_tripwires pulls the git/bash-guard import graph this oracle must not
-    # pay at import time.
-    from coordinator_core.bash_guards.commit_tripwires import _REGISTER_OP_KEY_RE
+def _module_tree(
+    read_source: Callable[[str], Optional[bytes]], module: str, cache: dict[str, Optional[ast.Module]]
+) -> Optional[ast.Module]:
+    if module not in cache:
+        tree = None
+        for candidate in _module_candidates(module):
+            data = read_source(candidate)
+            if data is not None:
+                try:
+                    tree = ast.parse(data)
+                except (SyntaxError, ValueError):
+                    tree = None
+                break
+        cache[module] = tree
+    return cache[module]
 
-    return _REGISTER_OP_KEY_RE
+
+def _bound_expr(tree: ast.Module, name: str) -> Optional[ast.expr]:
+    """The expression a module-level `name` is bound to exactly once, else None."""
+    found: list[Optional[ast.expr]] = []
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            if any(isinstance(t, ast.Name) and t.id == name for t in node.targets):
+                found.append(node.value)
+        elif isinstance(node, ast.AnnAssign):
+            if isinstance(node.target, ast.Name) and node.target.id == name:
+                found.append(node.value)
+    return found[0] if len(found) == 1 else None
+
+
+_MAX_ALIAS_HOPS = 4
+
+
+def _attr_of_module(
+    module: str,
+    attr: str,
+    read_source: Callable[[str], Optional[bytes]],
+    cache: dict[str, Optional[ast.Module]],
+    hops: int,
+) -> Optional[str]:
+    target = _module_tree(read_source, module, cache)
+    bound = None if target is None else _bound_expr(target, attr)
+    if target is None or bound is None:
+        return None
+    return _register_op_name(bound, target, read_source, cache, hops + 1)
+
+
+def _register_op_name(
+    node: ast.expr,
+    tree: ast.Module,
+    read_source: Callable[[str], Optional[bytes]],
+    cache: dict[str, Optional[ast.Module]],
+    hops: int = 0,
+) -> Optional[str]:
+    """Resolve the first argument of a `register_op` decorator to its op key, or None.
+
+    Follows a module-level alias chain (`OP_NAME = OP_X`, `OP_NAME = mod.ATTR`) across at
+    most `_MAX_ALIAS_HOPS` bindings.
+    """
+    if hops > _MAX_ALIAS_HOPS:
+        return None
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name):
+        local = _bound_expr(tree, node.id)
+        if local is not None:
+            return _register_op_name(local, tree, read_source, cache, hops + 1)
+        for imp in ast.walk(tree):
+            if isinstance(imp, ast.ImportFrom) and imp.module and not imp.level:
+                for alias in imp.names:
+                    if (alias.asname or alias.name) == node.id:
+                        target = _module_tree(read_source, imp.module, cache)
+                        bound = None if target is None else _bound_expr(target, alias.name)
+                        if target is None or bound is None:
+                            return None
+                        return _register_op_name(bound, target, read_source, cache, hops + 1)
+        return None
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        owner = node.value.id
+        for imp in ast.walk(tree):
+            if isinstance(imp, ast.ImportFrom) and imp.module and not imp.level:
+                for alias in imp.names:
+                    if (alias.asname or alias.name) == owner:
+                        return _attr_of_module(f"{imp.module}.{alias.name}", node.attr, read_source, cache, hops)
+            elif isinstance(imp, ast.Import):
+                for alias in imp.names:
+                    if alias.asname == owner:
+                        return _attr_of_module(alias.name, node.attr, read_source, cache, hops)
+    return None
+
+
+def _is_register_op(call: ast.Call) -> bool:
+    func = call.func
+    return (isinstance(func, ast.Name) and func.id == "register_op") or (
+        isinstance(func, ast.Attribute) and func.attr == "register_op"
+    )
 
 
 def _op_keys(read_source: Callable[[str], Optional[bytes]], candidates: Iterable[str]) -> set[str]:
-    pattern = _register_op_key_re()
+    """Op keys the candidates' `@register_op(...)` decorators bind.
+
+    Resolves a string literal, a module-level str constant, a `from <module> import NAME`
+    str constant and `<imported module>.ATTR`, each by ast over `read_source`. A name that
+    does not resolve raises `_ExtractError` naming it; it is never skipped.
+    """
     keys: set[str] = set()
+    cache: dict[str, Optional[ast.Module]] = {}
     for path in candidates:
         data = read_source(path)
-        if not data or b"register_op(" not in data:
+        if not data or b"register_op" not in data:
             continue
-        for line in data.decode("utf-8", errors="replace").splitlines():
-            m = pattern.match(line.strip())
-            if m:
-                keys.add(m.group(1))
+        try:
+            tree = ast.parse(data)
+        except (SyntaxError, ValueError) as exc:
+            raise _ExtractError(f"{path} does not parse: {exc}") from exc
+        for node in ast.walk(tree):
+            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            for dec in node.decorator_list:
+                if not (isinstance(dec, ast.Call) and _is_register_op(dec)):
+                    continue
+                if not dec.args:
+                    raise _ExtractError(f"register_op in {path} line {dec.lineno} has no positional op name")
+                key = _register_op_name(dec.args[0], tree, read_source, cache)
+                if key is None:
+                    raise _ExtractError(
+                        f"register_op name {ast.unparse(dec.args[0])} in {path} line {dec.lineno} does not resolve to a string constant"
+                    )
+                keys.add(key)
     return keys
 
 
@@ -234,7 +341,10 @@ def registration_violations(
     if not surface_in_paths and not candidates:
         return StaticQuadVerdict("skip", reason="no registration-relevant path in the commit")
 
-    keys = _op_keys(read_source, candidates)
+    try:
+        keys = _op_keys(read_source, candidates)
+    except _ExtractError as exc:
+        return StaticQuadVerdict("refuse", reason=str(exc))
     if not keys and not surface_in_paths:
         return StaticQuadVerdict("skip", reason="no @register_op key in the commit")
 

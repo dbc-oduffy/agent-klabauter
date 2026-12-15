@@ -9,7 +9,12 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, NamedTuple, Optional
 
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_run, pending_oracle, run_token, stage_wait
-from coordinator_core.ops.dispatch_emit.ask_contract import HALT_DEPENDENTS_UNSTARTED, RECORD_DIR_ROOT, record_dir
+from coordinator_core.ops.dispatch_emit.ask_contract import (
+    HALT_DEPENDENTS_UNSTARTED,
+    RECORD_DIR_ROOT,
+    read_run_stage,
+    record_dir,
+)
 
 LIVE = "live"
 CLEARED = "cleared"
@@ -71,13 +76,57 @@ def _host_dead_basis(root: Path, owner: str) -> Optional[tuple]:
     return None
 
 
+def _minted_unstarted_owner_gone(root: Path, owner: str) -> bool:
+    """True inside the mint grace when the owner session's registry row is positively exited (dead pid, or no row past the startup grace), no Workflow is executing and the run-stage record shows no fire or progress past `minted`; False on any unreadable source or an absent session id."""
+    try:
+        from coordinator_core import warp_live
+
+        record = run_token._read_rec(root, owner) or {}
+        sid = record.get("session_id")
+        minted = record.get("minted_at")
+        if not (isinstance(sid, str) and sid and isinstance(minted, (int, float))):
+            return False
+        if not warp_live._owner_exited(sid, float(minted)):
+            return False
+        if co_tenant_owner._workflow_executing(root, owner):
+            return False
+        stage = read_run_stage(root, owner) or {}
+        return stage.get("stage") in (None, "minted") and not stage.get("fire_id")
+    except Exception:  # noqa: BLE001 -- an unreadable source is no evidence of death
+        return False
+
+
 def _never_fired(root: Path, owner: str) -> bool:
     """True for a live token minted past the heartbeat window with no executing Workflow and no recent run-stage heartbeat; False on any unreadable source."""
     try:
         minted = run_token.minted_at(root, owner)
-        if minted is None or time.time() - minted <= co_tenant_owner._HEARTBEAT_WINDOW_S:
+        if minted is None:
             return False
+        if time.time() - minted <= co_tenant_owner._HEARTBEAT_WINDOW_S:
+            return _minted_unstarted_owner_gone(root, owner)
         return not co_tenant_owner._workflow_executing(root, owner) and not co_tenant_owner._recent_heartbeat(root, owner)
+    except Exception:  # noqa: BLE001 -- an unreadable source is no evidence of death
+        return False
+
+
+def orphan_fires_terminal(root: Path, run_id: str) -> bool:
+    """True only when the run has at least one fire record, no fire of it is live, every record's driver reads GONE (the
+    witness `halted_run.reconcile_terminal_fire_stage` uses), no Workflow is executing it and its run-stage shows no
+    recent heartbeat. False on any exception or unreadable source: an unknown is never a death verdict."""
+    try:
+        from coordinator_core.ops.dispatch_emit import staged_stall
+        from coordinator_core.ops.dispatch_emit.halt_driver_liveness import GONE, halt_driver_state
+
+        records = staged_stall.fire_records_for_run(root, run_id)
+        if not records or halted_run.fire_live(root, run_id):
+            return False
+        for _path, record in records:
+            fire_id = record.get(halted_run.HALT_FIRE_FIELD) if isinstance(record, dict) else None
+            if not (isinstance(fire_id, str) and fire_id):
+                return False
+            if halt_driver_state(root, run_id, {halted_run.HALT_FIRE_FIELD: fire_id}, record=record)["state"] != GONE:
+                return False
+        return not co_tenant_owner._workflow_executing(root, run_id) and not co_tenant_owner._recent_heartbeat(root, run_id)
     except Exception:  # noqa: BLE001 -- an unreadable source is no evidence of death
         return False
 
@@ -105,7 +154,7 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None, _depth: int = 
         gone = _host_dead_basis(root, owner) if live else None
         if gone is not None:
             live = False
-        elif live and _never_fired(root, owner):
+        elif live and (_never_fired(root, owner) or orphan_fires_terminal(root, owner)):
             # trap: a token minted long ago with no fire record, no owner-session launch and no run-stage
             # heartbeat is the positive artifact fact "never fired", not a recency verdict on a run that
             # started (docs/decisions/2026-12-02-a-positive-host-gone-witness-is-a-death-verdict.md,

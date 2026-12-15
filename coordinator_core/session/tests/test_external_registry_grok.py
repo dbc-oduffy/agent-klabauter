@@ -151,3 +151,20 @@ def test_host_gone_is_false_when_another_provider_row_for_the_sid_is_alive(
     assert registry.host_gone(SID_GROK) is False
     monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: False)
     assert registry.host_gone(SID_GROK) is True
+
+
+def test_host_gone_answers_false_for_a_placeholder_sid_without_a_fail_open_line(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    assert registry.host_gone("pending-oracle") is False
+    assert "failed open" not in capsys.readouterr().err
+
+
+def test_host_gone_still_fails_open_loudly_on_a_genuine_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setattr(registry, "_search_dirs", lambda directory: (_ for _ in ()).throw(OSError("boom")))
+    assert registry.host_gone(SID_GROK) is False
+    assert "failed open" in capsys.readouterr().err

@@ -121,3 +121,208 @@ def test_current_dispatch_follows_hold_and_release(tmp_path: Path) -> None:
     finally:
         dispatch_fence.release()
     assert dispatch_fence.current_dispatch() is None
+
+
+SC_RECORD = {
+    "kind": "safe_commit",
+    "phase": "committing",
+    "base": "b" * 40,
+    "attempt_id": "att-1",
+    "retry_params": {"paths": ["a.py"], "message": "m"},
+}
+
+
+def _commit_store(tmp_path, resolver, *, probe=None, record=SC_RECORD):
+    """A store whose commit-class `KEY` was killed at its deadline; `probe` is the worker's liveness (None: still admitted)."""
+    dispatch_ack.record_land_intent(tmp_path, KEY, dict(record))
+    store = dispatch_ack.AckStore(boot_ns=BOOT, journal_dir=str(tmp_path))
+    store.set_land_resolver(resolver)
+    store.admit(KEY, "ceremony.commit_v2")
+    if probe is not None:
+        store.stamp_killing(KEY, None, probe, writers_ended=lambda: True)
+    return store
+
+
+def test_safe_commit_kind_constant_matches_land_intent() -> None:
+    from coordinator_core.ops.dispatch_emit import land_intent
+
+    assert dispatch_ack.LAND_KIND_SAFE_COMMIT == land_intent.KIND_SAFE_COMMIT
+
+
+def test_safe_commit_committed_finishes_with_sha_and_closed_retry(tmp_path: Path) -> None:
+    store = _commit_store(tmp_path, lambda rec: {"verdict": "committed", "sha": "cafe"}, probe=lambda: False)
+    answer = store.status(KEY)
+    assert answer["state"] == dispatch_ack.STATE_FINISHED
+    assert answer["outcome"] == dispatch_ack.OUTCOME_RESULT
+    assert answer["land_record"] == {
+        "verdict": "committed",
+        "sha": "cafe",
+        "retry": {"eligible": False, "reason": "already committed"},
+    }
+
+
+def test_safe_commit_not_committed_with_ended_worker_offers_exact_retry(tmp_path: Path) -> None:
+    verdict = {"verdict": "not_committed", "base": SC_RECORD["base"], "attempt_id": "att-1"}
+    answer = _commit_store(tmp_path, lambda rec: verdict, probe=lambda: False).status(KEY)
+    assert answer["state"] == dispatch_ack.STATE_FINISHED
+    assert "outcome" not in answer
+    land = answer["land_record"]
+    assert land["verdict"] == "not_committed"
+    assert land["retry"]["eligible"] is True
+    assert land["retry"]["command"].startswith("coordinator-invoke ceremony.commit_v2 ")
+    assert '"message": "m"' in land["retry"]["command"]
+    assert "Attempt-Id att-1" in land["retry"]["gate"]
+
+
+def test_safe_commit_not_committed_while_worker_alive_is_inconclusive(tmp_path: Path) -> None:
+    calls = []
+    answer = _commit_store(
+        tmp_path, lambda rec: calls.append(rec) or {"verdict": "not_committed"}, probe=lambda: True
+    ).status(KEY)
+    assert answer["state"] == dispatch_ack.STATE_EXECUTING
+    land = answer["land_record"]
+    assert land["verdict"] == "inconclusive"
+    assert land["retry"]["eligible"] is False
+    assert "worker_end" in land["retry"]["settles_on"] and "worker_end" in land["settles_on"]
+    assert calls == []
+
+
+def test_safe_commit_unanswerable_probe_reads_alive(tmp_path: Path) -> None:
+    def probe() -> bool:
+        raise OSError("cannot answer")
+
+    answer = _commit_store(tmp_path, lambda rec: {"verdict": "not_committed"}, probe=probe).status(KEY)
+    assert answer["state"] == dispatch_ack.STATE_EXECUTING
+    assert answer["land_record"]["retry"]["eligible"] is False
+
+
+def test_non_commit_class_raising_probe_still_reads_dead(tmp_path: Path) -> None:
+    def probe() -> bool:
+        raise OSError("cannot answer")
+
+    dispatch_ack.record_land_intent(tmp_path, KEY, {"phase": "committing"})
+    store = dispatch_ack.AckStore(boot_ns=BOOT, journal_dir=str(tmp_path))
+    store.admit(KEY, "dispatch.land_run")
+    store.stamp_killing(KEY, None, probe)
+    assert store.status(KEY)["state"] == dispatch_ack.STATE_UNKNOWABLE
+
+
+@pytest.mark.parametrize(
+    "resolver",
+    [None, lambda rec: None, lambda rec: 1 / 0, lambda rec: {"verdict": "?"}, lambda rec: {"verdict": "inconclusive"}],
+)
+def test_safe_commit_unattributable_is_inconclusive_never_bare_unknowable(tmp_path: Path, resolver) -> None:
+    answer = _commit_store(tmp_path, resolver, probe=lambda: False).status(KEY)
+    assert answer["state"] == dispatch_ack.STATE_UNKNOWABLE
+    land = answer["land_record"]
+    assert land["verdict"] == "inconclusive"
+    assert land["retry"] == {"eligible": False, "settles_on": ["attributable_commit"]}
+
+
+def test_safe_commit_live_executing_gains_inconclusive_without_resolving(tmp_path: Path) -> None:
+    calls = []
+    answer = _commit_store(tmp_path, lambda rec: calls.append(rec)).status(KEY)
+    assert answer["state"] == dispatch_ack.STATE_EXECUTING
+    assert answer["land_record"]["verdict"] == "inconclusive"
+    assert answer["land_record"]["retry"] == {"eligible": False, "settles_on": ["worker_end", "attributable_commit"]}
+    assert calls == []
+
+
+def test_safe_commit_abandoned_writer_keeps_visible_commit_inconclusive(tmp_path: Path) -> None:
+    calls = []
+    store = _commit_store(tmp_path, lambda rec: calls.append(rec) or {"verdict": "committed", "sha": "cafe"})
+    store.mark_withdrawn(KEY)
+
+    answer = store.status(KEY)
+    assert answer["state"] == dispatch_ack.STATE_EXECUTING
+    assert answer["withdrawn"] is True
+    assert answer["land_record"]["verdict"] == "inconclusive"
+    assert answer["land_record"]["retry"] == {
+        "eligible": False,
+        "settles_on": ["worker_end", "attributable_commit"],
+    }
+    assert calls == []
+
+    descendants_ended = False
+    store.stamp_killing(KEY, None, lambda: False, writers_ended=lambda: descendants_ended)
+    assert store.status(KEY)["land_record"]["verdict"] == "inconclusive"
+    assert calls == []
+    descendants_ended = True
+    assert store.status(KEY)["land_record"]["verdict"] == "committed"
+
+
+def test_safe_commit_worker_exit_alone_does_not_prove_retry_safe(tmp_path: Path) -> None:
+    store = _commit_store(tmp_path, lambda rec: {"verdict": "not_committed"})
+    store.stamp_killing(KEY, None, lambda: False)
+    assert store.status(KEY)["land_record"]["retry"] == {
+        "eligible": False,
+        "settles_on": ["worker_end", "attributable_commit"],
+    }
+
+
+def test_safe_commit_journal_prevents_never_received_answer_after_memory_loss(tmp_path: Path) -> None:
+    dispatch_ack.record_land_intent(tmp_path, KEY, SC_RECORD)
+    store = dispatch_ack.AckStore(boot_ns=BOOT, journal_dir=str(tmp_path))
+    answer = store.status(KEY)
+    assert answer["state"] == dispatch_ack.STATE_UNKNOWABLE
+    assert answer["land_record"]["retry"]["eligible"] is False
+
+
+def test_safe_commit_multi_group_carries_committed_shas(tmp_path: Path) -> None:
+    verdict = {"verdict": "not_committed", "base": "b", "committed_shas": ["s1"]}
+    answer = _commit_store(tmp_path, lambda rec: verdict, probe=lambda: False).status(KEY)
+    assert answer["land_record"]["committed_shas"] == ["s1"]
+
+
+def test_safe_commit_journaled_outcome_still_wins(tmp_path: Path) -> None:
+    dispatch_ack.record_outcome(tmp_path, KEY, dispatch_ack.OUTCOME_RESULT, result={"ok": 1})
+    answer = _commit_store(tmp_path, lambda rec: {"verdict": "not_committed"}, probe=lambda: False).status(KEY)
+    assert answer["journaled"] is True and "land_record" not in answer
+
+
+def test_server_writers_ended_probe_waits_for_a_surviving_child(tmp_path: Path) -> None:
+    """The probe the accept process hands `stamp_killing` stays False while a worker descendant lives."""
+    import subprocess
+    import sys
+
+    from coordinator_core.warm import server
+
+    child = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)"],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        probe = server._writers_ended_probe(os.getpid())
+        assert probe() is False
+        child.kill()
+        child.wait(timeout=10)
+        assert probe() is True
+    finally:
+        child.kill()
+    assert server._writers_ended_probe(None)() is False
+
+
+def test_server_writers_ended_probe_stays_closed_for_a_worker_dead_at_stamp() -> None:
+    """A worker pid with no process (psutil.NoSuchProcess at snapshot) never reads as ended."""
+    import subprocess
+    import sys
+
+    from coordinator_core.warm import server
+
+    done = subprocess.Popen(
+        [sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    )
+    done.wait(timeout=30)
+    probe = server._writers_ended_probe(done.pid)
+    assert probe() is False
+
+
+def test_safe_commit_visible_commit_stays_inconclusive_until_descendants_end(tmp_path: Path) -> None:
+    """R2: positive git evidence while a writer may still write is inconclusive, then settles."""
+    store = _commit_store(tmp_path, lambda rec: {"verdict": "committed", "sha": "cafe"})
+    ended = [False]
+    store.stamp_killing(KEY, None, lambda: False, writers_ended=lambda: ended[0])
+    held = store.status(KEY)["land_record"]
+    assert held["verdict"] == "inconclusive" and held["retry"]["eligible"] is False
+    ended[0] = True
+    assert store.status(KEY)["land_record"]["verdict"] == "committed"

@@ -168,12 +168,28 @@ class LivenessResult:
     live_reason: str
 
 
+def _codex_host_live(session_id: str) -> bool:
+    """True when the engine's own Codex host binding for ``session_id`` is birth-verified live and
+    not ended. The harness-registry snapshot can read a live Codex holder as absent (it degrades to
+    ``{}`` on any fault and gates a Codex row on a router readiness probe); this read has neither,
+    so one live Codex holder answers the same on every call. Never raises; non-Codex rows read False."""
+    try:
+        from coordinator_core.session import host_session_registry
+
+        if host_session_registry.is_ended(session_id):
+            return False
+        row = host_session_registry.lookup(session_id)
+        return bool(row) and row.get("provider") == "codex"
+    except Exception:
+        return False
+
+
 def is_live(record: dict) -> LivenessResult:
     session_id = str(record.get("session_id") or "")
     if not session_id:
         return LivenessResult(False, "no_registry_record")
     live = session_live(session_id)
-    if live:
+    if live or _codex_host_live(session_id):
         return LivenessResult(True, "live")
     row = _liveness._cached_registry_lookup(session_id)
     if row is None:
@@ -255,7 +271,9 @@ def _home_start_evidence(
 def _session_is_real(session_id: str) -> bool:
     """True when the harness knows `session_id`: a registry row or a transcript file."""
     return bool(
-        session_registry.find_registry_row(session_id) or human_entry.transcript_paths(session_id)
+        session_registry.find_registry_row(session_id)
+        or human_entry.transcript_paths(session_id)
+        or human_entry.grok_session_paths(session_id)
     )
 
 
@@ -287,20 +305,28 @@ def entry_status(
     )
 
 
+def _holds_standing(record: dict, now: Optional[float], directory: Optional[Path]) -> bool:
+    """Verified evidence, or a home-start claim whose transcript line has not landed yet."""
+    status = entry_status(record, now, directory)["status"]
+    return status == "verified" or (status == "pending" and _is_home_start(record))
+
+
 def read_authoritative(
     repo_root: str, directory: Optional[Path] = None, now: Optional[float] = None
 ) -> Optional[dict]:
-    """The nomination record only when its entry evidence is verified; None for no record, a
-    pending claim or a rejected one. Every authority read of the standing goes through here."""
+    """The nomination record only when its entry evidence is verified, or is a home-start claim
+    still pending; None for no record, a pending prompt claim or a rejected one. Every authority
+    read of the standing goes through here."""
     record = read_record(repo_root, directory)
-    if record is None or entry_status(record, now, directory)["status"] != "verified":
+    if record is None or not _holds_standing(record, now, directory):
         return None
     return record
 
 
 def box_holder(directory: Optional[Path] = None, now: Optional[float] = None) -> Optional[dict]:
     """The box-wide holder, verified exactly as `read_authoritative` verifies a per-repo record,
-    plus ``live``/``live_reason``; None for no record, a pending claim or a rejected one. A
+    plus ``live``/``live_reason``; None for no record, a pending prompt claim or a rejected one
+    (a pending home-start claim is the holder). A
     per-repo record whose ``session_id`` differs from this holder's is stale.
 
     A box record whose entry evidence is *rejected* (a claim that can never verify) does not erase
@@ -315,7 +341,7 @@ def box_holder(directory: Optional[Path] = None, now: Optional[float] = None) ->
     status = entry_status(record, now, directory)["status"]
     if status == "rejected":
         record = _newest_verified_repo_record(directory, now, str(record.get("session_id") or ""))
-    elif status != "verified":
+    elif status != "verified" and not (status == "pending" and _is_home_start(record)):
         record = None
     if record is None:
         return None
@@ -323,8 +349,9 @@ def box_holder(directory: Optional[Path] = None, now: Optional[float] = None) ->
     return {**record, "live": liveness.live, "live_reason": liveness.live_reason}
 
 
-# Same seat shapes as unimatrix gem_holder: group-em-<token> and <vendor>-group-em.
-_GEM_SESSION_NAME = re.compile(r"^(?:group-em-[0-9a-z]+|[a-z0-9]+-group-em)$", re.IGNORECASE)
+# Same seat shapes as unimatrix gem_holder: group-em-<token>(-<token>)* and <vendor>-group-em.
+# A tail such as worker-group-em-1 is not a seat.
+_GEM_SESSION_NAME = re.compile(r"^(?:group-em(?:-[0-9a-z]+)+|[a-z0-9]+-group-em)$", re.IGNORECASE)
 _ENDED_STATUSES = frozenset({"ended", "dead", "exited", "stopped"})
 # trap: a teammate's registry name also matches `_GEM_SESSION_NAME`; it is never a holder.
 _TEAMMATE_NAMES = frozenset({"group-em-assistant"})
@@ -518,9 +545,12 @@ def claim(
     stores `entry_evidence` `{status: pending, prompt_id, claimed_at}`. A home-start claim (no
     `prompt_id`; any other `entry_kind`, or both together, is refused) first asks
     ``human_entry.home_start_refusal`` and stores `{kind: home-start, claimed_at}`. Evidence that
-    `entry_status` already rejects raises ``NotHumanEnteredError``. With an incumbent, pending
-    proof leaves every standing record intact (``claimed`` False, ``entry_status`` "pending") and
-    the caller retries once the transcript lands. With no incumbent a pending claim is written.
+    `entry_status` already rejects raises ``NotHumanEnteredError``. With an incumbent, a pending
+    `prompt_id` claim leaves every standing record intact (``claimed`` False, ``entry_status``
+    "pending") and the caller retries once the transcript lands. A pending home-start claim
+    displaces the incumbent at once (the transcript start line lands after SessionStart); the
+    readers accept it as the holder while it stays pending. With no incumbent a pending claim is
+    written.
 
     The network incumbent is read from this box's holder record and, on every claim, from the
     remote-roster snapshot files (never an ssh). Verified evidence overwrites it whether live,
@@ -577,7 +607,11 @@ def claim(
         reason = verdict.get("reason") or "entry-evidence-rejected"
         raise NotHumanEnteredError(f"{human_entry.REFUSAL_MESSAGE} ({reason})")
     incumbent = displaced or local_row
-    if incumbent is not None and verdict["status"] == "pending":
+    if (
+        incumbent is not None
+        and verdict["status"] == "pending"
+        and entry_kind != human_entry.HOME_START
+    ):
         return {
             "claimed": False,
             "holder": incumbent["session_id"],

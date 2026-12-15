@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -25,7 +26,10 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 
 def _git(root: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(root), *args], check=True, capture_output=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
 
 
 @pytest.fixture
@@ -242,12 +246,125 @@ def test_superseded_run_with_empty_kept_and_no_prints_is_not_reported_for_a_run_
     (me / "manifest.json").write_text(json.dumps({"rows": [{"id": "C1", "writes": ["a.py", "b.py"]}]}))
     out = op._runs_withheld_overlap({"repo": str(repo), "run_id": "run-ca1484"})
     assert out == {"overlaps": [], "clean": True}
-    (d / "halted.json").write_text(json.dumps({"status": "halted"}))
-    out = op._runs_withheld_overlap({"repo": str(repo), "run_id": "run-ca1484"})
-    assert out == {
-        "overlaps": [
-            {"path": "a.py", "holder": "run-478d1a", "state": "declared"},
-            {"path": "b.py", "holder": "run-478d1a", "state": "declared"},
-        ],
-        "clean": False,
-    }
+
+
+def _stale_leg(root: Path, run_id: str, rel: str, source: str = "def test_a():\n    pass\n") -> None:
+    import os
+    from datetime import datetime, timedelta, timezone
+
+    from coordinator_core.ops.dispatch_emit import landing_integrity
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    src = root / rel
+    src.parent.mkdir(parents=True, exist_ok=True)
+    src.write_text(source, encoding="utf-8")
+    when = (datetime.now(timezone.utc) - timedelta(minutes=5)).timestamp()
+    os.utime(src, (when, when))
+    leg = measured_rev_record_path(root, run_id).parent / landing_integrity.TEST_LEG_RECORD
+    leg.parent.mkdir(parents=True, exist_ok=True)
+    leg.write_text(json.dumps({"status_after": "pass", "tests_run": 3, "failing": [],
+                               "measured_at": "2026-11-20T12:00:00+00:00"}), encoding="utf-8")
+
+
+def _tier_empty_then_named(calls: list):
+    green = {"status_after": "pass", "status": "pass", "tests_run": 4, "failing": [], "over_budget": False}
+
+    def run(targets, **kwargs):
+        calls.append((targets, kwargs))
+        if kwargs.get("touched"):
+            return {**green, "tests_run": 0, "zero_run_cause": "empty-selection"}
+        return dict(green)
+    return run
+
+
+@pytest.fixture
+def rerun_repo(repo: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch) -> Path:
+    system_temp = tmp_path_factory.mktemp("r")
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(system_temp))
+    return repo
+
+
+def test_stale_rerun_of_this_cadence_test_file_runs_it_by_name(rerun_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime, timezone
+
+    from coordinator_core.ops import test_leg_run
+    from coordinator_core.ops.dispatch_emit import landing_integrity, ledger_stale_rerun
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import STALE_TESTS_REASON, stale_tests_refusal
+
+    repo = rerun_repo
+    rel = "test_cadence.py"
+    source = "import pytest\n\npytestmark = pytest.mark.cadence\n\ndef test_a():\n    pass\n"
+    (repo / "pytest.ini").write_text("[pytest]\nmarkers = cadence: cadence tests\n", encoding="utf-8")
+    (repo / rel).write_text(source, encoding="utf-8")
+    _git(repo, "add", "pytest.ini", rel)
+    _git(repo, "commit", "-qm", "cadence fixture")
+    run_id = "run-x1"
+    run_dir = _rundir(repo, run_id)
+    (run_dir / "manifest.json").write_text(json.dumps({"review_declared_paths": [rel]}), encoding="utf-8")
+    _stale_leg(repo, run_id, rel, source + "\ndef test_after_edit():\n    pass\n")
+    assert stale_tests_refusal(repo, [rel], {}, run_id).startswith(STALE_TESTS_REASON)
+    calls: list = []
+    run_once = test_leg_run._run_once
+
+    def observe(targets, **kwargs):
+        result = run_once(targets, **kwargs)
+        calls.append((targets, kwargs, result))
+        return result
+
+    monkeypatch.setattr(test_leg_run, "_run_once", observe)
+    out = ledger_stale_rerun.rerun_stale_tests(repo, run_dir, run_id, [rel])
+    assert out["green"] is True and out["tests_run"] == 2, (out, calls)
+    assert len(calls) == 2 and calls[0][1]["touched"] == [rel]
+    assert calls[0][2]["tests_run"] == 0
+    assert calls[1][0] == [rel] and not calls[1][1].get("touched")
+    record = landing_integrity.test_leg_record(repo, run_id)
+    assert rel in record["own_tree"]["overlaid"]
+    edited_at = datetime.fromtimestamp((repo / rel).stat().st_mtime, tz=timezone.utc)
+    assert datetime.fromisoformat(record["tests_ran_at"]) > edited_at
+    assert stale_tests_refusal(repo, [rel], {}, run_id) is None
+
+
+def test_named_rerun_keeps_empty_collection_in_the_mirror(rerun_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import test_leg_run
+    from coordinator_core.ops.dispatch_emit import landing_integrity, ledger_stale_rerun
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stale_tests_refusal
+
+    repo = rerun_repo
+    rel, run_id = "test_cadence.py", "run-x1"
+    peer = repo / "peer_dependency.py"
+    peer.write_text("enabled = False\n", encoding="utf-8")
+    _git(repo, "add", peer.name)
+    _git(repo, "commit", "-qm", "mirror dependency")
+    peer.write_text("enabled = True\n", encoding="utf-8")
+    run_dir = _rundir(repo, run_id)
+    (run_dir / "manifest.json").write_text(json.dumps({"review_declared_paths": [rel]}), encoding="utf-8")
+    _stale_leg(repo, run_id, rel, "from peer_dependency import enabled\n\nif enabled:\n    def test_a():\n        pass\n")
+    before = landing_integrity.test_leg_record(repo, run_id)
+    run_once = test_leg_run._run_once
+    attempts = []
+
+    def observe(targets, **kwargs):
+        if kwargs.get("touched"):
+            return {"tests_run": 0, "status_after": "pass"}
+        result = run_once(targets, **kwargs)
+        attempts.append((kwargs, result))
+        return result
+
+    monkeypatch.setattr(test_leg_run, "_run_once", observe)
+    out = ledger_stale_rerun.rerun_stale_tests(repo, run_dir, run_id, [rel])
+    assert test_leg_run._retry_in_place(attempts[0][1], (), False), attempts
+    assert len(attempts) == 1 and "own_tree" in attempts[0][1], attempts
+    assert out["green"] is False, (out, attempts)
+    assert landing_integrity.test_leg_record(repo, run_id) == before
+    assert stale_tests_refusal(repo, [rel], {}, run_id)
+
+
+def test_stale_rerun_with_zero_tests_and_no_test_file_stays_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops import test_leg_run
+    from coordinator_core.ops.dispatch_emit import ledger_stale_rerun
+
+    _stale_leg(tmp_path, "run-x1", "pkg/mod.py")
+    calls: list = []
+    monkeypatch.setattr(test_leg_run, "run", _tier_empty_then_named(calls))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, "run-x1", ["pkg/mod.py"])
+    assert out["green"] is False and len(calls) == 1

@@ -277,7 +277,7 @@ def test_exact_match_rung_refuses_word_continuation_of_the_clauses(tmp_path):
 def test_unresolvable_path_keeps_todays_verdict(tmp_path):
     plan = _write_plan(
         tmp_path,
-        statement="a completely different criterion",
+        statement=_OTHER_WIRED,
         derived_from="state/sizings/does-not-exist.yaml",
     )
     report = _gate(tmp_path, plan)
@@ -290,7 +290,7 @@ def test_foreign_repo_path_keeps_todays_verdict(tmp_path):
     no DEFECT and no exception)."""
     plan = _write_plan(
         tmp_path,
-        statement="a completely different criterion",
+        statement=_OTHER_WIRED,
         derived_from="state/sizings/2026-09-27-coordinator-agent-klabauter-restructure-to-beat-vanilla.yaml",
     )
     report = _gate(tmp_path, plan)
@@ -300,9 +300,7 @@ def test_foreign_repo_path_keeps_todays_verdict(tmp_path):
 def test_proposed_but_unaccepted_criterion_keeps_todays_verdict(tmp_path):
     derived_from = "state/sizings/2026-09-07-fixture.yaml"
     _write_sizing(tmp_path, derived_from, _PROPOSED_SIZING)
-    plan = _write_plan(
-        tmp_path, statement="a completely different criterion", derived_from=derived_from
-    )
+    plan = _write_plan(tmp_path, statement=_OTHER_WIRED, derived_from=derived_from)
     report = _gate(tmp_path, plan)
     assert report["classes"]["PRIME_EXIT"]["status"] == "PASS"
 
@@ -310,9 +308,7 @@ def test_proposed_but_unaccepted_criterion_keeps_todays_verdict(tmp_path):
 def test_sizing_with_no_exit_criterion_keeps_todays_verdict(tmp_path):
     derived_from = "state/sizings/2026-09-07-fixture.yaml"
     _write_sizing(tmp_path, derived_from, _NO_CRITERION_SIZING)
-    plan = _write_plan(
-        tmp_path, statement="a completely different criterion", derived_from=derived_from
-    )
+    plan = _write_plan(tmp_path, statement=_OTHER_WIRED, derived_from=derived_from)
     report = _gate(tmp_path, plan)
     assert report["classes"]["PRIME_EXIT"]["status"] == "PASS"
 
@@ -322,7 +318,7 @@ def test_non_sizing_derived_from_is_never_touched(tmp_path):
     business at all — it never even attempts a read."""
     plan = _write_plan(
         tmp_path,
-        statement="a completely different criterion",
+        statement=_OTHER_WIRED,
         derived_from="a hand-authored goal KR, not a sizing path",
     )
     report = _gate(tmp_path, plan)

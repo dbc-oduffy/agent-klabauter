@@ -15,11 +15,7 @@ import sys
 from pathlib import Path
 from typing import Optional, Sequence
 
-from coordinator_core.benchmarks.isolated_clone import (
-    mkdtemp_for_clone,
-    reap_processes_under,
-    rmtree_or_raise,
-)
+from coordinator_core.benchmarks.isolated_clone import verified_reuse_checkout
 from coordinator_core.bug_blitz import targeted_run
 from coordinator_core.bug_blitz.contract import (
     OUTCOME_FAILED,
@@ -39,7 +35,6 @@ from coordinator_core.testing import spawn_depth
 _CLONE_PREFIX = "ccp-"
 # The launcher's PYTHONPATH and `-p <plugin>` PYTEST_ADDOPTS would make the clone run import the shared tree's code.
 _INHERITED_RUNNER_ENV = ("PYTHONPATH", "PYTEST_ADDOPTS", "PYTEST_PLUGINS")
-_GIT_QUIET = ("-c", "core.fsmonitor=false", "-c", "core.longpaths=true")
 
 
 class ProofInputError(RuntimeError):
@@ -139,21 +134,6 @@ def _run_in_clone(dest: Path, selected: Sequence[str]) -> tuple[str, list[str]]:
     return (OUTCOME_PASSED if worst == 0 else OUTCOME_FAILED), failing
 
 
-def _clone_at(root: Path, dest: Path, sha: str) -> None:
-    clone = run_git(
-        [*_GIT_QUIET, "clone", "-q", "--shared", "--no-checkout", str(root), str(dest)],
-        cwd=str(dest.parent),
-        remote=True,
-    )
-    if not clone.ok:
-        raise RuntimeError(f"clean-clone-proof: git clone failed rc={clone.returncode}: {clone.stderr.strip()}")
-    checkout = run_git(
-        [*_GIT_QUIET, "-C", str(dest), "checkout", "-q", "--detach", sha], cwd=str(dest.parent), remote=True
-    )
-    if not checkout.ok:
-        raise RuntimeError(f"clean-clone-proof: checkout {sha} failed: {checkout.stderr.strip()}")
-
-
 def _write_verdict(root: Path, verdict: CleanCloneVerdict) -> None:
     path = root / verdict_path(verdict.sha)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -169,15 +149,10 @@ def prove(repo_root: Path, run_id: str) -> CleanCloneVerdict:
     touched = _touched(root, base, terminal)
     masked = _masked_paths(root)
 
-    tmp = mkdtemp_for_clone(root, prefix=_CLONE_PREFIX)
-    try:
-        dest = tmp / "c"
-        _clone_at(root, dest, terminal)
+    with verified_reuse_checkout(root, terminal, label="clean-clone-proof", prefix=_CLONE_PREFIX) as checkout:
+        dest = checkout.path
         selected = _covering_tests(dest, touched)
         outcome, failing = (OUTCOME_NOTHING_TO_RUN, []) if not selected else _run_in_clone(dest, selected)
-    finally:
-        reaped = reap_processes_under(tmp)
-        rmtree_or_raise(tmp, label="clean-clone-proof", reaped=reaped)
 
     verdict = CleanCloneVerdict(
         sha=terminal,
@@ -187,6 +162,8 @@ def prove(repo_root: Path, run_id: str) -> CleanCloneVerdict:
         outcome=outcome,
         failing_ids=tuple(failing),
         masked_paths=tuple(masked),
+        reused=checkout.reused,
+        reuse_note=checkout.note,
     )
     _write_verdict(root, verdict)
     criterion = criterion_for(verdict)

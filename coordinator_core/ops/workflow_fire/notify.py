@@ -12,9 +12,12 @@ Trap: an outcome whose pre-validation text the ledger holds as delivered is not 
 """
 from __future__ import annotations
 
+from coordinator_core.timestamps import with_age as _with_age
+
 from datetime import datetime, timezone
 import json
 import sys
+import threading
 from typing import Any, Callable
 from pathlib import Path
 
@@ -152,7 +155,104 @@ def _headless_owner_live(record: dict) -> bool:
         return True
 
 
+DEAD_OWNER_BASIS = "headless owner exited before terminal checkpoint"
+_NO_EXIT_CODE_REASON = ("the owner died before the runtime child's exit was checkpointed "
+                        "and no driver receipt names an exit code")
+
+
+def _dead_owner_exit(record: dict) -> bool:
+    """True for a headless record settled as an owner that died before its terminal checkpoint."""
+    return (record.get("executor") == "headless" and record.get("state") == "exited"
+            and record.get("outcome_basis") == DEAD_OWNER_BASIS)
+
+
+def _dead_owner_exit_code(record: dict) -> int | None:
+    """The runtime child's checkpointed exit code, else the driver receipt's; None when neither is held."""
+    code = record.get("runtime_exit_code")
+    if type(code) is int:
+        return code
+    receipt = record.get("driver_receipt_path")
+    if not isinstance(receipt, str) or not receipt:
+        return None
+    try:
+        data = json.loads(Path(receipt).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    code = data.get("exit_code") if isinstance(data, dict) else None
+    return code if type(code) is int else None
+
+
+def _dead_owner_stderr_tail(record: dict) -> str:
+    """Bounded tail of the runtime child's stderr, else the worker log; never empty."""
+    from coordinator_core.ops.workflow_fire import fire
+
+    candidates = []
+    stderr_path = record.get("runtime_stderr_path")
+    receipt = record.get("driver_receipt_path")
+    if isinstance(stderr_path, str) and stderr_path:
+        candidates.append(stderr_path)
+    elif isinstance(receipt, str) and receipt:
+        candidates.append(str(Path(receipt).with_name("runtime.stderr")))
+    if isinstance(record.get("log_path"), str) and record["log_path"]:
+        candidates.append(record["log_path"])
+    tail = "(no stderr or worker log recorded)"
+    for candidate in candidates:
+        tail = fire._startup_log_tail(candidate)
+        if tail not in ("(log unreadable)", "(log empty)"):
+            break
+    return tail
+
+
+def _journal_last_event_epoch(record: dict) -> float | None:
+    """Epoch of the fire journal's last write (its mtime); None when no journal is recorded or readable."""
+    journal = record.get("journal_path")
+    if not isinstance(journal, str) or not journal:
+        return None
+    try:
+        return Path(journal).stat().st_mtime
+    except OSError:
+        return None
+
+
+def _warm_start_epoch() -> float | None:
+    """Epoch of the current warm server's recorded start (its breadcrumb `started_at`); None when unknown."""
+    import calendar
+    import time
+
+    try:
+        from coordinator_core.warm import breadcrumb
+
+        started = (breadcrumb.read_breadcrumb() or {}).get("started_at")
+        return float(calendar.timegm(time.strptime(started, "%Y-%m-%dT%H:%M:%SZ"))) if isinstance(started, str) else None
+    except Exception:  # noqa: BLE001 - the breadcrumb is a hint; no readable start means no restart claim
+        return None
+
+
+def _iso_utc(epoch: float) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def owner_death_cause(record: dict) -> dict:
+    """What a dead headless owner's halt names: `{text, pid, last_event_at?, warm_restart_at?}`.
+
+    `warm_restart_at` is set only when the warm breadcrumb's server start postdates the fire's last journal event."""
+    pid = record.get("pid")
+    parts = [f"owner pid {pid} gone"]
+    cause: dict = {"pid": pid}
+    last = _journal_last_event_epoch(record)
+    if last is not None:
+        cause["last_event_at"] = _iso_utc(last)
+        parts.append(f"last journal event {_with_age(cause['last_event_at'])}")
+        started = _warm_start_epoch()
+        if started is not None and started > last:
+            cause["warm_restart_at"] = _iso_utc(started)
+            parts.append(f"warm server restarted at {_with_age(cause['warm_restart_at'])}")
+    cause["text"] = ", ".join(parts)
+    return cause
+
+
 def _refresh_headless(record: dict) -> dict:
+    """The settled view of a headless record whose owner is gone; never writes."""
     if _headless_owner_live(record) or record.get("state") not in _NON_TERMINAL:
         return record
     if record.get("state") == "pending":
@@ -160,8 +260,10 @@ def _refresh_headless(record: dict) -> dict:
         from coordinator_core.ops.workflow_fire import fire
         if time.time() - record.get("reserved_at", 0) <= fire._PENDING_RECLAIM_TIMEOUT_S:
             return record
-    return {**record, "state": "exited", "exit_code": None, "outcome": "unknown",
-            "outcome_basis": "headless owner exited before terminal checkpoint"}
+    code = _dead_owner_exit_code(record)
+    return {**record, "state": "exited", "exit_code": code, "outcome": "failed", "outcome_basis": DEAD_OWNER_BASIS,
+            "stderr_tail": _dead_owner_stderr_tail(record), "owner_death_cause": owner_death_cause(record),
+            **({} if code is not None else {"exit_code_unrecoverable": _NO_EXIT_CODE_REASON})}
 
 
 def notify_terminal(record: dict) -> dict:
@@ -222,7 +324,7 @@ def _halt_owed(record: dict) -> bool:
     """True when a non-headless fire that ended without landing still owes its run a halt marker or a halt commit."""
     from coordinator_core.ops.dispatch_emit import failed_fire_halt
 
-    if record.get("executor") == "headless" or record.get("state") != "exited":
+    if record.get("state") != "exited" or (record.get("executor") == "headless" and not _dead_owner_exit(record)):
         return False
     if "unlanded_halt" not in record:
         return bool(record.get("halt_on_exit") and record.get("run_id") and record.get("repo_root")
@@ -261,19 +363,47 @@ def _commit_stamper(path: Path) -> Callable[[dict], None]:
     return stamp
 
 
+def _retire_minted_stage(record: dict) -> None:
+    """Stamp the run stage `halted` after a dead headless owner's marker-only halt; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, stamp_run_stage_at
+
+        stamp_run_stage_at(record_dir(Path(record["repo_root"]), record["run_id"]), "halted")
+    except Exception:  # noqa: BLE001 - a stage stamp failure never blocks the halt stamp
+        pass
+
+
+def _bound_staged_not_landed(record: dict) -> bool:
+    """True when a headless fire's run is staged, bound to this fire, and the fire exited not_landed (never raises)."""
+    if record.get("outcome") != "not_landed" or not record.get("run_id") or not record.get("repo_root"):
+        return False
+    try:
+        from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+        return failed_fire_halt.staged_not_landed_refusal(Path(record["repo_root"]), record["run_id"], record) is None
+    except Exception:  # noqa: BLE001 - an unreadable run state keeps the headless early return
+        return False
+
+
 def _halt_unlanded(path: Path, current: dict, refreshed: dict) -> dict:
     """Write the halt marker once for the transition to an unlanded exit, then start (or retry) its commit off-thread."""
     from coordinator_core.ops.dispatch_emit import failed_fire_halt
     from coordinator_core.ops.workflow_fire import fire
 
-    if refreshed.get("executor") == "headless" or refreshed.get("state") != "exited":
+    dead_owner = _dead_owner_exit(refreshed)
+    if refreshed.get("state") != "exited" or (refreshed.get("refired_as") and "unlanded_halt" not in refreshed):
+        return refreshed
+    if refreshed.get("executor") == "headless" and not dead_owner and not _bound_staged_not_landed(refreshed):
         return refreshed
     if "unlanded_halt" not in refreshed:
         transitioned = current.get("state") != "exited"
-        if not ((transitioned or refreshed.get("halt_on_exit")) and refreshed.get("run_id") and refreshed.get("repo_root")
+        if not ((transitioned or dead_owner or refreshed.get("halt_on_exit")) and refreshed.get("run_id") and refreshed.get("repo_root")
                 and refreshed.get("outcome") in failed_fire_halt.UNLANDED_OUTCOMES):
             return refreshed
-        refreshed = fire._write_record(path, {**refreshed, "unlanded_halt": failed_fire_halt.halt_unlanded_fire(refreshed)})
+        stamped = failed_fire_halt.halt_unlanded_fire(refreshed)
+        if dead_owner and stamped.get("runs"):
+            _retire_minted_stage(refreshed)
+        refreshed = fire._write_record(path, {**refreshed, "unlanded_halt": stamped})
     if _halt_commit_owed(refreshed):
         failed_fire_halt.start_commit(refreshed["fire_id"], Path(refreshed["repo_root"]),
                                       refreshed["unlanded_halt"]["runs"], _commit_stamper(path))
@@ -306,6 +436,79 @@ def _halt_notice(path: Path, refreshed: dict) -> dict:
     return fire._write_record(path, {**refreshed, "halt_notice_at": datetime.now(timezone.utc).isoformat()})
 
 
+_REFIRING = threading.local()
+
+
+def _refire_cap(record: dict) -> int:
+    """The refire's turn cap: manifest rows scaled when the run manifest reads, else double the failed cap."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import StageManifest, record_dir
+    from coordinator_core.ops.workflow_fire import fire
+
+    prior = int(record.get("max_turns") or fire.DEFAULT_MAX_TURNS)
+    try:
+        manifest_path = record_dir(Path(record["repo_root"]), record["run_id"]) / "manifest.json"
+        rows = len(StageManifest.from_json(json.loads(manifest_path.read_text(encoding="utf-8"))).rows)
+    except Exception:  # noqa: BLE001 - an absent or unreadable manifest falls back to doubling
+        return prior * 2
+    return max(prior + 1, fire.DEFAULT_MAX_TURNS + rows * fire._TURNS_PER_PHASE)
+
+
+def _refire_owed(record: dict) -> bool:
+    """True for a non-headless fire that hit error_max_turns before any phase ran and was never refired."""
+    if (record.get("executor") == "headless" or record.get("state") != "exited" or record.get("outcome") != "failed"
+            or record.get("failure_subtype") != "error_max_turns" or not record.get("run_id")
+            or not record.get("repo_root") or not record.get("script_path")
+            or record.get("refired_as") or record.get("refire_of") or record.get("refire_error")
+            or getattr(_REFIRING, "active", False)):
+        return False
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+        stage = read_run_stage(Path(record["repo_root"]), record["run_id"])
+    except Exception:  # noqa: BLE001 - an unreadable run state is not proof that no phase ran
+        return False
+    return stage is None or (stage.get("stage") in ("minted", "staged") and not stage.get("phase"))
+
+
+def _spawn_refire(path: Path, claimed: dict) -> None:
+    """Fire the claimed record's script once more with a scaled cap, then stamp the fire ids on both records; never raises."""
+    from coordinator_core.locked_write import held_lock
+    from coordinator_core.ops.workflow_fire import fire
+
+    error = None
+    new_id = None
+    _REFIRING.active = True
+    try:
+        fired = fire.fire_workflow(
+            claimed["script_path"], cwd=claimed["repo_root"], run_id=claimed["run_id"],
+            max_turns=_refire_cap(claimed), claude_bin=claimed.get("claude_bin") or "claude",
+            model=claimed.get("model") or fire.DEFAULT_MODEL, notify_to=claimed.get("notify_to"), refire=True) or {}
+        new_id = fired.get("fire_id")
+        if not new_id:
+            error = f"refire not started: {fired.get('refused') or fired.get('error') or 'no fire_id returned'}"
+    except Exception as exc:  # noqa: BLE001 - a refire failure is recorded, never raised from refresh
+        error = f"{type(exc).__name__}: {exc}"
+    finally:
+        _REFIRING.active = False
+    try:
+        with held_lock(path.resolve(), timeout=10, holder_label="workflow.fire refire stamp"):
+            current = fire._read_record(path) or claimed
+            if new_id:
+                fire._write_record(path, {**current, "refired_as": new_id})
+                new_path = path.with_name(f"{new_id}.json")
+                fresh = fire._read_record(new_path)
+                if fresh is not None:
+                    fire._write_record(new_path, {**fresh, "refire_of": claimed["fire_id"]})
+            else:
+                stamped = {k: v for k, v in current.items() if k != "refired_as"}
+                fire._write_record(path, {**stamped, "refire_error": error})
+    except Exception as exc:  # noqa: BLE001 - a stamp failure leaves the claim; no second refire is attempted
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "refire stamp failed for fire %s (new fire %s): %s: %s", path.stem, new_id, type(exc).__name__, exc)
+
+
 def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_live: bool = False) -> dict:
     """Refresh/persist a fire and serialize terminal delivery across processes.
 
@@ -316,6 +519,7 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
     from coordinator_core.ops.workflow_fire import fire
 
     terminal_checkpoint = None
+    refire_claims: list[dict] = []
 
     def persist(value: dict) -> dict:
         if value.get("executor") == "headless":
@@ -345,6 +549,12 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
             refreshed = persist(refreshed)
             if refreshed.get("executor") == "headless" and refreshed.get("state") == "exited":
                 terminal_checkpoint = refreshed
+        try:
+            if _refire_owed(refreshed):
+                refreshed = persist({**refreshed, "refired_as": "pending"})
+                refire_claims.append(refreshed)
+        except Exception:  # noqa: BLE001 - a refire claim failure never blocks the settle
+            pass
         try:
             refreshed = _halt_unlanded(path, current, refreshed)
         except Exception:  # noqa: BLE001 - a halt failure never blocks the notice
@@ -378,4 +588,7 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
         from coordinator_core.ops.workflow_fire import headless
 
         headless._refresh_owner_workflow(terminal_checkpoint)
+    if refire_claims:
+        _spawn_refire(path, refire_claims[0])
+        result = fire._read_record(path) or result
     return result

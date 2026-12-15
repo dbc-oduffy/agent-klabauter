@@ -41,6 +41,18 @@ def test_started_no_result_with_stale_transcript_is_stalled(tmp_path: Path) -> N
     assert found == stall.StalledRun("wf_abc", "a1", "L-a1", NOW - OLD)
 
 
+def test_transcript_path_resolves_native_codex_stdout_and_keeps_claude_names(tmp_path: Path) -> None:
+    assert stall._transcript_path(str(tmp_path), "c1") is None
+    codex = tmp_path / "agents" / "c1" / "stdout.jsonl"
+    codex.parent.mkdir(parents=True)
+    codex.write_text("{}\n", encoding="utf-8")
+    assert stall._transcript_path(str(tmp_path), "c1") == str(codex)
+    assert stall._transcript_path(str(tmp_path), "other") is None
+    claude = tmp_path / "agent-c1.jsonl"
+    claude.write_text("{}\n", encoding="utf-8")
+    assert stall._transcript_path(str(tmp_path), "c1") == str(claude)
+
+
 def test_fresh_transcript_is_not_stalled(tmp_path: Path) -> None:
     journal = _run(tmp_path, [_started("a1")], {"a1": FRESH})
     assert stall.scan_for_stall(journal, NOW) is None

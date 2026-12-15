@@ -216,7 +216,7 @@ def _same_registry_root(left: str, right: str) -> bool:
 
 def _resolve_grantee(grantee: str) -> tuple[Optional[str], Optional[session_registry.RegistryRow]]:
     """A session id, or a registry name matching exactly one session; ``(None, None)`` otherwise."""
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     rows = session_registry.read_rows()
     exact = next((row for row in rows if row.session_id == grantee), None)
@@ -228,7 +228,7 @@ def _resolve_grantee(grantee: str) -> tuple[Optional[str], Optional[session_regi
         return named[0].session_id, named[0]
     # Codex may have a synthetic router row and a native thread row for the
     # same name. Prefer the birth-verified thread only over its same-repo aliases.
-    native = [row for row in named if external_registry.lookup(row.session_id) is not None]
+    native = [row for row in named if host_session_registry.lookup(row.session_id) is not None]
     if len(native) == 1:
         thread = native[0]
         if all(

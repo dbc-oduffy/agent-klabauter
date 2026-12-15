@@ -29,9 +29,11 @@ from typing import NamedTuple, Optional
 BUDGET_FILES = 2
 BUDGET_LINES = 30
 GOLF_DENY_LIMIT = 2
-#: Consecutive non-XS code edits an EM may make (each nagged) before the next is denied;
-#: four lets a small multi-file tweak finish while still catching a hand-work streak.
-CONSECUTIVE_LIMIT = 4
+#: The warning-bearing edit starts the count at one. The tenth qualifying edit repeats the nag and
+#: restarts the count; no streak ever denies.
+CONSECUTIVE_LIMIT = 10
+#: A prose (.md/.txt) edit is never limited; every PROSE_NAG_EVERY-th one in a row carries a nag.
+PROSE_NAG_EVERY = 10
 
 KIND_XS = "xs"
 KIND_RESIDUE = "residue"
@@ -90,10 +92,11 @@ def read_lane(repo_root, sid: str) -> Optional[dict]:
         d = rec["denies"]
         if not isinstance(d, int) or isinstance(d, bool) or d < 0:
             return _corrupt_record()
-    if "code_streak" in rec:
-        s = rec["code_streak"]
-        if not isinstance(s, int) or isinstance(s, bool) or s < 0:
-            return _corrupt_record()
+    for key in ("code_streak", "prose_streak"):
+        if key in rec:
+            s = rec[key]
+            if not isinstance(s, int) or isinstance(s, bool) or s < 0:
+                return _corrupt_record()
     return rec
 
 
@@ -138,6 +141,17 @@ def increment_code_streak(repo_root, sid: str) -> int:
     hook calls for one session are serialised by the harness, so the read-modify-write needs
     no lane lock (the same assumption `record_deny` already makes). Zero spawns.
     """
+    rec = _code_lane(repo_root, sid)
+    if rec is None:
+        return 0
+    if rec.get("corrupt"):
+        return CONSECUTIVE_LIMIT
+    rec["code_streak"] = code_streak(rec) + 1
+    _write(repo_root, sid, rec)
+    return rec["code_streak"]
+
+
+def _code_lane(repo_root, sid: str) -> Optional[dict]:
     rec = read_lane(repo_root, sid)
     if rec is None:
         try:
@@ -147,28 +161,63 @@ def increment_code_streak(repo_root, sid: str) -> int:
         except Exception:
             head = None
         if not head or not open_xs_lane(repo_root, sid, head):
-            return 0
+            return None
         rec = read_lane(repo_root, sid)
-        if rec is None:
-            return 0
-    if rec.get("corrupt"):
-        return CONSECUTIVE_LIMIT
-    rec["code_streak"] = code_streak(rec) + 1
+    return rec
+
+
+def mark_code_nag_delivered(repo_root, sid: str) -> None:
+    """Start the streak at the admitted write that carried the nag in the hook's output."""
+    rec = _code_lane(repo_root, sid)
+    if rec is None or rec.get("corrupt") or rec.get("code_nag_delivered") is True:
+        return
+    rec["code_nag_delivered"] = True
+    rec["code_streak"] = 1
     _write(repo_root, sid, rec)
-    return rec["code_streak"]
+
+
+def restart_code_streak(repo_root, sid: str) -> None:
+    """Restart the count after the threshold nag; the warning stays delivered, so the next ten
+    edits are silent again."""
+    rec = read_lane(repo_root, sid)
+    if rec is None or rec.get("corrupt"):
+        return
+    rec["code_streak"] = 0
+    _write(repo_root, sid, rec)
+
+
+def increment_prose_streak(repo_root, sid: str) -> int:
+    """Count one prose edit and return the new count. Absent lane: opens an XS lane at HEAD first,
+    as `increment_code_streak` does. A corrupt record writes nothing and returns 0, so a prose edit
+    never nags off a record it cannot trust."""
+    rec = _code_lane(repo_root, sid)
+    if rec is None or rec.get("corrupt"):
+        return 0
+    rec["prose_streak"] = rec.get("prose_streak", 0) + 1
+    _write(repo_root, sid, rec)
+    return rec["prose_streak"]
 
 
 def reset_code_streak(repo_root, sid: str, reset_id: Optional[str] = None) -> bool:
-    """Clear the streak after a distinct engine submission/fire. The same `reset_id` never
-    resets twice; a distinct one does. Returns False when nothing was reset."""
+    """Clear the code and prose streaks after a distinct engine submission/fire. The same `reset_id`
+    never resets twice; a distinct one does. Returns False when nothing was reset."""
     rec = read_lane(repo_root, sid)
     if rec is None or rec.get("corrupt"):
         return False
     if reset_id is not None and rec.get("code_streak_reset_id") == reset_id:
         return False
-    if not code_streak(rec) and (reset_id is None or rec.get("code_streak_reset_id") == reset_id):
+    if (
+        reset_id is None
+        and not code_streak(rec)
+        and not rec.get("prose_streak")
+        and "code_nag_delivered" not in rec
+        and "code_pause_started" not in rec
+    ):
         return False
     rec["code_streak"] = 0
+    rec["prose_streak"] = 0
+    rec.pop("code_nag_delivered", None)
+    rec.pop("code_pause_started", None)
     if reset_id is not None:
         rec["code_streak_reset_id"] = reset_id
     _write(repo_root, sid, rec)

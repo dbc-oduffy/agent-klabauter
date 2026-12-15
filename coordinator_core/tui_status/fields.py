@@ -19,14 +19,14 @@ PARTIAL_MARK = "+ [coverage incomplete]"  # appended to the cost with no separat
 
 def _registered_alias(vendor: str, wanted: set[str]) -> str | None:
     """The alias a live `address_version == 1` registry row gives `wanted`; None unless exactly one name resolves."""
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     from coordinator_core.tui_status.session_status import registered_session_owner
 
     provider = "mistral" if vendor in ("mistral", "vibe") else vendor
     names: set[str] = set()
     for sid in wanted:
         try:
-            row = external_registry.lookup(sid)
+            row = host_session_registry.lookup(sid)
             if row is None or row.get("provider") != provider or row.get("address_version") != 1:
                 continue
             owner = registered_session_owner(sid)

@@ -175,7 +175,7 @@ def test_accepted_remote_prefixed_notice_printed_once_and_push_attempted(
 ) -> None:
     repo = init_push_repo(tmp_path)
     notice = "coordinator-auto-push: pushing origin/work/x (notice)"
-    monkeypatch.setattr(push_mod, "branch_gate", lambda b: (True, notice))
+    monkeypatch.setattr(push_mod, "branch_gate", lambda b, r=None: (True, notice))
     push_calls: list = []
 
     def _ok_push(*a, **kw) -> GitResult:

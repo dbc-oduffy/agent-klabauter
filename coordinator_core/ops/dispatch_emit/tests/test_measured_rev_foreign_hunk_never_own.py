@@ -54,7 +54,11 @@ def world(tmp_path, monkeypatch, state):
         return state["baseline"]
 
     monkeypatch.setattr(hha, "_baseline", baseline)
-    monkeypatch.setattr(hha, "_manifest", lambda root, run: {"rows": [{"writes": [PATH]}]})
+    monkeypatch.setattr(
+        hha, "_manifest", lambda root, run: {
+            "rows": [{"writes": [PATH]}], "foreign_at_baseline": state.get("foreign_at_baseline", {}),
+        },
+    )
     monkeypatch.setattr(hp, "_halted_holder", lambda *a, **k: None)
     monkeypatch.setattr(hp, "_owners", lambda *a, **k: [])
     monkeypatch.setattr(hp, "_own_chain", lambda *a, **k: False)
@@ -97,6 +101,7 @@ def test_a_parked_run_whose_hunk_is_not_in_the_file_is_not_named(world, state):
 
 def test_a_foreign_hunk_with_no_recorded_owner_is_unknown_never_absent(world, state):
     state["baseline"] = {PATH: _git(world, "hash-object", "-w", "--stdin", data=OWN_EDIT)}
+    state["foreign_at_baseline"] = state["baseline"]
     (world / PATH).write_bytes(BOTH)
     out = mr.measured_rev(RUN, [PATH], repo_root=world)
     assert out["peer_hunks"][PATH]["owner"] == hp.UNKNOWN_OWNER
@@ -110,6 +115,7 @@ def test_an_unsettleable_ownerless_hunk_is_unsettled_unknown(world, state, monke
 
     monkeypatch.setattr("coordinator_core.ops.dispatch_emit.co_declared_settle.settled_blob", boom)
     state["baseline"] = {PATH: _git(world, "hash-object", "-w", "--stdin", data=OWN_EDIT)}
+    state["foreign_at_baseline"] = state["baseline"]
     (world / PATH).write_bytes(BOTH)
     out = mr.measured_rev(RUN, [PATH], repo_root=world)
     assert out["peer_hunks"][PATH]["owner"] == hp.UNKNOWN_OWNER
@@ -123,16 +129,18 @@ def _corrupt_journal(root) -> None:
     (rdir / own_edit_journal.JOURNAL_FILE).write_text("{not json\n", encoding="utf-8")
 
 
-def test_unreadable_provenance_with_no_owner_and_no_journal_write_refuses_naming_the_path(world, state):
+def test_unreadable_provenance_with_no_owner_and_no_journal_write_refuses_naming_the_path(world, state, monkeypatch):
     state["baseline_raises"] = True
+    monkeypatch.setattr(hp, "_other_writer", lambda *a, **k: True)
     _corrupt_journal(world)
     (world / PATH).write_bytes(BOTH)
     with pytest.raises(mr.MeasuredRevRefused, match=PATH):
         mr.measured_rev(RUN, [PATH], repo_root=world)
 
 
-def test_unheld_undetermined_path_with_a_journal_write_lands_whole(world, state):
+def test_unheld_undetermined_path_with_a_journal_write_lands_whole(world, state, monkeypatch):
     state["baseline_raises"] = True
+    monkeypatch.setattr(hp, "_other_writer", lambda *a, **k: True)
     rdir = world / "state" / "warp" / RUN
     own_edit_journal.append(rdir, PATH, "edit", "x\n", "y\n")
     (world / PATH).write_bytes(BOTH)
@@ -142,12 +150,12 @@ def test_unheld_undetermined_path_with_a_journal_write_lands_whole(world, state)
     assert out["unattributable_hunks"] == {PATH: "unreadable"}
 
 
-def test_no_records_at_all_names_every_hunk_unattributable_with_no_refusal(world, state):
+def test_no_records_at_all_and_no_other_writer_lands_the_whole_file_with_no_refusal(world, state):
     state["baseline_raises"] = True
     (world / PATH).write_bytes(BOTH)
     out = mr.measured_rev(RUN, [PATH], repo_root=world)
-    assert out["unattributable_hunks"] == {PATH: "1,1, 6,1"}
-    assert out["overlay_sha"]
+    assert {"unattributable_hunks", "peer_hunks", "own_blobs", "overlay_sha"}.isdisjoint(out)
+    assert out["blobs"][PATH] == _git(world, "hash-object", PATH)
 
 
 def test_peer_split_lists_the_undetermined_path_and_never_raises(world, state):

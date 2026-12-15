@@ -13,13 +13,13 @@ import uuid
 
 from coordinator_core.agent_pipe import codex_app_server
 from coordinator_core.agent_pipe.codex import CodexAdapter
-from coordinator_core.session import external_registry
+from coordinator_core.session import host_session_registry
 from .__main__ import cached_snapshot, snapshot
 from .collect import load, save, bind_subagent_stop
 from .model import warn
 from . import WORKFLOW_PROGRESS, session_server
-from .render import render
-from coordinator_core.tui_status.fields import terminal_columns
+from .render import render, render_native_title
+from coordinator_core.tui_status.fields import _columns, terminal_columns
 from coordinator_core.group_em.atomic_record import LockTimeout, holder_lock, write_json_atomic
 from coordinator_core._settings_home import settings_home
 
@@ -41,8 +41,8 @@ NATIVE_TITLE_COLUMNS = 80  # trap: Codex crops its native title near this width;
 
 
 def status_title(value: dict) -> str:
-    line = render(value, label=True, columns=NATIVE_TITLE_COLUMNS)
-    return f"{COMPASS} {line}" if value.get("group_em_holder") is True else line
+    prefix = f"{COMPASS} " if value.get("group_em_holder") is True else ""
+    return prefix + render_native_title(value, NATIVE_TITLE_COLUMNS - _columns(prefix))
 
 
 def strip_compass(name: object) -> object:
@@ -70,7 +70,7 @@ def apply_title(value: dict, cwd: str, *, existing_server_only: bool = False) ->
     """One bounded metadata transaction, only in the confirmed loaded namespace."""
     sid = value["session_id"]
     title = status_title(value)
-    preserve = getattr(external_registry, "preserve_task_title", None)
+    preserve = getattr(host_session_registry, "preserve_task_title", None)
     if preserve is None:
         return {"updated": False, "reason": "owned original-task preservation API is unavailable"}
     record = session_server.read_record(sid) or session_server.read_record(value.get("thread_id"))

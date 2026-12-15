@@ -2452,6 +2452,11 @@ _AGENT_KLABAUTER_MANIFEST_REPO_ID = "agent-klabauter"
 IDENTITY_AUTHORING = "engine-authoring"
 IDENTITY_MIRROR = "engine-mirror"
 
+#: The value form `machine-local set engine.working_repos.agent_klabauter` accepts: a key
+#: reference to `repos.agent_klabauter`, because the registry refuses an absolute path under
+#: that key's root.
+ENGINE_WORKING_REPO_REFERENCE = "${repos.agent_klabauter}"
+
 
 def resolve_repo_identity(repo_root: Path) -> str | None:
     """Determine whether `repo_root` is a agent-klabauter working tree or a
@@ -2882,8 +2887,9 @@ def register_agent_klabauter_root(
     docstring):
 
       - agent-klabauter: machine-local set repos.agent_klabauter AND
-        machine-local set engine.working_repos.agent_klabauter, both to the
-        same resolved value — unchanged from before this branch existed.
+        machine-local set engine.working_repos.agent_klabauter, the second as
+        the `${repos.agent_klabauter}` key reference (the registry refuses an
+        absolute path under that key's root).
         ALSO auto-arms DR-132's two-tier gate: when a klabauter checkout is
         discoverable (`_discover_klabauter_root`; never guessed), a THIRD
         write seeds machine-local set repos.agent_klabauter to the
@@ -3070,7 +3076,7 @@ def register_agent_klabauter_root(
         authoring_checkout = str(repo_root.resolve())
         key_values = {
             "repos.agent_klabauter": authoring_checkout,
-            "engine.working_repos.agent_klabauter": authoring_checkout,
+            "engine.working_repos.agent_klabauter": ENGINE_WORKING_REPO_REFERENCE,
         }
         discovered_klabauter = _discover_klabauter_root(repo_root, plugin_root_str)
         if discovered_klabauter:

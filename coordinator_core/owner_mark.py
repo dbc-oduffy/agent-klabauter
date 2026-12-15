@@ -226,19 +226,8 @@ def _registered_repos(flat: dict) -> list[str]:
 
 
 def _live_clean_mirrors(flat: dict) -> list[Path]:
-    """Mirror holders of each registered repo: `<key>` and its `<key>-<slot>` siblings."""
-    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import mirror_root
-
-    out: list[Path] = []
-    for repo in _registered_repos(flat):
-        holder = mirror_root(Path(repo))
-        out.append(holder)
-        try:
-            with os.scandir(holder.parent) as it:
-                out.extend(Path(e.path) for e in it if e.name.startswith(f"{holder.name}-"))
-        except OSError:
-            continue
-    return out
+    """No clean-mirror holder exists: verification runs in the working tree."""
+    return []
 
 
 def _publish_clones(flat: dict) -> list[Path]:

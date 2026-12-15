@@ -1,7 +1,7 @@
 """coordinator_core.write_guards._gem_doctrine_carve_out -- the doctrine-surface
 path test and the live Group EM admission shared by the write guards.
 
-Surfaces are subtree roots (_DOE_SUBTREES) and exact files (_DOE_FILES: DoE
+Surfaces are subtree roots (_DOE_SUBTREES, the table owned by _doctrine_surface_paths) and exact files (_DOE_FILES: DoE
 CLAUDE.md, coordinator.local.md, coordinator/snippets/em-operating-doctrine.md).
 That set must stay coupled to the protected set of guard_doctrine_surface_edits:
 a surface the guard protects but this module omits is denied to the live Group EM.
@@ -21,17 +21,9 @@ from coordinator_core._settings_home import claude_config_dir
 from coordinator_core.bash_guards import _gem_cross_repo_commit, _write_bump_applicability
 from coordinator_core.content_root import read_content_root
 from coordinator_core.write_guards._case_fold_path import casefold_path
+from coordinator_core.write_guards._doctrine_surface_paths import DOE_SUBTREES
 
-_DOE_SUBTREES = (
-    ("global-doctrine", "global-doctrine"),
-    ("coordinator/skills", "skills"),
-    ("coordinator/commands", "commands"),
-    ("coordinator/agents", "agents"),
-    ("coordinator/hooks", "hooks"),
-    ("coordinator/docs/wiki", "wiki"),
-    ("coordinator/docs/decisions", "decisions"),
-    ("docs/decisions", "decisions"),
-)
+_DOE_SUBTREES = DOE_SUBTREES
 
 # Exact files, not subtrees: the guard's protected set names these, so a carve-out
 # that skips them admits the G-EM everywhere except where the guard actually denies.

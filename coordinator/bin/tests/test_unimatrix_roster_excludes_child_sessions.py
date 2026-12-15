@@ -1,4 +1,5 @@
 """A child Claude session is never listed, never mirrored out, and its pushed inbound mirror is dropped."""
+import asyncio
 import importlib.util
 import json
 import os
@@ -101,3 +102,23 @@ def test_sdk_headless_claude_launch_records_a_worker_role(tmp_path, monkeypatch)
 @pytest.mark.parametrize("entrypoint", ["cli", None])
 def test_interactive_claude_launch_still_records_em(tmp_path, monkeypatch, entrypoint):
     assert _registered_role(tmp_path, monkeypatch, entrypoint) == "em"
+
+
+def test_holder_scan_skips_a_non_em_row_without_a_face_spawn_or_holder_gone(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("unimatrix_router_holder_scan_em", BIN / "unimatrix-peer-router.py")
+    pr = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(pr)
+    rows = [{"name": "em-face", "vendor": "codex", "target": "t1", "role": "em"}]
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda *_: {"t1": {"source": "cli", "thread_source": "user"}})
+    hub = pr.Router(rows, sessions_dir=tmp_path / "sessions", state_dir=tmp_path / "state")
+    hub.peers["sub-face"] = {"name": "sub-face", "vendor": "codex", "target": "t2", "role": "agent"}
+    surveyed, logged, spawned = [], [], []
+    monkeypatch.setattr(pr._liveness(), "codex_holders_live",
+                        lambda peers: surveyed.append(set(peers)) or {n: False for n in peers})
+    monkeypatch.setattr(hub, "log", lambda *a: logged.append(a))
+    monkeypatch.setattr(hub, "_spawn_face", lambda name: spawned.append(name))
+    asyncio.run(hub._drop_dead_holders())
+    assert surveyed == [{"em-face"}]
+    assert hub.dead_holders == {"em-face"}
+    assert ("holder-gone", "em-face") in logged and ("holder-gone", "sub-face") not in logged
+    assert spawned == []

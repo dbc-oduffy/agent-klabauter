@@ -77,6 +77,50 @@ def _slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:_SLUG_MAX].strip("-")
 
 
+def supersede_stale_session_mints(
+    session_id: str, keep_rel: str, repo_root: Path, *, reason: str
+) -> tuple[list[str], list[str]]:
+    """Supersede the session's own untouched intake drafts other than `keep_rel`.
+
+    Candidates are the sizing paths the session's baton `minted_artifacts` records, never a scan of
+    `state/sizings/`. A draft is untouched when it is still an intake mint at `draft` with no `plan` edge;
+    anything else, and any path outside the sizings home, is left alone. `reason` ends the note
+    ("superseded: <reason> <keep_rel>"). Returns `(superseded_rels, warnings)`; never raises.
+    """
+    from coordinator_core.ops.sizing_intake_contract import is_intake
+    from coordinator_core.ops.sizing_supersede import retire_sizing
+
+    superseded: list[str] = []
+    warnings: list[str] = []
+    try:
+        record = store.read_baton(session_id, str(repo_root))
+        recorded = [r for r in (record.get("minted_artifacts") or []) if isinstance(r, str)]
+        worktree = main_worktree_root(repo_root)
+        prefix = Path(home_dir("", "sizings")).as_posix().strip("/") + "/"
+        keep = keep_rel.replace("\\", "/")
+        for rel in recorded:
+            rel_posix = rel.replace("\\", "/")
+            if rel_posix == keep or not rel_posix.startswith(prefix) or not rel_posix.endswith(".yaml"):
+                continue
+            path = worktree / rel_posix
+            try:
+                if not path.is_file():
+                    continue
+                doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+                if not is_intake(doc) or doc.get("plan"):
+                    continue
+                state = retire_sizing(
+                    path, "superseded", f"superseded: {reason} {keep}", repo_root, frozenset({"draft"})
+                )
+                if state["applied"]:
+                    superseded.append(rel_posix)
+            except Exception as exc:  # noqa: BLE001 -- one stale mint never blocks the others or the caller
+                warnings.append(f"could not supersede {rel_posix}: {type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"stale-mint supersede skipped: {type(exc).__name__}: {exc}")
+    return superseded, warnings
+
+
 @register_op("sizing.intake_mint")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "sizing.intake_mint" handler.
@@ -156,7 +200,20 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     if turn is not None:
         baton_pm_turns.mark_sized_through(turn["turn"], session_id=sid, cwd=cwd)
+    superseded, warnings = supersede_stale_session_mints(
+        sid, rel, repo_root, reason="newer intake mint"
+    )
+    try:
+        store.merge_baton(sid, cwd, minted_artifacts=[rel])
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"mint not recorded in baton: {type(exc).__name__}: {exc}")
+    extra: dict = {}
+    if superseded:
+        extra["superseded"] = superseded
+    if warnings:
+        extra["warnings"] = warnings
     return {
+        **extra,
         "exit_code": 0,
         "applied": True,
         "sizing_path": rel,

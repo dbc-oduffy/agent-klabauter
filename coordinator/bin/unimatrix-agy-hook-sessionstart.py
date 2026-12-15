@@ -8,8 +8,8 @@ drain delivers the spool. Without credentials or a live sidecar, the verified Ag
 pending record. The router queues messages on disk for PreInvocation or a subsequent sidecar upgrade.
 
 Reads the payload's `conversationId`, takes the agy pid from the nearest agy.exe ancestor of this hook
-(agy launches hooks through a short-lived intermediate process, so getppid() is never used; none found
-records no agy pid), takes the leg cwd from `workspacePaths[0]` else the payload `cwd` (never a dir under the agy config home), and runs unimatrix-agy-hook-launch.py's start() in-process; start() spawns the leg detached and writes
+(agy launches hooks through a short-lived intermediate process, so getppid() is never used), and skips
+enrollment if the ancestor is missing. It takes the leg cwd from `workspacePaths[0]` else the payload `cwd` (never a dir under the agy config home), and runs unimatrix-agy-hook-launch.py's start() in-process; start() spawns the leg detached and writes
 the leg record, then the conversation is upserted into peers.json (register_peer, as the Codex hook
 does). Where the env does carry the address and token the leg starts live here.
 
@@ -165,6 +165,8 @@ def register(payload, agy_pid=_LOOK_UP_PID, engine_root=None) -> bool:
         return False
     if agy_pid is _LOOK_UP_PID:
         agy_pid = load_sibling("unimatrix-agy-hook-pretool").agy_ancestor_pid()
+    if not isinstance(agy_pid, int) or isinstance(agy_pid, bool):
+        return False
     write_rag_markers(payload, agy_pid)
     launch = load_sibling("unimatrix-agy-hook-launch")
     roster = launch.load_sibling("unimatrix-roster")
@@ -172,7 +174,7 @@ def register(payload, agy_pid=_LOOK_UP_PID, engine_root=None) -> bool:
     state = roster.settings_home() / "unimatrix" / "agy-legs"
     cwd = payload_cwd(payload)
     handed = False
-    if isinstance(agy_pid, int) and isinstance(conv, str) and launch.CONV_RE.match(conv):
+    if isinstance(conv, str) and launch.CONV_RE.match(conv):
         sidecar = None
         try:
             sidecar = load_sibling("unimatrix-agy-sidecar")
@@ -190,7 +192,7 @@ def register(payload, agy_pid=_LOOK_UP_PID, engine_root=None) -> bool:
     registered = isinstance(conv, str) and bool(launch.CONV_RE.match(conv)) and (state / f"{conv}.json").is_file()
     if registered:
         record_path = state / f"{conv}.json"
-        bind_peer(conv, record_path)
+        bind_peer(conv, record_path, payload)
         register_external_session(conv, cwd, record_path, engine_root=engine_root)
     return registered
 
@@ -262,7 +264,7 @@ def register_external_session(conv, cwd, record, engine_root=None) -> bool:
         return False
 
 
-def bind_peer(conv, record) -> "str | None":
+def bind_peer(conv, record, payload=None) -> "str | None":
     """Upsert this conversation into peers.json as an agy peer, named as the router names a leg record.
 
     Never raises: the leg record already registers the peer with the router, so a peers.json
@@ -273,7 +275,11 @@ def bind_peer(conv, record) -> "str | None":
         cwd = json.loads(record.read_text(encoding="utf-8")).get("cwd")
         name = router.readable_peer_name(VENDOR, conv, cwd)
         hook = load_sibling("unimatrix-codex-hook-sessionstart")
-        status = hook.register_peer(router.default_peers_file(), name, VENDOR, conv)
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _unimatrix import session_role
+        status = hook.register_peer(router.default_peers_file(), name, VENDOR, conv,
+                                    role=session_role.peer_role(VENDOR, payload or {"conversationId": conv}))
         reap_dead_peers(hook, router.default_peers_file(), keep=conv)
         return status
     except Exception:
@@ -296,12 +302,11 @@ def reap_dead_peers(hook, peers_file, keep=None) -> list:
 
 
 def _agy_settings_path() -> Path:
-    """agy CLI settings.json, located beside the HostPlan's agy config dir (<gemini>/antigravity-cli/settings.json)."""
+    """Return Agy's settings path without loading the engine."""
     env = os.environ.get("ANTIGRAVITY_APP_DATA_DIR")
     if env:
         return Path(env) / "settings.json"
-    from coordinator_core.install.host_targets import HOST_AGY, plan
-    return plan(HOST_AGY).config_path.parent.parent / "antigravity-cli" / "settings.json"
+    return Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
 
 
 def _trusted_workspaces() -> "list[Path] | None":

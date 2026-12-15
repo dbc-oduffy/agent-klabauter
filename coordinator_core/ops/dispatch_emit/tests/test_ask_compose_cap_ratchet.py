@@ -10,7 +10,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.benchmarks.ask_script_bytes_probe import ALL_SHAPE_NAMES, all_shape_bytes
-from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES
+from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES, cap_refusal
 from coordinator_core.subagent_sandbox.provision_report import resolve_plugin_root
 
 # Resolved at import, before the per-test home quarantine hides the real plugin install.
@@ -35,10 +35,32 @@ def test_table_names_every_shape_and_its_max(table: dict) -> None:
     assert table["margin"] == table["ceiling"] - table["max_bytes"]
 
 
+def breach_message(shape: str, n: int) -> str:
+    """Failure text for a shape over the shared ceiling; the ready-restage shape names its largest inlined component."""
+    if shape != "plan_blitz_ready_restage":
+        return f"{shape} is {n} bytes; ceiling is {ASK_SCRIPT_CEILING_BYTES}"
+    from coordinator_core.benchmarks.ask_script_bytes_probe import ready_restage_table
+
+    components = [(c["name"], c["bytes"]) for c in ready_restage_table()["components"]]
+    return cap_refusal(n, ASK_SCRIPT_CEILING_BYTES, components)
+
+
+def test_ready_restage_shape_is_in_the_ratchet_table(table: dict) -> None:
+    assert "plan_blitz_ready_restage" in ALL_SHAPE_NAMES
+    assert "plan_blitz_ready_restage" in table["shapes"]
+
+
 @pytest.mark.parametrize("shape", ALL_SHAPE_NAMES)
 def test_shape_stays_under_ninety_percent_of_the_runner_cap(table: dict, shape: str) -> None:
     n = table["shapes"][shape]
-    assert n <= ASK_SCRIPT_CEILING_BYTES, f"{shape} is {n} bytes; ceiling is {ASK_SCRIPT_CEILING_BYTES}"
+    if n > ASK_SCRIPT_CEILING_BYTES:
+        pytest.fail(breach_message(shape, n))
+
+
+def test_ready_restage_breach_message_names_the_largest_component() -> None:
+    msg = breach_message("plan_blitz_ready_restage", ASK_SCRIPT_CEILING_BYTES + 1)
+    assert f"{ASK_SCRIPT_CEILING_BYTES + 1} bytes" in msg
+    assert "largest inlined component" in msg
 
 
 def test_ratchet_check_reports_a_shape_padded_past_the_ceiling(table: dict) -> None:
@@ -70,3 +92,8 @@ def test_memoised_hoist_never_splits_a_slot_marker_in_staged_prompt_paths(monkey
     assert "\u2063" not in fresh and "\u2063" not in memo_hit
     assert fresh == memo_hit
     assert "/prompts/" in fresh
+
+
+def test_prose_like_keeps_a_command_flag_inline_and_stages_sentence_prose() -> None:
+    assert ask_compose._prose_like("Read the whole file and report back to the lead.")
+    assert not ask_compose._prose_like("run the tool with --flag value and then exit")

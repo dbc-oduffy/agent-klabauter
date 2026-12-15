@@ -23,7 +23,6 @@ import yaml
 
 from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.hooks.tests import test_submit_engine_ask_real_emit as real
-from coordinator_core.hooks.tests.test_submit_engine_ask_emit_budget import _reply, _run_deferred
 from coordinator_core.hooks.tests.test_submit_engine_ask_mint_or_refuse import _decision, _mint
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, fan_launcher as fl
 from coordinator_core.ops.dispatch_emit import halt_resume_build as hrb, halt_resume_record as hrr, halted_run
@@ -79,15 +78,6 @@ def test_a_launcher_follows_a_second_chain_hand_off_instead_of_asking_for_a_work
     assert result["status"] == "ok", result
     assert [Path(c).name for c in calls] == ["ask-r1.workflow.mjs", Path(FRESH_1).name, Path(FRESH_2).name]
     assert "Workflow(" not in json.dumps(result)
-
-    deferred = _run_deferred(
-        tmp_path, {"ask": "x", "session_id": ""},
-        replies=[_reply(), _reply("scratch/warp/chain-2.workflow.mjs", "chain-2"), _reply("scratch/warp/chain-3.workflow.mjs", "chain-3")],
-        results=[{"chain": HANDOFF}, {"chain": HANDOFF}, {"done": True}],
-    )
-    starts = [Path(c["workflow"]["scriptPath"]).name for c in deferred["calls"] if "workflow" in c]
-    assert deferred["out"].get("status") != "failed", deferred["out"]
-    assert deferred["out"]["done"] is True and starts == ["ask-1.workflow.mjs", "chain-2.workflow.mjs", "chain-3.workflow.mjs"]
 
 
 A_RUN = "ask-20261130T200000-6712f2"

@@ -133,7 +133,21 @@ def to_model(payload: dict, *, name: Any = _UNSET, run: Any = _UNSET, extras: tu
         model, effort = clean_model_effort(model or facts.get("current_model_id"),
                                            effort or facts.get("reasoning_effort"))
     return StatusModel(name=name, context_pct=pct, context_basis=basis, usd=usd, run=run,
-                       model=model, effort=effort, extras=extras)
+                       model=model, effort=effort, extras=extras,
+                       group_em=_holds_seat(payload.get("session_id")))
+
+
+def _holds_seat(session_id: object) -> bool:
+    """True when `session_id` is the live Group EM seat holder. Read-only; any fault is False."""
+    if not isinstance(session_id, str) or not session_id:
+        return False
+    try:
+        from coordinator_core.group_em import gem_home
+
+        holder = gem_home.gem_holder()
+    except Exception:  # noqa: BLE001 - a status line never fails on a seat read
+        return False
+    return isinstance(holder, dict) and holder.get("live") is True and holder.get("session_id") == session_id
 
 
 SUMMARY_MAX_BYTES = 1 << 20
@@ -152,9 +166,9 @@ def _summary_path(session_id: str, payload: dict) -> Path | None:
         cwd = workspace.get("current_dir") or workspace.get("project_dir")
     if not isinstance(cwd, str) or not cwd:
         try:
-            from coordinator_core.session import external_registry
+            from coordinator_core.session import host_session_registry
 
-            row = external_registry.lookup(session_id)
+            row = host_session_registry.lookup(session_id)
             cwd = row.get("cwd") if isinstance(row, dict) else None
         except Exception:  # noqa: BLE001 - the registry is a hint, never a requirement
             cwd = None
@@ -193,12 +207,13 @@ def session_model(session_id: str) -> StatusModel:
     facts = _session_summary_facts(session_id)
     model, effort = clean_model_effort(facts.get("current_model_id"), facts.get("reasoning_effort"))
     return StatusModel(name=resolve_name("grok", [session_id]), run=_workflow_run(session_id),
-                       model=model, effort=effort)
+                       model=model, effort=effort, group_em=_holds_seat(session_id))
 
 
 def line(payload: dict) -> str:
     """The status line for one Grok statusLine payload."""
-    return render(to_model(payload), family="grok", columns=terminal_columns())
+    status = to_model(payload)
+    return render(status, family="grok", columns=terminal_columns(), styled=status.group_em)
 
 
 def render_line(status: StatusModel, columns: int | None = None, reserve: int = 0) -> str:

@@ -16,6 +16,9 @@ from coordinator_core.ops.ceremony.tests.test_push_reject_landed_by_peer import 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 _RECORD = "state/warp/run-1/halted.json"
+_ASK_RUN = "state/warp/ask-20261119T193447-470c77"
+_REQUIREMENTS = f"{_ASK_RUN}/requirements.md"
+_LOCAL_REQUIREMENTS = b"# Local requirements\r\n\r\n- Retain this rewrite.\r\n"
 _NOTE = "docs/note.md"
 _AMBIENT_GIT_REPO_VARS = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
@@ -49,8 +52,8 @@ def _commit_file(repo: Path, rel: str, text: str, msg: str) -> None:
 
 def _setup(tmp_path: Path, upstream_edits: tuple[str, ...] = (_RECORD,)) -> Path:
     repo = _init_repo_with_upstream(tmp_path)
-    _commit_file(repo, _RECORD, "v1", "record")
-    _commit_file(repo, _NOTE, "n1", "note")
+    for rel in dict.fromkeys((_RECORD, _NOTE, *upstream_edits)):
+        _commit_file(repo, rel, "v1", "initial " + rel)
     _git(["push", "-q", "origin", "work/x"], repo)
     other = tmp_path / "other"
     _git(["clone", "-q", str(tmp_path / "origin.git"), str(other)], tmp_path)
@@ -127,3 +130,83 @@ def test_warp_record_bytes_survive_a_decline_on_another_dirty_path(tmp_path: Pat
     assert _git(["rev-parse", "HEAD"], repo).strip() == head_before
     assert (repo / _RECORD).read_text(encoding="utf-8") == "local rewrite"
     assert (repo / _NOTE).read_text(encoding="utf-8") == "local edit"
+
+
+def test_tracked_requirements_overlap(tmp_path: Path) -> None:
+    repo = _setup(tmp_path, (_REQUIREMENTS,))
+    (repo / _REQUIREMENTS).write_bytes(_LOCAL_REQUIREMENTS)
+    upstream = _git(["rev-parse", "origin/work/x"], repo).strip()
+
+    code, reason = _merge(repo)
+
+    assert code == 0, reason
+    assert _git(["rev-parse", "HEAD^2"], repo).strip() == upstream
+    assert (repo / _REQUIREMENTS).read_bytes() == _LOCAL_REQUIREMENTS
+
+
+@pytest.mark.parametrize("blocked_path", [
+    _NOTE,
+    f"{_ASK_RUN}/unknown.md",
+    f"{_ASK_RUN}/nested/requirements.md",
+])
+def test_requirements_bytes_survive_refusal_on_other_dirty_path(
+    tmp_path: Path, blocked_path: str
+) -> None:
+    repo = _setup(tmp_path, (_REQUIREMENTS, blocked_path))
+    (repo / _REQUIREMENTS).write_bytes(_LOCAL_REQUIREMENTS)
+    (repo / blocked_path).write_bytes(b"local edit\r\n")
+    head_before = _git(["rev-parse", "HEAD"], repo).strip()
+
+    code, reason = _merge(repo)
+
+    assert code != 0
+    assert reason.startswith("merge recovery declined, nothing touched: ")
+    assert blocked_path in reason
+    assert _git(["rev-parse", "HEAD"], repo).strip() == head_before
+    assert (repo / _REQUIREMENTS).read_bytes() == _LOCAL_REQUIREMENTS
+    assert (repo / blocked_path).read_bytes() == b"local edit\r\n"
+
+
+def test_unreadable_requirements_is_never_reset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _setup(tmp_path, (_REQUIREMENTS,))
+    record = repo / _REQUIREMENTS
+    record.write_bytes(_LOCAL_REQUIREMENTS)
+    head_before = _git(["rev-parse", "HEAD"], repo).strip()
+    read_bytes = Path.read_bytes
+
+    def deny_record_read(path: Path) -> bytes:
+        if path == record:
+            raise PermissionError("record unreadable")
+        return read_bytes(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "read_bytes", deny_record_read)
+        code, reason = _merge(repo)
+
+    assert code != 0
+    assert _REQUIREMENTS in reason and "not uptodate" in reason
+    assert _git(["rev-parse", "HEAD"], repo).strip() == head_before
+    assert record.read_bytes() == _LOCAL_REQUIREMENTS
+
+
+def test_requirements_write_back_failure_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    repo = _setup(tmp_path, (_REQUIREMENTS,))
+    record = repo / _REQUIREMENTS
+    record.write_bytes(_LOCAL_REQUIREMENTS)
+    write_bytes = Path.write_bytes
+
+    def deny_record_write(path: Path, data: bytes) -> int:
+        if path == record:
+            raise PermissionError("record unwritable")
+        return write_bytes(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", deny_record_write)
+    code, reason = _merge(repo)
+
+    assert code != 0
+    assert _REQUIREMENTS in reason
+    assert f"could not restore local run record {_REQUIREMENTS}" in capsys.readouterr().err

@@ -28,7 +28,7 @@
     "inferred": "a per-blob review verdict for these kept blobs is not retained in the run record; consumers treat the kept blob as the carried-review key.",
     "kept": {
       "C1": {
-        "coordinator_core/session/external_registry.py": "b54e932eac21dc60068bf6d208393b6bcf18555c"
+        "coordinator_core/session/host_session_registry.py": "b54e932eac21dc60068bf6d208393b6bcf18555c"
       },
       "C2": {
         "coordinator/bin/tests/test_unimatrix_peer_contract.py": "cc16efb062c0cb7695988fd1439311af93dec33d",

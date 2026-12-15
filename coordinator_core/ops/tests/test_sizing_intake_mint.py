@@ -162,6 +162,57 @@ def test_a_newer_turn_mints_after_the_mark(repo):
     assert out["exit_code"] == 0 and out["turn"] == 1
 
 
+def _status(repo: Path, out: dict) -> str:
+    return _doc(repo, out)["status"]
+
+
+def test_a_newer_mint_supersedes_the_sessions_untouched_draft(repo):
+    _turns("an ask")
+    first = _mint(repo)
+    _turns("a later ask")
+    second = _mint(repo, name="later")
+    assert second["exit_code"] == 0 and second["superseded"] == [first["sizing_path"]]
+    doc = _doc(repo, first)
+    assert doc["status"] == "superseded" and second["sizing_path"] in doc["superseded_note"]
+    assert _status(repo, second) == "draft"
+
+
+def test_a_draft_with_later_activity_survives_a_newer_mint(repo):
+    _turns("an ask")
+    first = _mint(repo)
+    path = repo / first["sizing_path"]
+    path.write_text(path.read_text(encoding="utf-8").replace("status: draft", "status: routed"), encoding="utf-8")
+    _turns("a later ask")
+    second = _mint(repo, name="later")
+    assert "superseded" not in second
+    assert _status(repo, first) == "routed"
+
+
+def test_another_sessions_draft_is_never_touched(repo, monkeypatch):
+    (repo / "hub" / "sid-other").mkdir()
+    _turns("an ask")
+    other = mod._handler(
+        {"name": "other", "session_id": "sid-other", "source": "relayed", "relayed_text": "x"}, repo_root=repo
+    )
+    _mint(repo)
+    assert _status(repo, other) == "draft"
+
+
+def test_a_supersede_failure_warns_and_the_mint_still_lands(repo, monkeypatch):
+    _turns("an ask")
+    first = _mint(repo)
+
+    def boom(*a, **k):
+        raise RuntimeError("disk gone")
+
+    monkeypatch.setattr("coordinator_core.ops.sizing_supersede.retire_sizing", boom)
+    _turns("a later ask")
+    second = _mint(repo, name="later")
+    assert second["exit_code"] == 0 and second["applied"] is True
+    assert "disk gone" in second["warnings"][0]
+    assert _status(repo, first) == "draft"
+
+
 def test_missing_name_refuses(repo):
     _turns("an ask")
     out = mod._handler({"name": "  ", "session_id": SID}, repo_root=repo)

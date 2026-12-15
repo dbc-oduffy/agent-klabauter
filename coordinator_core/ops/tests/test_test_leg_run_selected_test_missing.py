@@ -68,9 +68,38 @@ def test_a_declared_target_that_is_missing_is_indeterminate_and_never_pruned_sil
     assert ran == [[KEPT]]
     assert "pruned_targets" not in result
     assert result["status_after"] == "indeterminate"
-    assert result["zero_run_cause"] == ltt.ZERO_RUN_SELECTED_TEST_MISSING == "selected-test-missing"
-    assert f"selected-test-missing: {GONE}" in [d["message"] for d in result["failing_detail"]]
+    assert result["zero_run_cause"] == "overlay_incomplete"
+    assert f"undeclared run write: {GONE}" in [d["message"] for d in result["failing_detail"]]
     assert result["status"] != "pass"
+
+
+def test_cli_names_an_undeclared_selected_node_id_when_no_test_can_run(repo, monkeypatch, capsys):
+    _manifest(repo, [r".\tests\test_gone_two.py::test_missing"])
+    (repo / ".git").mkdir()
+    monkeypatch.setattr(tlr, "_own_tree", lambda *a, **k: str(repo))
+    monkeypatch.setattr(tlr, "_pytest", lambda *a, **k: pytest.fail("missing target reached pytest"))
+    out = repo / "verdict.json"
+
+    tlr.main(["--repo-root", str(repo), "--run-id", RUN, "--out", str(out), "--", GONE_TWO])
+
+    result = json.loads(out.read_bytes())
+    assert json.loads(capsys.readouterr().out)["summary"] == result["summary"]
+    assert result["zero_run_cause"] == "overlay_incomplete"
+    assert result["tests_run"] == result["tests_failed"] == 0
+    assert result["summary"] == f"undeclared run write: {GONE_TWO}"
+
+
+def test_a_declared_target_a_row_writes_stays_selected_test_missing(repo, monkeypatch):
+    held = repo / "state" / "warp" / RUN
+    held.mkdir(parents=True)
+    (held / "manifest.json").write_text(json.dumps({
+        "declared_test_targets": [GONE],
+        "rows": [{"id": "C0", "writes": [GONE]}],
+    }), encoding="utf-8")
+    result, _ran = _leg(repo, monkeypatch, [KEPT, GONE], removed=[GONE])
+    messages = [d["message"] for d in result["failing_detail"]]
+    assert f"selected-test-missing: {GONE}" in messages
+    assert not any(m.startswith("undeclared run write") for m in messages)
 
 
 def test_a_selection_pruned_to_nothing_is_indeterminate_and_spawns_no_pytest(repo, monkeypatch):

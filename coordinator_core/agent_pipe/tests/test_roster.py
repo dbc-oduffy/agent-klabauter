@@ -74,6 +74,58 @@ def test_hook_bound_codex_peer_resolves_to_codex_binding(tmp_path: Path, monkeyp
     assert "cx-1a" in roster.list()
 
 
+def test_codex_peer_argv_without_fnm_alias_comes_from_home_local_bin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    exe = home / ".local" / "bin" / "codex"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    exe.chmod(0o755)
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(home))
+    for key in ("npm_config_prefix", "NPM_CONFIG_PREFIX", "COORDINATOR_CODEX_CLI"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("FNM_DIR", str(tmp_path / "nofnm"))
+    monkeypatch.setenv("PATH", str(tmp_path / "emptypath"))
+    monkeypatch.setattr("sys.platform", "darwin")
+    _write_peers(tmp_path, [{"name": "cx-2", "vendor": "codex", "target": "thr-3"}])
+    argv = roster.resolve("cx-2")["argv"]
+    assert argv == [str(exe), "app-server", "proxy"]
+
+
+def _fnm_tree_without_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_codex: bool) -> list[str]:
+    home = tmp_path / "home"
+    install = home / ".local" / "share" / "fnm" / "node-versions" / "v22.1.0" / "installation"
+    node = install / "bin" / "node"
+    node.parent.mkdir(parents=True)
+    node.write_text("")
+    js = install / "lib" / "node_modules" / "@openai" / "codex" / "bin" / "codex.js"
+    if with_codex:
+        js.parent.mkdir(parents=True)
+        js.write_text("")
+    for key in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(key, str(home))
+    for key in ("npm_config_prefix", "NPM_CONFIG_PREFIX", "COORDINATOR_CODEX_CLI", "FNM_DIR", "XDG_DATA_HOME"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "emptypath"))
+    monkeypatch.setattr("sys.platform", "darwin")
+    _write_peers(tmp_path, [{"name": "cx-3", "vendor": "codex", "target": "thr-4"}])
+    return [str(node), str(js)]
+
+
+def test_codex_peer_under_fnm_tree_without_default_alias_gets_app_server_argv(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    prefix = _fnm_tree_without_default(tmp_path, monkeypatch, with_codex=True)
+    b = roster.resolve("cx-3")
+    assert b["argv"] == [*prefix, "app-server", "proxy"]
+    assert "argv_error" not in b
+
+
+def test_codex_peer_miss_records_argv_error_and_keeps_argv_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _fnm_tree_without_default(tmp_path, monkeypatch, with_codex=False)
+    b = roster.resolve("cx-3")
+    assert b["argv"] is None
+    assert b["argv_error"].startswith("CodexUnavailable:")
+
+
 @pytest.mark.parametrize("vendor", ["agy", "grok"])
 def test_peer_row_for_agy_and_grok_resolves_to_its_kind(tmp_path: Path, vendor) -> None:
     _write_peers(tmp_path, [{"name": f"{vendor}-1", "vendor": vendor, "target": "conv-7"}])
@@ -105,12 +157,12 @@ def test_peers_rows_unknown_vendor_or_malformed_are_ignored(tmp_path: Path) -> N
 @pytest.mark.parametrize("provider", ["agy", "grok", "codex"])
 def test_registered_session_resolves_to_its_provider_kind(provider, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.agent_pipe.codex import CodexAdapter
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     monkeypatch.setattr(CodexAdapter, "proxy_argv", lambda self: ["codex", "proxy"])
     row = {"provider": provider, "session_id": "sid-1"}
-    monkeypatch.setattr(external_registry, "lookup", lambda name: row if name == "sid-1" else None)
-    monkeypatch.setattr(external_registry, "snapshot", lambda: {"sid-1": row})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda name: row if name == "sid-1" else None)
+    monkeypatch.setattr(host_session_registry, "snapshot", lambda: {"sid-1": row})
     b = roster.resolve("sid-1")
     assert b["kind"] == provider and b["id"] == "sid-1"
     assert (b["argv"] == ["codex", "proxy"]) == (provider == "codex")
@@ -119,33 +171,33 @@ def test_registered_session_resolves_to_its_provider_kind(provider, monkeypatch:
 
 @pytest.mark.parametrize("provider", ["agy", "grok"])
 def test_registered_session_resolves_by_its_roster_name(provider, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     name = f"repo-{provider}-box-3"
     live = {"provider": provider, "session_id": "11111111-1111-4111-8111-111111111111", "name": name}
     other = {"provider": provider, "session_id": "22222222-2222-4222-8222-222222222222", "name": "other"}
-    monkeypatch.setattr(external_registry, "lookup", lambda key: None)
-    monkeypatch.setattr(external_registry, "snapshot", lambda: {r["session_id"]: r for r in (other, live)})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda key: None)
+    monkeypatch.setattr(host_session_registry, "snapshot", lambda: {r["session_id"]: r for r in (other, live)})
     b = roster.resolve(name)
     assert b["kind"] == provider and b["id"] == live["session_id"]
     assert roster.resolve("nobody-grok-box-9") is None
 
 
 def test_duplicate_roster_name_resolves_to_lowest_session_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     hi = {"provider": "grok", "session_id": "bbbbbbbb-1111-4111-8111-111111111111", "name": "dup"}
     lo = {"provider": "agy", "session_id": "aaaaaaaa-1111-4111-8111-111111111111", "name": "dup"}
-    monkeypatch.setattr(external_registry, "lookup", lambda key: None)
-    monkeypatch.setattr(external_registry, "snapshot", lambda: {r["session_id"]: r for r in (hi, lo)})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda key: None)
+    monkeypatch.setattr(host_session_registry, "snapshot", lambda: {r["session_id"]: r for r in (hi, lo)})
     b = roster.resolve("dup")
     assert b["id"] == lo["session_id"] and b["kind"] == "agy"
 
 
 def test_registered_session_without_known_provider_stays_codex(monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
-    monkeypatch.setattr(external_registry, "lookup", lambda name: {"session_id": "s"})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda name: {"session_id": "s"})
     assert roster.resolve("s")["kind"] == "codex"
 
 

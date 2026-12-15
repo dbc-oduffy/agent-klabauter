@@ -163,7 +163,7 @@ def test_completion_watchdog_retries_headless_state_and_delivery_checkpoints(mon
     updated = completion.refresh_and_notify(path)
 
     assert updated == json.loads(path.read_bytes())
-    assert updated["outcome"] == "unknown" and updated["exit_code"] is None
+    assert updated["outcome"] == "failed" and updated["exit_code"] is None and updated["exit_code_unrecoverable"]
     assert updated["result"] == record["result"] and updated["notified_at"] == "fixture-complete"
     assert len(delivered) == 1
     assert stored == [("exited", delivered[0]), ("exited", updated)]

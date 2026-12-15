@@ -442,6 +442,9 @@ Sending a mid-run revision to a warp run:
   order_rows ([chunk id]: the plan rows a refire schedules first; [] clears);
   origin ("pm": the verbatim is the PM's own words) with turn ({session, ts}: the PM turn it cites);
   add_writes ([{chunk, path, reason}]: admits an edit already made into that plan row's writes, no new work);
+  widen_row ([{chunk, path, reason}]: widens one open plan row's writes with a path not yet edited, witnessed;
+  a closed row refuses);
+  park_rows ([{row, reason}]: parks plan rows pending PM review; reason required);
   widened ([{row, path}]: adds a path to that plan row's writes);
   unwiden ([{row, reason}]: withdraws an open engine-written W<n> footprint row and its widen records; refuses
   any other row; combines with note only); ledger_verdict ({landed_sha, items}:

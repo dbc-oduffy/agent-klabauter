@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from coordinator_core.group_em import box_registry
-from coordinator_core.session import external_registry, fleet_memo_claim
+from coordinator_core.session import host_session_registry, fleet_memo_claim
 
 MEMO = "2026-12-04-some-memo.md"
 
@@ -104,7 +104,7 @@ def test_takeover_granted_on_host_gone(fleet, monkeypatch):
     _, clones = fleet
     (a, home_a), (b, _) = clones["a"], clones["b"]
     fleet_memo_claim.acquire(MEMO, a, "sid-A", box_home=home_a)
-    monkeypatch.setattr(external_registry, "host_gone", lambda sid, directory=None: sid == "sid-A")
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid, directory=None: sid == "sid-A")
     got = fleet_memo_claim.take_over(MEMO, a, "sid-C", "owner crashed", box_home=home_a)
     assert got.admitted and got.holder_sid == "sid-C" and got.justification == "owner crashed"
     holder = fleet_memo_claim.read_holder(MEMO, b)
@@ -115,7 +115,7 @@ def test_takeover_refused_without_witness(fleet, monkeypatch):
     _, clones = fleet
     a, home_a = clones["a"]
     first = fleet_memo_claim.acquire(MEMO, a, "sid-A", box_home=home_a)
-    monkeypatch.setattr(external_registry, "host_gone", lambda sid, directory=None: False)
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid, directory=None: False)
     got = fleet_memo_claim.take_over(MEMO, a, "sid-C", "looks stale", box_home=home_a)
     assert not got.admitted and got.holder_sid == "sid-A" and "host-gone" in got.reason
     assert fleet_memo_claim.read_holder(MEMO, a).claim_sha == first.claim_sha
@@ -125,7 +125,7 @@ def test_takeover_refused_for_far_box_holder(fleet, monkeypatch):
     _, clones = fleet
     (a, home_a), (b, home_b) = clones["a"], clones["b"]
     fleet_memo_claim.acquire(MEMO, a, "sid-A", box_home=home_a)
-    monkeypatch.setattr(external_registry, "host_gone", lambda sid, directory=None: True)
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid, directory=None: True)
     got = fleet_memo_claim.take_over(MEMO, b, "sid-B", "owner gone", box_home=home_b)
     assert not got.admitted and "box-a" in got.reason
     assert fleet_memo_claim.read_holder(MEMO, b).holder_sid == "sid-A"
@@ -135,7 +135,7 @@ def test_takeover_requires_justification(fleet, monkeypatch):
     _, clones = fleet
     a, home_a = clones["a"]
     fleet_memo_claim.acquire(MEMO, a, "sid-A", box_home=home_a)
-    monkeypatch.setattr(external_registry, "host_gone", lambda sid, directory=None: True)
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid, directory=None: True)
     got = fleet_memo_claim.take_over(MEMO, a, "sid-C", "  ", box_home=home_a)
     assert not got.admitted and "justification" in got.reason
 
@@ -181,7 +181,7 @@ def test_takeover_receive_rejection_is_policy_refusal(fleet, monkeypatch):
     assert first.admitted
     _git(remote, "config", "receive.hideRefs", "refs/coordinator/memo-claims")
     _git(remote, "config", "receive.denyDeletes", "true")
-    monkeypatch.setattr(external_registry, "host_gone", lambda sid, directory=None: True)
+    monkeypatch.setattr(host_session_registry, "host_gone", lambda sid, directory=None: True)
     got = fleet_memo_claim.take_over(MEMO, a, "sid-C", "owner crashed", box_home=home_a)
     assert not got.admitted and got.fleet_check == "performed"
     assert "ref policy" in got.reason

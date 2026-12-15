@@ -92,7 +92,7 @@ def test_count_never_descends_into_the_tree(disk, monkeypatch):
     emitted = []
     watch._low_disk_tick(NOW.timestamp(), emitted.append)
     assert len(emitted) == 1
-    assert scanned == [str(pytest_root)]
+    assert [p for p in scanned if str(p).startswith(str(pytest_root))] == [str(pytest_root)]
 
 
 def test_missing_pytest_root_still_alerts_with_zero_entries(disk):

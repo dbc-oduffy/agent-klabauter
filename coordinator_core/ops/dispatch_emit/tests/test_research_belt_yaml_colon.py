@@ -30,7 +30,7 @@ def _put(root: Path, basis: str) -> None:
     d = root / "state" / "warp" / RUN / "pre-planning" / "game-dev"
     d.mkdir(parents=True, exist_ok=True)
     (d / "research-found-material.json").write_text(json.dumps(_found()), encoding="utf-8")
-    (d / "corpus-basis.md").write_text(basis, encoding="utf-8")
+    (d / "corpus-basis.md").write_bytes(basis.encode("utf-8"))
 
 
 def _run(root: Path) -> dict:

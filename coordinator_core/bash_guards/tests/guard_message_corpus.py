@@ -1277,6 +1277,15 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         ),
     ),
     CorpusRow(
+        "deny-subagent-engine-fire",
+        "deny-subagent-engine-fire-fire",
+        "coordinator-invoke engine_ask.submit",
+        True,
+        _DENY,
+        False,
+        setup=lambda _scratch, _mp: dict(_EXECUTOR_IDENTITY),
+    ),
+    CorpusRow(
         "block-dev-repo-sentinel-removal",
         "block-dev-repo-sentinel-removal-fire",
         "rm .coordinator-dev-repo",
@@ -4681,6 +4690,7 @@ def _fire_nudge_em_code_dispatch_xs_presubmit() -> Optional[Dict[str, Any]]:
     from coordinator_core.session import xs_lane_budget as xlb
 
     payload = {
+        "tool_name": "Write",
         "tool_input": {"file_path": "coordinator_core/module_probe.py", "content": "x = 1\n"},
         "session_id": "sess-nemcd-xs-presubmit-%s" % uuid.uuid4().hex,
         "cwd": str(_NEMCD_REPO_ROOT),

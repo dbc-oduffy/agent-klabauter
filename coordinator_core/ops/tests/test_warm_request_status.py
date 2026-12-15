@@ -8,8 +8,9 @@ docs/plans/2026-09-23-warm-dispatch-reconcile.md):
   - it is COMPUTE_ONLY in classification.py;
   - its key scope is "none" in op_scopes.py;
   - it is present in OP_MODULE_MAP, pointing at its own module;
-  - the registered handler (reached only on the cold/pool path per D5) always
-    answers unknowable(no-resident-engine), and never not_received;
+  - the registered handler (cold/pool path) answers unknowable(no-resident-engine)
+    only when no engine answers and no journal knows the key, and never
+    not_received (resident-engine and journal answers: test_warm_request_status_resident);
   - a missing/blank `key` param is a ValueError (never a silent no-op).
 
 Negative-spec: this suite does NOT exercise `dispatch_ack.AckStore` or the
@@ -30,6 +31,12 @@ from coordinator_core.ops._registry_map import OP_MODULE_MAP
 from coordinator_core.ipc import _REGISTRY
 
 
+@pytest.fixture(autouse=True)
+def _isolated_runtime_base(tmp_path, monkeypatch):
+    """No resident engine and an empty journal: the handler sees only this temp base."""
+    monkeypatch.setenv("COORDINATOR_WARM_RUNTIME_BASE", str(tmp_path / "rt"))
+
+
 def test_op_is_registered():
     assert "warm.request_status" in _REGISTRY
     assert _REGISTRY["warm.request_status"] is wrs._warm_request_status
@@ -47,7 +54,7 @@ def test_registry_map_points_at_own_module():
     assert OP_MODULE_MAP["warm.request_status"] == "coordinator_core.ops.warm_request_status"
 
 
-def test_handler_always_answers_unknowable_no_resident_engine():
+def test_handler_answers_unknowable_no_resident_engine_when_nothing_knows_the_key():
     result = wrs._warm_request_status({"key": "1234-5678"}, repo_root=None)
     assert result["state"] == "unknowable"
     assert result["reason"] == "no-resident-engine"
@@ -75,10 +82,10 @@ def test_poll_after_timeout_answers_from_store_without_waiting_on_the_op():
 
     from coordinator_core.warm import dispatch_ack, server
 
-    store = dispatch_ack.AckStore(executing_bound=lambda _m: 0.02)
+    store = dispatch_ack.AckStore(executing_bound=lambda _m: 0.02, boot_ns=0)
     key = dispatch_ack.mint_key()
     assert store.admit(key, "ceremony.commit_v2")
-    time.sleep(0.03)
+    time.sleep(0.08)  # overdue window is [0.02, 0.2): bound and 10x bound
     original = server._ack_store
     server._ack_store = store
     try:
@@ -105,7 +112,7 @@ def test_store_poll_dispatch_key_alias_matches_key():
     from coordinator_core.warm import dispatch_ack, server
 
     original = server._ack_store
-    store = dispatch_ack.AckStore()
+    store = dispatch_ack.AckStore(boot_ns=0)
     server._ack_store = store
     try:
         key = dispatch_ack.mint_key()

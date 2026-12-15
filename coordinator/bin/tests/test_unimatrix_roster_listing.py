@@ -5,6 +5,7 @@ entry is a live peer shown once (`rows` is every session entry the listing cover
 duplicate collapse), and `Router.resolve_send_target(name)` in `unimatrix-peer-router.py` answers
 `{"ok": False, "error": <names the target>}` for a name the listing does not show.
 """
+import asyncio
 import importlib.util
 import json
 import os
@@ -273,3 +274,59 @@ def test_listed_row_refuses_a_stampless_mistral_mirror_and_keeps_other_vendors()
     assert ro._contract().origin_unverified({**base, "vendor": "mistral"}) is True
     assert ro._contract().origin_unverified({**base, "vendor": "claude"}) is False
     assert ro._contract().origin_unverified({**base, "vendor": "mistral", "unimatrixFarLiveAt": time.time()}) is False
+
+
+def _codex_router(tmp_path, monkeypatch, rows):
+    """A Router over `rows` whose Codex threads all read as sendable roots with live holders."""
+    pr = load("unimatrix-peer-router.py", "unimatrix_peer_router_em_rows")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(pr, "codex_thread_metadata",
+                        lambda *_: {r["target"]: {"source": "cli", "thread_source": "user"} for r in rows})
+    monkeypatch.setattr(pr._liveness(), "codex_holders_live", lambda peers: {n: True for n in peers})
+    base = tmp_path / "router"
+    for sub in ("sessions", "state", "eps", "locks"):
+        (base / sub).mkdir(parents=True)
+    r = pr.Router(rows, sessions_dir=base / "sessions", state_dir=base / "state", endpoint_dir=base / "eps",
+                  codex_locks_dir=base / "locks", adapters={"codex": None, "agy": None})
+    r.codex_subagent_root = lambda ident: None
+    r.pr = pr
+    return r
+
+
+def _em(name, target):
+    return {"name": name, "vendor": "codex", "target": target, "role": "em"}
+
+
+def _agent(name, target):
+    return {"name": name, "vendor": "codex", "target": target, "role": "agent"}
+
+
+def test_a_role_agent_row_is_absent_from_the_list_and_a_send_to_it_is_refused(tmp_path, monkeypatch) -> None:
+    r = _codex_router(tmp_path, monkeypatch, [_em("em-face", "t1"), _agent("sub-face", "t2")])
+    assert sorted(r.peers) == ["em-face"]
+    assert r.pick_peer("sub-face") is None and r.pick_peer("t2") is None
+    assert r.pick_peer("em-face") == "em-face"
+    refused = asyncio.run(r._dispatch({"op": "send", "to": "sub-face", "as": "cli", "text": "hi"}))
+    assert refused["ok"] is False
+
+
+def test_a_non_em_row_already_in_memory_is_neither_ready_listed_nor_addressable(tmp_path, monkeypatch) -> None:
+    r = _codex_router(tmp_path, monkeypatch, [_em("em-face", "t1")])
+    r.peers["sub-face"] = _agent("sub-face", "t2")
+    assert r.peer_readiness() == {"em-face": True}
+    names = [row["name"] for row in r.roster_rows("cli", r.peer_readiness())[1]]
+    assert "em-face" in names and "sub-face" not in names
+    assert r.pick_peer("sub-face") is None and r.pick_peer("t2") is None
+
+
+def test_is_em_row_applies_the_legacy_rule_to_a_role_less_row(tmp_path, monkeypatch) -> None:
+    r = _codex_router(tmp_path, monkeypatch, [])
+    legacy = {"name": "old", "vendor": "codex", "target": "t9"}
+    assert r.pr._is_em_row(_em("a", "t1")) and not r.pr._is_em_row(_agent("b", "t2"))
+    assert not r.pr._is_em_row(legacy) and r.pr._is_em_row(legacy, legacy=False)
+    record = tmp_path / "home" / "host-sessions" / "codex"
+    record.mkdir(parents=True)
+    (record / "t9.json").write_text(json.dumps({"role": "em"}), encoding="utf-8")
+    assert r.pr._is_em_row(legacy)
+    (record / "t9.json").write_text(json.dumps({"role": "em", "agent_id": "a1"}), encoding="utf-8")
+    assert not r.pr._is_em_row(legacy)

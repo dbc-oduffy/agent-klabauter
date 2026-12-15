@@ -53,7 +53,9 @@ def test_matching_accepted_ruling_is_quoted_with_id_turn_and_closer(tmp_path, mo
     _start(root)
     view = _view(root)
     assert rl.RULINGS_HEADING in view
-    assert '- rl-live (pm_turn: s.yaml R1): "Private repo: no licence gate."' in view
+    assert f"1 accepted rulings overlap this run: {rl.RULINGS_QUERY}" in view
+    assert "rl-live" not in view
+    assert "Private repo: no licence gate." not in view
     assert view.rstrip().endswith(rl.RULINGS_CLOSER)
 
 
@@ -78,7 +80,7 @@ def test_register_source_text_also_supplies_tokens(tmp_path, monkeypatch) -> Non
     _start(root)
     assert rl.RULINGS_HEADING not in _view(root)
     rl.revise(root, RUN, verbatim="also handle unicorns")
-    assert "rl-live" in _view(root)
+    assert rl.RULINGS_HEADING in _view(root)
 
 
 def test_unreadable_ruling_file_is_shown_not_rendered_as_no_rulings(tmp_path, monkeypatch) -> None:
@@ -87,7 +89,7 @@ def test_unreadable_ruling_file_is_shown_not_rendered_as_no_rulings(tmp_path, mo
     (root / store.register_dir(root).relative_to(root) / "rl-broken.yaml").write_text(": : [\n", encoding="utf-8")
     _start(root)
     view = _view(root)
-    assert "rl-live" in view
+    assert rl.RULINGS_QUERY in view
     assert rl.RULINGS_UNREADABLE in view
 
 

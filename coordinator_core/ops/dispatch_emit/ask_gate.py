@@ -142,6 +142,7 @@ _PARAMS = (
     Field("sizing_path", "nonempty_str", required=True),
     Field("writes", "str_list"),
     Field("declared_writes", "str_list"),
+    Field("coordination_only", "bool"),
     Field("baton", "nonempty_str"),
     Field("record", "dict"),
     Field("run_id", "nonempty_str"),
@@ -2218,9 +2219,28 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                 except ValueError as exc:
                     return _refuse(str(exc)).to_json()
             if root is not None:
+                sizing_rel = params.get("sizing_path")
+                if params.get("run_id") and params.get("record") is None and isinstance(sizing_rel, str):
+                    try:
+                        sizing = load_sizing(main_worktree_root(Path(root)), sizing_rel)
+                    except (SizingFireRefused, OSError, ValueError):
+                        sizing = {}
+                    coordination_route = _coordination_route(params, sizing)
+                    if coordination_route:
+                        staged_refusal = _staged_body_refusal(params, Path(root))
+                        if staged_refusal is not None:
+                            staged_refusal["halt"]["route"] = coordination_route
+                            return staged_refusal
+                        reply = _gate_body(params, root)
+                        if reply.get("halt"):
+                            reply["halt"].setdefault("route", coordination_route)
+                        return _close_gate_leg(params, reply, root)
                 held = _peer_merge_held_reply(params, Path(root))
                 if held is not None:
                     return held
+                staged_refusal = _staged_body_refusal(params, Path(root))
+                if staged_refusal is not None:
+                    return staged_refusal
                 drained = _drain_one_deferred_halt(Path(root), Path(repo_root), _main_root(repo_root))
             else:
                 drained = {}
@@ -2240,6 +2260,72 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             ),
         )
         return verdict.to_json()
+
+
+#: Sizing `delivery_route` values whose delivery is a peer message or handoff receipt, writing nothing to the branch.
+COORDINATION_ROUTES = frozenset({"coordination", "peer-handoff", "message"})
+
+
+def _coordination_route(params: dict, sizing: dict) -> Optional[str]:
+    """Name the no-write delivery route independently of the guessed write footprint."""
+    route = sizing.get("delivery_route")
+    if isinstance(route, str) and route.strip():
+        route = route.strip().lower()
+        return route if route in COORDINATION_ROUTES else None
+    return "coordination" if params.get("coordination_only") is True else None
+
+
+def _coordination_gate(root: Path, params: dict, sizing: Optional[dict], route: str) -> dict:
+    """Check a message or handoff sizing before plan and write admission."""
+    from coordinator_core.ops.dispatch_emit.sizing_fire import _FIREABLE_STATUS
+
+    if sizing is None:
+        return _refuse(f"sizing could not be read: {params['sizing_path']}", route=route).to_json()
+    if sizing.get("status") not in _FIREABLE_STATUS:
+        return _refuse(f"sizing status must be sized or routed (found {sizing.get('status')!r})", route=route).to_json()
+    if params.get("require_live_token"):
+        from coordinator_core.ops.dispatch_emit import run_token
+
+        if not run_token.is_live(root, params["run_id"]):
+            return _refuse(f"run token is spent or gone: {fire_command(params['sizing_path'])}", route=route).to_json()
+    try:
+        arm = resolve_arm(sizing)
+    except SizingFireRefused as exc:
+        return _refuse("; ".join(exc.fields), route=route).to_json()
+    return {
+        **GateVerdict(arm=arm, halt=None).to_json(),
+        "sizing_path": params["sizing_path"], "delivery_route": route,
+    }
+
+
+def _staged_body_refusal(params: dict, root: Path) -> Optional[dict]:
+    """The `refusal` reply naming a staged body of the run that is missing or changed against its manifest, else None.
+
+    A run whose record dir holds no `prompts/manifest.json` (every route but a halt-resume) is not checked.
+    A hash pass over the manifest only: no git, no spawn."""
+    from coordinator_core.ops.dispatch_emit import ask_staged_prompts
+
+    run_id = params.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        return None
+    record = record_dir(root, run_id)
+    verify = getattr(ask_staged_prompts, "verify", None)
+    if verify is None:
+        manifest = record / ask_staged_prompts.PROMPTS_DIR / "manifest.json"
+        try:
+            manifest.stat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            reason = f"could not read the staged prompt manifest: {exc}"
+        else:
+            reason = "the staged prompt manifest requires a verifier"
+        return _halt(HALT_REFUSAL, reason, staged_body=manifest.name).to_json()
+    try:
+        verify(record)
+    except ask_staged_prompts.StagedBodyRefused as exc:
+        return _halt(HALT_REFUSAL, str(exc), staged_body=exc.name, staged_body_kind=exc.kind).to_json()
+    return None
 
 
 def _peer_merge_held_reply(params: dict, root: Path) -> Optional[dict]:
@@ -2288,6 +2374,22 @@ def _stored_root(stored: dict, key: str, fallback: Path) -> Path:
     return fallback
 
 
+def _has_deferral_record(root: Path, pmh) -> bool:
+    """True when any run dir under `root` holds a deferral file; a stat per dir, never a JSON read.
+
+    The warm gate drains on every call, so the common no-deferral case must not open and parse one file per
+    run dir. An unreadable record dir counts as present, leaving the full read to decide.
+    """
+    base = Path(root) / pmh.RECORD_DIR_ROOT
+    try:
+        with os.scandir(base) as entries:
+            return any(os.path.exists(os.path.join(e.path, pmh.DEFERRAL_NAME)) for e in entries)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+
+
 def _drain_one_deferred_halt(root: Path, repo_root: Path, main_root: Optional[Path] = None) -> dict:
     """Land at most one deferred halt commit; the reply keys to attach to the gate reply (empty when none).
 
@@ -2301,6 +2403,8 @@ def _drain_one_deferred_halt(root: Path, repo_root: Path, main_root: Optional[Pa
     from coordinator_core.ops.dispatch_emit import peer_merge_hold as pmh
 
     roots = [root] + ([main_root] if main_root is not None and main_root != root else [])
+    if not any(_has_deferral_record(r, pmh) for r in roots):
+        return {}
     pending = pmh.pending_deferral_sites(roots)
     if not pending:
         return {}
@@ -2369,7 +2473,7 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
             out["route"] = sizing["route"]
     except (SizingFireRefused, KeyError, TypeError):
         pass
-    if out.get("halt") is not None:
+    if out.get("halt") is not None or out.get("delivery_route"):
         return out
     if params.get("stage_act"):
         if "manifest_handle" in out:
@@ -2417,16 +2521,23 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
         from coordinator_core.ops.workflow_fire.authority import own_run_chain_emit_delegation
         from coordinator_core.session.caller_env import effective_caller_env
 
-        own_run = own_run_chain_emit_delegation(params.get("run_id"), repo_root, effective_caller_env())[0]
-        try:
-            reply = _dispatch_emit(
-                {k: v for k, v in emit_params.items() if v is not None}, repo_root, _own_run_chain_verified=own_run)
-        except Exception as exc:  # noqa: BLE001 -- the leg reports the emit's failure as its reply
-            reply = {"error": f"{type(exc).__name__}: {exc}"}
-        out["chain_emit"] = (
-            {"error": str(reply["error"])} if reply.get("error")
-            else {k: reply[k] for k in ("path", "run_id") if k in reply}
-        )
+        from coordinator_core.session.engine_fire_caller import engine_fire_refused_message, explicit_worker_marker_text
+
+        caller_env = effective_caller_env()
+        own_run, own_run_reason = own_run_chain_emit_delegation(params.get("run_id"), repo_root, caller_env)
+        marker = None if own_run else explicit_worker_marker_text(caller_env)
+        if marker is not None:
+            reply = {"error": engine_fire_refused_message("dispatch.emit", marker)}
+        else:
+            try:
+                reply = _dispatch_emit(
+                    {k: v for k, v in emit_params.items() if v is not None}, repo_root, _own_run_chain_verified=own_run)
+            except Exception as exc:  # noqa: BLE001 -- the leg reports the emit's failure as its reply
+                reply = {"error": f"{type(exc).__name__}: {exc}"}
+        if reply.get("error"):
+            out["chain_emit"] = {"error": str(reply["error"]) + ("" if own_run else f" [own-run delegation: {own_run_reason}]")}
+        else:
+            out["chain_emit"] = {k: reply[k] for k in ("path", "run_id") if k in reply}
     return out
 
 
@@ -2448,7 +2559,23 @@ def _queue_index_refresh(root: Path) -> None:
         pass
 
 
+_LAND_REF_FLAG: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("ask_gate_land_ref_flag", default=None)
+
+
 def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """`_gate_body_core`, plus `land_ref` (the diverged verdict and remedy) on a reply whose gate saw a diverged land ref."""
+    token = _LAND_REF_FLAG.set(None)
+    try:
+        reply = _gate_body_core(params, repo_root)
+        flag = _LAND_REF_FLAG.get()
+    finally:
+        _LAND_REF_FLAG.reset(token)
+    if flag is not None and isinstance(reply, dict) and "error" not in reply:
+        reply = {**reply, "land_ref": flag}
+    return reply
+
+
+def _gate_body_core(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.ask_gate": params `sizing_path` (str, required), `writes` (list[str]), `baton` (str),
     `record` (object: kind exit_criterion, apm_ruling, ruling_ref, statement?; or kind xl_exit, xl_exit,
     em_rationale, ruling_ref; or kind
@@ -2503,18 +2630,21 @@ def _gate_body(params: dict, repo_root: Optional[Path] = None) -> dict:
             return stopped.to_json()
         from coordinator_core.ops.dispatch_emit import upstream_behind
 
-        no_writes = not [w for w in [*writes, *(params.get("declared_writes") or [])] if isinstance(w, str) and w.strip()]
-        diverged_deferred = False
-        if no_writes:
-            from coordinator_core.ops.dispatch_emit.requirements_ledger import run_dir as _halted_run_dir
-
-            # A halted no-write run leaves a diverged land ref to the effected close.
-            if (_halted_run_dir(root, params["run_id"]) / "halted.json").is_file():
-                diverged_deferred = upstream_behind.check(root, mutate=False).state == upstream_behind.DIVERGED
-        if not diverged_deferred:
-            behind = upstream_behind.check(root)
-            if behind.refusal is not None:
-                return _refuse(behind.refusal).to_json()
+        try:
+            sizing = load_sizing(root, sizing_rel)
+        except (SizingFireRefused, OSError, ValueError):
+            sizing = None
+        coordination_route = _coordination_route(params, sizing or {}) if record is None else None
+        if coordination_route:
+            return _coordination_gate(root, params, sizing, coordination_route)
+        behind = upstream_behind.check(root)
+        if behind.state == upstream_behind.DIVERGED:
+            _LAND_REF_FLAG.set({
+                "state": behind.state, "ahead": behind.ahead, "behind": behind.behind,
+                "upstream": behind.upstream, "verdict": behind.refusal, "remedy": behind.remedy,
+            })
+        elif behind.refusal is not None:
+            return _refuse(behind.refusal).to_json()
     declared = [w for w in params.get("declared_writes") or [] if isinstance(w, str) and w.strip()]
     unresolved = [
         w for w in unresolved_writes(root, [*writes, *declared])

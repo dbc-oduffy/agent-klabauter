@@ -114,7 +114,7 @@ mints-5393ec7d7f83.yaml.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 import yaml
 
@@ -128,6 +128,7 @@ from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
 from coordinator_core.ops import requirement_register
 from coordinator_core.ops._path_guard import contained_path
 from coordinator_core.ops.fleet._common import main_worktree_root
+from coordinator_core.provenance import gate as provenance_gate
 
 # Vendored sizing-object schema path — own local copy per this package's
 # established per-module convention (see e.g. deliverable_cascade._SIZING_SCHEMA_PATH,
@@ -155,6 +156,16 @@ def _validate_sizing_fm(fm_text: str) -> list:
 
 def _err(msg: str) -> dict:
     return {"exit_code": 1, "applied": False, "error": msg}
+
+
+def _delivered_shas(register: object) -> list[str]:
+    """Commit shas the register's rows record as delivering them (`met_by` entries `<plan>@<sha>`)."""
+    shas: list[str] = []
+    for row in getattr(register, "rows", None) or []:
+        for ref in (row.get(requirement_register.ROW_MET_BY) or []) if isinstance(row, dict) else []:
+            if isinstance(ref, str) and "@" in ref:
+                shas.append(ref.rsplit("@", 1)[1].strip())
+    return shas
 
 
 @register_op("sizing.ship")
@@ -208,7 +219,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if not p.is_file():
         return _err(f"sizing-object not found on disk: {sizing_path_raw}")
 
-    _state = {"applied": False, "prior_status": None}
+    _state: dict[str, Any] = {"applied": False, "prior_status": None, "provenance_note": ""}
 
     def mutate(old_text: str) -> str:
         current_status = read_fm_field_unquoted(old_text, "status")
@@ -237,6 +248,16 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
                 " (rejudge stamps every row the verdict judges met, claimed or not; a row it does not"
                 " judge met stays owed)"
             )
+
+        delivered = _delivered_shas(register)
+        provenance = provenance_gate.refusal_for_shas(worktree, delivered) if delivered else provenance_gate.GateOutcome()
+        if provenance.refusal:
+            raise MutateAbort(
+                f"refusing to ship {p}: a delivered derived artifact does not reproduce from "
+                f"durable inputs: {provenance.refusal} | run provenance.verify, commit the receipt, then ship"
+            )
+        if provenance.note and not provenance.inert:
+            _state["provenance_note"] = provenance.note
 
         route = read_fm_field_unquoted(old_text, "route")
         if route in _CASCADE_ONLY_ROUTES:
@@ -272,12 +293,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _err(str(exc.args[0]) if exc.args else "ship: mutation aborted")
 
     if _state["applied"]:
+        note = f" | provenance check allowed: {_state['provenance_note']}" if _state["provenance_note"] else ""
         return {
             "exit_code": 0,
             "applied": True,
             "message": (
                 f"shipped {sizing_path_raw} "
-                f"(status: {_state['prior_status']} -> shipped)"
+                f"(status: {_state['prior_status']} -> shipped){note}"
             ),
         }
     return {

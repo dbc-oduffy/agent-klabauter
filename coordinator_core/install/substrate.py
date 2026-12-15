@@ -101,6 +101,7 @@ from coordinator_core.install._shared import (
     RequireHomeError,
     atomic_write_bytes,
     env_overlay,
+    ml_replace_registry,
     require_home,
 )
 from coordinator_core.install import resolution_journal
@@ -2873,7 +2874,7 @@ def _run_hardware_audit(check_only: bool) -> None:
         print("[setup] WARNING: hardware audit failed — re-run install or set hardware.* keys manually", file=sys.stderr)
 
 
-def _register_hardware_concern(registry_live: Path) -> None:
+def _register_hardware_concern(registry_live: Path, plugin_root: "str | None" = None) -> None:
     """Idempotent migration: ensure 'hardware' is registered in registry.toml's
     concerns array (inline or multiline form), preserving pre-existing
     entries. Pure-Python port of the bash inline-tomllib snippet (Step 3g) —
@@ -2888,68 +2889,77 @@ def _register_hardware_concern(registry_live: Path) -> None:
         )
         return
 
-    content = registry_live.read_text(encoding="utf-8")
+    def _migrate(content: str) -> "str | None":
+        """The registry text with 'hardware' in concerns, or None when nothing should be written."""
+        try:
+            data = tomllib.loads(content)
+        except Exception:
+            return None  # malformed — don't touch it
 
-    try:
-        data = tomllib.loads(content)
-    except Exception:
-        return  # malformed — don't touch it
+        concerns = data.get("concerns")
+        if not isinstance(concerns, list):
+            return None
+        if "hardware" in concerns:
+            return None
 
-    concerns = data.get("concerns")
-    if not isinstance(concerns, list):
-        return
-    if "hardware" in concerns:
-        return
-
-    inline_pat = re.compile(r"^(concerns\s*=\s*\[)([^\]]*?)(\])", re.MULTILINE | re.DOTALL)
-    m = inline_pat.search(content)
-    if m:
-        inner = m.group(2)
-        if "\n" in inner:
-            lines = inner.rstrip().split("\n")
-            last_line = lines[-1] if lines else ""
-            indent = len(last_line) - len(last_line.lstrip())
-            indent_str = " " * indent if indent else "  "
-            insert = indent_str + '"hardware",\n'
-            new_content = content[: m.end(2)] + insert + content[m.end(2):]
+        inline_pat = re.compile(r"^(concerns\s*=\s*\[)([^\]]*?)(\])", re.MULTILINE | re.DOTALL)
+        m = inline_pat.search(content)
+        if m:
+            inner = m.group(2)
+            if "\n" in inner:
+                lines = inner.rstrip().split("\n")
+                last_line = lines[-1] if lines else ""
+                indent = len(last_line) - len(last_line.lstrip())
+                indent_str = " " * indent if indent else "  "
+                insert = indent_str + '"hardware",\n'
+                new_content = content[: m.end(2)] + insert + content[m.end(2):]
+            else:
+                inner_stripped = inner.strip()
+                new_inner = (inner_stripped + ', "hardware"') if inner_stripped else '"hardware"'
+                new_content = content[: m.start(2)] + new_inner + content[m.end(2):]
         else:
-            inner_stripped = inner.strip()
-            new_inner = (inner_stripped + ', "hardware"') if inner_stripped else '"hardware"'
-            new_content = content[: m.start(2)] + new_inner + content[m.end(2):]
-    else:
-        section_pat = re.compile(r"^\[", re.MULTILINE)
-        sm = section_pat.search(content)
-        insert_line = 'concerns = ["hardware"]\n'
-        if sm:
-            new_content = content[: sm.start()] + insert_line + "\n" + content[sm.start():]
-        else:
-            new_content = content.rstrip("\n") + "\n" + insert_line
+            section_pat = re.compile(r"^\[", re.MULTILINE)
+            sm = section_pat.search(content)
+            insert_line = 'concerns = ["hardware"]\n'
+            if sm:
+                new_content = content[: sm.start()] + insert_line + "\n" + content[sm.start():]
+            else:
+                new_content = content.rstrip("\n") + "\n" + insert_line
+
+        try:
+            parsed = tomllib.loads(new_content)
+            new_concerns = parsed.get("concerns", [])
+            if "hardware" not in new_concerns:
+                raise ValueError("hardware not present after migration")
+            orig_concerns = tomllib.loads(content).get("concerns", [])
+            for c in orig_concerns:
+                if c not in new_concerns:
+                    print(
+                        f'[setup] ERROR: concern "{c}" was lost during migration — aborting write',
+                        file=sys.stderr,
+                    )
+                    return None
+        except Exception as exc:
+            print(f"[setup] WARNING: could not update {registry_live}: {exc}", file=sys.stderr)
+            return None
+
+        return new_content
 
     try:
-        parsed = tomllib.loads(new_content)
-        new_concerns = parsed.get("concerns", [])
-        if "hardware" not in new_concerns:
-            raise ValueError("hardware not present after migration")
-        orig_concerns = tomllib.loads(content).get("concerns", [])
-        for c in orig_concerns:
-            if c not in new_concerns:
-                print(
-                    f'[setup] ERROR: concern "{c}" was lost during migration — aborting write',
-                    file=sys.stderr,
-                )
-                return
-    except Exception as exc:
-        print(f"[setup] WARNING: could not update {registry_live}: {exc}", file=sys.stderr)
-        return
-
-    tmp = registry_live.with_suffix(registry_live.suffix + f".tmp.{os.getpid()}")
-    try:
-        tmp.write_text(new_content, encoding="utf-8", newline="\n")
-        os.replace(tmp, registry_live)
+        initial = registry_live.read_text(encoding="utf-8")
     except OSError as exc:
-        if tmp.exists():
-            tmp.unlink()
         print(f"[setup] WARNING: could not update {registry_live}: {exc}", file=sys.stderr)
+        return
+    if _migrate(initial) is None:
+        return
+    ok, reason = ml_replace_registry(
+        lambda old_text: _migrate(old_text) or old_text,
+        global_=True,
+        registry_dir=str(registry_live.parent),
+        plugin_root=plugin_root,
+    )
+    if not ok:
+        print(f"[setup] WARNING: could not update {registry_live}: {reason}", file=sys.stderr)
         return
 
     print("[machine-local] registered hardware concern in registry.toml")
@@ -3289,6 +3299,34 @@ def resolve_hook_python_bin() -> str:
         return ""
 
 
+def _seed_live_registry(ml_dst: Path, ml_templates: Path, plugin_root: Path) -> None:
+    """Seed the live registry.toml from its example on first install, through ml_replace_registry."""
+    if (ml_dst / _ML_REGISTRY_TOML_NAME).is_file():
+        return
+    _registry_example = ml_templates / f"{_ML_REGISTRY_TOML_NAME}.example"
+    if not _registry_example.is_file():
+        print(f"[machine-local] NOTICE: {_registry_example} absent — live registry.toml not seeded")
+        return
+    _seed_text = _registry_example.read_bytes().decode("utf-8")
+    _seeded, _seed_reason = ml_replace_registry(
+        lambda old_text: old_text or _seed_text,
+        global_=True,
+        registry_dir=str(ml_dst),
+        plugin_root=str(plugin_root),
+    )
+    if _seeded:
+        print("[machine-local] seeded live registry.toml from example")
+    else:
+        print(f"[machine-local] WARNING: live registry.toml not seeded: {_seed_reason}", file=sys.stderr)
+
+
+def _register_hardware_concern_if_seeded(ml_dst: Path, plugin_root: Path) -> None:
+    """Register the hardware concern when the live registry.toml exists."""
+    registry_live = ml_dst / _ML_REGISTRY_TOML_NAME
+    if registry_live.is_file():
+        _register_hardware_concern(registry_live, str(plugin_root))
+
+
 def run(setup_only: bool = False, check_only: bool = False) -> int:
     """Entry point mirroring the full bash script body. Returns a process
     exit code (0 success, 1 FATAL)."""
@@ -3473,13 +3511,8 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
             print(f"[machine-local] NOTICE: {_unreal_example} absent — unreal.toml baseline not seeded")
 
     # --- Step 2c: seed live registry.toml on first install ---
-    if not check_only and not (ml_dst / _ML_REGISTRY_TOML_NAME).is_file():
-        _registry_example = ml_templates / f"{_ML_REGISTRY_TOML_NAME}.example"
-        if _registry_example.is_file():
-            shutil.copyfile(_registry_example, ml_dst / _ML_REGISTRY_TOML_NAME)
-            print("[machine-local] seeded live registry.toml from example")
-        else:
-            print(f"[machine-local] NOTICE: {_registry_example} absent — live registry.toml not seeded")
+    if not check_only:
+        _seed_live_registry(ml_dst, ml_templates, plugin_root)
 
     # --- Step 3a: python3.cmd baked-interpreter rendering ---
     python3_cmd_resolved_bin, _python3_cmd_bake_reason = _resolve_baked_python_bin_detail()
@@ -3510,9 +3543,8 @@ def run(setup_only: bool = False, check_only: bool = False) -> int:
             print("[machine-local] installed hardware.toml baseline (schema-only; values written by detect-hardware.sh)")
 
         # --- Step 3g: register hardware concern ---
-        registry_live = ml_dst / _ML_REGISTRY_TOML_NAME
-        if not check_only and registry_live.is_file():
-            _register_hardware_concern(registry_live)
+        if not check_only:
+            _register_hardware_concern_if_seeded(ml_dst, plugin_root)
 
         # --- Step 3h: hardware audit ---
         _run_hardware_audit(check_only)

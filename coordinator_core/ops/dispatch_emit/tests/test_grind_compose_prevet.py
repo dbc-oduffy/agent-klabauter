@@ -346,3 +346,19 @@ def test_no_applied_lesson_becomes_a_discard_candidate_even_on_a_sloppy_reply(tm
         got = _run_leg(ids, "async (ids) => (" + json.dumps(reply) + ")", "async (p) => ({})")
         assert got["calls"]["close"] == [], case
         assert all(r["node"] is None and not r["done"] for r in got["rows"].values()), case
+
+
+def test_prevet_prompt_carries_the_builder_search_rule():
+    from coordinator_core.ops.dispatch_emit import semantic_search_prevet as ssp
+
+    assert ssp.PREVET_SEARCH_RULE in gc.PREVET_DECISION_RULES[2]
+    script = _prevet_compose().script if hasattr(_prevet_compose(), "script") else str(_prevet_compose())
+    assert "never repo beside bands" in script
+    assert "never escalate" in script
+
+
+def test_prevet_rule_still_refuses_repo_with_bands():
+    from coordinator_core.ops.dispatch_emit import semantic_search_prevet as ssp
+
+    args = ssp.build_args(("code",), "q", ["code"], repo="r")
+    assert "repo" not in args and args["bands"] == ["code"]

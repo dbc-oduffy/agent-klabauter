@@ -248,14 +248,16 @@ def grok_stage(tmp_path, monkeypatch):
     return run, seen
 
 
-def test_sizing_scout_argv_grants_bash_never_a_blanket_bypass(tmp_path):
+def test_sizing_scout_argv_grants_bash_never_a_forbidden_bypass_flag(tmp_path):
     from coordinator_core.codex_runner import workflow
 
     argv = workflow._family_argv("grok", tmp_path, "coordinator:sizing-scout")
     granted = [argv[i + 1] for i, flag in enumerate(argv) if flag == "--allow"]
     assert granted == ["Bash"]
     assert not set(grok.FORBIDDEN_FLAGS) & set(argv)
-    relay = workflow._family_argv("grok", tmp_path, "coordinator:op-relay")
+    assert "--always-approve" not in grok.FORBIDDEN_FLAGS and "--always-approve" in grok.REVIEW_LANE_FORBIDDEN_FLAGS
+    relay =workflow._family_argv("grok", tmp_path, "coordinator:op-relay")
+    assert relay[relay.index("--permission-mode") + 1] == "bypassPermissions"
     # POSIX invoke-only children get the absolute launcher rule (the prompt rewrite expands
     # ${COORDINATOR_SETTINGS_HOME:-...}/bin/<cli>) and the bare-name rule (engine-written prompt files).
     launcher = (workflow.settings_home() / "bin" / "coordinator-invoke").as_posix()

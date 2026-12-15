@@ -10,7 +10,7 @@ raw ask's sizing exists -- into rows. Once bound, `workflow.revise` appends its 
 the register. A row's `anchor` carries its origin (`pm_verbatims`, `ask`, `revision@<UTC>`); row
 order is arrival order. `requirements.md` beside run.json is the view every stage prompt reads,
 rewritten on each write. Register writes go through `locked_rmw` and the sizing schema. File I/O
-only: no git, no subprocess, so the op holds the 500ms bar.
+only: no git, no subprocess, so the op holds the 500ms bar (a hunk-scoped `add_writes` entry reads one `git diff`).
 
 `judge` is the one pass rule. The run's final checker applies it in its prompt and
 `dispatch.land_run` re-applies it against the live register, so a revision that lands after
@@ -150,8 +150,10 @@ _PARAMS = (
     Field("out_of_scope", "str_list"),
     Field("withhold_paths", "list"),
     Field("accept_partial", "list"),
+    Field("park_rows", "list"),
     Field("add_paths", "list"),
     Field("add_writes", "list"),
+    Field("widen_row", "list"),
     Field("widened", "list"),
     Field("unwiden", "list"),
     Field("credit_chunks", "list"),
@@ -269,7 +271,45 @@ def _run_is_minted(root: Path, run_id: str) -> bool:
             return True
     except LedgerRefused:
         pass
+    if _halted_record_witness(root, run_id) or _emit_receipt_witness(root, run_id):
+        return True
     return _parent_lists_run(root, run_id)
+
+
+def _emit_receipt_witness(root: Path, run_id: str) -> bool:
+    """True when the run's record directory holds an emission receipt (`*.workflow.mjs.emitted.json`) whose
+    `session_id` is the calling session: a `--only-incomplete` emit mints no token, spill or parent record,
+    and only its emitting owner may revise it. An unidentified caller or a foreign receipt is not a witness."""
+    from coordinator_core.group_em import read_pass
+
+    caller = read_pass.caller_session_id()
+    if not caller:
+        return False
+    try:
+        base = run_dir(root, run_id)
+        receipts = sorted(base.glob("*.workflow.mjs.emitted.json"))
+    except (LedgerRefused, OSError):
+        return False
+    for path in receipts:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict) and data.get("session_id") == caller and isinstance(data.get("sha256"), str):
+            return True
+    return False
+
+
+def _halted_record_witness(root: Path, run_id: str) -> bool:
+    """True when the run's own record directory holds an engine-written `halted.json` (an over-cap halt
+    leaves no token, spill or parent record)."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    try:
+        marker = halted_run.read_strict(run_dir(root, run_id))
+    except (LedgerRefused, ValueError):
+        return False
+    return bool(marker) and marker.get("status") == halted_run.STATUS_HALTED
 
 
 def _blitz_run_paths(root: Path, run_id: str) -> tuple[Optional[Path], Optional[str]]:
@@ -779,41 +819,58 @@ def _refuse_additions(
             outcome["widened"] = outcome.get("widened", 0) + recorded
 
 
-def _admit_add_writes(root: Path, run_id: str, run: Optional[Mapping], add_writes: Sequence) -> tuple[list, str]:
-    """`(entries, witness)` for an `add_writes` call: every `{chunk, path, reason}` valid, a chunk of the
-    run's plan spine, no path owned by another live run, and a resolvable witness session. Writes nothing;
+def _admit_add_writes(
+    root: Path, run_id: str, run: Optional[Mapping], add_writes: Sequence, verb: str = "add_writes",
+) -> tuple[list, str]:
+    """`(entries, witness)` for an `add_writes` or `widen_row` call (`verb`): every `{chunk, path, reason}`
+    valid, a chunk of the run's plan spine, no path owned by another live run, and a resolvable witness
+    session; `widen_row` also refuses a row whose disposition is not open or coded. Writes nothing;
     raises LedgerRefused on the first failed check."""
     from coordinator_core.ops.dispatch_emit import run_add_writes
 
     try:
-        entries = run_add_writes.validate(add_writes)
+        entries = run_add_writes.validate(add_writes, verb=verb)
     except ValueError as exc:
         raise LedgerRefused(str(exc)) from exc
     if run is None:
-        raise LedgerRefused("add_writes needs an emitted run: a held or pipeline run has no footprint rows to widen")
+        raise LedgerRefused(f"{verb} needs an emitted run: a held or pipeline run has no footprint rows to widen")
     witness = run_add_writes.witness(root)
     if witness is None:
-        raise LedgerRefused("add_writes needs a witness: no resolvable EM session")
+        raise LedgerRefused(f"{verb} needs a witness: no resolvable EM session")
     foreign = run_add_writes.foreign_owned(root, run_id, [e["path"] for e in entries])
     if foreign:
         raise LedgerRefused(
-            "add_writes refused: " + "; ".join(f"{p} is owned by live run {r}" for p, r in foreign.items())
+            f"{verb} refused: " + "; ".join(f"{p} is owned by live run {r}" for p, r in foreign.items())
         )
+    try:
+        entries = run_add_writes.resolve_scope(root, entries)
+    except ValueError as exc:
+        raise LedgerRefused(str(exc)) from exc
     sizing_rel = run.get("sizing_rel") if isinstance(run.get("sizing_rel"), str) else None
-    spine = {r.get("id") for r in _plan_rows(root, sizing_rel) if isinstance(r, dict)}
-    unknown = sorted({e["chunk"] for e in entries if e["chunk"] not in spine})
+    rows = {r.get("id"): r for r in _plan_rows(root, sizing_rel) if isinstance(r, dict)}
+    unknown = sorted({e["chunk"] for e in entries if e["chunk"] not in rows})
     if unknown:
-        raise LedgerRefused(f"add_writes chunk {', '.join(unknown)} is not a row of the run's plan spine")
+        raise LedgerRefused(f"{verb} chunk {', '.join(unknown)} is not a row of the run's plan spine")
+    if verb == "widen_row":
+        closed = sorted({
+            e["chunk"] for e in entries if str(rows[e["chunk"]].get("disposition") or "open") not in ("open", "coded")
+        })
+        if closed:
+            raise LedgerRefused(
+                f"widen_row refused: row {', '.join(closed)} is closed (disposition not open or coded); "
+                "a closed row is never redispatched, so a prospective widen could never be made"
+            )
     wanted: dict[str, list[str]] = {}
     for e in entries:
         wanted.setdefault(e["chunk"], []).append(e["path"])
     stamp = _stamp_for_rows(root, run, wanted)
     if stamp is None or stamp[2]:
         bad = sorted(wanted) if stamp is None else stamp[2]
+        tail = "" if verb == "widen_row" else "; add_writes never dispatches new work, use add_paths for that"
         raise LedgerRefused(
-            "add_writes refused: the plan cannot stamp the writes of chunk "
+            f"{verb} refused: the plan cannot stamp the writes of chunk "
             + ", ".join(bad)
-            + " (" + "; ".join(p for c in bad for p in wanted[c]) + "); add_writes never dispatches new work, use add_paths for that"
+            + " (" + "; ".join(p for c in bad for p in wanted[c]) + ")" + tail
         )
     return entries, witness
 
@@ -2627,6 +2684,17 @@ def _same_session(ask_stage: Mapping, warp_stage: Optional[Mapping]) -> bool:
     return isinstance(a, str) and bool(a) and a == w
 
 
+def _park_reevaluation(root: Path, run_id: str) -> dict:
+    """`{park_reevaluation: [...]}`: `run_id`'s parked stage_wait waiters re-evaluated after a withhold shrank its
+    write set; a failure yields `park_reevaluation_error` and an empty list, never a refusal."""
+    try:
+        from coordinator_core.ops.dispatch_emit import stage_wait
+
+        return {"park_reevaluation": stage_wait.release_on_holder_release(Path(root), run_id)}
+    except Exception as exc:  # noqa: BLE001 -- the withhold stands; the waiters stay parked
+        return {"park_reevaluation": [], "park_reevaluation_error": f"{type(exc).__name__}: {exc}"}
+
+
 def revise(
     repo_root: Path, run_id: str, *, verbatim: Optional[str] = None, all_of_pm_ask: Optional[bool] = None,
     out_of_scope: Sequence[str] = (), note: Optional[str] = None, sender: Optional[str] = None,
@@ -2636,7 +2704,8 @@ def revise(
     widened: Sequence = (), accept_partial: Sequence = (), ledger_verdict: Optional[dict] = None,
     base_ref: Optional[str] = None, order_rows: Optional[Sequence] = None,
     origin: Optional[str] = None, turn: Optional[Mapping] = None, unwiden: Sequence = (),
-    exit_criterion: Optional[str] = None, add_writes: Sequence = (),
+    exit_criterion: Optional[str] = None, add_writes: Sequence = (), park_rows: Sequence = (),
+    widen_row: Sequence = (),
 ) -> tuple[Ledger, Path, Optional[str]]:
     """Append the EM's revision (and/or set the flag) on an emitted run: a register row when the
     run's sizing is bound, else a queued revision `bind` folds in. `origin="pm"` with a cited `turn`
@@ -2666,6 +2735,9 @@ def revise(
     `accept_partial` (`[{chunk, reason}]`, `run_accept_partial.validate` before any write) rules PARTIAL
     chunks good enough to release their dependents on the refire: recorded to the run's
     `accept_partial.jsonl`, same preconditions and effects as `withhold_paths`; a BLOCKED chunk stays held.
+    `park_rows` (`[{row, reason}]`, `run_park_rows.validate` before any write; the reason is required) parks
+    rows out of dispatch: recorded to the run's `parked_rows.jsonl`, same preconditions and effects as
+    `withhold_paths`; the next emit, a refire included, holds each parked row and its dependents out of the waves.
     `credit_chunks` (`[{chunk, evidence}]`, `run_credit.validate` before any write) marks stranded
     chunks complete: recorded to the run's `credit.jsonl`, same preconditions and effects as
     `withhold_paths`; the re-fired terminal commit re-grades the named chunks.
@@ -2729,9 +2801,9 @@ def revise(
             text or out_of_scope or all_of_pm_ask is not None or withhold_paths or credit_chunks or build_only
             or stop_after or retract_note is not None or claim or owned_red or pre_existing or add_paths
             or retract_row is not None or widened or accept_partial or ledger_verdict or base_ref
-            or order_rows is not None or origin is not None or exit_criterion is not None or add_writes
+            or order_rows is not None or origin is not None or exit_criterion is not None or add_writes or park_rows or widen_row
         ):
-            raise LedgerRefused("unwiden combines with note only: add_paths, add_writes and widened write before it can refuse")
+            raise LedgerRefused("unwiden combines with note only: add_paths, add_writes, widen_row and widened write before it can refuse")
     named = [str(i) for i in out_of_scope]
     has_note = isinstance(note, str) and bool(note.strip())
     withheld_entries: list[dict] = []
@@ -2748,6 +2820,14 @@ def revise(
 
         try:
             accept_entries = run_accept_partial.validate(accept_partial)
+        except ValueError as exc:
+            raise LedgerRefused(str(exc)) from exc
+    park_entries: list[dict] = []
+    if park_rows:
+        from coordinator_core.ops.dispatch_emit import run_park_rows
+
+        try:
+            park_entries = run_park_rows.validate(park_rows)
         except ValueError as exc:
             raise LedgerRefused(str(exc)) from exc
     credit_entries: list[dict] = []
@@ -2820,11 +2900,11 @@ def revise(
         not text and all_of_pm_ask is None and not has_note and not withheld_entries and not credit_entries
         and not accept_entries and not red_entries and not pre_entries and not build_only and stop_after is None and retraction is None and not add_paths
         and not widened and row_retraction is None and not ledger_verdict and base_ref is None and order_entries is None
-        and not unwiden_entries and ec_text is None and not add_writes
+        and not unwiden_entries and ec_text is None and not add_writes and not park_entries and not widen_row
     ):
         raise LedgerRefused(
-            "workflow.revise needs a non-empty verbatim, note, all_of_pm_ask, withhold_paths, add_writes, "
-            "accept_partial, credit_chunks, order_rows, retract_note, retract_row, unwiden, build_only, stop_after, base_ref, exit_criterion, ledger_verdict, or a combination"
+            "workflow.revise needs a non-empty verbatim, note, all_of_pm_ask, withhold_paths, add_writes, widen_row, "
+            "accept_partial, park_rows, credit_chunks, order_rows, retract_note, retract_row, unwiden, build_only, stop_after, base_ref, exit_criterion, ledger_verdict, or a combination"
         )
     if named and not text:
         raise LedgerRefused("out_of_scope needs a non-empty verbatim: the ruling carries its words")
@@ -2851,7 +2931,7 @@ def revise(
         named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
         or stop_after or retraction is not None or row_retraction is not None or claim or accept_entries
         or add_paths or widened or ledger_verdict or base_ref or order_entries is not None or unwiden_entries
-        or ec_text is not None or add_writes
+        or ec_text is not None or add_writes or park_entries or widen_row
     )
     if (
         (text or has_note) and str(run_id).startswith("ask-")
@@ -2885,10 +2965,13 @@ def revise(
     admitted, admitted_by = (), None
     if add_writes:
         admitted, admitted_by = _admit_add_writes(root, run_id, run, add_writes)
+    row_widened, row_widened_by = (), None
+    if widen_row:
+        row_widened, row_widened_by = _admit_add_writes(root, run_id, run, widen_row, verb="widen_row")
     pipeline_sizing = _live_pipeline_sizing(root, run_id) if add_paths and run is None else None
     _refuse_additions(
         root, dir_, run_id, run if pipeline_sizing is None else {"sizing_rel": pipeline_sizing},
-        [*add_paths, *({"row": e["chunk"], "path": e["path"]} for e in admitted)], outcome,
+        [*add_paths, *({"row": e["chunk"], "path": e["path"]} for e in (*admitted, *row_widened))], outcome,
         plan_covers_unstaged=pipeline_sizing is not None,
     )
     if admitted:
@@ -2897,9 +2980,15 @@ def revise(
         run_add_writes.record(dir_, list(admitted), admitted_by)
         if outcome is not None:
             outcome["add_writes"] = [{**e, "witness": admitted_by} for e in admitted]
+    if row_widened:
+        from coordinator_core.ops.dispatch_emit import run_add_writes
+
+        run_add_writes.record_widen_row(dir_, list(row_widened), row_widened_by)
+        if outcome is not None:
+            outcome["widen_row"] = [{**e, "witness": row_widened_by} for e in row_widened]
     if widened and run is not None:
         _stamp_widened_rows(root, dir_, run_id, run, widened, outcome)
-    if add_paths or admitted or (widened and run is not None):
+    if add_paths or admitted or row_widened or (widened and run is not None):
         _attribute_widened(root, dir_, run_id, outcome)
     if run is None:
         from coordinator_core.ops.dispatch_emit import pipeline_run
@@ -2926,7 +3015,7 @@ def revise(
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
-                or ec_text is not None
+                or ec_text is not None or park_entries
             ):
                 raise LedgerRefused(
                     f"{run_id!r} is a research pipeline run: it takes only a verbatim or note revision, "
@@ -2976,7 +3065,7 @@ def revise(
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
-                or ec_text is not None
+                or ec_text is not None or park_entries
             ):
                 raise LedgerRefused(
                     f"{run_id!r} is a bug-blitz run: it takes only a verbatim or note revision, "
@@ -3012,7 +3101,7 @@ def revise(
         if (
             named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
             or stop_after or retraction is not None or row_retraction is not None or accept_entries or base_ref
-            or order_entries is not None or ec_text is not None
+            or order_entries is not None or ec_text is not None or park_entries
         ):
             raise LedgerRefused(
                 f"no ledger-bearing run {run_id!r} under {RECORD_DIR_ROOT}: emit it first "
@@ -3174,8 +3263,14 @@ def revise(
         declare_write(dir_ / NOTES_FILE)
     if withheld_entries:
         run_withhold.record(dir_, withheld_entries, _now())
+        if outcome is not None:
+            outcome.update(_park_reevaluation(root, run_id))
     if accept_entries:
         run_accept_partial.record(dir_, accept_entries, _now())
+    if park_entries:
+        from coordinator_core.ops.dispatch_emit import run_park_rows
+
+        run_park_rows.record(dir_, park_entries, _now())
     if credit_entries:
         run_credit.record(dir_, credit_entries, _now())
     if order_entries is not None:
@@ -4368,7 +4463,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     `withhold.jsonl`; needs an emitted run, no sizing, adds no row; replied as `withhold_paths`),
     `accept_partial` (list of `{chunk, reason}`: PARTIAL chunks whose dependents the refire starts,
     recorded to the run's `accept_partial.jsonl`; needs an emitted run, no sizing, adds no row; replied
-    as `accept_partial`),
+    as `accept_partial`), `park_rows` (list of `{row, reason}`: rows the next emit and a refire hold out of
+    dispatch with their dependents, recorded to the run's `parked_rows.jsonl`; same preconditions; replied
+    as `park_rows`),
     `credit_chunks` (list of `{chunk, evidence}`: stranded chunks the EM rules complete, recorded to
     the run's `credit.jsonl` for the re-fired terminal commit to re-grade; needs an emitted run, no
     sizing, adds no row; replied as `credit_chunks`), `order_rows` (list of chunk ids: the rows a refire
@@ -4401,6 +4498,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     resolves as witness or another live run owns the path; the path widens the chunk's row like `add_paths`
     and is recorded in `add_writes.jsonl` for review prep; needs an emitted run; replied as
     `add_writes: [{chunk, path, reason, witness}]`),
+    `widen_row` (list of `{chunk, path, reason}`: widens one existing OPEN or coded plan row's declared
+    writes with a path not yet edited, so that row's resume worker is briefed to make the edit; same
+    witness and live-owner refusals as add_writes, a closed row refuses; stamped onto the row's `writes`,
+    recorded in `widen_row.jsonl` and never in `add_writes.jsonl`; needs an emitted run; replied as
+    `widen_row: [{chunk, path, reason, witness}]`),
     `unwiden` (list of `{row, reason}`: withdraws engine-written `W<n>` footprint rows, each an open row whose
     body starts `Engine-written by workflow.revise on run ` and that no other row depends on, from the
     plan spine and tombstones them in the widen records of this run and its predecessors; any other row
@@ -4493,10 +4595,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             base_ref=params.get("base_ref"), retract_note=params.get("retract_note"), claim=bool(params.get(CLAIM_PARAM)),
             owned_red=params.get("owned_red") or (), pre_existing=params.get("pre_existing") or (), add_paths=params.get("add_paths") or (),
             retract_row=params.get("retract_row"), widened=params.get("widened") or (),
-            accept_partial=params.get("accept_partial") or (), ledger_verdict=params.get("ledger_verdict"),
+            accept_partial=params.get("accept_partial") or (), park_rows=params.get("park_rows") or (),
+            ledger_verdict=params.get("ledger_verdict"),
             order_rows=params.get("order_rows"), origin=params.get("origin"), turn=params.get("turn"),
             unwiden=params.get("unwiden") or (), exit_criterion=params.get("exit_criterion"),
-            add_writes=params.get("add_writes") or (),
+            add_writes=params.get("add_writes") or (), widen_row=params.get("widen_row") or (),
         )
     except LedgerRefused as exc:
         return {"error": str(exc)}
@@ -4504,7 +4607,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if outcome.get("pipeline_finished") or outcome.get("pipeline_kept_for_refire"):
         kept = bool(outcome.get("pipeline_kept_for_refire"))
         refire = (
-            _refire(outcome["pipeline_sizing"], root, halted=True)
+            _refire(
+                outcome["pipeline_sizing"], root, halted=True,
+                named=_named_refire_call(dir_, params["run_id"], params.get("stop_after")),
+            )
             if kept and outcome.get("pipeline_sizing") else {}
         )
         add_applied, add_refused = _pipeline_add_paths_fields(outcome)
@@ -4574,6 +4680,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     halted_run.mark_revised(dir_, _now())
     resumed_live = _resumer_driving(root, params["run_id"], dir_, halted_run)
     halted = halted_run.revised_halt(dir_) is not None and not resumed_live
+    reemit_failed = _reemit_resume_script(root, params["run_id"]) if halted else None
     live = resumed_live or _run_driven(root, params["run_id"], ledger.sizing_rel, halted, run_token)
     unproven = (
         not live and not halted and _own_token_unproven(root, params["run_id"], run_token)
@@ -4588,10 +4695,15 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         "ledger": (dir_ / LEDGER_VIEW_FILE).relative_to(root.resolve()).as_posix(),
         "run_live": live,
     }
+    if reemit_failed:
+        out["resume_script_reemit_failed"] = reemit_failed
     if outcome.get("canvas_conflicts"):
         out["canvas_conflicts"] = outcome["canvas_conflicts"]
     if "research_dropped" in outcome:
         out["research_dropped"] = outcome["research_dropped"]
+    for key in ("park_reevaluation", "park_reevaluation_error"):
+        if key in outcome:
+            out[key] = outcome[key]
     if "claimed" in outcome:
         out["claimed"] = outcome["claimed"]
     if "footprint_widened" in outcome:
@@ -4602,6 +4714,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["unwidened"] = outcome["unwidened"]
     if "add_writes" in outcome:
         out["add_writes"] = outcome["add_writes"]
+    if "widen_row" in outcome:
+        out["widen_row"] = outcome["widen_row"]
     if outcome.get("widened"):
         out["widened"] = outcome["widened"]
     if params.get("stop_after"):
@@ -4630,6 +4744,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         from coordinator_core.ops.dispatch_emit import run_accept_partial
 
         out["accept_partial"] = run_accept_partial.validate(params["accept_partial"])
+    if params.get("park_rows"):
+        from coordinator_core.ops.dispatch_emit import run_park_rows
+
+        out["park_rows"] = run_park_rows.validate(params["park_rows"])
     if params.get("credit_chunks"):
         from coordinator_core.ops.dispatch_emit import run_credit
 
@@ -4706,7 +4824,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["next"] = retained
         out["note"] = "Revision recorded. Reconcile the original submit receipt and fire registry before continuing this mint."
     elif not live:
-        out.update(_refire(ledger.sizing_rel, root, unclaimed=refire_claims, halted=halted))
+        out.update(_refire(
+            ledger.sizing_rel, root, unclaimed=refire_claims, halted=halted,
+            named=_named_refire_call(dir_, params["run_id"], params.get("stop_after")) if halted else None,
+        ))
     elif verify_staged(dir_) and not reopen_closed(dir_) and _script_has_late_leg(dir_) is True and _script_has_reopen_leg(dir_) is not False:
         out["judged_in_run"] = True
         out["note"] = (
@@ -4766,6 +4887,24 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     return _mutation_reply(tuple(applied), tuple(refused), params["run_id"], **out)
 
 
+def _reemit_resume_script(root: Path, run_id: str) -> Optional[str]:
+    """Regenerate a halted run's `resume-script.workflow.mjs` through `halt_resume_build.build` so the refire
+    runs the script that carries the recorded revision; None on success, else the failure reason. A build
+    that raises or records a gate refusal leaves the revision recorded and is reported, never raised."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_build
+
+    try:
+        record = halt_resume_build.build(root, run_id)
+    except Exception as exc:  # noqa: BLE001 -- a failed re-emit must not lose the recorded revision
+        return f"{type(exc).__name__}: {exc}"
+    if record is None:
+        return "the run has no halted marker naming a sizing"
+    if not record.get("composed_script_rel"):
+        halt = (record.get("gate_verdict") or {}).get("halt") or {}
+        return str(halt.get("reason") or "the sizing gate refused the recompose")
+    return None
+
+
 def _land_on_verdict(
     root: Path, run_id: str, dir_: Path, ledger: Ledger, verdict: Mapping,
 ) -> tuple[Optional[str], Optional[str]]:
@@ -4801,7 +4940,7 @@ def _land_on_verdict(
     return full, None
 
 
-_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "add_writes", "research_dropped", "claimed", "stop_after", "base_ref", "exit_criterion", "withhold_paths", "accept_partial", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
+_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "add_writes", "widen_row", "research_dropped", "claimed", "stop_after", "base_ref", "exit_criterion", "withhold_paths", "accept_partial", "park_rows", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
 _ORDERING_WORDS = re.compile(r"order|ahead of|before|first|priorit", re.IGNORECASE)
 _CHUNK_ID_TOKEN = re.compile(r"\b[A-Za-z]{1,3}\d{1,3}(?:-?[A-Za-z]{1,2})?\b")
 
@@ -5613,26 +5752,91 @@ def _recheck_unproven(run_id: str) -> dict:
     }
 
 
+def _named_refire_call(dir_: Path, run_id: str, stop_after: Optional[str]) -> Optional[str]:
+    """The engine-ask `Workflow(...)` call that resumes halted run `run_id` in place: `{ask, source,
+    resume_run_id, resume_in_place: true[, stop_after]}`, no `sizing`, no `fresh`. The ask is the run's
+    recorded text (`relayed-ask.md`, else `ask.md`); `stop_after` is the revise's own or the run's live
+    park marker. None when the run records no ask text: the named form cannot be submitted without one."""
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        ASK_SOURCE_PM, ASK_SOURCE_RELAYED, ASK_TEXT_FILE, RELAYED_ASK_FILE, STOP_AFTER_PLAN, stop_after_plan_live,
+    )
+    from coordinator_core.warp_fire import SUBMIT_WORKFLOW_NAME
+
+    for name, source in ((RELAYED_ASK_FILE, ASK_SOURCE_RELAYED), (ASK_TEXT_FILE, ASK_SOURCE_PM)):
+        try:
+            ask = (Path(dir_) / name).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if ask:
+            break
+    else:
+        return None
+    args: dict = {"ask": ask, "source": source, "resume_run_id": run_id, "resume_in_place": True}
+    if stop_after == STOP_AFTER_PLAN or stop_after_plan_live(Path(dir_)):
+        args["stop_after"] = STOP_AFTER_PLAN
+    return f"Workflow({{name: {json.dumps(SUBMIT_WORKFLOW_NAME)}, args: {json.dumps(args)}}})"
+
+
+def _register_row_ids(root: Path, sizing_rel: Optional[str]) -> list[str]:
+    """The sizing register's row ids in register order; `[]` when the register is unreadable."""
+    register = rr.read_register(_sizing_plan(root, sizing_rel)[2])
+    return [str(r.get(rr.ROW_ID)) for r in register.rows] if register is not None else []
+
+
+def _unserved_revision_rows(
+    root: Path, sizing_rel: Optional[str], unclaimed: Sequence[str],
+) -> tuple[Optional[str], list[str]]:
+    """`(plan_rel, revise-minted register rows the plan claims but no spine row serves)` through the resume
+    gate's own derivation (`ask_gate._unserved_revise_rows`), so the replan scope workflow.revise names and
+    the successor's coverage check cannot drift. `(None, [])` when the plan or register is unreadable."""
+    from types import SimpleNamespace
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import rulable_ids
+    from coordinator_core.ops.dispatch_emit.ask_gate import _unserved_revise_rows
+
+    edge, plan, sizing_text = _sizing_plan(root, sizing_rel)
+    register = rr.read_register(sizing_text) if plan is not None else None
+    if register is None:
+        return None, []
+    rows = [r for r in register.rows if isinstance(r, dict)]
+    live = set(rulable_ids(rows))
+    revised = [
+        str(r.get(rr.ROW_ID)) for r in rows
+        if _origin(r.get("anchor"))[0] == ORIGIN_REVISION and str(r.get(rr.ROW_ID)) in live
+    ]
+    return edge, _unserved_revise_rows(revised, {}, unclaimed, SimpleNamespace(plan_rel=edge), root)
+
+
 def _refire(
     sizing_rel: Optional[str], root: Optional[Path] = None,
     unclaimed: Optional[tuple[Optional[str], list[str]]] = None, halted: bool = False,
+    named: Optional[str] = None,
 ) -> dict:
     """`{next, note}` for a revision no stage will read: the exact submit call that starts a run which
-    will. `halted` words the note for a halted run, whose resume would replay its stages. When the
+    will. `halted` words the note for a halted run, whose resume would replay its stages; `named` is that
+    run's `_named_refire_call`, which replaces the sizing-only call. When the
     sizing's plan omits register rows, `next.replans` names them: the refire's ledger re-plan leg claims
     them (any arm)."""
     from coordinator_core.ops.dispatch_emit.halt_refire import detect_host, host_native_call
     from coordinator_core.warp_fire import fire_command
 
-    call = host_native_call(fire_command(sizing_rel), detect_host())
+    call = host_native_call(named or fire_command(sizing_rel), detect_host())
     plan_rel, missing = unclaimed or (_unclaimed_rows(root, sizing_rel) if root is not None else (None, []))
+    unserved_plan, unserved = _unserved_revision_rows(root, sizing_rel, missing) if root is not None else (None, [])
+    if unserved:
+        plan_rel = plan_rel or unserved_plan
+        wanted = {*missing, *unserved}
+        missing = [r for r in _register_row_ids(root, sizing_rel) if r in wanted] or [*missing, *unserved]
     if plan_rel:
         state = "run halted" if halted else "run finished"
         rows = ", ".join(missing)
+        what = "omits or leaves unserved" if unserved else "omits"
         return {
             "next": {"kind": "refire", "call": call, "replans": {"plan": plan_rel, "rows": missing}},
             "note": (
-                f"{state}: {plan_rel} omits register row(s) {rows}; the refire's ledger re-plan leg adds rows "
+                f"{state}: {plan_rel} {what} register row(s) {rows}; the refire's ledger re-plan leg adds rows "
                 "serving them and claims them before staging, on any arm. Fire next.call."
             ),
         }

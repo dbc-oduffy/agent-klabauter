@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -223,6 +224,103 @@ def _text(env):
     return env["hookSpecificOutput"]["permissionDecisionReason"]
 
 
+def _prefire_setup(monkeypatch: pytest.MonkeyPatch, identity) -> None:
+    from coordinator_core.group_em import nomination
+    from coordinator_core.session import engine_route_state as ers
+
+    monkeypatch.setattr(ers, "session_route_phase", lambda root, sid: ers.PHASE_UNFIRED)
+    monkeypatch.setattr(ers, "is_non_em_worker_payload", lambda payload: False)
+    monkeypatch.setattr(pf, "hand_work_admitted", lambda root, sid, cwd=None: False)
+
+    def fake_identify(root, *a, **k):
+        if isinstance(identity, Exception):
+            raise identity
+        return identity
+
+    monkeypatch.setattr(nomination, "identify", fake_identify)
+
+
+def _holder(state: str, sid: str = "holder-sid") -> dict:
+    return {"state": state, "holder": {"session_id": sid, "name": "gem"}}
+
+
+def test_prefire_exempts_the_live_verified_group_em_holder(monkeypatch: pytest.MonkeyPatch) -> None:
+    _prefire_setup(monkeypatch, _holder("live"))
+    assert pf.prefire_active({"session_id": "holder-sid"}, root=ROOT) is False
+
+
+def test_prefire_still_denies_a_non_holder_unfired_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    _prefire_setup(monkeypatch, _holder("live"))
+    assert pf.prefire_active({"session_id": "other-sid"}, root=ROOT) is True
+
+
+@pytest.mark.parametrize("state", ["ended", "pending", "unverified", "vacant"])
+def test_prefire_still_denies_a_holder_that_is_not_live_and_verified(monkeypatch: pytest.MonkeyPatch, state) -> None:
+    _prefire_setup(monkeypatch, _holder(state))
+    assert pf.prefire_active({"session_id": "holder-sid"}, root=ROOT) is True
+
+
+def test_prefire_nomination_read_failure_fails_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    _prefire_setup(monkeypatch, RuntimeError("boom"))
+    assert pf.prefire_active({"session_id": "holder-sid"}, root=ROOT) is False
+
+
+def _holder_edit(session_id: str = "holder-sid") -> dict:
+    return {
+        "tool_name": "Edit",
+        "session_id": session_id,
+        "cwd": ROOT,
+        "tool_input": {
+            "file_path": str(Path(ROOT) / "coordinator_core" / "hooks" / "_em_post_fire.py"),
+        },
+    }
+
+
+def test_holder_product_write_gets_a_reminder_while_agent_route_is_exempt(monkeypatch: pytest.MonkeyPatch) -> None:
+    _prefire_setup(monkeypatch, _holder("live"))
+    assert pf.prefire_active({"session_id": "holder-sid"}, root=ROOT) is False
+    assert pf.prefire_active({"session_id": "holder-sid"}, root=ROOT, holder_exempt=False) is True
+    for session_id in ("holder-sid", "other-sid"):
+        result = pf.prefire_write_deny(_holder_edit(session_id))
+        assert result is not None
+        output = result["hookSpecificOutput"]
+        assert output["permissionDecision"] == "allow"
+        assert "No engine-ask fired yet" in output["additionalContext"]
+
+
+def test_holder_hand_work_admission_still_allows_the_product_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    _prefire_setup(monkeypatch, _holder("live"))
+    monkeypatch.setattr(pf, "hand_work_admitted", lambda root, sid, cwd=None: True)
+    assert pf.prefire_write_deny(_holder_edit()) is None
+
+
+@pytest.mark.parametrize("rel", ["AGENTS.md", "CLAUDE.md", "docs/goalnet/PM-REGISTER.md", "README.MD", "a/b.Md"])
+def test_prefire_admits_markdown_silently_and_reminds_on_a_py_edit(monkeypatch: pytest.MonkeyPatch, rel) -> None:
+    _prefire_setup(monkeypatch, _holder("live"))
+    md = _holder_edit("other-sid")
+    md["tool_input"]["file_path"] = str(Path(ROOT) / rel)
+    assert pf.prefire_write_deny(md) is None
+    result = pf.prefire_write_deny(_holder_edit("other-sid"))
+    assert result is not None
+    assert result["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert "additionalContext" in result["hookSpecificOutput"]
+
+
+@pytest.mark.parametrize("rel", ["a.yaml", "a.YML", "cfg/a.json", "a.toml", "notes/a.txt"])
+def test_doctype_suffixes_are_never_a_product_path_pre_or_post_fire(owned, rel) -> None:
+    assert pf.prefire_product_path(ROOT + "/" + rel, ROOT) is False
+    assert pf.is_product_path(ROOT + "/" + rel, ROOT, "s1") is False
+    assert pf.prefire_product_path(ROOT + "/x.py", ROOT) is True
+
+
+@pytest.mark.parametrize("rel", ["AGENTS.md", "docs/x.md", "README.MD"])
+def test_markdown_is_never_a_product_path_pre_or_post_fire(owned, rel) -> None:
+    assert pf.prefire_product_path(ROOT + "/" + rel, ROOT) is False
+    assert pf.is_product_path(ROOT + "/" + rel, ROOT, "s1") is False
+    assert pf.prefire_product_path(ROOT + "/x.py", ROOT) is True
+    assert pf.is_product_path(ROOT + "/x.py", ROOT, "s1") is True
+
+
 def _advisory(env):
     assert env["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert env["guardLevel"] == "floor"
@@ -287,7 +385,7 @@ _PLAN = """\
   title: em row
   performer: em
   writes:
-    - src/verdict.py
+    - docs/verdict.dat
   depends_on:
     - chunk: S1
   disposition: open
@@ -295,7 +393,7 @@ _PLAN = """\
   performer: em
   disposition: coded
   writes:
-    - src/closed.py
+    - docs/closed.dat
 ```
 """
 
@@ -309,7 +407,7 @@ def em_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     run.mkdir(parents=True)
     (run / "run.json").write_text('{"sizing_rel": "state/sizings/s.yaml"}')
     (run / "manifest.json").write_text(
-        '{"rows": [{"id": "S1", "writes": ["src/peer.py", "src/closed.py", "src/other.py", "src/verdict.py"]}],'
+        '{"rows": [{"id": "S1", "writes": ["src/peer.py", "docs/closed.dat", "docs/other.dat", "docs/verdict.dat"]}],'
         ' "doc_writes": []}')
     (tmp_path / "state" / "sizings").mkdir()
     (tmp_path / "state" / "sizings" / "s.yaml").write_text('plan: "docs/plans/p.md"\n')
@@ -320,27 +418,27 @@ def em_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 def test_open_em_row_surface_is_not_product(em_repo) -> None:
-    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is False
+    assert pf.is_product_path(str(em_repo / "docs" / "verdict.dat"), str(em_repo), "s1") is False
 
 
-@pytest.mark.parametrize("rel", ["src/peer.py", "src/closed.py", "src/other.py"])
+@pytest.mark.parametrize("rel", ["src/peer.py", "docs/closed.dat", "docs/other.dat"])
 def test_other_product_paths_stay_product(em_repo, rel) -> None:
     assert pf.is_product_path(str(em_repo / rel), str(em_repo), "s1") is True
 
 
 def test_surface_of_an_unfired_run_is_not_product(em_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     _runs(monkeypatch, [])
-    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is False
+    assert pf.is_product_path(str(em_repo / "docs" / "verdict.dat"), str(em_repo), "s1") is False
 
 
 def test_discharged_row_surface_is_product_again(em_repo) -> None:
     (em_repo / "docs" / "plans" / "p.evidence.yaml").write_text("em_discharged:\n  S2: {text: done}\n")
-    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is True
+    assert pf.is_product_path(str(em_repo / "docs" / "verdict.dat"), str(em_repo), "s1") is True
 
 
 def test_unreadable_plan_fails_toward_product(em_repo) -> None:
     (em_repo / "docs" / "plans" / "p.md").unlink()
-    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is True
+    assert pf.is_product_path(str(em_repo / "docs" / "verdict.dat"), str(em_repo), "s1") is True
 
 
 def _wf_session(em_repo, monkeypatch, script) -> None:
@@ -358,20 +456,20 @@ def _wf_session(em_repo, monkeypatch, script) -> None:
 
 def test_wf_id_maps_to_engine_run_for_the_em_row_surface(em_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     _wf_session(em_repo, monkeypatch, "/x/scratch/warp/r1.workflow.mjs")
-    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is False
-    assert pf.is_product_path(str(em_repo / "src" / "other.py"), str(em_repo), "s1") is True
+    assert pf.is_product_path(str(em_repo / "docs" / "verdict.dat"), str(em_repo), "s1") is False
+    assert pf.is_product_path(str(em_repo / "docs" / "other.dat"), str(em_repo), "s1") is True
 
 
 def test_wf_id_with_no_launch_record_owns_nothing(em_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     _wf_session(em_repo, monkeypatch, "/x/scratch/warp/nope.workflow.mjs")
-    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is False
+    assert pf.is_product_path(str(em_repo / "docs" / "verdict.dat"), str(em_repo), "s1") is False
 
 
 def test_row_surface_lookup_is_inside_the_bar(em_repo) -> None:
     import time
 
     t = time.perf_counter()
-    pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1")
+    pf.is_product_path(str(em_repo / "docs" / "verdict.dat"), str(em_repo), "s1")
     assert time.perf_counter() - t < 0.5
 
 
@@ -409,7 +507,10 @@ def test_empty_untracked_false_when_nonempty_missing_or_symlink(tmp_path: Path) 
     assert pf.is_empty_untracked(str(tmp_path / "f"), root) is False
     assert pf.is_empty_untracked(str(tmp_path / "nope"), root) is False
     (tmp_path / "empty").write_bytes(b"")
-    (tmp_path / "ln").symlink_to(tmp_path / "empty")
+    try:
+        (tmp_path / "ln").symlink_to(tmp_path / "empty")
+    except OSError:
+        pytest.skip("symlink unavailable")
     assert pf.is_empty_untracked(str(tmp_path / "ln"), root) is False
 
 
@@ -528,7 +629,7 @@ def test_native_fire_retains_the_open_em_row_exemption(em_repo, monkeypatch):
     monkeypatch.setattr(engine_route_state, "native_session_route_phase",
                         lambda root, sid: engine_route_state.RoutePhase("in_flight", "r1"))
     assert pf.is_product_path(str(em_repo / "src" / "peer.py"), str(em_repo), "s1") is True
-    assert pf.is_product_path(str(em_repo / "src" / "verdict.py"), str(em_repo), "s1") is False
+    assert pf.is_product_path(str(em_repo / "docs" / "verdict.md"), str(em_repo), "s1") is False
 
 
 @pytest.mark.parametrize("status,live", [("superseded", False), ("resumed", True)])
@@ -543,6 +644,18 @@ def test_a_superseded_run_owns_nothing_but_a_resumed_one_does(monkeypatch: pytes
     assert pf.live_run_ids("s1", str(tmp_path)) == ([run] if live else [])
 
 
-@pytest.mark.parametrize("rel", ["docs/a.md", "cfg/b.json", "c.yaml", "d.toml", "e.txt", "F.MD"])
-def test_doc_and_data_files_are_never_product_even_when_a_live_run_owns_them(owned, rel) -> None:
-    assert pf.is_product_path(ROOT + "/" + rel, ROOT, "s1") is False
+def test_a_spooled_launch_resolves_to_its_minted_run_and_drops_once_withdrawn(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ask_spool import record
+    from coordinator_core.ops import warp_run_deliverable as wrd
+
+    _clock(monkeypatch)
+    monkeypatch.setattr(wrd, "_landed", lambda root, rid: False)
+    monkeypatch.setattr(wrd, "_halted", lambda root, rid: False)
+    monkeypatch.setattr(wrd, "_superseded", lambda root, rid: False)
+    _runs(monkeypatch, ["spooled-aaaa", "spooled-bbbb", "spooled-cccc"])
+    minted = Path(record.entry_path(str(tmp_path), "aaaa", record.MINTED_SUFFIX))
+    minted.parent.mkdir(parents=True, exist_ok=True)
+    minted.write_bytes(json.dumps({"spool_id": "aaaa", "run_id": "run-minted"}).encode() + b"\n")
+    Path(record.entry_path(str(tmp_path), "bbbb", record.PENDING_SUFFIX)).write_bytes(b"{}\n")
+    # cccc: withdrawn, so no pending, claimed or minted entry remains.
+    assert pf.live_run_ids("s1", str(tmp_path)) == ["run-minted", "spooled-bbbb"]

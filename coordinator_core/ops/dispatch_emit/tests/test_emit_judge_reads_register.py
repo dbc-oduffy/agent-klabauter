@@ -57,7 +57,7 @@ def test_rejudge_script_carries_register_rows_verbatim(tmp_path: Path) -> None:
     assert "anchor=p.3" in script and "surface=ui" in script
 
 
-def test_rejudge_script_lists_uncovered_pm_turns(tmp_path: Path) -> None:
+def test_rejudge_script_carries_the_sizing_pm_words_not_an_uncovered_turn_list(tmp_path: Path) -> None:
     plan = _register_plan(tmp_path)
     sizing = tmp_path / "state" / "sizings" / "s.yaml"
     doc = yaml.safe_load(sizing.read_text(encoding="utf-8"))
@@ -66,8 +66,8 @@ def test_rejudge_script_lists_uncovered_pm_turns(tmp_path: Path) -> None:
     doc["intent"] = "use the shape that comes back"
     sizing.write_text(yaml.safe_dump(doc), encoding="utf-8")
     script = _script(tmp_path, plan)
-    assert "PM turns no register row covers" in script
-    assert "turn 4: use the shape that comes back" in script
+    assert "PM turns no register row covers" not in script
+    assert "PM words (intent):\\nuse the shape that comes back" in script
 
 
 def test_rejudge_script_omits_uncited_pm_turns(tmp_path: Path) -> None:

@@ -87,6 +87,19 @@ def test_prompt_params_reads_back_a_halted_by_with_both_quote_kinds_from_the_pyt
     assert chan.prompt_params("\n".join("  " + ln for ln in chan.render_params_block(params).split("\n"))) == params
 
 
+def test_params_file_only_clause_forbids_a_precheck_clock_read_and_a_led_launcher() -> None:
+    clause = " ".join(ask_compose._PARAMS_FILE_ONLY_CLAUSE.split())
+    assert "no test -f, Get-Item or Get-Content check of the params file" in clause
+    assert "no clock read" in clause
+    assert "bare coordinator-invoke name exactly once (no & operator, path or .exe prefix" in clause
+    assert "return that error verbatim and run nothing else" in clause
+
+
+def test_stage_recover_hold_prompt_carries_no_shell_clock_loop() -> None:
+    js = ask_compose._stage_recover_js(head="h", anchor="a", repo_root="/mnt/r", run_id="run-1")
+    assert "date -u +%s" not in js and "until [" not in js and "do sleep" not in js
+
+
 def test_commit_stage_prompt_carries_the_params_file_only_clause() -> None:
     call = ask_compose._commit_stage_call(head="h", anchor="a", repo_root="/mnt/r", run_id="run-1")
     assert ask_compose._PARAMS_FILE_ONLY_CLAUSE.strip() in " ".join(call.split())

@@ -199,7 +199,7 @@ def test_live_claimed_and_young_runs_stay_dirty(repo):
     for run_id in (LIVE, CLAIMED, YOUNG):
         assert f"state/warp/{run_id}/ask.md" in dirty
     assert HELD_SIZING in dirty
-    assert not any((STALE in p or STALE2 in p) and not p.startswith("state/warp/") for p in dirty)
+    assert not any((STALE in p or STALE2 in p) and not p.startswith(("state/warp/", ".coordinator-local/")) for p in dirty)
     assert SIZING not in dirty
 
 
@@ -949,3 +949,24 @@ def test_outcome_takes_sizing_rel_from_halted_or_manifest_when_run_json_is_absen
 
     outcome = json.loads((bare / "state" / "run-evidence" / LANDED / "outcome.json").read_text(encoding="utf-8"))
     assert outcome["state"] == "closed" and outcome["sizing_rel"] == named
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_singular_run_id_scopes_the_reap_to_that_run(repo):
+    out = _reap(repo, dry_run=True, run_id=STALE)
+
+    assert out["reaped"] == [STALE]
+
+
+@pytest.mark.parametrize("bad", ["", None, ["a", "b"], 7])
+def test_a_malformed_singular_run_id_is_refused_not_widened(repo, bad):
+    out = _reap(repo, dry_run=True, run_id=bad)
+
+    assert "error" in out and "run_id" in out["error"]
+
+
+def test_run_id_beside_run_ids_is_refused(repo):
+    out = _reap(repo, dry_run=True, run_id=STALE, run_ids=[STALE2])
+
+    assert "error" in out

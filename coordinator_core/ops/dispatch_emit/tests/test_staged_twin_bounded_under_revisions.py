@@ -101,7 +101,7 @@ def _halted_run(root: Path, revisions: int, monkeypatch: pytest.MonkeyPatch) -> 
     (rd / "requirements.md").write_text(_ledger(revisions), encoding="utf-8")
     monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda r, run_id: None)
     halted_run.write_halt_marker(rd, halted="criterion", sizing_rel=SIZING_REL, run_base_sha=base_sha)
-    hrr.write(rd, {"schema": hrr.SCHEMA, "hoisted_fragments": {"f": (RESUME_MARK + " ") * 12000}, "fingerprint": {}})
+    hrr.write(rd, {"schema": hrr.SCHEMA, "hoisted_fragments": {"f": "0" * 64}, "fingerprint": {}, "bulk": (RESUME_MARK + " ") * 12000})
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
     script = ask_compose.compose_ask_script(
         repo_root=root.as_posix(), prompt=None, sizing_rel=SIZING_REL, run_id=RUN, session_id=None,

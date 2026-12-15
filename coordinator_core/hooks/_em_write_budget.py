@@ -17,13 +17,16 @@ from __future__ import annotations
 import os
 import re
 import sys
+from collections.abc import Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timezone
 
-from coordinator_core._hook_envelope import deny
+from coordinator_core._hook_envelope import COORDINATOR_PROVENANCE_MARKER, deny
 from coordinator_core._settings_home import settings_home
 from coordinator_core._path_contains import contains as _path_contains
 from coordinator_core.hooks import _em_post_fire
-from coordinator_core.hooks.dispatch_escape import _take_escape
+from coordinator_core.hooks.dispatch_escape import _resolve_session_id_op, _take_escape
 from coordinator_core.hooks.doc_data_extensions import _DOC_DATA_EXTENSIONS
 from coordinator_core.machine_profile import apply_guard_level
 from coordinator_core.session import general_work_scope, record_homes
@@ -432,15 +435,23 @@ def _enclosing_repo_root(abs_path: str) -> str | None:
         d = parent
 
 
+def _is_unexpanded_or_run_log(parts: list[str]) -> bool:
+    """Recognize unresolved shell variables and files beneath a repo-relative run log directory."""
+    variable = r"\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})"
+    if any(re.match(variable, part, re.ASCII) for part in parts if part.startswith("$")):
+        return True
+    return len(parts) > 4 and parts[:2] in (["state", "warp"], ["scratch", "warp"]) and parts[3] == "logs"
+
+
 def _is_scratch_or_tmp(file_path: str) -> bool:
-    """`scratch` is a component of the path below the enclosing repo root (the whole path when no repo
-    encloses it), or the path is under the temp dir. A `scratch` directory above the repo root exempts nothing."""
+    """Recognize coordination scratch paths, using the enclosing repo as the path boundary."""
     import tempfile
 
     abs_path = os.path.abspath(file_path)
     root = _enclosing_repo_root(abs_path)
     below = os.path.relpath(abs_path, root) if root else abs_path
-    if "scratch" in below.replace("\\", "/").split("/"):
+    parts = below.replace("\\", "/").split("/")
+    if "scratch" in parts or (root is None and "scratchpad" in parts) or _is_unexpanded_or_run_log(parts):
         return True
     tmp = os.path.normcase(os.path.abspath(tempfile.gettempdir()))
     if (os.path.normcase(abs_path) + os.sep).startswith(tmp + os.sep):
@@ -490,7 +501,7 @@ def _is_cross_repo_state(file_path: str) -> bool:
 
 def is_coordination_artifact(file_path: str) -> bool:
     """True for a non-product coordination path: `.coordinator-local/**`, `state/cross-repo/**`, a
-    `scratch` path or the temp dir. The one classification every DR-607 hand-write guard (Edit/Write
+    `scratch` path, a non-repo `scratchpad` path, the temp dir or `paths.scratch_root`. The one classification every DR-607 hand-write guard (Edit/Write
     and shell) admits."""
     return _is_local_state_dir(file_path) or _is_cross_repo_state(file_path) or _is_scratch_or_tmp(file_path)
 
@@ -518,9 +529,15 @@ def _outside_session_repo(payload: dict, file_path: str) -> bool:
         return False
 
 
+def _in_general_work_session(payload: dict | None) -> bool:
+    """The payload's cwd is a general-work session: its writes in any local checkout are not hand-write budgeted."""
+    return payload is not None and general_work_scope.in_general_work_session(payload.get("cwd"))
+
+
 def _budget_exempt(file_path: str, payload: dict | None = None) -> bool:
     return (
-        os.path.splitext(file_path)[1].lower() in _DOC_DATA_EXTENSIONS
+        _in_general_work_session(payload)
+        or os.path.splitext(file_path)[1].lower() in _DOC_DATA_EXTENSIONS
         or _is_bootstrap_or_out_of_repo(file_path)
         or (payload is not None and _outside_session_repo(payload, file_path))
         or _is_local_state_dir(file_path)
@@ -700,43 +717,113 @@ def _reset_streak_for_engine_evidence(root: str, session_id: str) -> bool:
     return False
 
 
+_CODE_NAG = "Engine-first reminder: the ask goes to the engine. The reminder repeats every tenth code edit."
+_CODE_NAG_PREFIX = f"{COORDINATOR_PROVENANCE_MARKER} {_CODE_NAG}"
+_CODE_EDIT_TOOLS = ("Write", "Edit", "MultiEdit", "NotebookEdit")
+_write_nudge_already_evaluated = ContextVar("write_nudge_already_evaluated", default=False)
+
+
+@contextmanager
+def reuse_write_nudge():
+    """Evaluate follow-up guard chains without charging the same native write twice."""
+    token = _write_nudge_already_evaluated.set(True)
+    try:
+        yield
+    finally:
+        _write_nudge_already_evaluated.reset(token)
+
+
+def mark_code_nag_delivered(payload: dict, answer: Mapping) -> None:
+    """Record a qualifying warning carried by the native hook's flushed advisory response."""
+    if payload.get("tool_name") not in (*_CODE_EDIT_TOOLS, "apply_patch"):
+        return
+    nested = answer.get("hookSpecificOutput") or {}
+    if answer.get("decision") == "deny" or nested.get("permissionDecision") == "deny":
+        return
+    context = nested.get("additionalContext") or answer.get("additionalContext")
+    if not isinstance(context, str) or not any(line.startswith(_CODE_NAG_PREFIX) for line in context.splitlines()):
+        return
+    root = _post_fire_root(payload)
+    if root and payload.get("session_id"):
+        from coordinator_core.session import xs_lane_budget as xlb
+
+        xlb.mark_code_nag_delivered(root, _resolve_session_id_op(payload))
+
+
 def _gradient_verdict(payload: dict, session_id: str, file_path: str, host: str | None, root: str) -> dict | None:
-    """The PM gradient for a main EM's code write: every code write counts before the session's first
-    engine submit (in-lane or not); counted edits nag on streaks 1-3 and deny on the 4th consecutive
-    one (CONSECUTIVE_LIMIT). After a submit, an in-lane edit only gets a wait reminder. None when no
-    repo root resolves (the caller's previous deny then stands)."""
-    if not root:
-        return None
+    """Admit code writes until a delivered warning and continued edits earn a bounded pause."""
     from coordinator_core._hook_envelope import context_only, no_advisory
     from coordinator_core.hooks._engine_first_once import claim_once
     from coordinator_core.session import xs_lane_budget as xlb
 
-    submitted = _reset_streak_for_engine_evidence(root, session_id)
-    rec = xlb.read_lane(root, session_id)
-    if rec is not None and not rec.get("corrupt"):
+    # Shell evaluation can discard a target's advisory when an earlier target already supplied one.
+    if payload.get("tool_name") not in _CODE_EDIT_TOOLS:
+        return context_only(
+            "PreToolUse",
+            f"Judged write: {_judged_target(root, file_path)}. " + _fire(host=host, session_id=session_id),
+        )
+
+    submitted = bool(root) and _reset_streak_for_engine_evidence(root, session_id)
+    rec = xlb.read_lane(root, session_id) if root else None
+    if submitted and rec is not None and not rec.get("corrupt"):
         try:
             projected = xlb.project(file_path, payload.get("tool_input") or {})
         except Exception:
             projected = None
         if projected is not None:
             usage = xlb.measure(root, rec, file_path, projected)
-            if not usage.over and submitted:
+            if not usage.over:
                 if not claim_once(session_id, "engine-first-edit"):
                     return no_advisory()
                 return context_only("PreToolUse",
                     "Engine-first reminder: this ask is with the engine run; wait for its result.")
-    streak = xlb.increment_code_streak(root, session_id)
-    if streak >= xlb.CONSECUTIVE_LIMIT:
-        text = (f"Judged write: {_judged_target(root, file_path)}. "
-                f"{streak} consecutive code edits without an engine submission. "
-                + _denied_next_call(host, session_id)
-                + " A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit.")
-        return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
-    if not claim_once(session_id, "engine-first-edit"):
+    if not rec or rec.get("code_nag_delivered") is not True:
+        return context_only("PreToolUse", _CODE_NAG + " " + _fire(host=host, session_id=session_id))
+    if _write_nudge_already_evaluated.get():
         return no_advisory()
-    return context_only("PreToolUse",
-        "Engine-first reminder: the ask goes to the engine, not to hand edits. "
-        + _fire(host=host, session_id=session_id))
+
+    streak = xlb.code_streak(rec)
+    if streak + 1 >= xlb.CONSECUTIVE_LIMIT:
+        xlb.restart_code_streak(root, session_id)
+        return context_only("PreToolUse",
+            f"Judged write: {_judged_target(root, file_path)}. {xlb.CONSECUTIVE_LIMIT} code edits without an engine "
+            "submission. " + _fire(host=host, session_id=session_id)
+            + " A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit.")
+    xlb.increment_code_streak(root, session_id)
+    return no_advisory()
+
+
+_PROSE_EXTENSIONS = (".md", ".txt")
+
+
+def prose_edit_nag(payload: dict, session_id: str, file_path: str) -> dict | None:
+    """Count a main-EM prose (.md/.txt) edit and answer a context-only reminder on every
+    `PROSE_NAG_EVERY`-th one in a row, else None; never a deny. A subagent or worker payload, a
+    non-prose path, a coordination artifact and any error answer None."""
+    try:
+        from coordinator_core._hook_envelope import context_only
+        from coordinator_core.session import xs_lane_budget as xlb
+        from coordinator_core.session.engine_route_state import is_non_em_worker_payload
+
+        if _write_nudge_already_evaluated.get() or is_non_em_worker_payload(payload) or not file_path or not session_id:
+            return None
+        if os.path.splitext(file_path)[1].lower() not in _PROSE_EXTENSIONS or is_coordination_artifact(file_path):
+            return None
+        root = _post_fire_root(payload)
+        if not root:
+            return None
+        if _reset_streak_for_engine_evidence(root, session_id):
+            return None
+        count = xlb.increment_prose_streak(root, session_id)
+        if count == 0 or count % xlb.PROSE_NAG_EVERY:
+            return None
+        return context_only("PreToolUse",
+            f"Prose edits: {count} in a row without an engine submission; prose is never limited. "
+            "If this is the ask, the ask goes to the engine.")
+    except Exception:
+        return None
+
+
 def _judged_target(root: str, file_path: str) -> str:
     """`file_path` repo-relative with `/` separators when it sits under `root`, else as given."""
     try:
@@ -790,7 +877,8 @@ def _live_run_advisory(rel: str, live: dict[str, frozenset[str] | None]) -> dict
 
 
 def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | None = None) -> dict | None:
-    """The hard deny for a main-EM hand write to a product code path, or None when it is admitted:
+    """The hard deny for a main-EM hand write to a product code path (a context-only advisory when the
+    session's runs are all halted), or None when it is admitted:
     a subagent or inside-engine worker payload, a doc/data/bootstrap/out-of-repo/scratch/tmp path,
     a live reconcile conflict manifest path, a `.coordinator-local` or `state/cross-repo` path, authorized terminal
     engine-failure recovery, or a recorded PM turn that directed hand work (the caller then keeps the write inside the XS lane).
@@ -809,15 +897,12 @@ def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | 
             return None
         if _em_post_fire.hand_work_admitted(root, session_id, payload.get("cwd")):
             return None
+        halted = False
         sized = _session_sizing_state(payload, session_id)[0]
         if not sized:
-            gradient = _gradient_verdict(payload, session_id, file_path, host, root)
-            if gradient is not None:
-                return gradient
-        touched, unfired = unfired_sizings(payload, session_id) if sized else ([], [])
-        if not sized:
-            route = "No sizing this session. " + _denied_next_call(host, session_id)
-        elif unfired:
+            return _gradient_verdict(payload, session_id, file_path, host, root)
+        touched, unfired = unfired_sizings(payload, session_id)
+        if unfired:
             route = route_unfired_deny(host, session_id, unfired[0])
             cause = warp_dir_cause(payload)
             if cause:
@@ -827,6 +912,7 @@ def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | 
                 if _is_run_record_path(root, file_path, touched):
                     return None
                 route = "Its engine run is halted; refire it through workflow.revise or engine_ask.submit."
+                halted = True
             else:
                 live = _live_runs_of(root, session_id, touched)
                 rel = _judged_target(root, file_path)
@@ -837,6 +923,10 @@ def hand_write_deny(payload: dict, session_id: str, file_path: str, host: str | 
         else:
             route = route_unfired_deny(host, session_id)
         text = f"Judged write: {_judged_target(root, file_path)}. {route} A gap in a fired run goes through workflow.revise or a follow-up engine_ask.submit."
+        if halted:
+            from coordinator_core._hook_envelope import context_only
+
+            return context_only("PreToolUse", text)
         return apply_guard_level("nudge-em-code-dispatch", deny("PreToolUse", text), session_id=session_id)
     except Exception:
         import logging
@@ -867,7 +957,8 @@ def shell_write_budget(
 
     if is_non_em_worker_payload(payload) or not file_path:
         return None
-    if _is_bootstrap_or_out_of_repo(file_path) or _outside_session_repo(payload, file_path):
+    if (_in_general_work_session(payload) or _is_bootstrap_or_out_of_repo(file_path)
+            or _outside_session_repo(payload, file_path)):
         return None
     if os.path.splitext(file_path)[1].lower() in _DOC_DATA_EXTENSIONS:
         return None

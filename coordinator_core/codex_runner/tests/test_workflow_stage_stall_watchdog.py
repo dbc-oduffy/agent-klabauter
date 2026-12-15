@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -47,6 +49,31 @@ def stage_env(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
     return tmp_path, install
 
 
+class _WatchdogClock:
+    """Stands in for `time` inside the workflow module: only the stall watchdog's reads advance it.
+
+    Stage deadlines and stall windows then elapse by watchdog polls, never by scheduler latency."""
+
+    def __init__(self, tick: float) -> None:
+        self.now = 1000.0
+        self.tick = tick
+
+    def monotonic(self) -> float:
+        if threading.current_thread().name == "stage-stall-watchdog":
+            self.now += self.tick
+        return self.now
+
+    def __getattr__(self, name: str):
+        return getattr(time, name)
+
+
+@pytest.fixture
+def watchdog_clock(monkeypatch: pytest.MonkeyPatch) -> _WatchdogClock:
+    clock = _WatchdogClock(tick=1.0)
+    monkeypatch.setattr(agents, "time", clock)
+    return clock
+
+
 def test_silent_stage_is_killed_and_retried(stage_env) -> None:
     tmp_path, install = stage_env
     marker = install(silent_attempts=1)
@@ -63,14 +90,14 @@ def test_stage_silent_past_the_old_retry_count_still_runs_to_success(stage_env) 
     assert marker.read_text() == "4"
 
 
-def test_stage_silent_on_every_attempt_is_held_at_the_wall_deadline_not_a_count(stage_env) -> None:
+def test_stage_silent_on_every_attempt_is_held_at_the_wall_deadline_not_a_count(stage_env, watchdog_clock) -> None:
     import json
 
     tmp_path, install = stage_env
     marker = install(silent_attempts=99)
     with pytest.raises(agents.StageStalled):
-        agents.run_agent("x", {"stallWindowS": 0.3}, repo_root=tmp_path, artifact_dir=tmp_path / "agent",
-                         timeout_s=3.0)
+        agents.run_agent("x", {"stallWindowS": 3.0}, repo_root=tmp_path, artifact_dir=tmp_path / "agent",
+                         timeout_s=30.0)
     assert int(marker.read_text()) > 2
     notice = json.loads((tmp_path / "agent" / "stage-idle-timeout.json").read_text())
     assert notice["held"] is True and notice["attempts"] == int(marker.read_text())
@@ -163,7 +190,9 @@ def test_grok_stage_stays_without_a_stall_window(stage_env, monkeypatch: pytest.
     assert seen == [None]
 
 
-def test_agy_popen_runs_under_the_startup_lock_and_other_backends_do_not(stage_env, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_agy_popen_runs_under_the_startup_lock_and_other_backends_do_not(
+    stage_env, watchdog_clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
     from coordinator_core.locked_write import LockTimeout, held_lock as real_lock
 
     tmp_path, _install = stage_env
@@ -183,6 +212,6 @@ def test_agy_popen_runs_under_the_startup_lock_and_other_backends_do_not(stage_e
 
     monkeypatch.setattr(agents.subprocess, "Popen", probing_popen)
     with pytest.raises(agents.StageStalled):
-        agents.run_agent("x", {"stallWindowS": 0.3}, repo_root=tmp_path, artifact_dir=tmp_path / "agent",
-                         backend="agy", timeout_s=1.5)
+        agents.run_agent("x", {"stallWindowS": 3.0}, repo_root=tmp_path, artifact_dir=tmp_path / "agent",
+                         backend="agy", timeout_s=30.0)
     assert held and all(held)

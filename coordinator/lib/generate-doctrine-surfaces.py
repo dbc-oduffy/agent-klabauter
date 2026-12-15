@@ -56,8 +56,12 @@ MANIFEST_BASENAME = "doctrine-surfaces.json"
 #: `CLAUDE.md`-class surfaces"); the path-directed resolver has no way to
 #: discover that relationship on its own, so `_aliases` supplies it. Do not
 #: add entries the path-directed resolver already handles by walking the tree.
-GLOBAL_SOURCE_NAMES = ("AGENTS.md", "CLAUDE.md")
+DOCTRINE_SOURCE = "global-doctrine/AGENTS.md"
+GLOBAL_SOURCE_NAMES = (DOCTRINE_SOURCE.rpartition("/")[2], "CLAUDE.md")
 GLOBAL_ALIAS_KEY = "~/.claude/CLAUDE.md"
+#: Claude's rendered file name; every other host's slot name comes from `host_doctrine_slots.slot_path`.
+CLAUDE_RENDERED_NAME = "CLAUDE.md"
+CLAUDE_HOST = "claude"
 
 
 def _global_source(repo_root: Path) -> str | None:
@@ -70,6 +74,39 @@ def _global_source(repo_root: Path) -> str | None:
 
 def _aliases(repo_root: Path) -> dict:
     return {GLOBAL_ALIAS_KEY: _global_source(repo_root) or f"global-doctrine/{GLOBAL_SOURCE_NAMES[0]}"}
+
+
+def host_doctrine_paths(repo_root: Path, home=None, env=None) -> dict:
+    """Host id -> {"path", "source"} for every registered host, in registry order.
+
+    Each rendered path resolves through the host registry (Claude: its registry home plus CLAUDE.md; every
+    other host: `host_doctrine_slots.slot_path`), and every entry carries the same source: the global
+    AGENTS.md, or the legacy CLAUDE.md when AGENTS.md is absent. No host is privileged. ImportError when
+    the engine's `coordinator_core.install` is not importable."""
+    root = str(Path(__file__).resolve().parent.parent.parent)
+    if root not in sys.path:
+        sys.path.append(root)
+    from coordinator_core.install import host_doctrine_slots, host_registry
+
+    source = _global_source(repo_root) or DOCTRINE_SOURCE
+    paths = {}
+    for host in host_registry.ids():
+        if host == CLAUDE_HOST:
+            base = host_slot_home(host_registry, host, home, env)
+            path = base / CLAUDE_RENDERED_NAME
+        else:
+            path = host_doctrine_slots.slot_path(host, home, env)
+        paths[host] = {"path": str(path), "source": source}
+    return paths
+
+
+def host_slot_home(host_registry, host: str, home, env) -> Path:
+    """The host's registry state dir; an explicit `home` applies unless the host's home env var is set (as `slot_path` does)."""
+    spec = host_registry.spec(host)
+    environ = os.environ if env is None else env
+    if home is not None and not (spec.home_env and environ.get(spec.home_env)):
+        return Path(home) / spec.home_default
+    return host_registry.home(spec, env)
 
 
 def _repo_root() -> Path:
@@ -168,6 +205,11 @@ def main(argv: list[str]) -> int:
     # mode would write os.linesep on a Windows author's machine, making the
     # generator's own output platform-dependent.
     target.write_text(rendered, encoding="utf-8", newline="\n")
+    try:
+        for host, entry in host_doctrine_paths(repo_root).items():
+            print(f"{host}: {entry['path']} <- {entry['source']}")
+    except ImportError as exc:
+        print(f"generate-doctrine-surfaces: host paths not listed, engine not importable: {exc}", file=sys.stderr)
     return 0
 
 

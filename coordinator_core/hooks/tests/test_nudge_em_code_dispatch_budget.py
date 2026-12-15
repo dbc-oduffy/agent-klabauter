@@ -411,18 +411,31 @@ def _general_work_session(tmp_path, monkeypatch, payload):
     return payload
 
 
-def test_general_work_session_editing_foreign_checkout_is_denied_with_memo_pointer(env, tmp_path, monkeypatch):
+def test_general_work_session_editing_foreign_checkout_is_not_denied_or_budgeted(env, tmp_path, monkeypatch):
     monkeypatch.setattr(leaf, "_COORDINATOR_PATH_MARKERS", [])
     root, _ = env
     big = "".join(f"x{i}\n" for i in range(40))
     payload = _general_work_session(tmp_path, monkeypatch, _edit(root, "a.py", _lines(10), big))
-    result = mod.op(payload)
-    assert _is_deny(result)
-    reason = _reason(result)
-    assert str(root) in reason
-    assert "cross-repo-memo draft" in reason
-    assert "SendMessage" in reason
+    assert mod.op(payload) is None
     assert xb.read_lane(root, SID) is None
+
+
+def test_general_work_session_shell_write_in_foreign_checkout_is_not_budgeted(env, tmp_path, monkeypatch):
+    root, sha = env
+    xb.open_xs_lane(root, SID, sha)
+    payload = _general_work_session(tmp_path, monkeypatch, {"session_id": SID})
+    big = "".join(f"x{i}\n" for i in range(42))
+    assert mod.shell_write_budget(payload, SID, str(root / "a.py"), big, None) is None
+    assert xb.read_lane(root, SID)["paths"] == []
+
+
+def test_non_general_work_session_in_same_checkout_is_still_budgeted(env, tmp_path, monkeypatch):
+    monkeypatch.setattr(leaf, "_COORDINATOR_PATH_MARKERS", [])
+    root, _ = env
+    _declare_general_work_root(monkeypatch, str(tmp_path / "general-work"))
+    payload = _edit(root, "a.py", _lines(10), "".join(f"x{i}\n" for i in range(40)))
+    payload["cwd"] = str(root)
+    assert _is_routed(mod.op(payload))
 
 
 def test_general_work_session_edit_outside_every_checkout_is_not_denied(landed, tmp_path, monkeypatch):

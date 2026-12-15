@@ -1,0 +1,164 @@
+"""Behavior pins for the Codex held-spool drain and its spool module."""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+BIN = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(BIN.parent.parent))
+sys.path.insert(0, str(BIN))
+
+from coordinator_core.agent_pipe import codex_held_spool as spool  # noqa: E402
+
+_spec = importlib.util.spec_from_file_location("unimatrix_codex_held_drain", BIN / "unimatrix-codex-held-drain.py")
+drain_mod = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(drain_mod)
+
+pytestmark = [pytest.mark.complete]
+
+SID = "019e-thread-1"
+NOW = time.time()
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    h = tmp_path / "home"
+    (h / "host-sessions" / "codex").mkdir(parents=True)
+    (h / "host-sessions" / "codex" / f"{SID}.json").write_text(json.dumps({"name": "em-codex-1"}))
+    return h
+
+
+def _hold(home, msg_id, text, received, thread_id=SID, peer=None):
+    spool.append(home, spool.HeldRecord(msg_id, "claude.box", text, thread_id, peer, received))
+
+
+def _journal(home):
+    path = home / "unimatrix" / "codex-outcomes.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def test_two_held_entries_drain_once_into_one_context_then_empty(home):
+    _hold(home, "m2", "second", NOW - 20)
+    _hold(home, "m1", "first", NOW - 30)
+    text, ids = drain_mod.drain({"session_id": SID})
+    assert ids == ["m1", "m2"]
+    assert text.startswith("[2 Unimatrix messages arrived mid-turn; oldest first]")
+    assert text.index("first") < text.index("second")
+    assert drain_mod.drain({"session_id": SID}) == ("", [])
+    rows = _journal(home)
+    assert [(r["msg_id"], r["event"], r["peer"]) for r in rows] == [("m1", "delivered-hook", "em-codex-1"),
+                                                                      ("m2", "delivered-hook", "em-codex-1")]
+    assert (spool.spool_dir(home) / "m1.hooked").exists()
+
+
+def test_claims_by_peer_name_and_leaves_other_threads(home):
+    _hold(home, "mine", "by peer", NOW - 2, thread_id=None, peer="em-codex-1")
+    _hold(home, "other", "elsewhere", NOW - 1, thread_id="another-thread")
+    text, ids = drain_mod.drain({"session_id": SID})
+    assert ids == ["mine"] and "by peer" in text
+    assert (spool.spool_dir(home) / "other.json").exists()
+
+
+def test_empty_spool_and_bad_session_ids_return_nothing(home):
+    assert drain_mod.drain({"session_id": SID}) == ("", [])
+    _hold(home, "m1", "x", NOW - 1)
+    for bad in ("", "../x", "a/b", "a\\b"):
+        assert drain_mod.drain({"session_id": bad}) == ("", [])
+    assert (spool.spool_dir(home) / "m1.json").exists()
+
+
+def test_settings_home_env_first_else_install_dir(tmp_path, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "from-env"))
+    installed = tmp_path / "inst" / "unimatrix" / "unimatrix-codex-held-drain.py"
+    assert spool.resolve_settings_home(installed) == tmp_path / "from-env"
+    assert spool.spool_dir(tmp_path / "from-env") == tmp_path / "from-env" / "unimatrix" / "router" / "held-spool"
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME")
+    assert spool.resolve_settings_home(installed) == tmp_path / "inst"
+
+
+def test_unresolvable_home_is_typed_refusal_naming_key(tmp_path, monkeypatch):
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    with pytest.raises(spool.SettingsHomeError, match="COORDINATOR_SETTINGS_HOME"):
+        spool.resolve_settings_home(tmp_path / "bin" / "unimatrix-codex-held-drain.py")
+
+
+def test_unsafe_message_id_is_refused(home):
+    with pytest.raises(ValueError):
+        spool.spool_path(home, "../escape")
+
+
+def test_second_claimer_gets_nothing(home):
+    _hold(home, "m1", "once", NOW - 1)
+    assert [r.msg_id for r in spool.claim(home, thread_id=SID)] == ["m1"]
+    assert spool.claim(home, thread_id=SID) == []
+
+
+def test_script_prints_hook_json_and_empty_object(home):
+    env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(home)}
+    run = lambda: subprocess.run([sys.executable, str(BIN / "unimatrix-codex-held-drain.py")], input=json.dumps({"session_id": SID}),
+                                 capture_output=True, text=True, env=env, timeout=30)
+    assert run().stdout.strip() == "{}"
+    _hold(home, "m1", "hello mid-turn", NOW - 5)
+    out = json.loads(run().stdout)
+    assert out["hookSpecificOutput"]["hookEventName"] == "PostToolUse"
+    assert "hello mid-turn" in out["hookSpecificOutput"]["additionalContext"]
+    assert run().stdout.strip() == "{}"
+
+
+def test_stale_row_is_never_drained(home):
+    _hold(home, "old", "hours old", time.time() - spool.MAX_AGE_S - 60)
+    _hold(home, "fresh", "recent", time.time() - 5)
+    text, ids = drain_mod.drain({"session_id": SID})
+    assert ids == ["fresh"] and "hours old" not in text
+    assert (spool.spool_dir(home) / "old.json").exists()
+
+
+def _mcp_server():
+    spec = importlib.util.spec_from_file_location("unimatrix_codex_hook_mcp_t", BIN / "unimatrix-codex-hook-mcp.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_mcp_post_tool_use_delivers_held_messages_mid_turn(home, monkeypatch):
+    _hold(home, "m1", "GO from group-em", NOW - 5)
+    server = _mcp_server()
+    bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
+    monkeypatch.setattr(bridge, "_engine_root", lambda _args: Path("/engine"))
+    monkeypatch.setattr(bridge, "handle", lambda *_a: ({"hookSpecificOutput": {"hookEventName": "PostToolUse",
+                                                                                "additionalContext": "lifecycle"}}, []))
+    out = server.answer({"hook_event_name": "PostToolUse", "session_id": SID}, {"threadId": SID}, None)
+    context = out["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith("lifecycle\n\n[1 Unimatrix message arrived mid-turn")
+    assert "GO from group-em" in context
+    assert (spool.spool_dir(home) / "m1.hooked").exists()
+
+
+def test_mcp_post_tool_use_delivers_held_messages_when_engine_degrades(home, monkeypatch):
+    _hold(home, "m1", "GO from group-em", NOW - 5)
+    server = _mcp_server()
+    bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
+    monkeypatch.setattr(bridge, "_engine_root", lambda _args: Path("/engine"))
+
+    def refuse(*_a):
+        raise RuntimeError("engine down")
+
+    monkeypatch.setattr(bridge, "handle", refuse)
+    out = server.answer({"hook_event_name": "PostToolUse", "session_id": SID}, {"threadId": SID}, None)
+    assert "GO from group-em" in out["hookSpecificOutput"]["additionalContext"]
+    assert "degraded" in out["systemMessage"]
+
+
+def test_bridge_falls_back_to_a_settings_home_drain_with_only_held_context(monkeypatch):
+    server = _mcp_server()
+    bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
+    legacy = type(sys)("legacy_drain")
+    legacy.held_context = lambda payload: f"held for {payload['session_id']}"
+    monkeypatch.setattr(bridge, "_HELD_DRAIN", [legacy])
+    assert bridge.held_drain({"session_id": SID}) == f"held for {SID}"

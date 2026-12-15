@@ -17,6 +17,16 @@ def test_non_em_submit_is_recorded_not_refused(monkeypatch: pytest.MonkeyPatch, 
     assert authority.require_submission_em('other', '.') is not None
 
 
+@pytest.mark.parametrize('env', [{'COORDINATOR_AGENT_WORKER': '1'}, {'COORDINATOR_PARENT_SESSION_ID': 'p'}])
+def test_marked_non_em_submit_is_refused_not_recorded(monkeypatch: pytest.MonkeyPatch, env) -> None:
+    from coordinator_core import guard_advisory_counter
+    fired = []
+    monkeypatch.setattr(guard_advisory_counter, 'record_advisory_fire', lambda *a: fired.append(a))
+    monkeypatch.setattr(authority, 'caller_principal', lambda *a: authority.Principal('actual', 'worker', env))
+    assert 'engine-fire-refused' in authority.require_submission_em('actual', '.')
+    assert fired == []
+
+
 def test_em_submit_records_no_advisory(monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core import guard_advisory_counter
     fired = []
@@ -27,11 +37,11 @@ def test_em_submit_records_no_advisory(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_root_codex_exec_registered_em_is_admitted(monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     sid = '00000000-0000-4000-8000-000000000002'
     payload = {'hook_event_name': 'SessionStart', 'session_id': sid, 'source': 'startup'}
     role = agent_role.classify(payload, {'CODEX_THREAD_ID': sid}, **agent_role.observed_cli_launch(['codex', 'exec', '-']))
-    monkeypatch.setattr(external_registry, 'lookup', lambda s: {'session_id': sid, 'role': role})
+    monkeypatch.setattr(host_session_registry, 'lookup', lambda s: {'session_id': sid, 'role': role})
     monkeypatch.setattr(authority, 'caller_principal',
                         lambda *a: authority.Principal(sid, agent_role.role_for_caller({}, sid), {}))
     assert role == 'em'
@@ -135,9 +145,9 @@ _LEGACY_SID = '00000000-0000-4000-8000-000000000009'
 
 
 def _legacy_row(monkeypatch, row, argv, env=None, sid=_LEGACY_SID) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     import psutil
-    monkeypatch.setattr(external_registry, 'lookup', lambda s: row)
+    monkeypatch.setattr(host_session_registry, 'lookup', lambda s: row)
     monkeypatch.setattr(psutil, 'Process', lambda pid: type('P', (), {'cmdline': lambda self: argv})())
     monkeypatch.setattr(authority, 'caller_principal', lambda *a: authority.Principal(sid, 'unknown', env or {}))
 
@@ -175,10 +185,10 @@ def test_submitted_session_that_is_not_the_invoker_is_refused(monkeypatch: pytes
 @pytest.fixture
 def live_claude_em(monkeypatch: pytest.MonkeyPatch) -> str:
     from types import SimpleNamespace
-    from coordinator_core.session import external_registry, harness_registry
+    from coordinator_core.session import host_session_registry, harness_registry
     sid = '00000000-0000-4000-8000-0000000000c2'
     monkeypatch.setattr(core, 'attributable_session_id', lambda *a: sid)
-    monkeypatch.setattr(external_registry, 'lookup', lambda s: None)
+    monkeypatch.setattr(host_session_registry, 'lookup', lambda s: None)
     monkeypatch.setattr(harness_registry, 'lookup',
                         lambda s: SimpleNamespace(pid=4242, start_epoch=1.0) if s == sid else None)
     monkeypatch.setattr(core, 'stable_pid_alive', lambda pid, **kw: True)
@@ -394,12 +404,12 @@ def test_vibe_without_verified_interactive_evidence_is_refused(vibe_session, tmp
 
 def test_vibe_adoption_does_not_override_role_reresolution(vibe_session, monkeypatch: pytest.MonkeyPatch) -> None:
     sid, raw, _, _ = vibe_session
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     monkeypatch.setattr(agent_role, 'role_for_caller', lambda env, session_id: 'unknown')
     with core.warm_served_request(), bind_caller_env({'VIBE_SESSION_ID': raw}):
         with pytest.raises(ValueError, match='verified EM'):
             _fire()
-    assert external_registry.lookup(sid)['role'] == 'em'
+    assert host_session_registry.lookup(sid)['role'] == 'em'
 
 
 def test_token_forwarded_via_caller_env_reaches_fire_authority(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -425,7 +435,7 @@ def muse_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     """A registered muse session whose row classified unknown; the live host argv is set per test."""
     import psutil
     from types import SimpleNamespace
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     monkeypatch.setenv('COORDINATOR_SETTINGS_HOME', str(tmp_path))
     for var in ('COORDINATOR_AGENT_WORKER', 'COORDINATOR_AGENT_ROLE'):
         monkeypatch.delenv(var, raising=False)
@@ -441,7 +451,7 @@ def muse_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     first = make('muse-bin-1.4.25', ['muse-bin-1.4.25', '-p', 'task'])
     first.parents = lambda: [first]
     monkeypatch.setattr(psutil, 'Process', lambda p: first)
-    row = external_registry.register_current(
+    row = host_session_registry.register_current(
         {'session_id': _MUSE_SID, 'cwd': str(tmp_path / 'work'), 'provider': 'muse',
          'hook_event_name': 'SessionStart', 'source': 'startup'})
     assert row['role'] == 'unknown'
@@ -481,7 +491,7 @@ _CODEX_SID = '019e0000-0000-7000-8000-000000000001'
 
 
 def _session_only(monkeypatch: pytest.MonkeyPatch, env, mapping, calls) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     monkeypatch.setattr(core, 'attributable_session_id', lambda *a: '')
     monkeypatch.setattr(agent_role, 'role_for_caller',
                         lambda e, sid: 'em' if sid and e.get('CODEX_THREAD_ID') == sid else 'unknown')
@@ -489,7 +499,7 @@ def _session_only(monkeypatch: pytest.MonkeyPatch, env, mapping, calls) -> None:
     def fake(session_id, pid, directory=None):
         calls.append(session_id)
         return mapping.get(session_id)
-    monkeypatch.setattr(external_registry, 'codex_thread_for_session', fake)
+    monkeypatch.setattr(host_session_registry, 'codex_thread_for_session', fake)
     monkeypatch.setattr('coordinator_core.session.caller_env.effective_caller_env', lambda: dict(env))
 
 

@@ -1,5 +1,5 @@
 """coordinator_core.write_guards.guard_doctrine_surface_edits — sentinel-gated deny
-on CLAUDE.md, AGENTS.md (`DOCTRINE_BASENAMES`) and rules edits, advisory on other always-loaded doctrine surfaces and privileged configuration.
+on CLAUDE.md, AGENTS.md (`DOCTRINE_BASENAMES`), rules and global-doctrine-copy edits (every target `_doctrine_surface_paths.doctrine_deny_label` labels), advisory on the remaining protected surfaces and privileged configuration.
 
 An edit to any other protected surface lands. The guard returns `additionalContext`
 naming the review checks the run answers for itself (always-loaded byte
@@ -36,9 +36,14 @@ Negative spec — do NOT "split" this guard by advising on coordinator.local.md'
 prose body while skipping its frontmatter keys: the frontmatter is the
 executed/authority half.
 
+Shared predicate: `_doctrine_surface_paths.doctrine_deny_label` (also called by the
+Bash-write guard) labels CLAUDE.md / AGENTS.md at any depth by exact case-folded
+basename (never a substring, so `coordinator-content-repo.md` is not one), every rules root and
+the `global-doctrine` / `coordinator/templates/global-doctrine` trees; a labelled
+target takes the sentinel-or-deny path below.
+
 Protected surfaces (resolved, symlink-free, absolute real paths; matched
-exactly — never by substring or basename, so a nested CLAUDE.md deeper in
-the tree, e.g. coordinator/tests/CLAUDE.md, is NOT protected):
+exactly, in addition to the shared predicate):
   - <content-root>/global-doctrine/CLAUDE.md              (class 1)
   - $HOME/.claude/CLAUDE.md              (class 1, the derived live copy)
   - <content-root>/coordinator/snippets/em-operating-doctrine.md  (class 1)
@@ -117,6 +122,7 @@ from coordinator_core.write_guards._doctrine_edit_sentinel import (
     is_rules_path,
     sentinel_present,
 )
+from coordinator_core.write_guards._doctrine_surface_paths import doctrine_deny_label
 from coordinator_core.write_guards._repo_root import resolve_repo_root
 from coordinator_core.write_guards._sentinel_write_guard import extract_target_path
 
@@ -933,7 +939,8 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
 
     matched, _owning_root = _match_protected(target, repo_root, payload)
     rules = is_rules_path(target)
-    if not matched and not rules:
+    shared_label = doctrine_deny_label(target)
+    if not matched and not rules and shared_label is None:
         return _advisory_envelope(growth) if growth else None
 
     rot = _rot_token_advisory(tool_name, tool_input, target)
@@ -951,7 +958,7 @@ def check(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     if is_local_config and _is_unprivileged_config_edit(tool_name, tool_input, target):
         return _advisory_envelope(growth) if growth else None
 
-    is_doctrine_file = basename in DOCTRINE_BASENAMES
+    is_doctrine_file = basename in DOCTRINE_BASENAMES or shared_label is not None
     if is_doctrine_file and _caller_is_subagent(payload):
         return _subagent_deny(payload)
 

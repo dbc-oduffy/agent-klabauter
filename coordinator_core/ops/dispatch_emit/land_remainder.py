@@ -11,6 +11,7 @@ commit leaves out are named in the reply's ``omitted``.
 from __future__ import annotations
 
 import json
+import logging
 from functools import partial
 from pathlib import Path
 from typing import Optional
@@ -21,8 +22,14 @@ from coordinator_core.ops.dispatch_emit import land_remainder_verify as verify
 from coordinator_core.ops.dispatch_emit import land_remainder_writeset as writeset
 
 
+_LOG = logging.getLogger(__name__)
+
+
 def _reply(**extra: object) -> dict:
-    return {"landed": False, "sha": None, "refused": None, "omitted": [], "closure_open": [], "retest": None, **extra}
+    return {
+        "landed": False, "sha": None, "refused": None, "omitted": [], "closure_open": [], "retest": None,
+        "snapshot_id": None, "diverged": [], "reattributed": [], **extra,
+    }
 
 
 def _refusal(code: str, error: str, **extra: object) -> dict:
@@ -79,6 +86,113 @@ def _release_landed_claims(root: Path, landed: list[str]) -> None:
     session_scope.release_committed_claims_or_retain(root, landed, sid, "land_remainder")
 
 
+def _freeze(root: Path, run_id: str, params: dict) -> dict:
+    """``freeze`` mode: record the blobs of ``paths`` (hashed from the worktree) or of ``frozen_blobs`` and
+    reply ``snapshot_id``. Every frozen path must be in the run's write set."""
+    from coordinator_core.git.commit import CommitRefused
+    from coordinator_core.ops.dispatch_emit import land_remainder_snapshot as snapshot
+
+    given = params.get("frozen_blobs")
+    requested = params.get("paths")
+    blob_map: Optional[dict[str, str]] = None
+    path_list: Optional[list[str]] = None
+    external: Optional[str] = None
+    if isinstance(given, dict) and given:
+        blob_map = {str(p): str(sha) for p, sha in given.items()}
+        names = list(blob_map)
+        external = params.get("snapshot_id")
+    elif isinstance(requested, list) and requested:
+        if params.get("snapshot_id") is not None:
+            return _refusal("freeze-failed", "params.snapshot_id is accepted only with params.frozen_blobs")
+        path_list = [str(p) for p in requested]
+        names = path_list
+    else:
+        return _refusal("freeze-empty", "freeze needs params.paths or params.frozen_blobs")
+    try:
+        outside = writeset.refuse_out_of_write_set(root, run_id, names)
+    except ValueError as exc:
+        return _refusal("no-write-set", str(exc))
+    if outside:
+        return _refusal(
+            contract.REFUSED_OUT_OF_WRITE_SET, "paths outside the run's declared writes: " + ", ".join(outside),
+            out_of_write_set=outside,
+        )
+    try:
+        sid = snapshot.freeze(root, run_id, blob_map if blob_map is not None else path_list or [], snapshot_id=external)
+    except (ValueError, CommitRefused) as exc:
+        return _refusal("freeze-failed", str(exc))
+    return _reply(snapshot_id=sid)
+
+
+def _land_snapshot(root: Path, run_id: str, params: dict) -> dict:
+    """``snapshot_id`` mode: land the frozen blobs by sha, never the worktree bytes."""
+    from coordinator_core.git.commit import CommitRefused, NothingToCommit, commit_paths
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import read_object_header
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import land_remainder_snapshot as snapshot
+
+    sid = params["snapshot_id"]
+    holder = params.get("snapshot_run_id") or run_id
+    if not isinstance(holder, str) or not safe_id(holder):
+        return _refusal(contract.REFUSED_SNAPSHOT_UNKNOWN, f"params.snapshot_run_id {holder!r} is not a single safe path segment")
+    try:
+        record = snapshot.load(root, holder, sid)
+    except ValueError:
+        record = None
+    if record is None:
+        return _refusal(contract.REFUSED_SNAPSHOT_UNKNOWN, f"no frozen snapshot {sid!r} under run {holder!r}")
+    blobs = dict(record["blobs"])
+    try:
+        outside = writeset.refuse_out_of_write_set(root, run_id, list(blobs))
+    except ValueError as exc:
+        return _refusal("no-write-set", str(exc))
+    if outside:
+        return _refusal(
+            contract.REFUSED_OUT_OF_WRITE_SET, "paths outside the run's declared writes: " + ", ".join(outside),
+            out_of_write_set=outside, snapshot_id=sid,
+        )
+    differs = snapshot.diverged(root, record)
+    if differs and not params.get("take_frozen"):
+        return _refusal(
+            contract.REFUSED_WORKTREE_DIVERGES,
+            "worktree bytes differ from the frozen blobs: " + ", ".join(differs) + "; pass take_frozen to land the frozen blobs",
+            diverged=differs, snapshot_id=sid,
+        )
+    paths = sorted(blobs)
+    common = resolve_git_common_dir(root)
+    absent = [p for p in paths if read_object_header(common, blobs[p]) is None]
+    if absent:
+        return _refusal(
+            "commit-refused", "frozen blobs absent from the object store: " + ", ".join(absent),
+            diverged=differs, snapshot_id=sid,
+        )
+    verdict = verify.verify_remainder(root, run_id, [], blobs=blobs)
+    if verdict.get("refused"):
+        return _reply(
+            refused=verdict["refused"], closure_open=verdict.get("closure_open") or [], retest=verdict.get("retest"),
+            diverged=differs, snapshot_id=sid,
+        )
+    chunks = _landed_chunks(root, run_id, set(paths), set())
+    try:
+        outcome = commit_paths(root, paths, _message(run_id, chunks, []), supplied_blobs=blobs)
+    except NothingToCommit:
+        return _reply(retest=verdict.get("retest"), nothing_to_commit=True, diverged=differs, snapshot_id=sid)
+    except CommitRefused as exc:
+        return _refusal("commit-refused", str(exc), retest=verdict.get("retest"), diverged=differs, snapshot_id=sid)
+    moved: list[str] = []
+    if holder != run_id:
+        try:
+            moved = list(snapshot.reattribute(root, record, run_id).get("reattributed_from", []))
+        except OSError as exc:
+            _LOG.warning("frozen snapshot %s landed as %s but was not reattributed to %s: %s", sid, outcome.sha, run_id, exc)
+    _release_landed_claims(root, paths)
+    return _reply(
+        landed=True, sha=outcome.sha, retest=verdict.get("retest"), paths=paths, landed_chunks=chunks,
+        diverged=differs, snapshot_id=sid, reattributed=moved,
+    )
+
+
 def land(root: Path, params: dict) -> dict:
     """Run the lane against worktree ``root``; the reply carries ``contract.REPLY_KEYS``."""
     from coordinator_core.ops._path_guard import safe_id
@@ -95,6 +209,11 @@ def land(root: Path, params: dict) -> dict:
 
         if not run_token.admits(root, run_id, token, params.get("script_path")):
             return _refusal("run-token", "params.run_token does not match a live, unspent token for params.run_id and this script")
+
+    if params.get("freeze"):
+        return _freeze(root, run_id, params)
+    if params.get("snapshot_id") is not None:
+        return _land_snapshot(root, run_id, params)
 
     requested = params.get("paths")
     try:

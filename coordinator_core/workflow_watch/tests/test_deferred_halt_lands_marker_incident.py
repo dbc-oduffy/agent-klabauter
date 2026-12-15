@@ -15,7 +15,7 @@ import pytest
 import yaml
 
 from coordinator_core import warp_live, workflow_watch
-from coordinator_core.ops.dispatch_emit import ask_contract, deferred_emit_script, halted_run, land_run_halt
+from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, land_run_halt
 from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX
 from coordinator_core.session import liveness
 from coordinator_core.warm import live_runs
@@ -61,19 +61,6 @@ def _staged_run(root: Path, run_id: str = RUN_ID, stage: str = "staged") -> Path
     tokens.mkdir(parents=True, exist_ok=True)
     (tokens / f"{run_id}.json").write_text(json.dumps({"run_id": run_id, "minted_at": time.time()}), encoding="utf-8")
     return record
-
-
-def _defer_script(root: Path) -> str:
-    """The rendered deferred-emit script of this run: the path the watcher is given."""
-    script = deferred_emit_script.write_deferred_script(root, {"ask": "build the thing", "preminted_run_id": RUN_ID})
-    return script.as_posix()
-
-
-def _minted_start_script(root: Path, *run_ids: str) -> str:
-    """The rendered minted-start script naming `run_ids` (`RUN_IDS`, no `PARAMS_FILE`): the path the watcher is given."""
-    from coordinator_core.hooks import submit_engine_ask
-
-    return submit_engine_ask._write_minted_start_script(root, list(run_ids)).as_posix()
 
 
 def _journal(root: Path) -> str:

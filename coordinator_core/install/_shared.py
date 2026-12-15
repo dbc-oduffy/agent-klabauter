@@ -398,6 +398,81 @@ def ml_set_with_reason(
     return False, reason or f"machine-local exited {proc.returncode} with no output"
 
 
+_REPLACE_STALE_RC = 5
+_REPLACE_ATTEMPTS = 5
+
+
+def ml_replace_registry(
+    text_fn,
+    *,
+    global_: bool = False,
+    removes_fn=None,
+    registry_dir: Optional[str] = None,
+    plugin_root: Optional[str] = None,
+) -> "tuple[bool, str]":
+    """Rewrite a registry file through ``machine-local replace``; return ``(ok, reason)``.
+
+    ``text_fn(old_text)`` maps the current file text ("" when absent) to the new text;
+    ``removes_fn(old_text)`` (optional) returns the keys the new text may drop. The verb
+    compare-and-swaps on the sha256 of the bytes read here and refuses a result that
+    drops any other key; on a stale hash (rc 5) the read-transform-write repeats, up to 5
+    attempts. Never raises."""
+    import hashlib
+    import tempfile
+
+    argv = resolve_machine_local_cli(plugin_root)
+    if argv is None:
+        return False, "no machine-local CLI could be resolved"
+    try:
+        reg_dir = registry_dir or os.environ.get("MACHINE_LOCAL_REGISTRY_DIR")
+        if not reg_dir:
+            reg_dir = str(settings_home() / "machine-local")
+        target = os.path.join(reg_dir, "registry.toml" if global_ else "registry.local.toml")
+        from coordinator_core import machine_local_spawn
+
+        env = dict(os.environ)
+        env["MACHINE_LOCAL_REGISTRY_DIR"] = reg_dir
+        reason = "machine-local replace made no attempt"
+        for _ in range(_REPLACE_ATTEMPTS):
+            try:
+                with open(target, "rb") as f:
+                    old_bytes = f.read()
+                expect = hashlib.sha256(old_bytes).hexdigest()
+                old_text = old_bytes.decode("utf-8")
+            except FileNotFoundError:
+                expect, old_text = "absent", ""
+            new_text = text_fn(old_text)
+            removes = list(removes_fn(old_text)) if removes_fn else []
+            os.makedirs(reg_dir, exist_ok=True)
+            fd, tmp = tempfile.mkstemp(prefix=".replace-payload-", suffix=".tmp", dir=reg_dir)
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(new_text.encode("utf-8"))
+                cmd = argv + ["replace", "--from", tmp, "--expect-sha256", expect]
+                if global_:
+                    cmd.append("--global")
+                for key in removes:
+                    cmd += ["--remove", key]
+                proc = machine_local_spawn.run_bounded(cmd, env=env)
+            finally:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+            if proc is None:
+                return False, "machine-local failed to launch or outlived its ceiling"
+            if proc.returncode == 0:
+                return True, ""
+            reason = (proc.stderr or "").strip() or (proc.stdout or "").strip() or (
+                f"machine-local exited {proc.returncode} with no output"
+            )
+            if proc.returncode != _REPLACE_STALE_RC:
+                return False, reason
+        return False, f"registry kept changing under replace after {_REPLACE_ATTEMPTS} attempts: {reason}"
+    except Exception as exc:  # contract: never raises
+        return False, f"ml_replace_registry failed: {exc}"
+
+
 def ml_set(
     key: str,
     value: str,

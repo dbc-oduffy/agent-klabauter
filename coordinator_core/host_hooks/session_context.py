@@ -85,8 +85,8 @@ def retained_role(payload, env, role: str) -> str:
     sid = payload.get("session_id")
     if not isinstance(sid, str):
         return role
-    from coordinator_core.session import external_registry
-    row = external_registry.lookup(sid)
+    from coordinator_core.session import host_session_registry
+    row = host_session_registry.lookup(sid)
     kept = row.get("role") if isinstance(row, dict) and row.get("session_id") == sid else None
     return kept if kept in _RETAINED_ROLES else role
 

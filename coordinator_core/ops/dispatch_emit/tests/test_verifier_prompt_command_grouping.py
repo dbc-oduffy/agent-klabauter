@@ -51,7 +51,7 @@ def emitted(tmp_path, monkeypatch):
     script = next(p.read_text(encoding="utf-8") for p in scripts
                   if "_verifyTest = await " in p.read_text(encoding="utf-8"))
     assert "const _PF" in script, "default hoisting did not run"
-    assert list(tmp_path.rglob("prompts/verify-tests*.md")), "default staging did not run"
+    assert list(tmp_path.rglob("prompts/p-*.md")), "default staging did not run"
     return tmp_path, script
 
 
@@ -60,15 +60,16 @@ def _prompt(emitted, targets=SELECTORS, paths=SPECIAL):
     node = shutil.which("node")
     assert node, "node required to evaluate the emitted workflow expression"
     start = script.index("_verifyTest = await ") + len("_verifyTest = await ")
-    end = script.index("; } catch", start)
+    end = script.index("; if (_rpcRefusal(", start)
     call = script[start:end]
     defs = "\n".join(line for line in script.splitlines()
-                     if re.match(r"const (_PFC?\d+|_briefPrecedenceTail|_agentRead|_agentHead\d*) = ", line))
+                     if re.match(r"const (_PFC?\d+|_briefPrecedenceTail|_readStagedPrompt|_batchTargets|_agentRead|_agentHead\d*) = ", line))
     fn_start = script.index("function _agentDefsClause() {")
     fn_end = script.index("\n}", fn_start) + 2
     program = (
         defs + "\n" + script[fn_start:fn_end] + "\n"
         + "const _writes = []; const _runId = 'oracle-run';\n"
+        + "const _relayRetryOnce = (_leg, run) => run(); const _lateFoldText = () => ''; const __agentTier = (o) => o;\n"
         + "const _manifest = " + json.dumps({"test_targets": targets, "review_declared_paths": paths}) + ";\n"
         + "const agent = async (prompt, options) => { if (options.label !== 'verify-tests') throw Error('wrong leg'); return prompt; };\n"
         + "(async () => { console.log(JSON.stringify(await " + call + ")); })().catch(e => { console.error(e); process.exitCode = 1; });"
@@ -95,7 +96,7 @@ def _prompt(emitted, targets=SELECTORS, paths=SPECIAL):
 
 def _test_command(fragments):
     commands = [line.strip().strip("`") for text in fragments for line in text.splitlines()
-                if " coordinator_core.ops.test_leg_run " in line and not line.lstrip().startswith("& ")]
+                if " coordinator_core.ops.test_leg_remote " in line and not line.lstrip().startswith("& ")]
     assert len(commands) == 1, commands
     assert "Read " not in commands[0], commands[0]
     return commands[0]
@@ -121,7 +122,7 @@ def _record(root, command, *, measured=False):
         prefix = command[:command.index("dispatch.measured_rev")].strip()
         command = command.replace(prefix, shlex.quote(os.sys.executable) + " " + shlex.quote(str(recorder)), 1)
     else:
-        mod_tok = "coordinator_core.ops.test_leg_run"
+        mod_tok = "coordinator_core.ops.test_leg_remote"
         end = command.index(mod_tok) + len(mod_tok)
         command = shlex.quote(os.sys.executable) + " " + shlex.quote(str(recorder)) + command[end:]
     env = dict(os.environ, PYTHONPATH=str(Path(ask_compose.__file__).resolve().parents[3]))
@@ -151,7 +152,7 @@ def test_staged_read_target_instruction_retains_nonempty_scope(emitted):
         assert match.group(1).split(", ") == SELECTORS, text
     for text in fragments:
         for line in text.splitlines():
-            if " coordinator_core.ops.test_leg_run " in line and not line.lstrip().startswith("& "):
+            if " coordinator_core.ops.test_leg_remote " in line and not line.lstrip().startswith("& "):
                 assert not line.rstrip().endswith("--"), line
                 argv = _record(root, _test_command([text]))
                 assert argv[argv.index("--") + 1:] == SELECTORS
@@ -162,8 +163,17 @@ def test_default_emitter_measured_command_transports_one_json_object(emitted):
     commands = [command for text in fragments for command in re.findall(
         r"First run `(.*?dispatch\.measured_rev.*?)`(?= with run_id|;)", text, re.S)]
     assert len(commands) == 1, commands
+    operand = json.dumps({"run_id": "oracle-run", "paths": SPECIAL}, separators=(",", ":"))
+    assert "'" + operand.replace("'", "''") + "'" in commands[0], commands[0]
+    # On Windows the emitted operand is PowerShell-quoted (`''`) and Git Bash hands a native program one backslash
+    # for a doubled one, so the Bash-executed leg omits those two paths; the text assertion above covers them.
+    paths = [p for p in SPECIAL if "\\" not in p and "'" not in p] if os.name == "nt" else SPECIAL
+    root, fragments = _prompt(emitted, paths=paths)
+    commands = [command for text in fragments for command in re.findall(
+        r"First run `(.*?dispatch\.measured_rev.*?)`(?= with run_id|;)", text, re.S)]
+    assert len(commands) == 1, commands
     value = _record(root, commands[0], measured=True)
-    assert value == {"op": "dispatch.measured_rev", "params": {"run_id": "oracle-run", "paths": SPECIAL}}, value
+    assert value == {"op": "dispatch.measured_rev", "params": {"run_id": "oracle-run", "paths": paths}}, value
 
 
 def test_default_emitter_test_operands_are_shell_data(emitted):

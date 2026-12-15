@@ -465,6 +465,10 @@ ABANDONED_AT_STAGED = "abandoned_at_staged"
 #: halted by the peer-liveness reaper.
 RUN_WALL_TIMEOUT_SECONDS = 4 * 3600
 WALL_TIMEOUT = "wall_timeout"
+#: `resume.json` `gate_verdict.halt.kind` of a fire refused at sizing; such a run is halted terminal-refused
+#: ahead of the stale and wall paths and never retry-queued.
+SIZING_REFUSAL_KIND = "SizingFireRefused"
+SIZING_REFUSED = "sizing_refused"
 
 
 def _stamp_epoch(value: object) -> Optional[float]:
@@ -752,7 +756,8 @@ def _planning_agent_in_flight(root: Path, run_id: str, stage: dict, now: float, 
 def _past_wall_timeout(root: Path, run_id: str, now: Optional[float] = None) -> Optional[float]:
     """Seconds since the run's `run-stage.json` `wall_started_at` (a same-id resume's re-arm), else
     `started_at`, when that exceeds `RUN_WALL_TIMEOUT_SECONDS`, else None. Activity and stage are
-    ignored, bar a terminal stage; an absent or malformed record or an unparseable stamp is no bound."""
+    ignored, bar a terminal stage; an absent or malformed record or an unparseable stamp is no bound.
+    A run whose `resume.json` records SizingFireRefused is halted terminal-refused first and never asked."""
     import time
 
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
@@ -860,7 +865,7 @@ def _spool_retry(root: Path, run_id: str, sizing_rel: str) -> bool:
     import time
 
     try:
-        if _retry_spent(root, run_id):
+        if _retry_spent(root, run_id) or _sizing_refusal(root, run_id) is not None:
             return False
         from coordinator_core.ask_spool import record as spool
         from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG, read_run_stage
@@ -890,6 +895,38 @@ def _spool_retry(root: Path, run_id: str, sizing_rel: str) -> bool:
     except Exception:  # noqa: BLE001 -- the halt record's next_action still names the refire
         logging.getLogger(__name__).warning("run %s: abandon retry not spooled", run_id)
         return False
+
+
+def _sizing_refusal(root: Path, run_id: str) -> Optional[str]:
+    """The refusal text when the run's `resume.json` `gate_verdict.halt.kind` is `SizingFireRefused`, else
+    None. An absent, unreadable or differently-shaped record is None; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit.halt_resume_record import RESUME_FILE
+
+        verdict = _read_json(record_dir(root, run_id) / RESUME_FILE).get("gate_verdict")
+        halt = verdict.get("halt") if isinstance(verdict, dict) else None
+        if not isinstance(halt, dict) or halt.get("kind") != SIZING_REFUSAL_KIND:
+            return None
+        reason = halt.get("reason")
+        return reason if isinstance(reason, str) and reason.strip() else "the fire was refused at sizing"
+    except Exception:  # noqa: BLE001 -- an unreadable record names no refusal
+        return None
+
+
+def _halt_sizing_refused(root: Path, run_id: str, refusal: str) -> None:
+    """`_halt_run` for a fire refused at sizing: terminal, the refusal as `reason` and as an exit
+    `next_action` for the EM. Never queues a refire or an abandon retry."""
+    from coordinator_core.ops.dispatch_emit import halt_refire
+
+    reason = f"sizing refused the fire: {refusal}"
+    _halt_run(
+        root, run_id, SIZING_REFUSED, reason,
+        next_action=halt_refire.exit_next_action(
+            reason=reason,
+            route=halt_refire.ROUTE_REVISE,
+            call=f"workflow.revise run_id={run_id} note=\"resolve the sizing refusal, then re-fire\"",
+        ),
+    )
 
 
 def _halt_wall_timeout(root: Path, run_id: str, elapsed: float) -> None:
@@ -956,9 +993,14 @@ def _live_peer_run(
 
 
 def _live_peer_tail(root: Path, run_id: str, sid: str, cwd: Optional[str]) -> bool:
+    """The record-reading tail of `_live_peer_run`; a SizingFireRefused run is halted before the stale and wall branches."""
     from coordinator_core.session import touch_record
 
     if _halted(root, run_id, include_superseded=True) or _landed(root, run_id) or not touch_record.session_live(sid, cwd):
+        return False
+    refusal = _sizing_refusal(root, run_id)
+    if refusal is not None:
+        _halt_sizing_refused(root, run_id, refusal)
         return False
     if _stale_at_minted(root, run_id):
         _halt_abandoned(root, run_id)

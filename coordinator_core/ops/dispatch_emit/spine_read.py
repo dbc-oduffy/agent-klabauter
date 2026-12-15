@@ -158,6 +158,7 @@ from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.frontmatter.schema_validate import check_plan_tasks_source
 from coordinator_core.frontmatter.yaml_load import SAFE_LOADER
 from coordinator_core.ops.dispatch_emit import box_requirements, stage_family
+from coordinator_core.ops.dispatch_emit.blob_pins import captured_bytes, read_input_text
 from coordinator_core.ops.dispatch_emit import artifact_outputs as artifact_outputs_mod
 from coordinator_core.ops.dispatch_emit import runtime_writes as runtime_writes_mod
 from coordinator_core.ops.dispatch_emit import scratch_outputs as scratch_outputs_mod
@@ -332,7 +333,7 @@ def _repo_root_of(plan_path) -> Optional[Path]:
 def _plan_status(target: Path) -> Optional[str]:
     """`target`'s frontmatter ``status``; ``None`` when the file is absent."""
     try:
-        split = split_frontmatter(target.read_text(encoding="utf-8"))
+        split = split_frontmatter(read_input_text(target))
     except OSError:
         return None
     if split is None:
@@ -453,7 +454,7 @@ def resolve_plan_edge(
         return PlanEdgeResolution(None, _status_edge_hold(owner, label, str(edge["status"]), actual))
     if target not in plan_cache:
         try:
-            loaded = load_rows_memo(target.read_text(encoding="utf-8"))
+            loaded = load_rows_memo(read_input_text(target))
         except OSError:
             plan_cache[target] = None
         else:
@@ -610,7 +611,7 @@ def upstream_chunk_holds(repo_root: Path, plan_path: Path) -> list:
     root = Path(repo_root)
     cache: dict = {}
     found: list = []
-    for scope, owner, edges in _edge_scopes(Path(plan_path).read_text(encoding="utf-8")):
+    for scope, owner, edges in _edge_scopes(read_input_text(Path(plan_path))):
         if not edges:
             continue
         if not isinstance(edges, list):
@@ -1615,6 +1616,8 @@ def read_spine(
     """
     if plan_text is not None:
         source = plan_text
+    elif captured_bytes(Path(plan_path)) is not None:
+        source = read_input_text(Path(plan_path))
     else:
         with open(plan_path, encoding="utf-8") as handle:
             source = handle.read()
@@ -1877,6 +1880,7 @@ def read_spine(
         exclusions = []
     walk_found: list = []
     discharges: Optional[dict] = None
+    met_legs: Optional[dict] = None
     premise_state: Optional[tuple] = None
     source_memo_resolved: Optional[str] = None
     box_flat: Optional[dict] = None
@@ -1946,6 +1950,15 @@ def read_spine(
                 em_discharged = (
                     entry.get("recorded_at") if isinstance(entry, dict) else None
                 ) or "(no timestamp)"
+        em_leg_met = None
+        if em_discharged is None and em_performed:
+            if met_legs is None:
+                from coordinator_core.ops.dispatch_emit.em_leg_met import met_em_legs
+
+                met_legs = met_em_legs(source, Path(plan_path))
+            _met = met_legs.get(raw.get("id"))
+            if _met is not None:
+                em_leg_met = _met.get("recorded_at") or "(no timestamp)"
         own_landed_sha = (
             landed_map.get((own_plan_rel, raw.get("id")))
             if own_plan_rel is not None and disposition in (None, "open")
@@ -2033,6 +2046,8 @@ def read_spine(
                 )
             elif em_discharged is not None:
                 _reason = ("em-discharged", "EM discharge recorded %s" % em_discharged)
+            elif em_leg_met is not None:
+                _reason = ("em-leg-met", "EM leg evidence recorded %s" % em_leg_met)
             elif premise_close is not None and premise_close.get("verdict") == "widened":
                 _reason = (
                     "premise-widened",
@@ -2157,6 +2172,7 @@ def read_spine(
             or own_landed_sha is not None
             or memo_delivered
             or em_discharged is not None
+            or em_leg_met is not None
         ):
             satisfied_ids.add(raw.get("id"))
         elif premise_close is not None:

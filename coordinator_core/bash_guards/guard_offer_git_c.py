@@ -420,7 +420,7 @@ def check_offer_git_c(
         advisory,
         (offer,),
         _OVERRIDE_ENV,
-        em_text=advisory,
+        em_text=advisory + _cd_note_suffix,
     )
 
 

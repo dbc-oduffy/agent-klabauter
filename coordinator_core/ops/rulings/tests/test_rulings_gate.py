@@ -149,3 +149,17 @@ def test_refusal_carries_locations_and_a_pass_does_not(root):
     passed = _call(root, {"body": "plan.prep_gate: never ask the PM to approve it."})["result"]
     assert passed["verdict"] == "pass"
     assert "locations" not in passed
+
+
+def test_closed_stage_parenthetical_keeps_other_ruling_checks(root):
+    evidence = "Incident history: 605b1a child emit (stage parked), 58ea8c adopted owner/token mismatch."
+    assert _call(root, {"body": evidence})["result"]["verdict"] == "pass"
+
+    res = _call(root, {"body": evidence + "\nWe withdraw no-pending-pm."})["result"]
+    assert res["deferred"] == [] and res["unnamed_deferrals"] == []
+    assert res["contradicted"] == ["no-pending-pm"]
+    assert [(loc["kind"], loc["line"]) for loc in res["locations"]] == [("contradicted", 2)]
+
+    res = _call(root, {"body": "Park the plan.prep_gate threshold until the PM can decide."})["result"]
+    assert res["deferred"] == ["no-pending-pm"]
+    assert [(loc["kind"], loc["line"]) for loc in res["locations"]] == [("unnamed", 1), ("deferred", 1)]

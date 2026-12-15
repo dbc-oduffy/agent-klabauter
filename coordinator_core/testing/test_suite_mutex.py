@@ -795,3 +795,49 @@ def test_holders_lists_resource_and_legacy_together_and_skips_dead() -> None:
 
 def test_holders_is_empty_when_nothing_is_held() -> None:
     assert suite_mutex.holders() == []
+
+
+@pytest.mark.parametrize(
+    ("cpus", "ram_gib", "expected"),
+    [(32, 128, 5), (32, 48, 3), (4, 128, 1), (None, 128, 1), (96, 32, 2)],
+)
+def test_slot_count_is_min_of_cpu_and_ram_shares_with_floor_one(monkeypatch, cpus, ram_gib, expected) -> None:
+    import psutil
+
+    class _Mem:
+        total = int(ram_gib * 2**30)
+
+    monkeypatch.setattr(os, "cpu_count", lambda: cpus)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: _Mem())
+    assert suite_mutex.slot_count() == expected
+
+
+def test_slot_paths_are_legacy_then_numbered_siblings(monkeypatch) -> None:
+    monkeypatch.setattr(suite_mutex, "slot_count", lambda: 3)
+    paths = suite_mutex.slot_paths()
+    assert paths[0] == suite_mutex.lock_path()
+    assert [p.name for p in paths[1:]] == ["test-suite-mutex.slot1.lock", "test-suite-mutex.slot2.lock"]
+
+
+def test_holders_and_legacy_blocker_see_a_holder_on_a_higher_slot(monkeypatch) -> None:
+    monkeypatch.setattr(suite_mutex, "slot_count", lambda: 3)
+    slot2 = suite_mutex.slot_paths()[2]
+    assert suite_mutex.acquire("slot-owner", "pytest", path=slot2) is True
+    listed = suite_mutex.holders()
+    assert [(h["owner"], h["legacy"], h["slot"]) for h in listed] == [("slot-owner", True, 2)]
+    assert suite_mutex.legacy_blocker()["owner"] == "slot-owner"
+    assert suite_mutex.legacy_blocker("slot-owner") is None
+    assert suite_mutex.acquire_resource("store-a", "other", "pytest") is False
+    assert suite_mutex.acquire_resource("store-a", "slot-owner", "pytest") is True
+
+
+def test_k_holders_are_admitted_and_the_k_plus_first_queues(monkeypatch) -> None:
+    monkeypatch.setattr(suite_mutex, "slot_count", lambda: 3)
+    for i in range(3):
+        slot = suite_mutex.free_slot()
+        assert slot is not None
+        assert suite_mutex.acquire(f"owner-{i}", "pytest", path=slot) is True
+    assert suite_mutex.free_slot() is None
+    freed = suite_mutex.slot_paths()[1]
+    suite_mutex.release("owner-1", path=freed)
+    assert suite_mutex.free_slot() == freed

@@ -18,6 +18,7 @@ share: the further staged paths that must leave because a withheld path's defini
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Iterator, Optional, Sequence
 
@@ -45,16 +46,45 @@ def _stem_tests(paths: Sequence[str], held: set) -> set:
     return {p for p in paths if p not in held and p in want}
 
 
+def import_pattern(stem: str) -> "re.Pattern[str]":
+    """Regex matching an import line (`from ... import`, `import ...`) that names module `stem`."""
+    return re.compile(rf"^\s*(?:from|import)\s[^\n]*\b{re.escape(stem)}\b", re.MULTILINE)
+
+
+def _import_tests(root: Path, paths: Sequence[str], held: set, own: set) -> set:
+    """Staged test paths whose import line names the module of a withheld `.py` path that is in `own`."""
+    from coordinator_core.git.checkpoint_hunks import _is_test_path
+
+    patterns = [
+        import_pattern(h.rpartition("/")[2][:-3]) for h in sorted(held & own)
+        if h.endswith(".py") and not _is_test_path(h)
+    ]
+    found: set = set()
+    if not patterns:
+        return found
+    for p in paths:
+        if p in held or not p.endswith(".py") or not _is_test_path(p):
+            continue
+        try:
+            text = (root / p).read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if any(pat.search(text) for pat in patterns):
+            found.add(p)
+    return found
+
+
 def close_over(
     root: Path, paths: Sequence[str], withheld: Sequence[str], blobs: Optional[dict] = None,
-    message: str = "", *, pair_by_stem: bool = True,
+    message: str = "", *, pair_by_stem: bool = True, own_sources: Optional[Sequence[str]] = None,
 ) -> dict:
     """`{path: reason}` for each staged path in `paths` that must leave with `withheld`: a test of a
     withheld module (a plan row's test when `message` names the plan; also `test_<stem>.py` beside or
-    under `tests/` of a withheld `<stem>.py` unless `pair_by_stem` is False) and a consumer of a
-    definition that exists only in a withheld path. A path that leaves is itself withheld for the next
-    pass, so the result is a fixpoint. `blobs` overrides a staged path's worktree content. Zero git
-    spawns; never raises."""
+    under `tests/` of a withheld `<stem>.py` unless `pair_by_stem` is False; when `own_sources` is given,
+    also a staged test whose import line names a withheld `.py` in `own_sources` or one this closure
+    already withheld) and a consumer of a definition that exists only in a withheld path. A path that
+    leaves is itself withheld for the next pass, so the result is a fixpoint. `blobs` overrides a staged
+    path's worktree content. Zero git spawns; never raises."""
     found: dict = {}
     try:
         from coordinator_core.git import checkpoint_hunks as ch
@@ -67,6 +97,8 @@ def close_over(
             tests = set(ch.tests_of_withheld_code(root, message, norm, sorted(held))) if message else set()
             if pair_by_stem:
                 tests |= _stem_tests(norm, held)
+            if own_sources is not None:
+                tests |= _import_tests(root, norm, held, {_norm(p) for p in own_sources} | set(found))
             for p in sorted(tests - held):
                 fresh[p] = TEST_OF_WITHHELD_REASON
             consumers = ch.consumers_of_withheld_definitions(root, norm, sorted(held | set(fresh)), blobs)

@@ -404,7 +404,9 @@ def test_fix_wraps_a_bare_registration_into_the_exec_form(checkout: Path):
 
     after = _run_doctor(checkout)
     assert "BROKEN" not in after.stdout, after.stdout
-    assert "bare" not in after.stdout.lower(), "the doctor must read back its own repair as wrapped"
+    # pytest's per-test tmp dir is named after this test ("..._a_bare_registra0"), and the doctor echoes paths
+    scrubbed = after.stdout.replace(checkout.parent.name, "<tmp>")
+    assert "bare" not in scrubbed.lower(), "the doctor must read back its own repair as wrapped"
 
 
 def test_legacy_form_survives_windows_path_separators(monkeypatch):

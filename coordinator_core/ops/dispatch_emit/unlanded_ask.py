@@ -137,6 +137,11 @@ _DIVERGED_HALT = re.compile(r"land-ref-diverged|land-ref-behind-upstream|\d+ ahe
 
 _cpu_clock = time.process_time
 
+
+def _is_abandoned(kind: object) -> bool:
+    """True for the halt kind `abandoned` and every `abandoned_*` variant (`abandoned_at_minted`): a durable abandon."""
+    return isinstance(kind, str) and (kind == _ABANDONED or kind.startswith(_ABANDONED + "_"))
+
 _last_tick: dict = {}
 _repos: dict = {}
 _sizing_cache: dict = {}
@@ -347,7 +352,7 @@ def _scan(repo: _Repo, now: float) -> None:
 def _ended_kind(summary: dict) -> Optional[str]:
     """`halted` for a run ended by a halt, `quiet` for a non-terminal run-stage, None for a landed, stopped or
     stage-less run. Quietness is the caller's age test."""
-    if summary.get("ret") or summary.get("hs") in _STOP_MARKERS or summary.get("hk") == _ABANDONED:
+    if summary.get("ret") or summary.get("hs") in _STOP_MARKERS or _is_abandoned(summary.get("hk")):
         return None
     if summary.get("st") in _LANDED_STAGES:
         return None
@@ -908,7 +913,7 @@ def _fresh_stop(root: Path, run_id: str, summary: dict) -> Optional[str]:
         return str(marker["status"])
     if marker.get("halted") == run_cancel.CANCELLED or summary.get("hk") == run_cancel.CANCELLED:
         return run_cancel.CANCELLED
-    if marker.get("halted") == _ABANDONED or summary.get("hk") == _ABANDONED:
+    if _is_abandoned(marker.get("halted")) or _is_abandoned(summary.get("hk")):
         return _ABANDONED
     stage = _read_json(rd / _STAGE_FILE).get("stage")
     if stage in _LANDED_STAGES:
@@ -1092,13 +1097,12 @@ def _reconcile_unlinked_notices(repo: _Repo, now: float, flags: dict, tokens: li
 
 def _notify(repo: _Repo, now: float) -> list:
     """Hand each unsent notice to its recipient and stamp the recipient that took it. The submitter gets a halt
-    notice and a wake, the chain owner a wake; when neither takes it, one live session in the run's repo is woken
-    (`em_at`). invariant: the Group EM gets a line only once every EM wake was tried and no live session took one (PM: an EM's undone work is that EM's notice, never the Group EM's). invariant: a "holding for" reminder (`hold`) never reaches the box-wide Group EM; with no live session in the run's repo it stays pending and is retried each tick. Returns the actions."""
+    notice and a wake, the chain owner a wake; no other session is ever woken (a non-owner session, even one in the run's repo, is never a
+    recipient). invariant: the Group EM gets a line only once the submitter and chain-owner wakes were tried and neither took one. invariant: a "holding for" reminder (`hold`) never reaches the box-wide Group EM; with its owner unreachable it stays pending and is retried each tick. Returns the actions."""
     from coordinator_core.ask_spool import notice
     from coordinator_core.ops.dispatch_emit.halt_split_tree import send_live_gem
 
     actions: list = []
-    live_ems: "Optional[list]" = None
     pending_gem = []
     old_taken = 0
     wakes = old_wakes = 0
@@ -1137,21 +1141,9 @@ def _notify(repo: _Repo, now: float) -> list:
             if any(v is None for v in em_legs):
                 continue
             if not any(v > 0 for v in em_legs) and entry.get("em_at") is None:
-                if live_ems is None:
-                    live_ems = _live_repo_ems(repo.root)
-                skip = {entry.get("ses"), entry.get("own")}
-                sent: Optional[bool] = False
-                for target in (sid for sid in live_ems if sid not in skip):
-                    sent = _wake(target, entry)
-                    if sent:
-                        entry["holder"] = target
-                    if sent is not False:
-                        break
-                if sent is None:
+                if entry.get("hold"):
                     continue
-                if not sent and entry.get("hold"):
-                    continue
-                entry["em_at"] = now if sent else -1.0
+                entry["em_at"] = -1.0
                 repo.touch_state()
             if any(v > 0 for v in em_legs + [entry.get("em_at") or -1.0]):
                 entry["gem"] = -1.0
@@ -1478,7 +1470,7 @@ def _diverged_halt_suppressed(
     if sstate.get("suppressed") != {**record, "at": (sstate.get("suppressed") or {}).get("at", now)}:
         sstate["suppressed"] = {**record, "at": now}
         repo.touch_state()
-    line = f"ask {stem} run {run_id} ended without landing ({text}); the engine holds its refire: {reason}. Instead: {route}"
+    line = f"ask {stem} run {run_id} ended without landing ({text}); the engine holds the re-run: {reason}. Instead: {route}"
     key = f"{stem}|{run_id}|{DIVERGED_REF_CAUSE}"
     _enqueue_notice(repo, key, stem, run_id, DIVERGED_REF_CAUSE, "unlanded_ask_diverged_ref", line, summary)
     _record_wait_status(repo, key, halted, sizing, reason, "dispatch", (record_dir_of(main, run_id) / _HALTED_FILE).as_posix())
@@ -1503,8 +1495,8 @@ def _report_silent_refire(repo: _Repo, stem: str, run_id: str, sstate: dict, sum
         return
     attempt = int(sstate.get("attempts") or 0)
     line = (
-        f"ask {stem} run {run_id}: the engine queued a refire (attempt {attempt}) {int(now - queued_at)}s ago and no "
-        f"successor fire id exists. Instead: read the spool entry and the bridge for that sizing, then refire by hand."
+        f"ask {stem} run {run_id}: the engine re-runs it (attempt {attempt}, queued {int(now - queued_at)}s ago) and no "
+        f"successor fire id exists. Instead: read the spool entry and the bridge for that sizing to find what stalled it."
     )
     _enqueue_notice(repo, f"{stem}|{run_id}|{SILENT_REFIRE_CAUSE}|{attempt}", stem, run_id, SILENT_REFIRE_CAUSE, "unlanded_ask_silent_refire", line, summary)
 
@@ -1595,6 +1587,8 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
         ):
             continue
         if keep and _successor_live(repo, main, run_id, summary, now, tokens):
+            keep = False
+        if keep and _ended_kind(summary) == "halted" and _started_successor(main, run_id, summary):
             keep = False
         if keep and _live_token(main, run_id, summary, now, tokens):
             keep = False
@@ -1911,7 +1905,7 @@ def _tick_body(root: Path, now: float) -> list:
             for stale in [k for k, e in repo.notified.items() if e.get("run") == run_id]:
                 del repo.notified[stale]
             line = (
-                f"ask {stem} run {run_id} ended without landing ({text}); the engine queued a refire (attempt {attempt}). "
+                f"ask {stem} run {run_id} ended without landing ({text}); the engine re-runs it (attempt {attempt}). "
                 "A successor fire is pending."
             )
             _enqueue_notice(repo, f"{stem}|{run_id}|refired", stem, run_id, "refired", "unlanded_ask_refired", line, summary)

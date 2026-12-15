@@ -865,3 +865,29 @@ def test_cold_default_admit_ignores_an_inherited_claude_pid(tmp_path, monkeypatc
     assert _run(["--admit-peak", "20", "--admission-file", path], **kw) == 0
     (line,) = host._ledger_starts(path)[0].values()
     assert line["pids"] == [777]
+
+
+# ---- a fresh local ADMIT never waits on central or G-EM state ----------------------------------
+
+
+def test_local_admit_with_no_grant_or_central_record_admits_without_fleet_read(tmp_path, capsys):
+    path = str(tmp_path / "state" / "group-em" / "box" / "admission.jsonl")
+    assert _run(["--admit-peak", "20", "--json", "--admission-file", path], fleet_fn=_no_fleet) == 0
+    admit = json.loads(capsys.readouterr().out)["admit"]
+    assert admit["verdict"] == "ADMIT" and admit["reserved_gib"] == 0.0
+    assert not any("group" in key or "central" in key for key in admit)
+
+
+def test_default_admit_does_not_wait_on_a_stalled_fleet_read(monkeypatch, capsys):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(mod, "_FLEET_ADMIT_JOIN_S", 0.05)
+    try:
+        rc = _fleet_run(["--admit-peak", "10", "--json"],
+                        lambda: (release.wait(30), {"rows": []})[1])
+    finally:
+        release.set()
+    out = json.loads(capsys.readouterr().out)
+    assert rc == 0 and out["admit"]["verdict"] == "ADMIT"
+    assert out["fleet"] == {"unavailable": "no reply"}

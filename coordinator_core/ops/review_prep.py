@@ -607,22 +607,11 @@ def _declared_bytes_unmoved(repo_root: Path, declared: object) -> bool:
 
 
 def run_lineage(repo_root: Path, run_id: str) -> frozenset:
-    """``run_id`` plus its recorded ``resumed_from`` ancestors (ask id -> staged warp id): the run keys a
-    review record stamped before a resume may carry. A missing ledger link or an unsafe id adds nothing."""
-    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+    """``run_id`` plus its ``resumed_from`` ancestors and descendants (ask id <-> expanded warp id): the run keys a
+    review record stamped before or after an expansion may carry. A missing ledger link or an unsafe id adds nothing."""
+    from coordinator_core.ops.dispatch_emit.run_lineage import run_lineage_ids
 
-    seen = [run_id]
-    cur = run_id
-    for _ in range(rl.CARRIED_HOP_CAP):
-        try:
-            prev = (rl.read_run(rl.run_dir(Path(repo_root), cur)) or {}).get(rl.RESUMED_FROM_FIELD)
-        except rl.LedgerRefused:
-            break
-        if not isinstance(prev, str) or not prev or prev in seen:
-            break
-        seen.append(prev)
-        cur = prev
-    return frozenset(seen)
+    return run_lineage_ids(Path(repo_root), run_id)
 
 
 def _stored_reply(
@@ -932,6 +921,7 @@ def review_prep(
     own_hunk_bytes: Optional[Mapping[str, bytes]] = None,
     committed_only: bool = False,
     shared_hunks: Sequence[dict] = (),
+    bind_run_id: str = "",
 ) -> dict:
     """Freeze, partition and claim-check one run's diff once per ``slice_prefix``; see the module
     docstring. ``shared_hunks`` is the handler's ``[{path, owner, outcome}]`` naming each shared-file path
@@ -948,7 +938,12 @@ def review_prep(
     listed in ``peer_held``; the peer-hunks gate settles it at commit. The handler derives ``live_runs``
     from halted runs' withheld sets (``land_run.foreign_halted_withheld``) when ``params.run_id`` is
     given and ``params.live_runs`` is not. ``excluded`` lists each declared path not reviewed with its
-    reason (``outside-repo``, ``no-delta``)."""
+    reason (``outside-repo``, ``no-delta``). ``bind_run_id`` (bind mode) derives an empty ``slice_prefix`` from the
+    run and ``base`` and records itself and the given ``head`` in the pre-review manifest."""
+    if bind_run_id and not slice_prefix and base:
+        from coordinator_core.ops.review_slice_id import run_prep_slice_prefix
+
+        slice_prefix = run_prep_slice_prefix(bind_run_id, base)
     if not base or not slice_prefix or not plan_path:
         return _fail("base, paths, slice_prefix and plan_path are required")
     if not _SHA_RE.match(base):
@@ -972,7 +967,6 @@ def review_prep(
             basis="range" if head else "worktree",
             run_base_sha=base,
             excluded=excluded,
-            verdict=NO_REVIEWABLE_PATHS_VERDICT,
             error=None,
         )
         return _for_group(zero, group_index, group_count)
@@ -987,7 +981,6 @@ def review_prep(
             excluded=excluded,
             peer_held=peer_held,
             review_skip={"kind": "records-only", "paths": list(paths)},
-            verdict=NO_REVIEWABLE_PATHS_VERDICT,
             error=None,
         )
         return _for_group(skip, group_index, group_count)
@@ -1027,7 +1020,6 @@ def review_prep(
                 basis="range" if head else "worktree",
                 run_base_sha=base,
                 excluded=excluded,
-                verdict=NO_REVIEWABLE_PATHS_VERDICT,
                 error=None,
                 foreign_unparseable=foreign_unparseable,
             )
@@ -1035,6 +1027,7 @@ def review_prep(
     reply = _prepare(
         repo_root, base, paths, slice_prefix, plan_path, head, session_id, group_index, group_count,
         run_id, excluded, peer_held, undeclared_edits, own_hunk_bytes, committed_only, shared_hunks,
+        bind_run_id,
     )
     if foreign_unparseable and not reply.get("error"):
         reply = {**reply, "foreign_unparseable": foreign_unparseable}
@@ -1058,6 +1051,7 @@ def _prepare(
     own_hunk_bytes: Optional[Mapping[str, bytes]] = None,
     committed_only: bool = False,
     shared_hunks: Sequence[dict] = (),
+    bind_run_id: str = "",
 ) -> dict:
     """The claim, serve-or-compute and group-slice tail of ``review_prep`` once the parse gate passed."""
     session = session_id or resolve_session_id(str(repo_root))
@@ -1092,6 +1086,7 @@ def _prepare(
             return served() or _compute(
                 repo_root, base, paths, slice_prefix, plan_path, head, session, share, sidecar, peer_bases(),
                 excluded, peer_held, list(undeclared_edits), own_hunk_bytes, run_id, committed_only, shared,
+                bind_run_id,
             )
         finally:
             try:
@@ -1141,6 +1136,7 @@ def _compute(
     run_id: str = "",
     committed_only: bool = False,
     shared_hunks: Optional[List[dict]] = None,
+    bind_run_id: str = "",
 ) -> dict:
     if peer_bases is None:
         peer_bases = _peer_bases(repo_root, base, head, paths, session, plan_path)
@@ -1265,7 +1261,10 @@ def _compute(
     with review_prep_legs.leg("hash_contents"):
         hashes = {rel: None if data is None else hashlib.sha256(data).hexdigest() for rel, data in contents.items()}
     with review_prep_legs.leg("pre_review_snapshot"):
-        _write_pre_review_snapshot(share, repo_root, slice_prefix, base, paths, contents, hashes)
+        _write_pre_review_snapshot(
+            share, repo_root, slice_prefix, base, paths, contents, hashes,
+            head=(head or None) if bind_run_id else None, bind_run_id=bind_run_id,
+        )
     out["pre_review_manifest"] = _rel(_manifest_path(share, slice_prefix), repo_root)
 
     out["peer_bases"] = dict(peer_bases)
@@ -1580,9 +1579,6 @@ def _view_hashes(own: Optional[Mapping[str, bytes]]) -> Dict[str, str]:
 #: Verdict and ``review_skip.kind`` of a clean derive that finds no own delta for any declared path.
 EMPTY_DIFF_VERDICT = "empty-diff"
 
-#: Verdict of a reply with no path left to review (no paths, or only run records): never a null verdict.
-NO_REVIEWABLE_PATHS_VERDICT = "no-reviewable-paths"
-
 #: ``OwnDelta.reason`` prefix of a path with no journal, baseline or new-file evidence: no own writes.
 _NO_OWN_WRITES_REASON = "the path is neither new in the run, journaled, nor in its write baseline"
 
@@ -1820,8 +1816,11 @@ def _write_pre_review_snapshot(
     paths: List[str],
     contents: dict,
     hashes: dict,
+    head: Optional[str] = None,
+    bind_run_id: str = "",
 ) -> None:
     """Write the P3 pre-review snapshot: one blob per distinct hash plus ``manifest.json``.
+    A bind call passes its given ``head`` and ``bind_run_id``, which the manifest records in place of the tree's HEAD.
 
     Trap: write-once. A recompute for the same ``slice_prefix`` happens precisely when review has
     already moved bytes, so an existing manifest is never rewritten and its blobs are the
@@ -1835,14 +1834,17 @@ def _write_pre_review_snapshot(
     for rel, digest in files.items():
         if _land_blob(snap / digest, contents[rel]):
             declare_write(snap / digest)
+    record = {
+        "base": base,
+        "head": head or git_state.head_sha(repo_root),
+        "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+        "paths": paths,
+        "files": files,
+    }
+    if bind_run_id:
+        record["bind_run_id"] = bind_run_id
     body = json.dumps(
-        {
-            "base": base,
-            "head": git_state.head_sha(repo_root),
-            "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-            "paths": paths,
-            "files": files,
-        },
+        record,
         indent=2,
         sort_keys=True,
     ).encode("utf-8")
@@ -1872,7 +1874,7 @@ def _write_sidecar(
         "peer_held": result.get("peer_held", []),
         "undeclared_edits": result.get("undeclared_edits", []),
         "shared_hunks": result.get("shared_hunks", []),
-        **({"touched_no_delta": result["touched_no_delta"]} if result.get("touched_no_delta") else {}),
+        "touched_no_delta": result.get("touched_no_delta", []),
         "own_views": result.get("own_views", {}),
         "head": head or None,
         "paths": paths,
@@ -2204,26 +2206,16 @@ class MeasuredOverflow(ValueError):
     """The run measured more undeclared paths than ``MAX_ADOPTED_UNDECLARED``; the message names them."""
 
 
-def _own_coordination_artifacts(repo_root: Path, run_id: str) -> frozenset:
-    """The run's own sizing, handoff, plan and plan evidence sidecar (repo-relative, posix), resolved from its
-    record; empty when the record cannot be read, so an unresolvable lookup exempts nothing."""
-    try:
-        from coordinator_core.ops.dispatch_emit import run_artifact_ownership as rao
-
-        owned = rao.own_artifact_paths(repo_root, run_id)
-        return frozenset(owned.sizings | owned.plan_docs | owned.plan_evidence | rao._handoff_docs(set(owned.sizings)))
-    except Exception:  # noqa: BLE001 -- no verified own record: nothing is exempted
-        return frozenset()
-
-
 def stale_pins(
     repo_root: Path, run_id: str, base: str, pinned: Sequence[str], session_id: str = "", held: Optional[Mapping[str, Sequence[str]]] = None
-) -> Tuple[List[str], str]:
-    """``(stale, status)`` for the declared ``pinned`` paths against the run's own delta. The delta is
-    ``measured_rev.touched_paths`` plus (with a stage snapshot) ``run_touched_paths``. A pinned path
-    outside it whose bytes differ from its blob at ``base`` (EOL-folded) is stale: a foreign run moved
-    it, so each entry reads ``path`` or ``path (held by <sessions>)``. A path in ``held`` is compared at its
-    ``HEAD`` blob, not its tree bytes: a live peer's uncommitted hunks are not another run's drift. ``status`` is
+) -> Tuple[List[str], List[str], str]:
+    """``(stale, repinned, status)`` for the declared ``pinned`` paths against the run's own delta. The delta
+    is ``measured_rev.touched_paths`` plus (with a stage snapshot) ``run_touched_paths``. A pinned path
+    outside it whose bytes differ from its blob at ``base`` (EOL-folded) was moved by a peer alone: it is
+    ``repinned`` onto the current bytes, never refused. ``stale`` holds only a pinned path inside the delta
+    that a peer also holds, that the run wrote (an own-edit-journal entry) and did not withhold, and whose
+    foreign hunks ``_own_hunk_views`` cannot separate from the run's own.
+    Each entry reads ``path`` or ``path (held by <sessions>)``. ``status`` is
     ``no-measured-delta`` (pins unchanged, nothing checked) when the run has no readable measured
     record, ``measured-delta-only`` when the stage snapshot was unreadable so the delta is the measured
     record alone, else ``reconciled`` (also when the run has no stage snapshot, in which case the delta is
@@ -2234,7 +2226,7 @@ def stale_pins(
 
     measured = measured_rev.touched_paths(repo_root, run_id)
     if not measured:
-        return [], "no-measured-delta"
+        return [], [], "no-measured-delta"
     delta = set(measured)
     status = "reconciled"
     try:
@@ -2243,29 +2235,39 @@ def stale_pins(
             delta |= set(run_touched_paths(repo_root, run_id, session_id, marker))
     except ValueError:
         status = "measured-delta-only"
-    own = _own_coordination_artifacts(repo_root, run_id)
-    outside = [q for q in (str(p).replace("\\", "/") for p in pinned) if q not in delta and q not in own]
+    normed = [str(p).replace("\\", "/") for p in pinned]
+    holders = {str(k).replace("\\", "/"): list(v or []) for k, v in (held or {}).items()}
+
+    def named(p: str) -> str:
+        owners = holders.get(p) or []
+        return f"{p} (held by {', '.join(owners)})" if owners else p
+
+    withheld = measured_rev._withheld_paths(repo_root, run_id)
+    own_held = [
+        q
+        for q in normed
+        if q in delta
+        and holders.get(q)
+        and q not in withheld
+        and measured_rev._journal_records_write(repo_root, run_id, q)
+    ]
+    stale: List[str] = []
+    if own_held:
+        views = _own_hunk_views(repo_root, run_id, own_held)
+        stale = [named(p) for p in own_held if any(outcome == "refused" for outcome, _ in views[p].named)]
+    outside = [q for q in normed if q not in delta]
     if not outside:
-        return [], status
+        return stale, [], status
     tree_bytes = {p: _read_or_none(repo_root / p) for p in outside}
     base_bytes = _range_blob_bytes(repo_root, base, tree_bytes)
     if base_bytes is tree_bytes:
-        return [], "base-unreadable"
+        return stale, [], "base-unreadable"
 
     def fold(data: Optional[bytes]) -> Optional[str]:
         return None if data is None else eol_folded_sha256(data)
 
-    compared = dict(tree_bytes)
-    held_outside = [p for p in outside if (held or {}).get(p)]
-    head = git_state.head_sha(repo_root) if held_outside else None
-    if head:
-        compared.update(_range_blob_bytes(repo_root, head, {p: tree_bytes[p] for p in held_outside}))
-    stale = []
-    for p in outside:
-        if fold(compared[p]) != fold(base_bytes.get(p)):
-            owners = list((held or {}).get(p) or [])
-            stale.append(f"{p} (held by {', '.join(owners)})" if owners else p)
-    return stale, status
+    repinned = [named(p) for p in outside if fold(tree_bytes[p]) != fold(base_bytes.get(p))]
+    return stale, repinned, status
 
 
 def _without_foreign_claimed(
@@ -2399,14 +2401,7 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         if not checked["ok"]:
             return _fail(str(checked["refusal"]))
         paths = checked["paths"]
-        from coordinator_core.ops.dispatch_emit import ask_contract, halted_withheld_index
-
-        bind_record_dir = ask_contract.record_dir(repo_root, bind_run_id)
-        declared = set(halted_withheld_index._manifest_declared(bind_record_dir))
-        witnessed = set(review_prep_bind._witnessed_add_writes(bind_record_dir))
-        bind_added = [
-            p for p in paths if p in witnessed and not review_prep_bind._within(p, declared)
-        ]
+        bind_added = list(checked["added"])
     if run_id is not None:
         if paths is not None:
             return _fail("review.prep takes exactly one of paths or run_id")
@@ -2463,7 +2458,7 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
 
         slice_prefix = run_prep_slice_prefix(run_id, base)
         with review_prep_legs.leg("handler.stale_pins"):
-            stale, pin_reconcile = stale_pins(
+            stale, repinned_peer_drift, pin_reconcile = stale_pins(
                 repo_root, run_id, base, declared_pins, str(params.get("session_id") or ""), held_by_peer
             )
         if stale:
@@ -2472,9 +2467,11 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         from coordinator_core.ops.review_slice_id import run_prep_slice_prefix
 
         pin_reconcile = ""
+        repinned_peer_drift = []
         slice_prefix = run_prep_slice_prefix(bind_run_id, base)
     else:
         pin_reconcile = ""
+        repinned_peer_drift = []
         slice_prefix = str(params.get("slice_prefix") or "")
     live_runs = live_runs_from_params(params.get("live_runs"))
     if params.get("live_runs") and live_runs is None:
@@ -2485,12 +2482,20 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
     shared_hunks: List[dict] = []
     held: Dict[str, str] = {}
     own_deltas = _OwnDeltas({}, [], [])
-    if live_runs is None and run_id:
+    foreign_withheld: List[str] = []
+    if run_id:
+        from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _foreign_withheld_only as foreign_only
         from coordinator_core.ops.dispatch_emit.land_run import foreign_halted_withheld
 
         with review_prep_legs.leg("handler.halted_withheld"):
             held = foreign_halted_withheld(repo_root, run_id, str(params.get("plan_path") or "") or None, [str(p) for p in paths])
-        if not head:
+            foreign_withheld = sorted(foreign_only(repo_root, run_id, sorted(held), held=held))
+        if foreign_withheld:
+            paths = [p for p in paths if str(p) not in foreign_withheld]
+            held_by_peer = {p: v for p, v in held_by_peer.items() if p not in foreign_withheld}
+            undeclared = [p for p in undeclared if p not in foreign_withheld]
+            held = {p: r for p, r in held.items() if p not in foreign_withheld}
+        if live_runs is None and not head:
             halted_foreign = [str(p) for p in paths if str(p) in held]
     if run_id and not head:
         with review_prep_legs.leg("handler.peer_hunks"):
@@ -2542,8 +2547,9 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             undeclared_edits=undeclared,
             peer_held=list(held_by_peer),
             own_hunk_bytes={p: b for p, b in own_hunk_bytes.items() if b is not None and p in paths},
-            committed_only=bool(params.get("committed_only")),
+            committed_only=bool(params.get("committed_only")) or (bind_run_id is not None and bool(head)),
             shared_hunks=shared_hunks,
+            bind_run_id=bind_run_id or "",
         )
     if (
         own_deltas.none and not own_deltas.failed and not reply.get("error") and not reply.get("slices")
@@ -2560,8 +2566,10 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         reply = {**reply, "unclaimed_dirt": unclaimed_dirt}
     if pin_reconcile in ("no-measured-delta", "measured-delta-only", "base-unreadable") and not reply.get("error"):
         reply = {**reply, "pin_reconcile": pin_reconcile}
-    if halted_foreign and not reply.get("error"):
-        reply = {**reply, "foreign_claims": sorted({*(reply.get("foreign_claims") or []), *halted_foreign})}
+    if repinned_peer_drift and not reply.get("error"):
+        reply = {**reply, "repinned_peer_drift": repinned_peer_drift}
+    if (halted_foreign or foreign_withheld) and not reply.get("error"):
+        reply = {**reply, "foreign_claims": sorted({*(reply.get("foreign_claims") or []), *halted_foreign, *foreign_withheld})}
     if bind_run_id is not None and not reply.get("error"):
         reply = _record_bind(repo_root, bind_run_id, base, slice_prefix, paths, bind_added, reply)
     return reply
@@ -2575,9 +2583,7 @@ def _record_bind(
     from coordinator_core.ops.dispatch_emit import ask_contract
 
     record_dir = ask_contract.record_dir(repo_root, bind_run_id)
-    target = review_prep_bind.record_bind(record_dir, base, slice_prefix, [str(p) for p in paths], added)
-    manifest = reply.get("pre_review_manifest")
-    if isinstance(manifest, str) and manifest:
-        bind = json.loads(target.read_text(encoding="utf-8"))
-        atomic_write_bytes(target, (json.dumps({**bind, "pre_review_manifest": manifest}, indent=2) + "\n").encode("utf-8"))
+    target = review_prep_bind.record_bind(
+        record_dir, base, slice_prefix, [str(p) for p in paths], added, reply.get("pre_review_manifest")
+    )
     return {**reply, "bind_record": _rel(target, repo_root)}

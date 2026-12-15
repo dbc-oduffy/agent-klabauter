@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import threading
+import time
 
 import pytest
 import yaml
@@ -576,3 +578,82 @@ def test_the_scheduler_reclaims_a_stale_claim_then_spawns_once(repo, tmp_path, m
     assert [json.loads(r)["reason"] for r in receipts] == ["expired"]
     halted_run._schedule_resume_build(rd)
     assert len(spawned) == 1
+
+
+def _legacy_parked_halt(repo, monkeypatch) -> None:
+    """The cbf9a7 shape: a `parked` halt marker naming `waits_on`, no stage-wait record file."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED
+
+    rd = record_dir(repo, RUN)
+    rd.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(halted_run, "_RESUME_SPAWNER", lambda root, run_id: None)
+    halted_run.write_halt_marker(rd, halted=HALT_PARKED, sizing_rel=REL, run_base_sha=BASE)
+    marker = halted_run._read(rd)
+    marker["waits_on"] = ["warp-2026-12-10-holder-20261211T022443-e08da7"]
+    halted_run._write(rd, marker)
+
+
+def _timed_lookups(monkeypatch) -> list:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    spent: list = []
+    real = ask_gate._bounded_orphan_lookup
+
+    def timed(*a, **k):
+        t0 = time.monotonic()
+        try:
+            return real(*a, **k)
+        finally:
+            spent.append(time.monotonic() - t0)
+
+    monkeypatch.setattr(ask_gate, "_bounded_orphan_lookup", timed)
+    return spent
+
+
+@pytest.mark.deliberate_wall_clock(reason="bounds a stalled orphan lookup worker that must not hold the compose")
+def test_a_stalled_orphan_lookup_never_holds_the_legacy_parked_compose_past_its_bound(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    _legacy_parked_halt(repo, monkeypatch)
+    monkeypatch.setattr(ask_compose, "compose_ask_script", lambda **kw: "export const meta = {};\n")
+    warm = hrb.build(repo, RUN)
+    assert "orphan_lookup" not in warm["gate_verdict"]
+    release = threading.Event()
+    monkeypatch.setattr(ask_gate, "_newest_run_binding", lambda *a, **k: release.wait(30))
+    spent = _timed_lookups(monkeypatch)
+    cpu0 = time.process_time()
+    try:
+        record = hrb.build(repo, RUN)
+    finally:
+        release.set()
+    assert time.process_time() - cpu0 < 0.5
+    assert len(spent) == 1 and spent[0] < ask_gate.ORPHAN_LOOKUP_WALL_S + 0.25
+    assert record["gate_verdict"]["orphan_lookup"] == "timed_out"
+    assert record["composed_script_rel"]
+
+
+@pytest.mark.deliberate_wall_clock(reason="a second lookup behind a stalled worker must answer at once")
+def test_a_second_lookup_behind_a_stalled_worker_answers_at_once_and_says_so(repo, capsys, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    release = threading.Event()
+    monkeypatch.setattr(ask_gate, "_newest_run_binding", lambda *a, **k: release.wait(30))
+    try:
+        assert ask_gate._bounded_orphan_lookup(repo, REL, None, "s") is None
+        t0 = time.monotonic()
+        with ask_gate.orphan_lookup_notes() as note:
+            assert ask_gate._bounded_orphan_lookup(repo, REL, None, "s") is None
+        assert time.monotonic() - t0 < 0.1
+    finally:
+        release.set()
+    assert note == {"orphan_lookup": "timed_out"}
+    assert "orphan_lookup: timed_out" in capsys.readouterr().err
+
+
+def test_a_lookup_that_answers_in_time_leaves_no_timeout_note(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    monkeypatch.setattr(ask_gate, "_newest_run_binding", lambda *a, **k: None)
+    with ask_gate.orphan_lookup_notes() as note:
+        assert ask_gate._bounded_orphan_lookup(repo, REL, None, lambda: "s") is None
+    assert note == {}

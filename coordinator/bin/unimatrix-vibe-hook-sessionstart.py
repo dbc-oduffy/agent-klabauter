@@ -113,6 +113,17 @@ def _not_em(payload) -> bool:
         return True
 
 
+def _peer_role(payload) -> str:
+    """The peers-row role for `payload` from session_role; "agent" when the module cannot be read."""
+    try:
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _unimatrix import session_role
+        return session_role.peer_role("vibe", payload)
+    except (ImportError, OSError):
+        return "agent"
+
+
 def allocate_engine_address(payload, engine_root) -> "str | None":
     """Run the published engine's registration for a root session so its address exists before publishing.
 
@@ -306,7 +317,7 @@ def _register(payload, peers_file=None, registry_dir=None, failure=None) -> "dic
                 "hook_specific_output": _identity(f"vibe-{session}", failure or "no engine address")}
     name = address["name"]
     status = codex_hook.register_peer(peers_file, _with_prior_names_as_aliases(codex_hook, name, session), VENDOR,
-                                      session, holder=codex_hook.codex_holder())
+                                      session, holder=codex_hook.codex_holder(), role=_peer_role(payload))
     return {"decision": "allow",
             "system_message": f"unimatrix: peer {name} bound to Vibe session {session} ({status})",
             "hook_specific_output": _identity(name)}

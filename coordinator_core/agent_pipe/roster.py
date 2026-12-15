@@ -73,19 +73,22 @@ def _with_codex_argv(binding: dict) -> dict:
         try:
             from coordinator_core.agent_pipe.codex import CodexAdapter
 
-            binding["argv"] = CodexAdapter().proxy_argv()
-        except Exception:  # noqa: BLE001 - codex not installed: delivery reports the missing argv
+            try:
+                binding["argv"] = CodexAdapter().proxy_argv()
+            except Exception as exc:  # noqa: BLE001 - argv stays None; delivery names the miss
+                binding["argv_error"] = f"{type(exc).__name__}: {exc}"
+        except Exception:  # noqa: BLE001 - adapter import failed: delivery reports the missing argv
             pass
     return binding
 
 
 def _external_binding(name: str) -> Optional[dict]:
     """Project a live owned thread UUID binding; no second mutable identity store."""
-    from coordinator_core.session import external_registry
-    row = external_registry.lookup(name)
+    from coordinator_core.session import host_session_registry
+    row = host_session_registry.lookup(name)
     if row is None:
         row = next(
-            (r for _, r in sorted(external_registry.snapshot().items()) if r.get("name") == name), None
+            (r for _, r in sorted(host_session_registry.snapshot().items()) if r.get("name") == name), None
         )
     if row is None:
         return None
@@ -114,6 +117,6 @@ def resolve(name: str) -> Optional[dict]:
 
 def list() -> dict:  # noqa: A001 - public roster verb
     """Every binding, name -> binding; roster.json entries shadow peers.json rows (peer codex argv left None)."""
-    from coordinator_core.session import external_registry
-    owned = {sid: _owned_binding(row) for sid, row in external_registry.snapshot().items()}
+    from coordinator_core.session import host_session_registry
+    owned = {sid: _owned_binding(row) for sid, row in host_session_registry.snapshot().items()}
     return {**owned, **_peer_bindings(), **{k: dict(v) for k, v in _load().items() if isinstance(v, dict)}}

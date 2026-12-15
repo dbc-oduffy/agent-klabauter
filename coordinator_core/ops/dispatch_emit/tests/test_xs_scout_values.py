@@ -112,6 +112,45 @@ def test_a_sensitive_surface_returns_none(repo: Path) -> None:
     assert xs_scout_values(str(repo), "In pkg/hooks/gate.py set y to 2.") is None
 
 
+def _add_module_with_test(repo: Path, module_rel: str, test_rel: str) -> None:
+    for rel in (module_rel, test_rel):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("y = 1\n", encoding="utf-8")
+    _git(repo, "-c", "user.email=a@b", "-c", "user.name=t", "add", ".")
+
+
+@pytest.mark.parametrize(
+    "module_rel, test_rel",
+    [
+        ("pkg/async_hook_status.py", "pkg/tests/test_async_hook_status.py"),
+        ("pkg/guard_xs_lane.py", "pkg/tests/test_guard_xs_lane.py"),
+        ("pkg/install_probe.py", "pkg/tests/test_install_probe.py"),
+        ("pkg/security_scan.py", "pkg/tests/test_security_scan.py"),
+    ],
+    ids=["hook", "guard", "install", "secur"],
+)
+def test_an_engine_file_named_for_a_sensitive_word_still_sizes_xs(repo: Path, module_rel: str, test_rel: str) -> None:
+    _add_module_with_test(repo, module_rel, test_rel)
+    values = xs_scout_values(str(repo), f"Fix the stale branch in {module_rel} and add a test.")
+    assert values is not None and values["tshirt"] == "XS"
+    assert values["writes"] == [module_rel]
+
+
+@pytest.mark.parametrize(
+    "module_rel, test_rel",
+    [
+        ("pkg/hooks/x.py", "pkg/tests/test_x.py"),
+        ("pkg/guards/x.py", "pkg/tests/test_x.py"),
+        ("pkg/doctrine_rules.py", "pkg/tests/test_doctrine_rules.py"),
+        ("pkg/doctrine/x.py", "pkg/tests/test_x.py"),
+    ],
+    ids=["hooks-dir", "guards-dir", "doctrine-file", "doctrine-dir"],
+)
+def test_an_apm_surface_path_still_returns_none(repo: Path, module_rel: str, test_rel: str) -> None:
+    _add_module_with_test(repo, module_rel, test_rel)
+    assert xs_scout_values(str(repo), f"Fix the stale branch in {module_rel} and add a test.") is None
+
+
 def test_an_oversized_file_returns_none(repo: Path) -> None:
     (repo / "pkg" / "foo.py").write_text("a = 1\n" * (mod.MAX_FILE_LINES + 1), encoding="utf-8")
     assert xs_scout_values(str(repo), ASK) is None

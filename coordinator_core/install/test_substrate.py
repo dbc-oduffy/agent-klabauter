@@ -1263,3 +1263,45 @@ def test_ipc_import_stamps_the_engine_site_without_loading_the_provisioning_half
     assert seen["site_first"] == str(site)
     assert seen["loaded"] == []
     assert seen["surface"] == "engine-site-provider"
+
+
+_REAL_PLUGIN_ROOT = str(Path(__file__).resolve().parents[2] / "coordinator")
+
+
+def test_register_hardware_concern_writes_through_replace_verb_and_keeps_every_key(tmp_path, monkeypatch):
+    reg = tmp_path / "ml"
+    reg.mkdir()
+    live = reg / "registry.toml"
+    live.write_text('schema = 1\nconcerns = ["unreal"]\n[repos]\nkeep = "/x"\n', encoding="utf-8")
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
+
+    substrate._register_hardware_concern(live, _REAL_PLUGIN_ROOT)
+
+    text = live.read_text(encoding="utf-8")
+    assert '"hardware"' in text and '"unreal"' in text and 'keep = "/x"' in text
+    assert sorted(p.name for p in reg.iterdir() if p.name != ".registry-write.lock") == ["registry.toml"]
+    before = live.read_bytes()
+    substrate._register_hardware_concern(live, _REAL_PLUGIN_ROOT)
+    assert live.read_bytes() == before
+
+
+def test_register_hardware_concern_refused_write_leaves_registry_byte_identical(tmp_path, monkeypatch, capsys):
+    import subprocess
+
+    from coordinator_core import machine_local_spawn
+
+    reg = tmp_path / "ml"
+    reg.mkdir()
+    live = reg / "registry.toml"
+    live.write_text('schema = 1\nconcerns = ["unreal"]\n', encoding="utf-8")
+    before = live.read_bytes()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
+    monkeypatch.setattr(
+        machine_local_spawn, "run_bounded",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "refused\n"),
+    )
+
+    substrate._register_hardware_concern(live, _REAL_PLUGIN_ROOT)
+
+    assert live.read_bytes() == before
+    assert "could not update" in capsys.readouterr().err

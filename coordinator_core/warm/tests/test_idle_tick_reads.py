@@ -1,4 +1,4 @@
-"""One warm idle tick reads each external-registry row file at most once."""
+"""One warm idle tick reads each host-session-registry row file at most once."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.workflow_fire import completion, fire
-from coordinator_core.session import external_registry
+from coordinator_core.session import host_session_registry
 from coordinator_core.warm import breadcrumb, idle, lifecycle, server
 
 _REAL_COMPLETION_ON_IDLE_TICK = completion.on_idle_tick
@@ -179,24 +179,24 @@ def test_registry_write_through_inside_a_tick_scope(settings: Path) -> None:
     rows = _write_rows(settings, ended=False)
     sid = next(iter(rows))
 
-    with external_registry.tick_scope():
-        assert external_registry.is_ended(sid) is False
-        with external_registry.tick_scope():
-            assert external_registry.is_ended(sid) is False
-            external_registry.unregister(sid)
-        assert external_registry.is_ended(sid) is True
-    assert external_registry.is_ended(sid) is True
+    with host_session_registry.tick_scope():
+        assert host_session_registry.is_ended(sid) is False
+        with host_session_registry.tick_scope():
+            assert host_session_registry.is_ended(sid) is False
+            host_session_registry.unregister(sid)
+        assert host_session_registry.is_ended(sid) is True
+    assert host_session_registry.is_ended(sid) is True
 
 
 def test_registry_scope_holds_no_cache_across_ticks(settings: Path) -> None:
     rows = _write_rows(settings, ended=False)
     sid, path = next(iter(rows.items()))
 
-    with external_registry.tick_scope():
-        assert external_registry.is_ended(sid) is False
+    with host_session_registry.tick_scope():
+        assert host_session_registry.is_ended(sid) is False
     path.write_text(json.dumps(_row(sid, "codex", ended=True)), encoding="utf-8")
-    with external_registry.tick_scope():
-        assert external_registry.is_ended(sid) is True
+    with host_session_registry.tick_scope():
+        assert host_session_registry.is_ended(sid) is True
 
 
 def test_registry_scope_memoises_one_read_per_file(settings: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -204,9 +204,9 @@ def test_registry_scope_memoises_one_read_per_file(settings: Path, monkeypatch: 
     reads = _count_row_reads(monkeypatch, rows.values())
     sid = next(iter(rows))
 
-    with external_registry.tick_scope():
+    with host_session_registry.tick_scope():
         for _ in range(4):
-            external_registry.is_ended(sid)
-            external_registry.snapshot()
+            host_session_registry.is_ended(sid)
+            host_session_registry.snapshot()
 
     assert max(reads.values()) <= 1, dict(reads)

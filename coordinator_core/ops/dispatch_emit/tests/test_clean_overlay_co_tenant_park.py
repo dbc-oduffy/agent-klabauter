@@ -1,4 +1,4 @@
-"""`--export-run` turns a CoTenantDependency into a park or a typed cause, printed as one typed stderr line."""
+"""A peer's uncommitted symbol is present to the in-tree verify and export-run: no clean copy hides it, so no co-tenant refusal or park is raised."""
 from __future__ import annotations
 
 import json
@@ -68,97 +68,34 @@ def _export(root):
     ])
 
 
-def _typed(capsys):
-    lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("co_tenant_dependency: ")]
-    assert len(lines) == 1
-    return json.loads(lines[0].split(": ", 1)[1])
-
-
 def _live_owner(root):
     run_token.mint(root, WAITER, "w.mjs", marker=True, session_id="waiter-sess")
     run_token.mint(root, OWNER, "o.mjs", marker=True, session_id="owner-sess")
     live_run_index.stage(root, OWNER, [PEER], time.time())
 
 
-def test_live_owner_parks_the_run_and_the_typed_line_names_owner_and_module(tmp_path, capsys):
+def test_export_run_sees_a_peers_uncommitted_symbol_and_raises_no_co_tenant_line(tmp_path, capsys):
+    root = _repo(tmp_path)
+
+    assert _export(root) == 0
+
+    assert "co_tenant_dependency" not in capsys.readouterr().err
+
+
+def test_a_live_peer_owner_of_the_symbol_file_neither_parks_nor_refuses_the_run(tmp_path, capsys):
     root = _repo(tmp_path)
     _live_owner(root)
 
-    assert _export(root) == 2
+    assert _export(root) == 0
 
-    line = _typed(capsys)
-    assert line["parked"] == "co-tenant-wait" and line["owner"] == OWNER
-    assert line["module"] == "pkg.peer" and line["symbol"] == "peer_only" and line["importer"] == "pkg/mine.py"
-    assert stage_wait.read(root, WAITER)["blockers"] == [OWNER]
-
-
-def test_halted_holder_yields_the_typed_cause_naming_the_peer_run_and_no_park(tmp_path, capsys):
-    root = _repo(tmp_path)
-    run_dir = root / "state" / "warp" / OWNER
-    run_dir.mkdir(parents=True)
-    (run_dir / "halted.json").write_text(json.dumps({
-        "status": "halted", "run_artifacts": {"withheld": {PEER: "kept"}}, "next_action": {"call": "coordinator-invoke engine-ask X"},
-    }), encoding="utf-8")
-
-    assert _export(root) == 2
-
-    line = _typed(capsys)
-    assert line["cause"] == "co_tenant_dependency" and line["owner"] is None and line["peer_runs"] == [OWNER]
-    assert "owner_refire" not in line
+    assert "co_tenant_dependency" not in capsys.readouterr().err
     assert stage_wait.read(root, WAITER) is None
 
 
-def test_no_owner_still_refuses_typed_with_a_null_owner(tmp_path, capsys):
+def test_verify_in_the_working_tree_is_green_where_the_peer_symbol_exists_uncommitted(tmp_path):
     root = _repo(tmp_path)
-
-    assert _export(root) == 2
-
-    line = _typed(capsys)
-    assert line["cause"] == "co_tenant_dependency" and line["owner"] is None and line["peer"] == PEER
-    assert stage_wait.read(root, WAITER) is None
-
-
-@pytest.mark.parametrize("owner, kind", [
-    ("live", "co-tenant-wait"), ("halted", "co_tenant_dependency"), (None, "co_tenant_dependency"),
-])
-def test_verify_stamps_the_resolved_kind_as_the_zero_run_cause(tmp_path, monkeypatch, owner, kind):
-    root = _repo(tmp_path)
-
-    def refuse(*_args, **_kwargs):
-        raise cov.CoTenantDependency("pkg/mine.py", PEER, "peer_only", "absent at HEAD", module="pkg.peer", missing="symbol")
-
-    monkeypatch.setattr(cov, "_prepare_guarded", refuse)
-    if owner == "live":
-        _live_owner(root)
-    elif owner == "halted":
-        run_dir = root / "state" / "warp" / OWNER
-        run_dir.mkdir(parents=True)
-        (run_dir / "halted.json").write_text(json.dumps({"status": "halted", "run_artifacts": {"withheld": {PEER: "kept"}}}), encoding="utf-8")
     head = _git(root, "rev-parse", "HEAD")
 
     verdict = cov.verify(root, WAITER, head, ["tests/test_mine.py"], touched=["pkg/mine.py"])
 
-    assert verdict.verdict == "inconclusive" and verdict.cause == kind
-
-
-def test_the_refusal_path_adds_no_spawn_over_an_unparked_refusal(tmp_path, monkeypatch, capsys):
-    root = _repo(tmp_path)
-    _export(root)
-    capsys.readouterr()
-    spawns: list = []
-
-    class Counting(subprocess.Popen):
-        def __init__(self, *args, **kwargs):
-            spawns.append(args)
-            super().__init__(*args, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", Counting)
-    _export(root)
-    base = len(spawns)
-    _live_owner(root)
-    spawns.clear()
-    capsys.readouterr()
-    _export(root)
-
-    assert "parked" in _typed(capsys)
-    assert len(spawns) == base
+    assert verdict.verdict == "green", verdict

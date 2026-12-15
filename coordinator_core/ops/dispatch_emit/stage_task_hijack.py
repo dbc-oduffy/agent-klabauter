@@ -13,6 +13,7 @@ HIJACK_HALT_REASON = "stage-task-hijacked"
 # A phrase saying the stage task was not done.
 DECLINE_SOURCE = (
     r"\bno plan\b|\bnot run\b|\bwrote no\b|\btakes precedence\b|\bonly asks? for\b|\bdeclin\w*"
+    r"|\bdoes not ask for\b|\bnot carried out\b"
 )
 # A reference to a relayed or user request/message.
 USER_REQUEST_SOURCE = (

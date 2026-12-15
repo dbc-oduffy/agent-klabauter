@@ -150,6 +150,83 @@ def test_both_miss_raises_naming_both(tmp_path: Path) -> None:
         resolve.resolve_codex("linux", {"HOME": str(tmp_path), "FNM_DIR": str(tmp_path), "PATH": str(tmp_path)})
 
 
+def test_no_default_alias_finds_codex_in_home_local_bin(tmp_path: Path, _hermetic_user_prefixes: Path) -> None:
+    exe = _exe(_hermetic_user_prefixes / ".local" / "bin" / "codex")
+    env = {"FNM_DIR": str(tmp_path / "nofnm"), "PATH": "/usr/bin:/bin", "HOME": str(_hermetic_user_prefixes)}
+    assert resolve.resolve_codex("darwin", env) == [str(exe)]
+
+
+def test_no_default_alias_uses_highest_fnm_version_with_codex(tmp_path: Path) -> None:
+    _install(tmp_path, "v22.0.0", windows=False)
+    new = _install(tmp_path, "v24.10.0", windows=False)
+    bare = _install(tmp_path, "v26.0.0", windows=False)
+    (bare / "lib" / "node_modules" / "@openai" / "codex" / "bin" / "codex.js").unlink()
+    argv = resolve.resolve_codex("linux", {"FNM_DIR": str(tmp_path), "PATH": ""})
+    assert argv == [str(new / "bin" / "node"), str(new / "lib" / "node_modules" / "@openai" / "codex" / "bin" / "codex.js")]
+
+
+def _codex_pair(inst: Path) -> list[str]:
+    return [str(inst / "bin" / "node"), str(inst / "lib" / "node_modules" / "@openai" / "codex" / "bin" / "codex.js")]
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux"])
+@pytest.mark.parametrize("layout", ["fnm_dir", "xdg_default"])
+def test_no_default_alias_finds_codex_under_each_root(platform, layout, tmp_path: Path) -> None:
+    home = tmp_path / "h"
+    root = tmp_path / "custom" if layout == "fnm_dir" else home / ".local" / "share" / "fnm"
+    inst = _install(root, "v24.1.0", windows=False)
+    env = {"HOME": str(home), "PATH": ""}
+    if layout == "fnm_dir":
+        env["FNM_DIR"] = str(root)
+    assert resolve.resolve_codex(platform, env) == _codex_pair(inst)
+
+
+def test_darwin_application_support_root_without_default_alias(tmp_path: Path) -> None:
+    home = tmp_path / "h"
+    inst = _install(home / "Library" / "Application Support" / "fnm", "v24.1.0", windows=False)
+    env = {"HOME": str(home), "PATH": ""}
+    assert resolve.resolve_codex("darwin", env) == _codex_pair(inst)
+    assert resolve.fnm_root("darwin", env) == home / "Library" / "Application Support" / "fnm"
+    with pytest.raises(resolve.CodexUnavailable):
+        resolve.resolve_codex("linux", env)
+
+
+def test_darwin_miss_names_every_root_searched(tmp_path: Path) -> None:
+    home = tmp_path / "h"
+    with pytest.raises(resolve.CodexUnavailable) as err:
+        resolve.resolve_codex("darwin", {"HOME": str(home), "PATH": ""})
+    msg = str(err.value)
+    assert str(home / ".local" / "share" / "fnm") in msg
+    assert str(home / "Library" / "Application Support" / "fnm") in msg
+
+
+def test_fnm_dir_is_searched_alone(tmp_path: Path) -> None:
+    home = tmp_path / "h"
+    _install(home / "Library" / "Application Support" / "fnm", "v24.1.0", windows=False)
+    env = {"HOME": str(home), "PATH": "", "FNM_DIR": str(tmp_path / "empty")}
+    with pytest.raises(resolve.CodexUnavailable):
+        resolve.resolve_codex("darwin", env)
+
+
+def test_windows_no_default_alias_unchanged(tmp_path: Path) -> None:
+    inst = _install(tmp_path / "fnm", "v24.1.0", windows=True)
+    argv = resolve.resolve_codex("win32", {"APPDATA": str(tmp_path), "PATH": ""})
+    assert argv == [str(inst / "node.exe"), str(inst / "node_modules" / "@openai" / "codex" / "bin" / "codex.js")]
+
+
+def test_fnm_version_beats_user_prefix_and_both_miss_names_every_location(
+    tmp_path: Path, _hermetic_user_prefixes: Path
+) -> None:
+    env = {"FNM_DIR": str(tmp_path), "PATH": str(tmp_path / "empty"), "HOME": str(_hermetic_user_prefixes)}
+    with pytest.raises(resolve.CodexUnavailable) as err:
+        resolve.resolve_codex("linux", env)
+    msg = str(err.value)
+    assert "alias" in msg and "node-versions" in msg and ".local/bin" in msg and "PATH" in msg
+    _exe(_hermetic_user_prefixes / ".local" / "bin" / "codex")
+    inst = _install(tmp_path, "v1.0.0", windows=False)
+    assert resolve.resolve_codex("linux", env)[0] == str(inst / "bin" / "node")
+
+
 def test_windows_path_fallback_resolves_native_and_never_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen = {}
 

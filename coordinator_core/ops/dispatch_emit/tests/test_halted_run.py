@@ -613,6 +613,52 @@ def test_halt_marker_carries_the_given_reason_else_the_kind_reason(tmp_path: Pat
     )
 
 
+def test_a_later_halt_of_one_run_rewrites_reason_and_next_action(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, write_halt_marker
+
+    rd = tmp_path / "run"
+    first = {"kind": "refire", "run_id": "run", "detail": "first"}
+    write_halt_marker(rd, halted="dependents_unstarted", sizing_rel=None, reason="first reason", next_action=first,
+                      marker_only=True)
+    marker = json.loads((rd / HALTED_FILE).read_text(encoding="utf-8"))
+    assert "first reason" in marker["reason"]
+    write_halt_marker(rd, halted="staged_stall", sizing_rel=None, reason="second reason", marker_only=True)
+    marker = json.loads((rd / HALTED_FILE).read_text(encoding="utf-8"))
+    assert "second reason" in marker["reason"] and "first reason" not in marker["reason"]
+    assert "next_action" not in marker
+    assert marker["halted"] == "staged_stall"
+
+
+def test_a_fire_ended_rehalt_replaces_the_earlier_reason_and_next_action(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, rehalt_if_resumer_dead
+
+    rd = tmp_path / RECORD_DIR_ROOT / "run-1"
+    rd.mkdir(parents=True)
+    (rd / HALTED_FILE).write_text(json.dumps({
+        "status": "resumed", "halted": "dependents_unstarted", "reason": "earlier reason",
+        "next_action": {"kind": "refire", "run_id": "run-1"}, "sizing_rel": None,
+    }), encoding="utf-8")
+    assert rehalt_if_resumer_dead(tmp_path, "run-1", "the fire ended") is True
+    marker = json.loads((rd / HALTED_FILE).read_text(encoding="utf-8"))
+    assert marker["status"] == "halted" and marker["halted"] == "fire_ended"
+    assert marker["reason"] == "the fire ended"
+    assert "next_action" not in marker
+
+
+def test_a_reopened_landed_run_carries_the_tripwire_reason_not_the_earlier_one(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE, reopen_red
+
+    rd = tmp_path / "run"
+    rd.mkdir()
+    (rd / HALTED_FILE).write_text(json.dumps({
+        "status": "landed", "reason": "earlier reason", "next_action": {"kind": "refire"}, "sizing_rel": None,
+    }), encoding="utf-8")
+    reopen_red(rd, "a" * 40, ["red-1"])
+    marker = json.loads((rd / HALTED_FILE).read_text(encoding="utf-8"))
+    assert marker["halted"] == "post_land_tripwire_red"
+    assert marker["reason"] == "a tripwire went red after the run landed" and "next_action" not in marker
+
+
 def test_halt_marker_carries_held_rows_only_when_given(tmp_path: Path) -> None:
     import json
 
@@ -662,7 +708,7 @@ def test_reopen_red_writes_a_marker_when_absent(tmp_path: Path) -> None:
     path = hr.reopen_red(d, "c" * 40, ["t1", "t2"])
     assert json.loads(path.read_text()) == {
         "status": "halted", "halted": hr.HALT_POST_LAND_TRIPWIRE_RED, "sha": "c" * 40, "reds": ["t1", "t2"],
-        "test_leg": NO_LEG_STAMP,
+        "reason": hr.halt_reason_for(hr.HALT_POST_LAND_TRIPWIRE_RED), "test_leg": NO_LEG_STAMP,
     }
 
 
@@ -1259,3 +1305,74 @@ def test_own_repo_matches_only_a_checkout_sharing_an_enrolled_common_dir(tmp_pat
     assert hr.own_repo(canon) is True
     assert hr.own_repo(other) is False
     assert hr.own_repo(tmp_path / "missing") is False
+
+
+def test_a_stage_relay_gap_halt_records_a_refire_next_action(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.halt_refire import is_refire_next_action
+
+    d = _dir(tmp_path, "20261016T030000-cccccc")
+    reason = f"{hr.STAGE_RELAY_GAP_PREFIX}: manifest_handle"
+    written = json.loads(hr.write_halt_marker(d, halted="refused", sizing_rel=SIZING, reason=reason).read_text())
+    action = written[hr.HALT_NEXT_ACTION_FIELD]
+    assert is_refire_next_action(action)
+    assert action["resume"]["run_id"] == d.name
+    assert SIZING in action["call"]
+
+
+def test_a_halt_that_is_not_a_relay_gap_still_records_no_next_action(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T040000-dddddd")
+    written = json.loads(hr.write_halt_marker(d, halted="refused", sizing_rel=SIZING, reason="stage refused: x").read_text())
+    assert hr.HALT_NEXT_ACTION_FIELD not in written
+
+
+def _run_blitz_stage_read(ready: str, disk_adopts: bool) -> dict:
+    """Run the composed `_blitz_stage_read_js` against stubbed script state; return the state after."""
+    import shutil
+
+    from coordinator_core.ops.dispatch_emit import ask_compose
+    from coordinator_core.win_portability import no_console_creationflags
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    prog = (
+        "const _planRel = 'docs/plans/p.md'; const _resumeLedger = false; let _stagedManifest = null;\n"
+        "let _stageRefusal = null; let _diskHalt = null; let _relayGap = null; let _parked = null;\n"
+        "let _parkedWaiting = null; let _parkSource = null; let _stagePending = null; let _reads = 0;\n"
+        f"const _ready = {ready};\n"
+        "const _adoptStageReply = async () => {};\n"
+        f"const _blitzStageRead = async () => {{ _reads += 1; if ({'true' if disk_adopts else 'false'}) "
+        "_stagedManifest = { rows: [] }; else _diskHalt = 'no stage manifest on disk: x'; };\n"
+        "(async () => {\n"
+        + ask_compose._blitz_stage_read_js("_ready", "  ")
+        + "\n  console.log(JSON.stringify({ reads: _reads, staged: _stagedManifest, relayGap: _relayGap, "
+        "diskHalt: _diskHalt }));\n})();\n"
+    )
+    out = subprocess.run(
+        [node, "-"], input=prog, capture_output=True, text=True, timeout=30, **no_console_creationflags()
+    )
+    assert out.returncode == 0, out.stderr
+    return json.loads(out.stdout.strip().splitlines()[-1])
+
+
+def test_a_stage_reply_cut_before_its_manifest_handle_is_re_read_from_disk() -> None:
+    got = _run_blitz_stage_read("{ readyOpReply: { research_belt: {} } }", disk_adopts=True)
+    assert got["reads"] == 1
+    assert got["staged"] == {"rows": []}
+    assert got["relayGap"] is None and got["diskHalt"] is None
+
+
+def test_a_cut_stage_reply_with_no_manifest_on_disk_halts_as_a_relay_gap() -> None:
+    got = _run_blitz_stage_read("{ readyOpReply: { research_belt: {} } }", disk_adopts=False)
+    assert got["reads"] == 1
+    assert got["staged"] is None
+    assert got["relayGap"] == "manifest_handle"
+    assert got["diskHalt"] is None
+
+
+def test_a_relay_gap_halt_without_a_sizing_stays_non_raising(tmp_path: Path) -> None:
+    d = _dir(tmp_path, "20261016T050000-eeeeee")
+    written = json.loads(
+        hr.write_halt_marker(d, halted="refused", sizing_rel=None, reason=f"{hr.STAGE_RELAY_GAP_PREFIX}: x").read_text()
+    )
+    assert hr.HALT_NEXT_ACTION_FIELD not in written

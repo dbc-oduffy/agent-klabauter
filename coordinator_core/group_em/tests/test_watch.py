@@ -1819,10 +1819,10 @@ def test_engine_worker_address_departure_emits_no_gone(key) -> None:
 
 @pytest.mark.parametrize("provider", ["codex", "agy", "grok", "mistral", "muse"])
 def test_registry_minted_worker_address_is_transient(provider, tmp_path) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
-    name = external_registry._allocate_address(tmp_path, str(tmp_path / "Some Repo"), provider=provider)["name"]
-    assert external_registry._valid_address_name(name, provider)
+    name = host_session_registry._allocate_address(tmp_path, str(tmp_path / "Some Repo"), provider=provider)["name"]
+    assert host_session_registry._valid_address_name(name, provider)
     assert watch._is_transient_worker_peer(name, "local-box")
     assert watch._is_transient_worker_peer(f"box-b:{name}", "local-box")
 

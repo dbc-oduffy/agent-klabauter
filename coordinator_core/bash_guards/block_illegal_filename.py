@@ -238,7 +238,6 @@ def _mask_param_expansions(cmd: str) -> str:
     out: List[str] = []
     i, n = 0, len(cmd)
     in_single = False
-    in_double = False
     while i < n:
         ch = cmd[i]
         if in_single:
@@ -247,9 +246,7 @@ def _mask_param_expansions(cmd: str) -> str:
             out.append(cmd[i : i + 2])
             i += 2
             continue
-        elif ch == '"':
-            in_double = not in_double
-        elif ch == "'" and not in_double:
+        elif ch == "'":
             in_single = True
         elif ch == "$" and cmd.startswith("${", i):
             depth, j = 0, i + 1

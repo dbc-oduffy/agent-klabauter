@@ -302,6 +302,7 @@ def _age(seconds) -> str:
 
 
 _LATE_OUTCOME_PREFIX = "queued-late"  # router LATE_OUTCOME (unimatrix-peer-router.py); test_unimatrix_codex_held_steer pins the match
+_DELIVERED_OUTCOME_PREFIX = "delivered"  # router delivered-hook: the PostToolUse hook drain handed it to the model; neither waiting nor lost
 _WAITING_OUTCOME_PREFIXES = ("inflight-aged", "enqueued")  # router AGED_OUTCOME and the enqueued stage: pending for the peer's turn, not lost
 _WAITING_OUTCOME_EXACT = "held"  # the held stage; `held-expired-router-restart` is a lost outcome and must not match
 
@@ -318,7 +319,7 @@ def held_line(to, resp) -> str:
     when = (f", not yet read; hold ages out at {time.strftime('%H:%M:%S', time.localtime(by))}"
             if isinstance(by, (int, float)) else "")
     every = resp.get("outcomes") or {}
-    outcomes = {k: v for k, v in every.items() if not str(v).startswith(_LATE_OUTCOME_PREFIX)}
+    outcomes = {k: v for k, v in every.items() if not str(v).startswith((_LATE_OUTCOME_PREFIX, _DELIVERED_OUTCOME_PREFIX))}
     waiting = {k: v for k, v in outcomes.items() if _is_waiting(v)}
     lost = {k: v for k, v in outcomes.items() if not _is_waiting(v)}
     failed = (f"; {len(waiting)} earlier waiting for {to}'s next turn, not lost ({', '.join(sorted(set(waiting.values())))})"
@@ -1008,6 +1009,7 @@ def _print_status(msg_id) -> int:
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(prog="unimatrix-send.py", description=__doc__.split("\n\n")[0])
     p.add_argument("--to", help="name of the agent to message (see --list)")
+    p.add_argument("--sid", metavar="SESSION_ID", help="address one session by its session id instead of --to (the disambiguation when a name is ambiguous)")
     p.add_argument("--list", action="store_true", help="list the agents you can message")
     p.add_argument("--roles", action="store_true", help="with --list, add a ROLE column (em or agent, from session_role)")
     p.add_argument("--gem", action="store_true", help="name the live Group EM and the command that reaches it")
@@ -1048,9 +1050,13 @@ def main(argv=None) -> int:
         return _broadcast_box(r, ctl, a.broadcast_box)
     if a.list:
         return _list_agents(r, ctl)
+    if a.sid and a.to:
+        p.error("--sid and --to are alternatives; give one")
+    if a.sid and a.text:
+        return _send_one(r, ctl, "sid:" + a.sid, " ".join(a.text))
     if a.to and a.text:
         return _send_one(r, ctl, a.to, " ".join(a.text))
-    p.error("give --to NAME and the message text, or --list")
+    p.error("give --to NAME or --sid SESSION_ID and the message text, or --list")
 
 
 def _print_unreachable(e, ctl) -> int:
@@ -1212,7 +1218,7 @@ def _resend_route(ids: list) -> str:
 
 
 def footer_lines(resp) -> list:
-    """The notices a router send reply carries for the sender: one `undelivered to <peer>` line per aged or failed message with its `--resend <id>` route, then the messages the router handed back for the sender's own inbox under `--- held for you (N) ---`."""
+    """The notices a router send reply carries for the sender: one `undelivered to <peer>` line per aged or failed message with its `--resend <id>` route (a `delivered-late` entry prints `delivered late to <peer>` with no route), then the messages the router handed back for the sender's own inbox under `--- held for you (N) ---`."""
     lines = []
     undelivered = resp.get("undelivered")
     for mid, info in sorted((undelivered if isinstance(undelivered, dict) else {}).items()):
@@ -1223,6 +1229,11 @@ def footer_lines(resp) -> list:
         if _is_waiting(info.get("outcome")):
             lines.append(f"waiting for {peer}'s next turn: {mid} ({info.get('outcome')}{at}); not lost, "
                          f"it lands when the peer's turn takes it")
+            continue
+        if info.get("outcome") == "delivered-late":  # router DELIVERED_LATE_OUTCOME: final state, nothing to resend
+            landed = info.get("landed_at")
+            after = f" (after {round(landed - sent)}s)" if isinstance(landed, (int, float)) and isinstance(sent, (int, float)) else ""
+            lines.append(f"delivered late to {peer}: {mid}{after}")
             continue
         lines.append(f"undelivered to {peer}: {mid} ({info.get('outcome') or 'not handed off'}{at}); "
                      f"lost, not delivered; {_resend_route([mid])}")
@@ -1237,7 +1248,7 @@ def _earlier_route_line(resp) -> str:
     """The `--resend` route for the ids a held reply counts under `earlier not handed off`; empty when none, or when the reply's `undelivered` entry already names them."""
     every = resp.get("outcomes") or {}
     reported = resp.get("undelivered") if isinstance(resp.get("undelivered"), dict) else {}
-    ids = sorted(k for k, v in every.items() if not str(v).startswith(_LATE_OUTCOME_PREFIX) and not _is_waiting(v) and k not in reported)
+    ids = sorted(k for k, v in every.items() if not str(v).startswith((_LATE_OUTCOME_PREFIX, _DELIVERED_OUTCOME_PREFIX)) and not _is_waiting(v) and k not in reported)
     return f"earlier not handed off: {_resend_route(ids)}" if ids else ""
 
 

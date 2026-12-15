@@ -50,23 +50,6 @@ def test_fire_plan_refuses_family_backends(backend) -> None:
         _plan(backend=backend, executor="headless", mcp_isolation=PRIVATE)
 
 
-def test_fire_plan_refusal_set_is_the_runner_family_set() -> None:
-    from coordinator_core.codex_runner.workflow import _FAMILY_BACKENDS
-
-    for backend in _FAMILY_BACKENDS:
-        with pytest.raises(ValueError, match="mcp_isolation"):
-            _plan(backend=backend, executor="headless", mcp_isolation=PRIVATE)
-    assert not hasattr(op, "_MCP_ISOLATION_REFUSED_BACKENDS")
-
-
-def test_start_refuses_shared_8767_under_a_private_port_env_override(monkeypatch) -> None:
-    monkeypatch.setenv("PROJECT_RAG_HTTP_PORT", "18867")
-    with pytest.raises(ValueError, match="mcp_isolation"):
-        headless.start("missing.workflow.mjs", mcp_isolation={"example_retrieval_repo_url": "http://127.0.0.1:8767/mcp"})
-    with pytest.raises(ValueError, match="mcp_isolation"):
-        headless.start("missing.workflow.mjs", mcp_isolation={"example_retrieval_repo_url": "http://127.0.0.1:18867/mcp"})
-
-
 def test_fire_plan_without_the_option_is_unchanged() -> None:
     assert _plan(backend="grok", executor="headless")["backend"] == "grok"
 
@@ -74,6 +57,13 @@ def test_fire_plan_without_the_option_is_unchanged() -> None:
 def test_start_refuses_the_shared_listener_before_any_work() -> None:
     with pytest.raises(ValueError, match="mcp_isolation"):
         headless.start("missing.workflow.mjs", mcp_isolation={"example_retrieval_repo_url": "http://localhost:8767/mcp"})
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8767/mcp", "http://127.0.0.1:18867/mcp"])
+def test_start_keeps_8767_forbidden_under_a_private_port_env_override(monkeypatch, url) -> None:
+    monkeypatch.setenv("PROJECT_RAG_HTTP_PORT", "18867")
+    with pytest.raises(ValueError, match="mcp_isolation"):
+        headless.start("missing.workflow.mjs", mcp_isolation={"example_retrieval_repo_url": url})
 
 
 pytestmark_node = pytest.mark.skipif(not shutil.which("node"), reason="node unavailable")

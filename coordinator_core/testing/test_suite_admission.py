@@ -89,6 +89,31 @@ def test_resource_key_same_tree_same_key_and_different_trees_differ(tmp_path: Pa
     assert set(sa.resource_key(a)).isdisjoint(sa.resource_key(b))
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["C:/UE/Engine/Binaries/Win64/UnrealEditor-Cmd.exe", "Proj.uproject"],
+        ["x", "/opt/ue/UnrealEditor"],
+        ["run", "C:\\UE\\UNREALEDITOR.EXE"],
+        ["unrealeditor.sh"],
+    ],
+)
+def test_class_resources_infers_editor_from_argv(argv: list) -> None:
+    assert sa.class_resources(argv) == ("class:editor",)
+
+
+def test_class_resources_plain_pytest_holds_no_class_and_declared_adds_sorted() -> None:
+    assert sa.class_resources(["python", "-m", "pytest", "unrealeditor_notes.txt/x.py"]) == ()
+    assert sa.class_resources(["pytest"], declared=["gpu"]) == ("class:gpu",)
+    assert sa.class_resources(["UnrealEditor.exe"], declared=["gpu", "editor"]) == ("class:editor", "class:gpu")
+    assert "class_resources" in sa.__all__ and sa.RESOURCE_CLASSES == ("editor", "gpu")
+
+
+def test_class_resources_rejects_an_unknown_declared_class_naming_it() -> None:
+    with pytest.raises(ValueError, match="tpu"):
+        sa.class_resources(["pytest"], declared=["tpu"])
+
+
 def test_different_resources_admit_together() -> None:
     _stamp()
     _measure()
@@ -325,3 +350,42 @@ def test_refusal_text_names_the_holder_else_the_short_axis() -> None:
     short_text = sa.refusal_text(sa.Admission(False, short, []), 5)
     assert "box headroom short on ram;" in short_text and "need 10, free 1" in short_text
     assert "exit 75" in short_text
+
+
+def _stamp_load(load_pct: float, ram_avail_mb: float = FREE_RAM_MB) -> None:
+    assert capacity_record.stamp(
+        {
+            "cores_logical": 16,
+            "cores_physical": 8,
+            "load_pct": load_pct,
+            "ram_total_mb": 65536.0,
+            "ram_avail_mb": ram_avail_mb,
+            "gpus": [],
+        }
+    )
+
+
+def test_cores_above_85_percent_with_memory_fitting_admits_and_books() -> None:
+    _stamp_load(95.0)
+    assert job_peaks.record(JOB, {"ram_mb": 100.0, "cores": 4.0})
+    with _held("a", ["cpu-res"]) as got:
+        assert got.admitted
+        assert sa.holder_for(["cpu-res"]) is not None
+        assert [r["run"] for r in capacity_admit.read_booked()] == ["a:cpu-res"]
+
+
+def test_cores_peak_above_total_cores_is_still_refused() -> None:
+    _stamp_load(10.0)
+    assert job_peaks.record(JOB, {"ram_mb": 100.0, "cores": 64.0})
+    with _held("a", ["cpu-res3"]) as got:
+        assert not got.admitted
+        assert sa.holder_for(["cpu-res3"]) is None
+
+
+def test_real_ram_shortfall_still_refuses_even_when_cores_are_also_short() -> None:
+    _stamp_load(95.0, ram_avail_mb=500.0)
+    assert job_peaks.record(JOB, {"ram_mb": 9000.0, "cores": 4.0})
+    with _held("a", ["cpu-res2"]) as got:
+        assert not got.admitted
+        assert "ram" in [r["resource"] for r in got.wait["short"]]
+        assert sa.holder_for(["cpu-res2"]) is None

@@ -219,7 +219,7 @@ def _reason(out):
 
 @pytest.fixture
 def free_mutex(monkeypatch):
-    monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
 
 
 @pytest.fixture
@@ -227,7 +227,7 @@ def held_mutex(monkeypatch):
     monkeypatch.setattr(
         guard,
         "_mutex_holder",
-        lambda: {
+        lambda *a, **k: {
             "pid": 4242,
             "owner": "em-session-abc",
             "started_at": "2026-07-23T10:00:00Z",
@@ -1073,7 +1073,7 @@ def literal_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(guard, "resolve_git_root", lambda cwd: str(tmp_path))
     monkeypatch.delenv(guard._OVERRIDE_ENV_VAR, raising=False)
     monkeypatch.setattr(guard, "_tier_u_grant", lambda cwd: (True, None))
-    monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
     return tmp_path
 
 
@@ -1149,6 +1149,51 @@ def test_literal_binding_adds_no_spawn_and_bounded_process_time(literal_repo, mo
     assert bound - unbound < 0.002
 
 
+def test_mutex_holder_key_matches_resource_key_without_ancestor_walk(tmp_path, monkeypatch):
+    from coordinator_core.testing import suite_admission
+
+    (tmp_path / ".git").mkdir()
+    sub = tmp_path / "a" / "b"
+    sub.mkdir(parents=True)
+    assert suite_admission.resource_key_at_root(tmp_path) == suite_admission.resource_key(sub)
+
+    seen = []
+    monkeypatch.setattr(suite_admission, "holder_for", lambda key: seen.append(key) or None)
+    monkeypatch.setattr(
+        suite_admission, "_worktree_root", lambda p: (_ for _ in ()).throw(AssertionError("walk"))
+    )
+    assert guard._mutex_holder(str(sub)) is None
+    assert seen == [suite_admission.resource_key_at_root(str(tmp_path))]
+
+
+def test_mutex_holder_still_reports_a_live_holder_on_its_own_worktree(tmp_path, monkeypatch):
+    from coordinator_core.testing import suite_admission
+
+    (tmp_path / ".git").mkdir()
+    other = {"pid": 1, "owner": "o", "cmd": "c", "resource": "r", "legacy": False}
+    monkeypatch.setattr(suite_admission, "holder_for", lambda key: other)
+    assert guard._mutex_holder(str(tmp_path)) == other
+
+
+def test_tier_t_occupancy_takes_no_cpu_load_sample_and_counts_held_slots(tmp_path, monkeypatch):
+    from coordinator_core.telemetry import host_sampler
+
+    def _boom():
+        raise AssertionError("guard path must not sample CPU load")
+
+    monkeypatch.setattr(host_sampler, "read_load", _boom)
+    taken, cap = guard._tier_t_occupancy()
+    assert taken == 0 and cap >= 1
+
+    from coordinator_core.testing import tier_t_slots, suite_mutex
+
+    path = tier_t_slots.slot_path(0)
+    path.mkdir(parents=True)
+    monkeypatch.setattr(suite_mutex, "holder", lambda *, path=None: {"pid": 1, "owner": "o"})
+    monkeypatch.setattr(tier_t_slots, "_holder_of", lambda p: {"pid": 1, "owner": "o"})
+    assert guard._tier_t_occupancy()[0] == 1
+
+
 def test_subagent_deny_of_plain_breadth_has_no_variable_note(repo):
     result = _enveloped(guard.check)(_payload("npx vitest run", repo, agent_id="agent-1"))
     assert "variable" not in result["hookSpecificOutput"]["permissionDecisionReason"]
@@ -1179,36 +1224,114 @@ def test_scoped_run_allowed_even_when_mutex_held(repo, held_mutex):
     assert _enveloped(guard.check)(_payload(cmd, repo)) is None
 
 
+def _boom(*_a, **_k):
+    raise RuntimeError("mutex backend unavailable")
+
+
 def test_mutex_leg_fails_open_when_module_lacks_holder(repo, monkeypatch):
     """The mutex module is a sibling workstream; a partially-landed or absent
     one must degrade to "nobody holds it", never block every test command."""
-    fake = types.ModuleType("coordinator_core.testing.suite_mutex")
-    monkeypatch.setitem(sys.modules, "coordinator_core.testing.suite_mutex", fake)
-    assert guard._mutex_holder() is None
+    from coordinator_core.testing import suite_admission, suite_mutex
+
+    monkeypatch.delattr(suite_admission, "holder_for")
+    monkeypatch.delattr(suite_mutex, "holder")
+    assert guard._mutex_holder(str(repo)) is None
     assert _enveloped(guard.check)(_payload("with-suite-mutex -- pytest", repo)) is None
 
 
 def test_mutex_leg_fails_open_when_holder_raises(repo, monkeypatch):
-    fake = types.ModuleType("coordinator_core.testing.suite_mutex")
+    from coordinator_core.testing import suite_admission, suite_mutex
 
-    def _boom():
-        raise RuntimeError("mutex backend unavailable")
-
-    fake.holder = _boom
-    monkeypatch.setitem(sys.modules, "coordinator_core.testing.suite_mutex", fake)
+    monkeypatch.setattr(suite_admission, "holder_for", _boom)
+    monkeypatch.setattr(suite_mutex, "holder", _boom)
     assert _enveloped(guard.check)(_payload("with-suite-mutex -- pytest", repo)) is None
 
 
 def test_subagent_leg_denies_even_when_mutex_raises(repo, monkeypatch):
     """Fail-open applies to the MUTEX leg only; identity stays fail-closed."""
-    fake = types.ModuleType("coordinator_core.testing.suite_mutex")
+    from coordinator_core.testing import suite_admission, suite_mutex
 
-    def _boom():
-        raise RuntimeError("mutex backend unavailable")
-
-    fake.holder = _boom
-    monkeypatch.setitem(sys.modules, "coordinator_core.testing.suite_mutex", fake)
+    monkeypatch.setattr(suite_admission, "holder_for", _boom)
+    monkeypatch.setattr(suite_mutex, "holder", _boom)
     assert _enveloped(guard.check)(_payload("pytest", repo, agent_id=_AGENT_ID)) is not None
+
+
+@pytest.fixture
+def two_worktrees(tmp_path, monkeypatch):
+    """Settings home sandboxed; two fake worktrees under it; ``suite_mutex`` real."""
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings-home"))
+    trees = []
+    for name in ("alpha", "beta"):
+        tree = tmp_path / name
+        (tree / ".git").mkdir(parents=True)
+        trees.append(tree)
+    return trees
+
+
+def _hold(resource_tree):
+    from coordinator_core.testing import suite_admission, suite_mutex
+
+    resource = suite_admission.resource_key(resource_tree)[0]
+    assert suite_mutex.acquire("peer-owner", "peer-suite", path=suite_mutex.lock_path(resource))
+    return lambda: suite_mutex.release("peer-owner", path=suite_mutex.lock_path(resource))
+
+
+def test_mutex_holder_on_another_worktree_is_not_a_holder(two_worktrees):
+    alpha, beta = two_worktrees
+    release = _hold(beta)
+    try:
+        assert guard._mutex_holder(str(alpha)) is None
+        assert guard._mutex_holder(str(alpha / "sub")) is None
+    finally:
+        release()
+
+
+def test_mutex_holder_on_the_commands_own_worktree_denies_with_the_wait_remedy(
+    two_worktrees, monkeypatch
+):
+    alpha, beta = two_worktrees
+    monkeypatch.setattr(guard, "resolve_git_root", lambda cwd: str(alpha))
+    monkeypatch.delenv(guard._OVERRIDE_ENV_VAR, raising=False)
+    monkeypatch.setattr(guard, "_tier_u_grant", lambda cwd: (True, None))
+    release = _hold(alpha)
+    try:
+        holder = guard._mutex_holder(str(alpha))
+        assert holder is not None and holder["owner"] == "peer-owner" and holder["legacy"] is False
+        reason = _reason(_enveloped(guard.check)(_payload("with-suite-mutex -- pytest", alpha)))
+        assert "with-suite-mutex --wait" in reason and "peer-owner" in reason
+    finally:
+        release()
+    monkeypatch.setattr(guard, "_tier_u_grant", lambda cwd: (True, None))
+    release = _hold(beta)
+    try:
+        assert _enveloped(guard.check)(_payload("with-suite-mutex -- pytest", alpha)) is None
+    finally:
+        release()
+
+
+def test_legacy_machine_wide_holder_still_denies_every_worktree(two_worktrees):
+    from coordinator_core.testing import suite_mutex
+
+    alpha, _beta = two_worktrees
+    assert suite_mutex.acquire("legacy-peer", "legacy-suite")
+    try:
+        holder = guard._mutex_holder(str(alpha))
+        assert holder is not None and holder["legacy"] is True
+    finally:
+        suite_mutex.release("legacy-peer")
+
+
+def test_mutex_holder_falls_back_to_the_legacy_holder_when_holder_for_fails(
+    two_worktrees, monkeypatch
+):
+    from coordinator_core.testing import suite_admission, suite_mutex
+
+    alpha, _beta = two_worktrees
+    monkeypatch.setattr(suite_admission, "holder_for", _boom)
+    monkeypatch.setattr(suite_mutex, "holder", lambda **_k: {"owner": "legacy-fallback", "pid": 1})
+    assert guard._mutex_holder(str(alpha))["owner"] == "legacy-fallback"
+    monkeypatch.setattr(suite_mutex, "holder", _boom)
+    assert guard._mutex_holder(str(alpha)) is None
 
 
 def test_bare_tier_u_em_command_denied_naming_wrapped_form(grant_repo, free_mutex):

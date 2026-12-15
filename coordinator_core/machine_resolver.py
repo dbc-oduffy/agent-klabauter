@@ -539,12 +539,39 @@ def registry_set(key: str, value: str) -> None:
         )
 
     reg_dir = registry_dir()
-    reg_dir.mkdir(parents=True, exist_ok=True)
     target_path = reg_dir / _REGISTRY_TARGET_FILE
 
-    if target_path.is_file():
-        content = _read_text_shared(target_path)
-    else:
+    # Computed here once so a ValueError and the already-correct no-op surface before any spawn;
+    # the replace verb re-derives the text from whatever it finds when a retry is needed.
+    current = _read_text_shared(target_path) if target_path.is_file() else ""
+    if _registry_set_text(current, key, value) is None:
+        return  # already correct -- no-op, no write, no journal-worthy mutation
+
+    def _text_fn(old_text: str) -> str:
+        new_content = _registry_set_text(old_text.replace("\r\n", "\n"), key, value)
+        return old_text if new_content is None else new_content
+
+    _replace_registry_or_raise(
+        reg_dir, _text_fn, lambda old_text: _trapped_key_copies(old_text, key), f"registry_set({key!r}, ...)",
+    )
+
+
+def _trapped_key_copies(old_text: str, key: str) -> list:
+    """Dotted leaf keys of mis-scoped copies of root ``key`` (the same flat line under a table header).
+
+    These are the only keys a rewrite of ``key`` may drop on purpose; the replace verb refuses any other loss."""
+    try:
+        held = _flatten(_parse_toml_text(old_text))
+    except Exception:  # noqa: BLE001 -- unparseable: the verb has nothing structured to protect
+        return []
+    return [k for k in held if k != key and k.endswith("." + key)]
+
+
+def _registry_set_text(content: str, key: str, value: str) -> "str | None":
+    """``content`` with ``key`` set at registry root, or None when it already holds ``value`` there.
+
+    Raises ``ValueError`` when the rewrite does not read back with the key at root."""
+    if not content:
         content = _REGISTRY_NEW_FILE_HEADER
 
     date_tag = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -568,7 +595,7 @@ def registry_set(key: str, value: str) -> None:
     if match and not trapped:
         existing_value = _flatten(_parse_toml_text(content)).get(key)
         if existing_value == value:
-            return  # already correct -- no-op, no write, no journal-worthy mutation
+            return None
     for m in reversed(trapped):
         end = m.end() + 1 if tables[m.end():m.end() + 1] == "\n" else m.end()
         tables = tables[: m.start()] + tables[end:]
@@ -590,8 +617,25 @@ def registry_set(key: str, value: str) -> None:
             f"registry_set({key!r}, ...): the rewritten {_REGISTRY_TARGET_FILE} does not "
             "resolve this key at root; refusing to write it"
         )
+    return new_content
 
-    atomic_write_bytes(target_path, new_content.encode("utf-8"))
+
+def _replace_registry_or_raise(reg_dir: Path, text_fn, removes_fn, what: str) -> None:
+    """Rewrite ``registry.local.toml`` through ``ml_replace_registry`` (the one durable, locked,
+    key-loss-refusing writer); ``OSError`` when it refuses or cannot run. Imported lazily: this
+    module is imported by low-level code, and ``coordinator_core.install`` must not load with it."""
+    from coordinator_core.coordinator_root import _resolve_plugin_root_for_machine_local
+    from coordinator_core.install._shared import ml_replace_registry
+
+    plugin_root = _resolve_plugin_root_for_machine_local(Path(__file__).resolve().parent.parent)
+    ok, reason = ml_replace_registry(
+        text_fn,
+        removes_fn=removes_fn,
+        registry_dir=str(reg_dir),
+        plugin_root=str(plugin_root) if plugin_root else None,
+    )
+    if not ok:
+        raise OSError(f"{what}: {_REGISTRY_TARGET_FILE} not written: {reason}")
 
 
 def registry_unset(key: str) -> bool:
@@ -606,10 +650,13 @@ def registry_unset(key: str) -> bool:
     except FileNotFoundError:
         return False
     pattern = re.compile(r'^"' + re.escape(key) + r'"\s*=.*\n?', re.MULTILINE)
-    new_content, removed = pattern.subn("", content)
-    if not removed:
+    if not pattern.search(content):
         return False
-    atomic_write_bytes(target_path, new_content.encode("utf-8"))
+
+    def _text_fn(old_text: str) -> str:
+        return pattern.sub("", old_text.replace("\r\n", "\n"))
+
+    _replace_registry_or_raise(target_path.parent, _text_fn, lambda old_text: [key, *_trapped_key_copies(old_text, key)], f"registry_unset({key!r})")
     return True
 
 

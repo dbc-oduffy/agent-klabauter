@@ -1,9 +1,13 @@
-"""dispatch.stage_rag_gate: per-run, per-agent example-retrieval-repo use read from agent transcripts, armed by tier."""
+"""dispatch.stage_rag_gate: per-run, per-agent example-retrieval-repo use read from agent transcripts, armed by tier.
+
+A Codex caller absent from the Claude projects root has its gate evaluated. An unreadable transcript is `gate_evaluated: false`.
+"""
 
 from __future__ import annotations
 
 import json
 import time
+from pathlib import Path
 
 import pytest
 
@@ -13,6 +17,12 @@ from coordinator_core.ops.dispatch_emit import stage_rag_gate_op as gate
 
 SESSION = "sess-stage"
 RUN_ID = "ask-20261124T145236-b8a33e"
+
+
+def _flagged(out):
+    """Agent ids the gate flags as `fail`; a flag never carries a halted_by."""
+    assert "halted_by" not in out
+    return [w["agent_id"] for w in out["per_worker"] if w["verdict"] == "fail"]
 
 
 def test_headless_stage_preserves_unknown_workers_and_judges_known_zero(env, monkeypatch):
@@ -32,8 +42,7 @@ def test_headless_stage_preserves_unknown_workers_and_judges_known_zero(env, mon
     assert out["per_worker"][1]["reason"] == "missing transcript"
     out = env(session_id="missing")
     assert out["verdict"] == rag_use.RAG_NOT_USED
-    assert out["halted_by"]["agents"] == [dict(agent_id="3", label="scout-zero",
-                                              agent_type="coordinator:scout", rag_calls=0)]
+    assert _flagged(out) == ["3"]
     assert [r["label"] for r in out["per_worker"]] == ["scout-read", "scout-zero", "scout-missing"]
 
 
@@ -103,9 +112,7 @@ def test_gated_agent_with_zero_calls_halts_even_when_a_peer_used_rag(env):
     out = env()
     assert out["verdict"] == rag_use.RAG_NOT_USED and out["rag_calls"] == 1
     assert out["tier"] == "rag" and out["roles_source"] == "file"
-    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
-    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a1"]
-    assert out["halted_by"]["agents"][0]["rag_calls"] == 0
+    assert _flagged(out) == ["a1"]
     rows = {w["label"]: w for w in out["per_worker"]}
     assert rows["scout-A"]["verdict"] == "fail" and rows["scout-D"]["verdict"] == "pass"
     assert rows["scout-D"]["agent_type"] == "coordinator:scout" and rows["scout-D"]["gated"] is True
@@ -183,7 +190,7 @@ def test_unserved_repo_still_arms_tier_rag(env):
     env.state["serving"] = False
     out = env()
     assert out["verdict"] == rag_use.RAG_NOT_USED
-    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
+    assert _flagged(out) == ["a1"]
 
 
 def test_tier_ue_unserved_halts_not_serving(env):
@@ -199,21 +206,20 @@ def test_tier_ue_serving_boundary_both_sides(env):
     assert "halted_by" not in env()
 
 
-def test_tier_ue_low_cadence_halts_and_tier_rag_does_not(env):
+def test_tier_ue_low_cadence_is_flagged_and_tier_rag_does_not(env):
     env.add("a1", "scout-A", 1, tools=["mcp__project-rag__project_symbol"] + ["Read"] * 6)
     env.state["tier"] = "ue"
     out = env()
-    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_CADENCE
-    assert out["halted_by"]["agents"][0]["agent_id"] == "a1"
+    assert _flagged(out) == ["a1"]
     env.state["tier"] = "rag"
-    assert "halted_by" not in env()
+    assert _flagged(env()) == []
 
 
 def test_missing_roles_file_gates_by_fallback_and_reports_it(env):
     env.add("a1", "scout-A", 0, agent_type="coordinator:research-scout")
     out = env(plugin_root=str(env.tmp / "no-such-plugin"))
     assert out["roles_source"] == "fallback" and out["roles_reason"]
-    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
+    assert _flagged(out) == ["a1"]
 
 
 def test_stage_param_is_echoed(env):
@@ -256,7 +262,7 @@ def test_web_only_arms_nothing_but_a_research_stage_flagged_true(env, over):
     env.add("a1", "scout-A", 0)
     out = env(**over)
     assert out["tier"] == "ue" and out["verdict"] == rag_use.RAG_NOT_USED
-    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
+    assert _flagged(out) == ["a1"]
 
 
 PINNED_FIRE = "5" * 32
@@ -321,7 +327,7 @@ def test_pinned_fire_judges_its_own_counts_not_the_legacy_directory(env, monkeyp
     out = env(headless_fire_id=PINNED_FIRE)
 
     assert out["verdict"] == rag_use.RAG_NOT_USED and out["rag_calls"] == 2
-    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["f2"]
+    assert _flagged(out) == ["f2"]
     assert "unavailable_reason" not in out
 
 
@@ -376,6 +382,31 @@ def test_unpinned_readable_record_beside_an_unreadable_same_run_record_is_unprov
     assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE and "fire_id" not in out
 
 
+def test_a_gitfile_root_is_read_as_the_checkout_and_a_plain_dir_is_not(env, monkeypatch):
+    repo = env.tmp / "repo"
+    gitfile = repo / ".git"
+    gitfile.write_text("gitdir: /unused\n", encoding="utf-8")
+    seen = []
+    monkeypatch.setattr(
+        headless_transcript, "read_headless_evidence",
+        lambda root, run_id, **kw: seen.append(Path(root)) or headless_transcript.HeadlessEvidence(reason="absent"),
+    )
+    env(repo_root=str(gitfile), session_id="missing-session")
+    assert seen == [repo.resolve()]
+    common = env.tmp / "common-repo"
+    common.mkdir()
+    git_dir = common / ".git"
+    git_dir.mkdir()
+    seen.clear()
+    env(repo_root=str(git_dir), session_id="missing-session")
+    assert seen == [common.resolve()]
+    plain = env.tmp / "plain"
+    plain.mkdir()
+    seen.clear()
+    env(repo_root=str(plain), session_id="missing-session")
+    assert seen == [plain.resolve()]
+
+
 def test_op_is_registered_compute_only_common_dir():
     from coordinator_core.authz.classification import OpClass, OP_CLASSIFICATION
     from coordinator_core.op_scopes import OP_KEY_SCOPE
@@ -384,3 +415,237 @@ def test_op_is_registered_compute_only_common_dir():
     assert OP_CLASSIFICATION[gate.OP_NAME] is OpClass.COMPUTE_ONLY
     assert OP_KEY_SCOPE[gate.OP_NAME] == "common_dir"
     assert OP_MODULE_MAP[gate.OP_NAME] == gate.__name__
+
+
+CODEX_SESSION = "01a262fb-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+
+
+def _codex_store(tmp_path, monkeypatch, session_id=CODEX_SESSION):
+    """A Codex session store under tmp_path that holds one rollout for `session_id`, selected by CODEX_HOME."""
+    home = tmp_path / "codex-home"
+    day = home / "sessions" / "2026" / "12" / "11"
+    day.mkdir(parents=True)
+    (day / f"rollout-2026-12-11T10-00-00-{session_id}.jsonl").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home
+
+
+def test_codex_caller_absent_from_the_claude_projects_has_its_gate_evaluated(env, monkeypatch):
+    _codex_store(env.tmp, monkeypatch)
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(
+        PINNED_FIRE, "codex", (_fire_worker("f1", 2), _fire_worker("f2", 1))))
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["verdict"] == "ok" and out["rag_calls"] == 3 and out["fire_id"] == PINNED_FIRE
+    assert out["caller_store"] == "codex" and "gate_evaluated" not in out
+
+
+def test_codex_caller_with_no_fire_evidence_is_gate_not_evaluated_and_says_it_is_codex(env, monkeypatch):
+    _codex_store(env.tmp, monkeypatch)
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE and out["gate_evaluated"] is False
+    assert "Codex session" in out["reason"] and "halted_by" not in out
+
+
+def test_a_session_in_neither_store_is_not_evaluated_and_names_both_stores(env, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(env.tmp / "empty-codex"))
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["gate_evaluated"] is False and "Codex session store" in out["reason"]
+    assert "caller_store" not in out
+
+
+def _rollout(session_id, execs=(), calls=(), role=None, fail=()):
+    """Codex rollout lines: one exec call per source in `execs`, one function call per name in `calls`."""
+    item = lambda payload: {"timestamp": "t", "type": "response_item", "payload": payload}
+    spawn = {"agent_nickname": "Nick", "agent_role": role}
+    lines = [{"type": "session_meta", "payload": {"id": session_id, "source": {"subagent": {"thread_spawn": spawn}}}}]
+    for i, src in enumerate(execs):
+        lines += [item({"type": "custom_tool_call", "call_id": f"e{i}", "name": "exec", "input": src}),
+                  item({"type": "custom_tool_call_output", "call_id": f"e{i}",
+                        "output": '{"isError": true}' if i in fail else "{}"})]
+    for i, name in enumerate(calls):
+        lines += [item({"type": "function_call", "call_id": f"f{i}", "name": name, "arguments": "{}"}),
+                  item({"type": "function_call_output", "call_id": f"f{i}", "output": "ok"})]
+    return "".join(json.dumps(x) + "\n" for x in lines)
+
+
+def _write_rollout(env, monkeypatch, text, session_id=CODEX_SESSION):
+    home = _codex_store(env.tmp, monkeypatch, session_id)
+    (next((home / "sessions").glob("*/*/*")) / f"rollout-2026-12-11T10-00-00-{session_id}.jsonl").write_text(
+        text, encoding="utf-8")
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
+
+
+RAG_EXEC = "const r = await tools.mcp__example_retrieval_repo__project_symbol({symbol_name:'X'});"
+
+
+def test_codex_rollout_with_example_retrieval_repo_calls_is_ok_without_a_fire(env, monkeypatch):
+    _write_rollout(env, monkeypatch, _rollout(CODEX_SESSION, execs=[RAG_EXEC + RAG_EXEC, "ls"],
+                                              calls=["mcp__project-rag__project_file", "shell"]))
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["verdict"] == "ok" and out["rag_calls"] == 3 and "gate_evaluated" not in out
+    assert out["caller_store"] == "codex" and out["per_worker"][0]["agent_id"] == CODEX_SESSION
+
+
+def test_codex_rollout_with_zero_example_retrieval_repo_calls_is_rag_not_used(env, monkeypatch):
+    _write_rollout(env, monkeypatch, _rollout(CODEX_SESSION, execs=["ls"], calls=["shell"]))
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["verdict"] == rag_use.RAG_NOT_USED and out["rag_calls"] == 0
+    assert _flagged(out) == [CODEX_SESSION]
+
+
+def test_codex_rollout_naming_an_exempt_role_is_not_gated(env, monkeypatch):
+    _write_rollout(env, monkeypatch, _rollout(CODEX_SESSION, execs=["ls"], role="executor"))
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["verdict"] == "ok" and out["per_worker"][0]["verdict"] == "exempt"
+
+
+def test_codex_rollout_whose_every_call_errored_is_degraded(env, monkeypatch):
+    _write_rollout(env, monkeypatch, _rollout(CODEX_SESSION, execs=[RAG_EXEC, RAG_EXEC], fail={0, 1}))
+
+    assert env(session_id=CODEX_SESSION)["verdict"] == rag_use.DEGRADED
+
+
+@pytest.mark.parametrize("text", [
+    "{}\n", "not json\n", "",
+    json.dumps({"type": "session_meta", "payload": {"id": "someone-else"}}) + "\n",
+])
+def test_unreadable_codex_rollout_is_never_zero_calls(env, monkeypatch, text):
+    _write_rollout(env, monkeypatch, text)
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE and out["gate_evaluated"] is False
+    assert "Codex rollout unreadable" in out["reason"] and "halted_by" not in out
+
+
+def test_codex_rollout_over_the_byte_bound_is_unreadable_never_zero_calls(env, monkeypatch):
+    _write_rollout(env, monkeypatch, _rollout(CODEX_SESSION, execs=[RAG_EXEC]))
+    monkeypatch.setattr(headless_transcript, "_ROLLOUT_BYTES", 16)
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["verdict"] == rag_use.TRANSCRIPT_UNREADABLE and out["gate_evaluated"] is False
+    assert "evidence byte bound" in out["reason"] and "halted_by" not in out
+
+
+def test_a_linked_worktree_private_gitdir_resolves_to_its_checkout(tmp_path):
+    checkout = tmp_path / "wt"
+    checkout.mkdir()
+    (checkout / ".git").write_text("gitdir: x\n", encoding="utf-8")
+    private = tmp_path / "main" / ".git" / "worktrees" / "wt"
+    private.mkdir(parents=True)
+    (private / "HEAD").write_text("ref: refs/heads/x\n", encoding="utf-8")
+    (private / "gitdir").write_text(str(checkout / ".git"), encoding="utf-8")
+
+    assert headless_transcript.checkout_root(private) == checkout.resolve()
+
+    (private / "gitdir").write_text(str(checkout / "elsewhere"), encoding="utf-8")
+    assert headless_transcript.checkout_root(private) == private.resolve()
+
+    bare = tmp_path / "notgit"
+    bare.mkdir()
+    (bare / "gitdir").write_text(str(checkout / ".git"), encoding="utf-8")
+    assert headless_transcript.checkout_root(bare) == bare.resolve()
+
+
+def test_a_file_that_changes_once_during_the_read_is_re_read_then_refused_when_it_changes_again(tmp_path):
+    target = tmp_path / "f.jsonl"
+    target.write_bytes(b"abc")
+    budget = headless_transcript._ReadBudget(100)
+    outcomes = iter([None, b"abc"])
+    budget._read_once = lambda path, limit: next(outcomes)
+    assert budget.read(target, 10) == b"abc"
+
+    always_changing = headless_transcript._ReadBudget(100)
+    calls = []
+    always_changing._read_once = lambda path, limit: calls.append(1)
+    with pytest.raises(headless_transcript._Unreadable, match="changed during the read"):
+        always_changing.read(target, 10)
+    assert len(calls) == 2
+
+
+def test_readable_fire_evidence_wins_over_the_codex_rollout(env, monkeypatch):
+    _write_rollout(env, monkeypatch, _rollout(CODEX_SESSION, execs=["ls"]))
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(
+        PINNED_FIRE, "codex", (_fire_worker("f1", 2),)))
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["verdict"] == "ok" and out["fire_id"] == PINNED_FIRE and out["rag_calls"] == 2
+
+
+def test_a_content_verdict_never_carries_gate_not_evaluated(env):
+    env.add("a1", "scout-A", 0)
+
+    out = env()
+
+    assert out["verdict"] == rag_use.RAG_NOT_USED and "gate_evaluated" not in out
+
+
+def _live_fire(tmp_path, stdout_lines, journal_tail=b'{"at": 9, "type": "ev'):
+    """A codex fire still running: a journal with a half-written last line and no agent-complete, one worker transcript."""
+    fire = "e" * 32
+    registry = tmp_path / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+    directory = registry / "headless" / fire
+    (directory / "agents" / "1").mkdir(parents=True)
+    (registry / f"{fire}.json").write_text(json.dumps(
+        {"run_id": "live-run", "backend": "codex", "artifact_dir": str(directory), "fire_id": fire}), encoding="utf-8")
+    journal = [{"type": "event", "event": "agent-start", "label": "scout-A", "phase": "p"},
+               {"type": "agent", "id": "1", "options": {"label": "scout-A", "phase": "p", "agentType": "coordinator:scout"}}]
+    (directory / "journal.jsonl").write_bytes(
+        b"".join(json.dumps(e).encode() + b"\n" for e in journal) + journal_tail)
+    (directory / "agents" / "1" / "stdout.jsonl").write_bytes(
+        b"".join(json.dumps(e).encode() + b"\n" for e in stdout_lines) + b'{"type": "item.sta')
+    return fire
+
+
+def _rag_item(i, status="completed", is_error=False):
+    return {"type": "item.completed", "item": {
+        "type": "mcp_tool_call", "id": f"m{i}", "server": "project-rag", "tool": "project_symbol",
+        "arguments": {}, "status": status, "result": {"isError": is_error, "content": []}}}
+
+
+def test_a_running_fires_partial_journal_counts_its_completed_rag_calls(tmp_path):
+    _live_fire(tmp_path, [{"type": "turn.started"}, _rag_item(1), _rag_item(2), _rag_item(3, is_error=True)])
+
+    evidence = headless_transcript.read_headless_evidence(tmp_path, "live-run")
+
+    (row,) = evidence.rows
+    assert evidence.fire_id and row["rag_calls"] == 2 and row["partial"] is True and "reason" not in row
+
+
+def test_a_running_fire_with_no_completed_rag_call_stays_unknown_never_zero(tmp_path):
+    _live_fire(tmp_path, [{"type": "turn.started"}, _rag_item(1, is_error=True)])
+
+    (row,) = headless_transcript.read_headless_evidence(tmp_path, "live-run").rows
+
+    assert row["rag_calls"] is None and "unverified" in row["reason"]
+
+
+def test_an_unreadable_gate_reply_is_unverified_with_unknown_calls(env, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(env.tmp / "empty-codex"))
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["gate_verdict"] == gate.GATE_UNVERIFIED and out["rag_calls"] is None
+
+
+def test_a_content_verdict_is_not_marked_unverified(env):
+    env.add("a1", "scout-A", 1)
+
+    assert "gate_verdict" not in env()

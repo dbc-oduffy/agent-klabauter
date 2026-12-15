@@ -67,6 +67,7 @@ CONFINEMENT_DENY_NAMES = [
     "block-drive-root-new-dir-bash-write",
     "block-dev-repo-sentinel-removal",
     "block-noncanonical-branch-creation",
+    "deny-subagent-engine-fire",
     "block-subagent-plan-body-bash-write",
     "block-reviewer-bash-outside-allowlist",
     "block-subagent-destructive-action",
@@ -571,11 +572,15 @@ def em_repo(tmp_path, monkeypatch):
     return repo
 
 
-def test_em_product_shell_write_is_denied(em_repo):
-    out = dispatch.evaluate_payload_json(_em_write_payload(em_repo, "em-hand-deny", "echo x > mod.py"))
-    hso = (out or {}).get("hookSpecificOutput") or {}
-    assert hso.get("permissionDecision") == "deny"
-    assert "xs-lane-shell-write" in hso.get("permissionDecisionReason", "") or "engine" in hso.get("permissionDecisionReason", "")
+def test_em_product_shell_write_is_admitted_with_a_reminder(em_repo):
+    results = dispatch.evaluate_payload_json(
+        _em_write_payload(em_repo, "em-hand-advisory", "echo x > mod.py"),
+        collect_advisories=True,
+    )
+    assert isinstance(results, list)
+    outputs = [result["hookSpecificOutput"] for result in results]
+    assert all(output.get("permissionDecision") != "deny" for output in outputs)
+    assert any("Engine-first reminder" in output.get("additionalContext", "") for output in outputs)
 
 
 def test_worker_env_and_subagent_shell_writes_are_not_denied(em_repo):

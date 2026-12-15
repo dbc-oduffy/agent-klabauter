@@ -42,8 +42,10 @@ SEND_STATES = (
     "receiver-written receipt; a router, relay, bridge or Codex event never proves it. Any other word for a send's "
     "outcome claims more than was observed. Check with `unimatrix-send.py --status <msg_id>`."
 )
+#: The host-neutral global doctrine file every host's rendered path is sourced from; never part of DOCTRINE_SOURCES.
+DOCTRINE_SOURCE = "global-doctrine/AGENTS.md"
 DOCTRINE_SOURCES = ("global-doctrine/rules/rules.md",)
-SOURCE_NAMES = ("AGENTS.md", "CLAUDE.md")
+SOURCE_NAMES = (DOCTRINE_SOURCE.rpartition("/")[2], "CLAUDE.md")
 
 
 def main(argv) -> int:

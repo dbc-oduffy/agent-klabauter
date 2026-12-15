@@ -1,5 +1,4 @@
-"""The chain-emit relay prompt keeps its whole `dispatch.emit` command after literal staging, and a
-hand-off carrying `emit_error` never sends it to `dispatch.emit`.
+"""The chain-emit relay prompt keeps its whole `dispatch.emit` command after literal staging.
 
 Run: python -m pytest coordinator_core/ops/dispatch_emit/tests/test_chain_emit_relay_whole_command.py -q
 """
@@ -10,36 +9,23 @@ import json
 import re
 import shutil
 import subprocess
-from pathlib import Path
 
 import pytest
 
 from coordinator_core.ipc import _REGISTRY
 from coordinator_core.ops.dispatch_emit import ask_compose
-from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
 from coordinator_core.ops.dispatch_emit import op
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import stage
-from coordinator_core.ops.dispatch_emit.fan_launcher import _invoke_command
-from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
-from coordinator_core.ops.dispatch_emit.tests import test_ask_ledger_seed, test_cli_research_route
-from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_seed import repo as ask_repo  # noqa: F401
-from coordinator_core.ops.sizing_intake_contract import EM_CONTEXT_MARKER, em_context_digest
 
 _RUN = "run-1"
-_ASK = "ask-20261114T192247-8a366b"
-_ASK_PATH = f"/r/scratch/warp/{_ASK}.workflow.mjs"
 _HEAD = "A large static head sentence the relay must follow. " * 30
 
 
-def _node() -> str:
+def _run_node(code: str) -> str:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not available")
-    return node
-
-
-def _run_node(code: str) -> str:
-    out = subprocess.run([_node(), "-e", code], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     return out.stdout
@@ -80,62 +66,8 @@ def test_the_relay_receives_the_complete_command_when_the_prompt_is_evaluated():
     assert re.search(r"coordinator-invoke\" dispatch\.emit '\{.*\}'` once\. .*Return path and run_id", prompt, re.S), prompt
 
 
-def _drive_hop(handoff: dict, carry_id: str = "", root: str = "/r") -> dict:
-    values = des._chain_follow_values(carry_id)
-    values["__RUN_SCRIPT_SUFFIX__"] = json.dumps(".workflow.mjs")
-    chain_js = des._EMIT_RELAY_JS + des._CHAIN_FOLLOW_JS
-    chain_js = re.sub("|".join(values), lambda m: values[m.group(0)], chain_js)
-    code = (
-        "const RUN_SCRIPT_SUFFIX = '.workflow.mjs';\n"
-        f"const REPO_ROOT = {json.dumps(root)};\n"
-        f"const ASK_RUN_ID = {json.dumps(_ASK)};\n"
-        f"const ASK_SCRIPT_PATH = {json.dumps(_ASK_PATH)};\n"
-        f"const first = {{ ok: true, result: {{ {json.dumps(CHAIN_HANDOFF_KEY)}: {json.dumps(handoff)} }} }};\n"
-        "const prompts = [];\n"
-        "const _normPath = (p) => p;\n"
-        "const _startLoop = async (p) => ({ ok: true, result: { done: true } });\n"
-        "const agent = async (prompt) => { prompts.push(prompt); return { path: '', run_id: '', fire_args: {}, error: 'x' }; };\n"
-        "(async () => {\n" + chain_js + "\n})().then((result) => console.log(JSON.stringify({ result, prompts })));\n"
-    )
-    return json.loads(_run_node(code))
-
-
-
-
-
-
-def _relay_params(out: dict) -> dict:
-    (prompt,) = out["prompts"]
-    command = prompt.splitlines()[1]
-    prefix = f"{_invoke_command()} dispatch.emit '"
-    assert command.startswith(prefix) and command.endswith("'"), command
-    params = json.loads(command[len(prefix):-1])
-    assert re.fullmatch(r"[0-9a-f]{64}", params.pop("_relay_expect")["params_sha256"])
-    return params
-
-
-
-
-
-
-def _run_deferred_relay(script, initial, handoff, chained):
-    body = script.read_text(encoding="utf-8").replace("export const meta", "const meta", 1)
-    code = (
-        f"const replies = {json.dumps([initial, chained])};\n"
-        f"const handoff = {json.dumps({CHAIN_HANDOFF_KEY: handoff})};\n"
-        "const prompts = [], starts = [];\n"
-        "const agent = async (prompt, opts) => { prompts.push([opts.label, prompt]); return replies.shift(); };\n"
-        "const workflow = async ({ scriptPath }) => { starts.push(scriptPath); "
-        "return starts.length === 1 ? handoff : { started: true }; };\n"
-        "(async () => {\n" + body + "\n})().then((result) => console.log(JSON.stringify({ result, prompts, starts })));\n"
-    )
-    return json.loads(_run_node(code))
-
-
-
-
 def test_carry_cannot_be_opened_through_a_sibling_run_alias(tmp_path):
-    owner = tmp_path / "state" / "warp" / _ASK
+    owner = tmp_path / "state" / "warp" / "ask-20261114T192247-8a366b"
     owner.mkdir(parents=True)
     carry_id = "defer-0123456789ab"
     (owner / f"{carry_id}.carry.json").write_text('{"launcher_child": true}', encoding="utf-8")

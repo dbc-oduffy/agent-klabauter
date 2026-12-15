@@ -652,6 +652,11 @@ def _unproven_bands(found: list[tuple[str, dict, bytes]], root: Path, providers:
     researchers = _ue.addon_plugins(providers)
     for plugin, doc, _ in found:
         if plugin in researchers:
+            if not doc.get("findings") and not doc.get("thin_corpus") and _ue.BAND_PROOF_KEY not in doc:
+                return _halt(
+                    ac.BELT_CAUSE_OUTPUT_MISSING, plugin,
+                    f"{plugin}: research belt returned no research material (belt defect: it did not run or wrote "
+                    f"nothing); the {_ue.BAND_PROOF_KEY} check was not reached")
             reason = _ue.band_search_refusal(doc)
             if reason is not None:
                 return _halt(ac.BELT_CAUSE_UE_BANDS_UNSEARCHED, plugin, f"{plugin}: {reason}")
@@ -760,8 +765,35 @@ def _carry_lineage_found(base: Path, run_dir: Path, plugin: str, root: Path, siz
     return None
 
 
+def _drop_not_needed(
+    run_dir: Path, rows: list[dict], plan_text: Optional[str], shared: dict,
+) -> list[dict]:
+    """`rows` without each commission marked not_needed whose plan text does not name it (no plan text: the mark stands).
+    Each dropped row adds a `commission_not_needed` skip and a `{id, reason}` entry under `shared["not_needed"]`."""
+    from coordinator_core.ops.dispatch_emit.research_belt_commission_mark_op import (
+        plan_names_commission, read_dispositions,
+    )
+
+    marks = read_dispositions(run_dir)
+    if not marks:
+        return rows
+    kept: list[dict] = []
+    for row in rows:
+        mark = marks.get(_question_key(row))
+        if mark is None or plan_names_commission(plan_text or "", row["id"], row.get("decision_id") or ""):
+            kept.append(row)
+            continue
+        reason = str(mark.get("reason") or "")
+        shared["skipped"] = [*shared["skipped"], {
+            "plugin": row["plugin"], "cause": ac.BELT_SKIP_COMMISSION_NOT_NEEDED,
+            "message": f"{row['plugin']}: commission {row['id']} marked not_needed and the plan does not name it: {reason}"}]
+        shared["not_needed"] = [*shared.get("not_needed", []), {"id": row["id"], "reason": reason}]
+    return kept
+
+
 def _pre_planning(
     run_dir: Path, providers: list[dict], sizing: str, research: bool, root: Path, answers: bool = False,
+    plan_text: Optional[str] = None,
 ) -> dict:
     found: list[tuple[str, dict, bytes]] = []
     basis: list[tuple[str, dict, bytes]] = []
@@ -877,6 +909,7 @@ def _pre_planning(
                 VERDICT_OK, written=_publish(run_dir, found, basis, sizing, root, carried=carried), carried=carried,
                 **{**shared, "commissions": [], "gap_ids": [], "thin": _thin_rows(found)})
         prior, rows = _answered_by_question(run_dir, rows, root, sizing)
+        rows = _drop_not_needed(run_dir, rows, plan_text, shared)
         if not rows:
             written = _publish(run_dir, found, basis, sizing, root, prior, carried)
             return _reply(
@@ -889,24 +922,42 @@ def _pre_planning(
         _record_issued(run_dir, rows)
         return _reply(VERDICT_RESEARCH_LEG, carried=carried, **shared)
     answered, missing = _read_answers(run_dir, rows, root, sizing)
+    missing = _drop_not_needed(run_dir, missing, plan_text, shared)
     if missing:
-        unproven = _unproven_bands(found, root, providers)
-        if unproven is not None:
-            return unproven
+        local = [r for r in missing if _repo_local(r, root)]
+        missing = [r for r in missing if r not in local]
+        if missing:
+            unproven = _unproven_bands(found, root, providers)
+            if unproven is not None:
+                return unproven
         if thin_corpus:
             found = _fold_commissions(found, missing, skipped)
+            missing = []
+        if local:
+            found = _fold_commissions(found, local, skipped, ac.BELT_SKIP_COMMISSION_REPO_LOCAL)
+        if not missing:
             written = _publish(run_dir, found, basis, sizing, root, answered, carried)
             return _reply(
                 VERDICT_OK, written=written, answered_ids=[r["id"] for r, _ in answered],
                 answers_dir=(run_dir / ANSWERS_DIR).relative_to(root).as_posix(), carried=carried,
                 **{**shared, "commissions": [], "gap_ids": [], "thin": _thin_rows(found)})
+        if _inherited_unissued(run_dir, missing, root, sizing):
+            shared["commissions"] = missing
+            shared["gap_ids"] = [r["id"] for r in missing]
+            _clear_answers(run_dir, missing)
+            _record_issued(run_dir, missing)
+            return _reply(VERDICT_RESEARCH_LEG, carried=carried, **shared)
         ids = [r["id"] for r in missing]
         _clear_answers(run_dir, [r for r in missing if _issued_elsewhere(run_dir, r)])
         _record_issued(run_dir, missing)
         text = f"{ac.BELT_COMMISSIONS_UNANSWERED}: {ids}"
+        paths = [p.relative_to(root).as_posix() for p in (_answer_path(run_dir, i) for i in ids) if p is not None]
+        next_action = (
+            f"write the research-answer file for each unanswered commission ({', '.join(paths)}), "
+            "then re-stage with research_belt_answers=true")
         return _halt(
             ac.BELT_CAUSE_KNOWLEDGE_GAP, ", ".join(sorted({r["plugin"] for r in missing})), text,
-            **{**shared, "commissions": missing, "reason": text})
+            **{**shared, "commissions": missing, "reason": text, "next_action": next_action})
     written = _publish(run_dir, found, basis, sizing, root, answered, carried)
     answers_dir = (run_dir / ANSWERS_DIR).relative_to(root).as_posix()
     return _reply(
@@ -946,20 +997,42 @@ def _thin_rows(found: list[tuple[str, dict, bytes]]) -> list[dict]:
     return [{**row, "plugin": plugin} for plugin, doc, _ in found for row in doc["thin_corpus"]]
 
 
-def _fold_commissions(found: list[tuple[str, dict, bytes]], rows: list[dict], skipped: list[dict]) -> list[tuple[str, dict, bytes]]:
-    """`found` with each open commission in `rows` added as a thin row of its plugin's doc, and one `commission_unanswered` skip per plugin appended to `skipped`."""
+_REPO_PHRASE = re.compile(r"\b(?:(?:in|from) the repo(?:sitory)?|this repo(?:sitory)?|repo's own)\b", re.IGNORECASE)
+_CODE_IDENT = re.compile(r"(?<![\w/.])[A-Za-z]+(?:_[A-Za-z0-9]+)+(?![\w/])")
+_BARE_FILE = re.compile(r"(?<![\w/.-])[\w-]+\.(?:py|md|json|ya?ml|toml|ini|txt|sh|ps1|[jt]sx?|cpp|h|hpp|cs)\b(?![/\w])")
+_DESIGN_QUESTION = re.compile(r"\b(?:how should|should (?:we|this|the)|what should)\b", re.IGNORECASE)
+
+
+def _repo_local(row: dict, root: Path) -> bool:
+    """True when commission `row` is answerable from the asking repo: no URL source or question token, not a design question, and the question names the repo, a code identifier (snake_case symbol), a bare source filename, or a file that exists under `root`."""
+    question = str(row.get("question") or "")
+    sources = _suggested(row)
+    tokens = _source_tokens(question)
+    if any(_URL.match(s) for s in (*sources, *tokens)) or "://" in question or _DESIGN_QUESTION.search(question):
+        return False
+    return bool(
+        _REPO_PHRASE.search(question) or _CODE_IDENT.search(question) or _BARE_FILE.search(question)
+        or any(_exists_in_repo(t, root) for t in (*tokens, *sources)))
+
+
+def _fold_commissions(
+    found: list[tuple[str, dict, bytes]], rows: list[dict], skipped: list[dict], cause: str = ac.BELT_SKIP_COMMISSION_UNANSWERED,
+) -> list[tuple[str, dict, bytes]]:
+    """`found` with each open commission in `rows` added as a thin row of its plugin's doc, and one `cause` skip per plugin appended to `skipped`."""
     folded = []
     for plugin, doc, raw in found:
         mine = [r for r in rows if r["plugin"] == plugin]
         if mine:
             doc = {**doc, "thin_corpus": [
                 *doc["thin_corpus"],
-                *({"topic": r["id"], "owner": plugin, "note": f"commission_unanswered: {r['question']}"} for r in mine)]}
+                *({"topic": r["id"], "owner": plugin, "note": f"{cause}: {r['question']}"} for r in mine)]}
             raw = (json.dumps(doc, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
             ids = [r["id"] for r in mine]
-            skipped.append({
-                "plugin": plugin, "cause": ac.BELT_SKIP_COMMISSION_UNANSWERED,
-                "message": f"{plugin}: the corpus is too thin to answer open commissions {ids}; carried as thin rows"})
+            message = (
+                f"{plugin}: open commissions {ids} are repo-local; carried as thin rows, run proceeds"
+                if cause == ac.BELT_SKIP_COMMISSION_REPO_LOCAL
+                else f"{plugin}: the corpus is too thin to answer open commissions {ids}; carried as thin rows")
+            skipped.append({"plugin": plugin, "cause": cause, "message": message})
         folded.append((plugin, doc, raw))
     return folded
 
@@ -1219,6 +1292,16 @@ def _answer_dirs(run_dir: Path, root: Path, sizing: str) -> list[Path]:
     return dirs
 
 
+def _inherited_unissued(run_dir: Path, rows: list[dict], root: Path, sizing: str) -> list[dict]:
+    """Rows whose question a lineage run issued but this run never did: their research leg never ran here."""
+    own = set(_issued(run_dir).values())
+    parents: set[str] = set()
+    for prev in _lineage_runs(run_dir, root, sizing):
+        for top in (record_homes.home_rel("warp"), "scratch/warp"):
+            parents.update(v for v in _issued(root / top / prev).values() if isinstance(v, str))
+    return [r for r in rows if _question_key(r) not in own and _question_key(r) in parents]
+
+
 def _answered_by_question(
     run_dir: Path, rows: list[dict], root: Path, sizing: str,
 ) -> tuple[list[tuple[dict, dict]], list[dict]]:
@@ -1331,6 +1414,38 @@ def _publish(
         atomic_write_bytes(run_dir / BASIS_FILE, basis_bytes)
         written.append((run_dir / BASIS_FILE).relative_to(root).as_posix())
     return written
+
+
+def ensure_run_basis(run_dir: Path, root: Path) -> Optional[str]:
+    """Publish the staged providers' corpus-basis.md to `run_dir` when it holds none; return its repo-relative path, else None.
+
+    Merges only the conforming `pre-planning/<plugin>/corpus-basis.md` files (sorted by plugin): no research-answers or
+    commission-sources section, and no gate judgement. An existing run-level file is never touched; a malformed or
+    unreadable staged basis is skipped and nothing is raised.
+    """
+    try:
+        target = run_dir / BASIS_FILE
+        if target.exists():
+            return None
+        base = run_dir / SLOT_PRE_PLANNING
+        if not base.is_dir():
+            return None
+        parts: list[tuple[str, dict]] = []
+        for plugin_dir in sorted(p for p in base.iterdir() if p.is_dir()):
+            raw = _read(plugin_dir / BASIS_FILE)
+            if raw is None:
+                continue
+            try:
+                parts.append((plugin_dir.name, _check_basis(raw)))
+            except _Bad:
+                continue
+        if not parts:
+            return None
+        rel = target.relative_to(root).as_posix()
+        atomic_write_bytes(target, _merge_basis(parts))
+        return rel
+    except (OSError, ValueError):
+        return None
 
 
 CLASS_BELT_SELF = "belt_self"
@@ -1464,6 +1579,8 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
     `pre-planning/research-leg/`; all valid publishes with a `## Research answers` section, else halts `knowledge_gap`
     naming the unanswered ids), optional ``writes`` (the run's repo-relative diff paths; with no UE surface among them the end-of-run slot is not owed), optional ``tshirt`` (the run's size at fire
     time; absent, `estimate.tshirt` of ``sizing`` is read, and an unknown size in a UE repo counts as M or above).
+    Optional ``publish_staged`` (true, pre-planning only): ignore the providers and sizing, publish the run-level `corpus-basis.md` from the staged
+    provider bases via `ensure_run_basis` and reply ``ok`` with ``published`` (the repo-relative path, or null when nothing was published); never halts.
     In a UE repo a run at M or above owes both slots: no provider halts `declaration_missing`. An end-of-run FINDING or MISS never halts. The root is the `repo_root` argument, never a param. Returns ``{verdict:
     ok|research_leg|research_belt|refused, cause, plugin, decision_ids, low_confidence_ids, gap_ids, commissions, thin,
     findings, carried, skipped, message?, written?, answered_ids?, answers_dir?}``; ``skipped`` rows (`{plugin, cause: rag_degraded, message}`)
@@ -1480,6 +1597,10 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
     into its directory. Open commissions over a thin corpus (a `rag_degraded` or `found_missing` provider, or no findings at all), unanswered
     or with missing answers, become thin rows plus a ``skipped`` row (`cause: commission_unanswered`) and reply ``ok``; a healthy corpus
     still replies ``research_leg``.
+
+    Optional ``plan_text`` (str; the staged plan's text): a commission marked not_needed by `dispatch.research_belt_commission_mark`
+    is dropped from the halt, with a `commission_not_needed` ``skipped`` row and a ``not_needed`` list (`{id, reason}`) on the reply,
+    unless the plan text names its qualified id or `decision_id`; with no plan text the mark stands.
     """
     params = params if isinstance(params, dict) else {}
     # invariant: the engine hands a common_dir-scoped op the git common dir (`<repo>/.git`); run dirs live under the worktree.
@@ -1493,11 +1614,16 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _refused("run_id must be one safe path segment")
     if slot not in (SLOT_PRE_PLANNING, SLOT_END_OF_RUN):
         return _refused(f"slot must be {SLOT_PRE_PLANNING!r} or {SLOT_END_OF_RUN!r}")
+    if slot == SLOT_PRE_PLANNING and params.get("publish_staged") is True:
+        return _reply(VERDICT_OK, published=ensure_run_basis(root / record_homes.home_rel("warp") / run_id, root))
     if not isinstance(providers, list) or not all(isinstance(p, dict) for p in providers):
         return _refused("providers must be a list of provider rows")
     for p in providers:
         if not (isinstance(p.get("plugin"), str) and safe_id(p["plugin"])):
             return _refused(f"plugin {p.get('plugin')!r} is not one safe path segment")
+    plan_text = params.get("plan_text")
+    if plan_text is not None and not isinstance(plan_text, str):
+        return _refused("plan_text must be a string")
     sizing = _rel(params.get("sizing"), root)
     size = params.get("tshirt") if isinstance(params.get("tshirt"), str) and params["tshirt"].strip() else _sizing_tshirt(sizing, root)
     writes = [] if params.get("research") is True else _write_list(params.get("writes"))
@@ -1521,7 +1647,8 @@ def _gate(params: dict, repo_root: Optional[Path] = None) -> dict:
     if slot == SLOT_PRE_PLANNING:
         if not rows:
             return _reply(VERDICT_OK)
-        return _pre_planning(run_dir, rows, sizing, bool(params.get("research")), root, bool(params.get("answers")))
+        return _pre_planning(
+            run_dir, rows, sizing, bool(params.get("research")), root, bool(params.get("answers")), plan_text)
     return _end_of_run(
         run_dir, rows, root, writes, mandatory=slot in mandatory,
     ) if rows else _reply(VERDICT_OK)

@@ -1,11 +1,10 @@
 """Per-leg process time and spawn count of `clean_overlay_verify.verify`.
 
 `python -m coordinator_core.ops.dispatch_emit.overlay_verify_measure --repo-root .` drives `verify` over the
-live repo at HEAD and prints one JSON line per leg (clone, checkout, pytest, base_rerun) with `process_ms`
+live repo's working tree and prints one JSON line per leg (pytest) with `process_ms`
 and `spawns`, the bounded figures: child CPU (user+kernel) of the leg's process tree. `wall_ms` and
 `files_written` ride along per leg, recorded only so IO wait (wall far above process time) and the paths a leg
-wrote can be told apart; no bound reads them. The first run on a repo builds the persistent mirror (the clone
-leg runs); a second run is warm. `--cold` drops the mirror first.
+wrote can be told apart; no bound reads them.
 
 Windows reads the harness process's own Job Object (`LiveTreeAccountant`: a snapshot delta covers every
 descendant, exited or not, and `spawns` is the job's TotalProcesses delta); POSIX reads the RUSAGE_CHILDREN
@@ -24,7 +23,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator, Optional, Sequence
 
-LEGS = ("clone", "checkout", "pytest", "base_rerun")
+LEGS = ("pytest",)
 DEFAULT_SEEDS = ("coordinator_core/ops/dispatch_emit/tests/test_land_run_clean_overlay_verify.py",)
 _IS_WINDOWS = sys.platform == "win32"
 
@@ -113,18 +112,16 @@ def _total(legs: Sequence[dict], wall_ms: float) -> dict:
 
 def measure(
     root: Path, seeds: Sequence[str], *, candidate_sha: Optional[str] = None, base_sha: Optional[str] = None,
-    touched: Sequence[str] = (), cold: bool = False,
+    touched: Sequence[str] = (),
 ) -> dict:
     """Run `verify` over `seeds` at `candidate_sha` (HEAD when None) with a `LegMeter`; returns
     `{"verdict", "legs": [...], "total": {...}}` with one entry per name in `LEGS` (`ran: false` for a leg
-    `verify` skipped: "clone" on a warm mirror). `cold` drops the repo's mirror first."""
+    `verify` skipped)."""
     from coordinator_core.git.run import run_git
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
     sha = candidate_sha or run_git(["rev-parse", "HEAD"], cwd=str(root)).stdout.strip()
     run_id = f"measure-{uuid.uuid4().hex[:8]}"
-    if cold:
-        cov.reset_mirror(root)
     started = time.perf_counter()
     with LegMeter() as meter:
         outcome = cov.verify(root, run_id, sha, seeds, base_sha=base_sha, leg=meter, touched=touched)
@@ -143,11 +140,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--seeds", nargs="+", default=list(DEFAULT_SEEDS))
     parser.add_argument("--base-sha", default=None)
     parser.add_argument("--touched", nargs="*", default=[], help="repo paths whose test importers join the seeds")
-    parser.add_argument("--cold", action="store_true", help="drop the persistent mirror first (a cold build)")
     args = parser.parse_args(argv)
-    result = measure(
-        Path(args.repo_root).resolve(), args.seeds, base_sha=args.base_sha, touched=args.touched, cold=args.cold,
-    )
+    result = measure(Path(args.repo_root).resolve(), args.seeds, base_sha=args.base_sha, touched=args.touched)
     for leg in result["legs"]:
         print(json.dumps(leg, sort_keys=True))
     print(json.dumps({"verdict": result["verdict"], "detail": result["detail"], **result["total"]}, sort_keys=True))

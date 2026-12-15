@@ -330,3 +330,83 @@ def test_run_id_and_spool_id_are_exclusive(repo, states) -> None:
     both = stage_wait_status.stage_wait_status({"run_id": "waiter", "spool_id": "x"}, repo)
     assert both["exit_code"] == 1 and "not both" in both["error"]
     assert stage_wait_status.stage_wait_status({}, repo)["exit_code"] == 1
+
+
+CBF9A7 = "warp-2026-12-10-casper-ada-debug-likeness-gap-closure-20dfe8-20261211T022443-cbf9a7"
+E08DA7 = "warp-2026-12-11-remove-coordinator-claude-names-153028-20261211T021025-e08da7"
+NATIVE = "tools/likeness-prototype/likeness/pipeline/native_autorun.py"
+
+
+def _cbf9a7_shape(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The cbf9a7-park-repro.json shape built inline: parked halt marker naming `waits_on`, no wait record file,
+    a manifest declaring the overlapped path, a halted died_mid_stage holder, and an accepted abandonment view."""
+    from coordinator_core.ops.dispatch_emit import run_artifacts
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    waiter, holder = record_dir(repo, CBF9A7), record_dir(repo, E08DA7)
+    for directory in (waiter, holder):
+        directory.mkdir(parents=True, exist_ok=True)
+    (waiter / "halted.json").write_text(
+        json.dumps({"status": "halted", "halted": "parked", "waits_on": [E08DA7], "run_id": CBF9A7}), encoding="utf-8",
+    )
+    (waiter / "manifest.json").write_text(json.dumps({"rows": [{"id": "C3", "writes": [NATIVE]}]}), encoding="utf-8")
+    (holder / "halted.json").write_text(
+        json.dumps({"status": "halted", "halted": "died_mid_stage", "run_id": E08DA7}), encoding="utf-8",
+    )
+    monkeypatch.setattr(run_artifacts, "read_tracked_outcome", lambda root, run_id: {"state": "abandoned"})
+    return holder
+
+
+def _tree(directory: Path) -> list:
+    return sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size) for p in directory.rglob("*") if p.is_file())
+
+
+def test_a_legacy_parked_marker_reports_its_wait_and_the_abandonment_view_does_not_mask_it(repo, states, monkeypatch) -> None:
+    holder = _cbf9a7_shape(repo, monkeypatch)
+    assert stage_wait._path(repo, CBF9A7).exists() is False
+    before = _tree(holder)
+    reply = _status(repo, CBF9A7)
+    assert reply["exit_code"] == 0 and reply["status"] == "waiting"
+    assert reply["blockers"] == [{"kind": "run_end", "ref": E08DA7, "state": "live"}]
+    assert _tree(holder) == before and stage_wait._path(repo, CBF9A7).exists() is False
+
+
+def test_an_abandoned_run_with_no_wait_still_replies_none(repo, states, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_artifacts
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    directory = record_dir(repo, CBF9A7)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "halted.json").write_text(json.dumps({"status": "halted", "halted": "died_mid_stage"}), encoding="utf-8")
+    monkeypatch.setattr(run_artifacts, "read_tracked_outcome", lambda root, run_id: {"state": "abandoned"})
+    reply = _status(repo, CBF9A7)
+    assert (reply["status"], reply["blockers"]) == ("none", [])
+
+
+def test_a_legacy_parked_marker_reads_resumed_after_the_holder_release_and_stays_held_with_a_live_owner(
+    repo, states, monkeypatch,
+) -> None:
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    holder = _cbf9a7_shape(repo, monkeypatch)
+    monkeypatch.setattr(
+        "subprocess.Popen", lambda *a, **k: pytest.fail("a launch or capture was spawned"),
+    )
+    owners = {NATIVE: "live-run"}
+    monkeypatch.setattr(
+        co_tenant_owner, "owner_of",
+        lambda root, path, *, exclude_run_id, include_waiting=False: {"run_id": owners.get(path), "state": None},
+    )
+    before = _tree(holder)
+    held = stage_wait.release_on_holder_release(repo, E08DA7)
+    assert [(a["waiter"], a["action"]) for a in held] == [(CBF9A7, "still-held")]
+    assert _status(repo, CBF9A7)["status"] == "waiting" and stage_wait._path(repo, CBF9A7).exists() is False
+    owners.clear()
+    released = stage_wait.release_on_holder_release(repo, E08DA7)
+    assert [(a["waiter"], a["action"], a["legacy_marker"]) for a in released] == [(CBF9A7, "release-uncontended", True)]
+    assert _tree(holder) == before
+    reply = _status(repo, CBF9A7)
+    assert released[0]["started"] is True and stage_wait.read(repo, CBF9A7)["proceeded_without"] == [E08DA7]
+    assert reply["status"] == "waiting" and reply["blockers"] == []
+    _marker(repo, "running", CBF9A7)
+    assert _status(repo, CBF9A7)["status"] == "resumed"

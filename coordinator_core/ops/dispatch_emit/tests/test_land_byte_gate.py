@@ -219,6 +219,25 @@ def test_no_caller_wait_follow_is_bounded_by_the_dispatcher_clamp(tmp_path: Path
         proc.wait()
 
 
+def test_no_caller_wait_past_the_gate_step_parks_typed_naming_the_live_holder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import land_deadline
+
+    repo = _repo(tmp_path)
+    monkeypatch.setattr(land_byte_gate, "GATE_STEP_SECS", 0.5)
+    proc = _start_holder(tmp_path, repo, 30, label="run-1")
+    try:
+        with land_deadline.scope():
+            with pytest.raises(land_byte_gate.LandGateParked) as raised:
+                with admit(repo, holder_label="run-2", anchor_root=repo):
+                    pass  # pragma: no cover
+        assert isinstance(raised.value, LandAdmissionTimeout)
+        assert raised.value.holder.get("holder") == "run-1"
+        assert raised.value.holder.get("pid") == proc.pid
+    finally:
+        proc.kill()
+        proc.wait()
+
+
 def test_explicit_wait_is_still_a_fixed_bound_against_a_live_holder(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     proc = _start_holder(tmp_path, repo, 5, label="run-1")

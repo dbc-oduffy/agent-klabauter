@@ -1,10 +1,11 @@
 """Replay of the FIFA Stats duplicate-research witness through the live entry points.
 
-Three printed lines, each `<case> ok` or `<case> FAIL: <why>`: `finished_research_not_halted` (a finished research run
+Four printed lines, each `<case> ok` or `<case> FAIL: <why>`: `finished_research_not_halted` (a finished research run
 whose driver exited clean is never classified never-staged by `fire._not_landed_basis` and `failed_fire_halt.halt_unlanded_fire`
 writes no halted.json), `halted_research_sizing_from_submission` (the same run without finished.md halts with the sizing
 named by its submission.json, never null) and `closed_research_not_relaunched` (a sizing whose research trail record is on
-disk is refused by `pending_oracle.spool_refire`, while the same recovery event with no trail record is spooled). Exit 0
+disk is refused by `pending_oracle.spool_refire`, while the same recovery event with no trail record is spooled) and `halt_notice_owner_routed` (a halt writer's run-stage rewrite naming a foreign session leaves both
+`notify._halt_notice` and the unlanded-ask sweep's notice step writing under the fire-intake session only). Exit 0
 only when every case prints `ok`.
 
 Run: `python -m coordinator_core.benchmarks.research_closed_replay`. Scratch lives in a temp dir this script removes.
@@ -16,11 +17,12 @@ import json
 import sys
 import tempfile
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 import pytest
 
-CASES = ("finished_research_not_halted", "halted_research_sizing_from_submission", "closed_research_not_relaunched")
+CASES = ("finished_research_not_halted", "halted_research_sizing_from_submission", "closed_research_not_relaunched",
+         "halt_notice_owner_routed")
 RESEARCH_RUN = "pipeline-research-20261213T010517-40c2b9"
 CLOSED_RUN = "pipeline-research-20261212T231433-40c2b9"
 SIZING = "state/sizings/2026-12/2026-12-12-ddct-shell-mmm-verification-1752c9.yaml"
@@ -139,10 +141,55 @@ def closed_research_not_relaunched(base: Path, mp: "pytest.MonkeyPatch") -> Opti
     return f"spool entries={pending!r}" if pending else None
 
 
+class _SweepRepo:
+    """The slice of the unlanded-ask sweep's repo state `unlanded_ask._notify` touches."""
+
+    def __init__(self, root: Path, notified: dict) -> None:
+        self.root = root
+        self.notified = notified
+
+    def touch_state(self) -> None:
+        """No state file to persist in the replay."""
+
+
+def halt_notice_owner_routed(base: Path, mp: "pytest.MonkeyPatch") -> Optional[str]:
+    from coordinator_core.ask_spool import notice
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.workflow_fire import fire, notify
+
+    root = _repo(base / "notice")
+    owner, foreign = "S-owner", "S-foreign"
+    run_id = RESEARCH_RUN
+    _research_run(root, run_id, finished=False)
+    state = record_dir(root, run_id)
+    state.mkdir(parents=True, exist_ok=True)
+    (state / "fire-intake.json").write_text(json.dumps({"caller_session_id": owner}), encoding="utf-8")
+    (state / "run-stage.json").write_text(json.dumps({
+        "stage": "halted", "submitter_session_id": foreign, "session_id": foreign, "staged_at": "2026-12-13T02:47:00Z",
+        "started_at": "2026-12-13T03:41:00Z", "last_activity_at": "2026-12-13T03:42:00Z"}), encoding="utf-8")
+    mp.setattr(fire, "_write_record", lambda _path, rec: rec)
+    record = {"repo_root": str(root), "fire_id": FIRE_ID,
+              "unlanded_halt": {"runs": [run_id], "halted": "run_failed", "reason": "never staged"}}
+    if not notify._halt_notice(root / "fire.json", record).get("halt_notice_at"):
+        return "_halt_notice appended no notice"
+    summary = unlanded_ask._summarise(state, root.joinpath(*_SCRATCH) / run_id)
+    entry = {"run": run_id, "halted": "run_failed", "line": "halted", "cause": "run_failed", "ses": summary["ses"],
+             "hold": True, "em_at": -1.0, "sub": None}
+    stub: Any = _SweepRepo(root, {run_id: entry})
+    unlanded_ask._notify(stub, 1.0)
+    notices = Path(notice.notices_dir(str(root)))
+    found = {p.stem: [ln for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()] for p in notices.glob("*.jsonl")}
+    if set(found) != {owner} or len(found[owner]) != 2:
+        return f"notices by session={ {k: len(v) for k, v in found.items()} }"
+    return None
+
+
 _RUNNERS: dict = {
     "finished_research_not_halted": finished_research_not_halted,
     "halted_research_sizing_from_submission": halted_research_sizing_from_submission,
     "closed_research_not_relaunched": closed_research_not_relaunched,
+    "halt_notice_owner_routed": halt_notice_owner_routed,
 }
 
 

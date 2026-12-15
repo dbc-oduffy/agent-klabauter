@@ -1,0 +1,111 @@
+"""host_session.handle: the Codex lifecycle bridge's work, served by the warm engine.
+
+The caller supplies everything process-local: its environment and its own pid. The engine's
+environment and process ancestry describe the server, never the Codex host.
+"""
+from coordinator_core.ipc import register_op, CallerFacingValidationError
+
+EVENTS = ("SessionStart", "SessionEnd", "SubagentStart", "UserPromptSubmit", "PostToolUse",
+          "Stop", "SubagentStop", "PreCompact", "PostCompact")
+PARAMS_SCHEMA = {
+    "type": "object", "properties": {
+        "event": {"type": "string", "enum": list(EVENTS)},
+        "payload": {"type": "object", "description": "The hook payload Codex wrote to the bridge's stdin."},
+        "env": {"type": "object", "additionalProperties": {"type": "string"},
+                "description": "The bridge process environment; the context functions read this, never the engine's."},
+        "caller_pid": {"type": "integer", "minimum": 1,
+                       "description": "The bridge's own pid; the Codex host is found among its ancestors."},
+    }, "required": ["event", "payload", "env", "caller_pid"], "additionalProperties": False,
+}
+
+
+def _ancestor_snapshot(caller_pid: int) -> list | None:
+    """One walk of `caller_pid`'s ancestors for this request; None when it cannot be observed."""
+    try:
+        import psutil
+        try:
+            ppids = psutil._psplatform.ppid_map()  # one process-table snapshot; Process.parents() re-reads per hop
+        except Exception:  # noqa: BLE001 -- psutil private seam absent or failing: walk per hop instead
+            return list(psutil.Process(caller_pid).parents())
+        if caller_pid not in ppids:
+            return None
+        chain, seen, current = [], {caller_pid}, ppids.get(caller_pid)
+        while current and current not in seen:
+            seen.add(current)
+            try:
+                chain.append(psutil.Process(current))
+            except psutil.Error:
+                break
+            current = ppids.get(current)
+        return chain
+    except Exception:  # noqa: BLE001 -- no observable ancestry; each consumer then decides for itself
+        return None
+
+
+def _observed_launch(caller_pid: int, ancestors: list | None = None) -> dict:
+    """Launch facts of the Codex ancestor of `caller_pid`; empty facts when none is observable.
+
+    `ancestors` is the request's shared snapshot; without one the chain is walked here.
+    """
+    from coordinator_core.session.agent_role import observed_cli_launch
+    try:
+        if ancestors is None:
+            ancestors = _ancestor_snapshot(caller_pid) or []
+        for process in ancestors:
+            if process.name().lower().removesuffix(".exe") == "codex":
+                return observed_cli_launch(process.cmdline())
+    except Exception:  # noqa: BLE001 -- no observable ancestor means no native-main evidence
+        pass
+    return observed_cli_launch([])
+
+
+@register_op("host_session.handle", params_schema=PARAMS_SCHEMA)
+def handle(params, repo_root=None) -> dict:
+    """Apply one Codex lifecycle event: registry side effect, then the hook output for it.
+
+    SessionEnd unregisters the thread; a top-level SessionStart registers it; SubagentStart binds a
+    named Codex teammate and a successful close_agent PostToolUse retires it; SessionStart and
+    SubagentStart render session context; every other event goes to the Codex lifecycle
+    handler. Returns `{"output": <hook envelope>, "notices": [<stderr lines>]}`; a registry
+    failure is a notice, never a lost context result.
+    """
+    p = params if isinstance(params, dict) else {}
+    unknown = set(p) - {"event", "payload", "env", "caller_pid"}
+    if unknown:
+        raise CallerFacingValidationError(f"host_session.handle: unknown fields {sorted(unknown)}")
+    event, payload, env, caller_pid = p.get("event"), p.get("payload"), p.get("env"), p.get("caller_pid")
+    if event not in EVENTS:
+        raise CallerFacingValidationError(f"host_session.handle: event must be one of {list(EVENTS)}")
+    if not isinstance(payload, dict) or not isinstance(env, dict):
+        raise CallerFacingValidationError("host_session.handle: payload and env must be objects")
+    if isinstance(caller_pid, bool) or not isinstance(caller_pid, int) or caller_pid < 1:
+        raise CallerFacingValidationError("host_session.handle: caller_pid must be a positive integer")
+    env = {k: v for k, v in env.items() if isinstance(k, str) and isinstance(v, str)}
+    payload = {**payload, "hook_event_name": event}
+
+    from coordinator_core.session import host_session_registry
+    notices = []
+    ancestors = _ancestor_snapshot(caller_pid) if event in ("SessionStart", "SubagentStart") else None
+    try:
+        if event == "SessionEnd":
+            host_session_registry.unregister(payload["session_id"], payload=payload)
+        elif event == "SessionStart" and not payload.get("agent_id"):
+            host_session_registry.register_current(payload, host_pid=caller_pid, env=env, ancestors=ancestors)
+        elif event == "SubagentStart":
+            host_session_registry.register_codex_teammate(payload, host_pid=caller_pid)
+        elif event == "PostToolUse":
+            host_session_registry.close_codex_teammate(payload, host_pid=caller_pid)
+    except Exception as exc:  # noqa: BLE001 -- registration is best-effort beside the context result
+        notices.append(f"host session registration unavailable: {type(exc).__name__}: {exc}")
+    output = {}
+    if event in ("SessionStart", "SubagentStart"):
+        from coordinator_core.host_hooks.session_context import context
+        output = context(payload, env, observed=_observed_launch(caller_pid, ancestors))
+    elif event != "SessionEnd":
+        from coordinator_core.host_hooks import codex_lifecycle
+        try:
+            codex_lifecycle.recover_peer(payload, env, caller_pid)
+        except Exception as exc:  # noqa: BLE001 -- peer publication is advisory beside the lifecycle output
+            notices.append(f"host session peer recovery unavailable: {type(exc).__name__}: {exc}")
+        output = codex_lifecycle.handle(payload, env)
+    return {"output": output, "notices": notices}

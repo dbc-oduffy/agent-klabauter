@@ -218,3 +218,9 @@ def test_landing_test_leg_zero_run_halts_mirror_busy_only_for_the_mirror_busy_ca
     assert halted["halted"] == kind
     if kind == "mirror_busy":
         assert "dispatch.paused_runs" in halted["next_action"]
+
+
+def test_stranded_green_unlanded_is_a_registered_mechanical_halt_kind() -> None:
+    assert hrc.HALT_REMEDY["stranded_green_unlanded"] == (hrc.MECHANICAL, "halt-record-carries-refire-next-action")
+    assert ask_compose.HALT_STRANDED_GREEN_UNLANDED in hrc.HALT_REMEDY
+    assert not hrc.is_irreversible("stranded_green_unlanded")

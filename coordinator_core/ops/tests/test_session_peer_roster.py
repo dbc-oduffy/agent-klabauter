@@ -44,7 +44,7 @@ def test_default_call_addresses_a_muse_session_through_its_face_on_disk(
     import json
     from datetime import datetime, timezone
 
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     muse_sid = "01a22ec5-b07c-7e63-881d-401b33de3e2a"
     name = "example-retrieval-repo-muse-mac-mini-loc-3"
@@ -54,7 +54,7 @@ def test_default_call_addresses_a_muse_session_through_its_face_on_disk(
     monkeypatch.setattr(hr, "self_record", lambda: None)
     pid = os.getpid()
     monkeypatch.setattr(
-        external_registry,
+        host_session_registry,
         "snapshot",
         lambda *a, **k: {
             muse_sid: {"session_id": muse_sid, "pid": pid, "start_epoch": psutil.Process(pid).create_time(),

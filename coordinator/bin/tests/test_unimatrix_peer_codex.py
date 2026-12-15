@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import socket
 import struct
 import subprocess
 import sys
@@ -659,6 +660,11 @@ def test_a_held_admission_never_starts_the_headless_exec(tmp_path, monkeypatch):
 def test_no_live_app_server_falls_back_to_one_headless_exec(tmp_path, monkeypatch):
     calls = stub_codex_run(monkeypatch, tmp_path)
     monkeypatch.setattr(pcx.sys, "platform", "linux")
+
+    async def no_socket(cls, sock, *a, **k):
+        raise FileNotFoundError(sock)
+
+    monkeypatch.setattr(pcx.WsClient, "connect", classmethod(no_socket))
     out = asyncio.run(pcx.codex_turn(str(tmp_path / "nope.sock"), "thr-1", "hello"))
     assert out == "exec-reply"
     execs = [(a, k) for a, k in calls if "exec" in a]
@@ -936,9 +942,9 @@ def test_start_thread_runs_initialize_thread_start_and_priming_turn_on_the_daemo
     monkeypatch.setattr(pcx, "StdioClient", FakeDaemon)
     monkeypatch.setattr(pcx.sys, "platform", platform)
     faces = []
-    monkeypatch.setattr(pcx, "register_face", lambda tid, pid: faces.append((tid, pid)))
+    monkeypatch.setattr(pcx, "register_face", lambda tid, pid, launched=False: faces.append((tid, pid, launched)))
     assert asyncio.run(pcx.start_thread("/d.sock", cwd="/work")) == "thread-from-daemon"
-    assert faces == ([("thread-from-daemon", 4242)] if platform == "win32" else [])
+    assert faces == ([("thread-from-daemon", 4242, True)] if platform == "win32" else [])
     d = FakeDaemon.instances[0]
     assert d.via == via and d.closed and d.pending == []
     assert [c[0] for c in d.calls] == ["initialize", "thread/start", "turn/start"]
@@ -1009,18 +1015,18 @@ class StdioDaemon(FakeDaemon):
         return result
 
 
-def test_windows_headless_turn_runs_on_a_stdio_child_that_registers_a_face_not_codex_exec(tmp_path, monkeypatch):
+def test_windows_headless_turn_runs_on_a_stdio_child_that_registers_no_face_not_codex_exec(tmp_path, monkeypatch):
     calls = stub_codex_run(monkeypatch, tmp_path)
     FakeDaemon.instances = []
     monkeypatch.setattr(pcx, "StdioClient", StdioDaemon)
     monkeypatch.setattr(pcx.sys, "platform", "win32")
     monkeypatch.setattr(pcx.shutil, "which", lambda *a, **k: None)  # 3.15 which() needs _winapi under win32
     faces = []
-    monkeypatch.setattr(pcx, "register_face", lambda tid, pid: faces.append((tid, pid)))
+    monkeypatch.setattr(pcx, "register_face", lambda *a, **k: faces.append(a))
     assert asyncio.run(pcx.codex_turn(str(tmp_path / "nope.sock"), "thr-1", "hello")) == "hi there"
     assert [a for a, _ in calls if "exec" in a] == []
     d = FakeDaemon.instances[0]
-    assert faces == [("thread-from-daemon", 4242)]
+    assert faces == []
     assert d.via == ("spawn", None) and d.closed
     assert [c[0] for c in d.calls] == ["initialize", "thread/start", "turn/start"]
     assert d.calls[2][1]["threadId"] == "thread-from-daemon"
@@ -1090,19 +1096,24 @@ def bind_address(registry, thread=UUID):
         "name": "machine-a-codex-face-1", "box": pcx.socket.gethostname()}), encoding="utf-8")
 
 
-def test_register_face_writes_a_peers_row_with_the_address_and_live_holder(tmp_path):
+def test_register_face_writes_a_peers_row_with_the_address_and_live_holder(tmp_path, monkeypatch):
+    for var in ("COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER"):
+        monkeypatch.delenv(var, raising=False)
     bind_address(tmp_path / "reg")
     peers = tmp_path / "peers.json"
-    assert pcx.register_face(UUID, os.getpid(), peers_file=peers, registry_dir=tmp_path / "reg") == "added"
+    assert pcx.register_face(UUID, os.getpid(), peers_file=peers, registry_dir=tmp_path / "reg", launched=True) == "added"
     row = json.loads(peers.read_text(encoding="utf-8"))[0]
     assert (row["name"], row["vendor"], row["target"], row["codexPid"]) == ("machine-a-codex-face-1", "codex", UUID, os.getpid())
-    assert pcx.register_face(UUID, os.getpid(), peers_file=peers, registry_dir=tmp_path / "reg") == "present"
+    assert row["role"] == "em"
+    assert pcx.register_face(UUID, os.getpid(), peers_file=peers, registry_dir=tmp_path / "reg", launched=True) == "present"
 
 
-def test_register_face_refuses_a_thread_the_engine_has_not_bound(tmp_path):
+def test_register_face_refuses_a_thread_the_engine_has_not_bound(tmp_path, monkeypatch):
+    for var in ("COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER"):
+        monkeypatch.delenv(var, raising=False)
     peers = tmp_path / "peers.json"
     with pytest.raises(RuntimeError, match="unbound"):
-        pcx.register_face(UUID, os.getpid(), peers_file=peers, registry_dir=tmp_path / "reg")
+        pcx.register_face(UUID, os.getpid(), peers_file=peers, registry_dir=tmp_path / "reg", launched=True)
     assert not peers.exists()
 
 
@@ -1112,7 +1123,7 @@ def test_windows_headless_turn_still_replies_when_the_thread_is_unbound(tmp_path
     monkeypatch.setattr(pcx.sys, "platform", "win32")
     monkeypatch.setattr(pcx.shutil, "which", lambda *a, **k: None)  # 3.15 which() needs _winapi under win32
 
-    def unbound(tid, pid):
+    def unbound(*a, **k):
         raise RuntimeError("unbound")
 
     monkeypatch.setattr(pcx, "register_face", unbound)
@@ -1486,6 +1497,19 @@ def test_steer_native_without_a_socket_or_with_a_bad_thread_id_returns_none(tmp_
     assert calls == []
 
 
+def test_steer_native_on_windows_connects_to_the_control_socket_instead_of_refusing(monkeypatch):
+    seen = []
+
+    async def refuse(endpoint, path="/"):
+        seen.append(endpoint)
+        raise OSError("no listener")
+
+    monkeypatch.setattr(pcx.sys, "platform", "win32")
+    monkeypatch.setattr(pcx.WsClient, "connect", staticmethod(refuse))
+    assert asyncio.run(pcx.steer_native(pcx.socket_path(), STEER_THREAD, "t")) is None
+    assert seen == [str(pcx.codex_home() / pcx.CONTROL_SOCKET)]
+
+
 class _ScriptedQueueWs:
     """Daemon connection stand-in whose thread/queue/add answers with a scripted error or a receipt."""
 
@@ -1635,3 +1659,104 @@ def test_queue_full_adapter_path_replies_not_handed_off_without_retry_or_exec(tm
     assert [row["method"] for row in calls] == ["initialize", "initialized", "thread/queue/add"]
     assert spawned == [] and enqueued == []
     assert pcx.queue_full_state(thread)["depth"] == 100
+
+
+async def _loopback_daemon(paths, calls, running):
+    """A loopback ws daemon that upgrades only at "/" (like the TUI's ws app-server) and answers steer/start."""
+    async def handle(reader, writer):
+        head = (await reader.readuntil(b"\r\n\r\n")).decode()
+        paths.append(head.split(" ", 2)[1])
+        if paths[-1] != "/":
+            writer.write(b"HTTP/1.1 404 Not Found\r\n\r\n")
+            await writer.drain()
+            writer.close()
+            return
+        key = [l.split(": ", 1)[1] for l in head.split("\r\n") if l.lower().startswith("sec-websocket-key")][0]
+        accept = base64.b64encode(hashlib.sha1(key.encode() + GUID).digest()).decode()
+        writer.write(("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                      f"Sec-WebSocket-Accept: {accept}\r\n\r\n").encode())
+
+        def send(obj):
+            writer.write(frame(0x1, json.dumps(obj).encode()))
+
+        try:
+            while True:
+                op, data = await read_client_frame(reader)
+                if op == 0x8:
+                    break
+                msg = json.loads(data)
+                method = msg.get("method")
+                calls.append(msg)
+                if method == "thread/turns/list":
+                    turns = [{"id": "turn-live", "status": "inProgress"}] if running else []
+                    send({"id": msg["id"], "result": {"data": turns, "nextCursor": None}})
+                elif method == "turn/steer":
+                    send({"id": msg["id"], "result": {"turnId": msg["params"]["expectedTurnId"]}})
+                elif method == "turn/start":
+                    turn = {"id": "turn-new", "status": "completed"}
+                    scope = {"threadId": "thr-1", "turnId": "turn-new"}
+                    send({"id": msg["id"], "result": {"turn": turn}})
+                    send({"method": "item/completed", "params": {
+                        **scope, "item": {"type": "agentMessage", "id": "a", "text": "started-reply"}}})
+                    send({"method": "turn/completed", "params": {"threadId": "thr-1", "turn": turn}})
+                elif "id" in msg:
+                    send({"id": msg["id"], "result": {}})
+                await writer.drain()
+        except (asyncio.IncompleteReadError, ConnectionError):
+            pass
+        finally:
+            writer.close()
+
+    return await asyncio.start_server(handle, "127.0.0.1", 0)
+
+
+def _win32_tui(monkeypatch, port, queued):
+    monkeypatch.setattr(pcx.sys, "platform", "win32")
+    monkeypatch.setattr(pcx, "_session_server_module", lambda: types.SimpleNamespace(
+        read_directory_port=lambda cwd: port if cwd == "/work" else None))
+
+    async def queue(thread_id, text, timeout, *, on_queued, on_echoed, sock):
+        assert sock == "/shared"
+        queued.append((thread_id, text))
+        return pcx.NO_REPLY
+
+    monkeypatch.setattr(pcx, "queue_turn", queue)
+
+
+@pytest.mark.parametrize("running", [True, False])
+def test_win32_tui_steers_or_starts_through_the_loopback_ws_daemon(monkeypatch, running):
+    paths, calls, queued = [], [], []
+
+    async def go():
+        server = await _loopback_daemon(paths, calls, running)
+        try:
+            _win32_tui(monkeypatch, server.sockets[0].getsockname()[1], queued)
+            return await pcx.codex_turn("/shared", "thr-1", "ping", tui_held=True, cwd="/work")
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    out = asyncio.run(go())
+    assert queued == [] and set(paths) == {"/"}
+    methods = [c.get("method") for c in calls]
+    if running:
+        assert "accepted by active turn turn-live" in out and "turn/steer" in methods and "turn/start" not in methods
+    else:
+        assert out == "started-reply" and "turn/start" in methods and "turn/steer" not in methods
+
+
+@pytest.mark.parametrize("case", ["no-port", "unconnectable", "no-cwd"])
+def test_win32_tui_without_a_reachable_daemon_keeps_the_queue_route(monkeypatch, case):
+    queued = []
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        dead_port = probe.getsockname()[1]
+    _win32_tui(monkeypatch, None if case == "no-port" else dead_port, queued)
+    cwd = None if case == "no-cwd" else "/work"
+    assert asyncio.run(pcx.codex_turn("/shared", "thr-1", "ping", tui_held=True, cwd=cwd)) == pcx.NO_REPLY
+    assert queued == [("thr-1", "ping")]
+
+
+def test_endpoint_path_is_slash_for_ws_daemons_and_rpc_for_unix_sockets():
+    assert pcx._endpoint_path("ws://127.0.0.1:5000") == "/"
+    assert pcx._endpoint_path("/run/private.sock") == "/rpc"

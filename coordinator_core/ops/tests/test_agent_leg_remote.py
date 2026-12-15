@@ -197,6 +197,91 @@ def test_missing_required_argument_is_a_usage_error(tmp_path):
     assert alr.main(["--leg", "bogus", "--prompt-file", "p", "--out", str(tmp_path / "o.json")]) == alr.EXIT_USAGE
 
 
+def test_missing_required_argument_prints_one_not_placeable_object(capsys):
+    assert alr.main(["--leg", "executor"]) == alr.EXIT_USAGE
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"placed": False, "not_placeable": "missing --prompt-file, --out"}
+    assert "--leg, --prompt-file and --out are required" in captured.err
+
+
+def test_bad_arguments_print_one_not_placeable_object(capsys):
+    assert alr.main(["--no-such-flag"]) == alr.EXIT_USAGE
+    captured = capsys.readouterr()
+    body = json.loads(captured.out)
+    assert body["placed"] is False and body["not_placeable"].startswith("bad arguments")
+    assert "bad arguments" in captured.err
+
+
+def _token(argv):
+    return base64.urlsafe_b64encode(json.dumps(argv).encode("utf-8")).decode().rstrip("=")
+
+
+def test_argv_token_parses_to_the_same_arguments_as_the_plain_list(tmp_path):
+    argv = ["--leg", "executor", "--prompt-file", "D:/a b/it's \"q\" é.md", "--out", str(tmp_path / "o.json"),
+            "--writes", "a.py", "b.py"]
+    args = alr._parser().parse_args(alr._decode_argv_token(_token(argv)))
+    assert args.leg == "executor" and args.prompt_file == "D:/a b/it's \"q\" é.md"
+    assert args.writes == ["a.py", "b.py"]
+
+
+def test_argv_token_keeps_percent_and_non_ascii_literal():
+    argv = ["--prompt-file", "scratch/a%20b.md", "--out", "x%7B%7D-é-日本.json"]
+    assert alr._decode_argv_token(_token(argv)) == argv
+
+
+def test_main_with_argv_token_reaches_the_required_argument_check(capsys):
+    assert alr.main(["--argv", _token(["--leg", "executor"])]) == alr.EXIT_USAGE
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"placed": False, "not_placeable": "missing --prompt-file, --out"}
+
+
+@pytest.mark.parametrize("token", ["!!!", base64.urlsafe_b64encode(b"%7B%7D").decode(),
+                                   base64.urlsafe_b64encode(b"%5B1%5D").decode(),
+                                   base64.urlsafe_b64encode(b"\xff\xfe").decode()])
+def test_bad_argv_token_prints_one_not_placeable_object(token, capsys):
+    assert alr.main(["--argv", token]) == alr.EXIT_USAGE
+    captured = capsys.readouterr()
+    body = json.loads(captured.out)
+    assert body["placed"] is False and body["not_placeable"].startswith("bad arguments")
+    assert "bad arguments" in captured.err
+
+
+def test_words_after_the_argv_token_are_a_typed_not_placeable_naming_them(capsys):
+    token = _token(["--leg", "executor", "--prompt-file", "p", "--out", "o.json"])
+    assert alr.main(["--argv", token, "Read", "x.md", "in", "full"]) == alr.EXIT_USAGE
+    captured = capsys.readouterr()
+    body = json.loads(captured.out)
+    assert body["placed"] is False and "Read x.md in full" in body["not_placeable"]
+    assert "words after the --argv token" in captured.err
+
+
+def test_the_command_line_of_a_default_composed_worker_brief_never_returns_a_usage_error(tmp_path, monkeypatch):
+    import shlex
+
+    from coordinator_core.ops.dispatch_emit.tests import test_ask_compose_placed_leg_argv_parses as composed
+
+    from coordinator_core.conftest import _REAL_CONTENT_ROOT
+
+    plugin_root = Path(_REAL_CONTENT_ROOT) / "coordinator"
+    if not (plugin_root / "snippets").is_dir():
+        pytest.skip("no coordinator content checkout to compose a worker brief against")
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(plugin_root))
+    script = composed._compose(residual=True)
+    leg, extra, row = composed._CASES["plain"]
+    command = composed._command(composed._prefix(script, leg, extra, row))
+    assert command is not None
+    tokens = shlex.split(command, posix=True)
+    argv = tokens[tokens.index(composed._MODULE) + 1:]
+    assert argv[0] == "--argv" and len(argv) == 2
+    monkeypatch.chdir(tmp_path)
+    written = []
+    monkeypatch.setattr(alr, "_emit", lambda out, body: written.append(("emit", body)))
+    monkeypatch.setattr(alr, "_receipt", lambda out, *a, **kw: written.append(("receipt", out)))
+    rc = alr.main(argv, chooser=lambda leg_name: LOCAL, remote=_remote([], []))
+    assert rc != alr.EXIT_USAGE
+    assert [kind for kind, _ in written] == ["receipt", "emit"] and written[1][1]["leg"] == "executor"
+
+
 def test_apply_diff_keeps_only_declared_paths(repo):
     diff = _diff_of(repo, a="two\n", b="changed\n")
     applied, dropped, error = alr.apply_diff(repo, diff, ["a.py"])

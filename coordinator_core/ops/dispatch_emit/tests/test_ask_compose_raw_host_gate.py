@@ -72,10 +72,10 @@ def test_verifier_operand_survives_native_shell_quoting(monkeypatch, powershell)
 def submitted(repo, monkeypatch):
     import psutil
     from coordinator_core.ops.workflow_fire import authority
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     sid = "11111111-2222-3333-4444-555555555555"
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "unknown", {}))
-    monkeypatch.setattr(external_registry, "lookup", lambda s: {"session_id": s, "pid": 7})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda s: {"session_id": s, "pid": 7})
     monkeypatch.setattr(psutil, "Process", lambda p: type("P", (), {"cmdline": lambda self: ["node", "codex.js"]})())
     started = []
     monkeypatch.setattr(headless, "start", lambda *a, **kw: started.append((a, kw)) or {"fire_id": "offline"})

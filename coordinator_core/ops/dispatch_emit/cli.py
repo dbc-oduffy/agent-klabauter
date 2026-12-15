@@ -281,6 +281,15 @@ def _build_parser() -> argparse.ArgumentParser:
             "re-stamp / fire an already-emitted one. Thin CLI over "
             "dispatch.emit."
         ),
+        epilog=(
+            "leading-flag subcommands (must be the first argument; each has its own flags):\n"
+            "  --retest-targeted (--from-task-output PATH | --params-file PATH) [--tests FILE]...\n"
+            "      [--repo-root DIR] [--poll [--wait]] [--isolated-export]\n"
+            "      re-run the failing targeted tests of a run\n"
+            "  --select-tests --base REV --surface PATH... [--passed-at JSON] [--repo-root DIR]\n"
+            "      select the tests a diff touches"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--plan", default=None, help="plan file to read the task spine from")
     parser.add_argument(
@@ -385,6 +394,15 @@ def _build_parser() -> argparse.ArgumentParser:
         metavar="ROW[,ROW...]",
         help="with --only-incomplete: restrict the re-emit to these incomplete rows; every other "
         "incomplete row is held out. Exclusive of --hold",
+    )
+    parser.add_argument(
+        "--pin-blob",
+        dest="pin_blob",
+        action="append",
+        default=[],
+        metavar="PATH=SHA",
+        help="refuse the emit unless the working-tree file at PATH hashes to the git blob SHA "
+        "(7+ hex characters; repeatable); the emitter never reads pinned content out of git",
     )
     parser.add_argument(
         "--hold",
@@ -577,6 +595,22 @@ def _build_parser() -> argparse.ArgumentParser:
         "--fire",
         action="store_true",
         help="fire the emitted script via workflow.fire after a successful emit",
+    )
+    parser.add_argument(
+        "--expect-script-sha256",
+        dest="expect_script_sha256",
+        default=None,
+        metavar="HEX",
+        help="with --fire: refuse to fire unless the emitted script's sha256 equals HEX; "
+        "with --fire-script: refuse unless the script on disk hashes to HEX",
+    )
+    parser.add_argument(
+        "--fire-script",
+        dest="fire_script",
+        default=None,
+        metavar="PATH",
+        help="fire an already-emitted script (no emit) after its on-disk sha256 matches "
+        "--expect-script-sha256, which this requires",
     )
     parser.add_argument(
         "--repo-root",
@@ -1582,10 +1616,16 @@ def _review_only_refusal(args) -> "Optional[str]":
     return None
 
 
-def _fire_or_hand_off(path: str, *, cwd: "Optional[str]", run_id: "Optional[str]") -> dict:
-    """A native-route submitter gets the `Workflow(...)` call and a mailbox notice, no spawn; any other keeps `fire_workflow` and the record names `no_native_path`."""
+def _fire_or_hand_off(
+    path: str, *, cwd: "Optional[str]", run_id: "Optional[str]", expected: "Optional[str]" = None,
+) -> dict:
+    """Fire with the requested digest or resolve the ordinary native handoff."""
     from coordinator_core.ops.workflow_fire import native_route
     from coordinator_core.ops.workflow_fire.fire import fire_workflow
+
+    if expected is not None:
+        # Native Workflow calls accept only a path, with no digest to check at launch.
+        return fire_workflow(path, cwd=cwd, run_id=run_id, expected=expected)
 
     submitter = ""
     if run_id:
@@ -1607,6 +1647,49 @@ def _fire_or_hand_off(path: str, *, cwd: "Optional[str]", run_id: "Optional[str]
     return fire_workflow(path, cwd=cwd, run_id=run_id)
 
 
+def _normalized_expected_sha(value: "Optional[str]") -> "Optional[str]":
+    return value.strip().lower() if value is not None else None
+
+
+def _fire_script_main(args: argparse.Namespace) -> int:
+    """Fire an existing script with a caller-supplied digest."""
+    import hashlib
+
+    from coordinator_core.ops.dispatch_emit.op import FiredDriftError
+    from coordinator_core.ops.workflow_fire.fire import ScriptNotFoundError
+
+    expected = _normalized_expected_sha(args.expect_script_sha256)
+    if not expected:
+        print("emit-dispatch-workflow: ERROR — --fire-script requires --expect-script-sha256", file=sys.stderr)
+        return EXIT_USAGE
+    script = Path(args.fire_script)
+    if not script.is_file():
+        print(f"emit-dispatch-workflow: ERROR — --fire-script {args.fire_script!r} is not a file; not fired", file=sys.stderr)
+        return EXIT_DATA_ERROR
+    try:
+        actual = hashlib.sha256(script.read_bytes()).hexdigest()
+    except OSError as exc:
+        print(f"emit-dispatch-workflow: ERROR — --fire-script {args.fire_script!r} unreadable: {exc}", file=sys.stderr)
+        return EXIT_DATA_ERROR
+    if actual != expected:
+        print(
+            f"emit-dispatch-workflow: ERROR — --expect-script-sha256 {expected} does not match "
+            f"the script's sha256 {actual}; not fired",
+            file=sys.stderr,
+        )
+        return EXIT_DATA_ERROR
+    repo_root = Path(args.repo_root).resolve() if args.repo_root else None
+    try:
+        fire_record = _fire_or_hand_off(
+            str(script), cwd=str(repo_root) if repo_root else None, run_id=None, expected=expected,
+        )
+    except (FiredDriftError, ScriptNotFoundError, OSError) as exc:
+        print(f"emit-dispatch-workflow: ERROR — {exc}", file=sys.stderr)
+        return EXIT_DATA_ERROR
+    print(json.dumps({"path": str(script), "sha256": actual, "fire": fire_record}, indent=2, sort_keys=True))
+    return EXIT_OK
+
+
 def _report_close_route_emit(result: dict, args: argparse.Namespace) -> int:
     """Print a --rejudge/--reverify-delivery emission; under --fire, fire it and print the
     handle. Trap: a close route that drops --fire returns no handle, and a headless caller
@@ -1615,10 +1698,20 @@ def _report_close_route_emit(result: dict, args: argparse.Namespace) -> int:
         print(json.dumps(result, indent=2, sort_keys=True))
         print(f"\n  Workflow({{ scriptPath: {json.dumps(result['path'])} }})", file=sys.stderr)
         return EXIT_OK
+    from coordinator_core.ops.dispatch_emit.op import FiredDriftError
+    from coordinator_core.ops.workflow_fire.fire import ScriptNotFoundError
+
+    expected = _normalized_expected_sha(args.expect_script_sha256)
     try:
         fire_record = _fire_or_hand_off(
-            result["path"], cwd=args.repo_root or None, run_id=result.get("run_id")
+            result["path"], cwd=args.repo_root or None, run_id=result.get("run_id"), expected=expected,
         )
+    except (FiredDriftError, ScriptNotFoundError) as exc:
+        print(json.dumps(result, indent=2, sort_keys=True))
+        if expected is None:
+            raise
+        print(f"emit-dispatch-workflow: ERROR — {exc}", file=sys.stderr)
+        return EXIT_DATA_ERROR
     except Exception:
         print(json.dumps(result, indent=2, sort_keys=True))
         raise
@@ -1661,8 +1754,27 @@ def _main(argv: "list[str]") -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
 
+    if args.pin_blob and (
+        args.merge_digests or args.fire_script is not None or args.mark_landed_phase
+        or args.rejudge or args.reverify_delivery is not None or args.restamp or args.resume_from
+    ):
+        print(
+            "emit-dispatch-workflow: ERROR — --pin-blob requires a dispatch emit route",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
+
     if args.merge_digests:
         return _merge_digests_main(args.merge_digests)
+
+    if args.fire_script is not None:
+        return _fire_script_main(args)
+    if args.expect_script_sha256 is not None and not args.fire:
+        print(
+            "emit-dispatch-workflow: ERROR — --expect-script-sha256 needs --fire or --fire-script",
+            file=sys.stderr,
+        )
+        return EXIT_USAGE
 
     review_only_error = _review_only_refusal(args)
     if review_only_error:
@@ -2192,6 +2304,8 @@ def _main(argv: "list[str]") -> int:
         params["output_path"] = args.out_path
     if args.fanout:
         params["fanout_group"] = args.fanout
+    if args.pin_blob:
+        params["blob_pins"] = list(args.pin_blob)
     if is_ask_route:
         params["ask"] = args.ask if args.ask is not None else True
         if args.sizing:
@@ -2449,6 +2563,24 @@ def _main(argv: "list[str]") -> int:
         print(notice, file=sys.stderr)
 
     regenerable_dirty = None
+    if args.pin_blob:
+        # Ahead of the dirty-write-set guard: a pin names the very drafts that guard would
+        # refuse first, and the pin refusal is the one that names the tree SHA.
+        from coordinator_core.ops.dispatch_emit.blob_pins import (
+            BlobPinMismatchError,
+            check_blob_pins,
+            parse_blob_pins,
+        )
+        from coordinator_core.ops.dispatch_emit.op import _repo_root_for_plan
+
+        pin_root = repo_root or (_repo_root_for_plan(args.plan) if args.plan else None) or Path.cwd()
+        try:
+            check_blob_pins(pin_root, parse_blob_pins(list(args.pin_blob)))
+        except BlobPinMismatchError as exc:
+            print(f"emit-dispatch-workflow: ERROR — BlobPinMismatchError: {exc}", file=sys.stderr)
+            return EXIT_DATA_ERROR
+        if repo_root is None:
+            params["repo_root"] = str(pin_root)
     try:
         if args.plan and not args.inventory:
             from coordinator_core.ops.dispatch_emit.dirty_write_set import (
@@ -2517,6 +2649,9 @@ def _main(argv: "list[str]") -> int:
                 except InventoryTooLargeError:
                     whole_set = _whole_set_part_count(params, args)
                     if whole_set is not None:
+                        if args.expect_script_sha256 is not None:
+                            print("emit-dispatch-workflow: ERROR — emit inventory parts before firing an individual digest", file=sys.stderr)
+                            return EXIT_DATA_ERROR
                         return _emit_inventory_parts(
                             params, repo_root, None, args.fire, admission_record, whole_set
                         )
@@ -2524,6 +2659,9 @@ def _main(argv: "list[str]") -> int:
             else:
                 result = _dispatch_emit(params, repo_root=repo_root)
         except WidthOverCapError as wide:
+            if args.expect_script_sha256 is not None:
+                print("emit-dispatch-workflow: ERROR — emit sibling scripts before firing an individual digest", file=sys.stderr)
+                return EXIT_DATA_ERROR
             return _emit_sibling_workflows(
                 {k: v for k, v in params.items() if k != "auto_split"},
                 repo_root, wide, args.sibling, args.fire, admission_record,
@@ -2531,6 +2669,9 @@ def _main(argv: "list[str]") -> int:
         except ScriptOverCapError as over:
             if not args.inventory or args.lanes:
                 raise
+            if args.expect_script_sha256 is not None:
+                print("emit-dispatch-workflow: ERROR — emit inventory parts before firing an individual digest", file=sys.stderr)
+                return EXIT_DATA_ERROR
             return _emit_inventory_parts(params, repo_root, over, args.fire, admission_record)
     except SizingHandBack as hand_back:
         print(json.dumps({"hand_back": hand_back.line}, indent=2, sort_keys=True))
@@ -2656,15 +2797,33 @@ def _main(argv: "list[str]") -> int:
         return EXIT_DATA_ERROR
 
     if args.fire:
-        from coordinator_core.ops.dispatch_emit.op import guard_against_fired_drift
+        from coordinator_core.ops.dispatch_emit.op import FiredDriftError, guard_against_fired_drift
+        from coordinator_core.ops.workflow_fire.fire import ScriptNotFoundError
 
+        expected_sha = _normalized_expected_sha(args.expect_script_sha256)
+        if expected_sha is not None and expected_sha != str(result["sha256"]).lower():
+            print(json.dumps(pending_doc, indent=2, sort_keys=True))
+            print(
+                f"emit-dispatch-workflow: ERROR — --expect-script-sha256 {expected_sha} does not match "
+                f"the emitted script's sha256 {result['sha256']}; not fired",
+                file=sys.stderr,
+            )
+            return EXIT_DATA_ERROR
         try:
-            guard_against_fired_drift(Path(result["path"]), result["sha256"])
+            if expected_sha is None:
+                guard_against_fired_drift(Path(result["path"]), result["sha256"])
             fire_record = _fire_or_hand_off(
                 result["path"],
                 cwd=str(repo_root) if repo_root else None,
                 run_id=result.get("run_id"),
+                expected=expected_sha,
             )
+        except (FiredDriftError, ScriptNotFoundError) as exc:
+            print(json.dumps(pending_doc, indent=2, sort_keys=True))
+            if expected_sha is None:
+                raise
+            print(f"emit-dispatch-workflow: ERROR — {exc}", file=sys.stderr)
+            return EXIT_DATA_ERROR
         except Exception:
             print(json.dumps(pending_doc, indent=2, sort_keys=True))
             raise

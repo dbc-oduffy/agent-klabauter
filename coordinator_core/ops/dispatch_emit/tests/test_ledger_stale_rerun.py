@@ -68,9 +68,72 @@ def test_unmeasured_or_red_rerun_writes_no_green_record(tmp_path, monkeypatch, r
     monkeypatch.setattr(test_leg_run, "run", _fake_run(result))
     out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
     assert out["green"] is False and out["detail"]
-    assert out["failing"] == list(result.get("failing") or [])
+    assert out["failing"] == list(result.get("failing") or ["pytest"])
+    assert "exit_code" in out and out["stderr_tail"]
     assert landing_integrity.test_leg_record(tmp_path, RUN) == before
     assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN).startswith(STALE_TESTS_REASON)
+
+
+def _tier_empty_then_named(calls):
+    def run(targets, **kwargs):
+        calls.append((targets, kwargs))
+        if kwargs.get("touched"):
+            return {**GREEN, "tests_run": 0, "zero_run_cause": "empty-selection"}
+        return dict(GREEN)
+    return run
+
+
+def test_test_file_edited_after_the_leg_is_rerun_by_name_when_the_touched_leg_collects_nothing(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    test_file = tmp_path / "pkg" / "test_mod.py"
+    test_file.write_text("def test_a():\n    pass\n", encoding="utf-8")
+    edited = (datetime.now(timezone.utc) - timedelta(minutes=1)).timestamp()
+    os.utime(test_file, (edited, edited))
+    writes = ["pkg/mod.py", "pkg/test_mod.py"]
+    assert stale_tests_refusal(tmp_path, writes, {}, RUN).startswith(STALE_TESTS_REASON)
+    calls = []
+    monkeypatch.setattr(test_leg_run, "run", _tier_empty_then_named(calls))
+    monkeypatch.setattr(test_leg_run, "_run_once", _fake_run(GREEN, calls))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, writes)
+    assert out["green"] is True and out["tests_run"] == 4
+    assert calls[-1][0] == ["pkg/test_mod.py"] and not calls[-1][1].get("touched")
+    assert stale_tests_refusal(tmp_path, writes, {}, RUN) is None
+
+
+def test_named_fallback_cannot_stamp_a_green_leg_when_the_mirror_is_skipped(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    before = landing_integrity.test_leg_record(tmp_path, RUN)
+    calls = []
+    monkeypatch.setattr(test_leg_run, "run", _tier_empty_then_named(calls))
+    monkeypatch.setattr(test_leg_run, "_run_once", _fake_run({**GREEN, "own_tree_skipped": "unavailable"}, calls))
+
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/test_mod.py"])
+
+    assert out["green"] is False and "run-owned mirror" in out["detail"]
+    assert len(calls) == 2
+    assert landing_integrity.test_leg_record(tmp_path, RUN) == before
+
+
+def test_zero_tests_with_no_test_file_among_the_writes_stays_refused(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    calls = []
+    monkeypatch.setattr(test_leg_run, "run", _tier_empty_then_named(calls))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
+    assert out["green"] is False and len(calls) == 1
+
+
+def test_named_fallback_does_not_start_after_the_rerun_budget_expires(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    before = landing_integrity.test_leg_record(tmp_path, RUN)
+    calls = []
+    monkeypatch.setattr(test_leg_run, "run", _tier_empty_then_named(calls))
+    ticks = iter([0.0, ledger_stale_rerun.RERUN_BUDGET_S])
+    monkeypatch.setattr(ledger_stale_rerun.time, "monotonic", lambda: next(ticks))
+
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/test_mod.py"])
+
+    assert out["green"] is False and len(calls) == 1
+    assert landing_integrity.test_leg_record(tmp_path, RUN) == before
 
 
 def test_non_python_writes_run_nothing(tmp_path, monkeypatch):
@@ -333,6 +396,114 @@ def test_other_zero_runs_still_refuse(tmp_path, monkeypatch, result):
     assert landing_integrity.test_leg_record(tmp_path, RUN) == before
 
 
+PROCESS_ERROR = {"status_after": "indeterminate", "status": "error", "tests_run": 0, "failing": [],
+                 "zero_run_cause": "pytest-process-error", "over_budget": False}
+
+
+def _sequenced_run(results, calls):
+    queue = list(results)
+
+    def run(targets, **kwargs):
+        calls.append(kwargs)
+        return dict(queue.pop(0))
+    return run
+
+
+def test_process_error_twice_is_marked_process_error_within_one_budget(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    before = landing_integrity.test_leg_record(tmp_path, RUN)
+    calls = []
+    monkeypatch.setattr(test_leg_run, "run", _sequenced_run([PROCESS_ERROR, PROCESS_ERROR], calls))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
+    assert out["green"] is False and out["process_error"] is True
+    assert out["zero_run_cause"] == "pytest-process-error"
+    assert len(calls) == 2
+    assert calls[0]["budget_s"] == ledger_stale_rerun.RERUN_BUDGET_S
+    assert calls[1]["budget_s"] <= ledger_stale_rerun.RERUN_BUDGET_S
+    assert landing_integrity.test_leg_record(tmp_path, RUN) == before
+
+
+def test_process_error_then_green_writes_the_leg_record(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    calls = []
+    monkeypatch.setattr(test_leg_run, "run", _sequenced_run([PROCESS_ERROR, GREEN], calls))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
+    assert out["green"] is True and "process_error" not in out and len(calls) == 2
+    assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN) is None
+
+
+@pytest.mark.parametrize("cause", ["collection-failure", "empty-selection"])
+def test_collection_and_empty_zero_runs_are_not_retried_or_marked(tmp_path, monkeypatch, cause):
+    _stale_row(tmp_path)
+    calls = []
+    monkeypatch.setattr(test_leg_run, "run", _sequenced_run([{**PROCESS_ERROR, "zero_run_cause": cause}], calls))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
+    assert out["green"] is False and "process_error" not in out and len(calls) == 1
+
+
+RED_WITH_DETAIL = {
+    "status_after": "fail", "status": "fail", "tests_run": 2, "failing": ["pkg/test_mod.py::test_a"],
+    "failing_detail": [{"node_id": "pkg/test_mod.py::test_a", "message": "assert 1 == 2"}],
+    "pytest_exit_code": 1,
+    "pytest_phases": [{"exit_code": 1, "stderr": "boom on stderr", "stdout": "some stdout"}],
+}
+
+
+def test_a_red_rerun_carries_exit_code_stderr_tail_and_failing_ids(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(RED_WITH_DETAIL))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
+    assert out["exit_code"] == 1 and out["stderr_tail"] == "boom on stderr"
+    assert out["failing"] == ["pkg/test_mod.py::test_a"] and out["tests_failed"] == 1
+
+
+def test_a_process_error_carries_the_last_attempts_detail_and_bounds_the_tail(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    first = {**PROCESS_ERROR, "pytest_exit_code": 3, "pytest_phases": [{"exit_code": 3, "stderr": "first"}]}
+    last = {**PROCESS_ERROR, "pytest_phases": [{"exit_code": 4, "stderr": "x" * 5000 + "LAST"}]}
+    monkeypatch.setattr(test_leg_run, "run", _sequenced_run([first, last], []))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
+    assert out["process_error"] is True and out["exit_code"] == 4
+    assert out["stderr_tail"].endswith("LAST") and len(out["stderr_tail"]) == ledger_stale_rerun.STDERR_TAIL_CHARS
+    assert out["failing"] == ["pytest"]
+
+
+def test_failing_ids_fall_back_to_failing_detail_node_ids():
+    detail = ledger_stale_rerun._failure_detail({
+        "failing": [], "failing_detail": [{"node_id": "pkg/test_x.py", "message": "ImportError"}], "pytest_exit_code": 2,
+    })
+    assert detail == {"exit_code": 2, "stderr_tail": "ImportError", "failing": ["pkg/test_x.py"]}
+
+
+def test_a_crashing_leg_and_non_python_refusals_carry_null_exit_code_and_text(tmp_path, monkeypatch):
+    def boom(targets, **kwargs):
+        raise RuntimeError("clone exploded")
+    monkeypatch.setattr(test_leg_run, "run", boom)
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
+    assert out["exit_code"] is None and "clone exploded" in out["stderr_tail"]
+    none = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["README.md"])
+    assert none["exit_code"] is None and none["stderr_tail"]
+
+
+def test_the_deferred_result_carries_the_failure_detail(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(RED_WITH_DETAIL))
+    _inline_spawn(monkeypatch, [])
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=2.0)
+    assert out["green"] is False and out["exit_code"] == 1 and out["stderr_tail"] == "boom on stderr"
+    assert out["failing"] == ["pkg/test_mod.py::test_a"]
+    persisted = json.loads((measured_rev_record_path(tmp_path, RUN).parent / ledger_stale_rerun.RESULT_NAME).read_text("utf-8"))
+    assert persisted["exit_code"] == 1 and persisted["stderr_tail"] == "boom on stderr"
+
+
+def test_the_deferred_result_carries_process_error(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    monkeypatch.setattr(test_leg_run, "run", _sequenced_run([PROCESS_ERROR, PROCESS_ERROR], []))
+    _inline_spawn(monkeypatch, [])
+    out = ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=2.0)
+    assert out["green"] is False and out["process_error"] is True
+
+
 def test_spawn_detached_refused_admission_launches_nothing(tmp_path, monkeypatch):
     import subprocess
 
@@ -366,3 +537,98 @@ def test_spawn_detached_admitted_registers_the_child_pid(tmp_path, monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: Child())
     assert ledger_stale_rerun._spawn_detached(tmp_path, tmp_path, RUN, ["pkg/mod.py"]) is True
     assert registered == [("ledger-stale-rerun-pytest", 4242)]
+
+
+def test_the_pending_reply_key_and_wait_bound_are_the_shared_literals():
+    assert ledger_stale_rerun.PENDING_REPLY_KEY == "stale_rerun_pending"
+    assert ledger_stale_rerun.STALE_RERUN_MAX_WAITS == 2
+
+
+def _wait_argv(tmp_path, *extra):
+    return ["--wait", "--root", str(tmp_path), "--run-id", RUN, "--writes", "pkg/mod.py", *extra]
+
+
+def _finished(tmp_path, monkeypatch, result):
+    _stale_row(tmp_path)
+    _inline_spawn(monkeypatch, [])
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(result))
+    ledger_stale_rerun.rerun_deferred(tmp_path, tmp_path, RUN, ["pkg/mod.py"], wait_s=2.0)
+
+
+def test_wait_exits_0_on_a_green_finished_result(tmp_path, monkeypatch, capsys):
+    _finished(tmp_path, monkeypatch, GREEN)
+    assert ledger_stale_rerun.main(_wait_argv(tmp_path, "--timeout-s", "2")) == 0
+    printed = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert printed["green"] is True and not printed.get("unfinished")
+
+
+def test_wait_exits_1_on_a_red_finished_result(tmp_path, monkeypatch, capsys):
+    red = {**GREEN, "status_after": "fail", "status": "fail", "failing": ["pkg/test_mod.py::test_a"]}
+    _finished(tmp_path, monkeypatch, red)
+    assert ledger_stale_rerun.main(_wait_argv(tmp_path, "--timeout-s", "2")) == 1
+    printed = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert printed["green"] is False and printed["failing"] == ["pkg/test_mod.py::test_a"]
+
+
+def test_wait_returns_the_result_a_running_child_leaves_while_it_polls(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    _write_marker(tmp_path)
+    monkeypatch.setattr(ledger_stale_rerun, "WAIT_POLL_S", 0.01)
+    real_sleep = ledger_stale_rerun.time.sleep
+    ticks = []
+
+    def sleep(seconds):
+        ticks.append(seconds)
+        if len(ticks) == 2:
+            _inline_spawn(monkeypatch, [])
+            monkeypatch.setattr(test_leg_run, "run", _fake_run(GREEN))
+            ledger_stale_rerun.main(["--root", str(tmp_path), "--run-dir", str(tmp_path), "--run-id", RUN, "--writes", "pkg/mod.py"])
+        real_sleep(0)
+
+    monkeypatch.setattr(ledger_stale_rerun.time, "sleep", sleep)
+    out = ledger_stale_rerun.wait_for_result(tmp_path, RUN, ["pkg/mod.py"], timeout_s=30)
+    assert out["green"] is True and len(ticks) >= 2
+
+
+def test_wait_exits_2_when_the_owner_is_dead(tmp_path, capsys):
+    _stale_row(tmp_path)
+    _write_marker(tmp_path, owner_pid=_dead_pid(), owner_started_at=datetime.now(timezone.utc).isoformat())
+    assert ledger_stale_rerun.main(_wait_argv(tmp_path, "--timeout-s", "5")) == 2
+    printed = json.loads(capsys.readouterr().out.strip().splitlines()[-1])
+    assert printed["green"] is False and printed["unfinished"] is True and "no longer running" in printed["detail"]
+
+
+def test_wait_exits_2_when_the_marker_deadline_has_passed(tmp_path, capsys):
+    _stale_row(tmp_path)
+    past = datetime.now(timezone.utc) - timedelta(seconds=5)
+    _write_marker(tmp_path, deadline=past.isoformat())
+    assert ledger_stale_rerun.main(_wait_argv(tmp_path, "--timeout-s", "5")) == 2
+    assert "deadline" in json.loads(capsys.readouterr().out.strip().splitlines()[-1])["detail"]
+
+
+def test_wait_exits_2_when_no_marker_and_no_result_remain(tmp_path, capsys):
+    _stale_row(tmp_path)
+    assert ledger_stale_rerun.main(_wait_argv(tmp_path, "--timeout-s", "5")) == 2
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1])["unfinished"] is True
+
+
+def test_wait_exits_2_when_the_live_rerun_outlasts_the_timeout(tmp_path, monkeypatch, capsys):
+    _stale_row(tmp_path)
+    _write_marker(tmp_path)
+    monkeypatch.setattr(ledger_stale_rerun, "WAIT_POLL_S", 0.01)
+    assert ledger_stale_rerun.main(_wait_argv(tmp_path, "--timeout-s", "0.05")) == 2
+    assert "did not finish" in json.loads(capsys.readouterr().out.strip().splitlines()[-1])["detail"]
+
+
+def test_wait_ignores_a_result_a_later_edit_invalidated(tmp_path, monkeypatch):
+    _finished(tmp_path, monkeypatch, GREEN)
+    src = tmp_path / "pkg" / "mod.py"
+    later = (datetime.now(timezone.utc) + timedelta(minutes=1)).timestamp()
+    os.utime(src, (later, later))
+    out = ledger_stale_rerun.wait_for_result(tmp_path, RUN, ["pkg/mod.py"], timeout_s=1)
+    assert out["green"] is False and out["unfinished"] is True
+
+
+def test_run_dir_stays_required_without_wait(tmp_path):
+    with pytest.raises(SystemExit):
+        ledger_stale_rerun.main(["--root", str(tmp_path), "--run-id", RUN, "--writes", "pkg/mod.py"])

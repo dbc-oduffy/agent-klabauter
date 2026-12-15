@@ -1153,19 +1153,30 @@ def _compose_example_retrieval_repo_leg(payload: Dict[str, Any], cwd: Optional[s
     """
     from coordinator_core.ops.dispatch_emit import emit
 
-    if emit._carries_example_retrieval_repo_line(already):
+    if emit._carries_example_retrieval_repo_line(already) and emit._carries_example_retrieval_repo_repo_key(already):
         return ""
     root = cwd or payload.get("cwd")
     if not isinstance(root, str) or not root:
         return ""
-    line = emit._example_retrieval_repo_brief_line(_show_toplevel_no_spawn(root) or root)
-    if not line:
-        return ""
+    top = _show_toplevel_no_spawn(root) or root
     from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
 
-    prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
-    if emit._carries_example_retrieval_repo_line(prompt):
-        return ""
+    if emit._carries_example_retrieval_repo_line(already):
+        text = already
+        sentence_only = True
+    else:
+        line = emit._example_retrieval_repo_brief_line(top)
+        if not line:
+            return ""
+        prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
+        sentence_only = emit._carries_example_retrieval_repo_line(prompt)
+        text = prompt if sentence_only else line
+    if sentence_only:
+        if emit._carries_example_retrieval_repo_repo_key(text) or emit._carries_example_retrieval_repo_repo_key(already):
+            return ""
+        line = emit._example_retrieval_repo_repo_key_sentence(top)
+        if not line:
+            return ""
     if not _claim_rag_line_once(payload):
         return ""
     return "\n\n" + line

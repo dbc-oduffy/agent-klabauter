@@ -543,7 +543,7 @@ def test_grok_stage_spawns_resolved_binary_and_parses_envelope(tmp_path: Path, m
     argv, stdin = calls[0]
     assert argv[0] == '/bin/grok-x' and stdin == ''
     assert argv[argv.index('--permission-mode') + 1] == 'bypassPermissions'
-    assert not {'--always-approve', '--dangerously-skip-permissions', '--yolo'} & set(argv)
+    assert not {'--dangerously-skip-permissions', '--yolo'} & set(argv)
     assert '"a"' in (tmp_path / 'art' / 'prompt.txt').read_text() and 'JSON Schema' in (tmp_path / 'art' / 'prompt.txt').read_text()
 
 
@@ -668,7 +668,7 @@ def test_host_selected_worker_policy(tmp_path, monkeypatch):
     disabled = {arg for flag, arg in zip(argv, argv[1:]) if flag == "--disable"}
     assert {"multi_agent", "multi_agent_v2"} <= disabled
     assert 'web_search="disabled"' in argv
-    assert str(repo / ".git") in next(arg for arg in argv if arg.startswith("permissions.coordinator_worker."))
+    assert json.dumps(str(repo / ".git"))[1:-1] in next(arg for arg in argv if arg.startswith("permissions.coordinator_worker."))
 
 
 @pytest.mark.parametrize("access", ["read", "write", "deny", None])
@@ -1180,10 +1180,40 @@ def test_family_argv_agy_delegates_to_family_stage_argv_unrestricted(tmp_path: P
 
 
 
-@pytest.mark.parametrize("outer_matches", [True, False])
-def test_codex_gate_restores_malformed_duplicate_digest_from_engine_receipt(
-    tmp_path, monkeypatch, outer_matches,
+_GARBLED_64 = "faa75d3940ba64e75639610ea5a9ed25ebe264a67bcbe86c8606e9c2211962c"[:63] + "0"
+
+
+@pytest.mark.parametrize("outer_sha,inner_sha", [
+    ("good", "0" * 51),
+    ("0" * 64, "good"),
+    ("0" * 64, "0" * 51),
+    ("good", _GARBLED_64),
+    (_GARBLED_64, _GARBLED_64),
+    (_GARBLED_64, "good"),
+])
+def test_codex_gate_digest_binds_either_handle_to_engine_receipt(
+    tmp_path, monkeypatch, outer_sha, inner_sha,
 ):
+    _run_gate_digest(tmp_path, monkeypatch, outer_sha, inner_sha, {}, {})
+
+
+@pytest.mark.parametrize("field,bad", [("path", "state/other/manifest.json"), ("bytes", 1), ("bytes", "11")])
+@pytest.mark.parametrize("which", ["outer", "inner"])
+def test_codex_gate_digest_path_or_bytes_mismatch_still_halts(tmp_path, monkeypatch, which, field, bad):
+    override = {field: bad}
+    short = "0" * 51
+    _run_gate_digest(
+        tmp_path, monkeypatch, short, short,
+        override if which == "outer" else {}, override if which == "inner" else {},
+    )
+
+
+def test_codex_gate_digest_absent_receipt_still_halts(tmp_path, monkeypatch):
+    short = "0" * 51
+    _run_gate_digest(tmp_path, monkeypatch, short, short, {}, {}, receipt=False)
+
+
+def _run_gate_digest(tmp_path, monkeypatch, outer_sha, inner_sha, outer_over, inner_over, *, receipt=True):
     from coordinator_core.ops.dispatch_emit import ask_stage_receipt, reply_sidecar
 
     run_id = "warp-2026-11-20-headless-gate-host-result-de0255-20261120T094343-34b2f2"
@@ -1195,12 +1225,14 @@ def test_codex_gate_restores_malformed_duplicate_digest_from_engine_receipt(
     raw = manifest.read_bytes()
     authoritative = {"path": manifest.relative_to(tmp_path).as_posix(),
                      "sha256": hashlib.sha256(raw).hexdigest(), "bytes": len(raw)}
-    ask_stage_receipt.write_gate(manifest.parent, authoritative)
-    malformed = "84596cb9654fa419b0c338f474391ce7755f0e54b1819a36608"
+    if receipt:
+        ask_stage_receipt.write_gate(manifest.parent, authoritative)
+    def digest(token):
+        return authoritative["sha256"] if token == "good" else token
     result = {
         "arm": "s", "halt": None,
-        "manifest_handle": {**authoritative, "sha256": authoritative["sha256"] if outer_matches else "0" * 64},
-        "stage_reply": {"manifest_handle": {**authoritative, "sha256": malformed}},
+        "manifest_handle": {**authoritative, "sha256": digest(outer_sha), **outer_over},
+        "stage_reply": {"manifest_handle": {**authoritative, "sha256": digest(inner_sha), **inner_over}},
     }
     calls = _stub_codex(monkeypatch, tmp_path, responses=[json.dumps(result), "null"])
     monkeypatch.setattr(workflow, "preflight_auth", lambda **kw: None)
@@ -1213,7 +1245,7 @@ def test_codex_gate_restores_malformed_duplicate_digest_from_engine_receipt(
         "Run gate", {"label": "gate", "phase": "gate", "schema": schema, "gateManifestRunId": run_id},
         repo_root=tmp_path, artifact_dir=tmp_path / "art", parent_session_id="sid",
     )
-    if not outer_matches:
+    if outer_over or inner_over or not receipt:
         assert outcome["halt"]["kind"] == "gate-reply-invalid"
         return
     assert outcome["stage_reply"]["manifest_handle"] == authoritative
@@ -1304,8 +1336,9 @@ def test_only_commit_worker_receives_provisioned_repository_lock(tmp_path, monke
         lock = sidecar_path(repo)
     monkeypatch.setenv("COORDINATOR_CODEX_LANDING_LOCK", str(lock))
     args = (["codex"], policy, repo, repo / "last")
-    assert str(lock) in " ".join(workflow._restricted_worker_argv(*args, commit_worker=True))
-    assert str(lock) not in " ".join(workflow._restricted_worker_argv(*args))
+    escaped = json.dumps(str(lock))[1:-1]
+    assert escaped in " ".join(workflow._restricted_worker_argv(*args, commit_worker=True))
+    assert escaped not in " ".join(workflow._restricted_worker_argv(*args))
     monkeypatch.setenv("COORDINATOR_CODEX_LANDING_LOCK", str(policy))
     with pytest.raises(workflow.AgentFailed, match="repository sidecar"):
         workflow._restricted_worker_argv(*args, commit_worker=True)
@@ -1339,7 +1372,7 @@ def test_overlay_allocation_only_reaches_issued_verifier(tmp_path, monkeypatch, 
                        repo_root=repo, artifact_dir=repo / "art", parent_session_id="sid")
     args = calls[0][0]
     assert (f"shell_environment_policy.set.TMPDIR={json.dumps(str(directory))}" in args) == selected
-    assert (str(directory) in next(arg for arg in args if ".filesystem=" in arg)) == selected
+    assert (json.dumps(str(directory))[1:-1] in next(arg for arg in args if ".filesystem=" in arg)) == selected
 
 
 @pytest.mark.skipif(not hasattr(os, 'pread'), reason='positional read required')
@@ -1417,12 +1450,12 @@ def test_terminal_receipt_not_written_without_full_identity(tmp_path: Path, case
 
 
 def test_terminal_receipt_write_failure_never_fails_the_agent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     _thread_stdout(tmp_path)
 
     def boom(*args, **kwargs):
         raise OSError("disk")
-    monkeypatch.setattr(external_registry, "record_terminal_receipt", boom)
+    monkeypatch.setattr(host_session_registry, "record_terminal_receipt", boom)
     receipt = workflow._save_process(tmp_path, SimpleNamespace(pid=4321, returncode=0, birth_epoch=1700000000.5),
                                      "codex", {}, "requested")
     assert receipt["start_epoch"] == 1700000000.5
@@ -1889,7 +1922,10 @@ def test_inline_staged_prompts_safety_guards_and_commit_params_isolation(tmp_pat
     missing = prompts_dir / "p-missing.md"
 
     sym_file = prompts_dir / "p-sym.md"
-    sym_file.symlink_to(outside)
+    try:
+        sym_file.symlink_to(outside)
+    except OSError as exc:
+        pytest.skip(f"symlink creation not permitted: {exc}")
 
     sym_dir_target = tmp_path / "sym-target"
     sym_dir_target.mkdir()

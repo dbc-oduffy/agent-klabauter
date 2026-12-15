@@ -64,7 +64,7 @@ def _run_composed(root, verify, commit, monkeypatch) -> dict:
     script = compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=REL, run_id=_RUN, session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
-        script_path="scratch/warp/x.mjs", in_run_commit=True, **REVIEW_KW,
+        script_path="scratch/warp/x.mjs", in_run_commit=True, gate_reply=gate_reply, **REVIEW_KW,
     )
     cfg = {
         "token": _TOKEN, "verify": verify, "commit": commit, **readers_cfg(root),
@@ -114,7 +114,7 @@ def _slice_script() -> str:
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=PurePath(record_path("", "sizings", "x.yaml")).as_posix(),
         run_id="run-1", session_id=None, wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]),
-        plan_blitz_text="stub", in_run_commit=True, **REVIEW_KW,
+        plan_blitz_text="stub", in_run_commit=True, gate_reply={"arm": "m_plus", "halt": None}, **REVIEW_KW,
     )
 
 

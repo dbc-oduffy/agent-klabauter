@@ -3498,6 +3498,7 @@ _COMMITTING_OP_NAMES = frozenset(
         # commit_scoped(...); plan_checkpoints_close calls commit_paths(...).
         "post_run.finish",
         "dispatch.close_plan_checkpoints",
+        "dispatch.checkpoint_candidate",
     }
 )
 # Purpose: memo.send commits only its own receipt and the receiver-side
@@ -7257,8 +7258,11 @@ def _prompt_sourced_params_admit_leg(
             leg = _superseded_leg(git_root, params["run_id"], params["script_path"]) or leg
         return leg
     rid, tok, script = params["run_id"], params["run_token"], params["script_path"]
-    if not chan.token_admitted(git_root, rid, tok, script):
+    rebound = chan.rebound_params(git_root, params)
+    if rebound is None:
         return _superseded_leg(git_root, rid, script) or _LEG_PARAMS_TOKEN
+    if rebound is not params and not chan.materialize(canonical, rebound):
+        return _LEG_PARAMS_TOKEN
     return None
 
 

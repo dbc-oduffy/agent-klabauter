@@ -1,13 +1,16 @@
 """``dispatch.run_terminality``: read-only answer to "is this ``state/warp`` run dir done, or still owed work?".
 
-Params: ``run_dir`` (string, required: repo-relative, either slash; its parent must be the warp record root
+Params: ``run_dir`` or ``run_id`` (a bare run id resolves to its record dir); ``run_dir`` is a string: repo-relative, either slash; its parent must be the warp record root
 ``ask_contract.RECORD_DIR_ROOT`` and it must be an existing directory).
-Reply: ``{ok, run_id, terminal, resumable, reason}`` or ``{ok: false, error}``. Writes nothing, spawns nothing; at
-most two file reads (``halted.json``, then ``run-outcome.json`` when no marker exists).
+Reply: ``{ok, run_id, terminal, resumable, reason}`` or ``{ok: false, error}``. Spawns nothing and writes only the
+``halted`` stamp ``halted_run.reconcile_terminal_fire_stage`` lays over a staged/executing stage whose fire is terminal; at
+most two file reads (``halted.json``, then ``run-outcome.json`` when no marker exists), and a ``halted`` marker adds
+one fire-record read plus one pid probe (a registry scan only when the marker carries no ``fire_id``).
 Classification: a ``halted.json`` status of ``landed`` / ``superseded`` / ``closed`` is terminal and not resumable;
-``halted`` is terminal too (the run returned; its refire starts a new run) and resumable only when the halt is a
-``usage_limit`` one, the only halt a workflow resume can progress; ``resumed`` and an unreadable marker are
-neither. With no marker, a recorded ``objective_loop.outcome`` in ``land_run._RECORDED_EXIT_OUTCOMES`` is
+``halted`` is terminal once its owning fire driver is gone (the run returned; its refire starts a new run) and
+resumable only when the halt is a ``usage_limit`` one, the only halt a workflow resume can progress; a ``halted``
+marker whose fire driver is still live is neither (``halt pending``), and one whose liveness cannot be determined
+stays terminal and says so; ``resumed`` and an unreadable marker are neither. With no marker, a recorded ``objective_loop.outcome`` in ``land_run._RECORDED_EXIT_OUTCOMES`` is
 terminal. Anything else, unknown statuses included, is neither terminal nor resumable: the caller keeps the dir.
 """
 
@@ -22,6 +25,8 @@ OP_NAME = "dispatch.run_terminality"
 
 # halt_refire.HALT_USAGE_LIMIT: the one halt kind whose resume (workflow.resume) can progress.
 _USAGE_LIMIT_HALT = "usage_limit"
+
+_WEDGED_REASON = "resumed with no live fire; recover via dispatch.resume_paused"
 
 
 def _refuse(error: str) -> dict:
@@ -48,20 +53,37 @@ def _resolve_run_dir(root: Path, run_dir: str) -> tuple:
     return target, None
 
 
-def _classify_marker(run_id: str, marker: dict) -> dict:
+def _classify_marker(repo_root: Path, run_id: str, marker: dict) -> dict:
     from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.halt_driver_liveness import LIVE, UNKNOWN, halt_driver_state
 
     status = marker.get("status")
     if status in (halted_run.STATUS_LANDED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
         return _reply(run_id, True, False, f"halt marker {status}")
+    if status in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED):
+        halted_run.reconcile_terminal_fire_stage(record_dir(repo_root, run_id), repo_root)
     if status == halted_run.STATUS_HALTED:
         resumable = marker.get("halted") == _USAGE_LIMIT_HALT
         if marker.get(halted_run.HALT_RELEASED_FIELD):
             return _reply(run_id, True, resumable, "halt released; refire starts a new run")
+        driver = halt_driver_state(repo_root, run_id, marker)
+        if driver["state"] == LIVE:
+            return _reply(
+                run_id, False, False,
+                f"halt pending: fire {driver['fire_id']} driver still live; terminal when it exits",
+            )
+        if driver["state"] == UNKNOWN:
+            return _reply(
+                run_id, True, resumable,
+                f"halted run; refire starts a new run (driver liveness unknown: {driver['reason']})",
+            )
         return _reply(run_id, True, resumable, "halted run; refire starts a new run")
     if status == halted_run.STATUS_RESUMED:
         if marker.get(halted_run.STALL_CLEARED_FIELD):
             return _reply(run_id, False, False, "staged stall cleared; the run is live")
+        if halted_run.resumed_marker_is_wedged(record_dir(repo_root, run_id), repo_root):
+            return _reply(run_id, False, True, _WEDGED_REASON)
         return _reply(run_id, False, False, "resumed by a successor run")
     return _reply(run_id, False, False, "unrecognised halt marker status")
 
@@ -83,8 +105,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _refuse(f"{OP_NAME}: {exc}")
     params = params if isinstance(params, dict) else {}
     run_dir = params.get("run_dir")
+    run_id_param = params.get("run_id")
+    if run_dir is None and isinstance(run_id_param, str) and run_id_param.strip() and "/" not in run_id_param \
+            and "\\" not in run_id_param:
+        run_dir = f"{ask_contract.RECORD_DIR_ROOT}/{run_id_param.strip()}"
     if not isinstance(run_dir, str) or not run_dir.strip():
-        return _refuse(f"{OP_NAME} requires a string run_dir")
+        return _refuse(f"{OP_NAME} requires a string run_dir or run_id")
     target, why = _resolve_run_dir(Path(repo_root), run_dir.strip())
     if target is None:
         return _refuse(why)
@@ -94,7 +120,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     except ValueError:
         return _reply(run_id, False, False, "unreadable halt marker")
     if marker is not None:
-        return _classify_marker(run_id, marker)
+        return _classify_marker(Path(repo_root), run_id, marker)
     recorded = (ask_contract.read_run_outcome(Path(repo_root), run_id) or {}).get("objective_loop")
     outcome = recorded.get("outcome") if isinstance(recorded, dict) else None
     if outcome in _RECORDED_EXIT_OUTCOMES:

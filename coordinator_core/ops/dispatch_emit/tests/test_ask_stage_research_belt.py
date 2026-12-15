@@ -197,3 +197,35 @@ def test_plan_stage_uses_declared_writes_and_carries_pending_commissions(tmp_pat
     done = ask_stage._handler(params, repo_root=tmp_path)
     assert done["research_belt"]["answered_ids"] == ["tools/G1"], done
     assert "manifest_handle" in done, done
+
+
+@pytest.mark.parametrize("plan_cites", [False, True])
+def test_plan_stage_honours_a_not_needed_mark_only_when_the_plan_does_not_name_the_commission(
+    tmp_path, stage_belt, plan_cites,
+):
+    declaration, policy = stage_belt
+    declaration.write_text(json.dumps({**policy, "output_contract": "json-and-basis"}), encoding="utf-8")
+    plan = tmp_path / PLAN_REL
+    plan.parent.mkdir(parents=True)
+    plan.write_text(PLAN + ("\nThe approach depends on tools/G1.\n" if plan_cites else ""), encoding="utf-8")
+    record = record_dir(tmp_path, "belt-stage")
+    output = record / "pre-planning" / "tools"
+    output.mkdir(parents=True)
+    (output / "research-found-material.json").write_text(
+        json.dumps(_found(agent="tools:checker", sizing=SIZING_REL)), encoding="utf-8",
+    )
+    (output / "corpus-basis.md").write_text(
+        _basis(decisions=(("D1", "low"),), commissions=(("G1", "D1"),)), encoding="utf-8",
+    )
+    key = research_belt_gate_op._question_key({"plugin": "tools", "question": "q"})
+    marks = record / "pre-planning" / "research-leg" / "dispositions.json"
+    marks.parent.mkdir(parents=True)
+    marks.write_text(json.dumps({key: {"commission_id": "tools/G1", "disposition": "not_needed", "reason": "r"}}), encoding="utf-8")
+    reply = ask_stage._handler({"run_id": "belt-stage", "plan_path": PLAN_REL, "commit_sizing_path": SIZING_REL}, repo_root=tmp_path)
+    if plan_cites:
+        assert reply["research_belt"]["verdict"] == "research_leg", reply
+        assert not (record / "manifest.json").exists()
+    else:
+        assert reply["research_belt"]["verdict"] == "ok", reply
+        assert [n["id"] for n in reply["research_belt"]["not_needed"]] == ["tools/G1"]
+        assert "manifest_handle" in reply, reply

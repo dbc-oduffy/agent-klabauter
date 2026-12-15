@@ -201,7 +201,7 @@ def test_apply_installs_the_registry_hook_for_start_and_end_keeping_foreign_hand
 def test_a_stale_owned_hook_is_replaced_not_duplicated_and_verify_names_the_event(tmp_path: Path) -> None:
     him.apply(tmp_path, _env(tmp_path))
     doc = json.loads(_file(tmp_path).read_text())
-    doc["hooks"]["SessionEnd"][0]["hooks"][0]["command"] = "old coordinator_core.session import external_registry --provider muse"
+    doc["hooks"]["SessionEnd"][0]["hooks"][0]["command"] = "old coordinator_core.session import host_session_registry --provider muse"
     _file(tmp_path).write_text(json.dumps(doc))
     assert him.verify(tmp_path, _env(tmp_path)) == ["hooks.SessionEnd"]
     assert him.apply(tmp_path, _env(tmp_path)).mcp == him.MCP_WRITTEN
@@ -209,7 +209,7 @@ def test_a_stale_owned_hook_is_replaced_not_duplicated_and_verify_names_the_even
 
 
 def test_a_near_miss_foreign_handler_survives_apply(tmp_path: Path) -> None:
-    near = {"type": "command", "command": "tool external_registry --provider muse-sync"}
+    near = {"type": "command", "command": "tool host_session_registry --provider muse-sync"}
     _seed(tmp_path, {"hooks": {"SessionStart": [{"matcher": "", "hooks": [near]}]}})
     him.apply(tmp_path, _env(tmp_path))
     assert near in _handlers(tmp_path, "SessionStart")
@@ -221,19 +221,19 @@ def test_a_non_object_hooks_value_is_refused_and_left_byte_identical(tmp_path: P
     assert _file(tmp_path).read_bytes() == raw
 
 
-def test_the_installed_hook_command_runs_and_calls_external_registry_for_muse(tmp_path: Path) -> None:
+def test_the_installed_hook_command_runs_and_calls_host_session_registry_for_muse(tmp_path: Path) -> None:
     import shlex
     import subprocess
     import sys
 
     cmd = him.hook_command("SessionStart")
-    assert "external_registry" in cmd and "--provider" in cmd and "muse" in cmd
+    assert "host_session_registry" in cmd and "--provider" in cmd and "muse" in cmd
     if sys.platform == "win32":
         pytest.skip("posix argv split")
     out = subprocess.run(shlex.split(cmd), input='{"session_id": "x"}', capture_output=True, text=True,
                          env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}, timeout=30)
     assert out.returncode == 0 and out.stdout.strip() == "{}"
-    assert out.stderr.startswith("external-session:")
+    assert out.stderr.startswith("host-session:")
 
 
 def _groups(tmp_path: Path, event: str) -> list[dict]:
@@ -659,7 +659,7 @@ def test_the_win32_hook_command_is_one_line_and_its_code_still_runs(tmp_path: Pa
     import subprocess
 
     cmd = him.hook_command("SessionStart", platform="win32")
-    assert "\n" not in cmd and "\r" not in cmd and "external_registry" in cmd
+    assert "\n" not in cmd and "\r" not in cmd and "host_session_registry" in cmd
     code = re.search(r"-c (.*)$", cmd).group(1)
     code = code[1:-1].replace('\\"', '"') if code.startswith('"') else code
     out = subprocess.run([sys.executable, "-c", code], input='{"session_id": "x"}', capture_output=True,
@@ -689,14 +689,14 @@ def test_a_hook_written_for_another_interpreter_is_replaced_not_duplicated(tmp_p
     assert him.apply(tmp_path, _env(tmp_path), interpreter="/new/python3", dest=tmp_path / "scripts").mcp == him.MCP_WRITTEN
     commands = _commands(_file(tmp_path))
     assert commands and all(c.startswith("/new/python3 ") for c in commands) and not any("/old/python3" in c for c in commands)
-    assert len([c for c in commands if "external_registry" in c]) == 2
+    assert len([c for c in commands if "host_session_registry" in c]) == 2
 
 
 def test_the_registry_hook_given_a_script_directory_names_no_engine_path(tmp_path: Path) -> None:
     engine = str(Path(him.__file__).resolve().parents[2])
     scripts = tmp_path / "settings" / "unimatrix"
     him.apply(tmp_path, _env(tmp_path), interpreter=sys.executable, dest=scripts)
-    registry = [c for c in _commands(_file(tmp_path)) if "external_registry" in c]
+    registry = [c for c in _commands(_file(tmp_path)) if "host_session_registry" in c]
     assert registry and all("hook_roots" in c and engine not in c and str(scripts) in c for c in registry)
     assert him.hook_command("SessionStart").count(engine) == 1
 
@@ -710,7 +710,7 @@ def _installed_registry_hook(tmp_path: Path) -> tuple[str, dict[str, str]]:
     shutil.copytree(Path(him.__file__).resolve().parents[2] / "coordinator" / "bin" / "_unimatrix", scripts / "_unimatrix",
                     ignore=shutil.ignore_patterns("__pycache__"))
     him.apply(tmp_path, _env(tmp_path), interpreter=sys.executable, dest=scripts)
-    command = next(c for c in _commands(_file(tmp_path)) if "external_registry" in c and "SessionStart" in c)
+    command = next(c for c in _commands(_file(tmp_path)) if "host_session_registry" in c and "SessionStart" in c)
     env = {k: v for k, v in os.environ.items() if not k.startswith("COORDINATOR_")}
     env["COORDINATOR_SETTINGS_HOME"] = str(settings)
     return command, env

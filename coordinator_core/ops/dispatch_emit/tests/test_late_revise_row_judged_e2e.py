@@ -400,6 +400,34 @@ def test_rework_is_a_register_id_whose_every_serving_row_recorded_no_change(tmp_
     assert sorted(out["param"]["rework"]) == ["R1", "R5"] and out["param"]["served"] == ["R1", "R2", "R3", "R5"]
 
 
+def _run_late_served_param(tmp_path, manifest) -> dict:
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    body = "\n".join([
+        "const _resumeLedger = false; let _noChangeRegs = [];",
+        _between(_compose(), "const _lateServedParam = () => {", r"\n\s*};"),
+        "S.out = _lateServedParam();",
+    ])
+    source = _NO_CHANGE_DRIVER_JS.replace("{ rows: ROWS }", json.dumps(manifest)).replace("REPLIES", "{}").replace("BODY", json.dumps(body))
+    driver = tmp_path / "served_param_driver.js"
+    driver.write_text(source, encoding="utf-8")
+    proc = subprocess.run([node, str(driver)], capture_output=True, text=True, timeout=30, **no_console_creationflags())
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def test_late_served_param_includes_register_ids_of_engine_rows(tmp_path) -> None:
+    manifest = {"rows": [{"id": "C1", "register_rows": ["R1"]}], "engine_rows": [{"id": "C5", "register_rows": ["R2"]}, {"id": "C6"}]}
+    assert sorted(_run_late_served_param(tmp_path, manifest)["served"]) == ["R1", "R2"]
+
+
+def test_late_served_param_still_omits_a_register_id_no_row_carries(tmp_path) -> None:
+    manifest = {"rows": [{"id": "C1", "register_rows": ["R1"]}], "engine_rows": [{"id": "C5"}]}
+    assert _run_late_served_param(tmp_path, manifest) == {"served": ["R1"]}
+    assert _run_late_served_param(tmp_path, {"rows": [], "engine_rows": [{"id": "C5"}]}) == {}
+
+
 def test_a_rework_row_the_post_execute_read_handled_runs_one_follow_up_wave_then_is_judged(tmp_path) -> None:
     first = {"late_rows": ["R2"]}
     out = _run_composed_late_legs([first, {"late_rows": ["R2"], "rework_rows": ["R2"]}], tmp_path, host_reads=True)

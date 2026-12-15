@@ -902,12 +902,12 @@ def test_owner_without_a_registry_row_keeps_the_session_verdict(tmp_path: Path, 
 
 
 def test_host_gone_raising_keeps_the_session_verdict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     def boom(session_id: str) -> bool:
         raise RuntimeError("registry unreadable")
 
-    monkeypatch.setattr(external_registry, "host_gone", boom)
+    monkeypatch.setattr(host_session_registry, "host_gone", boom)
     LIVE_SESSIONS.add(MISTRAL_SID)
     repo = tmp_path / "r1"
     _run(repo, "vibe", "staged", 1, session_id=MISTRAL_SID)

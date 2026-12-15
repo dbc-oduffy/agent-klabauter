@@ -2,7 +2,7 @@
 caller with no Workflow tool (Codex).
 
 Wire params: `ask` xor `sizing`; `ask_source` ("pm" | "relayed", required with `ask`); `session_id`,
-`caller` (identity string) required; absolute `cwd` defaults to the op's repo root when omitted. A
+`caller` (identity string) must resolve before submission; absolute `cwd` defaults to the op's repo root when omitted. A
 launcher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent
 (or when `caller` is omitted and a passed child `session_id` resolves no interactive/vendor EM),
 `COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`
@@ -100,6 +100,20 @@ def _interactive_em_family(repo_root: Optional[Path], claimed_sid: Optional[str]
     return None
 
 
+def _registered_host(session_id: str) -> dict | None:
+    from coordinator_core.session import external_registry
+
+    try:
+        row = external_registry.lookup(session_id)
+        if row is not None:
+            return row
+        from coordinator_core.session import host_session_registry
+
+        return host_session_registry.lookup(session_id)
+    except (ImportError, OSError, ValueError, TypeError):
+        return None
+
+
 def _vendor_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = None) -> Optional[tuple[str, str]]:
     """(session id, backend family) named by an authenticated EM session's own vendor, else None.
 
@@ -118,12 +132,7 @@ def _vendor_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = No
         return None
     vendor = principal.env.get("COORDINATOR_AGENT_VENDOR")
     if not (isinstance(vendor, str) and vendor.strip()):
-        try:
-            from coordinator_core.session import host_session_registry
-
-            row = host_session_registry.lookup(principal.session_id)
-        except (ImportError, OSError, ValueError, TypeError):
-            row = None
+        row = _registered_host(principal.session_id)
         vendor = row.get("provider") if isinstance(row, dict) else None
     if isinstance(vendor, str) and vendor in BACKENDS:
         return principal.session_id, vendor
@@ -133,33 +142,25 @@ def _vendor_em_family(repo_root: Optional[Path], claimed_sid: Optional[str] = No
 def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
     """Resolve an omitted identity from a bound launch grant, native Codex or an interactive EM.
 
-    When `caller` is omitted and a passed child `session_id` resolves no interactive/vendor EM,
-    a valid `HEADLESS_EM_TOKEN_ENV` grant for `COORDINATOR_SESSION_ID` binds `session_id=env_sid`
-    and `caller=f"{family}-em"`.
+    An omitted `caller` can bind to the authenticated EM's family regardless of `backend`.
+    If the supplied `session_id` resolves no interactive or vendor EM, a valid
+    `HEADLESS_EM_TOKEN_ENV` grant can bind the launcher session and family.
     """
     from coordinator_core.session.caller_env import effective_caller_env
+    from coordinator_core.ops.workflow_fire.headless_em_grant import (
+        HEADLESS_EM_FAMILIES, HEADLESS_EM_TOKEN_ENV, headless_em_grant_matches,
+    )
 
+    env = effective_caller_env()
     sid = params.get("session_id")
     if _present(sid):
+        if not _present(params.get("caller")) and HEADLESS_EM_TOKEN_ENV not in env:
+            claimed_sid = sid.strip()
+            binding = _interactive_em_family(repo_root, claimed_sid) or _vendor_em_family(repo_root, claimed_sid)
+            if binding is not None:
+                _, family = binding
+                params = dict(params, caller=f"{family}-em")
         if not _present(params.get("caller")):
-            if "backend" not in params:
-                interactive = _interactive_em_family(repo_root, sid.strip())
-                if interactive:
-                    params = dict(params, caller=f"{interactive[1]}-em")
-                else:
-                    vendor = _vendor_em_family(repo_root, sid.strip())
-                    if vendor:
-                        params = dict(params, caller=f"{vendor[1]}-em")
-            elif raw_sid := effective_caller_env().get("VIBE_SESSION_ID"):
-                binding = _interactive_vibe_binding(repo_root, raw_sid)
-                if binding is not None and sid.strip() == binding[0]:
-                    params = dict(params, caller="mistral-em")
-        if not _present(params.get("caller")):
-            from coordinator_core.ops.workflow_fire.headless_em_grant import (
-                HEADLESS_EM_FAMILIES, HEADLESS_EM_TOKEN_ENV, headless_em_grant_matches,
-            )
-
-            env = effective_caller_env()
             token = env.get(HEADLESS_EM_TOKEN_ENV)
             env_sid = env.get("COORDINATOR_SESSION_ID")
             if isinstance(token, str) and token.strip() and isinstance(env_sid, str) and env_sid.strip():
@@ -171,19 +172,15 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
             root = Path(repo_root)
             return dict(params, cwd=str(root.parent if root.name == ".git" else root))
         return params
-    from coordinator_core.ops.workflow_fire.headless_em_grant import (
-        HEADLESS_EM_FAMILIES, HEADLESS_EM_TOKEN_ENV, headless_em_grant_matches,
-    )
     from coordinator_core.session.core import in_warm_served_request
 
-    env = effective_caller_env()
     env_sid = env.get("COORDINATOR_SESSION_ID")
     native_sid = env.get("CODEX_THREAD_ID")
     warm_agy_alias = (in_warm_served_request() and env.get("ANTIGRAVITY_CONVERSATION_ID") == env_sid
                       and HEADLESS_EM_TOKEN_ENV not in env)
-    warm_native_alias = (in_warm_served_request() and native_sid == env_sid
+    cold_native_alias = (isinstance(env_sid, str) and bool(env_sid.strip()) and native_sid == env_sid
                          and HEADLESS_EM_TOKEN_ENV not in env)
-    if isinstance(env_sid, str) and env_sid.strip() and not (warm_native_alias or warm_agy_alias):
+    if isinstance(env_sid, str) and env_sid.strip() and not (cold_native_alias or warm_agy_alias):
         family = next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, env_sid, f)), None)
         if family is None:
             return params
@@ -194,10 +191,8 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
         principal = caller_principal(str(repo_root) if repo_root else None)
         if principal.session_id != env_sid or principal.role != "em":
             return params
-        if warm_native_alias:
-            from coordinator_core.session import host_session_registry
-
-            registration = host_session_registry.lookup(env_sid)
+        if cold_native_alias:
+            registration = _registered_host(env_sid)
             if not registration or registration.get("provider") != "codex" or registration.get("role") != "em":
                 return params
         family = "codex"
@@ -212,6 +207,29 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
     if not (isinstance(params.get("cwd"), str) and params["cwd"].strip()) and repo_root is not None:
         filled["cwd"] = str(repo_root)
     return filled
+
+
+def _spool_unresolved(params: dict, repo_root: Optional[Path], missing: list) -> Optional[str]:
+    """Record an identity-unresolved submit through the ask spool and return its spool_id; None when no ask is
+    carried, no root resolves or the write fails. The entry is not a hook payload, so no drain mints it."""
+    if repo_root is None or not (_present(params.get("ask")) or params.get("sizing")):
+        return None
+    from coordinator_core.ask_spool import record
+
+    root = Path(repo_root)
+    root = root.parent if root.name == ".git" else root
+    try:
+        raw = json.dumps({"identity_unresolved": list(missing), "params": params}, default=str,
+                         ensure_ascii=False).encode("utf-8")
+        sid = params.get("session_id")
+        spool_id, _ = record.spool_ask(
+            str(root), raw, session_id=sid.strip() if _present(sid) else "",
+            reason="identity-unresolved", op="engine_ask.submit",
+            header_extra={"identity_unresolved": list(missing)},
+        )
+    except (OSError, ValueError, TypeError):
+        return None
+    return spool_id
 
 
 def _caller_family(caller: object) -> Optional[str]:
@@ -650,10 +668,15 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         hint = f"backend omitted and caller {params.get('caller')!r} names no family; pass backend ({'|'.join(BACKENDS)})."
         if missing == ["backend"]:
             return {"refused": "bad-request", "reason": hint}
-        return {"refused": "bad-request",
-                "reason": f"Identity unresolved: missing {', '.join(missing)}. Pass each, or run from an EM session the engine can authenticate. "
-                          f"caller is `<family>-em` ({', '.join(f + '-em' for f in BACKENDS)}), e.g. `grok-em` from a Grok EM; "
-                          f"backend is one of {'|'.join(BACKENDS)} and is omitted only when caller names a family."}
+        refusal = {"refused": "bad-request",
+                   "reason": f"Identity unresolved: missing {', '.join(missing)}. Pass each, or run from an EM session the engine can authenticate. "
+                             f"caller is `<family>-em` ({', '.join(f + '-em' for f in BACKENDS)}), e.g. `grok-em` from a Grok EM; "
+                             f"backend is one of {'|'.join(BACKENDS)} and is omitted only when caller names a family."}
+        spooled = _spool_unresolved(params, repo_root, missing)
+        if spooled is not None:
+            refusal.update(spool_id=spooled, missing=missing)
+            refusal["reason"] += f" The submit is recorded as spool entry {spooled} and fires nothing."
+        return refusal
     if executor not in ("headless", "claude") or backend not in BACKENDS:
         return {"refused": "bad-request", "reason": f"executor must be headless or claude; backend must be {'|'.join(BACKENDS)}."}
     if "backend" in params and family is not None and backend != family:
@@ -698,6 +721,7 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
             return {"refused": exc.code, "reason": f"Issued submit deadline refused ({exc.code})."}
     queue_fire = {
         "backend": backend, "executor": executor, "notify_to": target,
+        "em_family": family or backend,
         "caller_session_id": params.get("session_id"), "private_engine": private_spec,
         "start": params.get("fire", True),
         "headless_runner": headless_runner,

@@ -1813,6 +1813,39 @@ def test_f2_path_prepend_uses_canonical_settings_home_not_claude_home_dir(
     )
 
 
+def test_f2_shaped_run_seeds_the_sandbox_registry_and_leaves_the_real_one_unchanged(
+    stub_env, tmp_path, monkeypatch
+):
+    from coordinator_core import conftest as _cc
+
+    if not _cc._REAL_SETTINGS_HOME:
+        pytest.skip("real settings home not captured")
+    real_file = Path(_cc._REAL_SETTINGS_HOME) / "machine-local" / "registry.local.toml"
+    before = real_file.read_bytes() if real_file.exists() else None
+
+    registry_dir = stub_env["registry_dir"]
+    assert os.environ["MACHINE_LOCAL_REGISTRY_DIR"] == str(registry_dir)
+    monkeypatch.delenv("COORDINATOR_SETTINGS_HOME", raising=False)
+    monkeypatch.delenv("CLAUDE_HOME", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path / "env-home"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "env-home"))
+    monkeypatch.setattr(_substrate_module, "run", lambda setup_only=False, check_only=False: 0)
+
+    maximalist.run(
+        check_only=False,
+        non_interactive=True,
+        coord_root=str(stub_env["coord_root"]),
+        agent_klabauter_root=str(stub_env["agent_klabauter_root"]),
+        doe_clone=str(stub_env["doe_clone"]),
+        claude_home_dir=str(stub_env["claude_home"]),
+    )
+
+    seeded = (registry_dir / "registry.local.toml").read_text(encoding="utf-8")
+    assert "content_root" in seeded
+    assert str(stub_env["doe_clone"]).replace("\\", "/") in seeded.replace("\\", "/")
+    assert (real_file.read_bytes() if real_file.exists() else None) == before
+
+
 def test_run_body_prefers_claude_home_over_the_lower_rungs(
     stub_env, tmp_path, monkeypatch
 ):
@@ -2401,6 +2434,61 @@ def test_install_global_doctrine_creates_absent_claude_md_and_rules(tmp_path):
     assert rules_created == ["style.md"]
     assert (home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8") == "# Global doctrine\n"
     assert (home / ".claude" / "rules" / "style.md").read_text(encoding="utf-8") == "# style\n"
+
+
+def test_install_global_doctrine_copies_agents_md_source_when_no_claude_md_template_exists(tmp_path):
+    coord_root = tmp_path / "coord"
+    home = tmp_path / "home"
+    _make_doctrine_source(coord_root, "# legacy\n", {"style.md": "# style\n"})
+    doctrine_dir = coord_root / "templates" / "global-doctrine"
+    (doctrine_dir / "CLAUDE.md").unlink()
+    (doctrine_dir / "AGENTS.md").write_text("# Agents doctrine\n", encoding="utf-8")
+
+    claude_md_created, rules_created = maximalist.install_global_doctrine(
+        str(coord_root), str(home), check_only=False,
+    )
+
+    assert claude_md_created is True and rules_created == ["style.md"]
+    assert (home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8") == "# Agents doctrine\n"
+    assert not (home / ".claude" / "AGENTS.md").exists()
+
+
+def test_install_global_doctrine_prefers_agents_md_over_legacy_claude_md(tmp_path):
+    coord_root = tmp_path / "coord"
+    home = tmp_path / "home"
+    _make_doctrine_source(coord_root, "# legacy\n", {})
+    (coord_root / "templates" / "global-doctrine" / "AGENTS.md").write_text("# new\n", encoding="utf-8")
+
+    maximalist.install_global_doctrine(str(coord_root), str(home), check_only=False)
+
+    assert (home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8") == "# new\n"
+
+
+def test_install_global_doctrine_agents_md_never_overwrites_existing_claude_md(tmp_path):
+    coord_root = tmp_path / "coord"
+    home = tmp_path / "home"
+    _make_doctrine_source(coord_root, "# legacy\n", {})
+    doctrine_dir = coord_root / "templates" / "global-doctrine"
+    (doctrine_dir / "CLAUDE.md").unlink()
+    (doctrine_dir / "AGENTS.md").write_text("# new\n", encoding="utf-8")
+    (home / ".claude").mkdir(parents=True)
+    (home / ".claude" / "CLAUDE.md").write_text("# operator copy\n", encoding="utf-8")
+
+    claude_md_created, _ = maximalist.install_global_doctrine(str(coord_root), str(home), check_only=False)
+
+    assert claude_md_created is False
+    assert (home / ".claude" / "CLAUDE.md").read_text(encoding="utf-8") == "# operator copy\n"
+
+
+def test_install_global_doctrine_without_any_doctrine_source_creates_nothing(tmp_path):
+    coord_root = tmp_path / "coord"
+    home = tmp_path / "home"
+    (coord_root / "templates" / "global-doctrine").mkdir(parents=True)
+
+    claude_md_created, _ = maximalist.install_global_doctrine(str(coord_root), str(home), check_only=False)
+
+    assert claude_md_created is False
+    assert not (home / ".claude" / "CLAUDE.md").exists()
 
 
 def test_install_global_doctrine_never_overwrites_existing_files(tmp_path):

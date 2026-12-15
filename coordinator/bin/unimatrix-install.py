@@ -133,6 +133,7 @@ VENDORED_SCRIPTS = (
     "unimatrix-host-guard.py",
     "unimatrix-hook-run.py",
     "coordinator-external-session.py",
+    "unimatrix-codex-hook-mcp.py",
     "unimatrix-doctrine-seed.py",
     "unimatrix-autolink.py",
     "unimatrix-inbound-gate.py",
@@ -164,10 +165,29 @@ CODEX_SESSIONSTART_SCRIPT = "unimatrix-codex-hook-sessionstart.py"
 GUARD_SCRIPT = "unimatrix-host-guard.py"
 EXTERNAL_SESSION_SCRIPT = "coordinator-external-session.py"
 HOOK_RUNNER_SCRIPT = "unimatrix-hook-run.py"
+CODEX_HOOK_MCP_SCRIPT = "unimatrix-codex-hook-mcp.py"
+CODEX_HOOK_MCP_SERVER = "coordinator-hooks"
+CODEX_HOOK_MCP_TOOL = "hook"
+# external-constraint: an mcp_tool input template fails the hook on a missing field, so each names only the
+# fields Codex's command input schema marks required (codex-rs/hooks/schema, rust-v0.177.4).
+_CODEX_BASE_FIELDS = ("cwd", "hook_event_name", "model", "permission_mode", "session_id", "transcript_path", "turn_id")
+CODEX_MCP_EVENT_FIELDS = {
+    "PreToolUse": _CODEX_BASE_FIELDS + ("tool_input", "tool_name", "tool_use_id"),
+    "PostToolUse": _CODEX_BASE_FIELDS + ("tool_input", "tool_name", "tool_response", "tool_use_id"),
+    "UserPromptSubmit": _CODEX_BASE_FIELDS + ("prompt",),
+    "Stop": _CODEX_BASE_FIELDS + ("last_assistant_message", "stop_hook_active"),
+}
+CODEX_HOOK_MCP_ENV_VARS = ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_SESSION_ID",
+                           "COORDINATOR_PARENT_SESSION_ID", "COORDINATOR_AGENT_PROVIDER", "COORDINATOR_AGENT_VENDOR",
+                           "COORDINATOR_SETTINGS_HOME", "CLAUDE_HOME", "CODEX_HOME")
+CODEX_HOOK_MCP_BEGIN = f"# >>> coordinator-managed mcp_servers.{CODEX_HOOK_MCP_SERVER} >>>"
+CODEX_HOOK_MCP_END = f"# <<< coordinator-managed mcp_servers.{CODEX_HOOK_MCP_SERVER} <<<"
 DOCTRINE_SEED_SCRIPT = "unimatrix-doctrine-seed.py"
 PLUGIN_GEN_SCRIPT = "unimatrix-plugin-gen.py"
 AGY_PLUGIN_TREE_DIR = "agy-plugin"
-CODEX_SHELL_MATCHER = ".*"
+# trap: Codex wraps every hook in `pwsh -NoProfile -Command` (~0.5s CPU each); a ".*" tool matcher paid that on every tool call box-wide (2026-12-15).
+CODEX_SHELL_MATCHER = "Bash|shell|exec_command|apply_patch|Edit|Write|spawn_agent|Agent"
+CODEX_POST_TOOL_MATCHER = "close_agent|multi_agent_v1close_agent|mcp__project-rag__.*"
 GROK_TOOL_MATCHER = ("Bash|bash|shell|run_command|run_shell_command|"
                      "Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|"
                      "run_terminal_command|run_terminal_cmd|Shell|search_replace|hashline_edit|"
@@ -1782,6 +1802,57 @@ def _codex_handler(dest_dir, event, script_name, *args, timeout=10, interpreter=
         "timeout": timeout}
 
 
+def _codex_mcp_handler(event, timeout) -> dict:
+    """A call on the per-session hook server: no shell, interpreter or console per firing."""
+    return {"type": "mcp_tool", "server": CODEX_HOOK_MCP_SERVER, "tool": CODEX_HOOK_MCP_TOOL,
+            "input": {"event": {field: "${" + field + "}" for field in CODEX_MCP_EVENT_FIELDS[event]}},
+            "timeout": timeout}
+
+
+def render_codex_hook_mcp_block(dest_dir, interpreter=None) -> str:
+    def lit(value) -> str:
+        text = str(value).replace("\\", "/")
+        # trap: json.dumps escapes non-BMP characters as surrogate pairs, which TOML rejects; a literal string takes them as is.
+        return f"'{text}'" if "'" not in text and "\n" not in text else json.dumps(text, ensure_ascii=False)
+    return "\n".join((
+        CODEX_HOOK_MCP_BEGIN,
+        f"[mcp_servers.{CODEX_HOOK_MCP_SERVER}]",
+        f"command = {lit(interpreter or _console_python())}",
+        f"args = [{lit(Path(dest_dir) / CODEX_HOOK_MCP_SCRIPT)}]",
+        "env_vars = [" + ", ".join(json.dumps(name) for name in CODEX_HOOK_MCP_ENV_VARS) + "]",
+        CODEX_HOOK_MCP_END, ""))
+
+
+def seed_codex_hook_mcp(config_path, dest_dir=None, interpreter=None, *, uninstall=False) -> str:
+    """Own the managed [mcp_servers.coordinator-hooks] block; returns 'updated', 'present', 'removed' or 'absent'."""
+    path = Path(config_path)
+    text = path.read_text(encoding="utf-8") if path.exists() else ""
+    begin, end = text.find(CODEX_HOOK_MCP_BEGIN), text.find(CODEX_HOOK_MCP_END)
+    found = begin >= 0 and end > begin
+    if found:
+        stop = text.find("\n", end)
+        head, tail = text[:begin], (text[stop + 1:] if stop >= 0 else "")
+    else:
+        head, tail = text, ""
+    rest = head + tail
+    if uninstall:
+        if not found:
+            return "absent"
+        _footer_write(path, rest)
+        return "removed"
+    block = render_codex_hook_mcp_block(dest_dir, interpreter)
+    # invariant: an existing block is replaced where it stands, so a rerun leaves other managed blocks in place.
+    wanted = head + block + tail if found else head + ("" if not head or head.endswith("\n") else "\n") + block
+    if wanted == text:
+        return "present"
+    if tomllib.loads(rest).get("mcp_servers", {}).get(CODEX_HOOK_MCP_SERVER) is not None:
+        raise ValueError(f"{path} holds an unmanaged [mcp_servers.{CODEX_HOOK_MCP_SERVER}] entry")
+    tomllib.loads(wanted)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _footer_write(path, wanted)
+    return "updated"
+
+
 def codex_hook_events(dest_dir, engine_root=None, interpreter=None) -> dict:
     """Transport discovery plus engine lifecycle registration and shell guard; every command runs via the runner."""
     extra = _engine_args(engine_root)
@@ -1795,12 +1866,14 @@ def codex_hook_events(dest_dir, engine_root=None, interpreter=None) -> dict:
                                                 "--event", "SessionEnd", *extra, timeout=3, **interp)]},
         "SubagentStart": {"hooks": [_codex_handler(dest_dir, "SubagentStart", EXTERNAL_SESSION_SCRIPT,
                                                    "--event", "SubagentStart", *extra, timeout=3, **interp)]},
-        "PreToolUse": {"matcher": CODEX_SHELL_MATCHER, "hooks": [_codex_handler(
-            dest_dir, "PreToolUse", GUARD_SCRIPT, "--host", "codex", *extra, **interp)]},
+        "PreToolUse": {"matcher": CODEX_SHELL_MATCHER, "hooks": [_codex_mcp_handler("PreToolUse", 10)]},
     }
-    for event in ("UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop", "PreCompact", "PostCompact"):
+    for event in ("UserPromptSubmit", "PostToolUse", "Stop"):
+        events[event] = {"hooks": [_codex_mcp_handler(event, 3)]}
+    for event in ("SubagentStop", "PreCompact", "PostCompact"):
         events[event] = {"hooks": [_codex_handler(dest_dir, event, EXTERNAL_SESSION_SCRIPT,
                                                   "--event", event, *extra, timeout=3, **interp)]}
+    events["PostToolUse"] = {"matcher": CODEX_POST_TOOL_MATCHER, **events["PostToolUse"]}
     return events
 
 
@@ -1889,6 +1962,13 @@ def _codex_owned_handler(handler, dest_dir=None):
     return _codex_handler_script(handler, dest_dir) is not None
 
 
+def _codex_handler_identity(handler) -> str:
+    """What `hooks/list` names a handler by: its command, or `mcp:<server>/<tool>` for an mcp_tool handler."""
+    if isinstance(handler, dict) and handler.get("type", handler.get("handlerType")) in ("mcp_tool", "mcpTool"):
+        return f"mcp:{handler.get('server')}/{handler.get('tool')}"
+    return str(handler.get("command", "")) if isinstance(handler, dict) else ""
+
+
 def _owned_hook_script(handler, dest_dir, scripts) -> "str | None":
     if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
         return None
@@ -1924,6 +2004,8 @@ def _owned_hook_script(handler, dest_dir, scripts) -> "str | None":
 
 
 def _codex_handler_script(handler, dest_dir=None):
+    if _codex_handler_identity(handler) == f"mcp:{CODEX_HOOK_MCP_SERVER}/{CODEX_HOOK_MCP_TOOL}":
+        return CODEX_HOOK_MCP_SCRIPT
     return _owned_hook_script(handler, dest_dir, _CODEX_OWNED_SCRIPTS)
 
 
@@ -2085,16 +2167,17 @@ def _codex_expected_handlers(hooks_path, dest_dir=None):
         ("SessionStart", EXTERNAL_SESSION_SCRIPT): 1,
         ("SessionEnd", EXTERNAL_SESSION_SCRIPT): 1,
         ("SubagentStart", EXTERNAL_SESSION_SCRIPT): 1,
-        ("PreToolUse", GUARD_SCRIPT): 1,
+        ("PreToolUse", CODEX_HOOK_MCP_SCRIPT): 1,
     }
-    required.update({(event, EXTERNAL_SESSION_SCRIPT):1 for event in ("UserPromptSubmit", "PostToolUse", "Stop", "SubagentStop", "PreCompact", "PostCompact")})
+    required.update({(event, CODEX_HOOK_MCP_SCRIPT): 1 for event in ("UserPromptSubmit", "PostToolUse", "Stop")})
+    required.update({(event, EXTERNAL_SESSION_SCRIPT): 1 for event in ("SubagentStop", "PreCompact", "PostCompact")})
     found = dict.fromkeys(required, 0)
     for event, groups in (hooks.items() if isinstance(hooks, dict) else ()):
         for group in groups if isinstance(groups, list) else ():
             for handler in (group.get("hooks") or []) if isinstance(group, dict) else ():
                 if not _codex_owned_handler(handler, dest_dir):
                     continue
-                command = str(handler.get("command", ""))
+                command = _codex_handler_identity(handler)
                 script = _codex_handler_script(handler, dest_dir)
                 identity = (event, script)
                 if identity not in required:
@@ -4442,13 +4525,13 @@ def trust_codex_hook(hooks_path, timeout=30, *, dest_dir=None) -> tuple[bool, st
             listed = rpc(rid, "hooks/list", {"cwds": []})
             mine = [
                 h for entry in listed.get("data", []) for h in entry.get("hooks", [])
-                if str(h.get("command", "")) in expected.values()
+                if _codex_handler_identity(h) in expected.values()
                 and Path(h.get("sourcePath", "")).resolve() == here
             ]
             found = {}
             for h in mine:
-                ident = (_event_id(h.get("eventName", "")), str(h.get("command", "")))
-                if expected.get(ident) != h.get("command") or ident in found:
+                ident = (_event_id(h.get("eventName", "")), _codex_handler_identity(h))
+                if expected.get(ident) != ident[1] or ident in found:
                     raise ValueError(f"{h.get('eventName', 'hook')} handler is duplicated or on the wrong event")
                 found[ident] = h
             missing = sorted(set(expected) - set(found))
@@ -4570,6 +4653,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
         print(f"Codex runtime: hooks={state}; {note}", file=out)
         if not ok:
             return 5
+        print(f"Codex runtime: hook server {seed_codex_hook_mcp(config, dest, interpreter)}", file=out)
         footer = seed_codex_status_line(config)
         print(f"Codex runtime: status line {footer}", file=out)
         print(f"Codex runtime: terminal title {seed_codex_terminal_title(config)}", file=out)
@@ -5676,6 +5760,7 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             steps.append(("codex status footer", codex_hp.with_name("config.toml"), lambda: seed_codex_status_line(codex_hp.with_name("config.toml"), uninstall=True)))
             steps.append(("codex terminal title", codex_hp.with_name("config.toml"), lambda: seed_codex_terminal_title(codex_hp.with_name("config.toml"), uninstall=True)))
             steps.append(("codex hook", codex_hp, lambda: unseed_codex_hook(codex_hp, dest_dir)))
+            steps.append(("codex hook server", codex_hp.with_name("config.toml"), lambda: seed_codex_hook_mcp(codex_hp.with_name("config.toml"), uninstall=True)))
             steps.append(("codex skills", codex_sd, lambda: ",".join(_seed().unseed_codex_skills(codex_sd)) or "absent"))
             rules_paths = [codex_rp]
             if codex_rp is None:
@@ -5948,7 +6033,8 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     missing = []
     if want_codex:
         config = codex_hp.with_name("config.toml")
-        for label, seed in (("codex status footer", seed_codex_status_line),
+        for label, seed in (("codex hook server", lambda c: seed_codex_hook_mcp(c, dest, _hook_interpreter())),
+                            ("codex status footer", seed_codex_status_line),
                             ("codex terminal title", seed_codex_terminal_title)):
             try:
                 print(f"{label} {seed(config)} in {config}", file=out)

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -10,7 +12,7 @@ import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_compose, halt_resume_build as hrb, halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import MANIFEST_FILE, PROMPTS_DIR, verify
 
 REL = "state/sizings/2026-10-16-refire-c2.yaml"
 RUN = "warp-2026-10-16-refire-c2-20260101T000000-aaaaaa"
@@ -43,8 +45,10 @@ def test_the_resume_build_writes_each_staged_prompt_under_the_record_dir(repo: P
     fragments = record["hoisted_fragments"]
     assert fragments, "the composed resume script stages at least one prompt body"
     staged = record_dir(repo, RUN) / PROMPTS_DIR
-    for name, text in fragments.items():
-        assert (staged / f"{name}.md").read_text(encoding="utf-8") == text
+    for name, digest in fragments.items():
+        assert hashlib.sha256((staged / f"{name}.md").read_bytes()).hexdigest() == digest
+    assert json.loads((staged / MANIFEST_FILE).read_text(encoding="utf-8")) == fragments
+    assert verify(record_dir(repo, RUN)) is None
 
 
 def test_every_prompt_file_the_recomposed_script_names_exists_after_the_build(repo: Path) -> None:
@@ -56,10 +60,36 @@ def test_every_prompt_file_the_recomposed_script_names_exists_after_the_build(re
     assert [n for n in sorted(named) if not (staged / f"{n}.md").is_file()] == []
 
 
+def test_the_gate_the_resume_script_runs_first_refuses_a_changed_or_missing_staged_body(repo: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    hrb.build(repo, RUN)
+    params = {"run_id": RUN}
+    assert ask_gate._staged_body_refusal(params, repo) is None
+    staged = record_dir(repo, RUN) / PROMPTS_DIR
+    victim = sorted(staged.glob("*.md"))[0]
+    original = victim.read_bytes()
+    victim.write_text("altered", encoding="utf-8")
+    changed = ask_gate._staged_body_refusal(params, repo)
+    assert changed["halt"]["kind"] == "refusal"
+    assert (changed["halt"]["staged_body"], changed["halt"]["staged_body_kind"]) == (victim.stem, "changed")
+    victim.write_bytes(original)
+    assert ask_gate._staged_body_refusal(params, repo) is None
+    victim.unlink()
+    missing = ask_gate._staged_body_refusal(params, repo)
+    assert (missing["halt"]["staged_body"], missing["halt"]["staged_body_kind"]) == (victim.stem, "missing")
+
+
+def test_a_run_with_no_staging_manifest_is_not_refused_by_the_gate(repo: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    assert ask_gate._staged_body_refusal({"run_id": RUN}, repo) is None
+
+
 def test_a_rebuild_over_existing_prompt_files_keeps_them_current(repo: Path) -> None:
     hrb.build(repo, RUN)
     staged = record_dir(repo, RUN) / PROMPTS_DIR
     victim = next(staged.glob("*.md"))
     victim.write_text("stale", encoding="utf-8")
     record = hrb.build(repo, RUN)
-    assert victim.read_text(encoding="utf-8") == record["hoisted_fragments"][victim.stem]
+    assert hashlib.sha256(victim.read_bytes()).hexdigest() == record["hoisted_fragments"][victim.stem]

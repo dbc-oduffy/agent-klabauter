@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_landing_integrity import repo  # noqa: F401
 
 NODE = "coordinator_core/x/tests/test_a.py::test_one"
 OTHER = "coordinator_core/x/tests/test_b.py::test_two"
@@ -50,9 +51,6 @@ def test_the_disagreement_is_a_refusal_not_advisory_evidence():
     found = ltt.verdict_disagreement(_params({}, {"status_before": "pass", "status_after": None, "failing": []}))
     kept, advisory = ltt.split_test_advisory([found])
     assert kept == [found] and advisory == []
-
-
-from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_landing_integrity import repo  # noqa: E402,F401
 
 
 def _gate(repo, params):

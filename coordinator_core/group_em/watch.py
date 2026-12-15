@@ -677,8 +677,11 @@ def _canonical_keys(prior: Optional[Mapping[str, Any]], local_id: str) -> dict[s
 _TRANSIENT_CODEX_PREFIX = "peer-codex-"
 
 
-#: Engine-worker address `<repo>-<codex|agy|grok|mistral|muse>-<box>-<n>` (the shape `session.external_registry` mints).
-_ENGINE_WORKER_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]*-(?:codex|agy|grok|mistral|muse)-[a-z0-9][a-z0-9-]*-[1-9][0-9]*")
+#: Engine-worker address `<repo>-<codex|agy|grok|mistral|muse>-<box>-<n>` (the shape `session.host_session_registry` mints).
+_ENGINE_WORKER_ADDRESS = re.compile(
+    r"[a-z0-9][a-z0-9-]*-(?:codex|agy|grok|mistral|muse)-[a-z0-9][a-z0-9-]*-[1-9][0-9]*"
+    r"|[a-z0-9][a-z0-9-]*-muse-[0-9]{2,19}-[a-z0-9][a-z0-9-]*"
+)
 
 
 def _is_transient_worker_peer(key: str, local_id: str) -> bool:
@@ -731,6 +734,84 @@ def _pid_proven_dead(session_id: str) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return row is not None and not session_registry.pid_alive(row.pid)
+
+
+def _session_ended(session_id: str) -> bool:
+    """True only when `session.host_session_registry` stamped this session ended (unregister); never raises."""
+    try:
+        from coordinator_core.session import host_session_registry
+
+        return bool(host_session_registry.is_ended(session_id))
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _rehome_dead_session(
+    repo_root: str,
+    session_id: str,
+    group_em_session_id: str,
+    local_id: str,
+    emit: Callable[[str], None],
+    prior_blocked: Optional[str] = None,
+) -> tuple[bool, Optional[str]]:
+    """Re-home a positively-dead session's runs to a live owner and tell that owner; never raises.
+
+    Fires only on a positive witness (`_pid_proven_dead` or `_session_ended`); absence alone does nothing.
+    Returns `(swept, blocked_sig)`: swept is True when the witness held and the sweep moved a run or had none
+    to move (the caller tombstones it), False when the witness is absent or every run failed to move, so a
+    later tick retries. `blocked_sig` names the current refusal reasons (None when nothing is blocked); a
+    `REHOME-BLOCKED` line is emitted only when it differs from `prior_blocked`, so a persistent refusal is
+    said once. Emits one `REHOMED run=<id> from=<sid> to=<owner> sha=<sha>` line and one inbox line to the
+    new owner per run (`REHOME-NOTICE-FAILED` when that inbox line could not be sent). Never fires the refire.
+    """
+    try:
+        if not (_pid_proven_dead(session_id) or _session_ended(session_id)):
+            return False, prior_blocked
+        from pathlib import Path
+
+        from coordinator_core.ops.dispatch_emit import dead_owner_rehome
+        from coordinator_core.session.liveness import live_session_ids
+
+        live = sorted(live_session_ids(cwd=str(repo_root)) - {session_id, group_em_session_id})
+        reply = dead_owner_rehome.rehome_dead_owner_runs(
+            Path(repo_root), session_id, candidates=[group_em_session_id, *live]
+        )
+        for entry in reply.get("rehomed") or []:
+            emit(f"REHOMED run={entry['run_id']} from={entry['from']} to={entry['to']} sha={entry['sha']}")
+            try:
+                from coordinator_core.group_em import box_send
+
+                action = json.dumps(entry.get("next_action"), separators=(",", ":"), sort_keys=True)
+                box_send.send(
+                    local_id,
+                    entry["to"],
+                    f"REHOMED run={entry['run_id']} from={entry['from']} sha={entry['sha']} "
+                    f"resume_stage={entry.get('resume_stage')} next_action={action}",
+                    from_session=group_em_session_id,
+                )
+            except Exception as exc:  # noqa: BLE001 -- a failed notice never hides the REHOMED line
+                emit(
+                    f"REHOME-NOTICE-FAILED run={entry['run_id']} to={entry['to']} "
+                    f"error={type(exc).__name__}"
+                )
+        if reply.get("reason") == "owner-not-dead":
+            return False, prior_blocked
+        failed = reply.get("failed") or []
+        lines: list[str] = []
+        if reply.get("reason") == "no-live-owner" and not reply.get("rehomed"):
+            lines.append(f"REHOME-BLOCKED from={session_id} reason=no-live-owner")
+        else:
+            for item in failed:
+                lines.append(
+                    f"REHOME-BLOCKED from={session_id} run={item.get('run_id')} reason={item.get('reason')}"
+                )
+        sig = "\n".join(lines) or None
+        if sig != prior_blocked:
+            for line in lines:
+                emit(line)
+        return bool(reply.get("rehomed")) or not failed, sig
+    except Exception:  # noqa: BLE001 -- the tick outlives a re-home failure
+        return False, prior_blocked
 
 
 def _local_read_loss(
@@ -1517,6 +1598,9 @@ def poll_once(
             peer_notes[sid]["gone_at"] = gone_at
         elif isinstance(gone_at, (int, float)) and now_epoch - gone_at < _GONE_TOMBSTONE_TTL_SECONDS:
             peer_notes[sid] = {"gone_reported": True, "gone_at": gone_at}
+        for rehome_key in ("rehome_swept", "rehome_blocked"):
+            if rehome_key in note and sid in peer_notes:
+                peer_notes[sid][rehome_key] = note[rehome_key]
 
     watched_repo = (
         "the box"
@@ -1524,12 +1608,33 @@ def poll_once(
         else os.path.basename(os.path.abspath(str(repo_root))) or str(repo_root)
     )
     live_names = {a.get("name") for a in agents_by_id.values() if a.get("name")}
-    for session_id in gone(prev_parked, cur_parked, held, local_id):
+    rehome_swept: set[str] = set()
+    rehome_blocked: dict[str, str] = {}
+
+    def _sweep(session_id: str, prior: Mapping[str, Any]) -> None:
+        if _box_of(session_id, local_id) != local_id or prior.get("rehome_swept"):
+            return
+        swept, blocked_sig = _rehome_dead_session(
+            repo_root,
+            remote_identity.parse_key(session_id, local_id)[1],
+            group_em_session_id,
+            local_id,
+            emit,
+            prior_blocked=prior.get("rehome_blocked"),
+        )
+        if swept:
+            rehome_swept.add(session_id)
+        elif blocked_sig:
+            rehome_blocked[session_id] = blocked_sig
+
+    gone_now = gone(prev_parked, cur_parked, held, local_id)
+    for session_id in gone_now:
         if session_id in (caller_session_id, group_em_session_id):
             continue
+        prior = (prev_names or {}).get(session_id) or {}
+        _sweep(session_id, prior)
         if _is_transient_worker_peer(session_id, local_id):
             continue
-        prior = (prev_names or {}).get(session_id) or {}
         if session_id in ended_workers or _is_local_worker_key(session_id, local_id, prior):
             continue
         if prior.get("gone_reported"):
@@ -1560,6 +1665,31 @@ def poll_once(
                 last_seen_epoch=last_seen if isinstance(last_seen, (int, float)) else None,
             )
         )
+
+    # A tombstoned sid whose death witness arrived after its GONE tick stays un-swept: re-check only its witness.
+    for session_id, note in (prev_names or {}).items():
+        if (
+            isinstance(note, Mapping)
+            and note.get("gone_reported")
+            and not note.get("rehome_swept")
+            and session_id not in gone_now
+            and session_id not in cur_parked
+            and session_id in peer_notes
+            and session_id not in (caller_session_id, group_em_session_id)
+        ):
+            _sweep(session_id, note)
+
+    for session_id in rehome_swept:
+        peer_notes[session_id] = {
+            **(peer_notes.get(session_id) or {}),
+            "rehome_swept": True,
+        }
+    for session_id, sig in rehome_blocked.items():
+        peer_notes[session_id] = {
+            **((prev_names or {}).get(session_id) or {}),
+            **(peer_notes.get(session_id) or {}),
+            "rehome_blocked": sig,
+        }
 
     declinations: list[dict[str, Any]] = []
     transitioned = transitions(prev_parked, cur_parked)

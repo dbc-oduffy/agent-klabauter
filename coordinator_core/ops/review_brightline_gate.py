@@ -1113,6 +1113,47 @@ def _unfiltered(range_: str) -> int:
     return 0
 
 
+def _range_shas(range_: str, session_id: str) -> List[str]:
+    """Non-merge commits of the resolved range, narrowed to the session's own when `session_id` is set."""
+    grep = _own_session_grep_args(session_id) if session_id else []
+    out, rc = _run_git(["log", "--no-merges", "--pretty=%H", *grep, range_])
+    shas = [ln.strip() for ln in out.splitlines() if ln.strip()] if rc == 0 else []
+    if not shas and session_id:
+        floor = _resolve_session_floor(session_id)
+        if floor is not None:
+            out, rc = _run_git(["log", "--no-merges", "--pretty=%H", *grep, f"{floor}..HEAD"])
+            shas = [ln.strip() for ln in out.splitlines() if ln.strip()] if rc == 0 else []
+    return shas
+
+
+def _provenance_leg(range_: str, session_id: str) -> int:
+    """Refuse (print `VERDICT=refuse`, exit 1) when a derived artifact the range changed does not resolve
+    durably or has no current reproduction receipt. A receipt check only: it never rebuilds
+    (`provenance.verify` does). A repo without `.coordinator/derived-artifacts.json`, or a check that
+    cannot run, allows and says so on stderr (DR-402)."""
+    from pathlib import Path
+
+    from coordinator_core.git.repo_root import show_toplevel
+    from coordinator_core.provenance import gate as provenance_gate
+    from coordinator_core.provenance.contract import CONFIG_FILE
+
+    try:
+        top = show_toplevel()
+        if not top or not (Path(top) / CONFIG_FILE).is_file():
+            return 0
+        outcome = provenance_gate.refusal_for_shas(Path(top), _range_shas(range_, session_id))
+    except Exception as exc:  # noqa: BLE001 -- DR-402: a gate that cannot run allows, and says so.
+        print(f"note: provenance leg could-not-run: {exc}", file=sys.stderr)
+        return 0
+    if outcome.note and not outcome.inert:
+        print(f"note: provenance leg {outcome.note}", file=sys.stderr)
+    if outcome.refusal:
+        print(f"range={range_} basis=provenance VERDICT=refuse")
+        print(f"{_PROG}: refusing -- {outcome.refusal}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def main(argv: List[str]) -> int:
     if argv and argv[0] == "--worktree-base":
         if len(argv) < 2 or not argv[1]:
@@ -1138,9 +1179,10 @@ def main(argv: List[str]) -> int:
     if range_ is None:
         return rc
 
-    if session_id:
-        return _session_scoped(range_, session_id)
-    return _unfiltered(range_)
+    rc = _session_scoped(range_, session_id) if session_id else _unfiltered(range_)
+    if rc != 0:
+        return rc
+    return _provenance_leg(range_, session_id)
 
 
 if __name__ == "__main__":

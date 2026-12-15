@@ -13,6 +13,7 @@ a measurement. Old commits are measurable only near HEAD; earlier growth needs t
 
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import re
@@ -893,19 +894,21 @@ def manifest_arm(manifest: Path) -> dict:
 
 OBJECTIVE_ARMS = ("xs", "s", "m_plus")
 ALL_SHAPE_NAMES = (
-    "bare", "raw_blitz", "split_production", "research_belt",
+    "bare", "raw_blitz", "split_production", "research_belt", "plan_blitz_ready_restage",
     *(f"objective_{a}" for a in OBJECTIVE_ARMS), *(f"objective_{a}_hoisted" for a in OBJECTIVE_ARMS),
 )
 
 
 def all_shape_bytes(plugin_root: Optional[str] = None) -> dict:
-    """Byte size of every ask composition shape, runner cap lifted and hoisting on: {shapes, max_bytes, ceiling, margin}.
+    """Byte size of every ask composition shape, runner cap lifted and hoisting on: {shapes, components, max_bytes, ceiling, margin}.
+
+    `components[shape]` ranks that shape's `_body_components` largest first, as {name, bytes} rows.
 
     Shapes: the bare ask, raw plus a 279KB blitz, the in-run-commit split (production), the bare ask with two
     research-belt providers, and objective legs for `OBJECTIVE_ARMS` via `_reacher_leg_probe.compose_cell`:
     `objective_<arm>` unhoisted, the literal-text shape the composer tests compose, and `objective_<arm>_hoisted`.
-    Every shape except the split composes with no `staged_out` sink, the no-staging worst case; the split reuses
-    `compose_in_run_commit_split` and carries its sink. `margin` is the ceiling less `max_bytes`."""
+    Every shape composes with a `staged_out` sink, as `dispatch.emit` always does; the split reuses
+    `compose_in_run_commit_split` and carries its own. `margin` is the ceiling less `max_bytes`."""
     from coordinator_core.ops.dispatch_emit import ask_compose, prompt_fragments
     from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
     from coordinator_core.ops.dispatch_emit.tests._reacher_leg_probe import compose_cell
@@ -921,7 +924,7 @@ def all_shape_bytes(plugin_root: Optional[str] = None) -> dict:
         kw: dict = {"plan_blitz_text": text} if text else {}
         return ask_compose.compose_ask_script(
             repo_root=str(_REPO_ROOT), prompt="probe ask", sizing_rel=None, run_id="ask-probe-000000",
-            session_id="probe", script_path="scratch/warp/x.mjs", **kw,
+            session_id="probe", script_path="scratch/warp/x.mjs", staged_out={}, **kw,
         )
 
     def _research_belt(p: _Patches) -> str:
@@ -935,26 +938,198 @@ def all_shape_bytes(plugin_root: Optional[str] = None) -> dict:
 
     def _objective(p: _Patches, arm: str, hoisted: bool) -> str:
         p.setattr(prompt_fragments, "HOIST_ENABLED", hoisted)
-        return compose_cell(p, arm, objective=_OBJ)
+        return compose_cell(p, arm, objective=_OBJ, staged_out={})
 
     builders = {
-        "bare": lambda p: _bare(),
-        "raw_blitz": lambda p: _bare(_padded_plan_blitz_text()),
-        "split_production": lambda p: compose_in_run_commit_split("production", plugin_root, p),
-        "research_belt": _research_belt,
-        **{f"objective_{a}": (lambda p, a=a: _objective(p, a, False)) for a in OBJECTIVE_ARMS},
-        **{f"objective_{a}_hoisted": (lambda p, a=a: _objective(p, a, True)) for a in OBJECTIVE_ARMS},
+        "bare": lambda p, cap: _bare(),
+        "raw_blitz": lambda p, cap: _bare(_padded_plan_blitz_text()),
+        "split_production": lambda p, cap: compose_in_run_commit_split("production", plugin_root, p, cap=cap),
+        "research_belt": lambda p, cap: _research_belt(p),
+        "plan_blitz_ready_restage": lambda p, cap: compose_ready_restage(p, cap=cap, staged_out={}),
+        **{f"objective_{a}": (lambda p, cap, a=a: _objective(p, a, False)) for a in OBJECTIVE_ARMS},
+        **{f"objective_{a}_hoisted": (lambda p, cap, a=a: _objective(p, a, True)) for a in OBJECTIVE_ARMS},
     }
+
+    def _ranking(name: str, total: int) -> list[dict]:
+        """`_body_components` of shape `name`, recomposed with the cap one byte under `total` and the refusal captured; [] when no refusal fires."""
+        from coordinator_core.ops.dispatch_emit import compose_size, emit
+
+        seen: list[tuple[str, int]] = []
+        p = _Patches()
+        try:
+            _fixture_stack(p, plugin_root)
+            p.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", total - 1)
+            p.setattr(ask_compose, "_OVERFLOW_STAGE_FLOORS", ())
+            p.setattr(compose_size, "cap_refusal", lambda _t, _c, components: seen.extend(components) or "captured")
+            try:
+                builders[name](p, total - 1)
+            except ask_compose.AskComposeRefused:
+                pass
+        finally:
+            p.undo()
+        return [{"name": n, "bytes": b} for n, b in sorted(dict.fromkeys(seen), key=lambda nb: -nb[1])]
+
     shapes: dict = {}
+    components: dict = {}
     for name in ALL_SHAPE_NAMES:
         p = _Patches()
         try:
             _fixture_stack(p, plugin_root)
-            shapes[name] = _size(builders[name](p))
+            shapes[name] = _size(builders[name](p, 10**9))
         finally:
             p.undo()
+        components[name] = _ranking(name, shapes[name])
     top = max(shapes.values())
-    return {"shapes": shapes, "max_bytes": top, "ceiling": ceiling, "margin": ceiling - top}
+    return {"shapes": shapes, "components": components, "max_bytes": top, "ceiling": ceiling, "margin": ceiling - top}
+
+
+def compose_ready_restage(patches, hoist: bool = True, cap: int = 10**9, staged_out: Optional[dict] = None) -> str:
+    """The plan-blitz ready-restage ask as `test_ask_compose_plan_blitz_ready_restage._script` composes it, runner cap `cap` (default lifted).
+
+    `hoist` False leaves hoisting off, the shape the witness test's conftest composes. `staged_out` is the staging sink (None: no sink)."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit, prompt_fragments
+    from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_plan_blitz_ready_restage import _PLAN, _SIZING, _blitz_fn
+
+    _mask_box_terms(patches)
+    if not hoist:
+        patches.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
+    patches.setattr(prompt_fragments, "HOIST_ENABLED", hoist)
+    patches.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", cap)
+    patches.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    return ask_compose.compose_ask_script(
+        repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
+        wrap_stage=lambda _t: (_blitz_fn({"planPath": _PLAN}), ["Size", "Plan"]), plan_blitz_text="stub",
+        script_path="scratch/warp/x.mjs", in_run_commit=True, staged_out=staged_out, **REVIEW_KW,
+    )
+
+
+_JS_FUNC_RE = re.compile(
+    r"^[ \t]*(?:(?:async[ \t]+)?function[ \t]+(\w+)[ \t]*\(|(?:const|let)[ \t]+(\w+)[ \t]*=[ \t]*(?:async[ \t]*)?\(?[\w, ]*\)?[ \t]*=>[ \t]*\{)",
+    re.M,
+)
+
+
+def repeated_function_bodies(script: str, min_bytes: int = 512) -> list[dict]:
+    """Inline JS function bodies of at least `min_bytes` that occur more than once with the same text (the declared name aside).
+
+    A body runs from its declaration line to its matching close brace, braces inside literals, templates, comments and
+    regexes skipped. Rows are `{bytes, count, names, head}`, largest total (`bytes * count`) first."""
+    from coordinator_core.ops.dispatch_emit.prompt_fragments import _scan
+
+    lits, dead = _scan(script)
+    skip = sorted(lits + dead)
+    starts = [s for s, _ in skip]
+
+    def _in_dead(i: int) -> int:
+        k = bisect.bisect_right(starts, i) - 1
+        return skip[k][1] if k >= 0 and skip[k][0] <= i < skip[k][1] else -1
+
+    groups: dict[str, list[str]] = {}
+    for m in _JS_FUNC_RE.finditer(script):
+        name = m.group(1) or m.group(2)
+        brace = script.find("{", m.end() - 1 if m.group(2) else m.end())
+        if brace < 0 or _in_dead(m.start() + len(m.group(0)) - len(m.group(0).lstrip())) >= 0:
+            continue
+        depth, i = 0, brace
+        while i < len(script):
+            end = _in_dead(i)
+            if end >= 0:
+                i = end
+                continue
+            c = script[i]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            i += 1
+        else:
+            continue
+        text = script[m.start() : i + 1].lstrip()
+        if _size(text) >= min_bytes:
+            groups.setdefault(re.sub(r"\b" + re.escape(name) + r"\b", "@", text, count=1), []).append(name)
+    rows = [
+        {"bytes": _size(k), "count": len(v), "names": sorted(set(v)), "head": k[:100]}
+        for k, v in groups.items() if len(v) > 1
+    ]
+    rows.sort(key=lambda r: (-r["bytes"] * r["count"], r["head"]))
+    return rows
+
+
+def repeated_blocks(script: str, min_bytes: int = 512, top: int = 20) -> list[dict]:
+    """Brace-balanced `{...}` blocks of at least `min_bytes` whose text occurs more than once, with the line each opens on.
+
+    Catches repeated inline function bodies that carry no declared name (arrow callbacks, method literals). A block
+    inside a larger repeated block with the same count is dropped as covered. Rows: `{bytes, count, head}`, by `bytes * count`."""
+
+    from coordinator_core.ops.dispatch_emit.prompt_fragments import _scan
+
+    lits, dead = _scan(script)
+    skip = sorted(lits + dead)
+    starts = [s for s, _ in skip]
+    stack: list[int] = []
+    seen: dict[str, list[int]] = {}
+    i = 0
+    while i < len(script):
+        k = bisect.bisect_right(starts, i) - 1
+        if k >= 0 and skip[k][0] <= i < skip[k][1]:
+            i = skip[k][1]
+            continue
+        c = script[i]
+        if c == "{":
+            stack.append(i)
+        elif c == "}" and stack:
+            s = stack.pop()
+            if i + 1 - s >= min_bytes // 2:
+                text = script[s : i + 1]
+                if _size(text) >= min_bytes:
+                    seen.setdefault(text, []).append(s)
+        i += 1
+    rows = [(t, p) for t, p in seen.items() if len(p) > 1]
+    rows.sort(key=lambda r: -len(r[0]))
+    kept: list[tuple[str, list[int]]] = []
+    for text, pos in rows:
+        if any(text in big and len(pos) == len(bp) for big, bp in kept):
+            continue
+        kept.append((text, pos))
+    out = [
+        {"bytes": _size(t), "count": len(p), "head": script[script.rfind("\n", 0, p[0]) + 1 : p[0]].strip()[-60:] + t[:60]}
+        for t, p in kept
+    ]
+    out.sort(key=lambda r: (-r["bytes"] * r["count"], r["head"]))
+    return out[:top]
+
+
+def ready_restage_table(top: int = 15, hoist: bool = True) -> dict:
+    """Total of the ready-restage shape, its `_body_components` ranking (via a recompose one byte under the total, refusal captured) and `repeated_function_bodies`."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, compose_size
+    from coordinator_core.ops.dispatch_emit.compose_size import ASK_SCRIPT_CEILING_BYTES as ceiling
+
+    p = _Patches()
+    try:
+        script = compose_ready_restage(p, hoist)
+    finally:
+        p.undo()
+    total = _size(script)
+    seen: list[tuple[str, int]] = []
+    p = _Patches()
+    try:
+        p.setattr(ask_compose, "_OVERFLOW_STAGE_FLOORS", ())
+        p.setattr(compose_size, "cap_refusal", lambda _t, _c, components: seen.extend(components) or "captured")
+        try:
+            compose_ready_restage(p, hoist, cap=total - 1)
+        except ask_compose.AskComposeRefused:
+            pass
+    finally:
+        p.undo()
+    return {
+        "hoist": hoist, **_margin_row(total, ceiling), "runner_cap": COMPOSE_ONLY_CAP, "margin_under_cap": COMPOSE_ONLY_CAP - total,
+        "components": [{"name": n, "bytes": b} for n, b in sorted(dict.fromkeys(seen), key=lambda nb: -nb[1])[:top]],
+        "repeated_function_bodies": repeated_function_bodies(script),
+        "repeated_blocks": repeated_blocks(script),
+    }
 
 
 def _flag_value(argv: list[str], flag: str, default: Optional[int] = None) -> int:
@@ -1074,7 +1249,90 @@ def bare_attribution() -> dict:
     }
 
 
+COMPOSE_ONLY_CAP = 524288
+
+
+def _flag_text(argv: list[str], flag: str) -> str:
+    """The value following `flag`; exits with a usage message naming `flag` when it is absent or has no value."""
+    i = argv.index(flag) + 1 if flag in argv else len(argv)
+    if i >= len(argv) or argv[i].startswith("--"):
+        raise SystemExit(f"{flag} requires a value (compose-only writes only under --out, never into state/warp)")
+    return argv[i]
+
+
+def _scope_selection(scope) -> dict:
+    """`{"rows": sorted, "agents": sorted}` of a worker scope or recorded selection; absent keys read as empty."""
+    scope = scope if isinstance(scope, dict) else {}
+    return {key: sorted(str(v) for v in (scope.get(key) or ())) for key in ("rows", "agents")}
+
+
+def recorded_selection(run_dir: Path) -> Optional[dict]:
+    """The rows/agents selection recorded in `run_dir/run-stage.json`, read-only; None when the file records none."""
+    try:
+        stage = json.loads((run_dir / "run-stage.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(stage, dict):
+        return None
+    holder = stage.get("selection") if isinstance(stage.get("selection"), dict) else stage
+    if not any(key in holder for key in ("rows", "agents")):
+        return None
+    return _scope_selection(holder)
+
+
+def compose_only_arm(run_id: str, out: Path, repo_root: Path = _REPO_ROOT) -> dict:
+    """Compose the halted run's resume script under `out` only, verify its staged bodies, and report the byte count.
+
+    `repo_root` is the checkout holding the halted run's record dir. A compose refusal (`_OverCap` included) is
+    reported as `{run_id, over_cap_refusal, under_cap: false, cap}` instead of raising.
+
+    `worker_scope_unchanged` compares the composed worker scope's rows/agents with the selection recorded in the
+    run's own `run-stage.json`; it is None, with `worker_scope_basis` naming why, when the record holds no selection.
+    """
+    from coordinator_core.ops.dispatch_emit import ask_staged_prompts, halt_resume_build
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    from coordinator_core.ops.dispatch_emit.ask_compose import AskComposeRefused
+
+    out = Path(out)
+    repo_root = Path(repo_root)
+    try:
+        result = halt_resume_build.compose_only(repo_root, run_id, out)
+    except AskComposeRefused as exc:
+        return {"run_id": run_id, "over_cap_refusal": str(exc), "under_cap": False, "cap": COMPOSE_ONLY_CAP}
+    try:
+        ask_staged_prompts.verify(out)
+        verified = "ok"
+    except ask_staged_prompts.StagedBodyRefused as exc:
+        verified = f"refused: {exc}"
+    recorded = recorded_selection(record_dir(repo_root, run_id))
+    composed = _scope_selection(result.get("worker_scope"))
+    size = int(result["bytes"])
+    return {
+        "run_id": run_id,
+        "bytes": size,
+        "cap": COMPOSE_ONLY_CAP,
+        "under_cap": size < COMPOSE_ONLY_CAP,
+        "verify": verified,
+        "worker_scope_unchanged": None if recorded is None else recorded == composed,
+        "worker_scope_basis": "run-stage.json" if recorded is not None else "run-stage.json records no rows/agents selection",
+        "worker_scope": composed,
+    }
+
+
 def main(argv: list[str]) -> int:
+    if "--resume-run" in argv or "--compose-only" in argv:
+        if "--compose-only" not in argv:
+            raise SystemExit("--resume-run requires --compose-only")
+        if "--resume-run" not in argv:
+            raise SystemExit("--compose-only requires --resume-run <run-id>")
+        run_id = _flag_text(argv, "--resume-run")
+        repo_root = Path(_flag_text(argv, "--repo-root")) if "--repo-root" in argv else _REPO_ROOT
+        print(json.dumps(compose_only_arm(run_id, Path(_flag_text(argv, "--out")), repo_root)))
+        return 0
+    if "--ready-restage" in argv:
+        print(json.dumps(ready_restage_table(hoist="--no-hoist" not in argv), indent=2))
+        return 0
     if "--bare-attribution" in argv:
         print(json.dumps(bare_attribution()))
         return 0
@@ -1122,4 +1380,6 @@ def main(argv: list[str]) -> int:
 
 
 if __name__ == "__main__":
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
     sys.exit(main(sys.argv[1:]))

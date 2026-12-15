@@ -77,16 +77,16 @@ def classify_cause(
     from coordinator_core.ops.dispatch_emit import staged_stall
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
     from coordinator_core.ops.workflow_fire import run_feed
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     root = Path(root)
     sid = stage.get("session_id")
     checked = []
     if isinstance(sid, str) and sid:
         try:
-            if external_registry.host_gone(sid):
+            if host_session_registry.host_gone(sid):
                 return "session_dead", f"submitter session {sid} has no live host process (host_gone)"
-            if external_registry.terminal_receipt_dead(sid):
+            if host_session_registry.terminal_receipt_dead(sid):
                 return "session_dead", f"submitter session {sid} recorded a terminal exit receipt for a dead process"
         except Exception:  # noqa: BLE001 - a witness that cannot be read is not a witness
             pass

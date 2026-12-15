@@ -9,6 +9,9 @@ from coordinator_core.codex_status import hook
 from coordinator_core.tui_status.fields import PARTIAL_MARK, _columns
 import pytest
 
+# Patch the registry used by the publisher in the clean mirror or shared checkout.
+TITLE_REGISTRY = getattr(hook, "external_registry", None) or hook.host_session_registry
+
 SID = "01a1b63c-040a-76f2-a9b9-929d9a0d0098"
 
 
@@ -39,7 +42,7 @@ def test_metadata_title_write_requires_loaded_namespace_and_preserved_task(tmp_p
     def preserve(sid, title):
         calls.append(("preserve", title))
         return {"session_id": sid, "original_task_title": title}
-    monkeypatch.setattr(hook.external_registry, "preserve_task_title", preserve, raising=False)
+    monkeypatch.setattr(TITLE_REGISTRY, "preserve_task_title", preserve)
     result = hook.apply_title(value(), str(tmp_path))
     title = "actual-route · model not yet observed · unknown · unknown · ~$1.23 · wf idle"
     assert result == {"updated": True, "title": title}
@@ -51,14 +54,14 @@ V4_SID = "345d8052-8f72-4f5b-8b78-308b0a58be24"
 V7_THREAD = "01a2159e-c31d-7c41-9af9-b219f2226404"
 
 
-def _connection(calls, loaded, tmp_path):
+def _connection(calls, loaded, tmp_path, *, name="Original"):
     class Connection:
         def request(self, method, params, deadline):
             calls.append((method, params))
             if method == "thread/loaded/list":
                 return {"data": loaded}
             if method == "thread/read":
-                return {"thread": {"id": params["threadId"], "cwd": str(tmp_path), "name": "Original"}}
+                return {"thread": {"id": params["threadId"], "cwd": str(tmp_path), "name": name}}
             return {}
     return Connection()
 
@@ -66,8 +69,8 @@ def _connection(calls, loaded, tmp_path):
 def _patch_app_server(monkeypatch, connection):
     monkeypatch.setattr(hook.codex_app_server, "_connect", lambda *a, **kw: contextlib.nullcontext(connection))
     monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: ["native"])
-    monkeypatch.setattr(hook.external_registry, "preserve_task_title",
-                        lambda sid, title: {"session_id": sid, "original_task_title": title}, raising=False)
+    monkeypatch.setattr(TITLE_REGISTRY, "preserve_task_title",
+                        lambda sid, title: {"session_id": sid, "original_task_title": title})
 
 
 def test_rollout_thread_id_reads_session_meta_then_filename(tmp_path: Path) -> None:
@@ -84,8 +87,8 @@ def test_v4_session_id_titles_the_thread_its_rollout_carries(tmp_path: Path, mon
     calls = []
     _patch_app_server(monkeypatch, _connection(calls, [V7_THREAD], tmp_path))
     preserved = []
-    monkeypatch.setattr(hook.external_registry, "preserve_task_title",
-                        lambda sid, title: preserved.append(sid) or {"session_id": sid, "original_task_title": title}, raising=False)
+    monkeypatch.setattr(TITLE_REGISTRY, "preserve_task_title",
+                        lambda sid, title: preserved.append(sid) or {"session_id": sid, "original_task_title": title})
     result = hook.apply_title({**value(), "session_id": V4_SID, "thread_id": V7_THREAD}, str(tmp_path))
     assert result["updated"] is True
     assert [c[0] for c in calls] == ["thread/loaded/list", "thread/read", "thread/name/set"]
@@ -154,7 +157,7 @@ def test_other_namespace_never_renames_or_starts_a_thread(tmp_path: Path, monkey
             return {"data": ["some-other-thread"]}
     monkeypatch.setattr(hook.codex_app_server, "_connect", lambda *a, **kw: contextlib.nullcontext(Connection()))
     monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: ["native"])
-    monkeypatch.setattr(hook.external_registry, "preserve_task_title", lambda *a: {}, raising=False)
+    monkeypatch.setattr(TITLE_REGISTRY, "preserve_task_title", lambda *a: {})
     assert hook.apply_title(value(), str(tmp_path))["updated"] is False
     assert calls == ["thread/loaded/list"]
 
@@ -272,6 +275,86 @@ def test_status_title_is_the_render_line_with_model_effort_and_gauge_slots() -> 
     assert hook.status_title({**value, "alias": None}).startswith("gpt-6.2-sol · high · ▰▰▱▱▱ 42% ctx · ")
 
 
+@pytest.mark.parametrize(("alias", "context", "usd", "holder", "task"), [
+    ("agent-klabauter-codex-machine-a-186", 26.56, 22.2259, False, "Original assigned work"),
+    ("player-preview-codex-machine-a-188", 28.47, 3.3332, True,
+     "please pick up the work from player-preview-codex-machine-a-1…"),
+])
+@pytest.mark.parametrize("show_workflow", [False, True])
+def test_stop_publishes_observed_model_effort_and_partial_usage(
+    tmp_path, monkeypatch, alias, context, usd, holder, task, show_workflow,
+):
+    settings = tmp_path / "settings"
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
+    snapshot = {**value(), "alias": alias, "model": "gpt-6.2-sol", "effort": "medium",
+                "context_percent": context, "context_percent_basis": "window", "usd": usd,
+                "priced_events": 1, "backlog_complete": True, "coverage": {"subagents": False},
+                "cache_path": str(tmp_path / "cache.json")}
+    calls = []
+    _patch_app_server(monkeypatch, _connection(calls, [SID], tmp_path, name=task))
+    def preserve(sid, title):
+        calls.append(("preserve", (sid, title)))
+        return {"session_id": sid, "original_task_title": title}
+    monkeypatch.setattr(TITLE_REGISTRY, "preserve_task_title", preserve)
+    monkeypatch.setattr(hook, "snapshot", lambda params: dict(snapshot))
+    monkeypatch.setattr(hook, "is_box_holder", lambda sid: holder)
+    monkeypatch.setattr(hook, "current_workflow", lambda sid: {
+        "run_id": "ask-20261214T011932-123abc", "stage": "C3",
+    })
+    badge = f"{hook.COMPASS} " if holder else ""
+    identity = f"{badge}{alias} · gpt-6.2-sol · medium"
+    observed_context = f"{context:.0f}% win"
+    partial_cost = f"~${usd:.2f}+"
+    workflow = "wf ask-123abc C3"
+    wide = _columns(f"{identity} · {observed_context} · {partial_cost} · {workflow}")
+    monkeypatch.setattr(hook, "NATIVE_TITLE_COLUMNS", wide if show_workflow else wide - 1)
+
+    result = hook.handle({"session_id": SID, "cwd": str(tmp_path)}, "Stop")
+    assert result["updated"] is True
+    title = result["title"]
+    assert calls[-2] == ("preserve", (SID, task))
+    assert calls[-1] == ("thread/name/set", {"threadId": SID, "name": title})
+    assert title.startswith(f"{identity} · ")
+    assert observed_context in title
+    assert partial_cost in title
+    assert (workflow in title) == show_workflow
+    assert _columns(title) <= hook.NATIVE_TITLE_COLUMNS
+    receipt = json.loads((settings / "state" / "codex-status" / f"{SID}.last-refresh.json").read_text())
+    assert (receipt["event"], receipt["updated"], receipt["title"]) == ("Stop", True, title)
+
+    absent = hook.status_title({**snapshot, "context_percent": None, "priced_events": 0})
+    assert "unknown · unknown" in absent and "~$" not in absent
+
+
+@pytest.mark.parametrize("partial", [False, True])
+def test_native_title_keeps_telemetry_when_workflow_label_does_not_fit(monkeypatch, partial):
+    snapshot = {
+        **value(), "alias": "player-preview-codex-machine-a-188", "model": "gpt-6.2-sol",
+        "effort": "medium", "context_percent": 28.47, "context_percent_basis": "window",
+        "usd": 3.3332, "group_em_holder": True, "coverage": {"subagents": not partial},
+        "workflow": {"run_id": "ask-20261214T011932-123abc", "stage": "C3"},
+    }
+    required = f"{hook.COMPASS} player-preview-codex-machine-a-188 · gpt-6.2-sol · medium · 28% win · ~$3.33"
+    if partial:
+        required += "+"
+    with_label = f"{required} · wf ask-123abc C3"
+    monkeypatch.setattr(hook, "NATIVE_TITLE_COLUMNS", _columns(with_label) - 1)
+    assert hook.status_title(snapshot) == required
+
+    monkeypatch.setattr(hook, "NATIVE_TITLE_COLUMNS", _columns(with_label))
+    assert hook.status_title(snapshot) == with_label
+
+
+def test_unpreserved_task_prevents_title_write(tmp_path, monkeypatch):
+    calls = []
+    _patch_app_server(monkeypatch, _connection(calls, [SID], tmp_path))
+    monkeypatch.setattr(TITLE_REGISTRY, "preserve_task_title", lambda sid, title: None)
+    assert hook.apply_title(value(), str(tmp_path)) == {
+        "updated": False, "reason": "original task title was not durably preserved",
+    }
+    assert [method for method, _ in calls] == ["thread/loaded/list", "thread/read"]
+
+
 def test_previously_unpriced_gpt_62_sol_events_reprice_on_the_next_refresh(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.codex_status import model as status_model
@@ -318,8 +401,8 @@ def test_cold_proxy_handshake_is_not_cut_off_at_200ms(tmp_path: Path, monkeypatc
         return contextlib.nullcontext(Connection())
     monkeypatch.setattr(hook.codex_app_server, "_connect", connect)
     monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: ["native"])
-    monkeypatch.setattr(hook.external_registry, "preserve_task_title",
-                        lambda sid, title: {"session_id": sid, "original_task_title": title}, raising=False)
+    monkeypatch.setattr(TITLE_REGISTRY, "preserve_task_title",
+                        lambda sid, title: {"session_id": sid, "original_task_title": title})
     assert hook.apply_title(value(), str(tmp_path))["updated"] is True
 
 
@@ -477,8 +560,8 @@ def test_preserve_never_stores_the_compass_as_the_original_task_title(tmp_path, 
     connection.request = request
     _patch_app_server(monkeypatch, connection)
     stored = []
-    monkeypatch.setattr(hook.external_registry, "preserve_task_title",
-                        lambda sid, title: stored.append(title) or {"session_id": sid, "original_task_title": title}, raising=False)
+    monkeypatch.setattr(TITLE_REGISTRY, "preserve_task_title",
+                        lambda sid, title: stored.append(title) or {"session_id": sid, "original_task_title": title})
     result = hook.apply_title({**value(), "group_em_holder": True}, str(tmp_path))
     assert stored == ["Original assigned work"]
     assert result["updated"] is True and result["title"].startswith(f"{hook.COMPASS} actual-route")
@@ -490,8 +573,8 @@ def _argv_probe(monkeypatch, tmp_path):
     monkeypatch.setattr(hook.codex_app_server, "_connect",
                         lambda argv, **kw: seen.append(list(argv)) or contextlib.nullcontext(_connection([], [SID], tmp_path)))
     monkeypatch.setattr(hook.CodexAdapter, "proxy_argv", lambda self: ["native", "app-server", "proxy"])
-    monkeypatch.setattr(hook.external_registry, "preserve_task_title",
-                        lambda sid, title: {"session_id": sid, "original_task_title": title}, raising=False)
+    monkeypatch.setattr(TITLE_REGISTRY, "preserve_task_title",
+                        lambda sid, title: {"session_id": sid, "original_task_title": title})
     return seen
 
 

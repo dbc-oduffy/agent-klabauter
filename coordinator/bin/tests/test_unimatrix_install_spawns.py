@@ -785,7 +785,7 @@ def test_pair_installs_line_once_over_authorized_link(monkeypatch, tmp_path):
     assert status == "added"
     keys = far / ".ssh" / "authorized_keys"
     assert keys.read_text(encoding="utf-8") == line + "\n" and f"{sys.executable} " in line
-    assert str(far / "fsh" / "unimatrix") in line
+    assert f"{far / 'fsh'}/unimatrix/unimatrix-relay.py" in line
     if sys.platform != "win32":
         assert keys.stat().st_mode & 0o777 == 0o600 and keys.parent.stat().st_mode & 0o777 == 0o700
     assert ui.install_over_link("x", "AAAAPAIRBODY", run=box)[0] == "present"

@@ -278,58 +278,89 @@ def _feed_scan(
             rulings.append(ruling)
 
 
-# path -> ((mtime_ns, size), clearance pairs); in-process only.
-_CLEARS_CACHE: dict[str, tuple[tuple[int, int], frozenset[tuple[str, str]]]] = {}
+# memo path -> ((mtime_ns, size), (text-hash pairs, plan pairs)); in-process only.
+_CLEARS_CACHE: dict[str, tuple[tuple[int, int], tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]]]] = {}
 _SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_NO_CLEARS: tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]] = (frozenset(), frozenset())
 
 
-def _memo_clearances(path: Path, safe_load) -> frozenset[tuple[str, str]]:
+def normalize_plan_path(plan: str) -> str:
+    """A repo-relative plan path in POSIX form with no leading `./`: the key a plan-scoped clearance is stored under."""
+    norm = plan.strip().replace("\\", "/")
+    while norm.startswith("./"):
+        norm = norm[2:]
+    return norm
+
+
+def _memo_clearances(path: Path, safe_load) -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]]:
     raw = _bounded_read(path, _FM_HEAD_BYTES)
     head = raw.decode("utf-8", errors="ignore" if len(raw) >= _FM_HEAD_BYTES else "strict")
     if "clears:" not in head:
-        return frozenset()
+        return _NO_CLEARS
     text = head if len(raw) < _FM_HEAD_BYTES else _bounded_read(path, None).decode("utf-8")
     parts = _split(text)
     fm = safe_load(parts[0]) if parts is not None else None
     entries = fm.get("clears") if isinstance(fm, dict) else None
-    pairs = set()
+    pairs: set[tuple[str, str]] = set()
+    plan_pairs: set[tuple[str, str]] = set()
     for entry in entries if isinstance(entries, list) else ():
         sha, rid = (entry.get("text_sha256"), entry.get("ruling")) if isinstance(entry, dict) else (None, None)
-        if isinstance(sha, str) and _SHA256_RE.fullmatch(sha) and isinstance(rid, str) and rid.strip():
+        if not (isinstance(sha, str) and _SHA256_RE.fullmatch(sha) and isinstance(rid, str) and rid.strip()):
+            continue
+        plan = entry.get("plan")
+        if isinstance(plan, str) and plan.strip():
+            plan_pairs.add((normalize_plan_path(plan), rid.strip()))
+        else:
             pairs.add((sha, rid.strip()))
-    return frozenset(pairs)
+    return frozenset(pairs), frozenset(plan_pairs)
+
+
+def _scan_clearances(worktree_root: Path | str) -> tuple[set[tuple[str, str]], set[tuple[str, str]]]:
+    from coordinator_core.frontmatter.yaml_load import safe_load
+
+    d = Path(worktree_root) / APM_DIR
+    out: set[tuple[str, str]] = set()
+    plan_out: set[tuple[str, str]] = set()
+    if not d.is_dir():
+        return out, plan_out
+    stalls = 0
+    for path, st in _md_entries(d):
+        key, sig = str(path), (st.st_mtime_ns, st.st_size)
+        hit = _CLEARS_CACHE.get(key)
+        if hit is not None and hit[0] == sig:
+            out |= hit[1][0]
+            plan_out |= hit[1][1]
+            continue
+        if stalls >= _MAX_STALLS:
+            break
+        try:
+            found = _memo_clearances(path, safe_load)
+        except _ReadStalled:
+            stalls += 1
+            continue
+        except Exception:  # one unreadable memo never hides the rest
+            continue
+        _CLEARS_CACHE[key] = (sig, found)
+        out |= found[0]
+        plan_out |= found[1]
+    return out, plan_out
 
 
 def line_clearances(worktree_root: Path | str) -> set[tuple[str, str]]:
     """(text sha256, ruling id) pairs the APM recorded as "this exact sentence does not rewrite that ruling".
 
     Read from `state/apm-rulings/*.md` frontmatter `clears: [{text_sha256, ruling}]`; only files whose
-    head holds `clears:` are parsed. An unreadable memo clears nothing and never raises."""
-    from coordinator_core.frontmatter.yaml_load import safe_load
+    head holds `clears:` are parsed. An entry carrying `plan` is plan-scoped (see `plan_clearances`) and
+    is not in this set. An unreadable memo clears nothing and never raises."""
+    return _scan_clearances(worktree_root)[0]
 
-    d = Path(worktree_root) / APM_DIR
-    if not d.is_dir():
-        return set()
-    out: set[tuple[str, str]] = set()
-    stalls = 0
-    for path, st in _md_entries(d):
-        key, sig = str(path), (st.st_mtime_ns, st.st_size)
-        hit = _CLEARS_CACHE.get(key)
-        if hit is not None and hit[0] == sig:
-            out |= hit[1]
-            continue
-        if stalls >= _MAX_STALLS:
-            break
-        try:
-            pairs = _memo_clearances(path, safe_load)
-        except _ReadStalled:
-            stalls += 1
-            continue
-        except Exception:  # one unreadable memo never hides the rest
-            continue
-        _CLEARS_CACHE[key] = (sig, pairs)
-        out |= pairs
-    return out
+
+def plan_clearances(worktree_root: Path | str) -> set[tuple[str, str]]:
+    """(repo-relative plan path, ruling id) pairs the APM recorded as "this plan does not rewrite that ruling".
+
+    Read from `clears:` entries that carry `plan`; the pair covers every later wording of that plan and
+    never another plan. An unreadable memo clears nothing and never raises."""
+    return _scan_clearances(worktree_root)[1]
 
 
 def scan(worktree_root: Path | str) -> tuple[list[Ruling], list[Refusal]]:

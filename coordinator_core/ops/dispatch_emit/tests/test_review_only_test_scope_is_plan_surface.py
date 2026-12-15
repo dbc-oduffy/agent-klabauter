@@ -88,3 +88,33 @@ def test_review_only_no_surface_lists_only_the_committed_range():
 
 def test_bracketed_paths_are_quoted_in_the_pathspec():
     assert "':(literal)a/[id].ts'" in _edited_set_listing(_BASE, ["a/[id].ts"])
+
+
+def _stage_with_declared_target(tmp_path, rows):
+    from coordinator_core.ops.dispatch_emit.tests.test_ask_stage_wave_test_targets import PLAN_REL, _repo
+
+    root = _repo(tmp_path, rows)
+    plan = root / PLAN_REL
+    plan.write_text(
+        plan.read_text(encoding="utf-8") + "\n## Test surface\n\n- `python -m pytest -q tests/test_declared.py`\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+    from coordinator_core.ops.dispatch_emit.ask_stage import stage
+
+    return stage(root, run_id="r1", plan_rel=PLAN_REL)
+
+
+def test_staged_test_targets_union_the_declared_target_with_the_written_test_file(tmp_path):
+    m = _stage_with_declared_target(tmp_path, [("C1", "pkg/tests/test_extra.py", None)])
+
+    assert m.declared_test_targets == ("tests/test_declared.py",)
+    assert "tests/test_declared.py" in m.test_targets
+    assert "pkg/tests/test_extra.py" in m.review_code_paths
+    assert "pkg/tests/test_extra.py" in m.test_targets
+
+
+def test_a_written_non_test_file_is_not_added_to_the_declared_targets(tmp_path):
+    m = _stage_with_declared_target(tmp_path, [("C1", "pkg/a.py", None)])
+
+    assert m.test_targets == ("tests/test_declared.py",)

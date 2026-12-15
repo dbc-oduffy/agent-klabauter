@@ -980,6 +980,7 @@ def parse_initiatives(raw: str) -> tuple[Optional[list[dict[str, Any]]], list[st
 
 SCOPE_L_FLOOR_FILES = 5
 SCOPE_L_FLOOR_LINES = 800
+SCOPE_FILES_FLOOR_MIN_LINES = 410
 
 
 def _validate_scope(name: str, value: Optional[int]) -> None:
@@ -997,10 +998,17 @@ def _apply_scope_floor(
     never lowers; the higher of the files and lines floors wins (both map to L today). Pure over
     its arguments: no I/O, never reads scout_evidence. The thresholds sit between the M rung's
     naked median (410 lines) and the L task's (7 files / 1643 lines, n=3). A mechanically-uniform
-    scope (reason validated by the caller) is breadth, not depth: the count never floors it."""
+    scope (reason validated by the caller) is breadth, not depth: the count never floors it. The
+    files arm fires only when scope_lines is unknown or at least SCOPE_FILES_FLOOR_MIN_LINES: many
+    files with few lines is breadth too."""
     if mechanically_uniform or TSHIRT_WEIGHT[tshirt] >= TSHIRT_WEIGHT["L"]:
         return None
-    if (scope_files is not None and scope_files >= SCOPE_L_FLOOR_FILES) or (
+    files_arm = (
+        scope_files is not None
+        and scope_files >= SCOPE_L_FLOOR_FILES
+        and (scope_lines is None or scope_lines >= SCOPE_FILES_FLOOR_MIN_LINES)
+    )
+    if files_arm or (
         scope_lines is not None and scope_lines >= SCOPE_L_FLOOR_LINES
     ):
         return "L"
@@ -2373,14 +2381,14 @@ def unwired_advisory(sizing_rel: str, statement: str) -> str:
 def verbatim_gate_refusals(root: Path, doc: Any) -> list[str]:
     """Refusals when the sizing's own words relax, rewrite or mis-cite a standing PM verbatim or ruling.
 
-    Gates ``intent`` (unless it is the PM's verbatim), ``premise.evidence``, ``exit_criterion.statement``,
+    Gates ``intent`` (unless it is the PM's verbatim), ``exit_criterion.statement``,
     ``unrelated_turns`` and the reasons on waived or deferred register rows through
     ``rulings.gate.gate_text``: a deferral, a ``not a blocker`` relaxation, a ``K<n>`` re-confirmation
     item, or a cited PM turn or lesson missing on disk. A bare mention of ``engine-size-rule`` is the
     sizing's own record, judged at the plan stamp. A gate that cannot run returns no refusal.
 
-    Each field is gated alone and a refusal names its field (``intent``, ``premise.evidence``,
-    ``exit_criterion.statement``, ``register.unrelated_turns``, ``register_row:<id>``) and each
+    ``premise.evidence`` describes and is never gated. Each field is gated alone and a refusal names its
+    field (``intent``, ``exit_criterion.statement``, ``register.unrelated_turns``, ``register_row:<id>``) and each
     location; ``verbatim_gate_locations`` returns the same hits as dicts.
     """
     return [line for line, _ in _verbatim_gate_hits(root, doc)]
@@ -2398,9 +2406,7 @@ def _verbatim_gate_parts(doc: dict) -> list[tuple[str, str]]:
     parts: list[tuple[str, str]] = []
     if doc.get("intent_source") != "pm-verbatim" and isinstance(doc.get("intent"), str):
         parts.append(("intent", doc["intent"]))
-    premise, criterion = doc.get("premise"), doc.get("exit_criterion")
-    if isinstance(premise, dict) and isinstance(premise.get("evidence"), str):
-        parts.append(("premise.evidence", premise["evidence"]))
+    criterion = doc.get("exit_criterion")
     if isinstance(criterion, dict) and isinstance(criterion.get("statement"), str):
         parts.append(("exit_criterion.statement", criterion["statement"]))
     register = doc.get("requirement_register")

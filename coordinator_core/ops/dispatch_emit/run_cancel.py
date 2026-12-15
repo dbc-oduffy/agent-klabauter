@@ -26,6 +26,8 @@ _PARAMS = (
     Field("reason", "str"),
 )
 
+_CHECK_PARAMS = (Field("run_id", "nonempty_str", required=True),)
+
 _DEFAULT_DETAIL = "cancelled by workflow.cancel; fire the sizing fresh"
 _UNBOUND_DETAIL = (
     "cancelled by workflow.cancel; the run is bound to no sizing, so no refire resumes it"
@@ -47,14 +49,51 @@ def cancelled_refusal(record_dir: Path) -> Optional[str]:
     )
 
 
+def cancelled_stop(root: Path, run_id: str) -> Optional[dict]:
+    """`{"cancelled": True, "run_id", "error": <refusal text>}` when the run's marker is a live cancel, else None.
+
+    A corrupt marker reads as not cancelled (None), so a caller fails open.
+    """
+    try:
+        refusal = cancelled_refusal(Path(root) / RECORD_DIR_ROOT / run_id)
+    except ValueError:
+        return None
+    if refusal is None:
+        return None
+    return {"cancelled": True, "run_id": run_id, "error": refusal}
+
+
+@register_op("workflow.cancelled_check")
+def _cancelled_check_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """JSON-RPC "workflow.cancelled_check": params `run_id` (str, required). Read-only.
+
+    Replies `cancelled_stop(...)` (`{cancelled: true, run_id, error}`) for a live cancel, else
+    `{"cancelled": false, "run_id"}`; an unknown run is not cancelled. `{"error": str}` when repo_root
+    is missing or run_id is not a safe id.
+    """
+    if repo_root is None:
+        return {"error": "workflow.cancelled_check requires repo_root"}
+    refusal = validate_params("workflow.cancelled_check", params, _CHECK_PARAMS, strict=True)
+    if refusal is not None:
+        return refusal
+    run_id = params["run_id"]
+    if not safe_id(run_id):
+        return {"error": f"workflow.cancelled_check: run_id {run_id!r} is not a safe run id"}
+    root = main_worktree_root(Path(repo_root))
+    return cancelled_stop(root, run_id) or {"cancelled": False, "run_id": run_id}
+
+
 @register_op("workflow.cancel")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "workflow.cancel": params `run_id` (str, required), `reason` (str, optional).
 
     Marks the live run cancelled in `state/warp/<run_id>/halted.json` (`halted: "cancelled"`, with a
     `next_action` when the run is bound to a sizing), then drops it from the live-run index and
-    releases its claims. Replies `{ok, run_id, halted, sizing, already_cancelled, stopped, released}`, plus `fire_still_running`
-    (pids) with `released=false` when a verified fire process survives the stop. A run with no record dir, one whose
+    releases its claims. Replies `{ok, run_id, halted, sizing, already_cancelled, stopped, stopped_pids, released}`
+    (`stopped` is true only when a fire process was ended), plus `fire_still_running`
+    (pids) with `released=false` when a verified fire process survives the stop. When no process was stopped and the
+    run's fire is an in-session task, the reply adds `task_id`, `fire_id`, `task_still_running: true` and a
+    `next_action` naming the TaskStop the caller owes; a non-unique fire owner adds its ownership fields. A run with no record dir, one whose
     marker is landed, closed or superseded replies `{"error": str}`. A run bound to no sizing is
     cancelled the same way with `sizing: null` and a marker carrying no refire `next_action`;
     cancelling an already-cancelled run is an ok that changes nothing but the index.
@@ -99,6 +138,22 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     return _release(root, run_id, sizing_rel, already_cancelled=False)
 
 
+def _task_identity(root: Path, run_id: str) -> dict:
+    """Reply fields naming the live in-session task the engine cannot stop, or the non-unique fire ownership."""
+    from coordinator_core.ops.workflow_fire import session_runs
+
+    owner = session_runs.resolve_run_fire(root, run_id)
+    if owner.status != session_runs.UNIQUE:
+        return owner.as_reply()
+    task_id = (owner.record or {}).get("task_id")
+    if not task_id:
+        return {}
+    return {
+        "task_id": task_id, "fire_id": owner.fire_id, "task_still_running": True,
+        "next_action": f"TaskStop task_id={task_id}: the engine cannot stop an in-session workflow script",
+    }
+
+
 def _release(root: Path, run_id: str, sizing_rel: Optional[str], *, already_cancelled: bool) -> dict:
     """Stop the run's live fire(s), then drop the run from the index. The marker is already written, so a
     fire that outlives the stop halts itself at its next agent (`headless.execute`). A surviving verified
@@ -108,8 +163,11 @@ def _release(root: Path, run_id: str, sizing_rel: Optional[str], *, already_canc
     fires = fire_stop.stop_run_fires(root, run_id)
     reply = {
         "ok": True, "run_id": run_id, "halted": CANCELLED, "sizing": sizing_rel,
-        "already_cancelled": already_cancelled, "stopped": fires["stopped"],
+        "already_cancelled": already_cancelled, "stopped": bool(fires["stopped"]),
+        "stopped_pids": fires["stopped"],
     }
+    if not fires["stopped"]:
+        reply.update(_task_identity(root, run_id))
     if fires["survivors"]:
         reply.update(released=False, fire_still_running=fires["survivors"])
         return reply

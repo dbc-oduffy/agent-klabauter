@@ -38,14 +38,36 @@ def _ask(root: Path, **extra) -> dict:
     return ask_gate._handler({"sizing_path": SIZING_REL, "run_id": RUN_ID, **extra}, repo_root=root)
 
 
-def test_a_write_carrying_ask_on_a_diverged_branch_is_still_refused(diverged_root) -> None:
+def _assert_flagged(reply: dict) -> None:
+    assert reply["halt"] is None, reply
+    flag = reply["land_ref"]
+    assert flag["state"] == "diverged"
+    assert (flag["ahead"], flag["behind"]) == (1, 1)
+    assert REFUSAL in flag["verdict"]
+    assert flag["remedy"]
+
+
+def test_a_write_carrying_ask_on_a_diverged_branch_is_flagged_not_refused(diverged_root) -> None:
     root, calls = diverged_root
     _sizing(root, "")
 
+    _assert_flagged(_ask(root, writes=["x.py"]))
+    assert len(calls) == 1
+
+
+def test_a_write_carrying_ask_on_a_behind_branch_is_still_refused(diverged_root, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import upstream_behind
+
+    root, calls = diverged_root
+    _sizing(root, "")
+    monkeypatch.setattr(
+        upstream_behind, "check",
+        lambda r: upstream_behind.Verdict(upstream_behind.BEHIND, 0, 2, "origin/x", "fast-forward failed"),
+    )
+
     halt = _ask(root, writes=["x.py"])["halt"]
     assert halt["kind"] == "refusal"
-    assert REFUSAL in halt["reason"]
-    assert len(calls) == 1
+    assert "fast-forward failed" in halt["reason"]
 
 
 def test_an_ask_flagged_coordination_only_skips_the_land_ref_check_despite_guessed_writes(diverged_root) -> None:
@@ -59,14 +81,15 @@ def test_an_ask_flagged_coordination_only_skips_the_land_ref_check_despite_guess
     assert calls == []
 
 
-def test_readable_sizing_without_writes_skips_the_land_ref_check(diverged_root) -> None:
+def test_readable_sizing_without_writes_carries_the_diverged_flag_not_a_refusal(diverged_root) -> None:
     root, calls = diverged_root
     _sizing(root, "")
 
     reply = _ask(root)
 
-    assert REFUSAL not in str(reply)
-    assert calls == []
+    assert reply["halt"] is None, reply
+    assert reply["land_ref"]["state"] == "diverged"
+    assert len(calls) == 1
 
 
 @pytest.mark.parametrize("route", ["coordination", "peer-handoff", "message"])
@@ -82,13 +105,13 @@ def test_a_sizing_with_a_coordination_delivery_route_skips_the_land_ref_check(di
 
 
 @pytest.mark.parametrize("coordination_only", [False, True])
-def test_a_sizing_with_another_delivery_route_keeps_the_refusal(diverged_root, coordination_only) -> None:
+def test_a_sizing_with_another_delivery_route_carries_the_diverged_flag(diverged_root, coordination_only) -> None:
     root, calls = diverged_root
     _sizing(root, "delivery_route: repo-write\n")
 
-    halt = _ask(root, writes=["x.py"], coordination_only=coordination_only)["halt"]
-    assert halt["kind"] == "refusal"
-    assert REFUSAL in halt["reason"]
+    reply = _ask(root, writes=["x.py"], coordination_only=coordination_only)
+    assert reply["land_ref"]["state"] == "diverged"
+    assert not reply["halt"] or REFUSAL not in reply["halt"].get("reason", "")
     assert len(calls) == 1
 
 

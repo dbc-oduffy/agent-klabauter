@@ -55,14 +55,34 @@ def _doc(evidence: str, statement: str = "the gate refuses a relaxed ruling") ->
     }
 
 
+_DEFERRAL = "Whether the private repo needs a licence is pending a PM ruling?"
+
+
 def test_a_deferral_of_a_standing_ruling_is_refused(repo: Path) -> None:
-    refusals = sa.verbatim_gate_refusals(repo, _doc("Whether the private repo needs a licence is pending a PM ruling?"))
+    refusals = sa.verbatim_gate_refusals(repo, _doc("tests/x.py:3", statement=_DEFERRAL))
     assert len(refusals) == 1
     assert _RULING.id in refusals[0]
+    assert "exit_criterion.statement" in refusals[0]
+
+
+def test_a_deferral_in_intent_or_a_deferred_register_row_is_refused(repo: Path) -> None:
+    doc = _doc("tests/x.py:3")
+    doc["intent"] = _DEFERRAL
+    assert any("intent" in r and _RULING.id in r for r in sa.verbatim_gate_refusals(repo, doc))
+    doc = _doc("tests/x.py:3")
+    doc["requirement_register"] = {"rows": [{"id": "R9", "status": "deferred", "reason": _DEFERRAL}]}
+    assert any("register_row:R9" in r for r in sa.verbatim_gate_refusals(repo, doc))
+
+
+def test_premise_evidence_naming_a_ruling_is_not_gated(repo: Path) -> None:
+    assert sa.verbatim_gate_refusals(repo, _doc(_DEFERRAL)) == []
+    assert sa.verbatim_gate_refusals(repo, _doc("Per state/lessons/2026-99-99-missing.yaml this holds.")) == []
 
 
 def test_a_nonexistent_lesson_citation_is_refused(repo: Path) -> None:
-    refusals = sa.verbatim_gate_refusals(repo, _doc("Per state/lessons/2026-99-99-missing.yaml this holds."))
+    refusals = sa.verbatim_gate_refusals(
+        repo, _doc("tests/x.py:3", statement="Per state/lessons/2026-99-99-missing.yaml this holds.")
+    )
     assert len(refusals) == 1
     assert "missing_lesson" in refusals[0]
 
@@ -80,15 +100,17 @@ def test_a_pm_verbatim_intent_is_not_gated(repo: Path) -> None:
 
 def test_write_back_refuses_and_leaves_the_sizing_unchanged(repo: Path) -> None:
     path = Path(record_homes.record_path(str(repo), "sizings", _NAME))
-    path.write_text(_DRAFT, encoding="utf-8")
+    bad_intent = "Per state/lessons/2026-99-99-missing.yaml this holds."
+    draft = _DRAFT.replace("Ship the thing", bad_intent)
+    path.write_text(draft, encoding="utf-8")
     rel = path.relative_to(repo).as_posix()
-    decision = sa.route(estimate={"tshirt": "M"}, intent="Ship the thing", premise_provenance="read")
+    decision = sa.route(estimate={"tshirt": "M"}, intent=bad_intent, premise_provenance="read")
     with pytest.raises(sa.SizingAssembleError, match="missing_lesson"):
         sa.write_back(
             repo, rel, decision, premise_provenance="read",
-            premise_evidence="Per state/lessons/2026-99-99-missing.yaml this holds.",
+            premise_evidence="tests/x.py:3 shows the gap",
         )
-    assert path.read_text(encoding="utf-8") == _DRAFT
+    assert path.read_text(encoding="utf-8") == draft
 
 
 def test_write_back_records_embedded_pm_turns_in_the_standing_feed(repo: Path, monkeypatch) -> None:

@@ -50,13 +50,35 @@ def _receipt_plan(root: Path, script_path: object) -> str:
     return _norm(plan) if isinstance(plan, str) else ""
 
 
+def _plan_roots(root: Path) -> list[Path]:
+    """`root` first, then the main worktree when `root` is a linked checkout of it: the run's sizing,
+    emit receipt and record dir are minted there, and a linked checkout's tree lacks the untracked
+    ones. `[root]` when `root` is the main worktree or no common dir resolves."""
+    roots = [root]
+    try:
+        from coordinator_core.lifecycle import main_worktree_root
+        from coordinator_core.ops.dispatch_emit.run_token import _common_dir
+
+        common = _common_dir(root)
+        main = main_worktree_root(common) if common is not None else None
+        if main is not None and main.resolve() != root.resolve():
+            roots.append(main)
+    except Exception:  # noqa: BLE001 -- no main worktree to fall back to
+        pass
+    return roots
+
+
 def _record_plan(root: Path, record: dict) -> str:
     """The plan a live run works: its bound sizing's plan, else (a plan re-emit binds no sizing) the
-    plan its emission receipt names."""
+    plan its emission receipt names. Each source is read from `root`, then from the main worktree."""
     from coordinator_core.ops import warp_run_deliverable
 
-    sizing_rel = record.get("sizing_rel") or warp_run_deliverable.record_sizing_rel(root, record["run_id"])
-    return _sizing_plan(root, sizing_rel) or _receipt_plan(root, record.get("script_path"))
+    for base in _plan_roots(root):
+        sizing_rel = record.get("sizing_rel") or warp_run_deliverable.record_sizing_rel(base, record["run_id"])
+        plan = _sizing_plan(base, sizing_rel) or _receipt_plan(base, record.get("script_path"))
+        if plan:
+            return plan
+    return ""
 
 
 def _message_plan(message: str) -> str:
@@ -69,8 +91,9 @@ def _message_plan(message: str) -> str:
 def checkpoint_run_id(root: Path, message: str, session_id: Optional[str]) -> Optional[str]:
     """The run id of the one live run of `session_id` whose sizing's plan is the message's
     `Checkpoint-Plan:`; None when the message names no plan, the session is unknown, or zero or
-    several runs match. A token record that does not name its sizing (the pre-answer marker, or a
-    bind that did not rewrite it) falls back to the sizing its record-dir `run.json` names."""
+    several runs match. A run that halted after minting its token is not live. A token record that does
+    not name its sizing (the pre-answer marker, or a bind that did not rewrite it) falls back to the
+    sizing its record-dir `run.json` names."""
     try:
         if not session_id:
             return None
@@ -89,6 +112,7 @@ def checkpoint_run_id(root: Path, message: str, session_id: Optional[str]) -> Op
             for record in run_token.live_records(root)
             if record.get("session_id") == session_id
             and (not requested or record["run_id"] == requested[0])
+            and not any(run_token._predates_halt(base, record) for base in _plan_roots(root))
             and (own := _record_plan(root, record))
             and checkpoint_plan_matches(plan, own)
         ]

@@ -276,8 +276,8 @@ def role_for_caller(caller_env, session_id) -> str:
     explicit = env.get(ROLE_ENV)
     if explicit and explicit != "em":
         return explicit if isinstance(explicit, str) and explicit in ROLES else "unknown"
-    from coordinator_core.session import external_registry
-    row = external_registry.lookup(session_id) or external_registry.lookup_claude(session_id)
+    from coordinator_core.session import host_session_registry
+    row = host_session_registry.lookup(session_id) or host_session_registry.lookup_claude(session_id)
     if not isinstance(row, dict) or row.get("session_id") != session_id:
         return _harness_em_or_unknown(env, session_id)
     role = row.get("role", "unknown")

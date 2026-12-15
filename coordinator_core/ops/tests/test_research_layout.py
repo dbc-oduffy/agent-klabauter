@@ -75,6 +75,9 @@ def test_topic_for_both_sides():
         ("notes.md", "outputs/notes.md"),
         ("sub/synthesis.md", "outputs/sub/synthesis.md"),
         ("seg\\a.md", "outputs/seg/a.md"),
+        ("outputs/root-tint-evidence.md", "outputs/root-tint-evidence.md"),
+        ("outputs/seg/a.md", "outputs/seg/a.md"),
+        ("outputs", "outputs/outputs"),
     ],
 )
 def test_child_for(rel, child):

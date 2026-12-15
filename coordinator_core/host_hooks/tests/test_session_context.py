@@ -72,8 +72,8 @@ def stub_root(tmp_path):
 
 
 def _row(monkeypatch, role, sid=SID):
-    from coordinator_core.session import external_registry
-    monkeypatch.setattr(external_registry, 'lookup', lambda s, *a: {'session_id': sid, 'role': role})
+    from coordinator_core.session import host_session_registry
+    monkeypatch.setattr(host_session_registry, 'lookup', lambda s, *a: {'session_id': sid, 'role': role})
 
 
 @pytest.mark.parametrize('role', ['worker', 'reviewer', 'workflow-agent'])

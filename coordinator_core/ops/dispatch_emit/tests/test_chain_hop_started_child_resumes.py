@@ -2,21 +2,13 @@
 
 from __future__ import annotations
 
-import json
-import re
-import shutil
-import subprocess
-
 import pytest
 
 pytestmark = pytest.mark.complete
 
-from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
-from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
 from coordinator_core.ops.dispatch_emit.tests.test_launcher_child_m_plus_chains_incident import (
     _CHILD_M_PLUS,
     _REFIRE,
-    _SIZING,
     _drive,
     _good_chain,
 )
@@ -46,36 +38,3 @@ def test_a_launcher_hop_naming_the_run_the_first_hop_started_still_fails_by_name
     out = _drive(_script_started_under_recompose(tmp_path), [_CHILD_M_PLUS, _CHILD_M_PLUS], chains)
     assert out["r"]["status"] == "failed" and _REFIRE in out["r"]["error"]
     assert "ask-r1" in out["r"]["error"] and len(out["calls"]) == 2
-
-
-def _deferred_two_hops(first_started: str, chain_runs: list) -> dict:
-    """Run the deferred script's chain-follow template under node; `chain_runs` are the runs each hop's emit names, and every started chained run hands off again until the last."""
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available")
-    values = des._chain_follow_values("")
-    values["__RUN_SCRIPT_SUFFIX__"] = json.dumps(".workflow.mjs")
-    chain_js = re.sub("|".join(values), lambda m: values[m.group(0)], des._EMIT_RELAY_JS + des._CHAIN_FOLLOW_JS)
-    chain_js = chain_js.replace("function _relayArgvVerdict(", "function _relayArgvVerdictRelay(") + "\nfunction _relayArgvVerdict() { return null; }\n"
-    paths = [{"path": f"scratch/warp/{run}.workflow.mjs", "run_id": run, "fire_args": {}} for run in chain_runs]
-    handoff = {CHAIN_HANDOFF_KEY: {"ask": True, "sizing_path": _SIZING}}
-    code = (
-        "const REPO_ROOT = '/r';\nconst RUN_SCRIPT_SUFFIX = '.workflow.mjs';\n"
-        f"const ASK_RUN_ID = 'ask-r1';\nconst ASK_SCRIPT_PATH = {json.dumps(first_started)};\n"
-        f"const first = {{ ok: true, result: {json.dumps(handoff)} }};\n"
-        f"const PATHS = {json.dumps(paths)};\nconst HANDOFF = {json.dumps(handoff)};\n"
-        "const started = [];\nlet emits = 0;\nconst _normPath = (p) => p;\n"
-        "const _startLoop = async (p) => { started.push(p); return { ok: true, result: started.length < PATHS.length + 1 ? HANDOFF : { done: true } }; };\n"
-        "const agent = async () => PATHS[Math.min(emits++, PATHS.length - 1)];\n"
-        "(async () => {\n" + chain_js + "\n})().then((r) => console.log(JSON.stringify({ r, started })));\n"
-    )
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout)
-
-
-
-
-
-

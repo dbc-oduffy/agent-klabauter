@@ -66,12 +66,12 @@ def test_authority_refused_mint_keeps_its_run_and_fires_later_from_a_verified_em
     from coordinator_core.ops.dispatch_emit import run_token
     from coordinator_core.ops.workflow_fire import authority, headless
     from coordinator_core.ops.workflow_fire.op import _workflow_fire
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     root = repo
     sid = "11111111-2222-3333-4444-555555555555"
     monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "unknown", {}))
-    monkeypatch.setattr(external_registry, "lookup", lambda s: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda s: None)
     started = []
     monkeypatch.setattr(headless, "start", lambda *a, **kw: started.append((a, kw)) or {"fire_id": "later"})
     params = {"ask": "add an offline fixture", "ask_source": "relayed", "caller": "grok-em",
@@ -118,7 +118,7 @@ def _op_fire(script: Path, digest: str, tmp_path: Path, **extra) -> dict:
     from coordinator_core.ops.workflow_fire.op import _fire_authorized
 
     params = {"script_path": str(script), "expected": digest, "executor": "claude", "backend": "claude", **extra}
-    return _fire_authorized(params, tmp_path, SimpleNamespace(role="em"))
+    return _fire_authorized(params, tmp_path, SimpleNamespace(role="em", session_id="s"))
 
 
 def test_op_fire_of_a_failed_resume_script_starts_a_new_claude_fire(target, tmp_path: Path) -> None:

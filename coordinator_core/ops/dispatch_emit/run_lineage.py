@@ -124,8 +124,16 @@ def abandoned_successor_original(root: Path, sizing_rel: str) -> Optional[tuple[
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
     want = str(sizing_rel).replace("\\", "/")
+    stem = PurePosixPath(want).stem
+    tokens = {stem, *sizing_hexes([want])}
     try:
-        names = sorted(p.name for p in (Path(root) / RECORD_DIR_ROOT).iterdir() if p.is_dir() and safe_id(p.name))
+        # trap: reading every run dir's records costs seconds at ~9k runs and starves the submit hook's budget;
+        # a run bound to this sizing is named for its stem or its 6-hex token, the filter run_lineage_ids uses.
+        names = sorted(
+            p.name
+            for p in (Path(root) / RECORD_DIR_ROOT).iterdir()
+            if safe_id(p.name) and any(t in p.name for t in tokens) and p.is_dir()
+        )
         resumable: list[str] = []
         abandoned: list[str] = []
         for name in names:

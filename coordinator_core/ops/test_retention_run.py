@@ -129,6 +129,34 @@ def test_fixture_home_and_apply_false_skip_the_state_run_prune(tmp_path, monkeyp
     assert "state_run_files" not in fixture and "state_run_files" not in dry
 
 
+def test_census_flag_prints_one_json_line_and_runs_no_retention(tmp_path, monkeypatch, capsys):
+    import json
+
+    from coordinator_core.ops import state_run_prune
+
+    monkeypatch.setattr(retention_run, "run_retention", lambda **_k: pytest.fail("ran retention"))
+    seen = []
+    monkeypatch.setattr(
+        state_run_prune, "census",
+        lambda root: seen.append(root) or {"repo_root": str(root), "runs": 1, "untracked_files": 2, "untracked_bytes": 3},
+    )
+
+    assert retention_run.main(["retention_run.py", "--census", str(tmp_path)]) == 0
+    assert retention_run.main(["retention_run.py", "--census"]) == 0
+
+    lines = capsys.readouterr().out.strip().splitlines()
+    assert [json.loads(line)["untracked_files"] for line in lines] == [2, 2]
+    assert seen == [str(tmp_path), retention_run._REPO_ROOT]
+
+
+def test_no_census_flag_runs_one_retention(monkeypatch):
+    seen = []
+    monkeypatch.setattr(retention_run, "run_retention", lambda **k: seen.append(k) or {})
+
+    assert retention_run.main(["retention_run.py", "--force"]) == 0
+    assert seen == [{"force": True}]
+
+
 def test_spawn_if_due_only_spawns_when_due(tmp_path):
     calls = []
 

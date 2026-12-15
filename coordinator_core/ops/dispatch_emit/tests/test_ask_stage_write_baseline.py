@@ -462,6 +462,74 @@ def test_run_base_blobs_persist_each_segment_body(tmp_path: Path, monkeypatch: p
     assert read_object(gitdir, BASE_EXTRA) == ("blob", EXTRA_BYTES)
 
 
+def _refire_with_git_results(tmp_path: Path, base_repo, monkeypatch: pytest.MonkeyPatch, results: list):
+    """Drive `_stage_write_baseline` (refire) with `run_git` returning `results` in order; returns (call count, outcome)."""
+    from types import SimpleNamespace
+
+    (tmp_path / "pkg").mkdir(exist_ok=True)
+    rec = _halt(tmp_path, "inf", {}, BASE)
+    rows = [ManifestRow("C1", "executor", "sonnet", "b.md", ("pkg/extra.py",), 0)]
+    calls: list[int] = []
+    queue = list(results)
+
+    def fake(args, cwd=None, input=None, **_):
+        calls.append(1)
+        kind = queue.pop(0)
+        if kind == "good":
+            tok = input.decode("utf-8").splitlines()[1][:-1].encode()
+            b = BASE.encode()
+            out = b"%s commit %d\n%s\n%s0 missing\n" % (b, len(_COMMIT), _COMMIT, tok)
+            out += b"%s blob %d\n%s\n%s1 missing\n" % (b, len(EXTRA_BYTES), EXTRA_BYTES, tok)
+            return SimpleNamespace(returncode=0, stdout_bytes=out, timed_out=False)
+        if kind == "nosentinel":
+            return SimpleNamespace(returncode=0, stdout_bytes=b"no sentinel\n", timed_out=False)
+        rc, timed_out = kind
+        return SimpleNamespace(returncode=rc, stdout_bytes=b"", timed_out=timed_out)
+
+    monkeypatch.setattr(ask_stage, "_config_forces_git", lambda root: True)
+    monkeypatch.setattr("coordinator_core.git.run.run_git", fake)
+    try:
+        return calls, ask_stage._stage_write_baseline(tmp_path, rows, rec)
+    except Exception as exc:
+        return calls, exc
+
+
+@pytest.mark.parametrize("transient", [(-1, True), (-1, False), (127, False)])
+def test_refire_retries_one_launch_or_timeout_failure_then_succeeds(tmp_path, base_repo, monkeypatch, transient) -> None:
+    calls, got = _refire_with_git_results(tmp_path, base_repo, monkeypatch, [transient, "good"])
+    assert got == {"pkg/extra.py": BASE_EXTRA}
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "failure, cause",
+    [((-1, True), "timed out"), ((-1, False), "timed out"), ((127, False), "could not be launched")],
+)
+def test_refire_two_launch_or_timeout_failures_raise_an_infra_error_not_unreadable(
+    tmp_path, base_repo, monkeypatch, failure, cause
+) -> None:
+    calls, err = _refire_with_git_results(tmp_path, base_repo, monkeypatch, [failure, failure])
+    assert isinstance(err, ask_stage.RefireBaselineInfraError)
+    assert not isinstance(err, ask_stage.RefireBaselineError)
+    assert cause in str(err) and "cannot read paths" not in str(err)
+    assert len(calls) == 2
+
+
+def test_refire_a_real_git_refusal_stays_unreadable_without_retry(tmp_path, base_repo, monkeypatch) -> None:
+    calls, err = _refire_with_git_results(tmp_path, base_repo, monkeypatch, [(128, False)])
+    assert isinstance(err, ask_stage.RefireBaselineError)
+    assert "rc=128" in str(err)
+    assert len(calls) == 1
+
+
+def test_refire_missing_sentinel_is_a_refusal_without_retry(tmp_path, base_repo, monkeypatch) -> None:
+    calls, err = _refire_with_git_results(tmp_path, base_repo, monkeypatch, ["nosentinel"])
+    assert isinstance(err, ask_stage.RefireBaselineError)
+    assert not isinstance(err, ask_stage.RefireBaselineInfraError)
+    assert "cannot read paths" in str(err) and "rc=0" in str(err)
+    assert len(calls) == 1
+
+
 def test_adopts_stranded_flag_is_deterministic() -> None:
     f = ask_stage._adopts_stranded
     assert f({"authorization": {"source": "em-inferred", "rationale": "the stranded 9 files"}})

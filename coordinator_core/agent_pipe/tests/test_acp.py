@@ -49,7 +49,7 @@ def test_drivers_satisfy_the_session_driver_surface_and_grok_argv():
     for name in ("start", "resume", "prompt", "cancel", "close"):
         assert callable(getattr(GrokAcpDriver, name))
     assert GROK_ACP_ARGV == ["grok", "agent", "stdio"]
-    assert GrokAcpDriver()._argv == GROK_ACP_ARGV and "--always-approve" not in GROK_ACP_ARGV
+    assert GrokAcpDriver()._argv == GROK_ACP_ARGV
 
 
 def _spawn_env(monkeypatch, driver_factory):

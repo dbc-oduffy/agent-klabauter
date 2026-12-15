@@ -1,7 +1,9 @@
 """The ask script places an executor row and a falsifier reviewer row through `agent_leg_remote` inside the row's own agent: no placement leg of its own."""
 from __future__ import annotations
 
+import base64
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -32,6 +34,11 @@ def _node_run(body: str) -> list:
     return [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
 
 
+def _argv_of(prefix: str) -> list[str]:
+    token = re.search(r"--argv ([A-Za-z0-9_-]+)", prefix).group(1)
+    return json.loads(base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode("utf-8"))
+
+
 _ROW = "const r = { id: 'C5', brief_path: 'scratch/b.md', model: 'sonnet', writes: ['a.py', 'b dir/c.py'] };\n"
 _PREFIX_OF = "const prefixOf = async (leg, extra) => { let got = null; await _placeLeg(leg, extra, (p) => { got = p; return 'LOCAL'; }); return got; };\n"
 
@@ -44,9 +51,11 @@ def test_the_placer_hands_the_row_agent_a_prefix_and_spawns_no_agent_of_its_own(
     )[0]
     assert out["res"] == "LOCAL" and out["n"] == 0
     cmd = out["prefix"]
-    assert "python -m coordinator_core.ops.agent_leg_remote --leg executor --run-id ask-x-1" in cmd
-    assert '--out "/fixture/repo/state/run/ask-x-1/executor-C5.result.json"' in cmd
-    assert '--prompt-file "scratch/b.md" --model "sonnet" --writes "a.py" "b dir/c.py"' in cmd
+    assert _argv_of(cmd) == [
+        "--leg", "executor", "--run-id", "ask-x-1", "--repo-root", "/fixture/repo",
+        "--out", "/fixture/repo/state/run/ask-x-1/executor-C5.result.json",
+        "--prompt-file", "scratch/b.md", "--model", "sonnet", "--writes", "a.py", "b dir/c.py",
+    ]
 
 
 def test_the_prefix_returns_a_matching_placed_reply_and_otherwise_does_the_brief():
@@ -59,9 +68,19 @@ def test_the_prefix_returns_a_matching_placed_reply_and_otherwise_does_the_brief
 
 
 def test_a_review_leg_names_its_schema_and_takes_no_writes():
-    out = _node_run(_ROW + _PREFIX_OF + "console.log(JSON.stringify({ p: await prefixOf('review', ' --schema-name falsifier_integrity_result') }));")[0]["p"]
-    assert "--leg review" in out and "--writes" not in out
-    assert out.count("--schema-name falsifier_integrity_result") == 1
+    out = _node_run(_ROW + _PREFIX_OF + "console.log(JSON.stringify({ p: await prefixOf('review', ['--schema-name', 'falsifier_integrity_result']) }));")[0]["p"]
+    argv = _argv_of(out)
+    assert argv[:2] == ["--leg", "review"] and "--writes" not in argv
+    assert argv[-2:] == ["--schema-name", "falsifier_integrity_result"]
+
+
+def test_a_row_with_no_brief_path_gets_the_not_placeable_line_and_no_command():
+    out = _node_run(
+        "const r = { id: 'C5', model: 'sonnet', writes: ['a.py'] };\n" + _PREFIX_OF
+        + "console.log(JSON.stringify({ p: await prefixOf('executor', '') }));"
+    )[0]["p"]
+    assert out.startswith("remote placement: not placeable (no brief_path); do the brief below")
+    assert "agent_leg_remote" not in out and "--prompt-file" not in out
 
 
 def test_a_local_call_failure_propagates_unchanged():
@@ -165,8 +184,8 @@ def test_the_composed_ask_defines_the_placer_inside_the_launcher_and_wraps_both_
     assert script.count("const _placeLeg = async (leg, extra, localCall) =>") == 1
     assert script.index("const _launchRow =") < script.index("const _placeLeg =")
     assert "_placeLeg('executor', '', (_p) => agent(_p + _rowPrompt(r)," in script
-    assert "_placeLeg('review', ' --schema-name falsifier_integrity_result', (_p) => agent(_p + " in script
-    assert "agent_leg_remote --leg " in script
+    assert "_placeLeg('review', ['--schema-name', 'falsifier_integrity_result'], (_p) => agent(_p + " in script
+    assert "agent_leg_remote --argv '" in script
 
 
 def test_the_composed_ask_has_no_placement_leg_and_the_executor_label_stays_work(script):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from coordinator_core.benchmarks.drain_fire_land_replay import RUN_ID, TRACKER, _World
+from coordinator_core.benchmarks.drain_fire_land_replay import RUN_ID, TRACKER, World
 from coordinator_core.ops.workflow_fire import headless
 
 
@@ -18,7 +18,7 @@ def _action(op="dispatch.terminal_commit", **params):
 
 
 def test_a_private_engine_fire_sends_land_run_with_the_escrowed_token(tmp_path, monkeypatch):
-    world = _World(tmp_path, monkeypatch, live=True)
+    world = World(tmp_path, monkeypatch, live=True)
     world.fire()
     assert world.land() is None
     operation, params = world.invoked[0]
@@ -26,7 +26,7 @@ def test_a_private_engine_fire_sends_land_run_with_the_escrowed_token(tmp_path, 
 
 
 def test_a_token_the_run_does_not_admit_is_refused_naming_the_run_and_nothing_is_sent(tmp_path, monkeypatch):
-    world = _World(tmp_path, monkeypatch, live=True)
+    world = World(tmp_path, monkeypatch, live=True)
     world.fire()
     with pytest.raises(headless.LandRefused, match=RUN_ID):
         headless._land(_action(run_token="0" * 32), str(world.script), world.root, artifacts=world.art, record=world.record())
@@ -34,7 +34,7 @@ def test_a_token_the_run_does_not_admit_is_refused_naming_the_run_and_nothing_is
 
 
 def test_a_fire_with_no_private_engine_relays_the_action_verbatim(tmp_path, monkeypatch):
-    world = _World(tmp_path, monkeypatch, live=True)
+    world = World(tmp_path, monkeypatch, live=True)
     world.fire()
     record = {k: v for k, v in world.record().items() if k != "private_engine"}
     headless._land(_action(), str(world.script), world.root, artifacts=world.art, record=record)
@@ -43,7 +43,7 @@ def test_a_fire_with_no_private_engine_relays_the_action_verbatim(tmp_path, monk
 
 
 def test_a_staged_only_fire_lands_nothing_and_names_each_write_against_the_baseline(tmp_path, monkeypatch):
-    world = _World(tmp_path, monkeypatch, live=False)
+    world = World(tmp_path, monkeypatch, live=False)
     world.fire()
     with pytest.raises(headless.StagedStop) as stop:
         headless._land(_action(), str(world.script), world.root, artifacts=world.art, record=world.record())
@@ -53,7 +53,7 @@ def test_a_staged_only_fire_lands_nothing_and_names_each_write_against_the_basel
 
 
 def test_the_staged_report_reads_the_baseline_with_one_git_call(tmp_path, monkeypatch):
-    world = _World(tmp_path, monkeypatch, live=False)
+    world = World(tmp_path, monkeypatch, live=False)
     calls = []
     from coordinator_core.git import run as git_run
 

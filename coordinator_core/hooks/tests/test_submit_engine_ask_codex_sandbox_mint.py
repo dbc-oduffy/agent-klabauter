@@ -7,7 +7,6 @@ from __future__ import annotations
 import os
 import tempfile
 import threading
-import time
 
 import pytest
 
@@ -49,10 +48,11 @@ def _token_dir(repo_root):
     return run_token.engine_record_dir(repo_root) / run_token._DIR
 
 
-def _deny_creates(monkeypatch, release: threading.Event) -> None:
+def _deny_creates(monkeypatch, release: threading.Event) -> list:
     """The sandbox refuses a create under the record dir. `mkstemp` models Windows, where it retries that
-    refusal as a name collision (minutes of CPU) instead of raising."""
+    refusal as a name collision (minutes of CPU) instead of raising. Returns the spinning creates entered."""
     real_open, real_mkstemp = os.open, tempfile.mkstemp
+    spun: list = []
 
     def open_(path, *args, **kwargs) -> int:
         if ".mint-probe." in str(path):
@@ -61,20 +61,23 @@ def _deny_creates(monkeypatch, release: threading.Event) -> None:
 
     def spinning_mkstemp(*args, **kwargs):
         if str(kwargs.get("prefix", "")).startswith(".mint."):
+            spun.append(kwargs)
             release.wait(30)
             raise PermissionError(13, DENIED)
         return real_mkstemp(*args, **kwargs)
 
     monkeypatch.setattr(run_token.os, "open", open_)
     monkeypatch.setattr(run_token.tempfile, "mkstemp", spinning_mkstemp)
+    return spun
 
 
 @pytest.mark.deliberate_wall_clock(reason="a regression back to the spinning create burns the hook budget before it fails")
 def test_a_sandbox_denied_record_write_neither_stalls_nor_blocks_the_mint(repo, monkeypatch: pytest.MonkeyPatch, release) -> None:
-    _deny_creates(monkeypatch, release)
-    started = time.monotonic()
+    monkeypatch.setattr(mod, "_DOOR_HOOK_READ_DEADLINE_S", 120.0)  # the emit's cold compose CPU is not what this pins
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "60")
+    spun = _deny_creates(monkeypatch, release)
     reply = _submit(repo)
-    assert time.monotonic() - started < 1.5
+    assert not spun, "the denied create must raise at the probe, never enter the spinning mkstemp"
     assert "refused" not in reply and STALL not in str(reply), reply
     assert reply["run_id"] and reply["script_path"]
     assert not list(_token_dir(repo).glob("ask-*.json"))  # no token record: the run hands its commit back

@@ -235,7 +235,7 @@ def test_quota_only_warm_recovery_needs_driver_release_and_correlated_clearance(
     assert header["recovery_event"] == _event(repo, "dlv-usage-e2e-abc123", witness)
     assert halt_pauses.quota_wait(repo, second_run, second_fire).cause == "quota clearance unverified"
     assert not halt_pauses.paused_runs(repo)["pauses"]
-    assert any(delivered["run_id"] == RUN and "the engine queued a refire" in delivered["reason"]
+    assert any(delivered["run_id"] == RUN and "the engine queued a re-dispatch" in delivered["reason"]
                for delivered in notice.consume_notices(str(repo), SESSION))
     assert spool.claim(str(repo), spool_id)
     minted = spool.mark_minted(str(repo), spool_id)

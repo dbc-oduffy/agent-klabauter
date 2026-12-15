@@ -17,6 +17,8 @@ from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import OP_ASK_STAGE
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import (  # noqa: F401
+    _GATE_SLOT,
+    _ROOT,
     WORKFLOW_FAKE_JS,
     reader_file,
     readers_cfg,
@@ -42,7 +44,13 @@ _DISK = {
 _LANDED = {"committed": True, "sha": "abc1234", "error": None, "refused": None}
 _GATE = {"arm": "m_plus", "halt": None, "baton": None, "tshirt": "M", "route": "spec-dispatch"}
 
-_NODE_PROGRAM = WORKFLOW_FAKE_JS + r"""
+_ABSOLUTE_READER_FAKE_JS = WORKFLOW_FAKE_JS.replace(
+    "if (!p.startsWith('REPO/')) throw new Error('Workflow script file not found: ' + p);",
+    "const q = p.replace(/\\\\/g, '/'); const r = cfg.root.replace(/\\\\/g, '/') + '/';"
+    " if (!q.startsWith(r)) throw new Error('Workflow script file not found: ' + p);",
+).replace("fs.readFileSync(cfg.root + '/' + p.slice(5), 'utf8')", "fs.readFileSync(q, 'utf8')")
+
+_NODE_PROGRAM = _ABSOLUTE_READER_FAKE_JS + r"""
 const src = require('fs').readFileSync(process.env.SRC_FILE, 'utf8').replace(/^export const meta/m, 'const meta');
 const cfg = JSON.parse(process.env.CFG);
 const workflow = makeWorkflow(cfg);
@@ -67,10 +75,18 @@ def _blitz_fn(ready: dict) -> str:
     return f"  async function planBlitz(args) {{\n    return {{ ready: [{json.dumps(ready)}] }};\n  }}"
 
 
+@pytest.fixture(autouse=True)
+def _repo_root(stage_root):
+    """The temp repo root every `_script` composes against: the test's tmp_path with a `.git` dir under it."""
+    (stage_root / ".git").mkdir(exist_ok=True)
+    return stage_root
+
+
 def _script(monkeypatch, ready: dict) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(ask_compose, "compose_time_gate_reply", lambda *a, **k: {_GATE_SLOT: True})
     return compose_ask_script(
-        repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
+        repo_root=str(_ROOT[0]), prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_blitz_fn(ready), ["Size", "Plan"]), plan_blitz_text="stub",
         script_path="scratch/warp/x.mjs", in_run_commit=True, **REVIEW_KW,
     )
@@ -88,6 +104,7 @@ def _run(script: str, *, read=None, tamper=None) -> dict:
     }
     if tamper is not None:
         tamper()
+    script = script.replace(json.dumps({_GATE_SLOT: True}, separators=(",", ":")), json.dumps({**_GATE, "run_id": "run-1"}, separators=(",", ":")))
     proc = subprocess.run(
         [node, "-"], input=_NODE_PROGRAM, capture_output=True, text=True, encoding="utf-8", timeout=60,
         env={**os.environ, "SRC_FILE": payload_file(script), "CFG": json.dumps(cfg)}, **no_console_creationflags(),
@@ -145,10 +162,10 @@ def test_a_ready_entry_carrying_a_verifiable_readyop_reply_composes_no_stage_leg
     assert _past_stage(out), out["result"]["halted_by"]
 
 
-def test_a_readyop_reply_with_neither_a_handle_nor_a_refusal_halts_as_not_whole_without_a_leg(monkeypatch):
+def test_a_readyop_reply_with_neither_a_handle_nor_a_refusal_rereads_once_then_halts_as_not_whole(monkeypatch):
     trimmed = {"rows": [{"id": "C1", "wave": 0, "deps": []}]}
-    out = _run(_script(monkeypatch, {"planPath": _PLAN, "readyOpReply": trimmed}))
-    assert "blitz-stage-read" not in _labels(out) and out["workflowCalls"] == []
+    out = _run(_script(monkeypatch, {"planPath": _PLAN, "readyOpReply": trimmed}), read={"stage_reply": None})
+    assert _labels(out).count("blitz-stage-read") == 1 and out["workflowCalls"] == []
     assert out["result"]["halted_by"]["reason"] == "stage manifest relay is not whole: manifest_handle"
 
 
@@ -205,17 +222,18 @@ def test_a_not_whole_staged_manifest_halts_naming_the_field(monkeypatch):
 
 
 def test_the_leg_composes_only_in_the_plan_blitz_arm_behind_the_readyop_did_not_run_predicate(monkeypatch):
-    script = _script(monkeypatch, {"planPath": _PLAN})
-    # Two arms share the label: the readyOp-miss read and the stage-recover re-ask; only the first is `_blitzStageRead`.
-    assert script.count("label: 'blitz-stage-read'") == 2
-    assert script.count("const _blitzStageRead") == 1
-    assert script.count("_stageRecover = async") == 1
-    read_at = script.index("const _blitzStageRead")
-    assert read_at < script.index("_stageRecovered = true;", read_at) < script.index("await _adoptStageReply(_r.stage_reply)", read_at)
-    assert script.count("await _blitzStageRead()") == 2
+    script = "".join(_script(monkeypatch, {"planPath": _PLAN}).split())
+    # Whitespace is stripped from both sides: the composed script may be emitted compacted.
+    # Arms share the label: every stage-read agent call carries it; only one is `_blitzStageRead`.
+    assert script.count("{label:'blitz-stage-read'") >= 2
+    assert script.count("const_blitzStageRead") == 1
+    assert script.count("await_blitzStageRead()") >= 2
+    assert script.count("_stageRecover=async") + script.count("_stageRecover=") >= 1
+    read_at = script.index("const_blitzStageRead")
+    assert read_at < script.index("_stageRecovered=true;", read_at) < script.index("await_adoptStageReply(_r.stage_reply)", read_at)
     for entry in ("_ready", "_reready"):
-        assert f"if ({entry}.readyOpReply != null) {{ _relayGap = 'manifest_handle'; }}" in script
-        assert (
-            f"else if ({entry}.readyOpError == null || /did not run/.test(String({entry}.readyOpError)))"
-        ) in script
-    assert script.index("const _blitzStageRead") < script.index("await _blitzStageRead()")
+        reread = f"elseif({entry}.readyOpReply!=null){{const_pd=_diskHalt;await_blitzStageRead();"
+        assert reread in script
+        assert "_relayGap='manifest_handle'" in script[script.index(reread):][:400]
+        assert f"elseif({entry}.readyOpError==null||/didnotrun/.test(String({entry}.readyOpError)))" in script
+    assert script.index("const_blitzStageRead") < script.index("await_blitzStageRead()")

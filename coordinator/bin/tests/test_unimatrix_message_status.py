@@ -263,3 +263,37 @@ def test_lookup_reads_a_stranded_muse_custody_as_not_handed_not_unknown(home):
     _custody(home, "stranded")
     got = ms.lookup(MUSE_MID, home)
     assert (got["state"], got["route"]) == ("not_handed", "muse")
+
+
+SENT_MID = "68a7c802-af9d-47b7-9543-c1a2f663dc5a"
+
+
+def _router_log(home, lines):
+    path = ms.router_log_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(line + "\n" for line in lines), encoding="utf-8")
+
+
+def test_a_message_with_a_router_sent_record_reports_sent_not_unknown(home):
+    _router_log(home, [f"19:28:31 SENT local-peer -> 8c {SENT_MID}"])
+    got = ms.lookup(SENT_MID, home)
+    assert (got["state"], got["route"]) == ("handed", "router-log")
+    assert "SENT" in got["evidence"]
+    assert got["detail"]["to"] == "8c"
+    words = ms.describe(got)
+    assert "unknown" not in words and "8c" in words
+
+
+def test_a_router_sent_record_for_another_id_or_a_malformed_line_stays_unknown(home):
+    _router_log(home, [
+        "19:28:31 SENT local-peer -> 8c 00000000-0000-0000-0000-000000000000",
+        f"19:28:32 SENT local-peer {SENT_MID}",
+        f"19:28:33 POST-FAILED local-peer -> 8c {SENT_MID}",
+    ])
+    assert ms.lookup(SENT_MID, home)["state"] == "unknown"
+
+
+def test_a_seen_receipt_outranks_a_router_sent_record(home):
+    _router_log(home, [f"19:28:31 SENT local-peer -> 8c {SENT_MID}"])
+    observed_state.write_seen(SENT_MID, "claude", "s1", home)
+    assert ms.lookup(SENT_MID, home)["state"] == "seen"

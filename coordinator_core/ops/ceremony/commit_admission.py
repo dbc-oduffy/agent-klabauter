@@ -203,6 +203,49 @@ def publish_allowlist_drift_refusal(root: Path, assembled: Mapping[str, object])
     )
 
 
+def worktree_assembled(
+    root: Path, paths: Iterable[str], deleted: Iterable[str] = ()
+) -> Dict[str, object]:
+    """An ``assembled`` map for a commit that has not hashed its blobs yet: each worktree path is
+    stored as a loose blob so the in-process readers can resolve it; a deleted path maps to None.
+    Returns an empty map when the repo carries no derived-artifact config (nothing to judge)."""
+    from coordinator_core.git.git_objects import write_object
+    from coordinator_core.provenance.contract import CONFIG_FILE
+
+    root = Path(root)
+    if not (root / CONFIG_FILE).is_file():
+        return {}
+    common = resolve_git_common_dir(root)
+    out: Dict[str, object] = {}
+    for rel in paths:
+        rel = rel.replace("\\", "/")
+        f = root / rel
+        if f.is_file():
+            out[rel] = (0o100644, write_object(common, b"blob", f.read_bytes()))
+    for rel in deleted:
+        out[rel.replace("\\", "/")] = None
+    return out
+
+
+def derived_artifact_admission_refusal(root: Path, assembled: Mapping[str, object]) -> Optional[str]:
+    """Refusal text when a staged derived artifact's inputs are not durable, its receipt is missing
+    or stale, or a roster or input change breaks a consumes edge; None to admit. Spawn-free; a repo
+    without ``.coordinator/derived-artifacts.json`` and any plumbing failure admit (DR-402)."""
+    try:
+        from coordinator_core.provenance.edges import consumes_edge_findings
+        from coordinator_core.provenance.resolve import derived_artifact_refusal
+
+        parts: List[str] = []
+        refusal = derived_artifact_refusal(Path(root), assembled)
+        if refusal:
+            parts.append(refusal)
+        parts.extend(consumes_edge_findings(Path(root), assembled))
+    except Exception as exc:  # noqa: BLE001 -- DR-402: a guard that cannot run allows, and says so.
+        _LOG.warning("derived-artifact admission did not run: %s", exc)
+        return None
+    return "derived-artifact: " + "\n".join(parts) if parts else None
+
+
 _SKILLS_PREFIX = "coordinator/skills/"
 _SW_BASELINE = "coordinator/tests/baselines/skill-weight-budget.json"
 _SW_ADMISSION = "coordinator/hooks/scripts/_skill_weight_admission.py"

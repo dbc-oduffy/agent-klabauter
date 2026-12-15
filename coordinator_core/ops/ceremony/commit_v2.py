@@ -107,8 +107,10 @@ from coordinator_core.ops.ceremony.commit_gates import (
     reparse_advisory_gate,
 )
 from coordinator_core.ops.ceremony.commit_admission import (
+    derived_artifact_admission_refusal,
     publish_allowlist_drift_refusal,
     skill_weight_check_worktree,
+    worktree_assembled,
 )
 from coordinator_core.ops.ceremony import governed_by
 from coordinator_core.ops.ceremony.commit_source import post_commit_reader
@@ -120,6 +122,7 @@ from coordinator_core.session import scope as session_scope
 from coordinator_core.session import touch_record
 from coordinator_core import dispatch_abandon
 from coordinator_core.warm import dispatch_fence
+from coordinator_core.ops.dispatch_emit import land_intent
 from coordinator_core.ops.ceremony.commit_v2_phases import PhaseLedger
 from coordinator_core.telemetry import spawn_counter
 
@@ -528,6 +531,16 @@ def state_blob_gate(
     return GateOutcome(passed=not found, skipped=False, diagnostics=found)
 
 
+def _gate_row(name: str, passed: bool, mark: tuple) -> dict:
+    """One gate-check report row: verdict, process ms and spawns since `mark` (process_time, spawn_count)."""
+    return {
+        "gate": name,
+        "passed": bool(passed),
+        "process_ms": round((time.process_time() - mark[0]) * 1000.0, 3),
+        "spawns": spawn_counter.spawn_count() - mark[1],
+    }
+
+
 def _pre_commit_gates(
     worktree_root: Path,
     paths: list,
@@ -540,6 +553,7 @@ def _pre_commit_gates(
     fast_worktree_read: bool = False,
     supplied_blobs: Sequence[str] = (),
     grandfathered: Optional[list] = None,
+    report: Optional[list] = None,
 ) -> Optional[str]:
     """Run the gates `run_commit_pipeline` ran before landing, returning a
     refusal string or None. TWO of its four, and the omissions are the point.
@@ -643,10 +657,13 @@ def _pre_commit_gates(
 
     # `declared_deletion_gate` takes the declaration the other gates do not, so it runs outside the
     # `(name, gate)` loop, explicitly and BEFORE `commit_paths`: a refusal after the commit is none.
+    mark = (time.process_time(), spawn_counter.spawn_count())
     deletion_outcome = declared_deletion_gate(
         worktree_root, gate_paths, deleted_paths,
         known_present={p.replace("\\", "/") for p in known_present} if known_present else None,
     )
+    if report is not None:
+        report.append(_gate_row("declared_deletion_gate", deletion_outcome.passed, mark))
     if not deletion_outcome.passed:
         return "declared_deletion_gate: " + "; ".join(deletion_outcome.diagnostics[:5])
 
@@ -698,7 +715,10 @@ def _pre_commit_gates(
             read_source=read_source,
         )),
     ):
+        mark = (time.process_time(), spawn_counter.spawn_count())
         outcome = gate(worktree_root, gate_paths)
+        if report is not None:
+            report.append(_gate_row(name, outcome.passed, mark))
         # A failing gate's diagnostics go to its refusal, never to advisories.
         if name in ("reparse_advisory_gate", "landed_names_gate") and advisories is not None and (
             name == "reparse_advisory_gate" or outcome.passed
@@ -998,7 +1018,8 @@ _KNOWN_PARAMS = frozenset(
         "prefer_staged", "prefer_deliberate_stage", "allow_empty", "finish_merge", "session_id",
         "one_commit", "declared_reverts", "expected_blobs", "expected_content_sha256", "supplied_blobs",
         "skip_missing", "gone_tracked_as_deleted", "on_main_reason", "force_ignored",
-        "drop_ignored", "ignored_untracked", "full_reply", "run_id", "blobs_from", *_RETIRED_CARRY_PARAMS,
+        "drop_ignored", "ignored_untracked", "full_reply", "run_id", "blobs_from", "gate_check",
+        *_RETIRED_CARRY_PARAMS,
     }
 )
 
@@ -1111,6 +1132,18 @@ def _half_expectations(
     return {k: v for k, v in expected.items() if k in own}
 
 
+def _withheld_reasons(withheld: list, reasons: dict, site: str) -> dict:
+    """`{posix path: reason}` for every path in `withheld`. A path with no recorded reason reads
+    `unrecorded: <site>`, naming the emitter; only paths in `withheld` are keyed."""
+    recorded = {str(p).replace("\\", "/"): r for p, r in reasons.items()}
+    out: dict = {}
+    for p in withheld:
+        norm = str(p).replace("\\", "/")
+        why = recorded.get(norm)
+        out[norm] = why if isinstance(why, str) and why.strip() else f"unrecorded: {site}"
+    return out
+
+
 def _name_withheld(error: dict, withheld: list, reasons: dict) -> dict:
     """`error` naming each checkpoint-withheld path and why, when the landing found nothing to commit.
 
@@ -1119,13 +1152,70 @@ def _name_withheld(error: dict, withheld: list, reasons: dict) -> dict:
     """
     if not (withheld and error.get("nothing_to_commit")):
         return error
-    named = "; ".join(f"{p}: {reasons.get(p, 'withheld')}" for p in withheld)
+    full = _withheld_reasons(withheld, reasons, "_name_withheld")
+    named = "; ".join(f"{p}: {full[p.replace(chr(92), '/')]}" for p in withheld)
     return {
         **error,
         "error": f"{error.get('error', '')} Withheld from this checkpoint, still differing from HEAD: {named}",
         "checkpoint_withheld_paths": withheld,
-        "checkpoint_withheld_reasons": reasons,
+        "checkpoint_withheld_reasons": full,
     }
+
+
+def _journal_intent(worktree_root: Path, params: dict, message: str) -> None:
+    """Write the keyed `safe_commit` land record once per op, carrying the op's params as the
+    exact re-run and the message's `Attempt-Id:` trailer as the attribution key. A no-op for an
+    unkeyed (cold) call, and for a call nested under another kind's record (a halted-record or
+    landing commit), whose record this op never replaces."""
+    held = land_intent._held
+    if held is not None and held[2].get("kind") != land_intent.KIND_SAFE_COMMIT:
+        return
+    land_intent.record(
+        worktree_root,
+        params,
+        kind=land_intent.KIND_SAFE_COMMIT,
+        retry_params=dict(params),
+        attempt_id=land_intent.parse_attempt_id(message),
+    )
+
+
+def _holds_safe_commit_record() -> bool:
+    """True when the record this process holds is a `safe_commit` one, so marking it is this op's to do."""
+    held = land_intent._held
+    return held is not None and held[2].get("kind") == land_intent.KIND_SAFE_COMMIT
+
+
+def _journal_committed(sha: Optional[str]) -> None:
+    """Mark the held `safe_commit` record "committed"; a no-op for a cold call or another kind's record."""
+    if _holds_safe_commit_record():
+        land_intent.mark(land_intent.PHASE_COMMITTED, sha)
+
+
+def _journal_committing(
+    worktree_root: Path, paths: list, removed: list, expectations: dict, *, mixed: bool,
+) -> None:
+    """Mark the record "committing" with base = HEAD now and the value each landed path must hold.
+    Reads HEAD only when a `safe_commit` record is held, so a cold call adds no work and a call
+    nested under another kind's record leaves that record as its owner wrote it."""
+    if not _holds_safe_commit_record():
+        return
+    supplied = {**expectations.get("expected_blobs", {}), **expectations.get("supplied_blobs", {})}
+    digests = expectations.get("expected_content_sha256", {})
+    wanted: dict = {}
+    for path in paths:
+        norm = path.replace("\\", "/")
+        if supplied.get(norm):
+            wanted[norm] = {"blob": supplied[norm]}
+        elif digests.get(norm):
+            wanted[norm] = {"sha256": digests[norm]}
+    # A subset can match a peer's commit. The record has one blob map for the whole op.
+    if mixed or len(wanted) != len(paths):
+        wanted = {}
+    else:
+        wanted.update({path.replace("\\", "/"): None for path in removed})
+    land_intent.mark(
+        land_intent.PHASE_COMMITTING, base=head_sha(worktree_root, fresh=True), expected_blobs=wanted
+    )
 
 
 def _land(
@@ -1323,7 +1413,42 @@ class _Parsed(NamedTuple):
     supplied_ignored: Optional[list]
 
 
-def _parse_params(params: dict, repo_root: Optional[Path]):
+def _rederive_unlandable(
+    repo_root: Path, run_id: str, paths: list, recorded: dict, unlandable: list,
+) -> tuple:
+    """`({path: blob sha}, {path: reason})` for each of `paths` (a record's `unlandable` paths) whose own
+    image the run's journal, baseline or base-diff names against the live tree now; the image is stored as a
+    blob. A path with no nameable image is absent from the first map and carries the derive reason in the
+    second. In-process, no spawn; never raises."""
+    if not paths:
+        return {}, {}
+    from coordinator_core.git.git_objects import write_object
+    from coordinator_core.ops.dispatch_emit import kept_work, own_delta_live
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    root = main_worktree_root(repo_root)
+    blobs: dict = {}
+    why: dict = {}
+    try:
+        declared = {*recorded, *unlandable, *kept_work.kept_fingerprints(record_dir(root, run_id))}
+        for path in paths:
+            key = own_delta_live._norm(path)
+            # Base-diff cannot tell an unclaimed peer hunk from the run's own, so it runs after the journal and baseline rules.
+            delta = own_delta_live.derive_own_delta(root, run_id, [path]).get(key)
+            if delta is None or delta.image is None:
+                delta = own_delta_live.derive_own_delta(root, run_id, [path], declared=declared).get(key)
+            if delta is not None and delta.image is not None:
+                blobs[path] = write_object(repo_root, b"blob", delta.image)
+            else:
+                why[path] = (delta.reason if delta is not None else "") or "no own image is nameable"
+    except Exception as exc:  # noqa: BLE001 -- an unreadable record or tree names no image
+        for path in paths:
+            if path not in blobs:
+                why[path] = f"own image unavailable: {type(exc).__name__}: {exc}"
+    return blobs, why
+
+
+def _parse_params(params: dict, repo_root: Optional[Path]) -> "_Parsed | dict":
     """Validate `params` of "ceremony.commit_v2": a `_Parsed`, or the structured-error dict.
 
     Mutating, sync handler contract.
@@ -1443,6 +1568,9 @@ def _parse_params(params: dict, repo_root: Optional[Path]):
     `withheld-own-delta.json` records, with no worktree read. `paths` absent commits every recorded
     path; `paths` present must each be recorded, else {"refused": "blobs-from-path-unrecorded"}. A run
     with no readable record refuses "blobs-from-record-missing". An explicit `supplied_blobs` entry wins.
+    blobs_from "measured-rev-overlay" -- the same, from the run's `measured-rev.json` (a peer_hunks path
+    takes the overlay tree's blob); `paths` is required, each must be recorded, and nothing is
+    rederived.
 
     Keying scope: common_dir -- repo_root arg is the .git common dir; the
     caller's worktree is main_worktree_root(repo_root).
@@ -1547,26 +1675,65 @@ def _parse_params(params: dict, repo_root: Optional[Path]):
     blobs_from = params.get("blobs_from")
     if blobs_from is not None:
         run_id = params.get("run_id")
-        if blobs_from != "withheld-own-delta" or not isinstance(run_id, str) or not run_id:
+        if blobs_from not in ("withheld-own-delta", "measured-rev-overlay") or not isinstance(run_id, str) or not run_id:
             return _error(
-                "params.blobs_from must be \"withheld-own-delta\" and needs params.run_id (a run id string)"
+                "params.blobs_from must be \"withheld-own-delta\" or \"measured-rev-overlay\""
+                " and needs params.run_id (a run id string)"
             )
-        from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta
+        if blobs_from == "measured-rev-overlay":
+            from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_overlay_blobs
+
+            if not raw_paths:
+                return _error(
+                    "params.blobs_from \"measured-rev-overlay\" needs params.paths: the measured record"
+                    " can span more than the reviewed set"
+                )
+            try:
+                recorded = recorded_overlay_blobs(main_worktree_root(repo_root), run_id)
+            except Exception:  # noqa: BLE001 -- an unreadable record is none
+                recorded = {}
+            if not recorded:
+                return _error(
+                    f"params.blobs_from: run {run_id} has no readable measured-rev.json record",
+                    refused="blobs-from-record-missing",
+                )
+            wanted = [p.rstrip("\r").replace("\\", "/") for p in raw_paths]
+            absent = sorted(p for p in wanted if p not in recorded)
+            if absent:
+                return _error(
+                    f"params.blobs_from: run {run_id} records no overlay blob for {', '.join(absent)}",
+                    refused="blobs-from-path-unrecorded",
+                )
+            raw_paths = list(wanted)
+            for p in wanted:
+                expectations["supplied_blobs"].setdefault(p, recorded[p])
+    if blobs_from == "withheld-own-delta":
+        from coordinator_core.ops.dispatch_emit.hunk_provenance import recorded_own_delta, recorded_unlandable
 
         try:
             recorded = recorded_own_delta(main_worktree_root(repo_root), run_id)
+            unlandable = recorded_unlandable(main_worktree_root(repo_root), run_id)
         except Exception:  # noqa: BLE001 -- an unreadable record is none
-            recorded = {}
-        if not recorded:
+            recorded, unlandable = {}, []
+        if not recorded and not unlandable:
             return _error(
                 f"params.blobs_from: run {run_id} has no readable withheld-own-delta.json record",
                 refused="blobs-from-record-missing",
             )
-        wanted = [p.rstrip("\r").replace("\\", "/") for p in raw_paths] or sorted(recorded)
+        explicit = [p.rstrip("\r").replace("\\", "/") for p in raw_paths]
+        wanted = explicit or [*sorted(recorded), *(p for p in unlandable if p not in recorded)]
+        rederived, why = _rederive_unlandable(
+            repo_root, run_id, [p for p in wanted if p not in recorded and p in unlandable], recorded, unlandable,
+        )
+        recorded = {**recorded, **rederived}
+        if not explicit:
+            wanted = [p for p in wanted if p in recorded]
         absent = sorted(p for p in wanted if p not in recorded)
         if absent:
+            named = "; ".join(f"{p}: {why[p]}" for p in absent if p in why)
             return _error(
-                f"params.blobs_from: run {run_id} records no own-delta blob for {', '.join(absent)}",
+                f"params.blobs_from: run {run_id} records no own-delta blob for {', '.join(absent)}"
+                + (f" ({named})" if named else ""),
                 refused="blobs-from-path-unrecorded",
             )
         raw_paths = list(wanted)
@@ -1666,6 +1833,10 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
     if main_refusal is not None:
         return _error(main_refusal)
 
+    gate_check = params.get("gate_check") is True
+    if not gate_check:
+        _journal_intent(worktree_root, params, message)
+
     reclassified: list = []
     skipped_missing: list = []
     dropped_ignored: list = []
@@ -1757,8 +1928,12 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
 
         with ledger.phase("checkpoint_own_hunks"):
             checkpoint_run = checkpoint_hunks.checkpoint_run_id(worktree_root, message, own_sid)
+            from coordinator_core.ops.dispatch_emit import checkpoint_candidate
+
+            vouched = checkpoint_candidate.vouched_paths()
             own_blobs, checkpoint_withheld = checkpoint_hunks.checkpoint_own_blobs(
-                worktree_root, checkpoint_run, raw_paths, message, checkpoint_reasons
+                worktree_root, checkpoint_run, [p for p in raw_paths if p.replace("\\", "/") not in vouched],
+                message, checkpoint_reasons,
             )
             own_blobs, reduced = checkpoint_hunks.withhold_head_equal(
                 worktree_root, own_blobs, checkpoint_reasons
@@ -1781,6 +1956,8 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
                 for p, why in early.items():
                     checkpoint_reasons.setdefault(p.replace("\\", "/"), f"test exercises withheld code: {why}")
     # Gates run BEFORE the commit lands -- they are refusals, and a refusal after the fact is not one.
+    gate_report: list = []
+    gate_mark = (time.process_time(), spawn_counter.spawn_count())
     with ledger.phase("pre_commit_gates"):
         read_source = post_commit_reader(
             worktree_root,
@@ -1800,7 +1977,20 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             fast_worktree_read=True,
             supplied_blobs=list(expectations["supplied_blobs"]),
             grandfathered=grandfathered_state_blobs,
+            report=gate_report if gate_check else None,
         )
+    if gate_check:
+        # Read-only: nothing below this point (index, objects, ref, ledger) runs.
+        return {
+            "gate_check": True,
+            "committed": False,
+            "sha": None,
+            "passed": gate_refusal is None,
+            "refusal": gate_refusal,
+            "gates": gate_report,
+            "process_ms": round((time.process_time() - gate_mark[0]) * 1000.0, 3),
+            "spawns": spawn_counter.spawn_count() - gate_mark[1],
+        }
     if gate_refusal is not None:
         return _error(gate_refusal)
     if reparse_advisories:
@@ -1848,6 +2038,14 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
     if allowlist_drift is not None:
         return _error(allowlist_drift)
 
+    with ledger.phase("derived_artifact"):
+        derived_artifact = derived_artifact_admission_refusal(
+            worktree_root,
+            worktree_assembled(worktree_root, [*raw_paths, *raw_untracked], raw_deleted),
+        )
+    if derived_artifact is not None:
+        return _error(f"commit_v2: refused -- {derived_artifact}")
+
     # A wave checkpoint lands the run's own hunks only and never removes a symbol an outside caller uses.
     if is_checkpoint:
         with ledger.phase("checkpoint_refusal"):
@@ -1884,6 +2082,7 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
                 new_paths = [
                     p for p in raw_paths
                     if p.replace("\\", "/") not in in_head and (worktree_root / p).is_file()
+                    and p.replace("\\", "/") not in vouched
                 ]
                 foreign_new: dict = {}
                 if new_paths:
@@ -1942,15 +2141,15 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             checkpoint_withheld = sorted({*checkpoint_withheld, *_lost})
             for p in _lost:
                 checkpoint_reasons.setdefault(p, "dropped from the checkpoint commit set without a recorded reason")
-        for p in checkpoint_withheld:
-            checkpoint_reasons.setdefault(p.replace("\\", "/"), "withheld: no reason recorded")
+        checkpoint_reasons.update(_withheld_reasons(checkpoint_withheld, checkpoint_reasons, "commit_v2.checkpoint_withheld"))
         if not (raw_paths or raw_deleted or raw_untracked):
+            _full = _withheld_reasons(checkpoint_withheld, checkpoint_reasons, "commit_v2.checkpoint_all_withheld")
             return _error(
                 "every checkpoint path holds hunks outside this run or the run is unresolved, nothing to commit: "
-                + "; ".join(f"{p}: {checkpoint_reasons.get(p, 'withheld')}" for p in checkpoint_withheld),
+                + "; ".join(f"{p}: {_full[p.replace(chr(92), '/')]}" for p in checkpoint_withheld),
                 nothing_to_commit=True,
                 checkpoint_withheld_paths=checkpoint_withheld,
-                checkpoint_withheld_reasons=checkpoint_reasons,
+                checkpoint_withheld_reasons=_full,
             )
         from coordinator_core.ops.dispatch_emit.checkpoint_stamp import (
             checkpoint_message_naming_carried_rows,
@@ -1985,12 +2184,13 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
                 if _new_lines:
                     message = f"{message.rstrip(chr(10))}\n" + "\n".join(_new_lines) + "\n"
                 if not (raw_paths or raw_deleted or raw_untracked):
+                    _full0 = _withheld_reasons(checkpoint_withheld, checkpoint_reasons, "commit_v2.zero_row_checkpoint")
                     return _error(
                         "a 0-row checkpoint lands no product code, nothing to commit: "
-                        + "; ".join(f"{p}: {checkpoint_reasons.get(p, 'withheld')}" for p in checkpoint_withheld),
+                        + "; ".join(f"{p}: {_full0[p.replace(chr(92), '/')]}" for p in checkpoint_withheld),
                         nothing_to_commit=True,
                         checkpoint_withheld_paths=checkpoint_withheld,
-                        checkpoint_withheld_reasons=checkpoint_reasons,
+                        checkpoint_withheld_reasons=_full0,
                     )
         with ledger.phase("checkpoint_symbols"):
             symbol_refusal = _checkpoint_symbol_refusal(
@@ -2051,8 +2251,16 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
     index_stale_warnings: list = []
     index_stale_paths: list = []
     last_error: Optional[dict] = None
+    all_half_paths = [p for h in halves for p in h[0]]
     for half_index, (h_paths, h_deleted, h_untracked, h_message) in enumerate(halves):
         is_process = mixed and half_index == 1
+        half_expectations = {
+            name: _half_expectations(exp, h_paths, half_index, mixed, all_half_paths)
+            for name, exp in expectations.items()
+        }
+        _journal_committing(
+            worktree_root, h_paths, [*h_deleted, *h_untracked], half_expectations, mixed=mixed,
+        )
         with ledger.phase("land.process" if is_process else "land.product"):
             landing = _land(
                 worktree_root,
@@ -2071,22 +2279,19 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
                     [p for p in raw_declared_reverts if (p in proc_set) == is_process]
                     if mixed else raw_declared_reverts
                 ),
-                **{
-                    name: _half_expectations(exp, h_paths, half_index, mixed, [
-                        p for h in halves for p in h[0]
-                    ])
-                    for name, exp in expectations.items()
-                },
+                **half_expectations,
             )
         h_all = list(h_paths) + list(h_deleted) + list(h_untracked)
         if landing.error is None:
             assert landing.outcome is not None
+            _journal_committed(landing.outcome.sha)
             landed_halves.append((h_all, h_message, landing.outcome, landing.outcome.sha, is_process))
             if landing.stale_warning is not None:
                 index_stale_warnings.append(landing.stale_warning)
                 index_stale_paths.extend(landing.stale_paths)
         elif mixed and landing.predecessor is not None:
             # A retry of a mixed call whose half already landed: report it as landed.
+            _journal_committed(landing.predecessor)
             landed_halves.append((h_all, h_message, None, landing.predecessor, is_process))
         elif mixed and landing.error.get("nothing_to_commit"):
             last_error = landing.error
@@ -2259,9 +2464,9 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
         result["checkpoint_stamp"] = checkpoint_stamp
     if checkpoint_withheld:
         result["checkpoint_withheld_paths"] = checkpoint_withheld
-        result["checkpoint_withheld_reasons"] = {
-            p.replace("\\", "/"): r for p, r in checkpoint_reasons.items()
-        }
+        result["checkpoint_withheld_reasons"] = _withheld_reasons(
+            checkpoint_withheld, checkpoint_reasons, "commit_v2.landed_reply"
+        )
     if process_sha is not None:
         result["process_sha"] = process_sha
         result["split_reason"] = (

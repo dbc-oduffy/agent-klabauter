@@ -359,12 +359,12 @@ def _build_many_sid_claims(sink: Path) -> None:
 def test_registry_stats_are_bounded_by_distinct_sids_not_claims(tmp_path, monkeypatch):
     """The guard's touched-file read stats the host-session registry once per
     distinct session id per search dir, however many claims those sessions hold."""
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     registry_dirs = [tmp_path / f"registry-{n}" for n in range(_REGISTRY_DIRS)]
     for folder in registry_dirs:
         folder.mkdir()
-    monkeypatch.setattr(external_registry, "_search_dirs", lambda directory=None: list(registry_dirs))
+    monkeypatch.setattr(host_session_registry, "_search_dirs", lambda directory=None: list(registry_dirs))
 
     sink = tmp_path / "many" / "sess-reader" / "touch-record.jsonl"
     _build_many_sid_claims(sink)
@@ -396,9 +396,9 @@ def test_many_live_claims_read_is_under_the_bar(tmp_path):
 
     def write_driver(path: Path, read: bool) -> None:
         body = (
-            "from coordinator_core.session import touch_record, external_registry\n"
+            "from coordinator_core.session import touch_record, host_session_registry\n"
             "from pathlib import Path\n"
-            f"external_registry._search_dirs = lambda directory=None: "
+            f"host_session_registry._search_dirs = lambda directory=None: "
             f"[Path({str(registry_root)!r})]\n"
         )
         if read:

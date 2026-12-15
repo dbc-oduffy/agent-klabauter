@@ -104,7 +104,7 @@ def _populate_unrelated(registry: Path, count: int) -> None:
 def _fixture_world(base: Path, sid: str, unrelated: int) -> Iterator[tuple[Path, Path]]:
     """A scratch repo whose fire registry, status directory and native registration are the fixture's."""
     from coordinator_core.ops.workflow_fire import fire
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     from coordinator_core.tui_status import session_status
 
     repo = base / "repo"
@@ -115,7 +115,7 @@ def _fixture_world(base: Path, sid: str, unrelated: int) -> Iterator[tuple[Path,
            "address_version": 1, "cwd": str(repo), "pid": os.getpid(), "start_epoch": 1}
     with contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.object(fire, "_registry_dir", lambda *a: registry))
-        stack.enter_context(mock.patch.object(external_registry, "lookup", lambda s: dict(row) if s == sid else None))
+        stack.enter_context(mock.patch.object(host_session_registry, "lookup", lambda s: dict(row) if s == sid else None))
         stack.enter_context(mock.patch.object(session_status, "settings_home", lambda: base / "settings"))
         yield repo, registry
 

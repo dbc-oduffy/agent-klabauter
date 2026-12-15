@@ -71,6 +71,7 @@ def test_invoke_only_relay_allows_name_grok_bash_on_windows(home, tmp_path, monk
     monkeypatch.setattr(workflow, "os", _FakeOs("nt"))
     nt = _grok_allows(workflow._family_argv("grok", tmp_path, agent_type))
     assert nt == [workflow._RELAY_ALLOW, "Bash(coordinator-invoke.exe:*)"]
+    assert "bypassPermissions" in workflow._family_argv("grok", tmp_path, agent_type)
     assert not any(rule.startswith(("PowerShell(", "Execute(")) for rule in nt)
     monkeypatch.setattr(workflow, "os", _FakeOs("posix"))
     launcher = (home / "bin" / "coordinator-invoke").as_posix()

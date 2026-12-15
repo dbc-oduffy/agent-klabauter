@@ -4,7 +4,8 @@ Fired detached from the SessionStart async dispatcher and from the memory govern
 (`spawn_if_due`), also runnable as `python retention_run.py [--force]`. One run applies, in
 order: the transcript retention rule (`cruft_sweep`, live sessions exempt), the regenerable
 cache caps (`cache_caps`), the Temp/claude per-session prune (`prune_claude_temp`), then the
-aged uncommitted `state/warp` run prune (`state_run_prune`).
+aged uncommitted `state/warp` run prune (`state_run_prune`). `--census [repo_root]` prints
+that tree's untracked run-artifact count and bytes as one JSON line and runs nothing else.
 
 A stamp file in the Claude home debounces real runs; the stamp is written only when the run
 finished, so a failed run retries. A lock file keeps two runs from overlapping. Unresolved
@@ -169,9 +170,21 @@ def spawn_if_due(
 
 
 def main(argv: "list[str]") -> int:
-    run_retention(force="--force" in argv[1:])
+    """`--census [repo_root]` prints the untracked `state/warp` census as one JSON line; otherwise one retention run."""
+    args = argv[1:]
+    if "--census" in args:
+        import json
+
+        from coordinator_core.ops import state_run_prune
+
+        rest = [a for a in args[args.index("--census") + 1:] if not a.startswith("--")]
+        print(json.dumps(state_run_prune.census(rest[0] if rest else _REPO_ROOT)))
+        return 0
+    run_retention(force="--force" in args)
     return 0
 
 
 if __name__ == "__main__":
+    if str(_REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(_REPO_ROOT))
     sys.exit(main(sys.argv))

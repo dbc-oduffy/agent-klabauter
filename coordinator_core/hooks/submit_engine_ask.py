@@ -282,35 +282,11 @@ def _resume_run_id(tool_input: Mapping[str, Any]) -> Optional[str]:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
-_NAMED_RUN_PREFIXES = ("warp-", "ask-")
-
-
 def _named_halt_sizing(root: Path, named_id: str) -> tuple[Optional[str], Optional[str]]:
-    """(sizing_rel, refusal) for an ask-form submit naming `named_id`: the sizing its halt marker records,
-    read once, else a refusal naming the id. A non-prefixed or unsafe id reads no marker. A `resumed` marker
-    passes: the resume route re-halts it when its resumer is dead. Never rebinds the marker."""
-    from coordinator_core.ops._path_guard import safe_id
+    """`halted_run.named_halt_sizing` with each disk read deadline-bound by `_bounded_call`."""
     from coordinator_core.ops.dispatch_emit import halted_run
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-    from coordinator_core.ops.dispatch_emit.halt_resume_record import STALLED
 
-    if not named_id.startswith(_NAMED_RUN_PREFIXES) or not safe_id(named_id):
-        return None, f"resume_run_id {named_id} is not a warp or ask run id. Next: drop it, or name the halted run."
-    try:
-        rd = record_dir(root, named_id)
-        marker = _bounded_call(("named-halt", str(root), named_id), lambda: halted_run.read_strict_run(rd))
-    except halted_run.UnreadableHaltRecord:
-        return None, f"Run {named_id} has an unreadable halt marker. Next: resume it with its `sizing`."
-    except (OSError, ValueError):
-        return None, f"Run {named_id} has no readable record. Next: drop resume_run_id, or name the halted run."
-    if marker is STALLED:
-        return None, f"The halt-marker read of run {named_id} outran its budget. Next: submit again."
-    if not isinstance(marker, dict) or marker.get("status") not in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED):
-        return None, f"Run {named_id} is not halted. Next: drop resume_run_id, or name the halted run."
-    sizing_rel = marker.get("sizing_rel")
-    if not isinstance(sizing_rel, str) or not sizing_rel.strip():
-        return None, f"Run {named_id} records no sizing. Next: resume it with its `sizing`."
-    return sizing_rel.strip(), None
+    return halted_run.named_halt_sizing(root, named_id, _bounded_call)
 
 
 def _held_gate(root: Path, run_id: str, tool_input: Mapping[str, Any], session_id: Optional[str]) -> Optional[dict]:
@@ -922,6 +898,21 @@ def _wait_ms(deadline_ms: Optional[float]) -> float:
     cap = _READ_DEADLINE_MS if deadline_ms is None else deadline_ms
     budget = _budget()
     return cap if budget is None else min(cap, budget[0])
+
+
+def _rearm_refire_read_budget() -> None:
+    """Restore the read cell to `_READ_DEADLINE_MS` before a refire resolves its halted run, while the call is
+    inside half its emit share. Trap: the spine and overlap pre-reads share the one 300ms cell and spent it
+    (cold: spine 178ms + overlap's halted lookup 132ms), so every refire of that sizing refused "outran its
+    budget" before its own lookup ran."""
+    import time
+
+    budget, call = _budget(), _CALL.get()
+    if budget is None or call is None:
+        return
+    if time.monotonic() - call["t0"] > _caller_budget_s() * _EMIT_BUDGET_SHARE * 0.5:
+        return
+    budget[0] = max(budget[0], _READ_DEADLINE_MS)
 
 
 def _budget() -> Optional[list]:
@@ -3974,6 +3965,8 @@ def _wall_note(root: Path, run_id: str) -> str:
 #: Params every refire carries; any other key is the call's own (stop_after, brief, chatty, writes,
 #: cross-repo approval) and the halt-time script cannot honour it, so such a call goes through the launcher.
 _RESUME_NEUTRAL_PARAMS = frozenset({"session_id", "ask", "sizing_path", "reserved_run_id", "headless_runner"})
+#: Params of a named ask-form resume that reach the run through its record (`_persist_em_context`), not its composed script.
+_NAMED_NEUTRAL_PARAMS = frozenset({"ask_brief", "em_context_digest", "ask_source", "resume_in_place"})
 
 
 def _stored_refusal(record: dict) -> Optional[str]:
@@ -4131,16 +4124,32 @@ def _run_script_holds_reader(root: Path, run_id: str) -> bool:
         return False
 
 
-def _record_refire(rd: Path, script, kind: str, composed_by: Optional[str]) -> None:
-    """Best-effort per-refire launch record in the run dir; a failed write never blocks the refire."""
+def _record_refire(rd: Path, script, kind: str, composed_by: Optional[str], tool_use_id: Optional[str] = None) -> None:
+    """Best-effort per-refire launch record in the run dir, stamped with the call's `tool_use_id` so a refusal can
+    find it; a failed write never blocks the refire. The record is parked, not logged: `refire-launches.jsonl`
+    gains its line only when the fire binds (`stamp_run_fire` promotes it)."""
     import time
 
     from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
 
     try:
-        hrr.write_refire_record(rd, script, kind, composed_by, time.time())
+        hrr.stage_refire_record(rd, script, kind, composed_by, time.time(), tool_use_id if isinstance(tool_use_id, str) else None)
     except OSError:
         pass
+
+
+def _roll_back_refused_refire(root: Path, run_ids: Sequence[Any], tool_use_id: Optional[str]) -> None:
+    """Undo the `resumed` flip this call made to each of `run_ids` before its emit was refused in-process: the halt
+    reads `halted` again and the refire line is stamped refused, so the owner's next refire is not answered
+    'already working'. Best-effort: a run a live fire holds, or an unreadable record, is left as it is."""
+    from coordinator_core.ops.dispatch_emit import halted_run as hr
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    for name in dict.fromkeys(i for i in run_ids if isinstance(i, str) and i):
+        try:
+            hr.rollback_refused_refire(record_dir(root, name), root, tool_use_id if isinstance(tool_use_id, str) else None)
+        except (OSError, ValueError):
+            pass
 
 
 def _bind_launcher_id(root: Path, run_id: str, launcher_id: str) -> None:
@@ -4230,7 +4239,7 @@ def _resume_route(
     A stored script whose fingerprint matches is the emit result. A missing, stale or stalled
     record spawns the detached recompose and answers a one-child launcher envelope. A halted-run
     lookup that finds nothing is (None, None): the plain emit follows. One that stalls takes the run id
-    from the halt-time hint (`hrr.read_hint`); with no hint the submission is refused to be submitted again."""
+    from the halt-time hint (`hrr.read_hint`); with no hint the refire is handed to the ask spool."""
     import time
 
     from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
@@ -4253,6 +4262,7 @@ def _resume_route(
         found = run_lineage.abandoned_successor_original(root, sizing_rel)
         if found is not None:
             lineage_original, lineage_successors = found
+    _rearm_refire_read_budget()
     try:
         halted_id = _bounded_call(
             ("halted", str(root), sizing_rel),
@@ -4280,9 +4290,24 @@ def _resume_route(
             except (OSError, ValueError):
                 halted_id = None
         if halted_id is None:
-            if named_ask_form:
-                return _refuse(f"The halted-run lookup for {named_id} outran its budget. Next: submit again."), None
-            return _refuse(f"The halted-run lookup of {sizing_rel} outran its budget. Next: submit again."), None
+            cause = "halted-run lookup outran its budget"
+            state, spooled = _write_leg(
+                "ask spool", lambda: _refire_fallback_spool(root, payload, "halted-lookup-stalled", cause),
+                join_s=_ENVELOPE_GRACE_S,
+            )
+            if state == "done" and spooled is not None:
+                return spooled, None
+            subject = named_id if named_ask_form else sizing_rel
+            if state == "detached":
+                return _refuse(
+                    f"The halted-run lookup of {subject} outran its budget and the spool write stalled, so whether "
+                    "the ask was spooled is unknown. Check the pending ask spool before re-submitting: "
+                    "a second submit may start a second run."
+                ), None
+            return _refuse(
+                f"The halted-run lookup of {subject} outran its budget and nothing was spooled. "
+                "Check the pending ask spool before re-submitting: a second submit may start a second run."
+            ), None
     if halted_id is None and reserved_run_id is not None:
         # A lookup-index miss must not hand a chained sizing to its parent's stale script: the
         # `warp-<stem>-*` listing (one scandir, no index) still names a halt the index lacks.
@@ -4345,6 +4370,7 @@ def _resume_route(
         ), None
     from coordinator_core.ops.dispatch_emit import resume_gate
 
+    cancelled_fresh = False
     try:
         gate_input = payload.get("tool_input") or {}
         gate_args = gate_input.get("args")
@@ -4375,6 +4401,7 @@ def _resume_route(
             # cancelled run is still `halted`, so it falls through to the supersede below.
             params["fresh"] = True
             return None, None
+        cancelled_fresh = exc.reason == resume_gate.REFUSE_CANCELLED
     prior_engine = ran_under_engine(rd)
     current_engine = hrr.engine_sha()
     tool_input = payload.get("tool_input") or {}
@@ -4410,6 +4437,11 @@ def _resume_route(
             if retired is not None:
                 retired.append(halted_id)
             return None, None
+        if cancelled_fresh:
+            # trap: resuming the cancelled target here re-hits the gate's cancelled refusal, whose remedy is
+            # this same `fresh`, so the advised route looped (2026-12-14, example-game-repo 54faed). The emit mints past it.
+            params["fresh"] = True
+            return None, None
     _note_resume(halted_id)
     filed_under = [i for i in (reserved_run_id, ask_parent_id) if isinstance(i, str) and i != halted_id]
     if filed_under:
@@ -4433,7 +4465,16 @@ def _resume_route(
             current = None
         if isinstance(current, dict) and hrr.matches(record, current):
             stored = record
-    call_specific = any(k not in _RESUME_NEUTRAL_PARAMS for k in params)
+    neutral = _RESUME_NEUTRAL_PARAMS | _NAMED_NEUTRAL_PARAMS if named_ask_form else _RESUME_NEUTRAL_PARAMS
+    if named_ask_form and params.get("stop_after") == "plan":
+        from coordinator_core.ops.dispatch_emit.ask_contract import stop_after_plan_live
+
+        try:
+            if stop_after_plan_live(rd):  # the run already parks at plan: the call restates its marker
+                neutral = neutral | {"stop_after"}
+        except (OSError, ValueError):
+            pass
+    call_specific = any(k not in neutral for k in params)
     script_rel = stored.get("composed_script_rel") if stored else None
     refusal = _stored_refusal(stored) if stored else None
     from coordinator_core.ops.dispatch_emit.halt_resume_build import STALL_REASON_PREFIX
@@ -4470,7 +4511,7 @@ def _resume_route(
                     f"Instead: `coordinator-invoke dispatch.resume_paused '{{\"run_id\":\"{halted_id}\"}}'`, "
                     "then fire its script_path with Workflow({scriptPath: script_path, args: fire_args}), fire_args passed whole.",
                 ), None
-            _record_refire(rd, script, "stored", (stored.get("fingerprint") or {}).get("engine_sha"))
+            _record_refire(rd, script, "stored", (stored.get("fingerprint") or {}).get("engine_sha"), payload.get("tool_use_id"))
             _mint_resume_parent(root, halted_id)
             return None, {"path": str(script), "run_id": halted_id, "wall_note": _wall_note(root, halted_id), **fire}
         script_missing = refusal is None and on_disk is False
@@ -4507,7 +4548,7 @@ def _resume_route(
         if mark_resumed(rd) and retired is not None:
             retired.append(halted_id)
         return None, None
-    _record_refire(rd, script, "launcher", None)
+    _record_refire(rd, script, "launcher", None, payload.get("tool_use_id"))
     _mint_resume_parent(root, halted_id)
     from coordinator_core import warp_live
 
@@ -4649,7 +4690,52 @@ def evaluate(
     finally:
         _BUDGET_VAR.reset(budget_token)
     if is_submission(payload):
+        envelope = _echo_named_receipt(payload, envelope)
         return _durable_refusal(payload, envelope, tail_deadline)
+    return envelope
+
+
+def _echo_named_receipt(payload: Mapping[str, Any], envelope: dict) -> dict:
+    """`envelope` with the named-run receipt fields (`resumed_from`, `run_id`, `stop_after`, `sizing_rel`) on
+    its `hookSpecificOutput` and one line of its context, when it is an allow for a submit naming
+    `args.resume_run_id`; any other envelope is returned as it came.
+
+    `resumed_from` is the named run, `run_id` the run the submit started (the named run or its resumed
+    successor), `stop_after` the call's own value else `plan` when the named run's stop-after marker is live,
+    `sizing_rel` the sizing the named marker records. One marker read; a failed read leaves the envelope as it was."""
+    hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
+    named_id = _resume_run_id(payload.get("tool_input") or {})
+    if named_id is None or not isinstance(hso, dict) or hso.get("permissionDecision") != "allow":
+        return envelope
+    started = hso.get(SUCCESSOR_RUN_KEY)
+    if not isinstance(started, str) or not started:
+        return envelope
+    try:
+        from coordinator_core.ops._path_guard import safe_id
+        from coordinator_core.ops.dispatch_emit import halted_run
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        if not safe_id(named_id):
+            return envelope
+        args = (payload.get("tool_input") or {}).get("args")
+        repo_arg = args.get("repo") if isinstance(args, dict) and isinstance(args.get("repo"), str) else None
+        root = _repo_root(repo_arg, dict(payload))
+        if root is None:
+            return envelope
+        rd = record_dir(root, named_id)
+        marker = halted_run.read_strict_run(rd)
+        call_stop = args.get("stop_after") if isinstance(args, dict) else None
+        stop_after = halted_run.named_effective_stop_after(rd, call_stop)
+    except (OSError, ValueError, ImportError):
+        return envelope
+    sizing_rel = marker.get("sizing_rel") if isinstance(marker, dict) else None
+    hso["resumed_from"] = named_id
+    hso["run_id"] = started
+    hso["stop_after"] = stop_after
+    hso["sizing_rel"] = sizing_rel if isinstance(sizing_rel, str) else None
+    line = f"Receipt: resumed_from={named_id} run_id={started} stop_after={stop_after or 'none'} sizing_rel={hso['sizing_rel']}."
+    context = hso.get("additionalContext")
+    hso["additionalContext"] = f"{context} {line}" if isinstance(context, str) and context else line
     return envelope
 
 
@@ -5168,13 +5254,17 @@ def _evaluate(
                         f"The detached emit hand-off for {over.run_ids[0]} did not start (see {_LOG_REL}); the run may need `dispatch.minted_run` abandon or a resubmit.",
                     )
                 return _disclose_retired_predecessor(root, envelope, retired, over.run_ids, sizing_rel)
-            if over.stalled or released:
-                return _refuse(over.message)
             live = _CALL.get()
             refiring = (live.get("resume") if live is not None else None) or _resume_run_id(payload["tool_input"])
+            if over.stalled or released:
+                _roll_back_refused_refire(root, [*(retired or ()), refiring], payload.get("tool_use_id"))
+                return _refuse(over.message)
             if refiring:
                 cause = _overran_cause(live) if live is not None else "warm emit overran"
-                return _refire_fallback_spool(root, payload, "reach-budget-no-run", cause) or _refuse(over.message)
+                spooled = _refire_fallback_spool(root, payload, "reach-budget-no-run", cause)
+                if spooled is not None:
+                    return spooled
+            _roll_back_refused_refire(root, [*(retired or ()), refiring], payload.get("tool_use_id"))
             return _refuse(over.message)
         except Exception as exc:  # the engine's refusal text is the whole message
             why = _unavailable(exc)
@@ -5193,6 +5283,8 @@ def _evaluate(
                 spooled = _spool_envelope(payload, root, why) if why and nothing_minted else None
             if spooled is not None:
                 return spooled
+            if nothing_minted:
+                _roll_back_refused_refire(root, [*(retired or ()), refiring], payload.get("tool_use_id"))
             if isinstance(exc, PermissionError):
                 return _refuse(_denied_record_write_text(_cause(exc), _denied_path(exc)))
             return _refuse(_name_root_tried(f"The engine refused the submission: {_cause(exc)}", root, sizing_rel))
@@ -5212,6 +5304,7 @@ def _evaluate(
             _write_or_detach("run_token.consume", lambda: run_token.consume(root, str(stale)))
         if retired:
             _restore_refused_refire(root, retired)
+        _roll_back_refused_refire(root, [*(retired or ()), _resume_run_id(payload["tool_input"])], payload.get("tool_use_id"))
         return _refuse(_name_root_tried(f"The engine emitted no run: {_no_run_detail(result)}", root, sizing_rel))
 
     run_id = result.get("run_id") or Path(script).name

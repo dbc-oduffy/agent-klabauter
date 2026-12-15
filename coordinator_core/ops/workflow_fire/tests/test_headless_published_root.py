@@ -1,6 +1,7 @@
 """A headless fire's worker runs from the published stamped engine root, never the caller checkout."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -149,3 +150,108 @@ def test_warm_no_pin_anywhere_uses_registry(tmp_path, monkeypatch):
     registry = tmp_path / 'registry'
     with _warm_context(tmp_path, monkeypatch, caller_pin=None, executing=tmp_path / 'x', registry_root=registry):
         assert headless._worker_engine_root() == registry
+
+
+@pytest.fixture
+def direct_start(tmp_path, monkeypatch):
+    from coordinator_core.hooks.submit_engine_ask import write_direct_start_script
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    run_id = 'ask-20261214T114235-123456'
+    caller = 'test-em'
+    rel = f'scratch/warp/{run_id}.workflow.mjs'
+    script = tmp_path / rel
+    script.parent.mkdir(parents=True)
+    script.write_bytes(b'export const meta = {}; return {resumed: true};')
+    sha = hashlib.sha256(script.read_bytes()).hexdigest()
+    receipt = script.with_name(script.name + '.emitted.json')
+    receipt.write_text(json.dumps({'session_id': caller, 'sha256': sha}), encoding='utf-8')
+    monkeypatch.setattr(run_token, 'escrowed', lambda repo, run: 'fixture-token')
+    monkeypatch.setattr(run_token, 'admits', lambda repo, run, token, path: (
+        repo == tmp_path.resolve() and run == run_id and token == 'fixture-token'
+        and Path(path) == script.resolve()))
+    launcher = write_direct_start_script(tmp_path, run_id, rel,
+                                         {'repoRoot': tmp_path.as_posix(), 'runToken': 'fixture-token'})
+    record = {'fire_id': 'fire', 'repo_root': str(tmp_path), 'run_id': run_id, 'caller_session_id': caller,
+              'script_path': str(launcher), 'script_sha256': hashlib.sha256(launcher.read_bytes()).hexdigest()}
+    return record, script, receipt, sha
+
+
+@pytest.mark.parametrize('mode', ['resume', 'emit'])
+@pytest.mark.parametrize('issue', [None, 'missing', 'caller', 'changed', 'path', 'repeat'])
+def test_host_root_receipt(direct_start, monkeypatch, mode, issue):
+    record, script, receipt, sha = direct_start
+    root = headless._emitted_host_root({'path': str(script), 'run_id': record['run_id'], 'sha256': sha}, record) if mode == 'emit' else None
+    if issue == 'missing':
+        receipt.unlink()
+    elif issue == 'caller':
+        record['caller_session_id'] = 'different-em'
+    elif issue == 'changed':
+        script.write_bytes(b'changed')
+    elif issue == 'repeat':
+        record['emitted_root'] = {'run_id': record['run_id']}
+    path = record['script_path'] if issue == 'path' else str(script)
+    monkeypatch.setattr('coordinator_core.ops.dispatch_emit.run_token.minted_at', lambda *a: 42)
+    committed = []
+
+    def checkpoint(*, emitted_root):
+        committed.append(emitted_root)
+        record['emitted_root'] = emitted_root
+
+    if issue:
+        with pytest.raises((ValueError, FileNotFoundError)):
+            headless._start_host_root(record, root, path, checkpoint)
+        assert not committed
+    else:
+        reply = headless._start_host_root(record, root, path, checkpoint)
+        assert reply['script_sha256'] == sha
+        assert reply['source'] == script.read_text(encoding='utf-8')
+        assert len(committed) == 1
+        from coordinator_core.ops.workflow_fire.receipt import read_host_fire
+        assert read_host_fire(Path(record['repo_root']), script)['fire_id'] == record['fire_id']
+
+
+def test_direct_start_launcher_runs_the_root_once(direct_start, tmp_path, monkeypatch):
+    if not headless.shutil.which('node'):
+        pytest.skip('native workflow runtime requires Node')
+    record, _, _, sha = direct_start
+    artifacts = tmp_path / 'artifacts'
+    artifacts.mkdir()
+    (artifacts / 'start').touch()
+    journal_path = artifacts / 'journal.jsonl'
+    record.update(artifact_dir=str(artifacts), journal_path=str(journal_path), backend='codex', timeout_s=5)
+    record_path = tmp_path / 'record.json'
+    record_path.write_text(json.dumps(record), encoding='utf-8')
+    monkeypatch.setattr('coordinator_core.ops.dispatch_emit.run_token.minted_at', lambda *a: 42)
+
+    def unexpected_op(*args, **kwargs):
+        pytest.fail('the direct-start launcher has no emit leg')
+
+    monkeypatch.setattr(headless, '_invoke_source', unexpected_op)
+    finished = headless.execute(record_path)
+    assert finished['exit_code'] == 0, finished.get('error')
+    assert finished['result'] == {'resumed': True}
+    assert finished['emitted_root']['script_sha256'] == sha
+    events = [json.loads(line) for line in journal_path.read_text(encoding='utf-8').splitlines()]
+    assert [event['op'] for event in events if event['type'] == 'invoke'] == ['workflow.host_start']
+
+
+def test_interrupted_host_publication_does_not_release_source(direct_start, monkeypatch):
+    from coordinator_core.ops.workflow_fire.receipt import read_host_fire
+
+    record, script, _, sha = direct_start
+    root = headless._emitted_host_root({'path': str(script), 'run_id': record['run_id'], 'sha256': sha}, record)
+    repo = Path(record['repo_root'])
+    monkeypatch.setattr('coordinator_core.ops.dispatch_emit.run_token.minted_at', lambda *a: 42)
+    headless.publish_host_fire(repo, root, 'prior-fire')
+    monkeypatch.setattr(headless, 'publish_host_fire', lambda *a: None)
+
+    def checkpoint(*, emitted_root):
+        assert read_host_fire(repo, script)['fire_id'] == 'prior-fire'
+        record['emitted_root'] = emitted_root
+
+    with pytest.raises(OSError, match='could not publish'):
+        headless._start_host_root(record, root, str(script), checkpoint)
+    assert read_host_fire(repo, script)['fire_id'] == 'prior-fire'
+    with pytest.raises(ValueError, match='no unstarted'):
+        headless._start_host_root(record, root, str(script), checkpoint)

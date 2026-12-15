@@ -98,7 +98,7 @@ def test_composer_neither_sleeps_nor_spawns(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(subprocess, "Popen", boom)
     clause = _clause(100)
     assert clause.index("--admit-peak") < clause.index("--release-pid")
-    assert "Exit 4 (HOLD)" in clause and "up to 60 times" in clause
+    assert "Exit 4 (HOLD)" in clause and "no count of HOLDs ends the wait" in clause
 
 
 def _host(avail_gib):

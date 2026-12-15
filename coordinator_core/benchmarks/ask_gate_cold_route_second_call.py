@@ -203,7 +203,10 @@ def _bill_call(root: Path, scratch: Path, label: str, sizing_rel: str, env: dict
 
 
 def _call_under_peer_lock(root: Path, scratch: Path, label: str, sizing_rel: str, env: dict, hold_secs: float) -> dict:
-    """The call with a peer holding the sizing's `locked_rmw` lock for `hold_secs` after the child starts."""
+    """The call with a peer holding the sizing's `locked_rmw` lock until the child returns, `hold_secs` + 30s at most.
+
+    Trap: a release timed from the child's spawn can fire before a cold child reaches the gate, so no wait is billed.
+    """
     from coordinator_core.locked_write import held_lock
 
     held, release, failure = threading.Event(), threading.Event(), []
@@ -222,7 +225,7 @@ def _call_under_peer_lock(root: Path, scratch: Path, label: str, sizing_rel: str
     held.wait(10.0)
     if failure:
         raise RuntimeError(f"peer lock not taken: {failure[0]!r}")
-    timer = threading.Timer(hold_secs, release.set)
+    timer = threading.Timer(hold_secs + 30.0, release.set)
     timer.start()
     try:
         res = _bill_call(root, scratch, label, sizing_rel, env)

@@ -462,12 +462,20 @@ def is_gated(agent_type: Any, roles: dict) -> bool:
     t = str(agent_type or "").strip().lower()
     if not t:
         return False
+    return _role_hit(t, roles.get("gated")) and not _role_hit(t, roles.get("exempt"))
+
+
+def _role_hit(t: str, patterns: Any) -> bool:
     forms = {t, t.rsplit(":", 1)[-1]}
+    return any(fnmatch.fnmatchcase(f, p) for p in _pattern_list(patterns) for f in forms)
 
-    def hit(patterns: Any) -> bool:
-        return any(fnmatch.fnmatchcase(f, p) for p in _pattern_list(patterns) for f in forms)
 
-    return hit(roles.get("gated")) and not hit(roles.get("exempt"))
+def is_exempt_role(agent_type: Any, roles: dict) -> bool:
+    """True when `agent_type` matches an `exempt` pattern of the gated-role config; an unlisted or ungated role is not exempt."""
+    t = str(agent_type or "").strip().lower()
+    if not t:
+        return False
+    return _role_hit(t, roles.get("exempt"))
 
 
 def cadence_gap(positions: Iterable[int], total: int, window: int, minimum: int) -> bool:
@@ -511,18 +519,16 @@ def agent_rag_halt(
 
     `rows` are agent_usage rows (`agent_id`, `agent_type`, `label`, `rag_calls`, `rag_errors`,
     `rag_positions`, optional `tool_calls`, `rag_empty`); a row whose `rag_calls` is None is unknown
-    and never halts. Any example-retrieval-repo tool_use counts as an attempt, a failed call included. Tier none
-    never halts. Tier rag halts on zero attempts by a gated agent: `{halted, agents}`. Tier ue checks,
-    in order, `serving` (False or `{serving: False, layer}`) -> example_retrieval_repo_not_serving
-    `{halted, layer, queries, agents}`; every successful call an empty ue-addon answer (`rag_empty` an
-    int or a list of queries, fleet-wide) -> ue_corpus_gap `{halted, layer, queries, agents}`; zero
-    attempts -> example_retrieval_repo_unused; below `roles["ue_cadence"]` -> example_retrieval_repo_cadence
-    `{halted, agents}` (agents carry actual `rag_calls`).
+    and never halts. Tier none and tier rag never halt: a gated agent with zero attempts, or below
+    `roles["ue_cadence"]` at tier ue, is a flag (verdict rag_not_used, `agent_rag_flags`), never a
+    halt. Tier ue checks, in order, `serving` (False or `{serving: False, layer}`) ->
+    example_retrieval_repo_not_serving `{halted, layer, queries, agents}`; every successful call an empty ue-addon
+    answer (`rag_empty` an int or a list of queries, fleet-wide) -> ue_corpus_gap
+    `{halted, layer, queries, agents}`.
     """
     if tier not in (TIER_RAG, TIER_UE):
         return None
     live = [r for r in rows or [] if isinstance(r, dict)]
-    gated = [r for r in live if r.get("rag_calls") is not None and is_gated(r.get("agent_type"), roles)]
     if tier == TIER_UE:
         down = serving is False or (isinstance(serving, dict) and serving.get("serving") is False)
         if down:
@@ -540,23 +546,34 @@ def agent_rag_halt(
             ok_calls += max(_as_int(r.get("rag_calls")) - _as_int(r.get("rag_errors")), 0)
         if empty > 0 and empty >= ok_calls:
             return {"halted": HALT_UE_CORPUS_GAP, "layer": "ue-addon", "queries": queries, "agents": []}
-    silent = [_agent_entry(r) for r in gated if _as_int(r.get("rag_calls")) <= 0]
-    if silent:
-        return {"halted": HALT_PROJECT_RAG_UNUSED, "agents": silent}
-    if tier == TIER_UE:
-        cad = roles.get("ue_cadence") or _UE_CADENCE_FALLBACK
-        window, minimum = _as_int(cad.get("window_tool_calls")), _as_int(cad.get("min_rag_calls"))
-        low = []
-        for r in gated:
-            if str(r.get("label") or "").rpartition("/")[2] in SINGLE_CALL_STAGE_LABELS:
-                continue
-            pos = [p for p in (r.get("rag_positions") or []) if isinstance(p, int) and not isinstance(p, bool)]
-            total = max(_as_int(r.get("tool_calls")), (max(pos) + 1) if pos else 0)
-            if cadence_gap(pos, total, window, minimum):
-                low.append(_agent_entry(r))
-        if low:
-            return {"halted": HALT_PROJECT_RAG_CADENCE, "agents": low}
+    # invariant: PM 2026-12-14 "things that should just be a _flag_ should not _abort_ the run": an unused
+    # or under-cadence example-retrieval-repo is the verdict's flag (rag_not_used), never a halt.
     return None
+
+
+def agent_rag_flags(rows: Optional[list[dict]], *, tier: str, roles: dict) -> list[dict]:
+    """The `_agent_entry` of each gated agent flagged for project-rag use; never a halt.
+
+    Tier rag flags zero attempts; tier ue also flags cadence below `roles["ue_cadence"]` (single-call
+    stage labels are not cadence-judged). A row whose `rag_calls` is None is unknown and never flagged.
+    """
+    if tier not in (TIER_RAG, TIER_UE):
+        return []
+    gated = [r for r in rows or [] if isinstance(r, dict) and r.get("rag_calls") is not None
+             and is_gated(r.get("agent_type"), roles)]
+    flagged = [_agent_entry(r) for r in gated if _as_int(r.get("rag_calls")) <= 0]
+    if tier != TIER_UE:
+        return flagged
+    cad = roles.get("ue_cadence") or _UE_CADENCE_FALLBACK
+    window, minimum = _as_int(cad.get("window_tool_calls")), _as_int(cad.get("min_rag_calls"))
+    for r in gated:
+        if _as_int(r.get("rag_calls")) <= 0 or str(r.get("label") or "").rpartition("/")[2] in SINGLE_CALL_STAGE_LABELS:
+            continue
+        pos = [p for p in (r.get("rag_positions") or []) if isinstance(p, int) and not isinstance(p, bool)]
+        total = max(_as_int(r.get("tool_calls")), (max(pos) + 1) if pos else 0)
+        if cadence_gap(pos, total, window, minimum):
+            flagged.append(_agent_entry(r))
+    return flagged
 
 
 _EVIDENCE_FIELDS = ("tool_names", "final_text", "cited")
@@ -615,6 +632,22 @@ def ue_retrieval_check_command(repo_root: str, run_id: str) -> str:
                  + "'" + json.dumps({"repo_root": repo_root, "run_id": run_id}, separators=(",", ":")) + "'", 1000)
 
 
+def ue_gate_applies(repo_root: Any, writes: Optional[Iterable[str]]) -> bool:
+    """Whether the terminal UE-retrieval gate applies to a run with these recorded repo-relative `writes`.
+
+    `writes=None` means the run's writes are unknown and the gate applies; a known list (empty included)
+    applies only when `research_belts._ue_territory(..., repo_wide=False)` finds UE territory in it. A classifier error applies the gate.
+    """
+    if writes is None:
+        return True
+    try:
+        from coordinator_core.ops.dispatch_emit import research_belts
+
+        return bool(research_belts._ue_territory([str(w) for w in writes if str(w).strip()], Path(str(repo_root)), repo_wide=False))
+    except Exception:  # noqa: BLE001 -- an unclassifiable write set stays gated
+        return True
+
+
 def ue_retrieval_verdict(
     *,
     ue: bool,
@@ -625,11 +658,26 @@ def ue_retrieval_verdict(
     findings: Optional[list] = None,
     check_command: str = "",
 ) -> Optional[dict]:
-    """Terminal UE-retrieval halted_by (friction > outage > zero ue_calls per judged row, or any research finding unmatched by a judgeable row), or None to pass; a ue_retrieval_missing reply carries expected, observed, missing_finding_ids, check_command and, when no row is judgeable, findings_unjudgeable."""
+    """Terminal UE-retrieval halted_by (friction > outage), or None to pass.
+
+    Zero ue_calls or an unmatched research finding is a usage-count flag, never a halt: see `ue_retrieval_flag`.
+    """
     if not ue:
         return None
     live = [r for r in rows or [] if isinstance(r, dict)]
     friction = [f for f in friction_rows or []]
+    reports = [x for x in outage_reports or []]
+    if friction:
+        cause = HALT_UE_RETRIEVAL_CHECK_FAILED
+    elif reports:
+        cause = HALT_PROJECT_RAG_OUTAGE_REPORTED
+    else:
+        return None
+    return {"halted": cause, "cause": cause, "agents": _ue_entries(live, friction, metrics_rows),
+            "friction_count": len(friction), "reports": reports}
+
+
+def _ue_entries(live: list[dict], friction: list, metrics_rows: Optional[list]) -> list[dict]:
     metrics = [m for m in metrics_rows or [] if isinstance(m, dict)]
 
     def _owned(rows_: list, agent_id: str) -> int:
@@ -641,31 +689,41 @@ def ue_retrieval_verdict(
         entries.append({**e, "ue_calls": _as_int(r.get("ue_calls")),
                         "denies": _owned(friction, e["agent_id"]),
                         "metrics_rows": _owned(metrics, e["agent_id"])})
-    reports = [x for x in outage_reports or []]
-    if friction:
-        cause = HALT_UE_RETRIEVAL_CHECK_FAILED
-        agents = entries
-    elif reports:
-        cause = HALT_PROJECT_RAG_OUTAGE_REPORTED
-        agents = entries
-    else:
-        agents = [e for r, e in zip(live, entries) if r.get("ue_calls") is not None and e["ue_calls"] <= 0]
-        fl = [f for f in findings or [] if isinstance(f, dict)]
-        judgeable = findings_judgeable(live)
-        exp = ue_retrieval_expectation(fl, live) if fl and judgeable else None
-        if not agents and not (exp and exp["missing_finding_ids"]):
-            return None
-        cause = HALT_UE_RETRIEVAL_MISSING
-        verdict = {"halted": cause, "cause": cause, "agents": agents,
-                   "friction_count": len(friction), "reports": reports,
-                   "check_command": check_command,
-                   **(exp or {"expected": ue_retrieval_expectation(fl, [])["expected"], "observed": [],
-                              "missing_finding_ids": []})}
-        if fl and not judgeable:
-            verdict["findings_unjudgeable"] = True
-        return verdict
-    return {"halted": cause, "cause": cause, "agents": agents,
-            "friction_count": len(friction), "reports": reports}
+    return entries
+
+
+def ue_retrieval_flag(
+    *,
+    ue: bool,
+    rows: Optional[list[dict]],
+    friction_rows: Optional[list] = None,
+    outage_reports: Optional[list] = None,
+    metrics_rows: Optional[list] = None,
+    findings: Optional[list] = None,
+    check_command: str = "",
+) -> Optional[dict]:
+    """The `ue_retrieval_missing` flag, or None: zero ue_calls per judged row, or a research finding unmatched by a judgeable row.
+
+    A flag is never a halt. None when `ue` is False or the run has friction or an outage report (those halt through
+    `ue_retrieval_verdict`). The flag carries expected, observed, missing_finding_ids, check_command and, when no
+    row is judgeable, findings_unjudgeable.
+    """
+    if not ue or friction_rows or outage_reports:
+        return None
+    live = [r for r in rows or [] if isinstance(r, dict)]
+    entries = _ue_entries(live, [], metrics_rows)
+    agents = [e for r, e in zip(live, entries) if r.get("ue_calls") is not None and e["ue_calls"] <= 0]
+    fl = [f for f in findings or [] if isinstance(f, dict)]
+    judgeable = findings_judgeable(live)
+    exp = ue_retrieval_expectation(fl, live) if fl and judgeable else None
+    if not agents and not (exp and exp["missing_finding_ids"]):
+        return None
+    flag = {"flag": HALT_UE_RETRIEVAL_MISSING, "agents": agents, "check_command": check_command,
+            **(exp or {"expected": ue_retrieval_expectation(fl, [])["expected"], "observed": [],
+                       "missing_finding_ids": []})}
+    if fl and not judgeable:
+        flag["findings_unjudgeable"] = True
+    return flag
 
 
 def stage_rag_verdict(*, served: bool, rows: Optional[list[dict]]) -> dict:

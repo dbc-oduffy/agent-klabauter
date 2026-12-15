@@ -151,3 +151,93 @@ def test_unsafe_run_id_is_rejected(repo):
     _w(repo, "cc/test_mod.py", "def test_a():\n    pass\n")
     with pytest.raises(ValueError):
         v.verify_remainder(repo, "../x", ["cc/test_mod.py"], spawn=_no_spawn)
+
+
+def _freeze(root: Path, rel: str, text: str) -> dict:
+    """Write ``text`` at ``rel``, hash it into the object store, and return ``{rel: blob sha}``."""
+    _w(root, rel, text)
+    return {rel: _git(root, "hash-object", "-w", rel)}
+
+
+def test_blobs_key_the_verdict_and_the_child_tests_the_frozen_bytes_not_disk(repo):
+    blobs = _freeze(repo, "cc/test_mod.py", "def test_a():\n    pass\n")
+    _w(repo, "cc/test_mod.py", "def test_a():\n    assert 0  # edited after the freeze\n")
+    _base_export(repo)
+    seen: list = []
+
+    def run_pass(run, export_root, tests, log, deadline):
+        seen.append((Path(export_root) / tests[0]).read_text(encoding="utf-8"))
+        return "pass", "", [0], True
+
+    assert v.run_child(repo, RUN, ["cc/test_mod.py"], run_pass=run_pass, blobs=blobs) == 0
+    assert seen == ["def test_a():\n    pass\n"]
+    record = v._read_verdict(v.verdict_path(repo, RUN))
+    assert record["fingerprint"] == blobs and record["status"] == "pass"
+
+    ok = v.verify_remainder(repo, RUN, [], spawn=_no_spawn, blobs=blobs)
+    assert "refused" not in ok and ok["retest"]["status"] == "pass"
+    # The same verdict is no verdict for the on-disk bytes.
+    on_disk = v.verify_remainder(repo, RUN, ["cc/test_mod.py"], spawn=_no_spawn)
+    assert on_disk["refused"] == c.REFUSED_NO_BASE_EXPORT
+
+
+def test_diverged_blobs_skip_the_inline_closure_and_pass_the_blobs_to_the_child(repo):
+    _w(repo, "cc/gm/__init__.py", "")
+    _w(repo, "cc/gm/rec.py", "Y = 1\n")
+    blobs = _freeze(repo, "cc/guard.py", "def f():\n    from cc.gm.rec import Y\n    return Y\n")
+    blobs.update(_freeze(repo, "cc/test_mod.py", "def test_a():\n    pass\n"))
+    _w(repo, "cc/guard.py", "X = 2\n")
+    _base_export(repo)
+    calls: list = []
+
+    def spawn(engine, script, argv, **kw):
+        calls.append(argv)
+        return True
+
+    out = v.verify_remainder(repo, RUN, [], spawn=spawn, blobs=blobs)
+    assert out["refused"] == c.REFUSED_RETEST_PENDING and len(calls) == 1
+    pairs = [calls[0][i + 1] for i, a in enumerate(calls[0]) if a == "--blob"]
+    assert sorted(pairs) == sorted(f"{p}={s}" for p, s in blobs.items())
+    assert v.main(calls[0]) == 1
+
+
+def test_child_records_a_frozen_closure_failure_as_import_closure_open(repo):
+    _w(repo, "cc/gm/__init__.py", "")
+    _w(repo, "cc/gm/rec.py", "Y = 1\n")
+    blobs = _freeze(repo, "cc/guard.py", "def f():\n    from cc.gm.rec import Y\n    return Y\n")
+    blobs.update(_freeze(repo, "cc/test_mod.py", "def test_a():\n    pass\n"))
+    _w(repo, "cc/guard.py", "X = 2\n")
+    _base_export(repo)
+    code = v.run_child(repo, RUN, [], run_pass=lambda *a: pytest.fail("closure-open must not run tests"), blobs=blobs)
+    assert code == 1
+    out = v.verify_remainder(repo, RUN, [], spawn=_no_spawn, blobs=blobs)
+    assert out["refused"] == c.REFUSED_IMPORT_CLOSURE_OPEN
+    assert out["closure_open"] and "cc/guard.py" in out["closure_open"][0]
+
+
+def test_diverged_blobs_without_tests_need_no_base_export_and_pass_through_the_child(repo):
+    blobs = _freeze(repo, "cc/guard.py", "from cc.mod import X\n")
+    _w(repo, "cc/guard.py", "X = 2\n")
+    calls: list = []
+    first = v.verify_remainder(repo, RUN, [], spawn=lambda *a, **k: calls.append(a) or True, blobs=blobs)
+    assert first["refused"] == c.REFUSED_RETEST_PENDING and len(calls) == 1
+    assert v.run_child(repo, RUN, [], run_pass=lambda *a: pytest.fail("no tests"), blobs=blobs) == 0
+    done = v.verify_remainder(repo, RUN, [], spawn=_no_spawn, blobs=blobs)
+    assert "refused" not in done and done["retest"]["status"] == "no-tests"
+
+
+def test_undiverged_blobs_check_closure_on_disk_inline(repo):
+    _w(repo, "cc/gm/__init__.py", "")
+    _w(repo, "cc/gm/rec.py", "Y = 1\n")
+    blobs = _freeze(repo, "cc/guard.py", "def f():\n    from cc.gm.rec import Y\n    return Y\n")
+    out = v.verify_remainder(repo, RUN, [], spawn=_no_spawn, blobs=blobs)
+    assert out["refused"] == c.REFUSED_IMPORT_CLOSURE_OPEN
+
+
+def test_a_blob_missing_from_the_object_store_is_an_error_verdict(repo):
+    _freeze(repo, "cc/test_mod.py", "def test_a():\n    pass\n")
+    _w(repo, "cc/test_mod.py", "def test_a():\n    assert 0\n")
+    _base_export(repo)
+    missing = {"cc/test_mod.py": "1" * 40}
+    assert v.run_child(repo, RUN, [], run_pass=lambda *a: pytest.fail("no run"), blobs=missing) == 2
+    assert v._read_verdict(v.verdict_path(repo, RUN))["status"] == "error"

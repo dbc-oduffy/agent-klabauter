@@ -170,7 +170,6 @@ def test_post_fire_and_foreign_write_guards_are_not_registered() -> None:
     gone = {
         "block-topic-branch",
         "block-approval-sentinel-creation",
-        "bump-foreign-repo-write",
         "block-unreal-engine-resave",
         "block-consumed-handoff-edit",
     }
@@ -178,12 +177,32 @@ def test_post_fire_and_foreign_write_guards_are_not_registered() -> None:
     assert not gone & (mp.FLOOR_GUARDS | mp.SUBAGENT_FLOOR_GUARDS)
 
 
-@pytest.mark.parametrize("guard", ["nudge-em-code-dispatch", "block-em-post-fire-product-write", "xs-lane-shell-write"])
+def test_cross_repo_is_a_guard_only_class_and_the_foreign_repo_bumps_are_registered() -> None:
+    assert dr.CROSS_REPO in dr.GUARD_CLASSES
+    assert dr.CROSS_REPO not in dr.IRREVERSIBLE_CLASSES
+    assert dr.registry_problems(op_classes={"m:XRefused": dr.CROSS_REPO})
+    for guard in ("bump-foreign-repo-write", "bump-out-of-repo-tool-write"):
+        assert dr.guard_deny_class(guard) == "cross-repo"
+        assert guard not in dr.ADVISORY_BY_RULING
+        assert guard in mp.FLOOR_GUARDS
+    assert "bump-outside-repo-write" in dr.ADVISORY_BY_RULING
+    assert dr.guard_deny_class("bump-outside-repo-write") is None
+
+
+@pytest.mark.parametrize("guard", ["nudge-em-code-dispatch", "block-em-post-fire-product-write"])
 def test_em_hand_product_write_guards_are_registered_disruptive_and_not_advisory(guard: str) -> None:
     assert dr.GUARD_DENY_CLASS[guard] == dr.DISRUPTIVE
     assert dr.DISRUPTIVE not in dr.IRREVERSIBLE_CLASSES
     assert guard not in dr.ADVISORY_BY_RULING
     assert guard not in dr.PM_RULED_EXCEPTIONS
+
+
+def test_xs_lane_shell_write_is_advisory_by_ruling_and_no_longer_a_deny_class() -> None:
+    assert dr.guard_deny_class("xs-lane-shell-write") is None
+    assert "xs-lane-shell-write" in dr.ADVISORY_BY_RULING
+    assert "xs-lane-shell-write" not in dr.GUARD_DENY_CLASS
+    assert mp.resolved_level("xs-lane-shell-write") == "log"
+    assert mp.resolved_level("xs-lane-shell-write", subagent=True) == "log"
 
 
 def test_blanket_git_add_denies_at_every_level_and_names_the_commit_op(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

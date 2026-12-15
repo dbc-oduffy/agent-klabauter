@@ -26,7 +26,7 @@ def test_hosts_constant() -> None:
     assert HOSTS == ("codex", "agy", "grok", "mistral")
     assert HOSTS == host_registry.FOREIGN
     from coordinator_core.host_hooks import contract
-    assert contract.HOSTS == host_registry.FOREIGN
+    assert contract.HOSTS == host_registry.FOREIGN + ("muse",)
 
 
 @pytest.mark.parametrize("platform", ["win32", "linux"])
@@ -142,6 +142,53 @@ def test_agy_binary_found_on_path(tmp_path: Path) -> None:
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
     assert os.path.normcase(plan("agy", tmp_path, {"PATH": str(bindir)}).binary) == os.path.normcase(str(exe))
+
+
+def _user_bin_agy(home: Path) -> Path:
+    userbin = home / ".local" / "bin"
+    userbin.mkdir(parents=True)
+    exe = userbin / _exe_name("agy")
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    return exe
+
+
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_agy_binary_found_in_user_bin_dir_off_path(tmp_path: Path, platform) -> None:
+    exe = _user_bin_agy(tmp_path)
+    got = plan("agy", tmp_path, _env(tmp_path), platform).binary
+    assert got is not None and os.path.normcase(got) == os.path.normcase(str(exe))
+
+
+def test_agy_user_bin_dir_derives_from_resolved_home(tmp_path: Path) -> None:
+    exe = _user_bin_agy(tmp_path)
+    got = plan("agy", None, _env(tmp_path, HOME=str(tmp_path)), "linux").binary
+    assert got is not None and os.path.normcase(got) == os.path.normcase(str(exe))
+
+
+def test_agy_user_bin_dir_not_searched_on_windows(tmp_path: Path) -> None:
+    _user_bin_agy(tmp_path)
+    assert plan("agy", tmp_path, _env(tmp_path), "win32").binary is None
+
+
+def test_agy_path_hit_wins_over_user_bin_dir(tmp_path: Path) -> None:
+    _user_bin_agy(tmp_path)
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    exe = bindir / _exe_name("agy")
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    got = plan("agy", tmp_path, {"PATH": str(bindir)}, "linux").binary
+    assert os.path.normcase(got) == os.path.normcase(str(exe))
+
+
+def test_user_bin_dir_is_agy_only(tmp_path: Path) -> None:
+    userbin = tmp_path / ".local" / "bin"
+    userbin.mkdir(parents=True)
+    exe = userbin / _exe_name("grok")
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    assert plan("grok", tmp_path, _env(tmp_path), "linux").binary is None
 
 
 def test_codex_binary_via_resolve_codex(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

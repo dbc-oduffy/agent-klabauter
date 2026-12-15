@@ -78,12 +78,12 @@ def test_whole_replacement_and_single_version(owners, tmp_path, monkeypatch):
 
 
 def test_default_reader_tracks_keyed_registration_end_and_restart(tmp_path, monkeypatch):
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
-    monkeypatch.setattr(external_registry, "settings_home", lambda: tmp_path)
+    monkeypatch.setattr(host_session_registry, "settings_home", lambda: tmp_path)
     sid = str(uuid4())
     host = psutil.Process()
-    directory = external_registry.registry_dir(provider="mistral")
+    directory = host_session_registry.registry_dir(provider="mistral")
     directory.mkdir(parents=True)
     path = directory / f"{sid}.json"
     row = {"session_id": sid, "provider": "mistral", "schema_version": 1, "cwd": str(tmp_path),
@@ -100,7 +100,7 @@ def test_default_reader_tracks_keyed_registration_end_and_restart(tmp_path, monk
     path.write_text(json.dumps(row), encoding="utf-8")
     assert store.read(sid) is None
     row["start_epoch"] = host.create_time()
-    external_registry.unregister(sid)
+    host_session_registry.unregister(sid)
     assert store.read(sid) is None
     row.update(observed_at=row["observed_at"] + 1, name="vibe-restarted")
     path.write_text(json.dumps(row), encoding="utf-8")
@@ -113,11 +113,11 @@ def test_default_reader_tracks_keyed_registration_end_and_restart(tmp_path, monk
 
 
 def test_missing_alias_is_unknown_and_uuid_is_exact(tmp_path, monkeypatch):
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     sid = str(uuid4())
     row = {"session_id": sid, "pid": 1, "start_epoch": 2, "observed_at": 3.5, "name": "fallback"}
-    monkeypatch.setattr(external_registry, "lookup", lambda key: row if key == sid else None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda key: row if key == sid else None)
     store = status.SessionStatusStore(tmp_path)
     first = status.registered_session_owner(sid)
     assert first.alias is None

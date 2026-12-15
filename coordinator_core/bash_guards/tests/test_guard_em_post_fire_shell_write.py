@@ -165,12 +165,42 @@ def test_em_scoped_commit_of_state_run_records_is_admitted_unrecorded(repo, monk
     assert fires == []
 
 
-def test_fired_session_doc_write_is_not_a_post_fire_product_write(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
-    _fire(monkeypatch, ["run-1"])
-    assert _check(repo, "echo x >> notes.md") is None
+@pytest.mark.parametrize("runs", ([], ["run-1"]))
+@pytest.mark.parametrize("cmd", (
+    "echo x >> CLAUDE.md",
+    "cat >> docs/goalnet/PM-REGISTER.md <<'EOF'\nrow\nEOF",
+    "echo x >> NOTES.MD",
+    "printf x >> AGENTS.md",
+))
+def test_markdown_shell_write_is_admitted_pre_and_post_fire(repo, monkeypatch: pytest.MonkeyPatch, fires, runs, cmd) -> None:
+    _fire(monkeypatch, runs)
+    assert _check(repo, cmd) is None
+    assert _decision(_dispatch(repo, cmd)) != "deny"
     assert fires == []
 
 
+def test_unfired_session_admits_a_non_markdown_shell_write_through_dispatch(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+    _fire(monkeypatch, [])
+    assert _decision(_dispatch(repo, "echo x > a.py")) != "deny"
+    assert _em_post_fire.PREFIRE_GUARD_NAME in fires
+
+
+def test_claude_md_grant_route_text_still_names_the_grant_route(repo) -> None:
+    from coordinator_core.session.claude_md_grant import GRANT_CLI_NAME
+
+    text = _em_post_fire._deny_text((str(repo / "CLAUDE.md"),))
+    assert GRANT_CLI_NAME in text and "workflow.revise" in text
+    assert "from the repo that holds the CLAUDE.md" in text
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    (
+        "echo x > state/handoffs/h.md",
+        "git tag -a v1 -m rel",
+        "git push origin main",
+    ),
+)
 def test_fired_session_non_product_command_is_not_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires, cmd) -> None:
     _fire(monkeypatch, ["run-1"])
     assert _check(repo, cmd) is None
@@ -204,9 +234,10 @@ def test_subagent_payload_is_never_recorded(repo, monkeypatch: pytest.MonkeyPatc
     assert fires == []
 
 
-def test_unfired_session_is_not_refused_pre_fire(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
+def test_unfired_session_product_write_records_a_pre_fire_advisory(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:
     _fire(monkeypatch, [])
     assert _check(repo, "echo x > a.py") is None
+    assert fires == [_em_post_fire.PREFIRE_GUARD_NAME]
 
 
 def test_empty_session_id_is_not_recorded(repo, monkeypatch: pytest.MonkeyPatch, fires) -> None:

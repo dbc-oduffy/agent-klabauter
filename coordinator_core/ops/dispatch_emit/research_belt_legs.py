@@ -43,8 +43,10 @@ const _beltBound = (mark, body) => {
   }
   return out ? mark + '\n\n' + out : '';
 };
-const _beltBasisClause = (basisPath) => _beltBound(__BASIS_MARK__, 'The pre-planning research is judged by dispatch.ask_stage, which publishes it at ' + basisPath
-  + '. Name the decision id each implementation choice follows; a choice with no id is a guess.');
+const _beltBasisClause = (runDir) => _beltBound(__BASIS_MARK__, 'The pre-planning research basis is published by dispatch.ask_stage at ' + runDir + '/corpus-basis.md'
+  + ' (on stage it is the merged provider output; the gate judges it later). If that file is absent, read ' + runDir + '/pre-planning/<plugin>/corpus-basis.md (the provider\'s staged copy, not judged by the gate).'
+  + ' A structural probe returning not_found or unknown_band is a thin-corpus note to carry in the plan: it is never evidence that the basis is missing and never by itself a reason to return no ready plan.'
+  + ' Name the decision id each implementation choice follows; a choice with no id is a guess.');
 const _beltFoundBlock = (foundPath) => _beltBound(__FOUND_MARK__, 'Full record: ' + foundPath);
 const _beltAbs = (p) => { const s = String(p); return /^(\/|[A-Za-z]:[\\/])/.test(s) ? s : String(REPO_ROOT).replace(/[\\/]+$/, '') + '/' + s.replace(/^\.\//, ''); };
 async function _beltLeg(slot, providers, promptOf, opts) {
@@ -271,7 +273,7 @@ def pre_planning_leg_js(
         f"{_providers_js(provs)}, {_pre_prompt_js(repo_root, ask_text, run_dir_js, sizing_js)}, "
         f"{{ phase: {_lit(phase)}, spawn: {'true' if spawn else 'false'} }});\n"
         "  if (_beltPre && !_halted) {\n"
-        f"    _beltBasis = _beltBasisClause({run_dir_js} + '/corpus-basis.md');\n"
+        f"    _beltBasis = _beltBasisClause({run_dir_js});\n"
         f"    _beltFound = _beltFoundBlock({run_dir_js} + '/research-found-material.json');\n"
         "  }"
     )

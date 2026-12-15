@@ -162,7 +162,11 @@ def _tail_text(path: str, limit: int) -> str:
 
 def _transcript_path(run_dir: str, agent_id: str) -> Optional[str]:
     name = f"agent-{agent_id}.jsonl"
-    for candidate in (os.path.join(run_dir, name), os.path.join(run_dir, "subagents", name)):
+    for candidate in (
+        os.path.join(run_dir, name),
+        os.path.join(run_dir, "subagents", name),
+        os.path.join(run_dir, "agents", agent_id, "stdout.jsonl"),
+    ):
         if os.path.isfile(candidate):
             return candidate
     return None

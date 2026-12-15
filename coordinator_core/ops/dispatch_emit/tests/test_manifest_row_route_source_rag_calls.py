@@ -92,6 +92,29 @@ def test_every_staged_row_carries_both_fields(tmp_path: Path, monkeypatch: pytes
     assert rows["C3"].route_source == "default"
 
 
+def test_manifest_row_writes_under_round_trips_and_is_omitted_when_empty() -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import ManifestRow
+
+    base = dict(id="C1", agent_type="a", model="m", brief_path="b.md", writes=("x",), wave=1)
+    with_prefix = ManifestRow(**base, writes_under=("d",))
+    assert with_prefix.to_json()["writes_under"] == ["d"]
+    assert ManifestRow.from_json(with_prefix.to_json()).writes_under == ("d",)
+    assert "writes_under" not in ManifestRow(**base).to_json()
+    assert ManifestRow.from_json(ManifestRow(**base).to_json()).writes_under == ()
+
+
+def test_staged_manifest_row_carries_the_spine_rows_writes_under(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _staged(tmp_path, monkeypatch)
+    root = tmp_path / "repo"
+    plan = PLAN.replace("- id: C3\n  title: plain code\n  change_kind: code-edit\n  surface: pkg/c.py\n  writes:\n    - pkg/c.py\n",
+                        "- id: C3\n  title: plain code\n  change_kind: code-edit\n  surface: pkg/c.py\n  writes:\n    - pkg/c.py\n  writes_under:\n    - pkg/out/\n")
+    assert plan != PLAN
+    (root / PLAN_REL).write_text(plan, encoding="utf-8", newline="\n")
+    rows = {r.id: r for r in stage(root, run_id="r3", plan_rel=PLAN_REL).rows}
+    assert rows["C3"].to_json().get("writes_under") == ["pkg/out/"]
+    assert "writes_under" not in rows["C2"].to_json()
+
+
 def test_no_route_table_leaves_explicit_overlay_and_plain_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _staged(tmp_path, monkeypatch)
     root = tmp_path / "repo"

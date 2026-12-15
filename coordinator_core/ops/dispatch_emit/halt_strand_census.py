@@ -47,6 +47,7 @@ MAX_OPENS_PER_RUN_DIR = 5
 
 #: R1 strand causes in match order: (cause, pattern over the halt kind + reason + next_action text).
 STRAND_CAUSES: tuple = (
+    ("stranded-green-unlanded", re.compile(r"stranded[_ -]green", re.I)),
     ("base-moved", re.compile(r"base[\s_-]*moved|moved[\s_-]*base|run base .*moved", re.I)),
     ("empty-verify-leg", re.compile(r"test[_ -]?verdict[_ -]?empty|empty verify|no review", re.I)),
     ("test-exit-nonzero-zero-failed", re.compile(r"(exit(?: code)?\s*[:=]?\s*[1-9]).*\b0 failed|\b0 failed.*exit(?: code)?\s*[:=]?\s*[1-9]|temp leak", re.I | re.S)),

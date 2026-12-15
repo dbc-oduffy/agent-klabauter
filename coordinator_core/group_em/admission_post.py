@@ -31,6 +31,18 @@ def admission_path(directory: Optional[Path] = None) -> Path:
     return base / "box" / "admission.jsonl"
 
 
+def repo_name(start: object = None) -> Optional[str]:
+    """Name of the git repo root at or above ``start`` (default the cwd), else None; never raises."""
+    try:
+        here = Path(start if isinstance(start, (str, Path)) and str(start) else os.getcwd()).resolve()
+        for candidate in (here, *here.parents):
+            if (candidate / ".git").exists():
+                return candidate.name
+    except OSError:
+        return None
+    return None
+
+
 def valid_peak_mb(value: object) -> Optional[float]:
     """Return ``value`` as a finite non-negative float of MB no larger than ``MAX_PEAK_MB``, else None."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -118,11 +130,15 @@ def post(
     slot_id: Optional[str] = None,
     headless: Optional[bool] = None,
     render_reason: Optional[str] = None,
+    repo: Optional[str] = None,
 ) -> dict:
     """Append one admission line for the box Group EM; return a structured reply.
 
     ``slot_id`` (the id of the placement grant being started) is echoed on START lines only,
     as ``slot_id``; an absent or non-string value omits the field.
+
+    START lines carry ``repo``: the ``repo`` argument, else the name of the git root at the cwd; the
+    slot service matches earlier runs of one repo on it (``prior_teardown``). Absent when neither resolves.
 
     ``headless`` (bool) and a non-empty ``render_reason`` are written on REQUEST, START and END
     lines. ``headless`` None and a blank ``render_reason`` omit those fields.
@@ -183,6 +199,10 @@ def post(
         line["declared_peak_mb"] = peak
     if phase == "START" and isinstance(slot_id, str) and slot_id:
         line["slot_id"] = slot_id[:MAX_TEXT]
+    if phase == "START":
+        stamped = repo.strip()[:MAX_TEXT] if isinstance(repo, str) and repo.strip() else repo_name()
+        if stamped:
+            line["repo"] = stamped
     if type(headless) is bool:
         line["headless"] = headless
     if isinstance(render_reason, str) and render_reason.strip():

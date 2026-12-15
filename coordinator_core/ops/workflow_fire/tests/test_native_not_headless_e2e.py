@@ -22,12 +22,18 @@ from coordinator_core.hooks._envelope import rewrite_input
 from coordinator_core.ipc import dispatch_message
 from coordinator_core.ops.dispatch_emit import blocker_check, halt_pauses, halt_resume_build, halted_run, staged_stall
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, write_run_stage_at
+from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.ops.workflow_fire import fire, headless, headless_agents, native_route, op
 from coordinator_core.ops.workflow_fire.notify import ensure_firer_binding, notify_terminal
 
 HOSTS = sorted(warp_fire.NO_WORKFLOW_HOSTS)
 STALL_RUN = "warp-2026-11-05-stale-aaaaaa-20261105T193635-85710d"
 SIZING = "state/sizings/2026-11-05-stale.yaml"
+
+
+@pytest.fixture(autouse=True)
+def _tmp_path_is_a_checkout(tmp_path):
+    write_checkout_head(tmp_path)
 
 
 def _bind(monkeypatch, kind):

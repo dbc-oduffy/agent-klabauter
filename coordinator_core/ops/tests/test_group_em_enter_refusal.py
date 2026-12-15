@@ -23,6 +23,34 @@ def test_refusal_helper_populates_top_level_reason_and_message() -> None:
     assert out["standing"]["message"] == "missing human entry proof"
 
 
+HOLDER = "99999999-8888-7777-6666-555555555555"
+
+
+def test_unclaimed_pending_nomination_states_its_cause_within_the_hook_limit() -> None:
+    pending = {"claimed": False, "holder": HOLDER, "entry_status": "pending"}
+    standing = gee.build_standing(pending, SID, None)
+    assert standing["claimed"] is False
+    assert HOLDER in standing["message"] and "pending" in standing["message"]
+    assert standing["message"] != "nomination refused"
+    assert len(standing["message"]) <= 120
+
+
+def test_unclaimed_without_pending_status_still_names_the_holder() -> None:
+    standing = gee.build_standing({"claimed": False, "holder": HOLDER}, SID, None)
+    assert HOLDER in standing["message"] and standing["message"] != "nomination refused"
+
+
+def test_unclaimed_without_a_holder_does_not_name_the_caller() -> None:
+    standing = gee.build_standing({"claimed": False}, SID, None)
+    assert standing["message"] == "nomination refused: claim returned unclaimed"
+    assert SID not in standing["message"]
+
+
+def test_claimed_nomination_message_is_unchanged() -> None:
+    standing = gee.build_standing({"claimed": True, "holder": SID}, SID, None)
+    assert standing["message"] == f"nominated {SID} as Group EM"
+
+
 @pytest.mark.parametrize(
     "params",
     [

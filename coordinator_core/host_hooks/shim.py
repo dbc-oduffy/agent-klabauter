@@ -595,7 +595,13 @@ def decide(host: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
         _note("cold", [("backstop", "allow"), ("nudge-em-code-dispatch", "deny" if denied_write else "advisory")])
         _log_fail_open(host, event, kind, cause, "cold", started)
         return adapter.render(event, nudged)
-    cold = _cold_verdict(event, engine_event)
+    if event.tool_name in _NUDGE_TOOLS:
+        from coordinator_core.hooks._em_write_budget import reuse_write_nudge
+
+        with reuse_write_nudge():
+            cold = _cold_verdict(event, engine_event)
+    else:
+        cold = _cold_verdict(event, engine_event)
     if cold is not None:
         trace = _chain_trace(event, engine_event, cold)
         denier = next((g for g, v in trace if v == "deny"), None)
@@ -635,7 +641,10 @@ def _warm_answer(host: str, adapter: Any, event: HostEvent, engine_event: Mappin
     _note("warm", [(g, "engine") for g in ["backstop"] + warm_guards],
           warm_deny and any(g in _BACKSTOP_CLASS_GUARDS for g in warm_guards))
     if event.tool_name == "apply_patch" and not warm_deny:
-        nudged = _write_nudge_verdict(event, engine_event)
+        from coordinator_core.hooks._em_write_budget import reuse_write_nudge
+
+        with reuse_write_nudge():
+            nudged = _write_nudge_verdict(event, engine_event)
         if nudged is not None:
             if nudged.get("permissionDecision") == "deny":
                 return adapter.render(event, nudged)
@@ -657,6 +666,21 @@ def run(host: str, stdin_text: str) -> Dict[str, Any]:
         return neutral_fallback(host) if host in HOSTS else {}
 
 
+def _mark_write_nag_delivered(host: str, stdin_text: str, answer: Mapping[str, Any]) -> None:
+    try:
+        nested = answer.get("hookSpecificOutput") or {}
+        if not (nested.get("additionalContext") or answer.get("additionalContext")):
+            return
+        event = _adapter(host).adapt_event(json.loads(stdin_text))
+        if event.event != "PreToolUse" or event.tool_name not in (*_NUDGE_TOOLS, "NotebookEdit", "apply_patch"):
+            return
+        from coordinator_core.hooks._em_write_budget import mark_code_nag_delivered
+
+        mark_code_nag_delivered({"tool_name": event.tool_name, "session_id": event.session_id, "cwd": event.cwd}, answer)
+    except Exception:  # noqa: BLE001 -- the verdict is already on stdout
+        return
+
+
 def main(argv: Optional[list] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     host = ""
@@ -673,6 +697,7 @@ def main(argv: Optional[list] = None) -> int:
     sys.stdout.write(json.dumps(answer))
     sys.stdout.flush()
     mark_if_delivered(pending, answer)
+    _mark_write_nag_delivered(host, stdin_text, answer)
     return 0
 
 

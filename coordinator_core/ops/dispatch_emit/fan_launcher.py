@@ -498,7 +498,14 @@ function _abandonId(runId, chainedFrom) {
   ABANDON_IDS.push(chainedFrom === null ? { abandon_run: runId } : { abandon_run: runId, chained_from: chainedFrom });
 }
 
+// Trap: the haiku relay can re-serialize run_id with its stamp repeated; the reply path is the engine's own word, so a path naming the child's run settles the id.
+function _settleRelayedRunId(child, e) {
+  if (e === null || typeof e !== 'object') return e;
+  return (typeof e.path === 'string' && _pathRunId(e.path) === child.run_id) ? { ...e, run_id: child.run_id } : e;
+}
+
 async function _runChild(child, emitted) {
+  emitted = _settleRelayedRunId(child, emitted);
   LEGS[child.run_id] = 'emit';
   const emitHalt = _nestedHalt(emitted, 'emit');
   if (emitHalt !== null) return { run_id: child.run_id, status: 'halted', result: { halted_by: emitHalt } };

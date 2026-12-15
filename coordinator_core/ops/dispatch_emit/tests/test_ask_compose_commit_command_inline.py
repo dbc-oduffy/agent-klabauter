@@ -21,7 +21,7 @@ from coordinator_core.win_portability import no_console_creationflags
 _BLITZ_FN = "  async function planBlitz(args) {\n    return { ready: [] };\n  }"
 _COMMAND = re.compile(rf"coordinator-invoke {re.escape(OP_NAME)} --params-file \S+ --repo \S+")
 _CARRIER = "_terminalCommitParamsLine({"
-_MARKERS = (f"{_CARRIER[:-1]}{{ ..._nextAction.params", "async function _commitHaltRecord()")
+_MARKERS = (f"{_CARRIER}..._nextAction.params","async function _commitHaltRecord()")
 _EVAL_BINDINGS = {
     "_runId": json.dumps("run-1"),
     "_RUN_TOKEN": json.dumps("tok"),

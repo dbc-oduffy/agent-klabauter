@@ -177,7 +177,7 @@ def test_parallel_and_serial_stat_scans_agree(repo, monkeypatch) -> None:
     for name in names:
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("x\n", encoding="utf-8")
+        path.write_bytes(b"x\n")
     _write_index(repo, names, size=2)
     old = 1_700_000_000
     for name in names[:5]:

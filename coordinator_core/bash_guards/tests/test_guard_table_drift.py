@@ -118,6 +118,7 @@ def test_the_pruned_and_full_chain_answer_the_same_verdict(command, identity, mo
         ("offer-invoke-params-stdin", _INVOKE_WITH_INLINE_JSON),
         ("background-publish", "python3 bin/percolate-round.py"),
         ("background-publish", "coordinator-publish --dry"),
+        ("background-suite-mutex", "coordinator/bin/with-suite-mutex --wait"),
     ),
 )
 def test_a_command_that_can_trigger_an_advisory_row_keeps_its_guard_and_a_plain_one_prunes_it(name, command):

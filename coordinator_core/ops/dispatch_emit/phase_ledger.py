@@ -14,6 +14,7 @@ from typing import Iterable, Mapping, Optional
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     ALL_LANDED_HALT_KIND,
+    HALT_PARKED,
     LEDGER_HALT_KIND,
     RUN_DIR_ROOT,
     UNCLAIMED_ROWS_HALT_KIND,
@@ -75,6 +76,8 @@ HALT_PHASE = {
     "refusal_after_execute": "review",
     "orphaned_staged": "execute",
     "orphaned_planned": "plan_review",
+    # An intentional stop-after-plan park: the plan is written, so a refire continues at plan_review.
+    HALT_PARKED: "plan_review",
     # Synthetic, derived by `halt_refire.replan_halt_kind` from a halt's text and self-correction: the plan's
     # frozen footprint cannot hold the fix, so only a replan (plan phase on) mints the rows that can.
     "premise_widened": "plan",

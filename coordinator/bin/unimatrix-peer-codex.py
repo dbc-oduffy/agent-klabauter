@@ -25,6 +25,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from types import ModuleType
@@ -75,7 +76,15 @@ class WsClient:
 
     @classmethod
     async def connect(cls, sock, host="localhost", path="/") -> "WsClient":
-        if sys.platform == "win32":
+        """Connect to a unix socket path, or to a loopback `ws://127.0.0.1:<port>` daemon endpoint.
+
+        A ws:// endpoint upgrades at "/" whatever `path` says: the loopback daemon serves no "/rpc".
+        """
+        if isinstance(sock, str) and sock.startswith("ws://"):
+            port = urlsplit(sock).port
+            reader, writer = await asyncio.open_connection("127.0.0.1", port)
+            host, path = f"127.0.0.1:{port}", "/"
+        elif sys.platform == "win32":
             reader, writer = await _windows_unix_stream(sock)
         else:
             reader, writer = await asyncio.open_unix_connection(sock)
@@ -655,8 +664,8 @@ async def steer_native(endpoint, thread_id, text) -> str | None:
     None means steer is unavailable or refused (no socket, no running turn, turn changed under us,
     method not found); the caller falls back to holding the message. Never raises on a refusal.
     """
-    if sys.platform == "win32":
-        return None
+    if sys.platform == "win32" and endpoint == socket_path():
+        endpoint = str(codex_home() / CONTROL_SOCKET)
     try:
         if str(uuid.UUID(thread_id)) != thread_id:
             return None
@@ -1154,7 +1163,7 @@ async def _turn_final_text(ws, thread_id, turn_id, timeout) -> str:
 
 
 async def stdio_turn(thread_id, text, timeout=None) -> str:
-    """Windowless headless turn on its own `codex app-server --stdio` child, which registers the thread as a face while it runs.
+    """Windowless headless turn on its own `codex app-server --stdio` child; the child dies with the turn, so it never registers a face.
 
     Resumes the thread when its rollout exists, else starts a fresh thread. Returns the agent's text.
     """
@@ -1166,10 +1175,6 @@ async def stdio_turn(thread_id, text, timeout=None) -> str:
             await ws.call("thread/resume", {"threadId": thread_id, "excludeTurns": True}, timeout)
         else:
             thread_id = (await ws.call("thread/start", {}, timeout))["thread"]["id"]
-        try:
-            register_face(thread_id, ws.proc.pid)
-        except (RuntimeError, ValueError, OSError):
-            pass  # An unbound thread still gets its reply; only the face is missing.
         return await turn_reply(ws, thread_id, text, timeout)
     finally:
         await ws.close()
@@ -1178,7 +1183,7 @@ async def stdio_turn(thread_id, text, timeout=None) -> str:
 async def queue_or_exec(thread_id, text, timeout, on_queued=None, on_echoed=None, sock=None) -> str:
     """Queue onto a live app-server; when `codex queue` is refused (nothing enqueued), run a headless turn.
 
-    On win32 the headless turn is stdio_turn (registers a face); elsewhere a `codex exec` one-shot.
+    On win32 the headless turn is stdio_turn; elsewhere a `codex exec` one-shot.
     """
     try:
         return await queue_turn(thread_id, text, timeout, on_queued=on_queued, on_echoed=on_echoed, sock=sock)
@@ -1188,9 +1193,9 @@ async def queue_or_exec(thread_id, text, timeout, on_queued=None, on_echoed=None
         return await exec_turn(thread_id, text, timeout)
 
 
-def _private_session_socket(thread_id) -> str | None:
+def _session_server_module() -> "ModuleType | None":
     try:
-        from coordinator_core.codex_status.session_server import read_record
+        from coordinator_core.codex_status import session_server
     except ImportError:
         from _unimatrix.hook_roots import HookRootsError, hook_engine_root
 
@@ -1200,10 +1205,30 @@ def _private_session_socket(thread_id) -> str | None:
             return None
         if root not in sys.path:
             sys.path.insert(0, root)
-        from coordinator_core.codex_status.session_server import read_record
+        from coordinator_core.codex_status import session_server
+    return session_server
 
-    record = read_record(thread_id)
+
+def _private_session_socket(thread_id) -> str | None:
+    module = _session_server_module()
+    record = module.read_record(thread_id) if module else None
     return record["sock"] if record else None
+
+
+def _tui_session_endpoint(thread_id, cwd) -> str | None:
+    """Endpoint of the server holding a TUI thread: the private session socket on posix, the directory's loopback ws daemon on win32.
+
+    None when no live-looking endpoint is recorded; the caller then keeps the queue route.
+    """
+    if sys.platform != "win32":
+        return _private_session_socket(thread_id)
+    module = _session_server_module() if cwd else None
+    port = module.read_directory_port(str(cwd)) if module else None
+    return f"ws://127.0.0.1:{port}" if port else None
+
+
+def _endpoint_path(endpoint) -> str:
+    return "/" if isinstance(endpoint, str) and endpoint.startswith("ws://") else "/rpc"
 
 
 async def _steer_active_turn(sock, thread_id, text) -> str | None:
@@ -1211,7 +1236,7 @@ async def _steer_active_turn(sock, thread_id, text) -> str | None:
     try:
         try:
             async with asyncio.timeout(0.4):
-                ws = await WsClient.connect(sock, path="/rpc")
+                ws = await WsClient.connect(sock, path=_endpoint_path(sock))
                 await _initialize_native(ws)
                 listed = await ws.call("thread/turns/list", {
                     "threadId": thread_id, "limit": 1, "sortDirection": "desc", "itemsView": "summary",
@@ -1256,7 +1281,7 @@ async def start_idle_turn(sock, thread_id, text, timeout=None, on_queued=None, o
     ws = None
     try:
         try:
-            ws = await asyncio.wait_for(WsClient.connect(sock, path="/rpc"), 2)
+            ws = await asyncio.wait_for(WsClient.connect(sock, path=_endpoint_path(sock)), 2)
             await _initialize_native(ws)
             if await _running_turn_id(ws, thread_id):
                 return None
@@ -1285,11 +1310,13 @@ async def start_idle_turn(sock, thread_id, text, timeout=None, on_queued=None, o
 
 
 async def codex_turn(sock, thread_id, text, timeout=None, tui_held=False, on_queued=None,
-                     on_echoed=None) -> str:
+                     on_echoed=None, cwd=None) -> str:
     """One user turn into the live thread; returns the agent's text.
 
     A TUI-held thread with a live private session server accepts local Codex messages into its
-    active turn and starts a turn when idle (`start_idle_turn`); other TUI-held threads use the queue. A thread not held
+    active turn and starts a turn when idle (`start_idle_turn`); other TUI-held threads use the queue.
+    On win32 the endpoint is the `cwd` directory's loopback ws app-server daemon (`_tui_session_endpoint`),
+    and every sender is steered into the running turn, not only local Codex threads. A thread not held
     by a TUI is first offered the native send_message_to_thread slot (`attempt_native_slot`) when
     the sender is a Codex thread with a connected TUI registration on this app-server; every miss
     keeps the socket route below: the turn goes through the app-server socket, falling back to the
@@ -1299,11 +1326,10 @@ async def codex_turn(sock, thread_id, text, timeout=None, tui_held=False, on_que
     explicit `timeout` bounds each wait for the next server message.
     """
     if tui_held:
-        private = _private_session_socket(thread_id) if sys.platform != "win32" else None
+        private = _tui_session_endpoint(thread_id, cwd)
         if private:
-            if _native_sender_thread(text):
-                sock = private
-                steered = await _steer_active_turn(sock, thread_id, text)
+            if sys.platform == "win32" or _native_sender_thread(text):
+                steered = await _steer_active_turn(private, thread_id, text)
                 if steered is not None:
                     if on_queued is not None:
                         on_queued()
@@ -1338,9 +1364,23 @@ def _sibling(name) -> "ModuleType":
     return mod
 
 
-def register_face(thread_id, holder_pid, peers_file=None, registry_dir=None) -> str:
-    """Upsert the thread into peers.json as a Codex face held by `holder_pid`; returns "added", "rebound" or "present".
+def _has_em_row(peers_file, thread_id) -> bool:
+    """True when peers_file already holds a role=em row for the codex thread."""
+    try:
+        data = json.loads(Path(peers_file).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    rows = data.get("peers") if isinstance(data, dict) else data
+    return any(isinstance(r, dict) and r.get("vendor") == "codex" and r.get("target") == thread_id
+               and r.get("role") == "em" for r in rows or [])
 
+
+def register_face(thread_id, holder_pid, peers_file=None, registry_dir=None, launched=False) -> str:
+    """Upsert the thread into peers.json as a Codex face held by `holder_pid`; returns "added", "rebound", "present" or "not-em".
+
+    Only an EM is written: the thread classifies as an EM through the session-start hook's `_is_child`
+    gate (`launched` stands in for the launch source of a thread the launcher started itself), or it
+    already has an EM row. A worker, subagent or retained-worker thread returns "not-em" and writes nothing.
     The row carries the engine-owned address and the holder, so the router lists the face while
     that process lives and marks it stale when it dies. Raises RuntimeError when the engine has bound
     no address to the thread.
@@ -1350,11 +1390,15 @@ def register_face(thread_id, holder_pid, peers_file=None, registry_dir=None) -> 
         peers_file = _sibling("unimatrix-peer-router").default_peers_file()
     if registry_dir is None:
         registry_dir = _sibling("unimatrix-roster").delivery_settings_home() / "host-sessions" / "codex"
+    payload = {"session_id": thread_id, "thread_id": thread_id}
+    if hook._retained_worker(thread_id, registry_dir) or (
+            hook._is_child(payload, registry_dir, launched=launched) and not _has_em_row(peers_file, thread_id)):
+        return "not-em"
     address = _sibling("unimatrix-peer-contract").read_codex_address(registry_dir, thread_id, socket.gethostname())
     if not address:
         raise RuntimeError(f"codex thread {thread_id} is unbound: no engine address")
     return hook.register_peer(peers_file, address["name"], "codex", thread_id, address=address,
-                              holder=hook.codex_holder(holder_pid))
+                              holder=hook.codex_holder(holder_pid), role="em")
 
 
 async def _prime_face(ws, thread_id) -> None:
@@ -1383,7 +1427,7 @@ async def start_thread(sock, timeout=30, cwd=None, on_ready=None, hold=False) ->
         # A thread is a router face only once its rollout and state row exist, which the first turn writes.
         await _prime_face(ws, thread_id)
         if ws.proc is not None:
-            register_face(thread_id, ws.proc.pid)
+            register_face(thread_id, ws.proc.pid, launched=True)
         if on_ready:
             on_ready(thread_id)
         if hold and ws.proc is not None:

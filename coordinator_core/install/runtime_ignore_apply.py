@@ -6,6 +6,9 @@ runtime files they match. Paths under `UNTRACK_EXEMPT_PREFIXES` (memo-outbox, co
 queue-grind records) are never untracked, except warp run prompts. `ENGINE_RULES` (engine-owned,
 warp run prompts) and `ENGINE_RUNTIME_IGNORE_RULES` (machine receipts) apply in addition to the
 template and even when the template is absent.
+`STATE_WARP_BLOCK_RULES` (state/warp scratch ignored, run-record files re-included) is installed
+in every repo as one marked block, re-synced in place and replacing a bare `state/warp/` line; the
+tracked run-dir paths that block ignores are untracked with it (`state_warp_scratch_tracked`).
 `UNREAL_ONLY_RULES` apply only to an Unreal repo (`is_ue_repo`). Never commits.
 """
 from __future__ import annotations
@@ -28,6 +31,7 @@ from coordinator_core.workday_start.runtime_ignore_set import (
     resolve_template_path,
     runtime_ignore_findings,
 )
+from coordinator_core.workday_start.runtime_ignore_set import _covered, _parse_rules, read_index_paths
 from coordinator_core.ue_project_detection import is_ue_repo
 
 HEADER = "# coordinator — runtime ignore set (applied from repo-setup template)"
@@ -74,10 +78,82 @@ class ApplyResult:
     appended: tuple[str, ...]
     untracked: tuple[str, ...]
     skipped: str | None = None
+    state_warp_block: str = ""
 
 
 ENGINE_RULES: tuple[str, ...] = (WARP_PROMPTS_RULE,)
 UNREAL_ONLY_RULES = frozenset({"Intermediate/"})
+
+STATE_WARP_RECORD_FILES: tuple[str, ...] = (
+    "run.json", "requirements.md", "pm-intent.md", "ask.md", "relayed-ask.md",
+    "kept.json", "withheld-own-delta.json", "returns.json", "run-outcome.json",
+    "halted*", "landed*",
+)
+"""Top-level run-dir files a terminal run keeps; `state_run_prune.THIN_KEEP_FILES` plus the cross-box records."""
+
+STATE_WARP_BLOCK_BEGIN = "# >>> state/warp run artifacts (managed by coordinator setup; synced in place)"
+STATE_WARP_BLOCK_END = "# <<< state/warp run artifacts"
+STATE_WARP_BLOCK_RULES: tuple[str, ...] = (
+    "state/warp/*",
+    "!state/warp/*/",
+    "state/warp/*/*",
+    *(f"!state/warp/*/{name}" for name in STATE_WARP_RECORD_FILES),
+)
+BARE_WARP_RULE = "state/warp/"
+"""The pre-block whole-home rule; it would defeat the block's record re-includes, so the sync drops it."""
+
+
+def _state_warp_block_lines() -> list[str]:
+    return [STATE_WARP_BLOCK_BEGIN, *STATE_WARP_BLOCK_RULES, STATE_WARP_BLOCK_END]
+
+
+def _sync_state_warp_block(root: Path) -> str:
+    """Install or re-sync the state/warp block in the root `.gitignore`; returns "appended", "synced" or "".
+
+    A block already present is rewritten in place and a bare `state/warp/` line outside it is dropped;
+    a current block is left byte-for-byte.
+    """
+    target = root / ".gitignore"
+    try:
+        text = target.read_bytes().decode("utf-8", errors="surrogateescape")
+    except FileNotFoundError:
+        text = ""
+    eol = _detect_eol(text)
+    lines = text.splitlines()
+    block = _state_warp_block_lines()
+    begin = next((i for i, ln in enumerate(lines) if ln.strip() == STATE_WARP_BLOCK_BEGIN), None)
+    end = None
+    if begin is not None:
+        end = next((i for i in range(begin + 1, len(lines)) if lines[i].strip() == STATE_WARP_BLOCK_END), None)
+    if begin is not None and end is not None:
+        outside_before = [ln for ln in lines[:begin] if ln.strip() != BARE_WARP_RULE]
+        outside_after = [ln for ln in lines[end + 1 :] if ln.strip() != BARE_WARP_RULE]
+        new_lines = [*outside_before, *block, *outside_after]
+        outcome = "synced"
+    else:
+        kept = [ln for ln in lines if ln.strip() != BARE_WARP_RULE]
+        if kept and kept[-1].strip():
+            kept.append("")
+        new_lines = [*kept, *block]
+        outcome = "appended"
+    new_text = eol.join(new_lines) + eol
+    if new_text == text:
+        return ""
+    target.write_bytes(new_text.encode("utf-8", errors="surrogateescape"))
+    return outcome
+
+
+def state_warp_scratch_tracked(root: Path) -> tuple[str, ...]:
+    """Tracked paths below a run dir that the state/warp block ignores (scratch, not kept records).
+
+    Top-level files directly under `state/warp/` (the bypass ledger) are never reported.
+    """
+    rules = _parse_rules("\n".join(STATE_WARP_BLOCK_RULES))
+    return tuple(
+        p
+        for p in sorted(read_index_paths(root))
+        if p.startswith("state/warp/") and p.count("/") >= 3 and _covered(rules, p)
+    )
 
 
 def _detect_eol(text: str) -> str:
@@ -126,7 +202,12 @@ def apply_runtime_ignore(repo_root: Path, template: Path | None = None) -> Apply
         rules = tuple(r for r in rules if r not in UNREAL_ONLY_RULES)
     for extra in (ENGINE_RULES, ENGINE_RUNTIME_IGNORE_RULES):
         rules += tuple(r for r in extra if r not in rules)
+    rules = tuple(r for r in rules if r != BARE_WARP_RULE)
+    block_outcome = _sync_state_warp_block(root)
     findings = runtime_ignore_findings(root, rules)
+    known = set(findings.tracked)
+    scratch = tuple(p for p in state_warp_scratch_tracked(root) if p not in known)
+    findings = type(findings)(findings.missing, (*findings.tracked, *scratch))
     if findings.missing:
         _append_rules(root, findings.missing)
     if findings.tracked:
@@ -138,4 +219,4 @@ def apply_runtime_ignore(repo_root: Path, template: Path | None = None) -> Apply
         ),
     )
     skipped = "template not found" if template is None else None
-    return ApplyResult(findings.missing, findings.tracked, skipped)
+    return ApplyResult(findings.missing, findings.tracked, skipped, block_outcome)

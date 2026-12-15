@@ -97,6 +97,33 @@ def test_declared_footprint_refuses_unsafe_paths(bad):
     assert declared_footprint(f"## Acceptance criteria\n`{bad}` and `ok/y.py`\n") == ("ok/y.py",)
 
 
+def test_a_memo_send_only_xs_sizing_is_never_owed_a_footprint():
+    assert footprint_owed(arm=ARM_XS, writes=[], sized_in_run=False, memo_send=True) is False
+    assert footprint_owed(arm=ARM_XS, writes=[], sized_in_run=False, memo_send=False) is True
+
+
 def test_schema_requires_writes():
     assert FOOTPRINT_SCHEMA["required"] == ["writes"]
     assert "writes" in FOOTPRINT_SCHEMA["properties"]
+
+
+def test_schema_carries_created_dirs_and_the_prompt_names_it():
+    assert "created_dirs" in FOOTPRINT_SCHEMA["properties"]
+    assert FOOTPRINT_SCHEMA["required"] == ["writes"]
+    assert "created_dirs" in footprint_prompt(sizing_rel="s.yaml", baton_path=None)
+
+
+def test_created_dirs_predicate_admits_only_safe_trailing_slash_directories():
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not installed")
+    from coordinator_core.ops.dispatch_emit.ask_footprint import admit_created_dirs_js
+
+    cases = ["tests/fixtures/new_dir/", "a.py", "../x/", "/abs/", "a/*/", "/", "a\\b/", ""]
+    js = f"const f = {admit_created_dirs_js()}; console.log(JSON.stringify({json.dumps(cases)}.map(f)));"
+    out = subprocess.run([node, "-e", js], capture_output=True, text=True, check=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+    assert json.loads(out) == [True, False, False, False, False, False, False, False]

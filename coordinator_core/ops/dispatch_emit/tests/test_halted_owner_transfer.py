@@ -378,3 +378,19 @@ def test_only_incomplete_emit_receipt_is_a_witness_for_its_emitting_owner_only(t
     assert rl._run_is_minted(repo, run_id) is True
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "stranger")
     assert rl._run_is_minted(repo, run_id) is False
+
+
+def test_two_identity_ambiguity_refuses_naming_transfer_op_and_receipt(env) -> None:
+    before = _snapshot(env["repo"])
+    out = halted_owner_transfer.bound_actor(env["repo"], RUN, [PRED, SUCC])
+    assert out["ok"] is False and out["reason"] == "actor-ambiguous" and out["candidates"] == sorted([PRED, SUCC])
+    assert "dispatch.transfer_halted_run_owner" in out["remedy"] and "owner-transfer.json" in out["remedy"]
+    assert _snapshot(env["repo"]) == before
+
+
+def test_two_identity_ambiguity_resolves_to_the_receipt_owner_after_transfer(env) -> None:
+    assert _call(env)["applied"] is True
+    out = halted_owner_transfer.bound_actor(env["repo"], RUN, [PRED, SUCC])
+    assert out == {"ok": True, "run_id": RUN, "actor": SUCC, "via": "owner-transfer.json"}
+    assert halted_owner_transfer.bound_actor(env["repo"], RUN, [PRED, "third"])["reason"] == "actor-ambiguous"
+    assert halted_owner_transfer.bound_actor(env["repo"], RUN, [SUCC, SUCC])["actor"] == SUCC

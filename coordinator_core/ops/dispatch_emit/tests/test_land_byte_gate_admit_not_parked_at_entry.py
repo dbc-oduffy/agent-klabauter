@@ -81,39 +81,33 @@ def test_a_free_gate_is_admitted_with_the_op_budget_already_spent(repo, clock):
 def test_a_gate_held_by_another_landing_still_parks_with_no_budget_left(repo, clock, other_landing):
     with land_deadline.scope():
         _spend_budget(clock)
-        with pytest.raises(land_deadline.LandDeadlineExceeded) as raised:
+        with pytest.raises(land_byte_gate.LandGateParked) as raised:
             with land_byte_gate.admit(repo, anchor_root=repo):
                 pytest.fail("a contended gate with no budget left must park")
     exc = raised.value
-    assert exc.leg == land_byte_gate.GATE_STEP and exc.step is True
-    assert exc.left_secs == 0.0
-    assert exc.bound_by == land_deadline.BOUND_BUDGET
-    assert exc.spent_by == "land_run.slow_leg"
+    assert isinstance(exc, land_byte_gate.LandAdmissionTimeout)
+    assert exc.holder.get("holder") == "other-landing"
+    assert not isinstance(exc, land_deadline.LandDeadlineExceeded)
 
 
-def test_the_parked_reply_names_the_budget_left_and_the_leg_that_spent_it(repo, clock, other_landing):
-    with land_deadline.scope():
-        _spend_budget(clock)
-        with pytest.raises(land_deadline.LandDeadlineExceeded) as raised:
-            with land_byte_gate.admit(repo, anchor_root=repo):
-                pass
-    fields = land_deadline.parked_fields(raised.value)
-    assert fields["status"] == "not-started" and fields["parked"] is True
-    assert fields["step"] == land_byte_gate.GATE_STEP
-    assert fields["left_secs"] == 0.0 and fields["bound_by"] == land_deadline.BOUND_BUDGET
-    assert fields["spent_by"] == "land_run.slow_leg"
-    assert "budget left at entry 0.00s" in fields["error"] and "spent by land_run.slow_leg" in fields["error"]
-
-
-def test_a_queue_past_the_gate_step_cap_parks_naming_the_step_bound(repo, other_landing, monkeypatch):
+def test_a_queue_past_the_gate_step_cap_parks_typed_with_the_live_holder(repo, other_landing, monkeypatch):
     monkeypatch.setattr(land_byte_gate, "GATE_STEP_SECS", 0.4)
     with land_deadline.scope():
-        with pytest.raises(land_deadline.LandDeadlineExceeded) as raised:
+        with pytest.raises(land_byte_gate.LandGateParked) as raised:
             with land_byte_gate.admit(repo, anchor_root=repo):
                 pytest.fail("the gate was held past its step")
-    fields = land_deadline.parked_fields(raised.value)
-    assert fields["bound_by"] == land_deadline.BOUND_STEP
-    assert fields["left_secs"] is not None and fields["left_secs"] > 0.0
+    exc = raised.value
+    assert isinstance(exc, land_byte_gate.LandAdmissionTimeout)
+    assert exc.holder.get("holder") == "other-landing"
+    assert isinstance(exc.holder.get("pid"), int)
+    assert land_byte_gate.GATE_RESUME_DELAY_SECS > 0
+
+
+def test_an_explicit_wait_past_a_live_holder_stays_a_plain_admission_timeout(repo, other_landing):
+    with pytest.raises(land_byte_gate.LandAdmissionTimeout) as raised:
+        with land_byte_gate.admit(repo, 0.5, anchor_root=repo):
+            pytest.fail("the gate was held past the explicit wait")
+    assert not isinstance(raised.value, land_byte_gate.LandGateParked)
 
 
 def test_parked_fields_without_a_ledger_still_answer_not_started():

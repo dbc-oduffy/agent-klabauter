@@ -12,8 +12,8 @@ _spec = importlib.util.spec_from_file_location("compose_cold_cpu_probe", _PROBE_
 probe = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(probe)
 
-GOLDEN_SHA256 = "fa4a317d22372fa128ebb1ca975d746089509e79b42215312f6ef9e5d3900d3e"
-GOLDEN_BYTES = 411486
+GOLDEN_SHA256 = "32e2d0e603aa3b0ee06798c878206c16314b69329cb07b983f345c2e34232a80"
+GOLDEN_BYTES = 408542
 MIN_BYTES = 400_000
 
 

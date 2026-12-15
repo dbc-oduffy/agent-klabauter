@@ -466,7 +466,17 @@ def _standing_message(nomination: dict, session_id: str) -> str:
     holder = nomination.get("holder") or session_id
     displaced = nomination.get("displaced_holder")
     if not nomination.get("claimed"):
-        return "nomination refused"
+        named = nomination.get("holder")
+        if isinstance(named, str) and named:
+            holder = named
+        else:
+            holder = ""
+        if nomination.get("entry_status") == "pending":
+            who = holder or "unknown"
+            return f"incumbent {who} holds; entry proof pending, not displaced (retry after your prompt)"
+        if holder:
+            return f"nomination refused: held by {holder}"
+        return "nomination refused: claim returned unclaimed"
     if nomination.get("already_held"):
         return f"{holder} already holds Group EM here (refreshed)"
     if displaced and nomination.get("displaced_holder_live"):

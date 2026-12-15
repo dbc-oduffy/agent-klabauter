@@ -2324,9 +2324,18 @@ def _print_committed_state(root: str, sha: Optional[str]) -> None:
             "-C", root, "diff-tree", "--root", "--no-commit-id", "--name-only",
             "--no-renames", "-r", "-z", sha, "--",
         ])
-    status = _git_nul_records([
-        "--no-optional-locks", "-C", root, "status", "--porcelain=v1", "-z", "--untracked-files=all",
-    ])
+    # invariant: status is scoped to the committed paths; a whole-tree status here printed
+    # 23 MB on one line in a repo with many untracked records, and a caller tailing it spun.
+    status: Optional[List[str]] = []
+    for batch in _argv_batches(sorted({_norm(p) for p in (paths or ()) if _norm(p)})):
+        part = _git_nul_records([
+            "--no-optional-locks", "-C", root, "--literal-pathspecs", "status", "--porcelain=v1", "-z",
+            "--untracked-files=all", "--", *batch,
+        ])
+        if part is None:
+            status = None
+            break
+        status.extend(part)
     print(json.dumps({"committed_paths": paths, "porcelain_records": status}), file=sys.stderr)
 
 

@@ -89,7 +89,7 @@ class TestCloudBoxAllowsBroadSuiteForEm:
         from coordinator_core import env_locality
         monkeypatch.setattr(guard, "_tier_u_grant", lambda cwd: (False, None))
         monkeypatch.setattr(env_locality, "machine_rung", lambda *a, **k: env_locality.Locality("cloud", "high", "machine", "test"))
-        monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+        monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
         # Cloud-box discharges the authority leg only; the suite-mutex wrapper leg still binds.
         payload = self._em({"CLAUDE_CODE_REMOTE": "true"})
         payload["tool_input"]["command"] = "with-suite-mutex -- " + _CMD

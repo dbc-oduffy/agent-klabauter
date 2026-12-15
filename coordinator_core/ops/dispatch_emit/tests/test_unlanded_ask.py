@@ -928,7 +928,8 @@ def test_pending_no_sizing_notice_rechecks_the_dated_archive(repo, gem, live, ma
     now = _now()
     sizing = "state/sizings/2026-10-23-legacy-aaaaaa.yaml"
     run = _spent_run(repo, now, sizing=sizing, session=None)
-    monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: False)
+    offered: list = []
+    monkeypatch.setattr(halt_split_tree, "send_live_gem", lambda root, text: offered.append(text) or False)
     monkeypatch.setattr(unlanded_ask, "_live_repo_ems", lambda root: ["repo-em"])
     wake = unlanded_ask._wake
     monkeypatch.setattr(unlanded_ask, "_wake", lambda target, entry: None)
@@ -944,7 +945,7 @@ def test_pending_no_sizing_notice_rechecks_the_dated_archive(repo, gem, live, ma
     unlanded_ask.tick(repo, now + 120)
 
     if archived_status == "shipped":
-        assert [to for to, _ in mail] == ["repo-em"] and "its sizing shipped" in mail[0][1]
+        assert mail == [] and any("its sizing shipped" in text for text in offered)
         ledger = json.loads((repo / ".coordinator-local" / "unlanded-ask" / "state.json").read_text())
         assert ledger["settled"][run] == "sizing-shipped"
         assert _refires(repo) == []
@@ -973,7 +974,7 @@ def test_a_queued_refire_is_a_one_time_notice_and_retires_on_withdrawal(repo, li
     _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "x"})
     unlanded_ask.tick(repo, now)
     (line,) = _read(repo, "sess-1")
-    assert "queued a refire (attempt 1)" in line
+    assert "the engine re-runs it (attempt 1)" in line
     mail.clear()
 
     unlanded_ask.tick(repo, now + REMIND + 120)
@@ -1108,9 +1109,10 @@ def test_an_engine_fired_run_reaches_the_original_submitter(repo, gem, live) -> 
     assert newest in line
 
 
-def test_group_em_reminders_go_least_recently_sent_first(repo, gem, live, monkeypatch, ended) -> None:
-    monkeypatch.setattr(unlanded_ask, "_live_repo_ems", lambda root: ["repo-em"])
-    monkeypatch.setattr(unlanded_ask, "_wake", lambda target, entry: gem.append(entry["line"]) or True)
+def test_reminders_go_least_recently_sent_first(repo, gem, live, monkeypatch) -> None:
+    live.add("sess-1")
+    woken: list = []
+    monkeypatch.setattr(unlanded_ask, "_wake", lambda target, entry: woken.append(entry["line"]) or True)
     now = _now()
     for name in ("s1", "s2"):
         (repo / f"state/sizings/2026-11/{name}.yaml").write_text("status: routed\n", encoding="utf-8")
@@ -1118,12 +1120,13 @@ def test_group_em_reminders_go_least_recently_sent_first(repo, gem, live, monkey
     unlanded_ask.tick(repo, now)
     second = _spent_run(repo, now + 300, sizing="state/sizings/2026-11/s2.yaml", tail="b2b2b2")
     unlanded_ask.tick(repo, now + 300)
-    monkeypatch.setattr(unlanded_ask, "GEM_LINES_PER_TICK", 1)
+    _read(repo, "sess-1")
+    monkeypatch.setattr(unlanded_ask, "WAKES_PER_TICK", 1)
 
     unlanded_ask.tick(repo, now + REMIND + 400)
     unlanded_ask.tick(repo, now + REMIND + 500)
 
-    sent = [t for t in gem if "Reminder" in t]
+    sent = [t for t in woken if "Reminder" in t]
     assert len(sent) == 2 and first in sent[0] and second in sent[1]
 
 
@@ -1376,7 +1379,7 @@ def test_a_refired_run_still_produces_a_refired_notice_that_wakes_the_submitter(
     assert [a["action"] for a in acts][0] == "refire"
     ((key, entry),) = _state(repo).items()
     assert key.endswith(f"|{run}|refired") and entry["cause"] == "refired"
-    assert [to for to, _ in mail] == ["sess-1"] and "queued a refire" in mail[0][1] and run in mail[0][1]
+    assert [to for to, _ in mail] == ["sess-1"] and "the engine re-runs it" in mail[0][1] and run in mail[0][1]
 
 
 def test_a_nag_survives_a_spool_entry_and_a_later_ended_run_until_a_successor_is_live(repo, gem, live, mail) -> None:
@@ -1523,7 +1526,7 @@ def test_a_failed_git_log_settles_nothing_and_is_retried(repo, monkeypatch) -> N
     assert not saved.get("landed") and not saved.get("landed_scan")
 
 
-def test_a_gone_submitter_wakes_a_live_em_in_the_repo_before_the_group_em(repo, mail, monkeypatch) -> None:
+def test_a_gone_submitter_never_wakes_a_non_owner_session_in_the_repo(repo, mail, monkeypatch) -> None:
     from coordinator_core.ops.workflow_fire import completion
 
     sent: list = []
@@ -1535,9 +1538,9 @@ def test_a_gone_submitter_wakes_a_live_em_in_the_repo_before_the_group_em(repo, 
 
     unlanded_ask.tick(repo, now)
 
-    assert sent == [] and [to for to, _ in mail] == ["repo-em"] and run in mail[0][1]
+    assert mail == [] and len(sent) == 1 and run in sent[0]
     ((entry,),) = [list(_state(repo).values())]
-    assert entry["wake"] == -1.0 and entry["em_at"] == now and entry["gem"] == -1.0
+    assert entry["wake"] == -1.0 and entry["em_at"] == -1.0 and entry["gem"] == now
 
 
 def test_with_no_live_em_in_the_repo_the_group_em_gets_the_line(repo, mail, monkeypatch) -> None:
@@ -1581,7 +1584,7 @@ def _idle_tick(repo: Path, now: float) -> None:
         stranded_wait.on_idle_tick([str(repo)], now)
 
 
-def test_the_idle_tick_sends_a_gone_session_reminder_to_the_same_repo_session_only(repo, gem, live, mail, monkeypatch) -> None:
+def test_the_idle_tick_sends_a_gone_session_reminder_to_no_other_session_even_in_the_same_repo(repo, gem, live, mail, monkeypatch) -> None:
     from coordinator_core.ops.workflow_fire import completion
 
     monkeypatch.setattr(completion, "recipient_ended", lambda target: target == "sess-1")
@@ -1597,8 +1600,9 @@ def test_the_idle_tick_sends_a_gone_session_reminder_to_the_same_repo_session_on
 
     _idle_tick(repo, now + REMIND + 120)
 
-    assert [to for to, _ in mail] == ["repo-em"] and "holding for session sess-1, which is gone" in mail[0][1]
-    assert gem == [] and _state_entry(repo)["gem"] == -1.0
+    assert mail == [] and gem == []
+    entry = _state_entry(repo)
+    assert entry["gem"] is None and entry["rem"] == 1 and "holding for session sess-1, which is gone" in entry["line"]
 
 
 def test_with_no_same_repo_session_a_gone_session_reminder_reaches_no_foreign_session_and_stays_pending(repo, gem, live, mail, monkeypatch) -> None:
@@ -1622,11 +1626,11 @@ def test_with_no_same_repo_session_a_gone_session_reminder_reaches_no_foreign_se
     _roster(monkeypatch, [{"sessionId": "repo-em", "cwd": str(repo)}])
     _idle_tick(repo, now + REMIND + 360)
 
-    assert [to for to, _ in mail] == ["repo-em"] and gem == []
+    assert mail == [] and gem == [] and _state_entry(repo)["gem"] is None
 
 
 @pytest.mark.parametrize("submitter", [None, "sess-1"])
-def test_a_held_notice_pages_a_live_holder_once_then_can_find_a_new_holder(repo, gem, live, mail, monkeypatch, submitter) -> None:
+def test_a_held_notice_never_pages_a_live_non_owner_session_in_the_repo(repo, gem, live, mail, monkeypatch, submitter) -> None:
     from coordinator_core.ops.workflow_fire import completion
 
     live.update({"sess-1", "repo-em"})
@@ -1639,35 +1643,13 @@ def test_a_held_notice_pages_a_live_holder_once_then_can_find_a_new_holder(repo,
     unlanded_ask.reset()
     unlanded_ask.tick(repo, now + 2 * REMIND + 240)
 
-    assert [to for to, _ in mail] == ([submitter] if submitter else []) + ["repo-em"]
-    assert all(run in line for _, line in mail) and gem == []
+    assert [to for to, _ in mail] == ([submitter] if submitter else [])
+    assert all(run in line for _, line in mail) and not any("Reminder" in text for text in gem)
 
-    live.remove("repo-em")
     live.add("new-repo-em")
     unlanded_ask.tick(repo, now + 3 * REMIND + 360)
-    assert [to for to, _ in mail] == ([submitter] if submitter else []) + ["repo-em", "new-repo-em"]
-
-
-def test_an_unchanged_holder_recheck_leaves_the_next_reminder_slot_free(repo, live, mail, monkeypatch) -> None:
-    now = _now()
-    second = "state/sizings/2026-11/second.yaml"
-    (repo / second).write_text("status: routed\n", encoding="utf-8")
-    live.update({"repo-em", "sess-1"})
-    monkeypatch.setattr(unlanded_ask, "_live_repo_ems", lambda root: ["repo-em"])
-    _spent_run(repo, now, session=None)
-    unlanded_ask.tick(repo, now)
-    run = _spent_run(repo, now + 120, sizing=second, tail="bbbbbb")
-    unlanded_ask.tick(repo, now + 120)
-    _read(repo, "sess-1")
-    monkeypatch.setattr(unlanded_ask, "EVAL_BUDGET", 1)
-    mail.clear()
-
-    unlanded_ask.tick(repo, now + REMIND + 240)
-    assert mail == []
-    unlanded_ask.tick(repo, now + REMIND + 360)
-
-    [(recipient, line)] = mail
-    assert recipient == "sess-1" and line.startswith("Reminder 1") and run in line
+    assert [to for to, _ in mail] == ([submitter] if submitter else [])
+    assert not any("Reminder" in text for text in gem)
 
 
 def test_a_roster_row_with_a_foreign_cwd_is_not_a_repo_em(monkeypatch) -> None:
@@ -1845,7 +1827,7 @@ def test_a_sizing_less_minted_never_launched_reminder_names_the_abandon_and_stop
     (entry,) = state["notified"].values()
     assert command in entry["line"] and command in entry["call"] and minted_run.ACTION_ABANDON in command
 
-    assert any(command in text for _, text in mail)
+    assert mail == []
     halted_run.write_halt_marker(rd, halted="abandoned", sizing_rel=None, reason=minted_run.ABANDON_REASON)
     before = list(mail)
     unlanded_ask.tick(repo, now + 3 * REMIND)
@@ -1902,3 +1884,64 @@ def test_unlinked_reminder_replaces_previously_sent_resubmit_guidance(repo, gem,
     (line,) = _wakes(mail, "sess-1")
     assert sizing.name in line and "re-submit" not in line
     assert _refires(repo) == []
+
+
+@pytest.mark.parametrize("kind", ["abandoned", "abandoned_at_minted", "abandoned_other"])
+def test_a_run_whose_halt_kind_is_any_abandoned_variant_gets_no_reminder_or_refire(repo, gem, live, mail, kind) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": kind})
+
+    assert unlanded_ask.tick(repo, now) == []
+    assert unlanded_ask.tick(repo, now + REMIND + 120) == []
+    assert _entries(repo) == [] and gem == [] and mail == [] and _read(repo, "sess-1") == []
+
+
+def test_a_non_abandoned_halt_kind_is_still_reminded(repo, gem, live) -> None:
+    now = _now()
+    run = f"ask-{_stamp(now - 7200)}"
+    _run(repo, run, now=now, stage="halted", marker={"status": "halted", "halted": "abandonment_review"})
+
+    acts = unlanded_ask.tick(repo, now)
+
+    assert [(a["action"], a["run_id"]) for a in acts] == [("refire", run)]
+
+
+@pytest.mark.parametrize("marker", [
+    {"status": "halted", "halted": "abandoned_at_minted"},
+    {"status": "landed", "sha": "b" * 40},
+    {"status": "superseded"},
+], ids=["abandoned_at_minted", "landed", "superseded"])
+def test_a_sent_reminder_stops_once_the_durable_record_turns_terminal(repo, gem, live, mail, marker) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = _spent_run(repo, now)
+    unlanded_ask.tick(repo, now)
+    assert len(_read(repo, "sess-1")) == 1
+    mail.clear()
+
+    (repo / "state" / "warp" / run / "halted.json").write_text(json.dumps({"sizing_rel": SIZING, **marker}), encoding="utf-8")
+    os.utime(repo / "state" / "warp" / run, (now + 1, now + 1))
+    unlanded_ask.reset()
+    unlanded_ask.tick(repo, now + REMIND + 120)
+    unlanded_ask.tick(repo, now + 3 * REMIND)
+
+    assert mail == [] and _read(repo, "sess-1") == [] and _refires(repo) == []
+    assert not any("Reminder" in text for text in gem)
+
+
+def test_a_reminder_stops_once_the_ask_warp_successor_has_started(repo, gem, live, mail) -> None:
+    now = _now()
+    live.add("sess-1")
+    ask, warp, rd = _ask_with_warp(repo, now, "minted")
+    unlanded_ask.tick(repo, now)
+    _read(repo, "sess-1")
+    mail.clear()
+    (repo / "state" / "warp" / warp / "run-stage.json").write_text(json.dumps({"stage": "executing"}), encoding="utf-8")
+    unlanded_ask.reset()
+
+    unlanded_ask.tick(repo, now + REMIND + 120)
+
+    assert not any("Reminder" in text for _, text in mail) and not any("Reminder" in text for text in gem)
+    assert not any(e["run"] == ask and e.get("rem") for e in _state(repo).values())

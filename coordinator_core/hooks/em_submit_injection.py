@@ -37,7 +37,12 @@ _ROLE = "COORDINATOR_AGENT_ROLE"
 _PROBE_TOOLS = frozenset({"Read", "Grep", "Bash"})
 _CLI_SUBMIT_MARKS = ("engine_ask.submit", "workflow.fire")
 _INERT_WORDS = frozenset({"grep", "egrep", "fgrep", "rg", "cat", "echo", "printf", "head", "tail", "sed", "less", "ls", "man"})
-_FOLLOW_UP = "Run this call first; read or edit only after it returns."
+_FOLLOW_UP = "Clear ask: run this call first; read or edit only after it returns."
+_CLARITY_RULE = (
+    "Clear ask: submit it as-is, verbatim. Unclear ask: look around first (recorded PM words and "
+    "rulings), then submit the PM's wording verbatim with what you learn as context beside it; "
+    "if still unclear, ask the PM a focused question before submitting."
+)
 _AFTER_LAUNCH = (
     "Run launched: end your turn now and wait for the completion notice, "
     "then run one `git show --stat <sha>`."
@@ -149,7 +154,7 @@ def _on_prompt(payload: dict, root: str, sid: str) -> dict:
         path,
         {"turn_id": uuid.uuid4().hex, "prompt": prompt, "advised": False, "submitted": False},
     )
-    return context_only("UserPromptSubmit", submit_call_literal(prompt) + "\n" + _FOLLOW_UP)
+    return context_only("UserPromptSubmit", submit_call_literal(prompt) + "\n" + _FOLLOW_UP + "\n" + _CLARITY_RULE)
 
 
 def _on_tool(payload: dict, root: str, sid: str) -> dict:
@@ -184,7 +189,7 @@ def _on_tool(payload: dict, root: str, sid: str) -> dict:
     _write_marker(path, marker)
     return context_only(
         "PreToolUse",
-        "Pre-submit probe: submit first. " + submit_call_literal(str(marker.get("prompt") or "")),
+        "Pre-submit probe: a clear ask submits first. An unclear ask looks around first, then submits the PM's words verbatim; if still unclear, it asks the PM before submitting. " + submit_call_literal(str(marker.get("prompt") or "")),
     )
 
 

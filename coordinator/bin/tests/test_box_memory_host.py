@@ -643,6 +643,362 @@ def test_admit_and_register_holds_on_unregistered_grant(tmp_path: Path) -> None:
     assert not adm.exists()
 
 
+_LIVE = dict(issuer_live_fn=lambda sid: True, grantee_live_fn=lambda sid: (True, "stable-pid"),
+             run_terminal_fn=lambda run: False)
+
+
+def _grant_reserved(adm, **fns) -> int:
+    return host.reserved_bytes(adm, now_fn=lambda: 1000.0, **{**_LIVE, **fns})
+
+
+def test_grant_with_live_issuer_grantee_and_run_counts_full_peak(tmp_path: Path) -> None:
+    adm = _grant(tmp_path)
+    assert _grant_reserved(adm) == 19 * GIB
+    assert host.decision_reserved_bytes(adm, now_fn=lambda: 1000.0, **_LIVE) == 19 * GIB
+    assert host.top_holders(adm, now_fn=lambda: 1000.0, **_LIVE)[0]["bytes"] == 19 * GIB
+
+
+def test_grant_with_dead_issuer_reserves_nothing(tmp_path: Path) -> None:
+    adm = _grant(tmp_path)
+    assert _grant_reserved(adm, issuer_live_fn=lambda sid: False) == 0
+    assert host.decision_reserved_bytes(adm, now_fn=lambda: 1000.0, **{**_LIVE, "issuer_live_fn": lambda s: False}) == 0
+    assert host.top_holders(adm, now_fn=lambda: 1000.0, **{**_LIVE, "issuer_live_fn": lambda s: False}) == []
+
+
+def test_grant_with_positively_dead_grantee_reserves_nothing_but_unknown_basis_counts(tmp_path: Path) -> None:
+    adm = _grant(tmp_path)
+    assert _grant_reserved(adm, grantee_live_fn=lambda sid: (False, "dead-pid")) == 0
+    assert _grant_reserved(adm, grantee_live_fn=lambda sid: (False, "unknown")) == 19 * GIB
+
+
+def test_grant_with_terminal_run_reserves_nothing(tmp_path: Path) -> None:
+    adm = _grant(tmp_path)
+    seen = []
+    assert _grant_reserved(adm, run_terminal_fn=lambda run: seen.append(run) or True) == 0
+    assert seen == ["reseal"]
+
+
+@pytest.mark.parametrize("seam", ["issuer_live_fn", "grantee_live_fn", "run_terminal_fn"])
+def test_grant_lookup_that_raises_stays_counted(tmp_path: Path, seam: str) -> None:
+    def boom(_arg):
+        raise RuntimeError("lookup failed")
+
+    assert _grant_reserved(_grant(tmp_path), **{seam: boom}) == 19 * GIB
+
+
+def test_default_issuer_check_reads_box_holder_once_and_drops_only_a_verified_non_holder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import types
+
+    adm = _grant(tmp_path)
+    _grant(tmp_path, run="second")
+    calls = []
+    holder = {"session_id": "someone-else", "live": True}
+    nomination = types.SimpleNamespace(box_holder=lambda directory, now: calls.append(directory) or holder)
+    real = host._engine_module
+    monkeypatch.setattr(host, "_engine_module", lambda name, *a: nomination if name.endswith("nomination") else real(name, *a))
+    fns = {k: v for k, v in _LIVE.items() if k != "issuer_live_fn"}
+    assert host.reserved_bytes(adm, now_fn=lambda: 1000.0, **fns) == 0
+    assert len(calls) == 1 and calls[0] == adm.parent.parent
+    holder.update(session_id="issuer", live=False)
+    assert host.reserved_bytes(adm, now_fn=lambda: 1000.0, **fns) == 0
+    holder.update(live=True)
+    assert host.reserved_bytes(adm, now_fn=lambda: 1000.0, **fns) == 38 * GIB
+    holder = None  # no verified record: undecidable, counted
+    assert host.reserved_bytes(adm, now_fn=lambda: 1000.0, **fns) == 38 * GIB
+
+
+def test_live_pid_counts_declared_peak_net_of_tree_rss(tmp_path: Path) -> None:
+    import json
+
+    adm = tmp_path / "admission.jsonl"
+    adm.write_text(json.dumps({
+        "phase": "START", "session_id": "s", "run": "r", "pids": [5],
+        "declared_peak_mb": 19 * 1024, "create_time": 10.0,
+    }) + "\n", encoding="utf-8")
+    kw = dict(alive_fn=lambda p: True, create_time_fn=lambda p: 10.0, image_fn=lambda p: "python.exe", now_fn=lambda: 1000.0)
+    assert host.reserved_bytes(adm, rss_fn=lambda p: 4 * 1024.0, **kw) == 15 * GIB
+    assert host.reserved_bytes(adm, rss_fn=lambda p: 30 * 1024.0, **kw) == 0
+
+
+def _start_with(tmp_path: Path, **extra) -> Path:
+    import json
+
+    adm = tmp_path / "admission.jsonl"
+    adm.write_text(json.dumps({
+        "phase": "START", "session_id": "s", "run": "r", "declared_peak_mb": 40 * 1024,
+        "create_time": 10.0, **extra,
+    }) + "\n", encoding="utf-8")
+    return adm
+
+
+_PIDS_KW = dict(alive_fn=lambda p: True, create_time_fn=lambda p: 10.0, image_fn=lambda p: "python.exe",
+                now_fn=lambda: 1000.0)
+
+
+def test_start_with_wrapper_and_rebound_main_pid_is_netted_once(tmp_path: Path) -> None:
+    adm = _start_with(tmp_path, pids=[922945, 922963])
+    rss = {922945: 1 * 1024.0, 922963: 30 * 1024.0}
+    assert host.reserved_bytes(adm, rss_fn=rss.__getitem__, **_PIDS_KW) == 9 * GIB
+    assert host.decision_reserved_bytes(adm, rss_fn=rss.__getitem__, **_PIDS_KW) == 9 * GIB
+    rows = host.top_holders(adm, rss_fn=rss.__getitem__, **_PIDS_KW)
+    assert sorted(r["bytes"] for r in rows) == [0, 9 * GIB]
+
+
+def test_delegated_cgroup_memory_covers_the_wrapper_reservation_once(tmp_path: Path) -> None:
+    adm = _start_with(tmp_path, pids=[922945], cgroup="user.slice/user-1000.slice/run-extract.service")
+    asked = []
+
+    def cgroup_rss(cgroup: str) -> float:
+        asked.append(cgroup)
+        return 36 * 1024.0
+
+    kw = dict(rss_fn=lambda p: 1 * 1024.0, cgroup_rss_fn=cgroup_rss, **_PIDS_KW)
+    assert host.reserved_bytes(adm, **kw) == 3 * GIB
+    assert host.decision_reserved_bytes(adm, **kw) == 3 * GIB
+    assert asked and set(asked) == {"user.slice/user-1000.slice/run-extract.service"}
+    # without the cgroup credit the wrapper's tree alone leaves the full remainder reserved
+    big = dict(kw, cgroup_rss_fn=lambda c: 90 * 1024.0)
+    assert host.reserved_bytes(adm, **big) == 0  # a cgroup larger than the peak never goes negative
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    assert host.reserved_bytes(_start_with(bare, pids=[922945]), rss_fn=lambda p: 1 * 1024.0, **_PIDS_KW) == 39 * GIB
+
+
+def test_unreadable_cgroup_keeps_the_reservation_and_a_dead_holder_drops_it(tmp_path: Path) -> None:
+    adm = _start_with(tmp_path, pids=[7], cgroup="user.slice/x.service")
+
+    def boom(_cgroup: str) -> float:
+        raise OSError("no cgroup")
+
+    assert host.reserved_bytes(adm, rss_fn=lambda p: 1 * 1024.0, cgroup_rss_fn=boom, **_PIDS_KW) == 39 * GIB
+    dead = dict(_PIDS_KW, alive_fn=lambda p: False)
+    assert host.reserved_bytes(adm, rss_fn=lambda p: 1 * 1024.0, cgroup_rss_fn=lambda c: 5.0, **dead) == 0
+
+
+def test_cgroup_rss_mb_refuses_traversal_and_reads_nothing_off_linux(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(host.sys, "platform", "win32")
+    assert host.cgroup_rss_mb("user.slice/x.service") == 0.0
+    monkeypatch.setattr(host.sys, "platform", "linux")
+    assert host.cgroup_rss_mb("../../etc") == 0.0
+    assert host.cgroup_rss_mb("") == 0.0
+
+
+_JOB = "casper-preview-oneshot"
+_MIB = 1024 * 1024
+
+
+def _job_kw(pids, rss_mb, **extra):
+    """Seams for a pid-less grant whose job tree resolves to ``pids``; every pid reads ``rss_mb`` MB."""
+    return dict(job_pids_fn=lambda keys: {k: list(pids) for k in keys}, rss_fn=lambda p: rss_mb,
+                now_fn=lambda: 1000.0, **{**_LIVE, **extra})
+
+
+def test_pidless_grant_is_credited_the_rss_of_its_own_job_tree(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, run=_JOB, peak_mb=40 * 1024)
+    kw = _job_kw([101], 5734.0)  # ~5.6 GiB
+    expected = (40 * 1024 - 5734) * _MIB
+    assert host.reserved_bytes(adm, **kw) == expected
+    assert host.decision_reserved_bytes(adm, **kw) == expected
+    rows = host.top_holders(adm, **kw)
+    assert rows[0]["bytes"] == expected and rows[0]["pid"] is None
+    # a job bigger than the grant never goes negative
+    assert host.reserved_bytes(adm, **_job_kw([101], 90 * 1024.0)) == 0
+    # (a) available 64 GiB, 40 GiB grant, 5.6 GB live: a 27.5 GiB need_avail (22 GiB peak) is admitted
+    status = _status(avail=64 * GIB)
+    verdict = host.admit_net_of_reserved(22 * GIB, status, host.decision_reserved_bytes(adm, **kw))
+    assert verdict.need_avail == 27.5 * GIB and verdict.admit
+    uncredited = host.decision_reserved_bytes(adm, **_job_kw([], 0.0))
+    assert uncredited == 40 * GIB
+    assert not host.admit_net_of_reserved(22 * GIB, status, uncredited).admit
+
+
+def test_unresolvable_or_failing_job_lookup_keeps_the_full_reservation(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, run=_JOB, peak_mb=40 * 1024)
+
+    def boom(keys):
+        raise OSError("no process table")
+
+    assert host.reserved_bytes(adm, **_job_kw([], 5.0)) == 40 * GIB
+    assert host.reserved_bytes(adm, **dict(_job_kw([101], 5.0), job_pids_fn=boom)) == 40 * GIB
+
+    def dead(pid):
+        raise OSError("gone")
+
+    assert host.reserved_bytes(adm, **dict(_job_kw([101], 5.0), rss_fn=dead)) == 40 * GIB
+
+
+def test_a_pid_is_credited_to_one_row_only(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, run=_JOB, peak_mb=40 * 1024)
+    _grant(tmp_path, grantee="h", run="second-job-label", peak_mb=10 * 1024)
+    kw = _job_kw([101], 4 * 1024.0)
+    total = host.reserved_bytes(adm, **kw)
+    assert total == 40 * GIB + 10 * GIB - 4 * GIB  # the shared pid nets one grant, not both
+    # a pid a START row already holds is never credited to a grant
+    import json
+    adm.parent.mkdir(parents=True, exist_ok=True)
+    adm.write_text(json.dumps({"phase": "START", "session_id": "s", "run": "r", "pids": [101],
+                               "declared_peak_mb": 8 * 1024, "create_time": 10.0}) + "\n", encoding="utf-8")
+    both = host.reserved_bytes(adm, **dict(kw, **_PIDS_KW))
+    assert both == 4 * GIB + 40 * GIB + 10 * GIB
+
+
+def test_delegated_cgroup_credit_is_once_and_lets_a_disjoint_batch_admit(tmp_path: Path) -> None:
+    cg = "user.slice/user-1000.slice/run-extract.service"
+    adm = _start_with(tmp_path, pids=[922945], cgroup=cg)
+    rss = {922945: 1 * 1024.0, 922963: 30 * 1024.0}
+    asked = []
+
+    def cgroup_pids(cgroup: str) -> list[int]:
+        asked.append(cgroup)
+        return [922963, 922963]
+
+    kw = dict(rss_fn=rss.__getitem__, cgroup_pids_fn=cgroup_pids, **_PIDS_KW)
+    reserved = host.decision_reserved_bytes(adm, **kw)
+    assert reserved == 9 * GIB  # the cgroup MainPID (not a descendant) counted once, not twice
+    rows = host.top_holders(adm, **kw)
+    assert [r["pid"] for r in rows] == [922945] and sum(r["bytes"] for r in rows) == 9 * GIB
+    verdict = host.admit_net_of_reserved(22 * GIB, _status(avail=64 * GIB), reserved)
+    assert verdict.admit and verdict.reserved_bytes == 9 * GIB
+    # a second START that holds the cgroup's MainPID is not credited it again (fail-closed full remainder)
+    import json
+    with adm.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"phase": "START", "session_id": "s2", "run": "r2", "pids": [922963],
+                             "declared_peak_mb": 10 * 1024, "create_time": 10.0}) + "\n")
+    assert host.decision_reserved_bytes(adm, **kw) == 9 * GIB + 10 * GIB
+    # the second START alone, with the cgroup claimed by nobody, is netted by its own pid
+    alone = tmp_path / "alone"
+    alone.mkdir()
+    assert host.decision_reserved_bytes(_start_with(alone, pids=[922963]), **kw) == 10 * GIB
+
+
+def test_verdict_keeps_measured_available_reserved_and_commit_distinct(tmp_path: Path) -> None:
+    status = _status(avail=68 * GIB, used=10 * GIB, limit=200 * GIB)
+    ok = host.admit_net_of_reserved(24 * GIB, status, 0)
+    assert ok.admit and ok.measured_avail_bytes == 68 * GIB and ok.reserved_bytes == 0
+    assert ok.commit_headroom_bytes == 190 * GIB
+    held = host.admit_net_of_reserved(24 * GIB, status, 50 * GIB)
+    assert not held.admit and held.measured_avail_bytes == 68 * GIB and held.reserved_bytes == 50 * GIB
+    assert "memory" in held.hold_reason and "commit" not in held.hold_reason
+    # a commit-guard refusal names commit and never the reservation
+    tight = host.admit_net_of_reserved(24 * GIB, _status(avail=68 * GIB, used=190 * GIB, limit=200 * GIB), 0)
+    assert not tight.admit and tight.commit_ok is False and tight.avail_ok
+    assert "commit" in tight.hold_reason and "reserved" not in tight.hold_reason and "memory" not in tight.hold_reason
+
+
+def test_fitted_24_gib_launch_is_admitted_through_admit_selected_reservation(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, grantee="g", run=_JOB, peak_mb=24 * 1024)
+    grant = {"grantee_session_id": "g", "run": _JOB, "issuer_session_id": "issuer", "declared_peak_mb": 24 * 1024}
+    selector = lambda: {"kind": "own-grant", "session_id": "g", "run": _JOB, "grant": grant}
+    adm.parent.mkdir(parents=True, exist_ok=True)
+    verdict, reserved, info = host.admit_selected_reservation(
+        adm, 24, _status(avail=68 * GIB), selector, **_job_kw([], 0.0))
+    assert verdict.admit and reserved == 0 and info["credited_bytes"] == 24 * GIB
+    assert verdict.measured_avail_bytes == 68 * GIB
+    # default (non-selected) path: no reservation beyond credited use admits the same peak
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    default = host.decision_reserved_bytes(plain / "admission.jsonl", **_job_kw([], 0.0))
+    assert default == 0 and host.admit_net_of_reserved(24 * GIB, _status(avail=68 * GIB), default).admit
+
+
+def test_resolve_job_pids_matches_the_job_and_not_the_host_or_short_labels(monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import subprocess
+
+    monkeypatch.setattr(host, "_RESOLVE_BUDGET_S", 120.0)
+    label = "c6-job-label-unique-0123"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)", label],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        found = host.resolve_job_pids([("s", label), ("s", "short")])
+        assert found.get(("s", label)) == [proc.pid]
+        assert ("s", "short") not in found
+        assert os.getpid() not in [p for pids in found.values() for p in pids]
+        assert host.resolve_job_pids([("s", "c6-no-such-label-0123")]) == {}
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def test_resolve_job_pids_credits_nothing_once_the_scan_budget_is_spent(monkeypatch: pytest.MonkeyPatch) -> None:
+    import subprocess
+
+    label = "c6-budget-label-unique-0456"
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(30)", label],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        monkeypatch.setattr(host, "_RESOLVE_BUDGET_S", 120.0)
+        assert host.resolve_job_pids([("s", label)]).get(("s", label)) == [proc.pid]
+        monkeypatch.setattr(host, "_RESOLVE_BUDGET_S", -1.0)
+        assert host.resolve_job_pids([("s", label)]) == {}
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def _lineage_ledger(adm: Path, rows: list[dict]) -> None:
+    import json
+
+    adm.parent.mkdir(parents=True, exist_ok=True)
+    adm.write_text("".join(json.dumps({"phase": "START", "create_time": 10.0, "ts": 1000.0, **r}) + "\n" for r in rows),
+                   encoding="utf-8")
+
+
+def test_started_grantee_pid_nets_its_reservation_against_resident_rss(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, run="f3s-lineage-job", peak_mb=56 * 1024)
+    _lineage_ledger(adm, [{"session_id": "g", "run": "f3s-lineage-job", "pids": [301], "declared_peak_mb": 56 * 1024}])
+    kw = dict(rss_fn=lambda p: 55.0 * 1024, **_PIDS_KW)
+    assert host.decision_reserved_bytes(adm, **dict(kw, **_LIVE)) == 1 * GIB  # not 56 GiB: resident RSS is netted
+    gone = dict(kw, rss_fn=lambda p: 0.0)
+    assert host.decision_reserved_bytes(adm, **dict(gone, **_LIVE)) == 56 * GIB  # a not-yet-resident grantee still holds its peak
+    verdict = host.admit_net_of_reserved(int(1.2 * GIB), _status(avail=55 * GIB), 1 * GIB)
+    assert verdict.admit
+
+
+def test_later_phase_of_a_run_is_credited_its_own_live_hold(tmp_path: Path) -> None:
+    run = "player-preview-lineage"
+    adm = tmp_path / "state" / "group-em" / "box" / "admission.jsonl"
+    _lineage_ledger(adm, [
+        {"session_id": "g", "run": run, "pids": [401], "declared_peak_mb": int(1.2 * 1024)},
+        {"session_id": "other", "run": "big", "pids": [402], "declared_peak_mb": 40 * 1024},
+    ])
+    kw = dict(rss_fn=lambda p: 0.0, **_PIDS_KW, **_LIVE)
+    status = _status(avail=int(41.7 * GIB))
+    mine = host.grant_fit(adm, 1.2 * 1024, status, session_id="g", run=run, **kw)
+    assert mine.admit  # the earlier phase's own hold is not charged against its next phase
+    stranger = host.grant_fit(adm, 1.2 * 1024, status, session_id="g2", run="unrelated-run", **kw)
+    assert not stranger.admit  # a run with no hold of its own still sees every other hold
+
+
+def test_lineage_start_credit_is_capped_at_the_ask(tmp_path: Path) -> None:
+    run = "player-preview-cap"
+    adm = tmp_path / "state" / "group-em" / "box" / "admission.jsonl"
+    _lineage_ledger(adm, [{"session_id": "g", "run": run, "pids": [601], "declared_peak_mb": 40 * 1024}])
+    kw = dict(rss_fn=lambda p: 0.0, **_PIDS_KW, **_LIVE)
+    report: dict = {}
+    host.grant_fit(adm, 1.2 * 1024, _status(avail=50 * GIB), session_id="g", run=run, report=report, **kw)
+    assert report["credited_bytes"] == int(1.2 * GIB)  # clamped to the ask, not the 40 GiB START hold
+    assert report["reserved"] == 40 * GIB - int(1.2 * GIB)
+
+
+def test_placement_under_a_larger_grant_reserves_only_the_actual_worker_envelope(tmp_path: Path) -> None:
+    run = "player-preview-envelope"
+    adm = _grant(tmp_path, run=run, peak_mb=6 * 1024)
+    grant = {"grantee_session_id": "g", "run": run, "declared_peak_mb": 6 * 1024, "issuer_session_id": None}
+    kw = dict(rss_fn=lambda p: 0.0, **_PIDS_KW, **_LIVE)
+    verdict, _, info = host.admit_selected_reservation(
+        adm, 1.2, _status(avail=50 * GIB), lambda: {"kind": "own-grant", "session_id": "g", "run": run, "grant": grant},
+        key=run, pid=501, cushion_pct=0.0, **kw)
+    assert verdict.admit
+    assert host.decision_reserved_bytes(adm, **kw) == int(1.2 * GIB)  # the worker's envelope, not the 6 GiB grant
+    assert host.grant_fit(adm, 1.2 * 1024, _status(avail=int(1.5 * GIB)), session_id="g", run=run,
+                          cushion_pct=0.0, **kw).admit  # the next phase of that run is not refused by its own envelope
+
+
 def test_trim_file_cache_is_windows_only_and_reuses_the_governor_fire(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(host.sys, "platform", "darwin")
     assert host.trim_file_cache() is None
@@ -938,9 +1294,29 @@ def test_missing_or_non_numeric_ts_counts_toward_admission(tmp_path: Path, ts) -
     assert host.decision_reserved_bytes(adm, **_aged_kw(60.0)) == 60 * GIB
 
 
-def test_slot_grant_counts_regardless_of_age(tmp_path: Path) -> None:
+def test_no_start_grant_counts_inside_grace_and_not_after(tmp_path: Path) -> None:
     adm = _grant(tmp_path, expires=500.0 + 200 * 60)
-    assert host.decision_reserved_bytes(adm, now_fn=lambda: 500.0 + 3 * 3600) == 19 * GIB
+    grace = host._SLOT_GRANT_NO_START_GRACE_S
+    assert host.decision_reserved_bytes(adm, now_fn=lambda: 500.0 + grace, **_LIVE) == 19 * GIB
+    assert host.decision_reserved_bytes(adm, now_fn=lambda: 500.0 + grace + 1, **_LIVE) == 0
+    assert host.decision_reserved_bytes(adm, now_fn=lambda: 500.0 + 3 * 3600, **_LIVE) == 0
+    # the all-rows report still shows the booking
+    assert host.reserved_bytes(adm, now_fn=lambda: 500.0 + grace + 1, **_LIVE) == 19 * GIB
+
+
+def test_start_row_counts_after_grace_and_grant_does_not(tmp_path: Path) -> None:
+    import json
+
+    adm = _grant(tmp_path, expires=500.0 + 200 * 60)
+    adm.parent.mkdir(parents=True, exist_ok=True)
+    adm.write_text(json.dumps({
+        "phase": "START", "session_id": "g", "run": "reseal", "pids": [5], "ts": 500.0 + 3600,
+        "declared_peak_mb": 19 * 1024, "create_time": 10.0, "command": "python.exe",
+    }) + "\n", encoding="utf-8")
+    now = 500.0 + 3600 + 60
+    kw = dict(rss_fn=lambda p: 4 * 1024.0, alive_fn=lambda p: True, create_time_fn=lambda p: 10.0,
+              image_fn=lambda p: "python.exe", now_fn=lambda: now, **_LIVE)
+    assert host.decision_reserved_bytes(adm, **kw) == 15 * GIB
 
 
 def test_credit_own_path_ignores_aged_foreign_reservation(tmp_path: Path) -> None:
@@ -980,3 +1356,74 @@ def test_selected_reservation_aged_live_row_does_not_zero_admission(tmp_path: Pa
     _ledger_row(adm, 1000.0)
     young, young_reserved, _ = host.admit_selected_reservation(adm, 1.0, status, sel, **_aged_kw(60.0))
     assert young_reserved == 60 * GIB and not young.admit
+
+
+def test_start_reserves_declared_peak_never_the_kill_line(tmp_path: Path) -> None:
+    adm = _ledger(
+        tmp_path,
+        _start("a", create_time=10.0, declared_peak_mb=16 * 1024, kill_gib=40, kill_mb=40 * 1024, declared_peak_gib=16),
+    )
+    ct = lambda p: 10.0
+    assert host.reserved_bytes(adm, create_time_fn=ct, **_kw()) == 16 * host.GIB
+    held = host.top_holders(adm, create_time_fn=ct, **_kw())
+    assert [r["bytes"] for r in held] == [16 * host.GIB]
+
+
+@pytest.mark.parametrize("kill", [{"kill_gib": 40}, {"kill_mb": 40 * 1024}, {"kill_gib": 40, "kill_mb": 40 * 1024}])
+def test_start_without_declared_peak_reserves_nothing_despite_a_kill_line(tmp_path: Path, kill: dict) -> None:
+    row = {"phase": "START", "session_id": "s", "run": "a", "pids": [5], "create_time": 10.0, **kill}
+    adm = _ledger(tmp_path, row)
+    ct = lambda p: 10.0
+    assert host.reserved_bytes(adm, create_time_fn=ct, **_kw()) == 0
+    assert host.reserved_cores(adm, create_time_fn=ct, image_fn=lambda p: "python.exe", alive_fn=lambda p: True, now_fn=lambda: 1000.0) == 0
+    assert host.top_holders(adm, create_time_fn=ct, **_kw()) == []
+
+
+def _receipt(tmp_path: Path, grantee: str = "g", slot_id: str = "slot1") -> None:
+    folder = tmp_path / "state" / "group-em" / "slot-receipts" / grantee
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / f"{slot_id}.json").write_text("{}", encoding="utf-8")
+
+
+def test_receipted_grant_of_a_live_grantee_counts_past_expiry_and_ceiling(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, run="live", slot_id="slot1", issued=500.0, expires=800.0)
+    _receipt(tmp_path)
+    late = 500.0 + 3 * 240 * 60
+    assert host.reserved_bytes(adm, now_fn=lambda: late, **_LIVE) == 19 * GIB
+    dead = {**_LIVE, "grantee_live_fn": lambda sid: (False, "dead-pid")}
+    assert host.reserved_bytes(adm, now_fn=lambda: late, **dead) == 0
+    unknown = {**_LIVE, "grantee_live_fn": lambda sid: (False, "unknown")}
+    assert host.reserved_bytes(adm, now_fn=lambda: late, **unknown) == 0
+
+
+def test_unreceipted_or_slotless_grant_keeps_the_nominal_window_for_a_live_grantee(tmp_path: Path) -> None:
+    unreceipted = _grant(tmp_path, run="live", slot_id="slot1", issued=500.0, expires=800.0)
+    assert host.reserved_bytes(unreceipted, now_fn=lambda: 5000.0, **_LIVE) == 0
+    slotless = _grant(tmp_path, run="old", issued=500.0, expires=800.0)
+    assert host.reserved_bytes(slotless, now_fn=lambda: 5000.0, **_LIVE) == 0
+
+
+def test_a_grant_not_yet_issued_never_counts_even_for_a_live_grantee(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, run="live", slot_id="slot1")
+    _receipt(tmp_path)
+    assert host.reserved_bytes(adm, now_fn=lambda: 100.0, **_LIVE) == 0
+
+
+def test_run_prefix_and_run_set_grants_are_covered_by_a_matching_start(tmp_path: Path) -> None:
+    import json
+
+    adm = _grant(tmp_path, run="stable", run_prefix="stable-")
+    _grant(tmp_path, run="setrun", run_set=["leg-a"])
+    adm.parent.mkdir(parents=True, exist_ok=True)
+    assert _grant_reserved(adm) == 38 * GIB
+    with adm.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"phase": "START", "session_id": "g", "run": "stable-0123abcd", "pids": [],
+                             "declared_peak_mb": 1024}) + "\n")
+    assert _grant_reserved(adm) == 19 * GIB
+    with adm.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"phase": "START", "session_id": "other", "run": "leg-a", "pids": [],
+                             "declared_peak_mb": 1024}) + "\n")
+    assert _grant_reserved(adm) == 19 * GIB  # another grantee's START never covers it
+    with adm.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"phase": "END", "session_id": "g", "run": "leg-a", "pids": []}) + "\n")
+    assert _grant_reserved(adm) == 0

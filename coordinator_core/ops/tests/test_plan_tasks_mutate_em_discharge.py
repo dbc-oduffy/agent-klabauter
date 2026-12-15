@@ -533,7 +533,7 @@ def test_executor_evidence_only_discharge_when_every_write_is_on_disk(tmp_path):
     assert em_discharge_closes({"id": "X1"}, entry) is True
 
 
-@pytest.mark.parametrize("writes", ["[a/one.py, missing.py]", "[]", "[../outside.py]"])
+@pytest.mark.parametrize("writes", ["[a/one.py, missing.py]", "[../outside.py]"])
 def test_executor_evidence_only_refused_when_a_write_is_absent_or_undeclared(tmp_path, writes):
     repo, plan = _writes_plan(tmp_path, writes)
     (repo / "a").mkdir()
@@ -614,8 +614,40 @@ def test_outside_repo_row_with_a_bad_commit_is_still_refused(tmp_path):
     assert result["exit_code"] == 1 and "did not resolve" in result["error"]
 
 
-def test_undeclared_row_keeps_evidence_alone_refusal(tmp_path):
+def test_row_missing_writes_key_keeps_evidence_alone_refusal(tmp_path):
+    repo, plan = _plan(tmp_path)
+    result = _call(repo, plan, id="X1", evidence="ok")
+    assert result["exit_code"] == 1 and "<no declared writes>" in result["error"]
+    assert not evidence_sidecar_path(plan).exists()
+
+
+def test_writes_empty_executor_row_discharges_on_evidence_alone_and_closes(tmp_path):
+    from coordinator_core.ops.plan_tasks_mutate import em_discharge_closes
+
     repo, plan = _writes_plan(tmp_path, "[]")
+    result = _call(repo, plan, id="X1", evidence="pytest green")
+    assert result["exit_code"] == 0 and result["applied"] is True, result
+    entry = read_em_discharges(plan)["X1"]
+    assert entry["writes_empty"] is True
+    assert "commit" not in entry and "writes_verified" not in entry
+    assert em_discharge_closes({"id": "X1", "writes": []}, entry) is True
+    assert em_discharge_closes({"id": "X1", "writes": ["a.py"]}, entry) is False
+    assert em_discharge_closes({"id": "X1"}, entry) is False
+
+
+def test_writes_empty_row_still_needs_evidence(tmp_path):
+    repo, plan = _writes_plan(tmp_path, "[]")
+    result = _call(repo, plan, id="X1")
+    assert result["exit_code"] == 1 and not evidence_sidecar_path(plan).exists()
+
+
+def test_writes_empty_row_with_writes_under_keeps_the_gate(tmp_path):
+    repo, plan = _writes_plan(tmp_path, "[]")
+    plan.write_text(
+        plan.read_text(encoding="utf-8").replace("  writes: []\n", "  writes: []\n  writes_under: [src/]\n", 1),
+        encoding="utf-8",
+        newline="",
+    )
     result = _call(repo, plan, id="X1", evidence="ok")
     assert result["exit_code"] == 1 and not evidence_sidecar_path(plan).exists()
 

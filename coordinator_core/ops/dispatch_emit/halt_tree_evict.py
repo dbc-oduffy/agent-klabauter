@@ -1,8 +1,9 @@
 """Record a halt's run-owned bytes in the halted record; the working tree is never written.
 
 Bytes live at `<record_dir>/withheld-blobs/<blob sha1>`, indexed by `<record_dir>/evicted.json`:
-`{path: {"blob": sha1, "head": sha1}}`. `head` is the blob sha the tree holds after the halt, which is
-the run's own bytes, so it equals `blob`. Other live runs read the tree, so a halt resets nothing. An
+`{path: {"blob": sha1, "head": sha1, "base": sha1 | null}}`. `head` is the blob sha the tree holds after the
+halt, which is the run's own bytes, so it equals `blob`; `base` is the path's HEAD blob at eviction (null:
+untracked), the bytes the own delta was taken against. Other live runs read the tree, so a halt resets nothing. An
 entry written by an older halt may carry `head: null` or a `base` (the tree was reset): `restore` and
 `restore_own_delta` still put those back. Blob shas come from `kept_work.blob_sha`. In process.
 """
@@ -11,7 +12,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Sequence
 
 from coordinator_core.ops.dispatch_emit import tree_write_fence
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
@@ -53,6 +54,7 @@ def evict(root: Path, record_dir: Path, paths: Sequence[str]) -> dict:
     root, record_dir = Path(root), Path(record_dir)
     index = _load(record_dir)
     blobs = record_dir / BLOBS_DIR
+    heads = _current_heads(root, list(paths)) if paths else {}
     for rel in paths:
         data = _read(root, rel)
         if data is None:
@@ -62,7 +64,7 @@ def evict(root: Path, record_dir: Path, paths: Sequence[str]) -> dict:
         blob_path = blobs / sha
         blob_path.write_bytes(data)
         declare_write(blob_path)
-        index[rel] = {"blob": sha, "head": sha}
+        index[rel] = {"blob": sha, "head": sha, "base": heads.get(rel)}
     if index:
         record_dir.mkdir(parents=True, exist_ok=True)
         index_path = record_dir / EVICTED_FILE
@@ -153,8 +155,85 @@ def restore_for_run(root: Path, record_dir: Path, run_id: str) -> dict:
     return restore(root, record_dir, owned_paths=owned, run_id=run_id)
 
 
+OWN_EDIT_SUPERSEDED = "own-edit-superseded"
+
+
+def _holds_own_edits(root: Path, record_dir: Path, rel: str, current: bytes, head_sha: str | None, common) -> bool:
+    """True when `current` is HEAD's `rel` plus exactly the run's journaled edits (its own-edits.jsonl)."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+
+    path_entries = own_edit_journal.entries(record_dir).get(own_edit_journal.norm_path(rel))
+    if not path_entries:
+        return False
+    head = None
+    if head_sha is not None:
+        if common is None:
+            return False
+        obj = read_object(common, head_sha)
+        if obj is None or obj[0] != "blob":
+            return False
+        head = obj[1]
+    image, _unapplied = own_edit_journal.replay_path(rel, head, path_entries, root=root)
+    if image is None:
+        return False
+    return current.replace(b"\r\n", b"\n") == image or _image_form(root, rel, current, head) == image
+
+
+HEAD_SUPERSEDED = "head-superseded"
+_UNKNOWN_BASE = object()
+
+
+def _record_base(root: Path, run_id: str, rel: str, entry: dict) -> Any:
+    """The blob sha (None: absent) the record's own delta was taken against, or `_UNKNOWN_BASE`.
+
+    Order: the entry's `base`; its `head` when that differs from `blob`; the run's `write_baseline` for `rel`."""
+    if "base" in entry:
+        return entry["base"]
+    if entry["head"] != entry["blob"]:
+        return entry["head"]
+    from coordinator_core.ops.dispatch_emit import halted_hunk_attribution
+
+    try:
+        baseline = halted_hunk_attribution._baseline(root, run_id)
+    except Exception:  # noqa: BLE001 - an unreadable manifest leaves the base unknown, which writes nothing
+        return _UNKNOWN_BASE
+    key = halted_hunk_attribution._norm(rel)
+    if baseline is None or key not in baseline:
+        return _UNKNOWN_BASE
+    return baseline[key]
+
+
+def _drop_superseded(record_dir: Path, rel: str) -> None:
+    """Remove `rel` from `evicted.json` and the `withheld-own-delta.json` sidecar: HEAD already supersedes it."""
+    from coordinator_core.atomic_replace import atomic_write_bytes
+    from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
+
+    record_dir = Path(record_dir)
+    for name, rows_of in ((EVICTED_FILE, lambda doc: doc), (WITHHELD_OWN_DELTA_FILE, lambda doc: doc.get("paths"))):
+        path = record_dir / name
+        try:
+            doc = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        rows = rows_of(doc) if isinstance(doc, dict) else None
+        if not isinstance(rows, dict) or rel not in rows:
+            continue
+        del rows[rel]
+        atomic_write_bytes(path, (json.dumps(doc, indent=2, sort_keys=True) + "\n").encode("utf-8"))
+        declare_write(path)
+
+
 def restore_own_delta(root: Path, record_dir: Path, run_id: str) -> dict:
-    """Restore only the halt's HEAD-plus-own-delta image, never its raw parked image."""
+    """Restore only the halt's HEAD-plus-own-delta image, never its raw parked image.
+
+    A path whose bytes are HEAD plus this run's own journaled edits reports `own-edit-superseded` and is left
+    as is. The own delta is written only while the path still holds the record base (entry `base`, else the
+    recorded `head`, else the run's `write_baseline`); a base nobody recorded reports `skipped`
+    (`unknown-base`). A path holding HEAD's bytes while HEAD differs from the base reports `head-superseded`,
+    is left as is and its record is dropped; any other moved path reports `skipped` (`restore-drift` or
+    `older-than-head`) and is never written over."""
     from coordinator_core.atomic_replace import atomic_write_bytes
     from coordinator_core.git import git_state
     from coordinator_core.git.git_dir import resolve_git_common_dir
@@ -190,9 +269,26 @@ def restore_own_delta(root: Path, record_dir: Path, run_id: str) -> dict:
             continue
         # A current entry's `head` is the run's own parked bytes (== `blob`), not a HEAD blob: it names no
         # base, so the fence compares HEAD with itself and the `restore-drift` check below carries the guard.
-        base = entry.get("base", heads.get(rel) if entry["head"] == entry["blob"] else entry["head"])
+        try:
+            on_disk = target.read_bytes()
+        except OSError:
+            on_disk = None
+        if on_disk is not None and _holds_own_edits(root, record_dir, rel, on_disk, heads.get(rel), common):
+            result[rel] = {"status": OWN_EDIT_SUPERSEDED}
+            continue
+        base = _record_base(root, run_id, rel, entry)
+        base_known = base is not _UNKNOWN_BASE
+        head_sha = heads.get(rel)
+        on_disk_sha = None if on_disk is None else blob_sha(on_disk)
+        if (
+            base_known and on_disk_sha is not None and on_disk_sha == head_sha and base != head_sha
+            and tree_write_fence.check_tree_write(rel, owned_paths=owned, base_blob=None, head_blob=None) is None
+        ):
+            _drop_superseded(record_dir, rel)
+            result[rel] = {"status": HEAD_SUPERSEDED}
+            continue
         reason = tree_write_fence.check_tree_write(
-            rel, owned_paths=owned, base_blob=base, head_blob=heads.get(rel),
+            rel, owned_paths=owned, base_blob=head_sha, head_blob=head_sha,
         )
         if not reason and (target.resolve() != target.absolute() or not target.resolve().is_relative_to(root.resolve())):
             reason = "outside-own-paths"
@@ -210,8 +306,12 @@ def restore_own_delta(root: Path, record_dir: Path, run_id: str) -> dict:
             if current_sha == oid:
                 result[rel] = {"status": "already-restored"}
                 continue
-            if current_sha != heads.get(rel):
+            if not base_known:
+                reason = "unknown-base"
+            elif current_sha != base:
                 reason = "restore-drift"
+            elif base != head_sha:
+                reason = tree_write_fence.OLDER_THAN_HEAD
         if not reason:
             obj = read_object(common, oid)
             if obj is None or obj[0] != "blob" or blob_sha(obj[1]) != oid:

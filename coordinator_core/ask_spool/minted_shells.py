@@ -69,9 +69,9 @@ def shells(root: Path, sizing: Optional[str] = None, now: Optional[float] = None
                     continue
                 if live is None:
                     try:
-                        live = {r.get("run_id") for r in run_token.held_records(root)}
-                    except Exception:  # noqa: BLE001 - an unreadable token store claims nothing
-                        live = set()
+                        live = {r.get("run_id") for r in run_token.held_records(root, strict=True)}
+                    except Exception:  # noqa: BLE001 - an unreadable store cannot prove a shell is inactive
+                        return []
                 if run_id in live:
                     continue
                 bound = _sizing_of(root, run_id)
@@ -88,7 +88,7 @@ def shells(root: Path, sizing: Optional[str] = None, now: Optional[float] = None
 def retire(root: Path, sizing: str, keep: Optional[str], now: float) -> list[str]:
     """Close every shell of `sizing` except `keep` as `minted_never_launched`; the run ids closed. Never raises.
 
-    A shell with no resolvable sizing is never retired."""
+    With `keep=None`, retire every matching shell because the recovery entry was withdrawn."""
     closed: list[str] = []
     try:
         from coordinator_core.ask_spool import drain
@@ -104,7 +104,8 @@ def retire(root: Path, sizing: str, keep: Optional[str], now: float) -> list[str
                 if drain._close_never_launched(
                     root,
                     run_id,
-                    f"{drain.MINTED_NEVER_LAUNCHED}: superseded by recovery run {keep}",
+                    f"{drain.MINTED_NEVER_LAUNCHED}: "
+                    + ("recovery entry withdrawn" if keep is None else f"superseded by recovery run {keep}"),
                     bound_sizing=False,
                 ):
                     closed.append(run_id)

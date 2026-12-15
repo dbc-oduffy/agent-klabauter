@@ -104,6 +104,7 @@ from coordinator_core.git.path_canon import (  # noqa: F401 - re-exported for ca
 )
 from coordinator_core.ops.ceremony.commit_admission import (
     governed_surface_refusal,
+    derived_artifact_admission_refusal,
     publish_allowlist_drift_refusal,
     skill_weight_check,
 )
@@ -4827,6 +4828,9 @@ def _commit_via_head_spine(
     allowlist_drift = publish_allowlist_drift_refusal(root, assembled)
     if allowlist_drift is not None:
         return GitResult(returncode=1, stdout="", stderr=f"{caller}: refused -- {allowlist_drift}")
+    derived_artifact = derived_artifact_admission_refusal(root, assembled)
+    if derived_artifact is not None:
+        return GitResult(returncode=1, stdout="", stderr=f"{caller}: refused -- {derived_artifact}")
     legality_refusal = illegal_path_refusal(assembled)
     if legality_refusal is not None:
         return GitResult(

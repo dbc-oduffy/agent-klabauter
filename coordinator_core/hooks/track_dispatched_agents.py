@@ -47,9 +47,8 @@ dispatched-agents.txt file path serializes concurrent thread-pool invocations on
 the same file. The source's process-isolation guarantee does NOT apply in-engine;
 the "tolerated TOCTOU" comment in the source is not tolerated here.
 
-The back-pointer (em-session-id.txt) uses atomic OS temp+rename — no additional
-lock required because concurrent writes to a non-empty, already-written file are
-suppressed by the `os.stat` size check before the write.
+Back-pointer writers hold the same per-path lock while checking for an owner and
+publishing the complete owner record atomically.
 
 R-1 contingency: dispatched_agent_id and dispatched_model arrive as flat scalars.
 The manifest extracts them from tool_response.agentId (3-pass cascade: agentId →
@@ -87,11 +86,12 @@ if TYPE_CHECKING:
 GENERATES = []
 
 from coordinator_core._hook_envelope import payload_of
+from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.ipc import register_op
 from coordinator_core.hooks._envelope import no_advisory
 from coordinator_core.hooks._payload import field
 from coordinator_core.lifecycle import git_common_dir
-from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
+from coordinator_core.locked_write import LockTimeout, MutateAbort, held_lock, locked_rmw
 from coordinator_core.session_hub_path import hub_for_common
 
 _locks_mutex: threading.Lock = threading.Lock()
@@ -119,25 +119,27 @@ def _ensure_dir(path: str) -> None:
     os.makedirs(path, exist_ok=True)
 
 
+def publish_owner_backpointer(pointer: Path, session_id: str) -> None:
+    """Atomically initialize or repair an empty owner pointer across writers."""
+    with held_lock(pointer, timeout=0.15):
+        try:
+            if pointer.stat().st_size > 0:
+                return
+        except FileNotFoundError:
+            pass
+        atomic_write_bytes(pointer, (session_id + "\n").encode("utf-8"), sweep=False)
+
+
 def _write_backpointer_sync(em_backpointer: str, session_id: str) -> None:
     try:
-        st = os.stat(em_backpointer)
-        if st.st_size > 0:
-            return
-    except FileNotFoundError:
-        pass
-
-    tmp = em_backpointer + f".tmp.{os.getpid()}.{threading.get_ident()}"
-    try:
-        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(session_id + "\n")  # mirrors `echo "$SESSION_ID" > "$TMP_BP"`
-        os.replace(tmp, em_backpointer)
-    except OSError as exc:
-        print(f"track_dispatched_agents: cannot write back-pointer {em_backpointer}: {exc}", file=sys.stderr)
         try:
-            os.unlink(tmp)
-        except OSError:
+            if os.stat(em_backpointer).st_size > 0:
+                return
+        except FileNotFoundError:
             pass
+        publish_owner_backpointer(Path(em_backpointer), session_id)
+    except (OSError, LockTimeout) as exc:
+        print(f"track_dispatched_agents: cannot write back-pointer {em_backpointer}: {exc}", file=sys.stderr)
 
 
 def _setup_dirs_sync(

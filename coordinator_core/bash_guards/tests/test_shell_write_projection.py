@@ -115,3 +115,30 @@ def test_git_targets_cross_the_boundary_with_forward_slashes(tmp_path: Path) -> 
     root = _root(tmp_path)
     for w in shell_writes("git add pkg/a.py sub/b.py", root, root, with_git=True):
         assert os.sep == "/" or os.sep not in w.abs_path
+
+
+def test_a_python_heredoc_given_a_directory_argument_projects_no_write(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    plan = tmp_path / "docs" / "plans" / "2026-12" / "p-d8e848"
+    plan.mkdir(parents=True)
+    body = "import os, sys\nfor n in os.listdir(sys.argv[1]):\n    print(n)\n"
+    cmd = f"python3 - {plan.as_posix()} <<'EOF'\n{body}EOF"
+    assert not shell_writes(cmd, root, root, with_git=True)
+
+
+def test_a_temp_index_reconstruction_reading_a_plan_dir_projects_no_plan_write(tmp_path: Path) -> None:
+    root = _root(tmp_path)
+    plan = tmp_path / "docs" / "plans" / "2026-12" / "p-d8e848"
+    plan.mkdir(parents=True)
+    body = (
+        "import os, subprocess, sys, tempfile\n"
+        "tmp = tempfile.mkdtemp()\n"
+        "env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, 'index'))\n"
+        "for n in os.listdir(sys.argv[1]):\n"
+        "    subprocess.run(['git', 'update-index', '--add', n], env=env, cwd=sys.argv[1])\n"
+        "subprocess.run(['git', 'write-tree'], env=env)\n"
+    )
+    cmd = f"python3 - {plan.as_posix()} <<'EOF'\n{body}EOF"
+    assert not [w for w in shell_writes(cmd, root, root, with_git=True) if "plans" in w.abs_path]
+    redirected = f"{cmd}\ncat > {plan.as_posix()}/x.md <<'EOF'\nx\nEOF"
+    assert any(w.abs_path.endswith("x.md") for w in shell_writes(redirected, root, root, with_git=True))

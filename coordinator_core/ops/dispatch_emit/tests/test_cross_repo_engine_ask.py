@@ -23,6 +23,7 @@ from types import SimpleNamespace
 import pytest
 
 from coordinator_core.git.repo_root import show_toplevel
+from coordinator_core.ops.dispatch_emit import ask_compose, emit, prompt_fragments, script_minify, script_rename
 from coordinator_core.ops.dispatch_emit import cli as cli_module
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_stage import _handler as ask_stage
@@ -81,6 +82,12 @@ def world(tmp_path, monkeypatch):
         f"---\nplan_id: {_PLAN_ID}\nstatus: executing\n---\n# Plan\n",
     )
     monkeypatch.chdir(driver)
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
+    monkeypatch.setattr(ask_compose, "_share_body_blocks", lambda script: script)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_STAGE_MEMO", {})
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
     return SimpleNamespace(driver=driver, target=target, base=base)
 
 
@@ -142,7 +149,7 @@ def test_b1_the_sizing_is_written_and_read_in_the_same_repo(world):
     """The size phase writes the sizing with a repo-relative `--write`, which lands in the cwd repo;
     the gate and every later phase read it from the run's root."""
     script = _compose(world.target)
-    expr = re.search(r"const _sizingPathFor = \(r\) => (.+);\n", script).group(1)
+    expr = re.search(r"const _sizingPathFor = \(r\) => (.+?);\s", script).group(1)
     sizing = _js_string_value(expr, world.target.as_posix())
     scout = next(ln for ln in script.splitlines() if "const _scouted" in ln)
     write_root = _landing_root(scout)
@@ -150,7 +157,7 @@ def test_b1_the_sizing_is_written_and_read_in_the_same_repo(world):
     assert _enclosing_repo(written.parent) == world.target.resolve(), f"sizing written at {written}"
     # The read-side expression above is injected with the target as root, so it cannot show where the
     # scout's own `--write` lands; pin that argument in the composed prompt.
-    template_writes = re.findall(r"--write \\'([^']+?)\\'", scout)
+    template_writes = re.findall(r"--write \\?'([^'\\]+?)\\?'", scout)
     assert template_writes, "the scout prompt names no --write argument"
     for arg in template_writes:
         landed = Path(arg) if Path(arg).is_absolute() else write_root / arg

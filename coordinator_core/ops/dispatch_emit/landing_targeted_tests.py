@@ -44,6 +44,8 @@ ZERO_RUN_BUDGET = "budget-exhausted"
 ZERO_RUN_COLLECTION = "collection-failure"
 ZERO_RUN_PROCESS_ERROR = "pytest-process-error"
 ZERO_RUN_EMPTY = "empty-selection"
+#: The run's whole footprint lies in one registered sibling repo, so the home selection is empty by construction.
+ZERO_RUN_FOREIGN_FOOTPRINT = "foreign-footprint"
 ZERO_RUN_IMPORT_ERROR = "import-error"
 ZERO_RUN_KILLED = "killed"
 ZERO_RUN_FOREIGN_DEPENDENCY = "uncommitted-foreign-dependency"
@@ -71,6 +73,7 @@ _ZERO_RUN_CAUSES = {
     ZERO_RUN_COLLECTION: "pytest collection failed, so no test ran",
     ZERO_RUN_PROCESS_ERROR: "pytest exited unsuccessfully without a collection error",
     ZERO_RUN_EMPTY: "the selection collected no tests",
+    ZERO_RUN_FOREIGN_FOOTPRINT: "the whole footprint lies in one sibling repo, so no home test applies (the owner repo's tests are measured there)",
     ZERO_RUN_FOREIGN_DEPENDENCY: "a committed hunk imports a name defined only in a peer's uncommitted change, so no test ran",
     ZERO_RUN_IMPORT_ERROR: "an engine module failed to import, so no test ran (a dirty tree path, not a test failure)",
 }
@@ -509,7 +512,7 @@ def retest_step(findings: Sequence[Finding], params: Optional[Mapping]) -> Optio
         return None
     done = retests_done(params)
     nodes = remedy_nodes(findings, params)
-    if not nodes and first.reason == TARGETED_TESTS_FAILED:
+    if not nodes and first.reason in (TARGETED_TESTS_FAILED, ZERO_FAIL_UNATTRIBUTED):
         nodes, searched = derived_nodes(params)
         if not nodes:
             return no_targeted_tests_halt(params, searched, done)
@@ -1014,6 +1017,55 @@ def reverify_verdict(record: Mapping) -> object:
     """``status_after``, else ``status_before`` when after is null."""
     after = record.get("status_after")
     return after if after is not None else record.get("status_before")
+
+
+VERDICT_DISAGREEMENT = "test-verdicts-disagree"
+
+
+def _aggregate_failing(verdict: Mapping) -> list[str]:
+    raw = verdict.get("failing") or verdict.get("failed_tests") or []
+    return [norm_node_id(n) for n in raw if n] if isinstance(raw, (list, tuple)) else []
+
+
+def verdict_disagreement(params: Mapping, *, fresh: Optional[Mapping] = None) -> Optional[Finding]:
+    """One Finding(VERDICT_DISAGREEMENT) naming the aggregate test leg's verdict and the re-verify record's when the two
+    cannot be reconciled; None when either is absent or they agree.
+
+    Disagree: the record's ``status_after`` is null and its ``status_before`` is a pass/fail the aggregate does not
+    hold, or one names a failing node the other does not. Compared after dropping the ids the run names red at its
+    base (``base_red_ids``), the record's ``foreign_unverified`` ids, the ids the isolated-export retest ``fresh`` names
+    foreign (``reverify_export_split``) and the aggregate ids of a file the record's ``edited`` paths supersede. Pure read; the
+    caller refuses on the Finding, never prefers either verdict."""
+    aggregate, record = targeted_test_verdict(params), reverify_record(params)
+    if aggregate is None or record is None:
+        return None
+    failed = aggregate.get("tests_failed")
+    ids_failing = _aggregate_failing(aggregate)
+    agg_fails = aggregate.get("status") in ("fail", "error") or (isinstance(failed, int) and not isinstance(failed, bool) and failed > 0)
+    base_red = {norm_node_id(n) for n in base_red_ids(params)}
+    agg_fails = agg_fails and not (ids_failing and all(n in base_red for n in ids_failing))
+    edited = {str(p).replace("\\", "/") for p in (record.get("edited") or []) if p}
+    agg_ids = {n for n in ids_failing if n not in base_red and _node_file(n) not in edited}
+    unowned = {norm_node_id(n) for n in (record.get("foreign_unverified") or []) if n}
+    rv_ids = {n for n in reverify_live_failing(record) if n not in base_red and n not in unowned}
+    if fresh is not None:
+        rv_ids -= {norm_node_id(n) for n in reverify_export_split(fresh, sorted(rv_ids))[1]}
+    verdict = reverify_verdict(record)
+    status_gap = (
+        record.get("status_after") is None and verdict in ("pass", "fail") and (verdict == "fail") != bool(agg_fails)
+    )
+    only_agg, only_rv = sorted(agg_ids - rv_ids), sorted(rv_ids - agg_ids)
+    if not (status_gap or only_agg or only_rv):
+        return None
+    differing = only_agg + only_rv
+    detail = (
+        f"aggregate test leg: status={aggregate.get('status')}, run={aggregate.get('tests_run')}, failed={failed}, "
+        f"failing={sorted(agg_ids) or 'none named'}; reverify record: status_before={record.get('status_before')}, "
+        f"status_after={record.get('status_after')}, run={record.get('tests_run')}, failing={sorted(rv_ids) or 'none named'}"
+        f"; differing ids: {differing or 'none (status only)'}; the verdicts disagree and the land refuses; "
+        f"re-run: {retest_remedy(params, [])}"
+    )
+    return Finding("", VERDICT_DISAGREEMENT, detail)
 
 
 def reverify_passed_clean(params: Mapping) -> bool:

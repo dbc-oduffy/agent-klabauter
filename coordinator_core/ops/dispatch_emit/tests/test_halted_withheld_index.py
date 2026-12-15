@@ -232,6 +232,59 @@ def test_record_withheld_mirrors_sizing_and_prints_into_index(tmp_path: Path) ->
     assert idx.entries(tmp_path) == {}
 
 
+def test_reasons_none_is_distinct_from_empty_kept_when_none_and_pruned_to_paths(tmp_path: Path) -> None:
+    idx.rebuild(tmp_path)
+    idx.add_run(tmp_path, "r", ["a.py", "b.py"])
+    assert idx.entries(tmp_path)["r"].reasons is None
+    idx.add_run(tmp_path, "r", ["a.py", "b.py"], reasons={"a.py": "why a", "b.py": "why b", "gone.py": "x"})
+    assert idx.entries(tmp_path)["r"].reasons == {"a.py": "why a", "b.py": "why b"}
+    idx.add_run(tmp_path, "r", ["a.py"])
+    assert idx.entries(tmp_path)["r"].reasons == {"a.py": "why a"}
+    idx.add_run(tmp_path, "r", ["a.py"], reasons={})
+    assert idx.entries(tmp_path)["r"].reasons == {}
+
+
+def test_rebuild_backfills_reasons_from_the_marker(tmp_path: Path) -> None:
+    _marker(tmp_path, "h1", "halted", {"a.py": "dirty"})
+    idx.rebuild(tmp_path)
+    assert idx.entries(tmp_path)["h1"].reasons == {"a.py": "dirty"}
+
+
+def test_halted_withheld_strict_answers_a_fresh_entry_with_its_recorded_reasons_never_empty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    (tmp_path / "state" / "warp").mkdir(parents=True)
+    idx.rebuild(tmp_path)
+    rec = tmp_path / "state" / "warp" / "h1"
+    halted_run.write_halt_marker(rec, halted="x", sizing_rel="state/sizings/s.yaml")
+    assert halted_run.record_withheld(rec, {"a.py": "hunks outside run", "b.py": "test exercises withheld code"})
+    assert halted_run.fresh_index_entry(rec) is not None
+
+    def no_marker_read(_record_dir):
+        raise AssertionError("the fresh entry answers without opening the marker")
+
+    monkeypatch.setattr(halted_run, "read_strict_run", no_marker_read)
+    got = halted_run.halted_withheld_strict(rec)
+    assert got == {"a.py": "hunks outside run", "b.py": "test exercises withheld code"}
+    assert all(got.values())
+
+
+def test_halted_withheld_strict_reads_the_marker_when_the_fresh_entry_recorded_no_reasons(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    (tmp_path / "state" / "warp").mkdir(parents=True)
+    idx.rebuild(tmp_path)
+    rec = tmp_path / "state" / "warp" / "h1"
+    halted_run.write_halt_marker(rec, halted="x", sizing_rel="state/sizings/s.yaml")
+    halted_run.record_withheld(rec, {"a.py": "marker reason"})
+    idx.add_run(tmp_path, "h1", ["a.py"], reasons=None)  # keeps; force an entry with no reasons below
+    idx._store(tmp_path, "h1", idx.run_entry(tmp_path, "h1")._replace(reasons=None))
+    assert idx.run_entry(tmp_path, "h1").reasons is None
+    assert halted_run.halted_withheld_strict(rec) == {"a.py": "marker reason"}
+
+
 def _settled(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(idx, "_SNAPSHOT_SETTLE_NS", -1)
 

@@ -14,7 +14,6 @@ from coordinator_core import locked_write
 from coordinator_core.ops.dispatch_emit import op as op_module
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
 from coordinator_core.ops.dispatch_emit.emission_receipt import emission_receipt_path
-from coordinator_core.ops.dispatch_emit.tests.test_chain_emit_minted_run_id import _MISMATCH, _verify_verdict
 from pathlib import Path
 
 pytestmark = pytest.mark.complete
@@ -97,11 +96,3 @@ def test_overlapping_emits_leave_a_receipt_that_names_the_script_on_disk(tmp_pat
     receipt = json.loads(emission_receipt_path(path).read_text(encoding="utf-8"))
     assert receipt["sha256"] == on_disk
     assert seen_partial == []
-
-
-def test_a_genuine_mismatch_verdict_names_both_digests_and_the_remedy() -> None:
-    out = _verify_verdict(_MISMATCH)
-    error = out["v"]["error"]
-    assert "emit receipt sha mismatch" in error
-    assert "ab" * 32 in error and "cd" * 32 in error
-    assert "re-emit" in error

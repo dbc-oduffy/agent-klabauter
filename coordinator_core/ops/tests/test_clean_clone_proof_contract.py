@@ -57,6 +57,8 @@ def test_to_json_shape():
         "outcome": "failed",
         "failing_ids": ["t/test_a.py::test_x"],
         "masked_paths": ["pkg/mod.py"],
+        "reused": False,
+        "reuse_note": "",
     }
 
 

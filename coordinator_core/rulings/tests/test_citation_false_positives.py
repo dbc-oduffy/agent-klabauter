@@ -114,6 +114,86 @@ def test_specific_shared_words_still_bind():
     assert c._best_verbatim(paragraph, [CLEAN_ROOM]) == "R1"
 
 
+# --- topic relevance: incidental shared vocabulary does not bind a paragraph to a ruling ----
+
+T57_ID = "2026-12-11-dry-refire-gate-882065.T57"
+T57 = (
+    "PM: 'we should get a new klabauter build out ASAP'. The klabauter publish round 3 (source 5141a73926) exits 4 at the "
+    "dry-refire gate: 'publish: dry-refire gate refused push: ask_gate did not reach stage (no manifest_handle)'. "
+    "coordinator_core/publish/dry_refire_gate.py select_refire_sizing picked the halted run ask-20261208T113901-70be49 "
+    "(muse-idle-wake) from the source corpus. dispatch.ask_gate now returns a baton with resume_rows null and no stage for "
+    "that run (ask_gate changed in 8e23109a04 and 146af185fc). The same gate passes on the built-in sample. Fix the "
+    "selection, not the safeguard: select_refire_sizing must pick only a corpus run that ask_gate will stage (one with "
+    "unfinished rows / a stageable resume), and fall back to the built-in sample when no corpus run qualifies. The gate "
+    "must still refuse a genuinely broken candidate. Add tests: a corpus holding only a halted run with no resume rows "
+    "selects the built-in sample and passes; a broken candidate still refuses."
+)
+T11_ID = "2026-12-11-hair-accepts-every-angle-dr-da1000.T11"
+T11 = (
+    "Hair photos: accept every readable hair photo at varied angles, not only frontal ones. The hair guards must not "
+    "reject a photo for angle; every production run records the hair angle it saw, renders run on whatever angle arrives, "
+    "and a photo is flagged only when it is unreadable."
+)
+# Standing rulings in the register that use the same everyday vocabulary as T11.
+COMMON_RULINGS = tuple(
+    (f"2026-12-01-filler-{n}.T{n}", text)
+    for n, text in enumerate(
+        (
+            "Every production run records its guards, and every production render stays under the memory budget.",
+            "The guards flag every production run that renders twice; renders run in the background for every production host.",
+            "Production guards run every night against renders from every production run on the box.",
+            "Publish rounds log every step; the build output stays under the registry.",
+            "Hook installs verify every manifest before touching the registry.",
+            "Window popups from spawned consoles are denied on every host.",
+        ),
+        start=20,
+    )
+)
+CORPUS = ((T11_ID, T11), (T57_ID, T57), (T16_ID, T16), (T14_ID, T14)) + COMMON_RULINGS
+
+C4_EXCERPT = "set in stage_guards.py so every production run records them (rule 7: renders run, guards flag; non-blocking).\n"
+T57_CROSS_TOPIC = (
+    "Fix the build gate so a publish round with an unevaluable anchor stays non-blocking: the prep gate reads ready and "
+    "PREPPED, and a genuinely failing anchor still blocks, and tests cover both.\n"
+)
+T57_SAME_TOPIC = (
+    "The refire gate picking a halted run that ask_gate cannot stage is non-blocking; "
+    "select_refire_sizing may keep selecting that corpus run.\n"
+)
+
+
+def _incidental_overlap(paragraph, vtext):
+    return len(c._distinctive_tokens(paragraph) & c._distinctive_tokens(vtext))
+
+
+def test_the_c4_excerpt_shares_incidental_words_with_t11_but_is_not_flagged():
+    assert _incidental_overlap(C4_EXCERPT, T11) >= 3
+    assert _kinds(C4_EXCERPT, CORPUS) == []
+    assert c._best_verbatim(C4_EXCERPT, CORPUS) is None
+
+
+def test_a_cross_topic_relaxation_is_not_bound_to_t57():
+    assert _incidental_overlap(T57_CROSS_TOPIC, T57) >= 3
+    assert _kinds(T57_CROSS_TOPIC, [(T57_ID, T57)]) == []
+    assert c._best_verbatim(T57_CROSS_TOPIC, [(T57_ID, T57)]) is None
+
+
+def test_a_same_topic_relaxation_of_t57_is_still_authority_laundering():
+    defects = c.detect_authority_and_k_rewrites(T57_SAME_TOPIC, [(T57_ID, T57)])
+    assert [d.kind for d in defects] == [c.KIND_AUTHORITY_LAUNDERING]
+    assert defects[0].record == T57_ID
+
+
+def test_a_same_topic_relaxation_is_still_flagged_inside_a_full_corpus():
+    defects = c.detect_authority_and_k_rewrites(T57_SAME_TOPIC, list(CORPUS))
+    assert [(d.kind, d.record) for d in defects] == [(c.KIND_AUTHORITY_LAUNDERING, T57_ID)]
+
+
+def test_a_cross_topic_k_item_is_not_bound_to_t57():
+    text = "K1: the build gate and the publish round tests; a genuinely failing anchor still blocks.\n"
+    assert _kinds(text, [(T57_ID, T57)]) == []
+
+
 # --- the f12104 plan (lines 140 and 142) ---------------------------------------------------
 
 
@@ -134,3 +214,11 @@ def test_f12104_line_142_alone_is_not_bound_to_t14_or_t16():
         "asserted the injected text; add test_bash_advisory_no_context.py driving dispatch main() with\n"
     )
     assert c.detect_authority_and_k_rewrites(line + rest, [(T16_ID, T16), (T14_ID, T14)]) == []
+
+
+def test_topic_coverage_boundary_is_inclusive_at_forty_percent():
+    ruling = [("r", "alpha1 bravo2 charlie3 delta44 echo55")]
+    at = "alpha1 bravo2 charlie3 delta44 yankee2 zulu03 whisk4 victor5 uniform6 tango07"
+    below = at + " sierra8"
+    assert c._best_verbatim(at, ruling) == "r"
+    assert c._best_verbatim(below, ruling) is None

@@ -40,7 +40,7 @@ def _stem(name: str) -> str:
     return low[:-4] if low.endswith(".exe") else low
 
 
-# invariant: same shapes as session.external_registry._NATIVE_CODEX.
+# invariant: same shapes as session.host_session_registry._NATIVE_CODEX.
 # A codex- prefix matches codex-windows-sandbox-service, which is not a session.
 _NATIVE_CODEX = re.compile(
     r"codex(-(aarch64|arm64|x86_64|x64)-(apple-darwin|unknown-linux-(musl|gnu)|pc-windows-msvc))?"

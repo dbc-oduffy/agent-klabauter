@@ -26,13 +26,51 @@ PENDING_TTL_S = RERUN_BUDGET_S + 60.0
 RESULT_NAME = "stale-rerun.json"
 PENDING_NAME = "stale-rerun.pending.json"
 
+#: Field on a `ledger-unmet` land reply naming a detached rerun still running: `{run_id, writes, retry_after_s}`.
+PENDING_REPLY_KEY = "stale_rerun_pending"
+
+#: Off-engine waits a commit stage spends on a pending rerun before the run halts.
+STALE_RERUN_MAX_WAITS = 2
+
+#: Seconds between result polls in `wait_for_result`.
+WAIT_POLL_S = 1.0
+
 
 def _python_writes(writes: Sequence[str]) -> list[str]:
     return sorted({str(w).replace("\\", "/") for w in writes if str(w).endswith(".py")})
 
 
+#: Characters of the test process's output a refusal carries as `stderr_tail`.
+STDERR_TAIL_CHARS = 1200
+
+
 def _refusal(detail: str, failing: Sequence[str] = ()) -> dict:
-    return {"green": False, "failing": list(failing), "detail": detail}
+    """A not-green answer; a refusal that ran no test process carries `exit_code: None` and `detail` as its tail."""
+    return {"green": False, "failing": list(failing), "detail": detail, "exit_code": None, "stderr_tail": detail}
+
+
+def _failure_detail(result: Mapping) -> dict:
+    """`{exit_code, stderr_tail, failing}` of a not-green leg `result`, read from what `test_leg_run` recorded.
+
+    `exit_code` is `pytest_exit_code`, else the last phase's. `stderr_tail` is the last `STDERR_TAIL_CHARS` of the
+    joined phase stderr; a process that wrote none to stderr falls back to its stdout, then to the leg's own
+    failure messages and summary. `failing` is the failing ids, else the `failing_detail` node ids, else `["pytest"]`.
+    """
+    phases = [p for p in result.get("pytest_phases") or [] if isinstance(p, Mapping)]
+    code = result.get("pytest_exit_code")
+    if not isinstance(code, int) or isinstance(code, bool):
+        code = next((p["exit_code"] for p in reversed(phases)
+                     if isinstance(p.get("exit_code"), int) and not isinstance(p.get("exit_code"), bool)), None)
+    details = [d for d in result.get("failing_detail") or [] if isinstance(d, Mapping)]
+    sources = (
+        "\n".join(str(p.get("stderr") or "") for p in phases),
+        "\n".join(str(p.get("stdout") or "") for p in phases),
+        "\n".join(str(d.get("message") or "") for d in details),
+        str(result.get("summary") or ""),
+    )
+    tail = next((s.strip()[-STDERR_TAIL_CHARS:] for s in sources if s.strip()), "")
+    failing = [str(i) for i in result.get("failing") or []] or [str(d["node_id"]) for d in details if d.get("node_id")]
+    return {"exit_code": code, "stderr_tail": tail, "failing": failing or ["pytest"]}
 
 
 def _unmeasured_cause(result: Mapping) -> Optional[str]:
@@ -63,12 +101,41 @@ def _foreign_dependency(result: Mapping) -> Optional[dict]:
     return {"peer_path": peer}
 
 
+def _test_writes(py: Sequence[str]) -> list[str]:
+    """The test files among python writes `py`."""
+    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _is_test_path
+
+    return [w for w in py if _is_test_path(w)]
+
+
+def _collected_nothing(result: Mapping) -> bool:
+    """True when `result` is a clean leg that ran no test and failed none (the touched-mirror leg deselects tiers)."""
+    ran = result.get("tests_run")
+    return (
+        not result.get("over_budget") and not result.get("failing")
+        and (not isinstance(ran, int) or isinstance(ran, bool) or ran <= 0)
+        and not _foreign_dependency(result) and not _is_process_error(result)
+    )
+
+
+def _is_process_error(result: Mapping) -> bool:
+    """True when `result` is a host pytest-process-error zero-run: no failing test, within budget."""
+    from coordinator_core.ops.dispatch_emit.landing_targeted_tests import ZERO_RUN_PROCESS_ERROR
+
+    return (
+        result.get("zero_run_cause") == ZERO_RUN_PROCESS_ERROR
+        and not result.get("failing")
+        and not result.get("over_budget")
+    )
+
+
 def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[str]) -> dict:
     """Run the tests scoped to `writes` and, when green, stamp a `test-leg.json` for `run_id`.
 
     Returns `{"green": bool, "failing": [node ids], "detail": str}`. Contract: only `.py` writes are tested
     (the touched tests and the direct importers of each touched module, in the shared-clone mirror with the
-    run's own blobs overlaid); a row with no python write has nothing to run and is not green. The leg record
+    run's own blobs overlaid). An empty touched leg falls back to named test files within the remaining
+    budget. A row with no python write has nothing to run and is not green. The leg record
     lands at `measured_rev_record_path(root, run_id).parent`; `run_dir` names the run's working directory
     and is read only for the report. Never raises: any failure to measure is a not-green result.
     """
@@ -84,10 +151,28 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     try:
         out = measured_rev_record_path(root, run_id).parent / landing_integrity.TEST_LEG_RECORD
         measured_at, head_at_start = test_leg_freshness.started_stamp(root, None)
-        result = test_leg_run.run(
-            [], base_sha="HEAD", head_sha=None, base_export_out=None, budget_s=RERUN_BUDGET_S,
-            cwd=str(root), touched=py, run_id=run_id, declared_run=run_id,
-        )
+        began = time.monotonic()
+
+        def _leg(budget_s: float) -> Mapping:
+            return test_leg_run.run(
+                [], base_sha="HEAD", head_sha=None, base_export_out=None, budget_s=budget_s,
+                cwd=str(root), touched=py, run_id=run_id, declared_run=run_id,
+            )
+
+        result = _leg(RERUN_BUDGET_S)
+        if _is_process_error(result):
+            result = _leg(max(RERUN_BUDGET_S - (time.monotonic() - began), 1.0))
+        tests = _test_writes(py)
+        if tests and _collected_nothing(result):
+            remaining = RERUN_BUDGET_S - (time.monotonic() - began)
+            if remaining > 0:
+                # The public runner retries a zero-test mirror verdict in the shared checkout.
+                result = test_leg_run._run_once(
+                    tests, base_sha=None, head_sha=None, base_export_out=None, budget_s=remaining,
+                    cwd=str(root), run_id=run_id, declared_run=run_id,
+                )
+                if result.get("own_tree_skipped"):
+                    return _refusal(f"the named rerun could not use the run-owned mirror: {result['own_tree_skipped']}")
     except Exception as exc:  # noqa: BLE001 -- an unmeasurable rerun is a refusal, never a crash
         return _refusal(f"the rerun could not run: {type(exc).__name__}: {exc}"[:300])
     failing = [str(i) for i in result.get("failing") or []]
@@ -95,7 +180,12 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     foreign = _foreign_dependency(result)
     cause = None if foreign else _unmeasured_cause(result)
     if cause is not None:
-        return {**_refusal(f"{cause} (run {run_id}, dir {run_dir})", failing), **counts}
+        found = _failure_detail(result)
+        found = {k: v for k, v in found.items() if v or k == "exit_code"}
+        refusal = {**_refusal(f"{cause} (run {run_id}, dir {run_dir})", failing), **counts, **found}
+        if _is_process_error(result):
+            refusal.update({"process_error": True, "zero_run_cause": result.get("zero_run_cause")})
+        return refusal
     mirror = result.get("own_tree")
     mirror_at = mirror.get("at") if isinstance(mirror, dict) else None
     record = test_leg_freshness.stamp(dict(result), measured_at=measured_at, head_sha=mirror_at or head_at_start)
@@ -143,7 +233,12 @@ def _usable_result(root: Path, run_id: str, py: Sequence[str]) -> Optional[dict]
     edited = last_edit_at(root, py)
     if started is None or (edited is not None and edited > started):
         return None
-    return {"green": bool(data.get("green")), "failing": list(data.get("failing") or []), "detail": str(data.get("detail") or "")}
+    found = {"green": bool(data.get("green")), "failing": list(data.get("failing") or []), "detail": str(data.get("detail") or "")}
+    if not found["green"]:
+        found.update({"exit_code": data.get("exit_code"), "stderr_tail": str(data.get("stderr_tail") or found["detail"])})
+    if data.get("process_error"):
+        found.update({"process_error": True, "zero_run_cause": data.get("zero_run_cause")})
+    return found
 
 
 #: Seconds a recorded owner start may differ from the pid's current create time before the pid reads as reused.
@@ -293,16 +388,65 @@ def rerun_deferred(
         return _refusal(f"the background rerun state could not be read or written: {exc}"[:300])
 
 
+def wait_for_result(root: Path, run_id: str, writes: Sequence[str], timeout_s: float = PENDING_TTL_S) -> dict:
+    """Block until the detached rerun of `run_id` over `writes` leaves a usable result, then return it.
+
+    Never starts a rerun and never edits the marker. A result no write post-dates is returned as
+    `{green, failing, detail}` (green or red). When the pending marker is gone with no usable result, its owner
+    is dead or past its deadline, or `timeout_s` passes, returns a not-green `_refusal` carrying
+    `unfinished: True` and the cause in `detail`.
+    """
+    root = Path(root)
+    py = _python_writes(writes)
+    if not py:
+        return {**_refusal("no python write to test: a non-python row has no scoped test to rerun"), "unfinished": True}
+    deadline = time.monotonic() + max(float(timeout_s), 0.0)
+    while True:
+        marker = _read_json(_state_dir(root, run_id) / PENDING_NAME)
+        found = _usable_result(root, run_id, py)
+        if found is not None:
+            return found
+        if not marker:
+            recorded = _read_json(_state_dir(root, run_id) / RESULT_NAME) or {}
+            why = str(recorded.get("detail") or "") if recorded.get("abandoned") else ""
+            return {**_refusal(why or "no rerun is pending and none left a usable result for these writes"), "unfinished": True}
+        cause = _abandonment(marker)
+        if cause is not None:
+            return {**_refusal(f"the background rerun was abandoned: {cause}"), "unfinished": True}
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return {**_refusal(f"the background rerun did not finish within {timeout_s:g}s"), "unfinished": True}
+        time.sleep(min(WAIT_POLL_S, remaining))
+
+
+def _wait_main(args) -> int:
+    result = wait_for_result(Path(args.root), args.run_id, args.writes, args.timeout_s)
+    print(json.dumps(result))
+    if result.get("unfinished"):
+        return 2
+    return 0 if result.get("green") else 1
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
-    """Detached child entry: run the scoped tests and leave `stale-rerun.json` beside the leg record."""
+    """Detached child entry: run the scoped tests and leave `stale-rerun.json` beside the leg record.
+
+    With `--wait`, instead poll for that child's result: prints one JSON line, exits 0 green, 1 red, 2 when the
+    rerun was abandoned, vanished or did not finish within `--timeout-s`.
+    """
     import argparse
 
     ap = argparse.ArgumentParser(prog="ledger_stale_rerun")
     ap.add_argument("--root", required=True)
-    ap.add_argument("--run-dir", required=True)
+    ap.add_argument("--run-dir")
     ap.add_argument("--run-id", required=True)
     ap.add_argument("--writes", nargs="+", required=True)
+    ap.add_argument("--wait", action="store_true")
+    ap.add_argument("--timeout-s", type=float, default=PENDING_TTL_S)
     args = ap.parse_args(argv)
+    if args.wait:
+        return _wait_main(args)
+    if not args.run_dir:
+        ap.error("--run-dir is required without --wait")
     root = Path(args.root)
     state = _state_dir(root, args.run_id)
     _stamp_owner(state, os.getpid())

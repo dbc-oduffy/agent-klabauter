@@ -181,6 +181,74 @@ def test_add_writes_does_not_combine_with_unwiden(world: Path) -> None:
     assert "unwiden combines" in reply["error"], reply
 
 
+def _edit_outside(world: Path) -> None:
+    (world / OUTSIDE).write_text("V = 1\n" + "".join(f"L{i} = {i}\n" for i in range(20)), encoding="utf-8", newline="\n")
+    _git(world, "add", "-A")
+    _git(world, "commit", "-q", "-m", "more")
+    text = (world / OUTSIDE).read_text(encoding="utf-8").replace("L2 = 2", "L2 = 22").replace("L15 = 15", "L15 = 1515")
+    (world / OUTSIDE).write_text(text, encoding="utf-8", newline="\n")
+
+
+def _live_headers(world: Path) -> list[str]:
+    out = subprocess.run(
+        ["git", "-C", str(world), "diff", "-U0", "HEAD", "--", OUTSIDE],
+        check=True, capture_output=True, text=True, **no_console_creationflags(),
+    ).stdout
+    return [h["header"] for h in run_add_writes.live_hunks(out)]
+
+
+def test_add_writes_with_a_named_hunk_pins_it_and_read_still_lists_the_path(world: Path) -> None:
+    _edit_outside(world)
+    first, second = _live_headers(world)
+
+    reply = _call(world, [{"chunk": "C1", "path": OUTSIDE, "reason": "r", "hunks": [second]}])
+
+    assert reply.get("ok") is True, reply
+    d = rl.run_dir(world, RUN)
+    assert run_add_writes.read([d]) == [OUTSIDE]
+    pins = run_add_writes.read_hunk_pins([d])
+    assert [p["header"] for p in pins[OUTSIDE]] == [second] and pins[OUTSIDE][0]["sha"]
+    assert first not in [p["header"] for p in pins[OUTSIDE]]
+
+
+def test_add_writes_refuses_an_unknown_hunk_header_with_nothing_written(world: Path) -> None:
+    _edit_outside(world)
+
+    reply = _call(world, [{"chunk": "C1", "path": OUTSIDE, "reason": "r", "hunks": ["@@ -99,1 +99,1 @@"]}])
+
+    assert "@@ -99,1 +99,1 @@" in reply["error"], reply
+    _nothing_written(world)
+
+
+def test_add_writes_refuses_a_patch_sha_that_is_not_the_live_set(world: Path) -> None:
+    _edit_outside(world)
+
+    reply = _call(world, [{"chunk": "C1", "path": OUTSIDE, "reason": "r", "patch_sha": "0" * 64}])
+
+    assert "patch_sha mismatch" in reply["error"] and "0" * 64 in reply["error"], reply
+    _nothing_written(world)
+
+
+def test_add_writes_admits_the_whole_live_set_by_patch_sha_alone(world: Path) -> None:
+    _edit_outside(world)
+    diff = subprocess.run(
+        ["git", "-C", str(world), "diff", "-U0", "HEAD", "--", OUTSIDE],
+        check=True, capture_output=True, text=True, **no_console_creationflags(),
+    ).stdout
+    sha = run_add_writes.patch_digest(run_add_writes.live_hunks(diff))
+
+    reply = _call(world, [{"chunk": "C1", "path": OUTSIDE, "reason": "r", "patch_sha": sha}])
+
+    assert reply.get("ok") is True, reply
+    assert len(run_add_writes.read_hunk_pins([rl.run_dir(world, RUN)])[OUTSIDE]) == 2
+
+
+def test_widen_row_refuses_hunks(world: Path) -> None:
+    reply = rl._handler({"run_id": RUN, "widen_row": [{"chunk": "C1", "path": OUTSIDE, "reason": "r", "hunks": ["@@ -1 +1 @@"]}]}, repo_root=world)
+
+    assert "only add_writes" in reply["error"], reply
+
+
 def test_add_writes_is_a_declared_param_of_the_op(world: Path) -> None:
     assert "add_writes" in {f.name for f in rl._PARAMS}
 
@@ -216,6 +284,8 @@ def test_describe_names_both_verbs_and_the_distinction() -> None:
     text = build_contract("workflow.revise").description
     flat = " ".join(text.split())
     paths_item = flat[flat.index("`add_paths` ("):flat.index("`add_writes` (")]
-    writes_item = flat[flat.index("`add_writes` ("):flat.index("`unwiden` (")]
+    writes_item = flat[flat.index("`add_writes` ("):flat.index("`widen_row` (")]
+    widen_item = flat[flat.index("`widen_row` ("):flat.index("`unwiden` (")]
     assert "add_writes" in paths_item and "W<n>" in paths_item
     assert "add_paths" in writes_item and "ALREADY MADE" in writes_item
+    assert "not yet edited" in widen_item and "widen_row.jsonl" in widen_item and "never in `add_writes.jsonl`" in widen_item

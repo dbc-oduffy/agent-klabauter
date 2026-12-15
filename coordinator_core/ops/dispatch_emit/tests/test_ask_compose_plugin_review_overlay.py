@@ -73,3 +73,83 @@ def test_overlay_read_once_per_compose(monkeypatch: pytest.MonkeyPatch, tmp_path
     monkeypatch.setattr(overlay, "installed_plugin_roots", lambda *a, **k: calls.append(1) or real(*a, **k))
     load_review_signal_selects(_base_root(tmp_path))
     assert len(calls) == 1
+
+
+_INSEPARABLE_DETAIL = (
+    "A.py: peer hunk lines 1-2 (run ask-20261213T000000-bbbbbb); "
+    "next action: land or release that run's hunks, then resume this run"
+)
+
+
+def _node_halt(source: str) -> dict:
+    import shutil
+    import subprocess
+
+    from coordinator_core.win_portability import no_console_creationflags
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    proc = subprocess.run([node, "-"], input=source, capture_output=True, text=True, timeout=30, **no_console_creationflags())
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def test_the_overlay_inseparable_halt_constants_mirror_the_overlay_cause_and_map_to_a_refire_remedy() -> None:
+    from coordinator_core.ops.dispatch_emit import ask_compose, clean_overlay_verify as cov, halt_remedy_class as hrc
+
+    assert ask_compose.OVERLAY_INSEPARABLE_CAUSE == cov.OVERLAY_INSEPARABLE
+    assert ask_compose.OVERLAY_INSEPARABLE_HALT not in ("test_infra_failure", hrc.RED_FIX_REMEDY)
+    kind, remedy = hrc.HALT_REMEDY[ask_compose.OVERLAY_INSEPARABLE_HALT]
+    assert kind == hrc.MECHANICAL and remedy == "halt-record-carries-refire-next-action" != hrc.RED_FIX_REMEDY
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_the_review_reverify_halt_for_overlay_inseparable_renders_file_peer_hunks_and_next_action_not_ran_zero_tests() -> None:
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    reverify = {"tests_run": 0, "status_before": "indeterminate", "zero_run_cause": ask_compose.OVERLAY_INSEPARABLE_CAUSE,
+                "reverify_error": f"{ask_compose.OVERLAY_INSEPARABLE_CAUSE}: {_INSEPARABLE_DETAIL}"}
+    halted = _node_halt(
+        f"let _halted = null; const _runId = 'r'; const _sizingRel = null; let _reviewReverify = {json.dumps(reverify)};\n"
+        + ask_compose._review_test_infra_halt_js(None) + "\nconsole.log(JSON.stringify(_halted));\n"
+    )
+
+    assert halted["halted"] == ask_compose.OVERLAY_INSEPARABLE_HALT
+    assert "A.py" in halted["detail"] and "peer hunk lines 1-2" in halted["detail"] and "ask-20261213T000000-bbbbbb" in halted["detail"]
+    assert "ran zero tests" not in halted["detail"] and halted["halted"] != "test_infra_failure"
+    assert "Land or release" in halted["next_action"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_zero_run_with_another_cause_still_halts_as_ran_zero_tests() -> None:
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    reverify = {"tests_run": 0, "status_before": "indeterminate", "zero_run_cause": "pytest-process-error"}
+    halted = _node_halt(
+        f"let _halted = null; const _runId = 'r'; const _sizingRel = null; let _reviewReverify = {json.dumps(reverify)};\n"
+        + ask_compose._review_test_infra_halt_js(None) + "\nconsole.log(JSON.stringify(_halted));\n"
+    )
+
+    assert halted["halted"] != ask_compose.OVERLAY_INSEPARABLE_HALT
+    assert "ran zero tests" in halted["detail"]
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_the_test_verdict_halt_for_overlay_inseparable_names_the_file_and_next_action() -> None:
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    test_result = {"status": "error", "sidecar_path": "a.md", "tests_run": 0,
+                   "zero_run_cause": ask_compose.OVERLAY_INSEPARABLE_CAUSE, "first_setup_error": _INSEPARABLE_DETAIL}
+    halted = _node_halt(
+        f"const _testRan = () => {ask_compose._TEST_RAN_JS};\n"
+        f"let _halted = null; const _runId = 'r'; const _sizingRel = null; let _testResult = {json.dumps(test_result)};\n"
+        + ask_compose._test_verdict_empty_halt_js(None).replace("TEST_GUARD", "true") + "\nconsole.log(JSON.stringify(_halted));\n"
+    )
+
+    assert halted["halted"] == ask_compose.OVERLAY_INSEPARABLE_HALT
+    assert "A.py" in halted["detail"] and "ran zero tests" not in halted["detail"]
+    assert "Land or release" in halted["next_action"]

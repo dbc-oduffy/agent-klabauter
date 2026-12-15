@@ -69,6 +69,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REGISTRY_KEY = "unimatrix.far_boxes"
+# trap: the machine-local reader cold-starts python; 2s lapsed under load (2026-12-14) and started no bridges.
+FAR_BOXES_READ_TIMEOUT_S = 10.0
 ALIAS_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._@-]{0,63}")
 PROBE_CONNECT_SECONDS = 5
 PROBE_TIMEOUT_SECONDS = 15
@@ -363,7 +365,7 @@ def far_boxes_status(roster, guard=False):
         return [], f"{REGISTRY_KEY} unreadable (machine-local reader missing: {reader}); no supervisors started"
     try:
         r = subprocess.run([pinned_python(roster), str(reader), "get", REGISTRY_KEY],
-                           capture_output=True, text=True, timeout=2.0, creationflags=roster.no_window())
+                           capture_output=True, text=True, timeout=FAR_BOXES_READ_TIMEOUT_S, creationflags=roster.no_window())
     except (OSError, subprocess.SubprocessError, InterpreterPinError) as ex:
         return [], f"{REGISTRY_KEY} unreadable ({type(ex).__name__}); no supervisors started"
     unset = r.returncode == 1 and (not (r.stderr or "").strip() or "not found in registry" in r.stderr)

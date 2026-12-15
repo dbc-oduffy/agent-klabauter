@@ -2778,7 +2778,33 @@ def _example_retrieval_repo_brief_line(repo_root) -> Optional[str]:
     from coordinator_core.ops.dispatch_emit.rag_use import ue_cadence_clause
 
     clause = ue_cadence_clause(repo_root)
-    return f"{line} {clause}" if clause else line
+    line = f"{line} {clause}" if clause else line
+    key_sentence = _example_retrieval_repo_repo_key_sentence(repo_root)
+    return f"{line} {key_sentence}" if key_sentence else line
+
+
+_EXAMPLE_RETRIEVAL_REPO_REPO_KEY_MARK = "example-retrieval-repo repo key for this run:"
+
+
+def _example_retrieval_repo_repo_key_sentence(repo_root) -> Optional[str]:
+    """The sentence naming the canonical example-retrieval-repo repo key for ``repo_root``; None when the
+    repo is unserved, unregistered or on any failure. Never raises."""
+    if repo_root is None:
+        return None
+    try:
+        from coordinator_core.bash_guards._rag_serving import rag_repo_key
+
+        key = rag_repo_key(Path(repo_root).as_posix())
+    except Exception:  # noqa: BLE001
+        return None
+    if not key:
+        return None
+    return f'{_EXAMPLE_RETRIEVAL_REPO_REPO_KEY_MARK} pass repo="{key}" (never the directory name).'
+
+
+def _carries_example_retrieval_repo_repo_key(text: Optional[str]) -> bool:
+    """True when ``text`` already carries the repo-key sentence."""
+    return bool(text) and _EXAMPLE_RETRIEVAL_REPO_REPO_KEY_MARK in text
 
 
 def _carries_example_retrieval_repo_line(text: Optional[str]) -> bool:
@@ -2788,9 +2814,13 @@ def _carries_example_retrieval_repo_line(text: Optional[str]) -> bool:
 
 def _with_example_retrieval_repo_line(preamble: Optional[str], repo_root) -> Optional[str]:
     """``preamble`` with the example-retrieval-repo-first line appended when example-retrieval-repo serves
-    ``repo_root`` and the preamble does not already carry it; ``preamble`` unchanged otherwise."""
+    ``repo_root`` and the preamble does not already carry it; when it carries the line but
+    not the repo-key sentence, only that sentence is appended; ``preamble`` unchanged otherwise."""
     if _carries_example_retrieval_repo_line(preamble):
-        return preamble
+        if _carries_example_retrieval_repo_repo_key(preamble):
+            return preamble
+        key_sentence = _example_retrieval_repo_repo_key_sentence(repo_root)
+        return f"{preamble}\n\n{key_sentence}" if key_sentence else preamble
     line = _example_retrieval_repo_brief_line(repo_root)
     if line is None:
         return preamble
@@ -10154,6 +10184,7 @@ def emit_script(
     hold_rows: Optional[frozenset] = None,
     hold_reason: Optional[str] = None,
     held_out: Optional[dict] = None,
+    prelaunch_out: Optional[dict] = None,  # trap: op.py passes it; the prelaunch park producer has not landed here
     certified_plans: Sequence[str] = (),
     auto_split: bool = False,
     sibling: Optional[dict] = None,

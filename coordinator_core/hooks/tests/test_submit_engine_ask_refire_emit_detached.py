@@ -53,8 +53,8 @@ def test_minted_overrun_of_the_default_emit_hands_the_run_to_a_detached_child(re
     handed: list = []
     monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append((root, params, run_id)) or True)
     env = _overrun(repo, monkeypatch)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
-    assert RUN in json.dumps(env)
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
+    assert RUN in json.dumps(env) and mod._MINTED_OP in json.dumps(env)
     assert [(h[0], h[2]) for h in handed] == [(repo, RUN)]
     assert real.REL in json.dumps(handed[0][1], default=str)
 
@@ -63,7 +63,7 @@ def test_a_caller_supplied_emit_is_never_handed_off(repo, monkeypatch):
     handed: list = []
     monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append(run_id) or True)
     env = _overrun(repo, monkeypatch, emit=True)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
     assert handed == []
 
 
@@ -93,7 +93,7 @@ def test_without_a_seam_the_default_hand_off_spawns_one_detached_child(repo, mon
 def test_a_hand_off_that_did_not_start_is_disclosed_in_the_answer(repo, monkeypatch):
     monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: False)
     env = _overrun(repo, monkeypatch)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
     assert "hand-off" in json.dumps(env) and "did not start" in json.dumps(env)
 
 

@@ -17,6 +17,7 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 
 from coordinator_core.session_hub_path import hub_for_common
 
@@ -58,8 +59,7 @@ _BASH_CASES = {
     "stale-temp-index-base": ("GIT_INDEX_FILE={index} git commit -m mine", False),
     "guard-subagent-heavy-ue-launch": ("UnrealEditor-Cmd.exe proj.uproject -run=Foo", True),
     "block-subagent-destructive-action": ("chmod -R 777 .", True),
-    "xs-lane-shell-write": ("echo x > {repo}/pkg/mod.py", False),
-    "block-em-post-fire-product-write": ("echo x > {repo}/pkg/owned.py", False),
+    "bump-foreign-repo-write": ("echo hi > {other}/redir.txt", False),
     "validate-commit": ('git commit -m "add foo" -- foo.txt', False),
     "stale-write": ("echo hi > F.txt", False),
     "deploy-dirty-tree": ("firebase deploy", False),
@@ -70,6 +70,7 @@ _BASH_CASES = {
         False,
     ),
     "refuse-unrecordable-detached-spawn": ("nohup $CMD &", False),
+    "deny-subagent-engine-fire": ("coordinator-invoke engine_ask.submit", True),
 }
 
 #: Registered guards that are hook handlers, not Bash-dispatcher entries.
@@ -79,9 +80,11 @@ _HOOK_GUARDS = frozenset(
         "block-worktree-tool",
         "block-workflow-foreign-emission",
         "guard-doctrine-surface-edits",
-        "nudge-em-code-dispatch",
         "block-drive-root-new-dir-write",
         "branch-creation",
+        "refuse-session-child-running-custody",
+        "bump-out-of-repo-tool-write",
+        "submit-engine-ask",
     }
 )
 
@@ -181,6 +184,33 @@ def _doctrine_payload(claude_md: Path, cwd: Path) -> dict:
 
 
 def _hook_output(name: str, tmp_path: Path, other: Path | None = None) -> dict:
+    if name == "bump-out-of-repo-tool-write":
+        from coordinator_core.write_guards import bump_out_of_repo_tool_write as mod
+
+        return mod.check(
+            {
+                "tool_name": "Write",
+                "cwd": str(tmp_path),
+                "session_id": "sess-deny-bump-out-of-repo-tool-write",
+                "tool_input": {
+                    "file_path": str(other / "foreign-write.txt"),
+                    "content": "x\n",
+                },
+            }
+        )
+    if name == "refuse-session-child-running-custody":
+        from coordinator_core.write_guards import refuse_session_child_running_custody as mod
+
+        return mod.check(
+            {
+                "tool_name": "Write",
+                "cwd": str(tmp_path),
+                "tool_input": {
+                    "file_path": str(tmp_path / "state" / "handoffs" / "running.md"),
+                    "content": "job is running\n",
+                },
+            }
+        )
     if name == "block-drive-root-new-dir-write":
         from coordinator_core.write_guards import block_drive_root_new_dir_write as mod
 
@@ -228,19 +258,16 @@ def _hook_output(name: str, tmp_path: Path, other: Path | None = None) -> dict:
         claude_md = tmp_path / "CLAUDE.md"
         claude_md.write_text("# existing\n", encoding="utf-8")
         return gds.check(_doctrine_payload(claude_md, tmp_path))
-    if name == "nudge-em-code-dispatch":
-        from coordinator_core.write_guards import nudge_em_code_dispatch as nudge
+    if name == "submit-engine-ask":
+        from coordinator_core.hooks import submit_engine_ask as mod
 
-        return nudge.check(
+        return mod._handler(
             {
-                "tool_name": "Edit",
-                "tool_input": {
-                    "file_path": str(tmp_path / "pkg" / "mod.py"),
-                    "old_string": "def f():\n    return 1",
-                    "new_string": "def f():\n    return compute(x, y)",
-                },
+                "tool_name": "Workflow",
+                "tool_input": {"name": mod.SUBMIT_WORKFLOW_NAME, "args": {"ask": "x"}},
+                "agent_id": _AGENT_ID,
                 "cwd": str(tmp_path),
-                "session_id": "sess-deny-nudge-em",
+                "session_id": "sess-deny-submit-engine-ask",
             }
         )
     from coordinator_core.hooks import block_workflow_foreign_emission as mod
@@ -261,10 +288,59 @@ def test_every_registered_guard_has_a_case():
     assert cased - set(_registered()) == set(), "cases for guards no longer registered"
 
 
+@pytest.mark.parametrize(
+    "guard", ["nudge-em-code-dispatch", "block-em-post-fire-product-write", "xs-lane-shell-write"]
+)
+def test_em_write_guards_are_advisory_by_ruling(guard):
+    assert deny_registry.guard_deny_class(guard) is None
+    assert guard in deny_registry.ADVISORY_BY_RULING
+
+
+def test_xs_lane_shell_write_check_never_denies(tmp_path):
+    from coordinator_core.bash_guards import guard_xs_lane_shell_write as mod
+
+    cmd = f"echo x > {(tmp_path / 'pkg' / 'a.py').as_posix()}"
+    for _ in range(12):
+        assert mod.check(cmd, "sess-xs-advisory", str(tmp_path), {"cwd": str(tmp_path)}) is None
+
+
+def test_em_submit_injection_nags_without_denying_agent_spawn(tmp_path, monkeypatch):
+    from coordinator_core.hooks import _em_post_fire, guard_agent_route_admission
+
+    name = _em_post_fire.PREFIRE_GUARD_NAME
+    assert deny_registry.guard_deny_class(name) is None
+    assert name in deny_registry.ADVISORY_BY_RULING
+    monkeypatch.setattr(_em_post_fire, "prefire_active", lambda payload: True)
+    monkeypatch.setattr(guard_agent_route_admission, "_PREFIRE_SPAWNS", {})
+    payload = {
+        "tool_name": "Agent",
+        "tool_input": {"subagent_type": "Explore", "prompt": "find where calc.py is wired"},
+        "cwd": str(tmp_path),
+        "session_id": "sess-job-prefire",
+        "env": {"COORDINATOR_JOB_MODE": "1"},
+    }
+    first = guard_agent_route_admission._handler(payload)["hookSpecificOutput"]
+    assert first["permissionDecision"] == "allow"
+    assert "engine-ask" in first["additionalContext"]
+    assert guard_agent_route_admission._handler(payload) == {}
+
+
 @pytest.mark.parametrize("guard", _registered())
 def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, monkeypatch):
     if guard in _HOOK_GUARDS:
         monkeypatch.chdir(world["repo"])
+        if guard == "refuse-session-child-running-custody":
+            monkeypatch.setenv("COORDINATOR_CUSTODY_FORCE_REFUSED", "1")
+        if guard == "bump-out-of-repo-tool-write":
+            from coordinator_core.bash_guards import _write_bump_session_start as session_start
+            from coordinator_core.testing.home_sandbox import sandbox_home
+
+            sandbox_home(monkeypatch, tmp_path / "bump-home")
+            session_start.write_session_start_record(
+                "sess-deny-bump-out-of-repo-tool-write", launch_cwd=str(world["repo"])
+            )
+            monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_FEATURE_OUT_OF_REPO_WRITE_BLOCK", "on")
+            machine_profile.reset_cache()
         if guard == "block-drive-root-new-dir-write":
             home = tmp_path / "home"
             home.mkdir()
@@ -281,6 +357,10 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             assert out.get("guardLevel") == "floor", json.dumps(out)[:300]
     else:
         cmd, subagent = _BASH_CASES[guard]
+        if guard == "guard-disk-fill":
+            from coordinator_core.bash_guards import guard_disk_fill
+
+            monkeypatch.setattr(guard_disk_fill, "_disk_usage", lambda path: SimpleNamespace(free=0))
         if guard == "p4-verb-fence":
             (world["repo"] / "coordinator.local.md").write_text(
                 "---\nvcs_mirror: p4\n---\n", encoding="utf-8"
@@ -336,15 +416,16 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             monkeypatch.delenv("COORDINATOR_ALLOW_DRIVE_ROOT_NEW_DIR", raising=False)
             monkeypatch.setattr(Path, "home", classmethod(lambda cls: home))
             machine_profile.reset_cache()
-        if guard == "block-em-post-fire-product-write":
-            from coordinator_core.hooks import flag_em_poll_in_flight
+        if guard == "bump-foreign-repo-write":
+            from coordinator_core.bash_guards import _write_bump_session_start as session_start
+            from coordinator_core.testing.home_sandbox import sandbox_home
 
-            run_dir = Path(world["repo"]) / "state" / "warp" / "run-1"
-            run_dir.mkdir(parents=True)
-            (run_dir / "manifest.json").write_text(
-                json.dumps({"rows": [{"id": "C1", "writes": ["pkg/owned.py"]}], "doc_writes": []}), encoding="utf-8"
+            sandbox_home(monkeypatch, tmp_path / "bump-home")
+            session_start.write_session_start_record(
+                f"sess-deny-{guard}", launch_cwd=str(world["repo"])
             )
-            monkeypatch.setattr(flag_em_poll_in_flight, "session_workflow_run_ids", lambda sid: ["run-1"])
+            monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_FEATURE_OUT_OF_REPO_WRITE_BLOCK", "on")
+            machine_profile.reset_cache()
         index = _stale_scratch_index(Path(world["repo"]), tmp_path) if "{index}" in cmd else None
         cmd = cmd.format(
             repo=Path(world["repo"]).as_posix(),

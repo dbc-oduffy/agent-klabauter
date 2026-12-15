@@ -149,9 +149,13 @@ def test_peer_split_all_own_path_has_no_split_and_is_not_undetermined(repo, monk
 
 
 def test_peer_split_names_peer_hunk_and_splits_to_own(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import sibling_claims
+
     _undetermined_world(monkeypatch)
+    monkeypatch.setattr(sibling_claims, "_unlanded_run_ids", lambda *a, **k: [PEER])
     (repo / PATH).write_bytes(_text({3: "mine3", 15: "peer15"}))
     _journal(repo, ME, "line3\n", "mine3\n")
+    _journal(repo, PEER, "line15\n", "peer15\n")
     undetermined: list = []
     unattributable: dict = {}
 

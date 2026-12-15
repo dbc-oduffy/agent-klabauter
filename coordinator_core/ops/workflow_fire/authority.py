@@ -339,7 +339,11 @@ def own_run_chain_emit_delegation(run_id: object, repo_root: object, caller_env:
         from coordinator_core.ops.dispatch_emit.minted_run import chained_child
         from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
 
-        root = Path(repo_root)
+        from coordinator_core.git.repo_root import git_common_dir
+        from coordinator_core.lifecycle import main_worktree_root
+
+        common = git_common_dir(str(repo_root))
+        root = Path(main_worktree_root(Path(common))) if common else Path(repo_root)
         if chained_child(root, run_id) is not None:
             return False, 'run already has a chained child'
         for _, record in fire_records_for_run(root, run_id):

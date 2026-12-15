@@ -338,3 +338,93 @@ def test_unimatrix_send_with_redirect_or_substitution_or_tee_still_denies() -> N
     assert guard.is_denied_bash_write("python3 unimatrix-send.py --to peer 'hi' > CLAUDE.md", ids) is True
     assert guard.is_denied_bash_write('python3 unimatrix-send.py --to peer "$(echo x > CLAUDE.md)"', ids) is True
     assert guard.is_denied_bash_write("python3 unimatrix-send.py --to peer 'hi' | tee CLAUDE.md", ids) is True
+
+
+# --- Shared predicate leg: a labelled write target denies despite a manifest miss ---
+
+
+@pytest.fixture
+def shared_roots(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    from coordinator_core.write_guards import _doctrine_surface_paths as dsp
+
+    doe = tmp_path / "DoE-claude"
+    cfg = tmp_path / "claude-home"
+    work = tmp_path / "work"
+    for d in (doe, cfg, work):
+        d.mkdir()
+    (work / "src.md").write_text("x", encoding="utf-8")
+    dsp._content_root_memo.clear()
+    monkeypatch.setattr(dsp, "read_content_root", lambda: str(doe))
+    monkeypatch.setattr(dsp, "claude_config_dir", lambda: cfg)
+    monkeypatch.setattr(guard, "feature_enabled", lambda name: True)
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): False)
+    monkeypatch.setenv("HOME", str(tmp_path / "nohome"))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path / "nohome"))
+    yield doe, work
+    dsp._content_root_memo.clear()
+
+
+def _bash(cmd, cwd, **extra):
+    return {"tool_name": "Bash", "session_id": "t", "cwd": str(cwd), "tool_input": {"command": cmd}, **extra}
+
+
+def _denied_bash(result) -> bool:
+    return result is not None
+
+
+@pytest.mark.parametrize(
+    "rel",
+    [
+        "coordinator/templates/global-doctrine/CLAUDE.md",
+        "coordinator/templates/global-doctrine/rules/r.md",
+        "global-doctrine/rules/r.md",
+        "sub/AGENTS.md",
+    ],
+)
+def test_cp_into_a_labelled_surface_denies_on_a_manifest_miss(shared_roots, rel) -> None:
+    doe, work = shared_roots
+    target = doe / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("a", encoding="utf-8")
+    assert _denied_bash(guard.check(_bash(f'cp src.md "{target}"', work), []))
+    assert _denied_bash(guard.check(_bash(f'echo y > "{target}"', work), []))
+    assert _denied_bash(guard.check(_bash(f'sort -o "{target}" src.md', work), None))
+
+
+def test_relative_target_resolves_against_cwd(shared_roots) -> None:
+    doe, _work = shared_roots
+    target = doe / "coordinator" / "templates" / "global-doctrine" / "CLAUDE.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("a", encoding="utf-8")
+    assert _denied_bash(guard.check(_bash("cp ../src.md CLAUDE.md", target.parent), []))
+
+
+def test_fresh_sentinel_admits_the_labelled_write_but_a_dispatched_caller_stays_denied(
+    shared_roots, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    doe, work = shared_roots
+    target = doe / "coordinator" / "templates" / "global-doctrine" / "rules" / "r.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("a", encoding="utf-8")
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): True)
+    assert guard.check(_bash(f'cp src.md "{target}"', work), []) is None
+    assert _denied_bash(guard.check(_bash(f'cp src.md "{target}"', work, agent_id="a1"), []))
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "cp src.md scratch/x.md",
+        "cp src.md install/coordinator-content-repo.md",
+        "cp src.md coordinator.local.md",
+        "cat {t}",
+        "grep -n x {t}",
+        "echo {t} > scratch/out.txt",
+    ],
+)
+def test_non_surface_targets_and_read_only_mentions_do_not_deny(shared_roots, cmd) -> None:
+    doe, work = shared_roots
+    target = doe / "coordinator" / "templates" / "global-doctrine" / "CLAUDE.md"
+    target.parent.mkdir(parents=True)
+    target.write_text("a", encoding="utf-8")
+    assert guard.check(_bash(cmd.format(t=target), work), []) is None

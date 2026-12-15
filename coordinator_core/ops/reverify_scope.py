@@ -150,7 +150,41 @@ def _mapped(index: Dict[str, List[str]], source: str) -> List[str]:
     stem = PurePosixPath(source).stem
     if _JS_SOURCE_RE.search(source):
         return index.get(_JS_KEY + stem, [])
-    return index.get(stem.replace("-", "_"), [])
+    found = set(index.get(stem.replace("-", "_"), []))
+    for qualified in _qualified_stems(source):
+        found.update(index.get(qualified, []))
+    return sorted(found)
+
+
+def _qualified_stems(source: str) -> List[str]:
+    """``<pkg>_<stem>`` names for a source: each suffix of its directory parts joined by ``_``, then the stem."""
+    p = PurePosixPath(source)
+    parts = [d.replace("-", "_") for d in p.parent.parts if d not in (".", "")]
+    stem = p.stem.replace("-", "_")
+    return ["_".join(parts[i:] + [stem]) for i in range(len(parts))]
+
+
+def _test_dirs(source: str, testpaths: Iterable[str]) -> List[str]:
+    """Directories that may hold a test for ``source``: beside it, its ``tests/`` child, and the tests trees.
+
+    The tests trees are each ``testpaths`` entry (else ``tests``), plus ``tests``, each with every prefix and
+    suffix of the source's directory parts below it (``ops/corpus/x.py`` -> ``tests/ops``, ``tests/corpus``, ...).
+    """
+    parts = [d for d in PurePosixPath(source).parent.parts if d not in (".", "")]
+    parent = "/".join(parts)
+    dirs = [parent, f"{parent}/tests" if parent else "tests"]
+    roots = {"tests", *(t.strip("/") for t in testpaths if t.strip("/") and "*" not in t)}
+    subs = {""} | {"/".join(parts[:i]) for i in range(1, len(parts) + 1)} | {"/".join(parts[i:]) for i in range(len(parts))}
+    for root in sorted(roots):
+        for sub in sorted(subs):
+            dirs.append(f"{root}/{sub}" if sub else root)
+    return list(dict.fromkeys(dirs))
+
+
+def _name_matches(tstem: str, source: str) -> bool:
+    stem = PurePosixPath(source).stem.replace("-", "_")
+    names = [stem, *_qualified_stems(source)]
+    return any(tstem == n or tstem.startswith(n + "_") for n in names)
 
 
 def _leaves(sources: Iterable[str]) -> Set[str]:
@@ -187,7 +221,7 @@ def _importers(repo_root: Path, sources: Set[str]) -> Dict[str, Set[str]]:
 
 
 def _untracked_adjacent_tests(
-    repo_root: Path, sources: Set[str], known: Set[str], in_scope,
+    repo_root: Path, sources: Set[str], known: Set[str], in_scope, testpaths: Iterable[str] = (),
 ) -> Tuple[Dict[str, Set[str]], Dict[str, Set[str]]]:
     """On-disk ``test_*.py`` files beside a changed ``.py`` source that the tracked index lacks (no git spawn).
 
@@ -221,12 +255,13 @@ def _untracked_adjacent_tests(
     for src in sorted(py_sources):
         parent = PurePosixPath(src).parent.as_posix()
         parent = "" if parent == "." else parent
-        stem = PurePosixPath(src).stem.replace("-", "_")
-        for d in (parent, f"{parent}/tests" if parent else "tests"):
+        near = (parent, f"{parent}/tests" if parent else "tests")
+        for d in _test_dirs(src, testpaths):
             for rel, tstem in candidates_in(d):
-                if tstem == stem or tstem.startswith(stem + "_"):
+                named = _name_matches(tstem, src)
+                if named:
                     stem_mapped.setdefault(src, set()).add(rel)
-                if rel not in seen:
+                if rel not in seen and (named or d in near):
                     seen.add(rel)
                     hit = _imported(repo_root, rel, py_sources)
                     if hit:
@@ -272,7 +307,7 @@ def select_tests(repo_root: Path, base: str, head: str = "HEAD") -> dict:
     importers = _importers(repo_root, py_src)
     known = {rel for rels in index.values() for rel in rels} | set(changed)
     adj_mapped, adj_importers = _untracked_adjacent_tests(
-        repo_root, py_src, known, lambda rel: not testpaths or _under_testpaths(rel, testpaths)
+        repo_root, py_src, known, lambda rel: not testpaths or _under_testpaths(rel, testpaths), testpaths
     )
     adjacent = set(adj_importers) | {t for ts in adj_mapped.values() for t in ts}
     importers.update(adj_importers)
@@ -350,9 +385,22 @@ def _pick(
     }
 
 
+def _foreign_withheld_tests(
+    root: Path, tests: Iterable[str], own: Iterable[str], run_id: str = "",
+) -> Set[str]:
+    """The `tests` (a candidate, not an edited path) whose only difference from HEAD is a still-halted run's withheld
+    delta; such a test never joins a selection. `run_id` (when known) keeps that run's own paths out of the foreign set.
+    Spawns git only when a dirty candidate exists."""
+    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _foreign_withheld_only
+
+    candidates = sorted(set(tests))
+    return _foreign_withheld_only(root, run_id, candidates, own=set(own)) if candidates else set()
+
+
 def select_for_paths(
     repo_root: Path, paths: Iterable[str], test_bytes: Iterable[Tuple[str, bytes]],
     namers: Iterable[str] = (), imports: Optional[Mapping[str, Iterable[str]]] = None,
+    run_id: str = "",
 ) -> dict:
     """The owned tests and capped tripwires for an edited path list, spawn-free (no git, no sha range).
 
@@ -412,12 +460,19 @@ def select_for_paths(
             importers[rel] = hit
     index = _stem_index(scanned, in_scope)
     adj_mapped, adj_importers = _untracked_adjacent_tests(
-        root, py_src, set(scanned) | set(named), in_scope
+        root, py_src, set(scanned) | set(named), in_scope, testpaths
     )
     importers.update(adj_importers)
+    mapped_of = lambda p: _mapped(index, p) + sorted(adj_mapped.get(p, ()))  # noqa: E731
+    foreign = _foreign_withheld_tests(
+        root, {*importers, *found, *(t for p in changed_src for t in mapped_of(p))} - set(named), named, run_id,
+    )
+    if foreign:
+        importers = {k: v for k, v in importers.items() if k not in foreign}
+        found -= foreign
     picked = _pick(
         touched, changed_src,
-        lambda p: _mapped(index, p) + sorted(adj_mapped.get(p, ())),
+        lambda p: [t for t in mapped_of(p) if t not in foreign],
         importers, set(importers), is_test, found,
     )
     return {

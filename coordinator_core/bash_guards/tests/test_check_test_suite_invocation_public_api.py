@@ -743,7 +743,7 @@ def _payload(command, cwd, agent_id=None):
 def test_check_refuses_scoped_pytest_for_a_non_test_runner_subagent(
     repo, real_verdict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
     payload = _payload(
         "pytest coordinator_core/frontmatter/tests/test_x.py", repo, agent_id="a0123456789abcdef"
     )
@@ -756,7 +756,7 @@ def test_check_refuses_scoped_pytest_for_a_non_test_runner_subagent(
 def test_check_refuses_unscoped_pytest_for_an_untyped_subagent(
     repo, real_verdict, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
     out = _enveloped(guard.check)(_payload("pytest -k schema_validate", repo, agent_id="a0123456789abcdef"))
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert "only coordinator:test-runner runs pytest" in out["hookSpecificOutput"]["permissionDecisionReason"]
@@ -765,7 +765,7 @@ def test_check_refuses_unscoped_pytest_for_an_untyped_subagent(
 def test_check_routes_an_admitted_scoped_subagent_command_through_the_slot(
     repo, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
     out = _enveloped(guard.check)(_payload(
         "pytest coordinator_core/frontmatter/tests/test_x.py", repo, agent_id="a0123456789abcdef"
     ))
@@ -774,7 +774,7 @@ def test_check_routes_an_admitted_scoped_subagent_command_through_the_slot(
 
 
 def test_check_still_denies_unscoped_subagent_command(repo, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
     out = _enveloped(guard.check)(_payload("pytest", repo, agent_id="a0123456789abcdef"))
     assert out is not None
     reason = out["hookSpecificOutput"]["permissionDecisionReason"]

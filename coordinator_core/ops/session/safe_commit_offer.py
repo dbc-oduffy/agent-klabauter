@@ -323,7 +323,10 @@ from coordinator_core.git.commit import (
 from coordinator_core.authoring_leaks import leak_gate
 from coordinator_core.git.commit_trailers import apply_missing_trailers
 from coordinator_core.git.main_commit_policy import main_commit_refusal
+from coordinator_core.git.git_state import head_sha
+from coordinator_core.git.index_write import IndexStaleAfterCommit
 from coordinator_core.git.run import run_git
+from coordinator_core.ops.dispatch_emit import land_intent
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.ceremony.push_status import PUSH_STATUS_NOT_ATTEMPTED
 from coordinator_core.session import core
@@ -1898,6 +1901,12 @@ def _withhold_gitignored(offer: SafeCommitOffer, ignored: List[str]) -> SafeComm
     return narrowed
 
 
+def _group_message(group: CommitGroup) -> str:
+    message = group["message"]
+    prose = group.get("prose", "")
+    return f"{message}\n\n{prose}" if prose else message
+
+
 async def _commit_group(
     worktree_root: str, group: CommitGroup, session_id: Optional[str] = None
 ) -> GroupResult:
@@ -1936,10 +1945,7 @@ async def _commit_group(
     `PUSH_STATUS_NOT_ATTEMPTED` (this call never pushes, mirroring the prior
     `push_mode=PUSH_MODE_NEVER` behaviour).
     """
-    message = group["message"]
-    prose = group.get("prose", "")
-    if prose:
-        message = f"{message}\n\n{prose}"
+    message = _group_message(group)
     present_paths = [p for p in group["paths"] if (Path(worktree_root) / p).exists()]
     declared_deletions = [p for p in group["paths"] if p not in present_paths]
     partition = partition_declared_deletions(worktree_root, declared_deletions)
@@ -1977,6 +1983,12 @@ async def _commit_group(
     message = apply_missing_trailers(
         message, worktree_root, group["paths"], session_id_override=session_id
     )
+    if land_intent._held is not None:
+        land_intent.mark(
+            land_intent.PHASE_COMMITTING,
+            base=head_sha(worktree_root, fresh=True),
+            expected_blobs={p: None for p in deleted_paths} if not present_paths else None,
+        )
     try:
         outcome = commit_paths(
             worktree_root,
@@ -1987,6 +1999,11 @@ async def _commit_group(
             blob_fallback=partial(hash_worktree_blobs_via_spawn, cwd=worktree_root),
             detect_rollback=True,
         )
+    except IndexStaleAfterCommit as exc:
+        sha = getattr(exc.outcome, "sha", None)
+        if sha:
+            land_intent.mark(land_intent.PHASE_COMMITTED, sha)
+        raise
     except (CommitRefused, FilterUnsupported) as exc:
         return {
             "paths": group["paths"],
@@ -2001,6 +2018,7 @@ async def _commit_group(
         }
     # NEGATIVE SPEC (mirrors `ceremony/commit_v2.py ::
     if outcome.sha is not None:
+        land_intent.mark(land_intent.PHASE_COMMITTED, outcome.sha)
         scope_module.release_committed_claims_or_retain(
             worktree_root, group["paths"], session_id, "safe_commit_offer"
         )
@@ -3006,6 +3024,13 @@ def _handler(params: dict, repo_root=None) -> dict:
     elif groups is not None:
         resolved_groups = groups
 
+    land_intent.record(
+        Path(core.git_root(cwd) or cwd or "."),
+        params,
+        kind=land_intent.KIND_SAFE_COMMIT,
+        retry_params=dict(params),
+        attempt_id=_offer_attempt_id(message, groups),
+    )
     report = commit_session_offer(session_id, cwd, resolved_groups)
     worktree_root = core.git_root(cwd) or cwd or "."
 
@@ -3068,6 +3093,15 @@ def _render_dry_run(
     if mtime_orphans:
         line += "\n" + _mtime_orphans_line(mtime_orphans)
     return line + read_only_suffix
+
+
+def _offer_attempt_id(message: Any, groups: Any) -> Optional[str]:
+    """Read the attempt trailer from the message that the single group will commit."""
+    if isinstance(groups, list) and len(groups) == 1:
+        group = groups[0]
+        if isinstance(group, dict) and isinstance(group.get("message"), str):
+            message = _group_message(group)
+    return land_intent.parse_attempt_id(message)
 
 
 def _error_envelope(message: str) -> dict:

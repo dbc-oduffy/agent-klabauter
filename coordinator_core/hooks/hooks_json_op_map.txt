@@ -1,6 +1,6 @@
 hooks.assert_em_role
 hooks.block_worktree_tool
-hooks.claude_external_registry
+hooks.claude_host_session_registry
 hooks.context_pressure_precompact
 hooks.guard_codex_exec_windows_sandbox
 hooks.guard_config_change_hookstack_selfdefence

@@ -44,6 +44,8 @@ LABELED = [
     ("global-doctrine/AGENTS.md", "global-doctrine"),
     ("AGENTS.md", "doe-agents-md"),
     ("CLAUDE.md", "coordinator-content-repo-md"),
+    ("coordinator/templates/global-doctrine/CLAUDE.md", "template-global-doctrine"),
+    ("coordinator/templates/global-doctrine/rules/x.md", "template-global-doctrine"),
     ("coordinator/skills/group-em/SKILL.md", "skills"),
     ("coordinator/commands/x.md", "commands"),
     ("coordinator/agents/x.md", "agents"),
@@ -73,7 +75,7 @@ def test_misses(roots, tmp_path):
         roots["cfg"] / "AGENTS.md",
         roots["content"] / "sub" / "AGENTS.md",
         roots["content"] / "MY-AGENTS.md",
-        roots["content"] / "coordinator/templates/global-doctrine/CLAUDE.md",
+        roots["content"] / "coordinator/templates/other/CLAUDE.md",
         roots["content"] / "global-doctrine",
         tmp_path / "agent-klabauter/coordinator_core/x.py",
         tmp_path / "klabauter/coordinator/skills/x.md",
@@ -105,6 +107,16 @@ def test_live_holder_equal_to_caller_admits(roots, monkeypatch):
     for rel, _ in LABELED:
         assert co.gem_admitted(_payload(), str(roots["content"] / rel))
     assert co.gem_admitted(_payload(), str(roots["cfg"] / "rules" / "x.md"))
+
+
+def test_derived_copy_is_never_admitted_even_to_the_live_gem(roots, monkeypatch):
+    monkeypatch.setattr(nomination, "identify", _identify())
+    from coordinator_core.write_guards import _doctrine_surface_paths as dsp
+
+    monkeypatch.setattr(dsp, "claude_config_dir", lambda: roots["cfg"])
+    derived_copy = str(roots["cfg"] / "CLAUDE.md")
+    assert co.doctrine_surface(derived_copy) is None
+    assert not co.gem_admitted(_payload(), derived_copy)
 
 
 @pytest.mark.parametrize(

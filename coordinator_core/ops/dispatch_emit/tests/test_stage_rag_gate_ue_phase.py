@@ -72,12 +72,13 @@ def env(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("phase", ["sizing", "planning", "review"])
-def test_phase_with_zero_retrievals_aborts(env, phase):
+def test_phase_with_zero_retrievals_is_a_flag_not_a_halt(env, phase):
     env.add("a1", PHASE_AGENT[phase], [PLAIN_TOOL])
     out = env(STAGE[phase])
-    assert out["halted_by"]["halted"] == "ue_phase_retrieval_missing"
-    assert out["halted_by"]["phase"] == phase
-    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a1"]
+    assert "halted_by" not in out
+    assert out["ue_phase"]["flag"]["flag"] == "ue_phase_retrieval_missing"
+    assert out["ue_phase"]["flag"]["phase"] == phase
+    assert [a["agent_id"] for a in out["ue_phase"]["flag"]["agents"]] == ["a1"]
     assert out["ue_phase"]["phase"] == phase and out["ue_phase"]["agents"][0]["retrievals"] == 0
 
 
@@ -85,7 +86,7 @@ def test_phase_with_zero_retrievals_aborts(env, phase):
 def test_phase_with_one_retrieval_passes(env, phase):
     env.add("a1", PHASE_AGENT[phase], [UE_TOOL])
     out = env(STAGE[phase])
-    assert "halted_by" not in out
+    assert "halted_by" not in out and "flag" not in out["ue_phase"]
     assert out["ue_phase"]["agents"][0] == {
         "agent_id": "a1", "agent_type": PHASE_AGENT[phase], "retrievals": 1, "structural_calls": 0, "denies": 0,
         "metrics_rows": 0}
@@ -104,7 +105,7 @@ def test_another_phases_retrieval_does_not_pass_this_phase(env):
     env.add("a1", "coordinator:sizing-scout", [UE_TOOL])
     env.add("a2", "coordinator:plan-reviewer", [PLAIN_TOOL])
     out = env("review")
-    assert out["halted_by"]["halted"] == "ue_phase_retrieval_missing"
+    assert "halted_by" not in out and out["ue_phase"]["flag"]["flag"] == "ue_phase_retrieval_missing"
     assert [a["agent_id"] for a in out["ue_phase"]["agents"]] == ["a2"]
 
 
@@ -113,7 +114,7 @@ def test_null_or_unmapped_agent_type_never_passes(env):
     env.add("a2", "", [UE_TOOL])
     env.metric("a2", None, "retrieval")
     out = env("sizing")
-    assert out["halted_by"]["halted"] == "ue_phase_retrieval_missing"
+    assert "halted_by" not in out and out["ue_phase"]["flag"]["flag"] == "ue_phase_retrieval_missing"
     assert out["ue_phase"]["agents"] == []
 
 
@@ -160,7 +161,7 @@ def test_structural_call_does_not_count_when_the_semantic_lane_is_ok_or_unjudged
                         lambda _root, **_kw: {"verdict": verdict} if verdict else None)
     env.add("a1", "coordinator:plan-author", [PLAIN_TOOL])
     out = env("plan")
-    assert out["halted_by"]["halted"] == "ue_phase_retrieval_missing"
+    assert "halted_by" not in out and out["ue_phase"]["flag"]["flag"] == "ue_phase_retrieval_missing"
     assert out["ue_phase"]["agents"][0]["structural_calls"] == 1 and out["ue_phase"]["agents"][0]["retrievals"] == 0
 
 
@@ -187,7 +188,7 @@ def test_ok_empty_corpus_gives_structural_calls_no_retrieval_credit(env, monkeyp
     _real_verdict(env, monkeypatch, tmp_path, _EMPTY)
     env.add("a1", "coordinator:plan-author", ["mcp__project-rag__project_code_outline"])
     out = env("plan")
-    assert out["halted_by"]["halted"] == "ue_phase_retrieval_missing"
+    assert "halted_by" not in out and out["ue_phase"]["flag"]["flag"] == "ue_phase_retrieval_missing"
     assert out["ue_phase"]["semantic_lane_down"] is False
     assert out["ue_phase"]["agents"][0]["structural_calls"] == 1 and out["ue_phase"]["agents"][0]["retrievals"] == 0
 
@@ -204,7 +205,8 @@ def test_non_structural_non_ue_call_does_not_count_when_the_semantic_lane_is_dow
     monkeypatch.setattr("coordinator_core.ops.dispatch_emit.rag_health.repo_verdict",
                         lambda _root, **_kw: {"verdict": "degraded"})
     env.add("a1", "coordinator:plan-author", ["mcp__project-rag__project_semantic_search"])
-    assert env("plan")["halted_by"]["halted"] == "ue_phase_retrieval_missing"
+    out = env("plan")
+    assert "halted_by" not in out and out["ue_phase"]["flag"]["flag"] == "ue_phase_retrieval_missing"
 
 
 def test_non_ue_repo_and_unchecked_stage_carry_no_ue_phase(env, monkeypatch):

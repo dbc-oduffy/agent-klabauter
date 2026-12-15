@@ -183,14 +183,28 @@ export async function main(argv = process.argv.slice(2)) {
   const flag = argv.indexOf('--staged-sha');
   const stagedSha = flag < 0 ? null : argv[flag + 1];
   if (flag >= 0) argv = argv.filter((_, i) => i !== flag && i !== flag + 1);
-  if (argv.length < 1 || argv.length > 2) throw new Error('usage: node runtime.mjs SCRIPT [ARGS_JSON_FILE] [--staged-sha SHA256] [--private-cli]');
+  const expectedFlag = argv.indexOf('--expected-sha');
+  const expectedSha = expectedFlag < 0 ? null : argv[expectedFlag + 1];
+  if (expectedFlag >= 0) {
+    if (flag >= 0 || !/^[0-9a-f]{64}$/.test(expectedSha ?? '')) {
+      throw new Error('--expected-sha requires 64 lowercase hex and cannot accompany --staged-sha');
+    }
+    argv = argv.filter((_, i) => i !== expectedFlag && i !== expectedFlag + 1);
+  }
+  if (argv.length < 1 || argv.length > 2) throw new Error('usage: node runtime.mjs SCRIPT [ARGS_JSON_FILE] [--staged-sha SHA256 | --expected-sha SHA256] [--private-cli]');
   const target = resolve(argv[0]);
   const stagedDigests = new Map();
-  let source = readFileSync(argv[0], 'utf8');
+  let source;
   if (flag >= 0) {
     if (!/^[0-9a-f]{64}$/.test(stagedSha ?? '')) throw new Error('--staged-sha requires 64 lowercase hex');
     stagedDigests.set(target, stagedSha);
     source = `export const meta = {};\nreturn await workflow({ scriptPath: ${JSON.stringify(target)}, args });`;
+  } else {
+    const bytes = readFileSync(target);
+    if (expectedSha !== null && createHash('sha256').update(bytes).digest('hex') !== expectedSha) {
+      throw new Error(`emitted workflow changed after fire: ${target}`);
+    }
+    source = bytes.toString('utf8');
   }
   const args = argv[1] ? JSON.parse(readFileSync(argv[1], 'utf8')) : {};
   if (!args || typeof args !== 'object' || Array.isArray(args)) throw new TypeError('Workflow args must be an object');

@@ -191,7 +191,7 @@ class TestFileBased:
             ps.register_pruner_task(tmp_path, python_exe="/x/py")
             with mock.patch.object(ps, "_run_launchctl", fake):
                 assert ps.unregister_pruner_task() is True
-        assert _launchctl[-1] == ("bootout", f"gui/{os.getuid()}/{ps.PLIST_LABEL}")
+        assert _launchctl[-1] == ("bootout", f"gui/{ps._uid()}/{ps.PLIST_LABEL}")
         assert seen_at_bootout["plist_present"] is True
         assert not plist.exists()
 
@@ -218,7 +218,7 @@ class TestFileBased:
             )
             assert ps.unregister_pruner_task() is False
         err = capsys.readouterr().err
-        assert f"cannot-reverse-safely" in err and f"launchctl bootout gui/{os.getuid()}/{ps.PLIST_LABEL}" in err
+        assert f"cannot-reverse-safely" in err and f"launchctl bootout gui/{ps._uid()}/{ps.PLIST_LABEL}" in err
         assert not (fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist").exists()
 
     def test_kill_switch_never_boots_out_but_still_unlinks_the_home_plist(
@@ -230,7 +230,7 @@ class TestFileBased:
             assert ps.unregister_pruner_task() is True
         assert _launchctl == []
         assert not (fake_home / "Library/LaunchAgents/com.coordinator.pruner.plist").exists()
-        assert f"launchctl bootout gui/{os.getuid()}/{ps.PLIST_LABEL}" in capsys.readouterr().err
+        assert f"launchctl bootout gui/{ps._uid()}/{ps.PLIST_LABEL}" in capsys.readouterr().err
 
     def test_unregister_in_a_redirected_install_never_touches_the_real_launchd_domain(
         self, fake_home, tmp_path, monkeypatch, capsys, _launchctl

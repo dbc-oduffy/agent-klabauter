@@ -28,7 +28,6 @@ _ROSTER_COMMAND = "coordinator-invoke groupem.enter"
 _WATCH_COMMAND = "group-em-watch --until-event (run_in_background)"
 _REENTRY_SOURCES = frozenset({"resume", "clear", "compact"})
 _TYPE_IT_HINT = "Type `/group-em` to enter by hand."
-_PM_CALL_DEFAULT = "resolving this is the PM's call"
 _NOT_ENTERED_HEADS = {
     6: "stale engine payload refused",
     7: "engine refused",
@@ -174,11 +173,12 @@ def render_entry_context(
     payload: dict, exit_code: int, stderr: str, box_blocks: Optional[list] = None
 ) -> str:
     """Thin pointer: the standing verdict, counts, owed obligations and the command that lists the roster."""
-    if exit_code in _NOT_ENTERED_HEADS:
+    if exit_code in _NOT_ENTERED_HEADS or not payload:
         detail = (stderr or "").strip().splitlines()
-        reason = detail[-1] if detail else "no detail reported"
+        reason = detail[-1] if detail else ("groupem.enter returned no result" if not payload else "no detail reported")
+        head = _NOT_ENTERED_HEADS.get(exit_code, f"exit code {exit_code}")
         return (
-            f"Group EM entry NOT ENTERED ({_NOT_ENTERED_HEADS[exit_code]}): {reason[:120]}. "
+            f"Group EM entry NOT ENTERED ({head}): {reason[:120]}. "
             "Not Group EM until entry succeeds."
         )
 
@@ -220,14 +220,12 @@ def compute_context(payload: dict, plugin_root: Optional[str] = None) -> Optiona
 
     _spawn_autolink()
     code, entered, stderr = _enter(cwd, session_id)
-    if not entered and code not in _NOT_ENTERED_HEADS:
-        return None
     boxes: list = []
     if code == 0 and (entered.get("standing") or {}).get("claimed"):
         bin_dir = Path(plugin_root) / "bin" if plugin_root else _ENGINE_ROOT / "coordinator" / "bin"
         boxes = _box_blocks(cwd, session_id, entered, bin_dir)
     context = render_entry_context(entered, code, stderr, boxes)
-    if code in _NOT_ENTERED_HEADS:
+    if code in _NOT_ENTERED_HEADS or not entered:
         context = f"{context}\n\n{_TYPE_IT_HINT}"
     return context or None
 

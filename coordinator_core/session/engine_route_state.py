@@ -337,6 +337,32 @@ _FAILURE_DIR = Path(".coordinator-local") / "engine-failures"
 _FAILURE_RECORD_TTL_S = 6 * 3600
 
 
+_RECENT_FIRES = 16
+
+
+def _recent_headless_agent_files(base: Path, name: str, limit: int = 64) -> list:
+    """`name` under the agents of the newest headless fires (journal mtime), newest first.
+
+    trap: globbing every fire's agents stat'ed ~10k files (640ms) on every EM hook call; a live
+    worker's fire is among the newest, so only those are read."""
+    fires = []
+    with os.scandir(base) as entries:
+        for entry in entries:
+            if entry.is_dir():
+                try:
+                    fires.append((os.stat(os.path.join(entry.path, "journal.jsonl")).st_mtime, entry.path))
+                except OSError:
+                    fires.append((entry.stat().st_mtime, entry.path))
+    files = []
+    for _mtime, fire in sorted(fires, reverse=True)[:_RECENT_FIRES]:
+        for path in Path(fire).glob(f"agents/*/{name}"):
+            try:
+                files.append((path.stat().st_mtime, path))
+            except OSError:
+                continue
+    return [path for _mtime, path in sorted(files, reverse=True)[:limit]]
+
+
 def is_non_em_worker_payload(payload) -> bool:
     """True when the hook payload is a subagent or inside-engine worker call: ``agent_id`` set, or
     ``payload["env"]`` carries a truthy ``COORDINATOR_AGENT_WORKER`` or a worker-role
@@ -367,9 +393,9 @@ def is_non_em_worker_payload(payload) -> bool:
         # launch env (the role stamp that may never reach a hook payload). One verified file
         # read, no spawn; this is the same registry Claude/Codex classification uses.
         try:
-            from coordinator_core.session import external_registry
+            from coordinator_core.session import host_session_registry
 
-            row = external_registry.lookup(session_id)
+            row = host_session_registry.lookup(session_id)
             if row and (row.get("role") in _WORKER_ROLES or row.get("parent_session_id")):
                 return True
         except Exception:
@@ -400,8 +426,7 @@ def is_non_em_worker_payload(payload) -> bool:
             if pid:
                 base = root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / "headless"
                 if base.is_dir():
-                    attempts_files = sorted(base.glob("*/agents/*/attempts.json"),
-                                            key=lambda p: p.stat().st_mtime, reverse=True)[:64]
+                    attempts_files = _recent_headless_agent_files(base, "attempts.json")
                     for attempts_path in attempts_files:
                         try:
                             attempts = _json.loads(attempts_path.read_text(encoding="utf-8"))
@@ -423,8 +448,7 @@ def is_non_em_worker_payload(payload) -> bool:
 
             base = root / ".coordinator-local" / "coordinator-sessions" / "workflow-fires" / "headless"
             if base.is_dir():
-                receipts = sorted(base.glob("*/agents/*/process.json"),
-                                  key=lambda p: p.stat().st_mtime, reverse=True)[:64]
+                receipts = _recent_headless_agent_files(base, "process.json")
                 for receipt_path in receipts:
                     try:
                         receipt = _json.loads(receipt_path.read_text(encoding="utf-8"))

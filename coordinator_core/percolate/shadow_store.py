@@ -9,9 +9,12 @@ lease, and never deletes at all: it renames aside to ``.deleting-<pid>`` and ``r
 from __future__ import annotations
 
 import hashlib
+import errno
 import json
 import os
+import shutil
 import time
+import uuid
 from pathlib import Path
 from typing import Iterable
 
@@ -27,12 +30,22 @@ INCOMPLETE_MAX_AGE_S = 3600
 _IN_FLIGHT_S = 60
 _ENTRY_NAME_LEN = 16
 _DELETING_INFIX = ".deleting-"
+_STAGING_PREFIX = ".adopt-copy-"
+# Windows ERROR_NOT_SAME_DEVICE.
+_WIN_NOT_SAME_DEVICE = 17
 # Test seam: when set, a ShadowStore built without an explicit `root` uses this directory.
 ROOT_OVERRIDE: Path | None = None
 
 
 class ShadowStoreError(RuntimeError):
     """An extracted tree could not be adopted; the caller still owns (and removes) it."""
+
+
+def is_cross_volume_error(exc: BaseException | None) -> bool:
+    """True for the OSError a rename across volumes raises (EXDEV, Windows ERROR_NOT_SAME_DEVICE)."""
+    return isinstance(exc, OSError) and (
+        exc.errno == errno.EXDEV or getattr(exc, "winerror", None) == _WIN_NOT_SAME_DEVICE
+    )
 
 
 class ShadowStore:
@@ -78,40 +91,69 @@ class ShadowStore:
     def adopt(self, key: str, extracted: Path) -> Path:
         """Move `extracted` into the store under `key` and return the entry.
 
-        `extracted` must be on the store's filesystem. A concurrent adopter that won the rename
-        leaves `extracted` removed here and its entry returned. Raises ShadowStoreError, leaving
-        `extracted` untouched, when the tree cannot be adopted.
+        `extracted` may sit on another volume than the store: a rename refused as cross-volume
+        (EXDEV, Windows ERROR_NOT_SAME_DEVICE) makes the store copy the tree to a temp dir under
+        its own root and rename that into place, then remove `extracted`. A concurrent adopter
+        that won the rename leaves `extracted` removed here and its entry returned. Raises
+        ShadowStoreError, leaving `extracted` untouched, when the tree cannot be adopted.
         """
         entry = self.entry_path(key)
         try:
             self.root.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
             raise ShadowStoreError(f"cannot create shadow store root {self.root}: {exc}") from exc
-        for _attempt in range(2):
-            try:
-                os.replace(extracted, entry)
-            except OSError as exc:
-                if not entry.exists():
-                    raise ShadowStoreError(f"cannot adopt {extracted} as {entry}: {exc}") from exc
-                if self._marker_records(entry, key) is not None:
-                    if not self._discard(extracted):
-                        from coordinator_core.owner_safe_rmtree import fast_rmtree
+        source = extracted
+        try:
+            for _attempt in range(3):
+                try:
+                    os.replace(source, entry)
+                except OSError as exc:
+                    if source == extracted and is_cross_volume_error(exc):
+                        source = self._stage_copy(extracted)
+                        continue
+                    if not entry.exists():
+                        raise ShadowStoreError(f"cannot adopt {extracted} as {entry}: {exc}") from exc
+                    if self._marker_records(entry, key) is not None:
+                        if source != extracted:
+                            self._remove_tree(source)
+                        if not self._discard(extracted):
+                            self._remove_tree(extracted)
+                        return entry
+                    if (entry / COMPLETE_MARKER).exists():
+                        raise ShadowStoreError(f"{entry} is complete for a different key") from exc
+                    if self._age_s(entry) < _IN_FLIGHT_S:
+                        raise ShadowStoreError(f"{entry} is being adopted by another process") from exc
+                    self._discard(entry)
+                    continue
+                try:
+                    self._write_marker(entry, key)
+                except OSError as exc:
+                    self._discard(entry)
+                    raise ShadowStoreError(f"cannot mark {entry} complete: {exc}") from exc
+                if source != extracted:
+                    source = extracted
+                    self._remove_tree(extracted)
+                return entry
+            raise ShadowStoreError(f"cannot adopt {extracted} as {entry}")
+        finally:
+            if source != extracted:
+                self._remove_tree(source)
 
-                        fast_rmtree(extracted)
-                    return entry
-                if (entry / COMPLETE_MARKER).exists():
-                    raise ShadowStoreError(f"{entry} is complete for a different key") from exc
-                if self._age_s(entry) < _IN_FLIGHT_S:
-                    raise ShadowStoreError(f"{entry} is being adopted by another process") from exc
-                self._discard(entry)
-                continue
-            try:
-                self._write_marker(entry, key)
-            except OSError as exc:
-                self._discard(entry)
-                raise ShadowStoreError(f"cannot mark {entry} complete: {exc}") from exc
-            return entry
-        raise ShadowStoreError(f"cannot adopt {extracted} as {entry}")
+    def _stage_copy(self, extracted: Path) -> Path:
+        """Copy `extracted` to a fresh temp dir under the store root (same volume as every entry)."""
+        staged = self.root / f"{_STAGING_PREFIX}{os.getpid()}-{uuid.uuid4().hex[:8]}"
+        try:
+            shutil.copytree(extracted, staged, symlinks=True)
+        except (OSError, shutil.Error) as exc:
+            self._remove_tree(staged)
+            raise ShadowStoreError(f"cannot copy {extracted} into {self.root}: {exc}") from exc
+        return staged
+
+    def _remove_tree(self, path: Path) -> None:
+        """Remove a tree no peer reads: a staging copy, or the caller's extracted tree."""
+        from coordinator_core.owner_safe_rmtree import fast_rmtree
+
+        fast_rmtree(path)
 
     @staticmethod
     def _write_marker(entry: Path, key: str) -> None:

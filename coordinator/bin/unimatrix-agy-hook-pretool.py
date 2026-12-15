@@ -574,6 +574,33 @@ def _proven_child(conv) -> bool:
         return False
 
 
+def _deferred_enroll(payload, conv) -> None:
+    """Enroll a proven top-level conversation with a launch directory and owner PID."""
+    try:
+        try:
+            record = json.loads((state_dir() / f"{conv}.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            pass
+        else:
+            if record.get("mode") != "pending" or record.get("conversation") != conv:
+                return
+            owner = record.get("agy_pid")
+            cwd = record.get("cwd")
+            if type(owner) is int and owner > 0 and isinstance(cwd, str) and cwd.strip():
+                return
+        sess = load_sibling("unimatrix-agy-hook-sessionstart")
+        if sess.payload_cwd(payload) is None or sess._child_session(payload):
+            return
+        pid = agy_ancestor_pid()
+        if type(pid) is not int or pid <= 0:
+            log_hook(conv, "deferred-enroll refused no-pid")
+            return
+        ok = sess.register(payload, pid)
+        log_hook(conv, "deferred-enroll " + ("ok" if ok else "refused"))
+    except Exception:
+        pass
+
+
 def pre_invocation_reply(payload) -> dict:
     """`injectSteps` for a pending leg's queued messages, then each distinct stashed advisory for the payload's conversation, all drained; {} when none."""
     conv = payload.get("conversationId") if isinstance(payload, dict) else None
@@ -583,6 +610,7 @@ def pre_invocation_reply(payload) -> dict:
     if _proven_child(conv):
         log_hook(conv, f"child-refused {conv}")
         return {}
+    _deferred_enroll(payload, conv)
     headless_steps = []
     if os.environ.get("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "").strip():
         marker = advisory_dir() / f"{conv}.headless-em-noted"

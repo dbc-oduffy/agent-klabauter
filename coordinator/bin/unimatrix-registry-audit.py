@@ -21,6 +21,7 @@ if str(BIN_DIR) not in sys.path:
 
 from _unimatrix import proc as _proc  # noqa: E402
 from _unimatrix import paths as _paths  # noqa: E402
+from _unimatrix import session_role as _session_role  # noqa: E402
 
 ROUTER_SCRIPT = "unimatrix-peer-router.py"
 ROUTER_SUBCOMMANDS = ("face", "send", "discovery-stats")
@@ -266,7 +267,57 @@ def sample_cpu(pids, seconds: float) -> dict:
                   if before[pid] is not None and after[pid] is not None and wall > 0 else None) for pid in pids}
 
 
-def run_audit(directory=None, sample_seconds: float = 30.0) -> dict:
+CHILD_MARKS = _session_role.WORKER_MARKS
+HOLDER_GONE_LINE = re.compile(r"^\S+\s+holder-gone\s+(\S+)")
+
+
+def peers_file() -> Path:
+    """The peers.json the router reads, under the settings home."""
+    return _paths.state_dir() / "peers.json"
+
+
+def router_log_path() -> Path:
+    """The router log under the settings home's unimatrix state directory."""
+    return _paths.state_dir() / "unimatrix-peer-router.log"
+
+
+def audit_peer_roles(path) -> dict:
+    """Count peers.json rows that are not EMs: a role other than "em", or no role plus a child mark. Role-less rows without a child mark are counted apart."""
+    out = {"peer_rows": 0, "non_em_rows": 0, "non_em_names": [], "roleless_rows": 0}
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return out
+    rows = data.get("peers") if isinstance(data, dict) else data
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        out["peer_rows"] += 1
+        role = row.get("role")
+        child = any(row.get(k) for k in CHILD_MARKS)
+        if role is None:
+            out["roleless_rows"] += 1
+        if (role is not None and role != "em") or (role is None and child):
+            out["non_em_rows"] += 1
+            out["non_em_names"].append(str(row.get("name", "")))
+    return out
+
+
+def audit_holder_flips(path) -> dict:
+    """holder-gone lines per face name in the router log; a missing log counts zero."""
+    flips: dict = {}
+    try:
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                m = HOLDER_GONE_LINE.match(line)
+                if m:
+                    flips[m.group(1)] = flips.get(m.group(1), 0) + 1
+    except OSError:
+        pass
+    return {"holder_flips": flips, "holder_flips_total": sum(flips.values())}
+
+
+def run_audit(directory=None, sample_seconds: float = 30.0, peers_path=None, log_path=None) -> dict:
     """The full audit result as a JSON-ready dict."""
     directory = Path(directory) if directory else sessions_dir()
     routers = find_routers()
@@ -279,15 +330,18 @@ def run_audit(directory=None, sample_seconds: float = 30.0) -> dict:
     known = [v for v in cpu.values() if v is not None]
     return {"sessions_dir": str(directory), **counts, "router_processes": len(routers), "router_pids": pids,
             "routers": routers, "router_idle_cpu_cores": round(sum(known), 4) if known else None,
-            "sample_seconds": sample_seconds}
+            "sample_seconds": sample_seconds,
+            **audit_peer_roles(peers_path or peers_file()), **audit_holder_flips(log_path or router_log_path())}
 
 
 def main(argv=None) -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--sample-seconds", type=float, default=30.0, help="wall seconds over which router CPU is sampled")
     p.add_argument("--sessions-dir", default=None, help="registry directory (default: the roster's)")
+    p.add_argument("--peers-file", default=None, help="peers.json (default: under the settings home)")
+    p.add_argument("--router-log", default=None, help="router log (default: under the settings home)")
     a = p.parse_args(argv)
-    print(json.dumps(run_audit(a.sessions_dir, a.sample_seconds), sort_keys=True))
+    print(json.dumps(run_audit(a.sessions_dir, a.sample_seconds, a.peers_file, a.router_log), sort_keys=True))
     return 0
 
 

@@ -14,8 +14,14 @@ an ARBITRARY command, so any repo/runner can opt in with the same one-liner
 regardless of whether it speaks pytest, pnpm, or a bespoke script.
 
 USAGE
-    with-suite-mutex [--owner-label LABEL] [--collection NAME] [--max-runtime SECS] [--reuse-fresh] -- <command> [args...]
+    with-suite-mutex [--owner-label LABEL] [--collection NAME] [--max-runtime SECS] [--reuse-fresh] [--resource-class NAME]... -- <command> [args...]
     with-suite-mutex --wait [--wait-timeout SECS]
+
+RESOURCES: a run locks its git worktree's resource plus one class resource per
+`--resource-class NAME` (editor, gpu; a UnrealEditor* binary in the command
+declares editor itself) through coordinator_core.testing.suite_admission, so
+runs in other worktrees and without a class do not wait on it. A live legacy
+machine-wide holder still blocks every run.
 
 REUSE MODE: --reuse-fresh (a wrapper flag, before -- only) first reads
 the current suite-run record of --collection. A fresh record for the
@@ -60,9 +66,9 @@ the wrapper's PID for something else before the child exits. The lock is
 therefore acquired with pid=child.pid, taken from the subprocess.Popen
 handle after spawn.
 
-EXIT CODE is the child's, verbatim — this wrapper never coerces a suite
-failure into a wrapper success or vice versa. The ONE exception is the
---max-runtime ceiling, which interrupts the child tree (SIGINT; CTRL_BREAK on
+EXIT CODE is the child's, verbatim, after a successful launch. On Windows,
+if job assignment fails, the wrapper reaps the suspended child and returns 125.
+The --max-runtime ceiling interrupts the child tree (SIGINT; CTRL_BREAK on
 Windows), grants it a grace period to flush output such as pytest's junit file,
 then kills what remains and returns 124: there is no child exit code to
 report in that case, because the child never produced one. With no
@@ -88,24 +94,10 @@ needs the child's PID at acquisition time (see PID SEMANTICS above), but the
 child's PID does not exist until after it is spawned — and spawning it
 unconditionally before acquiring would let two concurrent wrapper
 invocations both start real work before either wins the mutex, defeating
-serialization entirely. This wrapper resolves the ordering by spawning the
-child, then suspending it (via psutil.Process.suspend(), the same
-cross-platform primitive suite_mutex's own liveness check already
-depends on for pid_alive), acquiring the mutex with the now-known child
-PID, and only then resuming it.
-
-KNOWN GAP — suspend is NOT atomic with spawn: Popen() and .suspend()
-are two separate syscalls, so a child that runs to completion inside that
-window (before this process reaches .suspend()) executes fully
-unserialized against a concurrent invocation; suspend() then raises
-NoSuchProcess, swallowed below, and the mutex is still acquired against
-the correct (already-exited) child PID, so no lock-metadata corruption
-results — only the serialization guarantee is weakened for such fast
-children. Closing this fully would mean CREATE_SUSPENDED on Windows or a
-POSIX self-SIGSTOP preexec_fn, both platform-specific spawn-flag
-changes; deliberately not done here — see review escalation, and the
-CREATE_NO_WINDOW negative-spec above for why touching spawn flags on this
-line is treated as a tradeoff, not a silent fix.
+serialization entirely. Windows creates the child suspended and assigns it
+to the Job Object before admission. POSIX suspends it after spawning, so a
+fast child can execute before the mutex is acquired. The wrapper uses the
+child PID to acquire the mutex and resumes the child after admission.
 
 WAIT POSTURE: wait up to suite_mutex.MUTEX_WAIT_SECS; on timeout kill the
 suspended child, print suite_mutex.timeout_refusal (naming the holder) with
@@ -148,6 +140,7 @@ import subprocess
 import sys
 import shlex
 import time
+from pathlib import Path
 from typing import List, Optional, Tuple
 
 
@@ -188,8 +181,10 @@ from cc_invoke import require_colocated_engine_on_path  # noqa: E402
 # pinned behind the checkout.
 require_colocated_engine_on_path(__file__)
 
+from coordinator_core.atomic_replace import atomic_write_bytes  # noqa: E402
 from coordinator_core.session.tier_u_gate import enforce_tier_u_gate  # noqa: E402
 from coordinator_core.testing import (  # noqa: E402
+    suite_admission,
     suite_mutex,
     suite_run_record,
     suite_run_reuse,
@@ -202,6 +197,7 @@ _DEFAULT_COLLECTION = "default"
 #: Exit codes of the --reuse-fresh refusals: 77 = tier-U gate refused, 75 = mutex held.
 _GATE_REFUSED_EXIT_CODE = 77
 _MUTEX_HELD_EXIT_CODE = 75
+_CONTAINMENT_FAILURE_EXIT_CODE = 125
 
 #: Wall-clock ceiling on a single wrapped command, in seconds. 0 disables it.
 #:
@@ -296,7 +292,7 @@ _FAILURE_RE = re.compile(rb"(?:^|\] )(?:FAILED|ERROR) (\S+)", re.MULTILINE)
 #: its junit file during that exit and only then. The hard kill follows after.
 #: Every tree kill, an operator interrupt included, can wait this long on a
 #: child that ignores SIGINT.
-_INTERRUPT_GRACE_SECS = 30.0
+_INTERRUPT_GRACE_SECS = 5.0
 
 _JUNIT_FLAGS = ("--junitxml", "--junit-xml")
 
@@ -426,22 +422,23 @@ def _install_signal_handlers() -> None:
             pass
 
 
-_ParsedArgs = Tuple[Optional[str], Optional[str], float, List[str], bool]
-_BAD_ARGS: _ParsedArgs = (None, None, 0.0, [], False)
+_ParsedArgs = Tuple[Optional[str], Optional[str], float, List[str], bool, List[str]]
+_BAD_ARGS: _ParsedArgs = (None, None, 0.0, [], False, [])
 
 _USAGE = (
     "Usage: with-suite-mutex [--owner-label LABEL] [--collection NAME] [--max-runtime SECS] "
-    "[--reuse-fresh] -- <command> [args...]"
+    "[--reuse-fresh] [--resource-class NAME]... -- <command> [args...]"
 )
 
 
 def _parse_args(argv: List[str]) -> _ParsedArgs:
-    """Parse ``argv`` into ``(owner_label, collection, max_runtime_secs, command, reuse_fresh)``.
+    """Parse ``argv`` into ``(owner_label, collection, max_runtime_secs, command, reuse_fresh, declared)``.
 
-    ``collection`` is None unless ``--collection NAME`` was given (a slug).
+    ``collection`` is None unless ``--collection NAME`` was given (a slug). ``declared`` lists each
+    ``--resource-class NAME`` (repeatable; each must be in ``suite_admission.RESOURCE_CLASSES``).
     ``--reuse-fresh`` is a wrapper flag only: after ``--`` it belongs to the child.
 
-    Returns ``(None, None, 0.0, [], False)`` (with an error already printed) on a malformed
+    Returns ``(None, None, 0.0, [], False, [])`` (with an error already printed) on a malformed
     invocation — no ``--``, or a ``--`` with nothing after it. Every flag
     MUST appear before the ``--`` separator; nothing after it is
     interpreted, matching ``scoped-git-commit``'s own hard split.
@@ -476,6 +473,19 @@ def _parse_args(argv: List[str]) -> _ParsedArgs:
     collection: Optional[str] = None
     max_runtime: float = _repo_default_max_runtime()
     reuse_fresh = False
+    declared: List[str] = []
+
+    def _parse_resource_class(raw: str) -> bool:
+        if raw not in suite_admission.RESOURCE_CLASSES:
+            print(
+                f"with-suite-mutex: --resource-class must be one of "
+                f"{', '.join(suite_admission.RESOURCE_CLASSES)}, got {raw!r}.",
+                file=sys.stderr,
+            )
+            return False
+        if raw not in declared:
+            declared.append(raw)
+        return True
 
     def _parse_collection(raw: str) -> Optional[str]:
         if not suite_run_record.COLLECTION_RE.match(raw):
@@ -506,6 +516,17 @@ def _parse_args(argv: List[str]) -> _ParsedArgs:
         if flag == "--reuse-fresh":
             reuse_fresh = True
             i += 1
+            continue
+        if flag == "--resource-class" or flag.startswith("--resource-class="):
+            if flag == "--resource-class":
+                if i + 1 >= len(flags):
+                    print("with-suite-mutex: --resource-class requires a value.", file=sys.stderr)
+                    return _BAD_ARGS
+                raw, i = flags[i + 1], i + 2
+            else:
+                raw, i = flag.split("=", 1)[1], i + 1
+            if not _parse_resource_class(raw):
+                return _BAD_ARGS
             continue
         if flag == "--owner-label":
             if i + 1 >= len(flags):
@@ -550,7 +571,17 @@ def _parse_args(argv: List[str]) -> _ParsedArgs:
         print(f"with-suite-mutex: unrecognized flag {flag!r}.", file=sys.stderr)
         return _BAD_ARGS
 
-    return owner_label, collection, max_runtime, command, reuse_fresh
+    return owner_label, collection, max_runtime, command, reuse_fresh, declared
+
+
+def _wait_resources() -> tuple:
+    """The resources a wrapped run from the current directory holds: its worktree, no class."""
+    return suite_admission.resource_key(Path.cwd())
+
+
+def _resource_lock_path() -> Path:
+    """Lock path of the current worktree's resource: the queue and timeout-outcome slot of this wrapper."""
+    return suite_mutex.lock_path(_wait_resources()[0])
 
 
 def _parse_wait_args(argv: List[str]) -> Optional[float]:
@@ -640,15 +671,17 @@ def _wait_for_free(timeout: float, owner: str) -> int:
     it after ``_TICKET_ADOPT_GRACE_SECS``); a timeout or interrupt drops it.
     """
     deadline = time.monotonic() + timeout
-    qdir = suite_mutex._queue_dir(suite_mutex.lock_path())
-    ticket = suite_mutex.take_ticket(owner)
+    resources = _wait_resources()
+    queue_path = suite_mutex.lock_path(resources[0])
+    qdir = suite_mutex._queue_dir(queue_path)
+    ticket = suite_mutex.take_ticket(owner, path=queue_path)
     handed_off = False
     try:
         while True:
-            current = suite_mutex.holder()
+            current = suite_admission.holder_for(resources)
             live = suite_mutex._live_tickets(qdir)
             if ticket is not None and all(name != ticket for name, _ in live):
-                ticket = suite_mutex.take_ticket(owner)
+                ticket = suite_mutex.take_ticket(owner, path=queue_path)
                 live = suite_mutex._live_tickets(qdir)
             at_head = ticket is None or (bool(live) and live[0][0] == ticket)
             if current is None and at_head:
@@ -677,7 +710,7 @@ def _wait_for_free(timeout: float, owner: str) -> int:
             time.sleep(min(_WAIT_POLL_SECS, max(0.0, deadline - time.monotonic())))
     finally:
         if ticket is not None and not handed_off:
-            suite_mutex.drop_ticket(ticket)
+            suite_mutex.drop_ticket(ticket, path=queue_path)
 
 
 #: Grace after an operator interrupt (CTRL_BREAK/SIGINT/SIGTERM at the wrapper).
@@ -685,59 +718,164 @@ def _wait_for_free(timeout: float, owner: str) -> int:
 #: ceiling kill's grace; a Windows child under CREATE_NO_WINDOW has no console to
 #: receive CTRL_BREAK, so the terminate that follows is what actually stops it.
 _OPERATOR_INTERRUPT_GRACE_SECS = 3.0
+_HARD_KILL_WAIT_SECS = 2.0
 
 
 def _kill_process_tree(
     process: "subprocess.Popen[bytes]", grace: float = _INTERRUPT_GRACE_SECS
-) -> int:
-    """Terminate ``process`` AND its descendants; return how many were killed.
-
-    Killing only the direct child is not enough for any runner that spawns
-    its own workers. pytest-xdist is the case this was written against: the
-    controller is the direct child, but the worker processes are ITS
-    children, and they do not exit when it dies -- they sit in
-    ``execnet ... serve()`` waiting for a controller that is gone, holding
-    real memory on a box with dozens of concurrent sessions. Observed
-    2026-08-25: killing the controller by hand left six orphaned workers
-    that each had to be killed individually.
-
-    Best-effort by construction: a process that exits between enumeration
-    and signalling raises ``NoSuchProcess``, which is the outcome we wanted
-    anyway, and one we cannot signal raises ``AccessDenied``. Neither is
-    worth failing the kill path over, so both are swallowed per-process.
-    """
-    try:
-        parent = psutil.Process(process.pid)
-        victims = parent.children(recursive=True) + [parent]
-    except psutil.Error:
-        victims = []
-    total = len(victims)
-
-    # Interrupt first: pytest writes junit only while finishing its session, which
-    # SIGINT triggers and SIGTERM/SIGKILL do not. Terminate/kill follow only for
-    # whatever is still alive after the grace period (a child that ignores SIGINT).
+) -> Optional[int]:
+    """Interrupt then hard-kill the tree. Return the observed count or None on cleanup failure."""
+    initial = _live_tree(process)
     _interrupt_tree(process)
-    _gone, victims = psutil.wait_procs(victims, timeout=grace)
-
+    _, pending = psutil.wait_procs(initial, timeout=grace)
+    victims = _live_tree(process, pending)
+    # A process group or job also contains members whose parents already exited.
+    native_cleanup = _hard_kill_owned_tree(process)
+    if sys.platform == "win32" and native_cleanup:
+        process.poll()
+        return len({victim.pid for victim in initial + victims})
     for victim in victims:
-        try:
-            victim.terminate()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            pass
-    _gone, alive = psutil.wait_procs(victims, timeout=10)
-    for victim in alive:
         try:
             victim.kill()
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             pass
-    psutil.wait_procs(alive, timeout=5)
-
-    if process.poll() is None:
+    if process.poll() is None and not any(victim.pid == process.pid for victim in victims):
         try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
+            process.kill()
+        except ProcessLookupError:
             pass
-    return total
+    _, pending = psutil.wait_procs(victims, timeout=_HARD_KILL_WAIT_SECS)
+    if process.poll() is None or _live_tree(process, pending):
+        print("with-suite-mutex: owned processes still present after hard kill.", file=sys.stderr)
+        return None
+    if not native_cleanup:
+        return None
+    return len({victim.pid for victim in initial + victims})
+
+
+def _live_tree(process: "subprocess.Popen[bytes]", known: Optional[list] = None) -> list:
+    """Collect the live root and descendants, including previously observed members."""
+    roots = list(known or [])
+    try:
+        if process.poll() is None:
+            roots.append(psutil.Process(process.pid))
+    except (psutil.NoSuchProcess, psutil.AccessDenied):
+        pass
+    found = {}
+    for proc in roots:
+        try:
+            if not proc.is_running():
+                continue
+            if proc.status() != psutil.STATUS_ZOMBIE:
+                found[proc.pid] = proc
+            found.update((child.pid, child) for child in proc.children(recursive=True))
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    return list(found.values())
+
+
+def _hard_kill_owned_tree(process: "subprocess.Popen[bytes]") -> bool:
+    """Hard-kill the native containment group while the admission slot is held."""
+    if sys.platform == "win32":
+        job = getattr(process, "_suite_mutex_job", None)
+        try:
+            return job is not None and _terminate_windows_job(job)
+        except OSError as exc:
+            print(f"with-suite-mutex: Windows job cleanup failed ({exc}).", file=sys.stderr)
+            return False
+    try:
+        os.killpg(process.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    except PermissionError:
+        print("with-suite-mutex: could not kill the child process group.", file=sys.stderr)
+        return False
+    return True
+
+
+def _terminate_windows_job(job: int) -> bool:
+    """Terminate the job and check its active-process count, including orphaned members."""
+    import ctypes
+    from ctypes import wintypes
+
+    class _BasicAccounting(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_int64),
+            ("TotalKernelTime", ctypes.c_int64),
+            ("ThisPeriodTotalUserTime", ctypes.c_int64),
+            ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+            ("TotalPageFaultCount", wintypes.DWORD),
+            ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD),
+            ("TotalTerminatedProcesses", wintypes.DWORD),
+        ]
+
+    kernel32 = ctypes.windll.kernel32
+    terminate = kernel32.TerminateJobObject
+    terminate.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    terminate.restype = wintypes.BOOL
+    query = kernel32.QueryInformationJobObject
+    query.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    query.restype = wintypes.BOOL
+    if not terminate(job, _MAX_RUNTIME_EXIT_CODE):
+        print("with-suite-mutex: could not terminate the child job.", file=sys.stderr)
+        return False
+
+    info = _BasicAccounting()
+    deadline = time.monotonic() + _HARD_KILL_WAIT_SECS
+    while True:
+        if not query(
+            job, _JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS,
+            ctypes.byref(info), ctypes.sizeof(info), None,
+        ):
+            print("with-suite-mutex: could not query the child job.", file=sys.stderr)
+            return False
+        if info.ActiveProcesses == 0:
+            return True
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        time.sleep(min(0.02, remaining))
+
+
+def _write_timeout_outcome(
+    process: "subprocess.Popen[bytes]", owner: str, max_runtime: float,
+    repo_root: Optional[str], collection: str, *, cleanup_succeeded: bool,
+) -> Optional[str]:
+    """Publish the timeout outcome atomically while the slot is still held."""
+    slot = _resource_lock_path()
+    out_dir = (
+        suite_run_record.record_dir(repo_root, collection)
+        if repo_root is not None else slot.parent / "suite-mutex-timeouts"
+    )
+    wrapper_pid = os.getpid()
+    target = out_dir / f"timeout-{time.time_ns()}-{wrapper_pid}.json"
+    try:
+        atomic_write_bytes(
+            target,
+            json.dumps(
+                {
+                    "outcome": "timeout" if cleanup_succeeded else "timeout_cleanup_failed",
+                    "exit_code": _MAX_RUNTIME_EXIT_CODE,
+                    "slot": str(slot),
+                    "slot_owner": owner,
+                    "wrapper_pid": wrapper_pid,
+                    "child_pid": process.pid,
+                    "ceiling_secs": max_runtime,
+                    "at": suite_run_reuse._now_iso(),
+                },
+                indent=2,
+            ).encode("utf-8"),
+            preserve_mode=False,
+            sweep=False,
+        )
+        return str(target)
+    except OSError as exc:
+        print(f"with-suite-mutex: could not write timeout outcome: {exc}", file=sys.stderr)
+        return None
 
 
 def _interrupt_tree(process: "subprocess.Popen[bytes]") -> None:
@@ -756,8 +894,10 @@ def _interrupt_tree(process: "subprocess.Popen[bytes]") -> None:
         pass
 
 
+_JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION_CLASS = 1
 _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_WINDOWS_CREATE_SUSPENDED = 0x4
 _PR_SET_PDEATHSIG = 1
 
 #: Keeps the Job Object handle open for the wrapper's lifetime; closing it (the
@@ -787,7 +927,7 @@ def _own_tree_popen_kwargs() -> dict:
         # A CREATE_NO_WINDOW child gets a console of its own, which this wrapper is not
         # attached to, so CTRL_BREAK_EVENT could never reach it. With a console here
         # (real or hidden) the child inherits it: no window appears, the event reaches it.
-        flags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        flags = _WINDOWS_CREATE_SUSPENDED | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         if not _has_console():
             flags |= no_console_creationflags().get("creationflags", 0)
         return {"creationflags": flags}
@@ -806,14 +946,20 @@ def _own_tree_popen_kwargs() -> dict:
 def _bind_child_to_wrapper_lifetime(process: "subprocess.Popen[bytes]", kernel32=None) -> bool:
     """Windows: assign the child to a Job Object with KILL_ON_JOB_CLOSE, so the
     child and its descendants die with this wrapper even when the wrapper is
-    killed outright (a caller-tool timeout). True when bound; no-op elsewhere.
-    Best-effort: a failure leaves the heartbeat to mark the orphaned lock stale."""
+    killed outright (a caller-tool timeout). True when bound; no-op elsewhere."""
     if kernel32 is None:
         if sys.platform != "win32":
             return False
         import ctypes
+        from ctypes import wintypes
 
         kernel32 = ctypes.windll.kernel32
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD,
+        ]
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     import ctypes
 
     class _Basic(ctypes.Structure):
@@ -839,6 +985,7 @@ def _bind_child_to_wrapper_lifetime(process: "subprocess.Popen[bytes]", kernel32
             ("PeakJobMemoryUsed", ctypes.c_size_t),
         ]
 
+    job = None
     try:
         job = kernel32.CreateJobObjectW(None, None)
         if not job:
@@ -849,23 +996,22 @@ def _bind_child_to_wrapper_lifetime(process: "subprocess.Popen[bytes]", kernel32
             job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
             ctypes.byref(info), ctypes.sizeof(info),
         ):
-            kernel32.CloseHandle(job)
             return False
         if not kernel32.AssignProcessToJobObject(job, int(process._handle)):
-            kernel32.CloseHandle(job)
             return False
+        process._suite_mutex_job = job
         _JOB_HANDLES.append(job)
+        job = None
         return True
-    except Exception:  # noqa: BLE001 - binding is an extra safeguard, never a reason to fail the run
-        return False
+    finally:
+        if job:
+            kernel32.CloseHandle(job)
 
 
-#: Per-process ceiling on one pre-kill stack dump; a wedged process must not stall the kill.
-_DUMP_TIMEOUT_SECS = 20
 #: Ceiling on the whole pre-kill dump however wide the tree.
-_DUMP_TOTAL_SECS = 25
-#: Least a dump may be given: py-spy needs seconds, so a wide tree dumps fewer pids rather than all of them badly.
-_DUMP_MIN_PER_PID_SECS = 5
+_DUMP_TOTAL_SECS = 5
+#: Minimum per-process allowance before sampling only part of a wide tree.
+_DUMP_MIN_PER_PID_SECS = 1
 
 
 def _dump_process_tree(process: "subprocess.Popen[bytes]") -> None:
@@ -887,7 +1033,7 @@ def _dump_process_tree(process: "subprocess.Popen[bytes]") -> None:
     except psutil.Error:
         return
     deadline = time.monotonic() + _DUMP_TOTAL_SECS
-    per_pid = min(_DUMP_TIMEOUT_SECS, max(_DUMP_MIN_PER_PID_SECS, _DUMP_TOTAL_SECS / len(pids)))
+    per_pid = max(_DUMP_MIN_PER_PID_SECS, _DUMP_TOTAL_SECS / len(pids))
     for index, pid in enumerate(pids):
         remaining = deadline - time.monotonic()
         if remaining <= 0 or index >= max(1, int(_DUMP_TOTAL_SECS / per_pid + 1e-6)):
@@ -963,6 +1109,9 @@ def _wait_interruptible(
     log_path: Optional[str] = None,
     derive_ceiling: bool = False,
     ceiling_source: str = "",
+    slot_owner: Optional[str] = None,
+    repo_root: Optional[str] = None,
+    collection: str = _DEFAULT_COLLECTION,
 ) -> int:
     """Wait for ``process`` to exit while staying responsive to signals.
 
@@ -1016,18 +1165,32 @@ def _wait_interruptible(
             if deadline is not None and now >= deadline:
                 progress = _progress_verdict(samples, _tree_cpu_secs(process))
                 _dump_process_tree(process)
-                killed = _kill_process_tree(process)
+                observed = _kill_process_tree(process)
+                if observed is None:
+                    cleanup_note = "Could not confirm cleanup of the owned process tree."
+                elif sys.platform == "win32":
+                    cleanup_note = f"The Windows Job Object is empty ({observed} processes observed)."
+                else:
+                    cleanup_note = f"Signalled the process group ({observed} processes observed)."
+                outcome_note = ""
+                if slot_owner is not None:
+                    outcome_path = _write_timeout_outcome(
+                        process, slot_owner, max_runtime, repo_root, collection,
+                        cleanup_succeeded=observed is not None,
+                    )
+                    outcome_note = (
+                        f" Timeout outcome (slot {_resource_lock_path()}, wrapper pid "
+                        f"{os.getpid()}): {outcome_path or 'not written'}."
+                    )
                 source = (
                     f" (derived from {count} collected tests)" if count is not None
                     else ceiling_source
                 )
                 print(
                     "with-suite-mutex: this is a defect, not a clean finish: the run hit its "
-                    f"ceiling{source}. The tree was interrupted first, then "
-                    f"killed the command after {int(max_runtime)}s ({killed} process(es)) "
-                    "and released the suite mutex. "
+                    f"ceiling{source} after {int(max_runtime)}s. {cleanup_note} "
                     f"{_junit_report(junit_path, started_wall)} "
-                    f"{_partial_report(log_path)} {progress} "
+                    f"{_partial_report(log_path)} {progress}{outcome_note} "
                     "Output above is unbuffered. Bound workers via "
                     "coordinator-resolve-validation-cmd --full, or if wedged: "
                     "py-spy dump --pid <controller-pid>. "
@@ -1050,7 +1213,7 @@ def main(argv: List[str]) -> int:
             print("with-suite-mutex: --wait takes no `-- <command>`.", file=sys.stderr)
             return 2
         return _wait_for_free(wait_timeout, suite_mutex.mutex_owner(_DEFAULT_OWNER_PREFIX))
-    owner_label, collection, max_runtime, command, reuse_fresh = _parse_args(argv)
+    owner_label, collection, max_runtime, command, reuse_fresh, declared = _parse_args(argv)
     if not command:
         return 2
     argv_as_given = list(command)
@@ -1082,6 +1245,10 @@ def main(argv: List[str]) -> int:
     if resolved is not None:
         command = [resolved, *command[1:]]
 
+    resources = (
+        *suite_admission.resource_key(Path.cwd()),
+        *suite_admission.class_resources(command, declared),
+    )
     repo_root = suite_run_record.repo_root_for(os.getcwd())
     if repo_root is None:
         print("with-suite-mutex: not inside a git repo; no suite-run record.", file=sys.stderr)
@@ -1100,20 +1267,37 @@ def main(argv: List[str]) -> int:
         if not gate.proceed:
             print(gate.refusal_message, file=sys.stderr)
             return _GATE_REFUSED_EXIT_CODE
-        if suite_mutex.holder() is not None:
+        if suite_admission.holder_for(resources) is not None:
             print(
                 "with-suite-mutex: another suite run holds the mutex; run "
                 "`with-suite-mutex --wait`, then retry.",
                 file=sys.stderr,
             )
             return _MUTEX_HELD_EXIT_CODE
+    windows = sys.platform == "win32"
     process = subprocess.Popen(
         command,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         **{**no_console_creationflags(), **_own_tree_popen_kwargs()},
     )
-    _bind_child_to_wrapper_lifetime(process)
+    if windows:
+        bound = False
+        binding_detail = ""
+        try:
+            bound = _bind_child_to_wrapper_lifetime(process)
+        except OSError as exc:
+            binding_detail = f" ({exc})"
+        finally:
+            if not bound:
+                process.kill()
+                process.wait()
+        if not bound:
+            print(
+                "with-suite-mutex: could not assign the child to a Windows Job Object"
+                f"{binding_detail}.", file=sys.stderr,
+            )
+            return _CONTAINMENT_FAILURE_EXIT_CODE
     try:
         ps_process = psutil.Process(process.pid)
     except psutil.Error:
@@ -1130,21 +1314,20 @@ def main(argv: List[str]) -> int:
                 process.wait()
         raise
 
-    def _resume_then_escalate(grace: float = _OPERATOR_INTERRUPT_GRACE_SECS) -> None:
-        """Resume-then-escalate cleanup for a child that may still be
-        SUSPENDED when we're forced off the happy path.
+    started = False
 
-        Review: coordinator:code-reviewer -- a process stopped via
-        ``psutil.Process.suspend()`` (SIGSTOP on POSIX) does not act on a
-        pending SIGTERM until it is resumed or killed outright; resuming
-        first is required or ``terminate()`` below is silently held pending
-        forever, leaving a suspended orphan for the lock's 45-minute stale
-        TTL.
-        """
-        try:
-            ps_process.resume()
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            pass
+    def _stop_child(grace: float = _OPERATOR_INTERRUPT_GRACE_SECS) -> None:
+        """Reap a child even when startup or admission failed while it was stopped."""
+        if windows and not started:
+            process.kill()
+            process.wait()
+            return
+        if not windows:
+            # A POSIX child stopped by SIGSTOP cannot act on a pending SIGTERM.
+            try:
+                ps_process.resume()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
         try:
             _kill_process_tree(process, grace)
         except Exception:  # noqa: BLE001 - the direct-child escalation below still runs
@@ -1157,25 +1340,22 @@ def main(argv: List[str]) -> int:
                 process.kill()
                 process.wait()
 
-    try:
-        ps_process.suspend()
-    except psutil.NoSuchProcess:
-        # Exited (or never truly scheduled) before we could suspend it --
-        # nothing left to serialize against; fall through and let
-        # process.wait() report its real exit code below.
-        pass
-    except psutil.AccessDenied:
-        # Cannot suspend on this platform/process -- degrade to "spawned
-        # already running" rather than failing the whole invocation; the
-        # mutex is still acquired against the correct (child) PID.
-        pass
+    if not windows:
+        try:
+            ps_process.suspend()
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
 
     try:
-        with suite_mutex.held(
+        wait_secs = 0.0 if reuse_fresh else suite_mutex.MUTEX_WAIT_SECS
+        with suite_admission.held(
             owner, cmd_str,
-            timeout=0.0 if reuse_fresh else suite_mutex.MUTEX_WAIT_SECS,
+            resources=resources,
+            job_type=suite_admission.job_type(resources, collection),
             pid=process.pid,
-        ) as acquired:
+            timeout=wait_secs,
+        ) as admission:
+            acquired = admission.admitted
             if not acquired:
                 # SIGKILL reaches a stopped child; SIGTERM would stay pending on it.
                 process.kill()
@@ -1188,7 +1368,7 @@ def main(argv: List[str]) -> int:
                     )
                 else:
                     print(
-                        suite_mutex.timeout_refusal(suite_mutex.MUTEX_WAIT_SECS)
+                        suite_admission.refusal_text(admission, wait_secs)
                         + "; run `with-suite-mutex --wait`, then retry.",
                         file=sys.stderr,
                     )
@@ -1214,8 +1394,12 @@ def main(argv: List[str]) -> int:
                 )
             try:
                 ps_process.resume()
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
+            except psutil.AccessDenied:
+                if windows:
+                    raise
+            except psutil.NoSuchProcess:
                 pass
+            started = True
             tee = suite_run_reuse.Tee(process, log_path)
             exit_code, outcome = 130, "interrupted"
             try:
@@ -1226,6 +1410,9 @@ def main(argv: List[str]) -> int:
                     log_path=log_path,
                     derive_ceiling=derive_ceiling,
                     ceiling_source=ceiling_source,
+                    slot_owner=owner,
+                    repo_root=repo_root,
+                    collection=collection,
                 )
                 outcome = (
                     "pass" if exit_code == 0
@@ -1234,7 +1421,7 @@ def main(argv: List[str]) -> int:
                 )
                 return exit_code
             except BaseException:
-                _resume_then_escalate()
+                _stop_child()
                 print(
                     "with-suite-mutex: interrupted or failed mid-run; the command tree was stopped and the "
                     f"suite mutex released. {_junit_report(_junit_path_from(command), started_wall)} "
@@ -1266,7 +1453,7 @@ def main(argv: List[str]) -> int:
         # etc). The previous bare `finally` only `terminate()`d without
         # resuming first, which left a SIGSTOP'd child permanently unable
         # to observe that SIGTERM -- an unreaped, suspended orphan.
-        _resume_then_escalate()
+        _stop_child()
         raise
 
 

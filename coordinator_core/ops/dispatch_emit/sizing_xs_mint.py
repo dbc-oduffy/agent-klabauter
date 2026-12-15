@@ -223,6 +223,14 @@ def _memo_receiver(sizing: Mapping, statement: str, draft: str, repo_root: Path 
     )
 
 
+def _memo_draft_path(stem: str) -> str:
+    """The memo-outbox draft a memo-send-only sizing with no named write sends: `<outbox>/<slug of the sizing stem>.md`."""
+    from coordinator_core.session.machinery_paths import MEMO_OUTBOX_RELDIR
+
+    slug = re.sub(r"[^a-z0-9-]+", "-", stem.lower()).strip("-") or "memo"
+    return f"{MEMO_OUTBOX_RELDIR}/{slug}.md"
+
+
 def mint_xs_spine(
     sizing: Mapping,
     *,
@@ -246,7 +254,11 @@ def mint_xs_spine(
     stem = PurePosixPath(sizing_rel).stem
     paths = [str(w).replace("\\", "/") for w in writes]
     if not paths:
-        raise ValueError("XS arm needs at least one --writes path")
+        from coordinator_core.ops.dispatch_emit.ask_footprint import memo_send_only
+
+        if not memo_send_only(sizing, ledger_paths=_ledger_named_paths(sizing, repo_root)):
+            raise ValueError("XS arm needs at least one --writes path")
+        paths = [_memo_draft_path(stem)]
     excluded = excluded_paths(sizing)
     for path in paths:
         if is_excluded(path, excluded) and conflicts is not None:

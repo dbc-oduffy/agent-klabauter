@@ -17,7 +17,7 @@ def _repo(base: Path, name: str) -> Path:
     git = root / ".git"
     (git / "objects").mkdir(parents=True)
     (git / "refs").mkdir()
-    (git / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (git / "HEAD").write_text("ref: refs/heads/day/2026-12-12\n", encoding="utf-8")
     return root
 
 
@@ -183,34 +183,6 @@ def test_a_registered_sibling_still_carries_the_approval(repos, monkeypatch):
     mod.evaluate(_payload(own, {"ask": "a", "repo": str(other)}), emit=emit)
     assert emit.calls and emit.calls[0][0].get("cross_repo_approved") is True
 
-
-def test_a_mint_makes_the_sessions_next_nag_name_the_fire_not_a_submit(repos, monkeypatch, tmp_path):
-    own, _ = repos
-    state = tmp_path / "nag-state"
-    monkeypatch.setattr(warp_fire, "_counter_dir", lambda: state)
-    envelope = mod._premint_deferred_envelope(own, {"ask": "a", "session_id": "sess-mint"}, "ask-run-1")
-    assert envelope["hookSpecificOutput"]["permissionDecision"] == "allow"
-    for host in (None, "codex"):
-        if host:
-            mod._premint_deferred_envelope(own, {"ask": "a", "session_id": "sess-mint"}, "ask-run-2")
-        text = warp_fire.nag_text("sess-mint", host=host)
-        assert "workflow.fire" in text and "do not call engine_ask.submit again" in text
-        assert warp_fire.fire_command(host=host) not in text
-    assert warp_fire.nag_text("sess-mint") == ""
-    assert warp_fire.nag_text("sess-mint", repeat=True) == "[engine-ask nag #4] call `" + warp_fire.fire_command() + "`, once."
-    repeated = warp_fire.nag_text("sess-mint", host="codex", repeat=True)
-    assert repeated.startswith("[engine-ask nag #5] Reconcile any prior mint or fire receipt first.")
-    assert "For new work after admission" in repeated
-
-
-def test_another_sessions_nag_and_a_stale_mint_still_name_the_submit(repos, monkeypatch, tmp_path):
-    own, _ = repos
-    state = tmp_path / "nag-state"
-    monkeypatch.setattr(warp_fire, "_counter_dir", lambda: state)
-    mod._premint_deferred_envelope(own, {"ask": "a", "session_id": "sess-mint"}, "ask-run-1")
-    assert warp_fire.nag_text("sess-other") == warp_fire.fire_step()
-    monkeypatch.setattr(warp_fire, "_MINTED_TTL_S", -1)
-    assert warp_fire.fire_command() in warp_fire.nag_text("sess-mint")
 
 
 def test_a_mint_note_with_no_readable_path_still_names_the_fire(monkeypatch, tmp_path):

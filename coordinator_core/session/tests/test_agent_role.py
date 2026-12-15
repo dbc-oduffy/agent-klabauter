@@ -24,17 +24,17 @@ def test_unknown_or_unattended_launch_never_auto_promotes(env, observed, expecte
 ])
 def test_caller_authority_never_uses_parent_or_daemon_role(monkeypatch, explicit, registered, expected):
     from coordinator_core.session.agent_role import role_for_caller
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     row = {'session_id':SID,'role':registered} if registered else None
-    monkeypatch.setattr(external_registry,'lookup',lambda sid:row)
+    monkeypatch.setattr(host_session_registry,'lookup',lambda sid:row)
     env = {'COORDINATOR_AGENT_ROLE':explicit} if explicit else {}
     assert role_for_caller(env,SID)==expected
 
 
 def test_legacy_worker_marker_overrides_registered_em(monkeypatch):
     from coordinator_core.session.agent_role import role_for_caller
-    from coordinator_core.session import external_registry
-    monkeypatch.setattr(external_registry,'lookup',lambda sid:{'session_id':SID,'role':'em'})
+    from coordinator_core.session import host_session_registry
+    monkeypatch.setattr(host_session_registry,'lookup',lambda sid:{'session_id':SID,'role':'em'})
     assert role_for_caller({'COORDINATOR_AGENT_WORKER':'1','COORDINATOR_AGENT_ROLE':'em'},SID)=='worker'
 
 
@@ -47,8 +47,8 @@ def test_explicit_em_marker_alone_does_not_establish_native_main():
 def harness_row(monkeypatch):
     """A live top-level Claude harness row for SID and no Codex external row."""
     from types import SimpleNamespace
-    from coordinator_core.session import core, external_registry, harness_registry
-    monkeypatch.setattr(external_registry, 'lookup', lambda sid: None)
+    from coordinator_core.session import core, host_session_registry, harness_registry
+    monkeypatch.setattr(host_session_registry, 'lookup', lambda sid: None)
     monkeypatch.setattr(harness_registry, 'lookup',
                         lambda sid: SimpleNamespace(pid=4242, start_epoch=1.0) if sid == SID else None)
     monkeypatch.setattr(core, 'stable_pid_alive', lambda pid, **kw: True)
@@ -101,11 +101,11 @@ def test_mistral_harness_role_requires_live_birth_and_respects_markers(
     from types import SimpleNamespace
 
     import psutil
-    from coordinator_core.session import external_registry, harness_registry, native_actor
+    from coordinator_core.session import host_session_registry, harness_registry, native_actor
 
-    monkeypatch.setattr(external_registry, 'lookup', lambda sid: None)
-    monkeypatch.setattr(external_registry, 'lookup_claude', lambda sid: None)
-    monkeypatch.setattr(external_registry, 'snapshot', lambda: {
+    monkeypatch.setattr(host_session_registry, 'lookup', lambda sid: None)
+    monkeypatch.setattr(host_session_registry, 'lookup_claude', lambda sid: None)
+    monkeypatch.setattr(host_session_registry, 'snapshot', lambda: {
         SID: {'pid': pid, 'start_epoch': 1234.125, 'cwd': None, 'provider': 'mistral'},
     })
     monkeypatch.setattr(harness_registry, 'registry_dir', lambda: None)

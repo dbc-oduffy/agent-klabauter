@@ -260,8 +260,8 @@ def projected_addresses(row) -> list:
     return [row["target"], f"codex-{row['target']}", *aliases]
 
 
-def load_peers(path, *, unsupported=None):
-    """Read peers.json into [{name, vendor, target}], keeping a valid codexPid/codexProcStart."""
+def load_peers(path, *, unsupported=None) -> list:
+    """Read peers.json into [{name, vendor, target}], keeping a string role and a valid codexPid/codexProcStart."""
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
     rows = data.get("peers") if isinstance(data, dict) else data
@@ -289,6 +289,8 @@ def load_peers(path, *, unsupported=None):
             if not isinstance(aliases, list) or not all(safe_alias(alias) for alias in aliases):
                 raise PeerConfigError(f"{path}: invalid peer aliases")
             peer["aliases"] = list(dict.fromkeys(aliases))
+        if isinstance(row.get("role"), str):
+            peer["role"] = row["role"]
         pid, started = row.get("codexPid"), row.get("codexProcStart")
         if type(pid) is int and pid > 0:
             peer["codexPid"] = pid

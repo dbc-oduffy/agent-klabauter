@@ -38,15 +38,15 @@ def admission_session_id(requested: str | None = None) -> str:
 
 def admission_parent(session_id: str) -> dict:
     """A selected parent must come from the actual child's birth-verified host binding."""
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
-    child = external_registry.lookup(session_id)
+    child = host_session_registry.lookup(session_id)
     if not isinstance(child, dict) or child.get("session_id") != session_id:
         raise ValueError("parent pool requires the actual child's live native registry binding")
     parent_id = child.get("parent_session_id")
     if not isinstance(parent_id, str) or parent_id == session_id:
         raise ValueError("parent pool requires recorded native child-to-parent lineage")
-    parent = external_registry.lookup(parent_id)
+    parent = host_session_registry.lookup(parent_id)
     if not isinstance(parent, dict) or parent.get("session_id") != parent_id:
         raise ValueError("parent pool requires a live birth-verified parent binding")
     return parent

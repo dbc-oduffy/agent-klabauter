@@ -51,8 +51,10 @@ def _denies(result) -> bool:
 
 
 def test_em_hand_write_guards_are_disruptive_and_deny_a_fired_em_product_write() -> None:
-    for name in ("block-em-post-fire-product-write", "nudge-em-code-dispatch", "xs-lane-shell-write"):
+    for name in ("block-em-post-fire-product-write", "nudge-em-code-dispatch"):
         assert deny_registry.GUARD_DENY_CLASS[name] == deny_registry.DISRUPTIVE
+    assert deny_registry.guard_deny_class("xs-lane-shell-write") is None
+    assert "xs-lane-shell-write" in deny_registry.ADVISORY_BY_RULING
     assert deny_registry.guard_deny_class("guard-em-post-fire-shell-write") is None
     from coordinator_core.hooks import _em_post_fire
 

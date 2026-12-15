@@ -56,8 +56,17 @@ def resolve_home(env: Mapping[str, str], platform: Optional[str] = None) -> Path
     return Path(raw) if raw else Path.home()
 
 
-def _detect(host: str, env: Mapping[str, str], platform: Optional[str]) -> Optional[str]:
+def _detect(
+    host: str, env: Mapping[str, str], platform: Optional[str], home: Optional[Path] = None
+) -> Optional[str]:
     path = env.get("PATH", "")
+    if host == HOST_AGY and not _is_windows(platform):
+        # agy installs to <home>/.local/bin, which a spawned setup child's PATH may lack.
+        user_home = Path(home) if home is not None else None
+        if user_home is None and env.get("HOME"):
+            user_home = Path(env["HOME"])
+        if user_home is not None:
+            path = os.pathsep.join(p for p in (path, str(user_home / ".local" / "bin")) if p)
     if host == HOST_CODEX:
         try:
             return resolve_codex(platform, dict(env))[-1]  # argv is [node, codex_js] under fnm, else [codex]
@@ -80,9 +89,13 @@ def plan(
     """Return the HostPlan for `host`; raise ValueError for a host outside HOSTS."""
     if host not in HOSTS:
         raise ValueError(f"unknown host {host!r}; expected one of {HOSTS}")
+    injected_env = env is not None
     env = os.environ if env is None else env
-    home = Path(home) if home is not None else resolve_home(env, platform)
-    binary = _detect(host, env, platform)
+    detect_home = Path(home) if home is not None else None
+    home = detect_home if detect_home is not None else resolve_home(env, platform)
+    if detect_home is None and not injected_env:
+        detect_home = home
+    binary = _detect(host, env, platform, detect_home)
     if host == HOST_CODEX:
         root = Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else home / ".codex"
         return HostPlan(

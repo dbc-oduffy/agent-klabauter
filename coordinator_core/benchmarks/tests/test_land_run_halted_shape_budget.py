@@ -16,7 +16,8 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.complete]
 PER_LEG_BAR_MS = 500.0
 IMPORT_CLOSURE_LEGS = (
     prof.LEG_AXIS_PREFIX + "land_run._integrity.import_closure",
-    prof.LEG_AXIS_PREFIX + "authoring_leaks.import_closure._read_text",
+    prof.LEG_AXIS_PREFIX + "landing_integrity.import_closure_findings",
+    prof.LEG_AXIS_PREFIX + "land_run._integrity.since_base",
 )
 
 
@@ -63,7 +64,10 @@ def _add_halted_siblings(root, count: int) -> list:
         record = root / RECORD_DIR_ROOT / run_id
         record.mkdir(parents=True)
         halted_run._write(record, {"status": halted_run.STATUS_HALTED, "halted": "commit", "sizing_rel": f"state/sizings/halted-{i}.yaml"})
-        halted_withheld_index.add_run(root, run_id, [f"halted/other_{i}.txt"], sizing_rel=f"state/sizings/halted-{i}.yaml")
+        halted_withheld_index.add_run(
+            root, run_id, [f"halted/other_{i}.txt"], sizing_rel=f"state/sizings/halted-{i}.yaml",
+            reasons={f"halted/other_{i}.txt": "held for the halted run"},
+        )
         ids.append(run_id)
     return ids
 
@@ -73,16 +77,16 @@ def _land_with_halted_siblings(tmp_path, count: int):
 
     reads = []
     real = halted_run.read_strict
-    halted_run.read_strict = lambda record_dir: (reads.append(str(record_dir)), real(record_dir))[1]
-    try:
-        prof.declare_benchmark_origin()
-        _bind_session()
-        with ExitStack() as stack:
-            shape = prof.build_halted_shape_fixture(tmp_path, stack)
-            _add_halted_siblings(shape["root"], count)
+    prof.declare_benchmark_origin()
+    _bind_session()
+    with ExitStack() as stack:
+        shape = prof.build_halted_shape_fixture(tmp_path, stack)
+        _add_halted_siblings(shape["root"], count)
+        halted_run.read_strict = lambda record_dir: (reads.append(str(record_dir)), real(record_dir))[1]
+        try:
             rows = prof.profile_land(shape["root"], shape["base"], attribute=False, stop_before_commit=True, legs=True)
-    finally:
-        halted_run.read_strict = real
+        finally:
+            halted_run.read_strict = real
     by_axis = {r.axis: r for r in rows}
     return rows[0], by_axis, len(reads)
 

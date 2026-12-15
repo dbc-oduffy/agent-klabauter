@@ -28,7 +28,7 @@ def warm_door(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.fixture
 def em(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(life.external_registry, 'lookup', lambda *args: {'session_id': SID})
+    monkeypatch.setattr(life.host_session_registry, 'lookup', lambda *args: {'session_id': SID})
     monkeypatch.setattr(life, 'role_for_caller', lambda *args:'em')
 
 
@@ -128,7 +128,7 @@ def test_events_that_never_act_on_the_role_skip_the_registry_lookup(monkeypatch:
 def test_stop_with_a_message_still_resolves_the_role(monkeypatch: pytest.MonkeyPatch) -> None:
     _capture_popen(monkeypatch)
     calls=[]
-    monkeypatch.setattr(life.external_registry,'lookup',lambda *args:{'session_id':SID})
+    monkeypatch.setattr(life.host_session_registry,'lookup',lambda *args:{'session_id':SID})
     monkeypatch.setattr(life,'role_for_caller',lambda *args:calls.append(args) or 'unknown')
     assert life.handle({'hook_event_name':'Stop','session_id':SID,'last_assistant_message':'hi'},{})=={}
     assert len(calls)==1
@@ -136,7 +136,7 @@ def test_stop_with_a_message_still_resolves_the_role(monkeypatch: pytest.MonkeyP
 
 def test_unregistered_codex_session_is_unknown_without_the_harness_scan(monkeypatch: pytest.MonkeyPatch) -> None:
     _capture_popen(monkeypatch)
-    monkeypatch.setattr(life.external_registry,'lookup',lambda *args:None)
+    monkeypatch.setattr(life.host_session_registry,'lookup',lambda *args:None)
     def forbidden(*args):raise AssertionError('harness scan must not run for a Codex session')
     monkeypatch.setattr(life,'role_for_caller',forbidden)
     assert life._codex_role({},SID)=='unknown'
@@ -144,7 +144,7 @@ def test_unregistered_codex_session_is_unknown_without_the_harness_scan(monkeypa
 
 
 def test_registered_codex_session_takes_the_full_role_rule_and_worker_marker_wins(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(life.external_registry,'lookup',lambda *args:{'session_id':SID,'role':'em'})
+    monkeypatch.setattr(life.host_session_registry,'lookup',lambda *args:{'session_id':SID,'role':'em'})
     monkeypatch.setattr(life,'role_for_caller',lambda *args:'em')
     assert life._codex_role({},SID)=='em'
     assert life._codex_role({'COORDINATOR_AGENT_WORKER':'1'},SID)=='worker'
@@ -152,7 +152,7 @@ def test_registered_codex_session_takes_the_full_role_rule_and_worker_marker_win
 
 def test_codex_role_reports_the_explicit_role_classify_reports(monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.session.agent_role import classify
-    monkeypatch.setattr(life.external_registry, 'lookup', lambda *args: None)
+    monkeypatch.setattr(life.host_session_registry, 'lookup', lambda *args: None)
     for role in ('reviewer', 'workflow-agent', 'worker'):
         env = {'COORDINATOR_AGENT_ROLE': role}
         assert life._codex_role(env, SID) == classify({'hook_event_name': 'SessionStart', 'session_id': SID}, env)
@@ -293,7 +293,7 @@ def test_refresh_one_failure_is_recorded(monkeypatch: pytest.MonkeyPatch) -> Non
 
 
 def test_registry_row_for_another_session_is_unknown_without_role_rule(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(life.external_registry, 'lookup', lambda *args: {'session_id': 'someone-else'})
+    monkeypatch.setattr(life.host_session_registry, 'lookup', lambda *args: {'session_id': 'someone-else'})
     def forbidden(*args): raise AssertionError('role rule must not run for a mismatched row')
     monkeypatch.setattr(life, 'role_for_caller', forbidden)
     assert life._codex_role({}, SID) == 'unknown'

@@ -20,7 +20,7 @@ import uuid
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
-from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, publish_host_fire, stamp_fire_ownership
+from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, publish_host_fire, read_host_fire, stamp_fire_ownership
 from coordinator_core.ops.workflow_fire.session_runs import OWNER_REFRESH_FAILED, OWNER_REFRESH_FILE, journal_phase_event
 from coordinator_core.ops.workflow_fire.wait import (
     DEFAULT_TIMEOUT_S, LANDED_VERIFY_INDETERMINATE, LANDED_VERIFY_INDETERMINATE_EXIT)
@@ -59,10 +59,20 @@ def _save_record(path: Path, record: dict) -> None:
 def _driver_checkpoint(path: Path, record: dict) -> Callable[[], None]:
     lock = threading.Lock()
 
-    def save() -> None:
+    def save(*, emitted_root: dict | None = None) -> None:
         # invariant: an older serialized snapshot cannot replace a newer receipt.
         with lock:
-            _save_record(path, record)
+            if emitted_root is None:
+                _save_record(path, record)
+                return
+            record['emitted_root'] = emitted_root
+            try:
+                _save_record(path, record)
+            except OSError:
+                record.pop('emitted_root', None)
+                raise
+            if record.get('emitted_root') != emitted_root:
+                raise ValueError('fire ended before the emitted root checkpoint')
 
     return save
 
@@ -213,7 +223,10 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
           timeout_s: int = DEFAULT_TIMEOUT_S, args: dict | None = None, run_id: str | None = None,
           caller_session_id: str | None = None, expected: str | None = None,
           private_engine: dict | None = None, refire: bool = False,
-          issued_deadline: object = None) -> dict:
+          issued_deadline: object = None, caller_host: str | None = None,
+          mcp_isolation: dict | None = None, land_mode: str | None = None,
+          custodian: str | None = None) -> dict:
+    import socket
     from dataclasses import asdict
     import math
     from coordinator_core.ops.workflow_fire.issued_deadline import (
@@ -230,6 +243,9 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         raise ValueError('workflow args must be an object')
     private_spec = validate_private_engine_config(private_engine, backend=backend)
     private_sha = _private_source_sha() if private_spec is not None else None
+    from coordinator_core.ops.workflow_fire import run_mcp_isolation
+
+    isolation_spec = run_mcp_isolation.validate(mcp_isolation)
     from coordinator_core.warm import sandboxed_spawn
 
     script = Path(script_path)
@@ -257,22 +273,25 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
     # The caller must still read the bytes; an unreadable sibling is never delegated.
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
     if expected is not None and expected != digest:
-        from coordinator_core.ops.dispatch_emit.op import FiredDriftError, guard_against_fired_drift
+        from coordinator_core.ops.dispatch_emit.op import guard_against_fired_drift
 
-        guard_against_fired_drift(script, expected)
-        raise FiredDriftError(f'{script} changed between emit and fire (sha256 {digest}; expected {expected})')
+        guard_against_fired_drift(script, expected, observed_sha256=digest)
+    claimer_host = caller_host or socket.gethostname()
     if forward_to_host:
         # The host rechecks authority and real containment.
         host_cwd = str(Path(cwd).absolute()) if cwd else cwd
         repo = host_cwd or str(script.parent)
         forward = {'script_path': str(script), 'cwd': host_cwd, 'backend': backend, 'executor': 'headless',
                    'expected': digest, 'run_id': run_id, 'args': args, 'caller_session_id': caller_session_id,
+                   'caller_host': claimer_host,
                    'notify_to': notify_to, 'concurrency_cap': concurrency_cap, 'timeout_s': timeout_s,
-                   'refire': refire or None}
+                   'refire': refire or None, 'land_mode': land_mode, 'custodian': custodian}
         if bound is not None:
             forward['issued_deadline'] = asdict(bound)
         if private_engine is not None:
             forward['private_engine'] = private_engine
+        if isolation_spec is not None:
+            forward['mcp_isolation'] = isolation_spec
         with bind_issued_deadline(bound):
             return sandboxed_spawn.forward_spawn_to_warm(
                 'workflow.fire',
@@ -301,6 +320,9 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
     record.update(backend=backend, executor='headless', timeout_s=timeout_s,
                   args=args or {}, run_id=run_id, caller_session_id=caller_session_id,
                   script_sha256=digest, artifact_dir=str(artifacts), journal_path=str(artifacts / 'journal.jsonl'))
+    if isolation_spec is not None:
+        record['mcp_isolation'] = isolation_spec
+    record.update({key: value for key, value in (('land_mode', land_mode), ('custodian', custodian)) if value})
     qualified = None
     if bound is not None:
         resolved_run = run_id or (script.name.removesuffix('.workflow.mjs') if script.name.endswith('.workflow.mjs') else None)
@@ -313,6 +335,12 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
             qualified_fire=asdict(qualified),
             terminal_witness_path=str(artifacts / 'terminal-witness.json'),
         )
+    intake_run = record.get('run_id') or run_id
+    if intake_run:
+        intake_error = fire.write_fire_intake(Path(repo), intake_run, identifier, script,
+                                              caller_session_id=caller_session_id, caller_host=claimer_host)
+        if intake_error:
+            record['intake_error'] = intake_error
     _publish_owned_fire(record, Path(repo), identifier, record.get('run_id'), caller_session_id)
     child = None
     try:
@@ -368,6 +396,7 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         # never overwrites a quickly completed child's terminal record.
         record.update(pid=child.pid, pid_birth=pid_birth, state='running', started_at=time.time(), log_path=str(log), command=command,
                       execution_started=None, driver_receipt_path=str(artifacts / 'process.json'))
+        _reserve_admission(record, admission, child.pid)
         fire._write_record(record_path, record)
         if bound is not None:
             bound.remaining_ns()
@@ -386,6 +415,7 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
                                   outcome_basis='headless driver exited without a terminal checkpoint',
                                   notify_owner_released=True, _annotation_version=fire._ANNOTATION_VERSION,
                                   startup_log_tail=fire._startup_log_tail(log))
+                    _release_admission(record)
                     record = fire._write_record(record_path, record)
                     _write_driver_receipt(record_path, record, child.pid, exit_code)
                     _refresh_owner_workflow(record)
@@ -405,8 +435,72 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         raise
 
 
-def _land(result, script: str, repo: Path, *, artifacts: Path | None = None, timeout: float = 180):
-    """Relay only the engine-authored terminal action, preserving its parameters."""
+class StagedStop(RuntimeError):
+    """A `staged_only` fire reached its land: nothing lands, and the message names the run's writes against the retained baseline."""
+
+
+class LandRefused(RuntimeError):
+    """The land was not sent: the run's token is absent or not admitted."""
+
+
+def _staged_report(repo: Path, run_id: object) -> str:
+    """Each path the run wrote with its blob prefix beside the retained baseline's (`HEAD`) prefix: one `git ls-tree` call."""
+    from coordinator_core.git.run import run_git
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+
+    prints = run_write_prints.read(Path(repo), run_id) if isinstance(run_id, str) else None
+    if not prints:
+        return 'no recorded writes'
+    paths = sorted(prints)
+    baseline: dict[str, str] = {}
+    for start in range(0, len(paths), 200):
+        listed = run_git(['ls-tree', '-z', 'HEAD', '--', *paths[start:start + 200]], cwd=str(repo))
+        for entry in (listed.stdout.split('\0') if listed.ok else ()):
+            meta, _, name = entry.partition('\t')
+            fields = meta.split()
+            if name and len(fields) == 3:
+                baseline[name] = fields[2]
+    return ', '.join(f"{path} {(prints[path] or 'deleted')[:8]} (baseline {baseline.get(path, 'absent')[:8]})" for path in paths)
+
+
+def _staged_diff_text(repo: Path, run_id: object, record: dict | None = None) -> str:
+    """Row- and field-level changes of the run's writes against the retained baseline (read-only); empty when none parse.
+    Each write's scope comes from the run's recorded source root and pin (`write_sources.json`, else the fire record's
+    `source_root`/`source_pin`), never from the destination path; with no record it reads `unknown`."""
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+    from coordinator_core.ops.workflow_fire import staged_baseline_diff
+
+    prints = run_write_prints.read(Path(repo), run_id) if isinstance(run_id, str) else None
+    if not prints:
+        return ''
+    try:
+        declared = {'root': record.get('source_root'), 'pin': record.get('source_pin')} if record and record.get('source_root') else None
+        sources = staged_baseline_diff.read_sources(Path(repo), str(run_id), sorted(prints), declared)
+        text = staged_baseline_diff.render(staged_baseline_diff.diff_writes(Path(repo), prints, sources))
+    except Exception as exc:  # noqa: BLE001 -- the blob-prefix line already stands for the owner
+        return f'\nrow/field diff unavailable: {type(exc).__name__}: {exc}'
+    return f'\nrow/field diff against the retained baseline (never landed or reconciled):\n{text}' if text else ''
+
+
+def _land_route(operation: str, params: dict, record: dict, script: str, repo: Path) -> tuple[str, dict]:
+    """The op and params a land reaches the wrapper with: a private-engine fire's wrapper accepts only `dispatch.land_run`,
+    so the action is sent there with the run's token (escrowed when the action carries none) or refused naming the run."""
+    if not record.get('private_engine'):
+        return operation, params
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    run_id = params.get('run_id') or record.get('run_id')
+    token = params.get('run_token') or (run_token.escrowed(Path(repo), run_id) if isinstance(run_id, str) else None)
+    if not (isinstance(run_id, str) and isinstance(token, str) and run_token.admits(Path(repo), run_id, token, script)):
+        raise LandRefused(f'run {run_id}: no admitted run token for dispatch.land_run; the land was not sent')
+    return 'dispatch.land_run', {**params, 'run_id': run_id, 'run_token': token}
+
+
+def _land(result, script: str, repo: Path, *, artifacts: Path | None = None, timeout: float = 180, record: dict | None = None) -> object:
+    """Relay only the engine-authored terminal action, preserving its parameters.
+
+    With the fire `record`: a `staged_only` fire raises `StagedStop` instead of landing, and a private-engine fire's
+    action reaches the wrapper as `dispatch.land_run` carrying its run token."""
     if not isinstance(result, dict):
         return None
     action = result.get('next_action')
@@ -420,7 +514,15 @@ def _land(result, script: str, repo: Path, *, artifacts: Path | None = None, tim
         raise ValueError('terminal next_action.params must be an object')
     if artifacts is None:
         raise ValueError('terminal action requires a durable artifact directory')
-    return _invoke_source(operation, {**params, 'script_path': script}, str(repo), artifacts, timeout)
+    params = {**params, 'script_path': script}
+    if record:
+        if record.get('land_mode') == 'staged_only':
+            raise StagedStop(
+                f"staged: no live custodian for run {params.get('run_id') or record.get('run_id')}; nothing landed or published; "
+                f"writes against the retained baseline for owner disposition: {_staged_report(repo, params.get('run_id') or record.get('run_id'))}"
+                f"{_staged_diff_text(repo, params.get('run_id') or record.get('run_id'), record)}")
+        operation, params = _land_route(operation, params, record, script, repo)
+    return _invoke_source(operation, params, str(repo), artifacts, timeout)
 
 
 def _notify(record_path: Path, record: dict) -> dict:
@@ -452,13 +554,15 @@ def _observed_stage_actor(facts, record, request_id):
     return validate_actor(actor, actor.session_id, record['repo_root'])
 
 
-def _prepare_private_commit(private, event, script, record):
+def _prepare_private_commit(private, event, script, record) -> str | None:
     """Bind the emitter's existing commit-agent stage, never add another commit leg."""
     from coordinator_core.ops.workflow_fire import finalizer
     from coordinator_core.ops.dispatch_emit.terminal_commit_params_channel import prompt_params
     options = event.get('options', {})
     if options.get('phase') != 'commit':
         return None
+    if record.get('land_mode') == 'staged_only':
+        raise finalizer.FinalizerRefused('staged: no live custodian for this run; the commit stage never lands or publishes')
     if (options.get('label') != 'commit'
             or options.get('agentType') != 'coordinator:git-commit-agent'):
         raise finalizer.FinalizerRefused('private halted/alternate commit stage is not supported')
@@ -536,11 +640,20 @@ def _warm_reply(op: str, params: dict, repo: str, artifacts: Path, timeout: floa
             note['token'] = skew.compute_client_token(root)
         except skew.UnstampedEngineRootError:
             return settle('cold', 'unstamped_root')
-        reply = client.try_warm_dispatch_no_spawn(
-            {'jsonrpc': '2.0', 'id': 1, 'method': op, 'params': params, '_origin_worktree': repo},
-            read_deadline_secs=timeout,
-        )
+        message = {'jsonrpc': '2.0', 'id': 1, 'method': op, 'params': params, '_origin_worktree': repo}
+        reply = client.try_warm_dispatch_no_spawn(message, read_deadline_secs=timeout)
         missed = client.spawn_wanted()
+        if reply is None and missed:
+            wait = OWNER_REDIAL_WAIT_S if timeout is None else min(OWNER_REDIAL_WAIT_S, timeout)
+            from coordinator_core.ops.workflow_fire.issued_deadline import current_issued_deadline
+
+            bound = current_issued_deadline()
+            if bound is not None:
+                wait = min(wait, bound.remaining_s())
+            if wait > 0:
+                time.sleep(wait)
+                reply = client.try_warm_dispatch_no_spawn(message, read_deadline_secs=timeout)
+                missed = client.spawn_wanted()
     except Exception as exc:
         return settle('cold', f'warm_preamble_error: {type(exc).__name__}: {exc}')
     if reply is not None:
@@ -658,6 +771,62 @@ def _emitted_host_root(result: dict, record: dict) -> dict:
             'caller_session_id': caller}
 
 
+def _direct_start_receipt(repo: Path, path: Path, record: dict) -> dict:
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.minted_run import RUN_DIR_ROOT
+    from coordinator_core.hooks.submit_engine_ask import (
+        _DIRECT_START_JS, _chain_follow_values, _stage_loop_values,
+    )
+
+    run_id = record.get('run_id')
+    launcher = Path(record['script_path']).resolve(strict=True)
+    if not (isinstance(run_id, str) and safe_id(run_id)
+            and re.fullmatch(r'defer-[0-9a-f]{12}\.workflow\.mjs', launcher.name)
+            and launcher.parent == (repo / RUN_DIR_ROOT).resolve()):
+        raise ValueError('no unstarted host-emitted root')
+    rel = f'{RUN_DIR_ROOT}/{run_id}.workflow.mjs'
+    if path != (repo / rel).resolve():
+        raise ValueError('emitted root path binding mismatch')
+    token = run_token.escrowed(repo, run_id)
+    values = {
+        '__REPO_ROOT__': json.dumps(repo.as_posix()),
+        '__RUN_ID__': json.dumps(run_id),
+        '__RUN_PATH__': json.dumps(rel),
+        **_stage_loop_values({'repoRoot': repo.as_posix(), 'runToken': token}),
+        **_chain_follow_values(),
+    }
+    source = re.sub('|'.join(values), lambda match: values[match[0]], _DIRECT_START_JS).encode('utf-8')
+    if record['script_sha256'] != hashlib.sha256(source).hexdigest() or launcher.read_bytes() != source:
+        raise ValueError('direct-start launcher binding mismatch')
+    receipt = json.loads(path.with_name(path.name + '.emitted.json').read_text(encoding='utf-8'))
+    return {'path': str(path), 'run_id': run_id, 'sha256': receipt['sha256']}
+
+
+def _start_host_root(record: dict, emitted_root: dict | None, script_path: str, checkpoint: Callable) -> dict:
+    if record.get('emitted_root'):
+        raise ValueError('no unstarted host-emitted root')
+    repo = Path(record['repo_root']).resolve()
+    path = (repo / script_path).resolve(strict=True)
+    path.relative_to(repo)
+    if emitted_root is None:
+        result = _direct_start_receipt(repo, path, record)
+    else:
+        if str(path) != emitted_root['script_path']:
+            raise ValueError('emitted root path binding mismatch')
+        result = {'path': str(path), 'run_id': emitted_root['run_id'], 'sha256': emitted_root['script_sha256']}
+    root = _emitted_host_root(result, record)
+    source = path.read_bytes()
+    if hashlib.sha256(source).hexdigest() != root['script_sha256']:
+        raise ValueError('emitted root changed before host start')
+    reply = {**root, 'source': source.decode('utf-8'), 'args': {'repoRoot': record['repo_root']}}
+    checkpoint(emitted_root=root)
+    publish_host_fire(repo, root, record['fire_id'])
+    pointer = read_host_fire(repo, path) or {}
+    if pointer.get('fire_id') != record['fire_id'] or pointer.get('script_sha256') != root['script_sha256']:
+        raise OSError('could not publish the accepted host root')
+    return reply
+
+
 _GATE_ARTIFACTS = ("request", "response", "warm_route")
 
 
@@ -676,7 +845,8 @@ _HOST_GATE_HANDOVER_WAIT_FALLBACK_S = 5.0
 _HOST_GATE_HANDOVER_WAIT_CAP_S = 30.0
 
 
-def _host_gate(params: dict, record: dict, artifacts: Path, timeout: float) -> tuple[dict, str]:
+def _host_gate(params: dict, record: dict, artifacts: Path, timeout: float,
+               digest_sink: list | None = None) -> tuple[dict, str]:
     if (not record.get("run_id") or params.get("run_id") != record["run_id"]
             or params.get("require_live_token") is not True):
         raise ValueError("host gate run binding requires the current live run")
@@ -727,7 +897,10 @@ def _host_gate(params: dict, record: dict, artifacts: Path, timeout: float) -> t
     path = artifacts / "consumed.json"
     _save(path, receipt)
     # Digest the bytes on disk: text-mode writes translate newlines on Windows, so a re-encoded dump differs.
-    return result, hashlib.sha256(path.read_bytes()).hexdigest()
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    if digest_sink is not None:
+        digest_sink.append(digest)
+    return result, digest
 
 
 def _staged_worker_binding(result, owner):
@@ -922,38 +1095,51 @@ def _verify_staged_or_retired_commit(event, repo, staged_contract, root, refused
         finalizer.verify_durable_scope(Path(repo), staged_contract, root)
 
 
-def verify_halt_contract(event, repo, root, staged_binding, staged_contract, refused_product, parent_binding):
-    """Return a stable refusal for a staged halt, using only protected bindings and bounded reads."""
+def verify_halt_contract(event, repo, root, staged_binding, staged_contract, refused_product, parent_binding) -> tuple[str | None, dict | None]:
+    """Return (stable refusal code or None, detail) for a staged halt, using only protected bindings and bounded reads.
+
+    A scope-pin mismatch is a drift flag, never a refusal: the checks that follow
+    still run, and a halt that passes them returns (None, drift) with drift =
+    {'check': 'verify_contract'|'verify_durable_scope', 'cause': '<ExcType>: <message>'}.
+    detail is None on every refusal and on a clean pass.
+    """
     from coordinator_core.ops.dispatch_emit import run_token
     from coordinator_core.ops.workflow_fire import finalizer
+
+    drift: dict | None = None
+
+    def note_drift(check: str, exc: BaseException) -> None:
+        nonlocal drift
+        if drift is None:
+            drift = {'check': check, 'cause': f'{type(exc).__name__}: {exc}'[:300]}
 
     repo = Path(repo)
     binding = event.get('binding')
     if not _is_staged_commit_binding(binding, staged_binding, parent_binding):
-        return 'halt-staged-binding'
+        return 'halt-staged-binding', None
     retired = False
     try:
         finalizer.verify_contract(repo, staged_contract, allow_retired=True)
     except finalizer.StagedLeafMissing:
         retired = True
-    except (finalizer.FinalizerRefused, OSError, ValueError, KeyError, TypeError):
-        return 'halt-scope-pin'
+    except (finalizer.FinalizerRefused, OSError, ValueError, KeyError, TypeError) as exc:
+        note_drift('verify_contract', exc)
 
     if retired and not _is_staged_commit_binding(binding, staged_binding):
-        return 'halt-staged-binding'
+        return 'halt-staged-binding', None
     if not retired and not root:
-        return None
+        return None, drift
     if not root or not root.get('script_path') or not root.get('script_sha256') or not root.get('run_id'):
-        return 'halt-root-pin'
+        return 'halt-root-pin', None
     if retired:
         params = _landing_params(event, repo, root, 'halted')
         if params is None or refused_product is None:
-            return 'halt-product-binding'
+            return 'halt-product-binding', None
         product_binding, product_digest, started, ended = refused_product
         token = params['run_token']
         if (binding != product_binding or run_token._digest(token) != product_digest
                 or not run_token._well_formed(root['run_id'], token, root['script_path'])):
-            return 'halt-product-binding'
+            return 'halt-product-binding', None
         for kind in ({}, {'claimed': True}):
             claim = run_token._read_rec(repo, root['run_id'], **kind)
             if run_token._matches(claim, root['run_id'], token, root['script_path'], repo):
@@ -961,14 +1147,14 @@ def verify_halt_contract(event, repo, root, staged_binding, staged_contract, ref
                 if type(claimed_at) in (int, float) and started <= claimed_at <= ended:
                     break
         else:
-            return 'halt-product-binding'
+            return 'halt-product-binding', None
     try:
         finalizer.verify_durable_scope(repo, staged_contract, root)
     except finalizer.RootPinRefused:
-        return 'halt-root-pin'
-    except (finalizer.FinalizerRefused, OSError, ValueError, KeyError, TypeError):
-        return 'halt-scope-pin'
-    return None
+        return 'halt-root-pin', None
+    except (finalizer.FinalizerRefused, OSError, ValueError, KeyError, TypeError) as exc:
+        note_drift('verify_durable_scope', exc)
+    return None, drift
 
 
 def _read_host_gate_receipt(path: Path, record: dict, digest: str | None) -> dict:
@@ -1049,11 +1235,20 @@ def _check_run_base(root: Path, run_dir: Path, run_id: str, manifest: dict, base
     Invariant: manifest `head_sha` is HEAD at the (re)stage write, so a resumed run, or a sibling's halt
     commit landing before the restage, moves it off the run's base. The pinned bases are the write-once
     `run-base` file and the halted record's `run_base_sha`; a sibling commit must never refuse the leg."""
-    from coordinator_core.ops.dispatch_emit import ask_fanout_contract
+    from coordinator_core.ops.dispatch_emit import ask_contract, ask_fanout_contract, halted_run
 
     pinned = ask_fanout_contract.pinned_run_base(root, run_id, manifest)
-    if pinned and base != pinned:
-        raise RunBaseMismatch(base, [pinned])
+    if not pinned or base == pinned:
+        return
+    accepted = [pinned]
+    try:
+        halted = halted_run.halted_run_base(ask_contract.record_dir(root, run_id))
+    except ValueError:
+        halted = None
+    if halted and halted not in accepted:
+        accepted.append(halted)
+    if base not in accepted:
+        raise RunBaseMismatch(base, accepted)
 
 
 def _record_measured_rev(manifest: dict, root: Path, run_id: str, artifacts: Path, timeout: float) -> tuple[str | None, str | None]:
@@ -1299,6 +1494,16 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
     inventories = reply.get("inventories")
     if not isinstance(inventories, list):
         inventories = [reply if reply.get("error") else {"error": "review.reverify returned no inventories"}]
+    from coordinator_core.ops.review_reverify import prefix_belongs_to_run
+
+    for inventory in inventories:
+        owner = inventory.get("run_key")
+        prefix = inventory.get("slice_prefix")
+        if (isinstance(owner, str) and owner and owner != run_key) or (
+                isinstance(prefix, str) and not prefix_belongs_to_run(prefix, run_key, params["base"])):
+            raise ValueError(
+                f"review inventory for run {owner or prefix!r} (slice {prefix!r}) refused: "
+                f"this leg is keyed to run {run_key!r}")
     errors = [inventory["error"] for inventory in inventories if inventory.get("error")]
     edited = list(dict.fromkeys(
         path for inventory in inventories for key in ("edited", "created") for path in inventory.get(key, [])
@@ -1415,6 +1620,18 @@ def _landed_verify_indeterminate(result, landing) -> str | None:
     return None
 
 
+def _landed_with_only_em_owed(value: dict) -> bool:
+    """True when the digest's commit landed and every incomplete row is EM-owed: the refire it names is the EM's
+    owed step, not a failed run (gipsy fifa-38 c2f13c3d: 18/18, committed a9dfd715, marked failed)."""
+    commit = value.get('commit')
+    if not (isinstance(commit, dict) and commit.get('committed') and commit.get('sha')):
+        return False
+    owed = {o.get('id') for o in value.get('owed') or () if isinstance(o, dict)}
+    incomplete = set(value.get('incomplete') or ())
+    blocked = value.get('blocked') or ()
+    return bool(owed) and incomplete <= owed and not blocked and not value.get('withheld')
+
+
 def _result_failure(value, *, landing: bool = False) -> str | None:
     """Recognize engine failure envelopes, rather than grep arbitrary task data.
 
@@ -1432,7 +1649,8 @@ def _result_failure(value, *, landing: bool = False) -> str | None:
         return 'engine wake digest halted: ' + str(reason)
     action = value.get('next_action')
     if value.get('run_id') and isinstance(action, dict) and action.get('kind') in ('refire', 'revise_and_refire'):
-        return 'engine wake digest requires ' + action['kind']
+        if not _landed_with_only_em_owed(value):
+            return 'engine wake digest requires ' + action['kind']
     status = value.get('status')
     if status in ('emit_refused', 'failed', 'halted', 'blocked', 'refused', 'error',
                   'stage_pending', 'minted', 'sized', 'planned', 'not_committed', 'not_started'):
@@ -1560,11 +1778,16 @@ def _write_owner_refresh(record: dict, evidence: dict | None) -> None:
         return
 
 
-def _refresh_owner_workflow(record: dict) -> dict | None:
+OWNER_REDIAL_WAIT_S = 2.0
+
+
+def _refresh_owner_workflow(record: dict, remaining_s: float | None = None) -> dict | None:
     """Wake the bound Codex owner's status through the warm op; never spawns a proxy, never raises.
 
     Returns None when the wake was skipped (not a Codex owner, or a stale binding), else `{'state': 'ok'}` or
     the failed-refresh evidence (`state` is `refresh_failed`) when the warm op returned False, timed out or raised.
+    A False first dial waits up to `OWNER_REDIAL_WAIT_S` (capped by `remaining_s`, the fire's remaining work
+    time when known) for the client-respawned warm server, then dials once more; the wait is never a spawn.
     A failed refresh also leaves the marker `owner-refresh.json` beside the journal, which the owner's run slot
     renders as the stage; the next attempt clears it first so a successful refresh never publishes the stale mark.
 
@@ -1574,7 +1797,7 @@ def _refresh_owner_workflow(record: dict) -> dict | None:
     try:
         from coordinator_core.codex_status import WORKFLOW_PROGRESS
         from coordinator_core.host_hooks.codex_lifecycle import refresh_status_warm
-        from coordinator_core.session.external_registry import lookup
+        from coordinator_core.session.host_session_registry import lookup
         from coordinator_core.tui_status.session_status import SessionStatusStore
 
         sid, root = record["caller_session_id"], record["repo_root"]
@@ -1601,7 +1824,13 @@ def _refresh_owner_workflow(record: dict) -> dict | None:
     _write_owner_refresh(record, None)
     reason = None
     try:
-        if not refresh_status_warm(payload, WORKFLOW_PROGRESS):
+        acknowledged = refresh_status_warm(payload, WORKFLOW_PROGRESS)
+        if not acknowledged:
+            wait = OWNER_REDIAL_WAIT_S if remaining_s is None else min(OWNER_REDIAL_WAIT_S, remaining_s)
+            if wait > 0:
+                time.sleep(wait)
+                acknowledged = refresh_status_warm(payload, WORKFLOW_PROGRESS)
+        if not acknowledged:
             reason = 'warm refresh returned False (refused, overflowed or timed out)'
     except Exception as exc:  # noqa: BLE001 -- a status wake never fails a fire
         reason = f'warm refresh raised {type(exc).__name__}'
@@ -1623,6 +1852,33 @@ def _refresh_owner_terminal(record_path: Path, record: dict) -> None:
             return
 
 
+def _reserve_admission(record: dict, admission: object, pid: int) -> None:
+    """Register the spawn's headroom under the worker pid and keep (key, pid) on the fire record; never raises."""
+    key = getattr(admission, 'key', None)
+    if not key:
+        return
+    try:
+        from coordinator_core.bash_guards._heavy_command_class import register_spawn
+
+        register_spawn(key, float(getattr(admission, 'peak_gib', 0.5)), pid)
+        record.update(admission_key=key, admission_pid=pid)
+    except Exception:  # noqa: BLE001 -- a reservation write never fails the fire
+        return
+
+
+def _release_admission(record: dict) -> None:
+    """Free the reservation `_reserve_admission` recorded; idempotent and never raises, so a terminal write always lands."""
+    key, pid = record.get('admission_key'), record.get('admission_pid')
+    if not key or not isinstance(pid, int):
+        return
+    try:
+        from coordinator_core.bash_guards._heavy_command_class import release_spawn
+
+        release_spawn(key, pid)
+    except Exception:  # noqa: BLE001
+        return
+
+
 def _preflight_failed(record_path: Path, record: dict, exc: Exception, *,
                       driver_exit: tuple[int, int] | None = None) -> dict:
     """Release a failed reservation and retain the error before a driver starts."""
@@ -1631,6 +1887,7 @@ def _preflight_failed(record_path: Path, record: dict, exc: Exception, *,
                   status_checked_at=time.time(), _annotation_version=fire._ANNOTATION_VERSION,
                   outcome_basis='headless preflight failed before execution')
     record['notify_owner_released'] = True
+    _release_admission(record)
     _save_record(record_path, record)
     if driver_exit is not None:
         _write_driver_receipt(record_path, record, *driver_exit)
@@ -1784,6 +2041,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
             record['private_engine_ready'] = private.start(timeout_s=min(10, remaining))
             checkpoint()
             journal({'type': 'private-engine-ready', 'binding': record['private_engine_ready']})
+        if record.get('mcp_isolation') is not None:
+            journal({'type': 'mcp-isolation', 'url': record['mcp_isolation']['example_retrieval_repo_url']})
         if bound is not None:
             bound.remaining_ns()
         private_flag = ['--private-cli'] if private is not None else []
@@ -1791,7 +2050,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
         args_path = artifacts / 'args.json'
         args_path.write_text(json.dumps(record.get('args', {})), encoding='utf-8')
         with (artifacts / 'runtime.stderr').open('w', encoding='utf-8') as stderr:
-            process = subprocess.Popen([shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')), str(script), str(args_path), *private_flag],
+            process = subprocess.Popen([shutil.which('node'), str(Path(__file__).with_name('runtime.mjs')), str(script), str(args_path),
+                                        '--expected-sha', record['script_sha256'], *private_flag],
                                        cwd=record['repo_root'], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                        stderr=stderr, text=True, encoding='utf-8', **kwargs)
             timer_budget = _remaining_work() if bound is not None else max(.1, deadline - time.monotonic())
@@ -1799,8 +2059,12 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
             timer.daemon = True
             timer.start()
             gate_lock = threading.Lock()
+            root_lock = threading.Lock()
             gate_started = False
             gate_receipt: tuple[Path, str] | None = None
+            gate_pending: Path | None = None
+            gate_cause: str | None = None
+            gate_done = threading.Event()
             emitted_root = None
             sizing_actor = None
             staged_binding = None
@@ -1817,7 +2081,7 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                     _respond_inner(event)
 
             def _respond_inner(event) -> None:
-                nonlocal gate_started, gate_receipt, emitted_root, staged_binding, staged_contract, observed_landing, sizing_actor
+                nonlocal gate_started, gate_receipt, gate_pending, gate_cause, emitted_root, staged_binding, staged_contract, observed_landing, sizing_actor
                 nonlocal refused_product
                 reply = {'id': event['id']}
                 halt_outcome = None
@@ -1838,42 +2102,51 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                         owner = {**record, **record.get('emitted_root', {})}
                         if event['op'] == 'workflow.host_start':
                             check_binding(event, record)
-                            if emitted_root is None or record.get('emitted_root'):
-                                raise ValueError('no unstarted host-emitted root')
-                            path = (Path(record['repo_root']) / event['params']['script_path']).resolve(strict=True)
-                            if str(path) != emitted_root['script_path']:
-                                raise ValueError('emitted root path binding mismatch')
-                            source = path.read_bytes()
-                            if hashlib.sha256(source).hexdigest() != emitted_root['script_sha256']:
-                                raise ValueError('emitted root changed before host start')
-                            _emitted_host_root({'path': str(path), 'run_id': emitted_root['run_id'],
-                                                'sha256': emitted_root['script_sha256']}, record)
-                            record['emitted_root'] = emitted_root
-                            checkpoint()
-                            publish_host_fire(Path(record['repo_root']), emitted_root, record['fire_id'])
-                            reply['result'] = {**emitted_root, 'source': source.decode('utf-8'),
-                                               'args': {'repoRoot': record['repo_root']}}
+                            with root_lock:
+                                reply['result'] = _start_host_root(record, emitted_root,
+                                                                   event['params']['script_path'], checkpoint)
                         elif event['op'] == 'gate.host_run':
                             check_binding(event, owner)
                             with gate_lock:
                                 if gate_started:
                                     raise ValueError('host gate already started for this fire')
                                 gate_started = True
-                            result, digest = _host_gate(event['params'], owner, operation_dir, remaining)
-                            with gate_lock:
-                                stage = result.get('stage_reply')
-                                if isinstance(stage, dict) and 'twin_sha256' in stage:
-                                    staged_binding, staged_contract = _capture_staged_contract(stage, owner)
-                                else:
-                                    staged_binding = None
-                                gate_receipt = operation_dir / "consumed.json", digest
+                                gate_pending = operation_dir
+                            digest_sink: list = []
+                            try:
+                                result, digest = _host_gate(event['params'], owner, operation_dir, remaining, digest_sink)
+                                with gate_lock:
+                                    stage = result.get('stage_reply')
+                                    if isinstance(stage, dict) and 'twin_sha256' in stage:
+                                        staged_binding, staged_contract = _capture_staged_contract(stage, owner)
+                                    else:
+                                        staged_binding = None
+                                    gate_receipt = operation_dir / "consumed.json", digest
+                            except BaseException as exc:
+                                with gate_lock:
+                                    gate_cause = f'{type(exc).__name__}: {exc}'
+                                    if digest_sink:
+                                        gate_receipt = operation_dir / "consumed.json", digest_sink[0]
+                                raise
+                            finally:
+                                gate_done.set()
                             reply['result'] = result
                         elif event['op'] == 'gate.host_receipt':
                             check_binding(event, owner)
                             with gate_lock:
-                                if gate_receipt is None:
-                                    raise ValueError('host gate receipt missing')
-                                path, digest = gate_receipt
+                                pending = gate_pending
+                                recorded = gate_receipt
+                            if recorded is None and pending is not None:
+                                gate_done.wait(max(0.0, remaining))
+                                with gate_lock:
+                                    recorded, cause = gate_receipt, gate_cause
+                                if recorded is None:
+                                    raise ValueError(
+                                        f'host gate outcome indeterminate: {cause or "gate.host_run still running"}; '
+                                        'reconcile through the fire\'s run outcome, never refire gate.host_run')
+                            if recorded is None:
+                                raise ValueError('host gate receipt missing')
+                            path, digest = recorded
                             reply['result'] = _read_host_gate_receipt(path, owner, digest)
                         elif event['op'] == 'workflow.staged_late_rows':
                             params = event['params']
@@ -1896,6 +2169,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                         elif event['op'] == 'dispatch.host_land_run':
                             if private is not None or 'COORDINATOR_CODEX_WORKER_POLICY_FILE' in os.environ:
                                 raise ValueError('dispatch.host_land_run requires unrestricted host execution')
+                            if record.get('land_mode') == 'staged_only':
+                                raise ValueError('staged: no live custodian for this run; dispatch.host_land_run never lands it')
                             params = event['params']
                             if not isinstance(params, dict):
                                 raise ValueError('dispatch.host_land_run requires object params')
@@ -1952,7 +2227,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                 result = reply['result']
                                 if isinstance(result, dict) and result.get('path') and result.get('sha256'):
                                     _await_emitted_script(result, Path(record['repo_root']), deadline)
-                                    emitted_root = _emitted_host_root(result, record)
+                                    with root_lock:
+                                        emitted_root = _emitted_host_root(result, record)
                                     reply['result'] = {**result, 'fire_args': {
                                         k: v for k, v in result.get('fire_args', {}).items() if k != 'runToken'}}
                             elif event['op'] == 'dispatch.ask_stage' and event.get('binding', {}).get('depth') == 0:
@@ -1978,11 +2254,14 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                 halt_outcome = {'fire_id': record['fire_id'], 'run_id': root.get('run_id') or record.get('run_id'),
                                                 'request_id': request_id, 'committed': False,
                                                 'refused': 'halt-contract-unavailable'}
-                                refused = verify_halt_contract(event, record['repo_root'], root, staged_binding,
-                                                               staged_contract, refused_product, parent)
+                                refused, halt_drift = verify_halt_contract(
+                                    event, record['repo_root'], root, staged_binding,
+                                    staged_contract, refused_product, parent)
                                 if refused:
                                     halt_outcome['refused'] = refused
                                     raise finalizer.FinalizerRefused(refused)
+                                if halt_drift:
+                                    halt_outcome['scope_drift'] = halt_drift
                                 # The runner writes its child params from the prompt, using the
                                 # durable script even when the runtime's origin is the retired twin.
                                 halt_params = _landing_params(event, record['repo_root'], root or record, 'halted')
@@ -2081,7 +2360,9 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                             request_id=request_id, fire_id=record['fire_id'],
                             **({'run_id': record['run_id']} if record.get('run_id') else {}),
                             **({'usage_owner_session_id': record['usage_owner_session_id']}
-                               if record.get('usage_owner_session_id') else {}), **extra)
+                               if record.get('usage_owner_session_id') else {}),
+                            **({'mcp_isolation': record['mcp_isolation']}
+                               if record.get('mcp_isolation') else {}), **extra)
                             leg_end = time.time()
                             if print_tailer is not None:
                                 print_tailer.stop()
@@ -2170,7 +2451,7 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                     refreshing = False
                                     return
                                 observed = last_phase
-                            _refresh_owner_workflow(record)
+                            _refresh_owner_workflow(record, max(0.0, _remaining_work()))
 
                     if refreshing:
                         status.submit(refresh_phases)
@@ -2196,6 +2477,11 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                             elif event['type'] == 'error':
                                 error = event.get('error', 'runtime failed')
                         code = process.wait()
+                        record.update(runtime_exit_code=code, runtime_stderr_path=str(artifacts / 'runtime.stderr'))
+                        try:
+                            checkpoint()
+                        except OSError:
+                            pass
                     finally:
                         # A timeout or malformed runtime event must not drain the
                         # entire queued fan-out after the workflow has already died.
@@ -2249,7 +2535,7 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                 if remaining <= 0:
                     raise TimeoutError('workflow deadline expired before terminal action')
                 landing = _land(result, str(script), Path(record['repo_root']),
-                    artifacts=artifacts / 'terminal', timeout=remaining)
+                    artifacts=artifacts / 'terminal', timeout=remaining, record=record)
             else:
                 landing = terminal_runner(result, str(script), Path(record['repo_root']))
         if bound is not None:
@@ -2272,6 +2558,16 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
             record['error'] = cancelled[0]
         else:
             _halt_failed_fire(record, result, record['error'], driven_runs)
+    except BaseException as exc:
+        record.update(exit_code=1, outcome='failed', error=f'owner exited: {type(exc).__name__}',
+                      outcome_basis='headless owner exited before a terminal record')
+        if not cancelled:
+            _halt_failed_fire(record, result, record['error'], driven_runs)
+        try:
+            checkpoint()
+        except Exception:  # noqa: BLE001 -- the halt marker is already written; the exit must still propagate
+            pass
+        raise
     finally:
         if timer:
             timer.cancel()
@@ -2291,6 +2587,7 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
     record.update(state='exited', ended_at=time.time(), status_checked_at=time.time(),
                   _annotation_version=fire._ANNOTATION_VERSION)
     record['notify_owner_released'] = True
+    _release_admission(record)
     checkpoint()
     _write_driver_receipt(record_path, record, os.getpid(), record['exit_code'])
     journal({'type': 'completed', 'exit_code': record['exit_code']})

@@ -317,10 +317,21 @@ def em_run_acceptance_half(raw: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def verification_sole_act(raw: Dict[str, Any]) -> bool:
+    """True for a `change_kind: verification` row declaring `writes: []` (no `writes_under`,
+    `appends` or code deliverable) whose body names a command in a code span: it only runs checks."""
+    if raw.get("change_kind") != "verification" or raw.get("writes") != []:
+        return False
+    if raw.get("writes_under") or raw.get("appends") or code_deliverable(raw):
+        return False
+    body = raw.get("body")
+    return isinstance(body, str) and any(span.strip() for span in _code_spans(body))
+
+
 def row_is_em_performed(raw: Dict[str, Any]) -> bool:
     """True for a declared `performer: em` or `em_run: true` row, an `agent_type` in
-    `EM_OWNED_AGENT_TYPES`, a ruling-ask row, one whose only act is agent-forbidden, or one blocked on
-    a capability only the EM session has.
+    `EM_OWNED_AGENT_TYPES`, a ruling-ask row, one whose only act is agent-forbidden, a writes-empty
+    verification row (`verification_sole_act`), or one blocked on a capability only the EM session has.
 
     INVARIANT: the declared-field legs (performer, em_run, agent_type) yield False for a
     `code_deliverable` row (code routes to an executor) and for a row naming a non-claude `family`
@@ -336,5 +347,6 @@ def row_is_em_performed(raw: Dict[str, Any]) -> bool:
         declared
         or ruling_ask_act(raw)
         or forbidden_sole_act(raw) is not None
+        or verification_sole_act(raw)
         or em_only_capability(raw) is not None
     )

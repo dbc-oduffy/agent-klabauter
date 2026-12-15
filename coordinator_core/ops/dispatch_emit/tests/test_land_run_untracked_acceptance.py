@@ -105,3 +105,28 @@ def test_a_mixed_plan_untracks_only_the_asking_rows_paths(repo):  # noqa: F811
     )
 
     assert land_run._untracked_chunk_paths(repo, request) == ["a.py"]
+
+
+def test_an_unreadable_plan_spine_refuses_the_landing_as_untracked_plan_unreadable(repo, monkeypatch):  # noqa: F811
+    _track_a(repo)
+    _plan(repo, "untracked: gone")
+    monkeypatch.setattr(land_run, "_untracked_chunk_paths", lambda *a, **k: None)
+
+    out = _call(repo)
+
+    assert out.get("refused") == "untracked-plan-unreadable" and not out.get("committed"), out
+
+
+def test_an_open_merge_refuses_an_untrack_request_as_untracked_in_merge_landing(repo, monkeypatch):  # noqa: F811
+    from coordinator_core.ops.dispatch_emit import merge_landing
+
+    _track_a(repo)
+    _plan(repo, "untracked: git ls-files a.py prints nothing")
+    monkeypatch.setattr(
+        merge_landing, "landing_plan",
+        lambda *a, **k: {"paths": ["a.py"], "deleted": [], "artifacts": {}},
+    )
+
+    out = _call(repo)
+
+    assert out.get("refused") == "untracked-in-merge-landing" and not out.get("committed"), out

@@ -215,6 +215,27 @@ def test_a_peer_touch_after_the_leg_passes_and_an_own_content_change_fails(tmp_p
     assert _stale_ids(rl.judge(ledger, verdict, repo_root=tmp_path, plan_text=PLAN)) == ["R1"]
 
 
+def test_an_identical_bytes_rewrite_after_a_stamped_leg_passes_and_a_content_change_fails(tmp_path):
+    from coordinator_core.ops.dispatch_emit.ledger_test_freshness import stamp_green_leg
+
+    _touch(tmp_path, "a.py")
+    leg = stamp_green_leg({"status_after": "pass", "tests_run": 3}, tmp_path, ["a.py"])
+    leg[TESTS_RAN_AT_KEY] = LEG.isoformat()
+    run_dir = tmp_path / RECORD_DIR_ROOT / RUN
+    run_dir.mkdir(parents=True)
+    (run_dir / "test-leg.json").write_text(json.dumps(leg), encoding="utf-8")
+    os.utime(run_dir / "test-leg.json", (LEG.timestamp(), LEG.timestamp()))
+    ledger = rl.Ledger(_ledger("R1").items, False, run_id=RUN)
+    verdict = {"items": [_met("R1", None)]}
+    (tmp_path / "a.py").write_bytes((tmp_path / "a.py").read_bytes())
+    os.utime(tmp_path / "a.py", ((LEG + timedelta(hours=1)).timestamp(),) * 2)
+    out = rl.judge(ledger, verdict, repo_root=tmp_path, plan_text=PLAN)
+    assert out["pass"] is True and _stale_ids(out) == []
+    (tmp_path / "a.py").write_text("changed\n", encoding="utf-8")
+    os.utime(tmp_path / "a.py", ((LEG + timedelta(hours=1)).timestamp(),) * 2)
+    assert _stale_ids(rl.judge(ledger, verdict, repo_root=tmp_path, plan_text=PLAN)) == ["R1"]
+
+
 def test_without_a_run_the_absent_stamp_is_still_refused(tmp_path):
     _touch(tmp_path, "a.py")
     _leg(tmp_path, RUN, LEG)

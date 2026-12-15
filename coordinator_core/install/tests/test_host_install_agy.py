@@ -263,10 +263,24 @@ def _staged(tmp_path: Path, body: str = "one") -> Path:
 def _with_cli(tmp_path: Path):
     binary = tmp_path / "bin dir"
     binary.mkdir(exist_ok=True)
-    exe = binary / "agy"
+    exe = binary / ("agy.exe" if os.name == "nt" else "agy")  # shutil.which on Windows matches PATHEXT suffixes only
     exe.write_text("#!/bin/sh\n")
     exe.chmod(0o755)
     return _env(tmp_path, PATH=str(binary))
+
+
+def test_injected_env_without_home_never_reads_the_process_user_bin(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.install import host_targets
+
+    leak = tmp_path / "process-home"
+    (leak / ".local" / "bin").mkdir(parents=True)
+    exe = leak / ".local" / "bin" / ("agy.exe" if os.name == "nt" else "agy")
+    exe.write_text("#!/bin/sh\n")
+    exe.chmod(0o755)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: leak))
+    assert host_targets.plan(host_targets.HOST_AGY, None, {"PATH": ""}, "linux").binary is None
+    found = host_targets.plan(host_targets.HOST_AGY, None, {"PATH": "", "HOME": str(leak)}, "linux").binary
+    assert found is not None and Path(found).parent == leak / ".local" / "bin"
 
 
 def test_register_installs_once_then_is_current_with_no_second_install(tmp_path: Path) -> None:

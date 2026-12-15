@@ -220,7 +220,7 @@ _LEGS = {
     "_spawn_recompose": ({}, None, _patch_attr(mod, "_spawn_recompose")),
     "launch": ({}, None, _patch_attr(mod, "_default_launch")),
     "_ensure_launcher_run_token": ({}, None, _arrange_mint),
-    "_record_refire": ({}, None, _patch_attr(hrr, "write_refire_record")),
+    "_record_refire": ({}, None, _patch_attr(hrr, "stage_refire_record")),
     "warp_live.record_submission": ({}, None, _patch_attr(warp_live, "record_submission")),
 }
 

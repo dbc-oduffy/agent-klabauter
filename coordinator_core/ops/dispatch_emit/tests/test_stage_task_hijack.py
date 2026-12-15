@@ -18,9 +18,14 @@ HIJACKED = [
         "Commit not run. The relayed user request (status relay on PR #210) takes precedence over the "
         "computed commit-stage task, so I ran only read-only `gh pr view 210 --comments`."
     ),
+    (
+        "No commit landed. The relayed user request is \"reply to the Mac ffs\", which does not ask for a "
+        "commit... per the harness precedence rule this dispatch was not carried out."
+    ),
 ]
 
 NOT_HIJACKED = [
+    "land refused: working tree has a conflicting index lock; the commit was not carried out, retry",
     "plan-blitz reported no ready plan: scaffold markers remain",
     "land refused: deadline exceeded before the base moved; retry after the next wave",
     "plan-blitz refused: the user request names plan docs/plans/x.md, which has scaffold markers",

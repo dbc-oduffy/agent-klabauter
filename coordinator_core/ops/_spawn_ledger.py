@@ -283,6 +283,20 @@ _UNTOKENIZABLE_DETACH_RE = re.compile(
 )
 
 
+_PS_HERE_STRING_RE = re.compile(r"""@(['"])[ \t]*\r?\n(.*?)\r?\n\1@""", re.DOTALL)
+
+
+def _strip_here_string_bodies(command: str) -> str:
+    """trap: a PowerShell here-string (`@'..'@`, `@".."@`) body is data, never a stage; replaced by an empty
+    literal so its quotes and words cannot reach the tokenizer. A `@"` body holding `$(` expands and stays whole."""
+    def _empty(m: "re.Match[str]") -> str:
+        if m.group(1) == '"' and "$(" in m.group(2):
+            return m.group(0)
+        return f"{m.group(1)}{m.group(1)}"
+
+    return _PS_HERE_STRING_RE.sub(_empty, command)
+
+
 def _strip_heredoc_bodies(command: str) -> str:
     """trap: drops the body lines of every `<<TAG` heredoc (text is data, never a stage), keeping the operator
     line; an unterminated heredoc, and an unquoted-tag body holding a command substitution, stay whole."""
@@ -356,7 +370,7 @@ def detach_shape(command: str, run_in_background: bool = False) -> DetachShape:
     only when a detach wrapper heads a command position or the command ends in a bare `&`."""
     if not isinstance(command, str):
         return "none"
-    command = _strip_heredoc_bodies(command)
+    command = _strip_heredoc_bodies(_strip_here_string_bodies(command))
     if not run_in_background and _DETACH_WORD_RE.search(command) is None:
         return "none"
     tokens = tokenize_full_command(command)

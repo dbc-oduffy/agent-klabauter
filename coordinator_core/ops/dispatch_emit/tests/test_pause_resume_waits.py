@@ -320,23 +320,14 @@ def _mirror_busy_pause(repo: Path, monkeypatch: pytest.MonkeyPatch, run_repo: Pa
     return pause
 
 
-def test_a_mirror_busy_pause_clears_when_a_slot_of_the_run_repo_is_free(repo, monkeypatch, tmp_path) -> None:
-    run_repo = tmp_path / "other-run-repo"
-    pause = _mirror_busy_pause(repo, monkeypatch, run_repo)
-    probed: list[Path] = []
-    free = {"now": False}
-    monkeypatch.setattr(pause_resume.cov, "mirror_slot_free", lambda root: probed.append(Path(root)) or free["now"])
+def test_a_mirror_busy_pause_clears_once_the_run_repo_resolves_because_no_slot_is_held(repo, monkeypatch, tmp_path) -> None:
+    pause = _mirror_busy_pause(repo, monkeypatch, tmp_path / "other-run-repo")
 
-    assert pause_resume.cause_cleared(repo, pause, now=1000.0) is False
-    free["now"] = True
     assert pause_resume.cause_cleared(repo, pause, now=1000.0) is True
-    assert probed == [run_repo, run_repo]
-    assert repo not in probed
 
 
 def test_a_mirror_busy_pause_whose_run_repo_cannot_be_resolved_is_not_cleared(repo, monkeypatch, tmp_path) -> None:
     pause = _mirror_busy_pause(repo, monkeypatch, tmp_path / "other-run-repo", fire_id="d" * 32)
-    monkeypatch.setattr(pause_resume.cov, "mirror_slot_free", lambda root: True)
 
     assert pause_resume.cause_cleared(repo, pause, now=1000.0) is False
 
@@ -345,6 +336,5 @@ def test_a_mirror_busy_pause_ignores_a_receipt_bound_to_another_run(repo, monkey
     pause = _mirror_busy_pause(repo, monkeypatch, tmp_path / "other-run-repo")
     receipt = repo / "registry" / f"{FIRE_ID}.json"
     receipt.write_text(json.dumps({"fire_id": FIRE_ID, "run_id": "someone-else", "repo_root": str(repo)}), encoding="utf-8")
-    monkeypatch.setattr(pause_resume.cov, "mirror_slot_free", lambda root: True)
 
     assert pause_resume.cause_cleared(repo, pause, now=1000.0) is False

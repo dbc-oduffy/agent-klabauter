@@ -37,11 +37,11 @@ def product_repo(tmp_path, monkeypatch):
     return prod.repo.__wrapped__(tmp_path, monkeypatch)
 
 
-def _parked(reply: dict, step: str) -> None:
+def _parked(reply: dict, step: str, refused: str = land_deadline.REFUSED) -> None:
     assert reply["status"] == "not-started" and reply["parked"] is True, reply
     assert reply["step"] == step and step in reply["error"], reply
     assert reply["committed"] is False and reply["sha"] is None
-    assert reply["refused"] == land_deadline.REFUSED
+    assert reply["refused"] == refused
 
 
 @pytest.fixture
@@ -76,7 +76,7 @@ def test_a_gate_held_by_another_landing_parks_the_landing_at_the_gate_step(landi
 
     assert time.monotonic() - t0 < BUDGET
     assert _head(root) == before
-    _parked(reply, land_byte_gate.GATE_STEP)
+    _parked(reply, land_byte_gate.GATE_STEP, refused="gate-parked")
 
 
 def test_a_parked_landing_proceeds_on_the_re_send_once_the_gate_frees(landing, other_landing, monkeypatch):  # noqa: F811

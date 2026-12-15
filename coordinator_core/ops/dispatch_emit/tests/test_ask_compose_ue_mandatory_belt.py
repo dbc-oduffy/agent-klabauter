@@ -40,7 +40,7 @@ def test_ue_repo_with_no_declaration_composes_no_in_script_gate_leg(
 
 def test_non_ue_repo_with_no_declaration_composes_no_belt(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     script = _compose(monkeypatch, _repo(tmp_path, "general"), [_plugin(tmp_path, "inert-plug", pre=False, end=False)])
-    assert "_belt" not in script and "research_belt" not in script
+    assert "_beltLeg" not in script and "research_belt: _beltReport" not in script
 
 
 def test_non_ue_repo_with_providers_carries_no_mandatory_bytes(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

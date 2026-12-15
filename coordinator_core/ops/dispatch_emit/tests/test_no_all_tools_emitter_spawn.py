@@ -59,6 +59,10 @@ _READER_ALLOWLIST = {
     "coordinator_core/ops/dispatch_emit/pipeline_compose.py": (
         "the manifest value a stage may still carry; _narrow_type rewrites it to a narrow type before emitting"
     ),
+    "coordinator_core/ops/dispatch_emit/lane_agent_opts.py": (
+        "FALLBACK_AGENT_TYPE: the lane helper's typed fallback when a lean agent is unavailable or the "
+        "surface is guarded; callers pass the resulting opts to a typed agentType, never an untyped spawn"
+    ),
 }
 
 

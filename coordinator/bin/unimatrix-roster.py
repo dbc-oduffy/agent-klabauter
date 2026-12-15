@@ -1140,7 +1140,7 @@ def learn_address_box(remote, entries) -> None:
         _ADDRESS_BOXES.pop(host, None)
 
 
-def box_key(remote):
+def box_key(remote) -> str:
     """Identity of the box behind an ssh alias: `box_label` lower-cased, cut at its first dot and
     stripped of a trailing `-lan`, so `machine-b`, `Machine-b.local` and `machine-b-lan` are one box
     (the same normalisation as the peer contract's `box_id`). An address (IPv4, or IPv6 with colons)
@@ -1414,10 +1414,20 @@ def far_rows(fetched, remote, skip, say, keep=()) -> dict:
     prune_superseded_inbound(fetched, remote, say)
     prune_child_inbound_mirrors(say)  # a pushed mirror of a child session is never kept
     inbound = inbound_names() - other_box_only_names(remote)
-    return mirrorable(fetched, skip, inbound, keep)
+    return mirrorable(fetched, skip, inbound, keep, remote)
 
 
-def mirrorable(rows, skip, inbound, keep=()):
+def foreign_box_row(entry, remote) -> bool:
+    """True when far row `entry` carries a box stamp other than `remote`'s own: it is another box's session
+    that `remote` mirrors and re-lists, never a native session of `remote`. An unstamped row is native."""
+    stamp = entry.get(_contract().BOX_FIELD)
+    if not isinstance(stamp, str) or not stamp:
+        return False
+    own = {_contract().box_id(remote), box_key(remote)}
+    return stamp not in own and _contract().box_id(stamp) not in own
+
+
+def mirrorable(rows, skip, inbound, keep=(), remote=None) -> dict:
     """far socket -> row for the far rows worth mirroring: true far sessions only.
 
     A far relay older than its re-export filter still lists its own mirrors of our sessions
@@ -1427,13 +1437,29 @@ def mirrorable(rows, skip, inbound, keep=()):
     Trap: `inbound` only stops a NEW mirror. A far socket in `keep` (the caller's live bridges) stays in
     the result though a relay-pushed mirror now holds its name: `sync` unmirrors a bridge whose row is
     missing, so dropping it here killed the bridge of a session the far roster still lists."""
-    return {r["entry"]["messagingSocketPath"]: r for r in rows
-            if r["entry"]["messagingSocketPath"] not in skip
-            and not claude_worker(r["entry"], remote=True)
-            and not (r["entry"].get("unimatrixMirror") or r["entry"].get(FAR_SOCKET_FIELD))
-            and not far_codex_unbacked(r["entry"])
-            and (bare_name(r["entry"].get("name")) not in inbound
-                 or r["entry"]["messagingSocketPath"] in keep)}
+    out = {}
+    for r in rows:
+        sock = r["entry"]["messagingSocketPath"]
+        if (sock in skip or claude_worker(r["entry"], remote=True)
+                or r["entry"].get("unimatrixMirror") or r["entry"].get(FAR_SOCKET_FIELD)
+                or far_codex_unbacked(r["entry"])
+                or (remote is not None and foreign_box_row(r["entry"], remote))
+                or (bare_name(r["entry"].get("name")) in inbound and sock not in keep)):
+            continue
+        held = out.get(sock)
+        if held is None or not _staler(r["entry"], held["entry"]):
+            out[sock] = r
+    return out
+
+
+def _staler(entry, other) -> bool:
+    """True when `entry` is an older registration of the same far socket than `other`: after a far router
+    restart the roster can still list the dead pid's row beside the live one, and only the live row may bind."""
+    a, b = entry.get("updatedAt"), other.get("updatedAt")
+    try:
+        return a is not None and b is not None and a < b
+    except TypeError:
+        return False
 
 
 _AGENT_OK = {}
@@ -2361,8 +2387,8 @@ def sync(bridges, rows, cfg, say) -> None:
         if b and b.poll() is None and not deaf:
             try:
                 rename_live_mirror(b.pid, sock, row, cfg, say, scan, adopt_restart=True)
-            except OSError as exc:
-                say(f"refresh mirror {sock} write failed ({exc}); retried next poll")
+            except Exception as exc:  # one row's refresh must not starve the other mirrors' rebind
+                say(f"refresh mirror {sock} failed ({exc!r}); retried next poll")
             continue
         if deaf:
             say(f"bridge {b.pid} for {sock} lost its socket or registry entry; re-mirror")

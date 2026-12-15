@@ -90,3 +90,35 @@ def test_cold_attempt_spawns_nothing(monkeypatch):
     monkeypatch.setattr(subprocess, "Popen", refuse)
     rec = ipc._cold_attempt("backstop", time.monotonic(), time.process_time(), "elapsed")
     assert set(rec) == _KEYS
+
+
+def test_hung_past_ceiling_names_the_frame_the_handler_is_stuck_in(monkeypatch):
+    def stuck_here(params, ctx=None, repo_root=None):
+        time.sleep(0.9)
+        return {"ok": True}
+
+    env = _dispatch(monkeypatch, stuck_here)
+    err = env["error"]
+    diag = err["data"]["diagnosis"]
+    assert diag["case"] == "hung_past_ceiling"
+    frames = diag["stuck_at"]
+    assert 1 <= len(frames) <= ipc._STUCK_FRAME_LIMIT
+    assert set(frames[0]) == {"file", "line", "function"}
+    assert frames[0]["function"] == "stuck_here"
+    assert "stuck at" in err["message"] and "in stuck_here" in err["message"]
+    assert "stuck_at_unavailable" not in diag
+
+
+def test_stuck_at_is_loudly_unavailable_without_a_live_thread():
+    assert ipc._stuck_at([])["stuck_at"] is None
+    assert "never recorded" in ipc._stuck_at([])["stuck_at_unavailable"]
+    gone = ipc._stuck_at([-1])
+    assert gone["stuck_at"] is None and "no longer running" in gone["stuck_at_unavailable"]
+    diag = ipc._hung_past_ceiling_envelope("ceremony.x", 1.0, 5.0, 2.0, 1, None, gone)["error"]["data"]["diagnosis"]
+    assert diag["stuck_at"] is None and diag["stuck_at_unavailable"] == gone["stuck_at_unavailable"]
+
+
+def test_a_hung_envelope_built_without_a_capture_still_says_so():
+    diag = ipc._hung_past_ceiling_envelope("ceremony.x", 1.0, 5.0, 2.0, 1)["error"]["data"]["diagnosis"]
+    assert diag["stuck_at"] is None
+    assert diag["stuck_at_unavailable"]

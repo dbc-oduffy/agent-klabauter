@@ -126,23 +126,23 @@ def test_worker_with_prior_address_never_allocates_or_publishes(tmp_path, monkey
 def test_register_peer_writes_holder_and_rebind_refreshes_it(tmp_path):
     peers = tmp_path / "peers.json"
     first = {"codexPid": 111, "codexProcStart": "aaa"}
-    assert hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS, holder=first) == "added"
+    assert hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS, holder=first, role="em") == "added"
     row = first_row(peers)
     assert (row["codexPid"], row["codexProcStart"]) == (111, "aaa")
-    assert hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS, holder=first) == "present"
-    assert hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS,
+    assert hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS, holder=first, role="em") == "present"
+    assert hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS, role="em",
                               holder={"codexPid": 222, "codexProcStart": "bbb"}) == "rebound"
     row = first_row(peers)
     assert (row["codexPid"], row["codexProcStart"]) == (222, "bbb")
-    hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS, holder={"codexPid": 333})
+    hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS, holder={"codexPid": 333}, role="em")
     row = first_row(peers)
     assert row["codexPid"] == 333 and "codexProcStart" not in row
 
 
 def test_register_without_holder_keeps_prior_holder(tmp_path):
     peers = tmp_path / "peers.json"
-    hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS, holder={"codexPid": 111, "codexProcStart": "aaa"})
-    assert hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS) == "present"
+    hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS, holder={"codexPid": 111, "codexProcStart": "aaa"}, role="em")
+    assert hook.register_peer(peers, "n", "codex", THREAD, address=ADDRESS, role="em") == "present"
     assert first_row(peers)["codexPid"] == 111
 
 
@@ -460,7 +460,7 @@ def test_recovery_after_registration_keeps_the_holder_on_the_tui_when_a_record_e
     monkeypatch.setattr(session_server, "read_record", lambda thread: {"sock": SOCK, "host_pid": TUI, "host_start": "s"})
     import psutil
     monkeypatch.setattr(psutil, "Process", lambda pid: types.SimpleNamespace(parents=lambda: [types.SimpleNamespace(pid=server_pid)]))
-    hook.register_peer(peers, ADDRESS["name"], hook.VENDOR, THREAD, ADDRESS, {"codexPid": server_pid, "codexProcStart": f"s{server_pid}"})
+    hook.register_peer(peers, ADDRESS["name"], hook.VENDOR, THREAD, ADDRESS, {"codexPid": server_pid, "codexProcStart": f"s{server_pid}"}, role="em")
     hook.recover_bound_peer(THREAD, 5)
     peer = first_row(peers)
     assert (peer["codexPid"], peer["codexProcStart"]) == (TUI, f"s{TUI}")

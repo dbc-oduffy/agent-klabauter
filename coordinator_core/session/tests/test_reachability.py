@@ -27,9 +27,9 @@ class TestReachableOutcome:
     def test_only_ready_codex_uuid_gets_unimatrix_alias(self, monkeypatch):
         name = "doe-codex-local-127"
         snapshot = {
-            "ready": hr.ExternalRegistryRecord(1, 1, name=name, unimatrix_address=name, unimatrix_ready=True),
-            "detached": hr.ExternalRegistryRecord(2, 2, name=name, unimatrix_address=name),
-            "unbound": hr.ExternalRegistryRecord(3, 3, name=name),
+            "ready": hr.HostSessionRegistryRecord(1, 1, name=name, unimatrix_address=name, unimatrix_ready=True),
+            "detached": hr.HostSessionRegistryRecord(2, 2, name=name, unimatrix_address=name),
+            "unbound": hr.HostSessionRegistryRecord(3, 3, name=name),
             "face": _record(name, "/claude/native"),
         }
         monkeypatch.setattr(hr, "snapshot", lambda: snapshot)
@@ -616,9 +616,9 @@ class TestFallbackChannel:
 class TestMessagingAvailablePredicate:
     def test_codex_only_snapshot_requires_the_verified_alias(self) -> None:
         name = "doe-codex-local-127"
-        ready = hr.ExternalRegistryRecord(1, 1, name=name, unimatrix_address=name, unimatrix_ready=True)
-        detached = hr.ExternalRegistryRecord(1, 1, name=name, unimatrix_address=name)
-        mismatch = hr.ExternalRegistryRecord(1, 1, name=name, unimatrix_address="other", unimatrix_ready=True)
+        ready = hr.HostSessionRegistryRecord(1, 1, name=name, unimatrix_address=name, unimatrix_ready=True)
+        detached = hr.HostSessionRegistryRecord(1, 1, name=name, unimatrix_address=name)
+        mismatch = hr.HostSessionRegistryRecord(1, 1, name=name, unimatrix_address="other", unimatrix_ready=True)
 
         assert reachability.messaging_available({"codex": ready}) is True
         assert reachability.messaging_available({"codex": detached}) is False

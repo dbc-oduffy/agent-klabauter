@@ -93,9 +93,9 @@ SID2 = "11111111-2222-3333-4444-555555555555"
 
 
 def registry(monkeypatch, rows) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
-    monkeypatch.setattr(external_registry, "lookup", lambda sid, directory=None: rows.get(sid))
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid, directory=None: rows.get(sid))
 
 
 def row(provider="agy", name="agy-pending", version=1) -> dict:
@@ -139,15 +139,15 @@ def test_a_registry_row_missing_its_keys_yields_none_but_an_unrelated_error_prop
     def boom(sid, directory=None):
         raise RuntimeError("unrelated")
 
-    monkeypatch.setattr(fields_external_registry(), "lookup", boom)
+    monkeypatch.setattr(fields_host_session_registry(), "lookup", boom)
     with pytest.raises(RuntimeError):
         resolve_name("agy", [SID])
 
 
-def fields_external_registry():
-    from coordinator_core.session import external_registry
+def fields_host_session_registry():
+    from coordinator_core.session import host_session_registry
 
-    return external_registry
+    return host_session_registry
 
 
 def test_published_route_wins_over_the_registry_alias(tmp_path, monkeypatch) -> None:

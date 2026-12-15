@@ -25,12 +25,16 @@ MALFORMED_REQUEST = "malformed-request"
 #: ``disruptive``: a guard-only class for an act that damages peers' in-flight work on the
 #: shared tree (a blanket commit sweeping their edits). Not an op refusal class.
 DISRUPTIVE = "disruptive"
+#: ``cross-repo``: a guard-only class for a session writing into another git-tracked repo's
+#: tree, denied on author mode (``out_of_repo_write_block``) unless the write-bump marker key is
+#: present. Not an op refusal class.
+CROSS_REPO = "cross-repo"
 
 #: ``head-integrity``: a landing that would put a caller of a name HEAD lacks on the branch.
 HEAD_INTEGRITY = "head-integrity"
 
 IRREVERSIBLE_CLASSES = frozenset({BOX_DEGRADING, IRREVERSIBLE_EXTERNAL, MALFORMED_REQUEST, HEAD_INTEGRITY})
-GUARD_CLASSES = frozenset({BOX_DEGRADING, IRREVERSIBLE_EXTERNAL, DISRUPTIVE})
+GUARD_CLASSES = frozenset({BOX_DEGRADING, IRREVERSIBLE_EXTERNAL, DISRUPTIVE, CROSS_REPO})
 
 #: Guards that may deny, each with its class. Keys are kebab-case guard names. A guard
 #: registered here denies only its degrading shape; narrowing a shape is the guard's own fix.
@@ -56,6 +60,7 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "block-editor-kill-by-name": BOX_DEGRADING,
     "deny-kill-by-port-or-tree": BOX_DEGRADING,
     "refuse-unrecordable-detached-spawn": BOX_DEGRADING,
+    "refuse-session-child-running-custody": BOX_DEGRADING,
     "blanket-git-add": DISRUPTIVE,
     "stale-temp-index-base": DISRUPTIVE,
     "check-test-suite-invocation": BOX_DEGRADING,
@@ -71,6 +76,12 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     #: PM-ruled exception (DR-502), R1: "ignoring the guard's warning is a sign that the guard
     #: needs to be reinstated for CLAUDE.md and for rules." An EM write to CLAUDE.md-class and
     #: rules files is denied unless a fresh doctrine-edit sentinel is in the git dir.
+    #: PM R4, 2026-12-11: "it's if the target is in _another git-tracked repo_ then _on author mode_
+    #: (a setting!) we block writes unless a key is given.  for a folder in general outside the repo,
+    #: just warn.  unless it's G-EM or General_work." Supersedes the DR-475 / DR-277 advisory fate
+    #: for these two guards; `bump-outside-repo-write` stays advisory (non-repo folders warn).
+    "bump-foreign-repo-write": CROSS_REPO,
+    "bump-out-of-repo-tool-write": CROSS_REPO,
     "guard-doctrine-surface-edits": DISRUPTIVE,
     "guard-doctrine-surface-bash-write": DISRUPTIVE,
     #: R2 (ref-only merge): the guard denies an EM or subagent update-ref of the checked-out branch to
@@ -79,15 +90,13 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "deploy-dirty-tree": IRREVERSIBLE_EXTERNAL,
     "validate-commit": DISRUPTIVE,
     "stale-write": BOX_DEGRADING,
-    #: PM verbatim 2026-12-05 (DR-607), narrowed by the PM gradient ruling 2026-12-08: an EM
-    #: hand-writing product code is nagged, not denied, on the first CONSECUTIVE_LIMIT-1 counted
-    #: edits; prose/data never count, an XS-measured edit only nags, and a distinct engine
-    #: submission/fire resets the streak. Only the CONSECUTIVE_LIMITth consecutive counted edit
-    #: (or a corrupt lane) denies, unlocking via an engine run or a terminal engine failure,
-    #: never a PM sentinel.
-    "nudge-em-code-dispatch": DISRUPTIVE,
-    "block-em-post-fire-product-write": DISRUPTIVE,
-    "xs-lane-shell-write": DISRUPTIVE,
+    #: PM verbatim 2026-12-05 (DR-607), superseded by the PM rulings of 2026-12-14 (R3-R6): an EM
+    #: hand-writing product code is nagged, never denied, by the streak: the nag repeats on every
+    #: CONSECUTIVE_LIMITth (10th) counted edit and restarts the count. Prose (.md/.txt) is never
+    #: limited and nags only every PROSE_NAG_EVERY-th edit; data files never count; reads, peer
+    #: messages, engine ops and script runs are never counted. A distinct engine submission/fire
+    #: resets both streaks. The deny that remains here is the live-run, unfired-sizing and
+    #: closed/latched-lane branches.
 }
 
 
@@ -128,6 +137,10 @@ SUBAGENT_DENY_CLASS: Dict[str, str] = {
     #: subagents cannot." An unowned repo tree copy is disk fill; the guard itself returns an
     #: advisory for the EM and a named reviewer, so only a regular subagent reaches the deny.
     "block-clone-shaped-cruft": BOX_DEGRADING,
+    #: PM R1 (engine-fire-refusal run): "we don't want subagents to be able to fire engine runs, that
+    #: is recursive and bad". A subagent's engine run is a runaway process tree; the EM's call is a log.
+    "deny-subagent-engine-fire": BOX_DEGRADING,
+    "submit-engine-ask": BOX_DEGRADING,
 }
 
 #: Guards ruled advisory after a predicate read against the five deny classes (disk fill,
@@ -135,6 +148,9 @@ SUBAGENT_DENY_CLASS: Dict[str, str] = {
 #: commits): none guards one, so ``apply_guard_level`` logs their would-be deny. One line each.
 #: ``tests/test_guard_classification_ratchet.py`` fails on a guard in none of the four maps.
 ADVISORY_BY_RULING: Dict[str, str] = {
+    "xs-lane-shell-write": 'PM: "I said just an occasional nag." A shell write is recoverable.',
+    "nudge-em-code-dispatch": 'PM R3/R6/R7 (2026-12-14): "that\'s absurd"; an EM hand write is recoverable, nagged never denied.',
+    "block-em-post-fire-product-write": 'PM R3/R6/R7 (2026-12-14): "slowing everyone down"; a post-fire product write is recoverable, nagged never denied.',
     #: PM, 2026-12-13: "I don't want agent fires to be blocked, that's fucking dumb.  I said just an
     #: occasional nag" and "doctrine and docs should never be guarded like that".
     "em-submit-injection": "engine-ask reminder before the first fire; the write or spawn can be redone",
@@ -164,7 +180,6 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "hand-dispatch-planner": "a hand dispatch of a workflow-owned planner; the run can be redone",
     "nudge-foreground-agent-dispatch": "foreground to background rewrite",
     "submit-bug-blitz": "submission-shape check; the submit can be redone",
-    "submit-engine-ask": "submission-shape check; the submit can be redone",
     "watchdog-undischarged-next-move": "watchdog nudge; no side effect",
     "background-publish": "shell hygiene or routing rule; recoverable",
     "block-approval-sentinel-creation": "sentinel marker file; recreatable",
@@ -204,8 +219,6 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "block-unauthorized-claude-md-write": "work-state artifact write rule; recoverable by revert",
     "block-worktree-sentinel-creation": "sentinel marker file; recreatable",
     "block-worktree-sentinel-write": "sentinel marker file; recreatable",
-    "bump-foreign-repo-write": "out-of-repo write bump; recoverable",
-    "bump-out-of-repo-tool-write": "out-of-repo write bump; recoverable",
     "bump-outside-repo-write": "out-of-repo write bump; recoverable",
     "cat-heredoc-write-advise": "nudge; no side effect",
     "check-raw-pid-liveness": "shell hygiene or routing rule; recoverable",
@@ -325,6 +338,13 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     # request, an unreviewed staged path, or a path that changed while it was read.
     _OPS + "dispatch_emit.run_landing:_Refused": HEAD_INTEGRITY,
     _OPS + "dispatch_emit.land_blobs:_Refused": HEAD_INTEGRITY,
+    _OPS + "dispatch_emit.ask_staged_prompts:StagedBodyRefused": HEAD_INTEGRITY,
+    _OPS + "workflow_fire.headless:LandRefused": HEAD_INTEGRITY,
+    # A subagent or engine child firing a new engine run is a recursive runaway.
+    _OPS + "workflow_fire.authority:EngineFireRefused": BOX_DEGRADING,
+    # A declared gate_env script that yields no usable env, and a granted MCP server with no launch entry.
+    _OPS + "dispatch_emit.repo_gate_env:RepoGateEnvRefused": MALFORMED_REQUEST,
+    _OPS + "workflow_fire.worker_mcp_config:WorkerMcpConfigRefused": MALFORMED_REQUEST,
     _OPS + "dispatch_emit.ask_brief:EmBriefRefused": _pending("C5"),
     _OPS + "dispatch_emit.co_declared_settle:OwnHunkRefused": _pending("C11"),
     _OPS + "dispatch_emit.own_hunk_stage:OwnHunkRefused": _pending("C11"),
@@ -364,7 +384,9 @@ LANDING_REFUSAL_CLASS: Dict[str, str] = {
         "ledger-row-judgeable", "malformed-request", "manifest-escapes-run-root", "mode-ambiguous", "needed-path-omitted",
         "no-close-job", "reach-claim-unreachable", "record-dir-escapes", "run-id-unsafe",
         "script-missing", "subject-declared-write-unattributed", "work-root",
+        "research-belt", "untracked-in-merge-landing", "untracked-plan-unreadable",
     )},
+    "test-product-evicted": HEAD_INTEGRITY,
     "pack-read-stall": BOX_DEGRADING,
     "secret-in-diff": IRREVERSIBLE_EXTERNAL,
 }

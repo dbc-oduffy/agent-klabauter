@@ -1,3 +1,5 @@
+"""Headless fire records: one mid-read retry, and session records under the checkout root."""
+
 from __future__ import annotations
 
 import json
@@ -79,6 +81,42 @@ def test_a_bound_fire_disambiguates_retries_and_still_checks_the_run(tmp_path):
     assert wrong.reason == "headless fire does not name the requested run" and not wrong.rows
 
 
+def test_a_git_common_dir_root_reads_the_checkout_root_session_records(tmp_path):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    common = tmp_path / ".git"
+    common.mkdir()
+    assert headless_transcript.checkout_root(common) == tmp_path.resolve()
+    assert headless_transcript.checkout_root(tmp_path) == tmp_path.resolve()
+    via_common = read_headless_evidence(common, "run")
+    assert via_common.reason is None and via_common.fire_id == _FIRE
+
+
+def test_a_gitfile_and_a_worktree_private_git_dir_read_the_checkout_not_the_git_dir(tmp_path):
+    _make_fire(tmp_path, "codex", [{"type": "turn.started"}, {"type": "turn.completed"}])
+    gitfile = tmp_path / ".git"
+    gitfile.write_text("gitdir: /unused\n", encoding="utf-8")
+    assert headless_transcript.checkout_root(gitfile) == tmp_path.resolve()
+    assert headless_transcript.checkout_text(gitfile) == str(tmp_path.resolve())
+    via_file = read_headless_evidence(gitfile, "run")
+    assert via_file.reason is None and via_file.fire_id == _FIRE
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    assert headless_transcript.checkout_root(plain) == plain.resolve()
+    assert headless_transcript.checkout_text(plain) == str(plain)
+    private = tmp_path / "private-git"
+    private.mkdir()
+    (private / "HEAD").write_text("ref: refs/heads/main\n", encoding="utf-8")
+    (private / "commondir").write_text("../..\n", encoding="utf-8")
+    (private / "gitdir").write_text(str(gitfile) + "\n", encoding="utf-8")
+    assert headless_transcript.checkout_root(private) == tmp_path.resolve()
+    via_private = read_headless_evidence(private, "run")
+    assert via_private.reason is None and via_private.fire_id == _FIRE
+    decoy = tmp_path / "decoy"
+    decoy.mkdir()
+    (decoy / "gitdir").write_text(str(gitfile) + "\n", encoding="utf-8")
+    assert headless_transcript.checkout_root(decoy) == decoy.resolve()
+
+
 def test_codex_attempts_dedup_and_match_successful_subjects(tmp_path):
     call = _codex_call("item_1")
     events = [
@@ -133,6 +171,61 @@ def test_incomplete_or_unattributable_evidence_stays_unknown(tmp_path, backend, 
     assert reason in row["reason"]
 
 
+def _claude_call(call_id, name="mcp__project-rag__project_symbol", *, error=False, result=True, command=None):
+    arguments = {"command": command} if command else {"name": "subject"}
+    events = [{"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": call_id, "name": name, "input": arguments}]}}]
+    if result:
+        events.append({"type": "user", "message": {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": call_id, "is_error": error,
+             "content": [{"type": "text", "text": "connection refused" if error else "ok"}]}]}})
+    return events
+
+
+_CLAUDE_RESULT = {"type": "result", "subtype": "success", "is_error": False, "result": "Report"}
+
+
+def test_claude_stream_transcript_counts_example_retrieval_repo_calls(tmp_path):
+    events = [{"type": "system", "subtype": "init"}, *_claude_call("t1"),
+              *_claude_call("t2", error=True), *_claude_call("t3", "Read"),
+              *_claude_call("t4", "Bash", command="grep -rn foo src"), _CLAUDE_RESULT]
+    _make_fire(tmp_path, "claude", events)
+    row = _read(tmp_path)
+    assert row["tool_calls"] == 4
+    assert row["rag_calls"] == row["structural_calls"] == 2
+    assert row["rag_failed"] == 1 and row["grep_calls"] == 1
+    assert row["rag_evidence"] == ({"tool": "project_symbol", "arguments": {"name": "subject"}},)
+    assert row["tool_evidence_complete"] and row["final_text"] == "Report"
+
+
+def test_claude_event_list_document_is_read_like_a_stream(tmp_path):
+    _make_fire(tmp_path, "claude", [[*_claude_call("t1"), _CLAUDE_RESULT]])
+    row = _read(tmp_path)
+    assert row["rag_calls"] == 1
+
+
+@pytest.mark.parametrize(
+    "events,reason",
+    [
+        ([_CLAUDE_RESULT], "no assistant tool records"),
+        ([*_claude_call("t1", result=False), _CLAUDE_RESULT], "completion is unverified"),
+        (_claude_call("t1"), "completion is unverified"),
+    ],
+)
+def test_claude_transcript_without_tool_records_stays_unknown_never_zero(tmp_path, events, reason):
+    _make_fire(tmp_path, "claude", events)
+    row = _read(tmp_path)
+    assert row["rag_calls"] is None and reason in row["reason"]
+
+
+def test_a_native_driver_fire_record_is_unreadable_with_a_reason_naming_the_missing_artifact_dir(tmp_path):
+    registry = tmp_path / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+    registry.mkdir(parents=True)
+    (registry / f"{_FIRE}.json").write_text(json.dumps({"run_id": "run", "claude_bin": "claude"}), encoding="utf-8")
+    evidence = read_headless_evidence(tmp_path, "run", expected_fire=_FIRE)
+    assert not evidence.rows and "names no headless artifact_dir" in evidence.reason
+
+
 @pytest.mark.parametrize("kind", ["oversized", "changed"])
 @pytest.mark.parametrize("oversized_first", [True, False])
 def test_an_unrelated_oversized_record_never_blocks_a_matching_in_cap_one(tmp_path, monkeypatch, oversized_first, kind):
@@ -161,7 +254,12 @@ def test_an_unrelated_oversized_record_never_blocks_a_matching_in_cap_one(tmp_pa
         def __exit__(self, *exc):
             return self._scan.__exit__(*exc)
 
-    monkeypatch.setattr(headless_transcript.os, "scandir", _Ordered)
+    def _scandir(path="."):
+        if os.fspath(path) == os.fspath(registry):
+            return _Ordered(path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(headless_transcript.os, "scandir", _scandir)
     seen = _opened(monkeypatch)
     evidence = read_headless_evidence(tmp_path, "run")
     assert evidence.reason is None and evidence.fire_id == _FIRE
@@ -258,20 +356,38 @@ def test_an_immutable_file_whose_fd_ctime_differs_from_its_path_ctime_is_accepte
     assert headless_transcript._ReadBudget(1024).read(path.resolve(), 1024) == b"{}"
 
 
-def test_a_handle_mtime_change_during_the_read_is_refused(tmp_path, monkeypatch):
-    path = tmp_path / "f.json"
-    path.write_text("{}", encoding="utf-8")
+def _fstat_changing_on(monkeypatch, reads):
+    """Patch os.fstat so the closing fstat of each read number in `reads` (1-based) shows a changed mtime."""
     real = os.fstat
     seq = []
 
     def fstat(fd):
         st = real(fd)
         seq.append(1)
-        return _stat_with(st, mtime=st.st_mtime_ns + 1) if len(seq) >= 2 else st
+        closing = len(seq) % 2 == 0
+        return _stat_with(st, mtime=st.st_mtime_ns + 1) if closing and (len(seq) // 2) in reads else st
 
     monkeypatch.setattr(headless_transcript.os, "fstat", fstat)
+    return seq
+
+
+def test_a_second_mtime_change_during_the_read_is_refused(tmp_path, monkeypatch):
+    path = tmp_path / "f.json"
+    path.write_text("{}", encoding="utf-8")
+    seq = _fstat_changing_on(monkeypatch, {1, 2})
+    budget = headless_transcript._ReadBudget(1024)
     with pytest.raises(headless_transcript._Unreadable, match="changed during the read"):
-        headless_transcript._ReadBudget(1024).read(path.resolve(), 1024)
+        budget.read(path.resolve(), 1024)
+    assert len(seq) == 4 and budget.remaining == 1024
+
+
+def test_one_mtime_change_during_the_read_is_re_read_once_and_charged_once(tmp_path, monkeypatch):
+    path = tmp_path / "f.json"
+    path.write_text("{}", encoding="utf-8")
+    seq = _fstat_changing_on(monkeypatch, {1})
+    budget = headless_transcript._ReadBudget(1024)
+    assert budget.read(path.resolve(), 1024) == b"{}"
+    assert len(seq) == 4 and budget.remaining == 1022
 
 
 def _owner_entry(root, fire_id, run_id):
@@ -404,3 +520,35 @@ def test_a_stage_hint_whose_record_names_another_run_is_not_a_binding_and_the_sc
     (_registry(tmp_path) / f"{'f' * 32}.json").write_text(json.dumps({"run_id": "other"}), encoding="utf-8")
     evidence = read_headless_evidence(tmp_path, "run")
     assert evidence.reason is None and evidence.fire_id == _FIRE and evidence.binding == "unique_record"
+
+
+def _codex_line(call_id, tool="project_symbol", status="completed", **extra):
+    item = {"type": "mcp_tool_call", "server": "project-rag", "id": call_id, "tool": tool,
+            "status": status, "result": {}, **extra}
+    return json.dumps({"type": "item.completed", "item": item})
+
+
+def test_codex_partial_counts_only_completed_error_free_rag_calls_and_skips_a_torn_tail():
+    raw = "\n".join([
+        _codex_line("a", "project_symbol"),
+        _codex_line("a", "project_symbol"),
+        _codex_line("b", "project_engine_search"),
+        _codex_line("c", status="failed"),
+        _codex_line("d", result={"isError": True}),
+        _codex_line("e", error="boom"),
+        '{"type": "item.completed", "item": {"type": "mcp_to',
+    ]).encode()
+    partial = headless_transcript._codex_partial(raw)
+    assert partial["rag_calls"] == 2 and partial["ue_calls"] == 1 and partial["structural_calls"] == 1
+    assert partial["partial"] is True and partial["rag_failed"] == 0
+
+
+def test_codex_partial_is_none_when_no_call_completed():
+    assert headless_transcript._codex_partial(_codex_line("c", status="failed").encode()) is None
+    assert headless_transcript._codex_partial(b"") is None
+
+
+def test_journal_events_drops_a_trailing_line_without_newline():
+    assert headless_transcript._journal_events(b'{"a": 1}\n{"b": 2}\n{"c"') == [{"a": 1}, {"b": 2}]
+    assert headless_transcript._journal_events(b'{"a": 1}') == []
+    assert headless_transcript._journal_events(b'{"a": 1}\n{"b": 2}\n') == [{"a": 1}, {"b": 2}]

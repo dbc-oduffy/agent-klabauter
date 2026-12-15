@@ -109,6 +109,91 @@ def test_admit_returns_the_measured_verdict_and_writes_the_reservation(host) -> 
     assert host.locked == 1
 
 
+def test_admit_op_route_admits_over_reserved_cores_and_still_refuses_real_ram_contention(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The public `box_memory.admit` op over the real host: cores far over budget never hold; a RAM shortfall does."""
+    import os
+
+    real = hcc._load_box_memory_host()
+    ledger = tmp_path / "admission.jsonl"
+    monkeypatch.setattr(hcc, "_load_box_memory_host", lambda: real)
+    monkeypatch.setattr(real, "admission_file", lambda: ledger)
+    monkeypatch.setattr(real, "default_cpu_budget", lambda: 1)
+    monkeypatch.setattr(real, "read_memory_status", lambda: real.MemoryStatus(
+        100 * GIB, 128 * GIB, 0, 200 * GIB))
+    real.register_command(ledger, "peer", os.getppid(), 0.01, cores=64)
+    r = _call("box_memory.admit", {"key": "k", "default_peak_gib": 1.0})["result"]
+    assert r["admitted"] is True and not r["reason"].startswith("HOLD"), r
+    monkeypatch.setattr(real, "read_memory_status", lambda: real.MemoryStatus(
+        2 * GIB, 128 * GIB, 0, 200 * GIB))
+    r = _call("box_memory.admit", {"key": "k", "default_peak_gib": 40.0})["result"]
+    assert r["admitted"] is False and r["reason"].startswith("HOLD k: need") and "cpu" not in r["reason"]
+
+
+def _op_with_parent_reservation(tmp_path, monkeypatch: pytest.MonkeyPatch, row_key: str, avail_gib: int, cores: int = 1):
+    """Real host: this process's parent holds 22.74 GiB under `row_key`; the op asks 23.06 GiB for key `k`."""
+    import os
+
+    real = hcc._load_box_memory_host()
+    ledger = tmp_path / "admission.jsonl"
+    monkeypatch.setattr(hcc, "_load_box_memory_host", lambda: real)
+    monkeypatch.setattr(real, "admission_file", lambda: ledger)
+    monkeypatch.setattr(real, "default_cpu_budget", lambda: 1)
+    monkeypatch.setattr(real, "read_memory_status", lambda: real.MemoryStatus(
+        avail_gib * GIB, 256 * GIB, 0, 400 * GIB))
+    real.register_command(ledger, row_key, os.getppid(), 22.74, cores=cores)
+    return _call("box_memory.admit", {"key": "k", "default_peak_gib": 23.06})["result"]
+
+
+def test_admit_op_charges_a_parent_reservation_once_but_a_foreign_one_in_full(tmp_path, monkeypatch) -> None:
+    own = _op_with_parent_reservation(tmp_path / "a", monkeypatch, "k", 40)
+    assert own["admitted"] is True, own
+    foreign = _op_with_parent_reservation(tmp_path / "b", monkeypatch, "other", 40)
+    assert foreign["admitted"] is False and foreign["reason"].startswith("HOLD k: need")
+
+
+def test_admit_op_with_an_ancestor_over_the_core_budget_admits(tmp_path, monkeypatch) -> None:
+    r = _op_with_parent_reservation(tmp_path, monkeypatch, "k", 40, cores=64)
+    assert r["admitted"] is True and "HOLD" not in r["reason"], r
+
+
+def _own_grant_op_host(host, own_session: str) -> None:
+    """57.9 GiB free; 37.1 GiB reserved of which a 22 GiB grant-held (pid None) row belongs to `own_session`."""
+    host.status = _Status(int(57.9 * GIB))
+    host.reserved = int(37.1 * GIB)
+    host.decision_reserved_bytes = lambda path: int(37.1 * GIB)
+    host.tree_rss_mb = host.pid_alive = host.pid_create_time = host.pid_image = None
+    host._holdings = lambda *a: [
+        {"session_id": own_session, "run": "k", "pid": None, "bytes": 22 * GIB, "grant_issuer_session_id": "gem-169"},
+        {"session_id": "peer", "run": "peer-run", "pid": 5, "bytes": int(15.1 * GIB)},
+    ]
+    host.admit = lambda peak_bytes, status: SimpleNamespace(
+        admit=status.avail_phys >= peak_bytes, need_avail=int(27.5 * GIB) if peak_bytes else 0)
+
+
+def _authenticate_caller(monkeypatch: pytest.MonkeyPatch, caller: str) -> None:
+    from coordinator_core.group_em import box_registry, slot_grant
+
+    monkeypatch.setattr(box_registry, "admission_session_id", lambda requested=None: caller)
+    monkeypatch.setattr(
+        slot_grant, "own_admission_selector",
+        lambda sid, run, peak_mb: {"grant": {"issuer_session_id": "gem-169", "declared_peak_mb": 22 * 1024}})
+
+
+def test_admit_op_credits_the_callers_own_grant_and_still_counts_a_foreign_one(
+    host, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same request, same ledger: admits for the grant's owner, holds when the 22 GiB row is foreign."""
+    _authenticate_caller(monkeypatch, "goalnet-em")
+    _own_grant_op_host(host, "goalnet-em")
+    own = _call("box_memory.admit", {"key": "k", "default_peak_gib": 22.0})["result"]
+    assert own["admitted"] is True, own
+    _own_grant_op_host(host, "someone-else")
+    foreign = _call("box_memory.admit", {"key": "k", "default_peak_gib": 22.0})["result"]
+    assert foreign["admitted"] is False and foreign["reason"].startswith("HOLD k: need")
+
+
 def test_admit_without_register_pid_writes_nothing(host) -> None:
     r = _call("box_memory.admit", {"key": "k", "default_peak_gib": 1.0})["result"]
     assert r["admitted"] is True and host.rows == {}
@@ -227,3 +312,17 @@ def test_outside_the_engine_the_permission_error_arms_still_dial(host, monkeypat
     hcc.release_spawn("k", 5, host)
     hcc.admit_before_spawn("k", 1.0, host, 9)
     assert calls == ["box_memory.register", "box_memory.release", "box_memory.admit"]
+
+
+def test_admit_op_readback_classes_ancestor_and_foreign_contributors(tmp_path, monkeypatch) -> None:
+    held = _op_with_parent_reservation(tmp_path / "a", monkeypatch, "k", 28)
+    assert held["admitted"] is False
+    rb = held["readback"]
+    assert rb["caller"]["command_key"] == "k" and rb["caller"]["ancestry"]
+    assert [c["class"] for c in rb["contributors"]] == ["credited-ancestor"] and rb["charged_gib"] == 0.0
+    foreign = _op_with_parent_reservation(tmp_path / "b", monkeypatch, "other", 40)
+    assert foreign["admitted"] is False
+    assert [c["class"] for c in foreign["readback"]["contributors"]] == ["foreign"]
+    assert "readback:" in foreign["reason"] and "foreign" in foreign["reason"]
+    ok = _op_with_parent_reservation(tmp_path / "c", monkeypatch, "k", 40)
+    assert ok["admitted"] is True and "readback" not in ok

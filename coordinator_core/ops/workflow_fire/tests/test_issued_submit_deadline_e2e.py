@@ -201,7 +201,7 @@ def installed_issued_door(tmp_path, monkeypatch, capsysbinary, runtime_base):
     monkeypatch.setenv("PYTHONPATH", str(root))
     monkeypatch.syspath_prepend(str(root / "coordinator/bin"))
     from coordinator_core.bash_guards import _heavy_command_class
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     from coordinator_core.warm import engine_root
 
     stamp = settings / "engine" / "coordinator_core" / engine_root.ENGINE_STAMP_FILENAME
@@ -213,7 +213,7 @@ def installed_issued_door(tmp_path, monkeypatch, capsysbinary, runtime_base):
     # Native registration events are synthetic. Both launcher and receiver still
     # verify their associated PID and birth against the running native fixture.
     thread = str(uuid.uuid4())
-    observation_read = external_registry.lookup
+    observation_read = host_session_registry.lookup
 
     def lookup(sid, *args, **kwargs):
         if sid != thread:
@@ -228,7 +228,7 @@ def installed_issued_door(tmp_path, monkeypatch, capsysbinary, runtime_base):
 
         return SimpleNamespace(admitted=False, reason="provider-free calibration boundary")
 
-    monkeypatch.setattr(external_registry, "lookup", lookup)
+    monkeypatch.setattr(host_session_registry, "lookup", lookup)
     monkeypatch.setattr(_heavy_command_class, "admit_before_spawn_in_process", refuse_worker)
     launcher = runpy.run_path(str(root / "coordinator/bin/headless-em-launch.py"))["main"]
     runtime = runtime_base.resolve()

@@ -6,15 +6,17 @@ PM authority for it. An artifact output is never a tracked write.
 """
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Callable, Mapping, NamedTuple, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit import scratch_outputs as scratch_outputs_mod
 from coordinator_core.ops.dispatch_emit.scratch_outputs import ScratchOutput
 
-DEST_ROOTS = ("desktop",)
-DEST_ROOT_KEYS = {"desktop": "paths.desktop_root"}
+DEST_ROOT_KEYS = {"desktop": "paths.desktop_root", "build": "paths.build_root"}
+DEST_ROOTS = tuple(DEST_ROOT_KEYS)
 AUTHORITY_KEYS = ("sizing", "row", "quote", "destination")
+_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 
 
 class ArtifactOutputError(ValueError):
@@ -37,6 +39,8 @@ class ArtifactOutput(NamedTuple):
     root: str
     rel: str
     authority: Authority
+    preimage_sha256: Optional[str] = None
+    reviewed_sha256: Optional[str] = None
 
 
 def _refuse(row_id: str, entry: object, why: str) -> ArtifactOutputError:
@@ -59,7 +63,7 @@ def _split_dest(row_id: str, entry: object, text: object, label: str) -> tuple:
 def _parse_one(row_id: str, entry: object) -> ArtifactOutput:
     if not isinstance(entry, Mapping):
         raise _refuse(row_id, entry, "not a mapping")
-    extra = sorted(set(entry) - {"produce", "deliver_to", "authority"})
+    extra = sorted(set(entry) - {"produce", "deliver_to", "authority", "preimage_sha256", "reviewed_sha256"})
     if extra:
         raise _refuse(row_id, entry, f"unknown key(s) {extra}")
     produce_raw = entry.get("produce")
@@ -81,7 +85,16 @@ def _parse_one(row_id: str, entry: object) -> ArtifactOutput:
         raise _refuse(row_id, entry, f"authority has unknown key(s) {extra_auth}")
     _split_dest(row_id, entry, auth_raw["destination"], "authority.destination")
     authority = Authority(auth_raw["sizing"], auth_raw["row"], auth_raw["quote"], auth_raw["destination"])
-    return ArtifactOutput(produce, root, rel, authority)
+    digests = {}
+    for key in ("preimage_sha256", "reviewed_sha256"):
+        if key in entry:
+            digest = entry[key]
+            if root != "build" or not isinstance(digest, str) or not _SHA256.fullmatch(digest):
+                raise _refuse(row_id, entry, f"{key} must be a 64-digit SHA256 for a build output")
+            digests[key] = digest.lower()
+    if "preimage_sha256" in digests and "reviewed_sha256" not in digests:
+        raise _refuse(row_id, entry, "preimage_sha256 requires reviewed_sha256")
+    return ArtifactOutput(produce, root, rel, authority, **digests)
 
 
 def parse(row_id: str, raw: Optional[Sequence[object]]) -> tuple:
@@ -109,7 +122,7 @@ def _resolve_under_root(root: str, rel: str, get: Optional[Callable[[str], Optio
         raise ArtifactOutputError(f"settings-key-missing: {key}")
     base = Path(raw).resolve()
     target = (base / rel).resolve()
-    if target != base and base not in target.parents:
+    if base not in target.parents:
         raise ArtifactOutputError(f"artifact_outputs destination {root}:{rel}: resolves to {target}, outside {base}")
     return target
 
@@ -117,8 +130,8 @@ def _resolve_under_root(root: str, rel: str, get: Optional[Callable[[str], Optio
 def resolve_destination(entry: ArtifactOutput, get: Optional[Callable[[str], Optional[str]]] = None) -> Path:
     """Return the absolute path of `entry.deliver_to`, symlinks resolved and guaranteed under its root.
 
-    The root reads its settings key (`paths.desktop_root`) through `machine_resolver.registry_get`
-    (or `get`); an unset key raises ArtifactOutputError("settings-key-missing: paths.desktop_root").
+    The root reads its settings key through `machine_resolver.registry_get` (or `get`).
+    An unset key raises ArtifactOutputError with `settings-key-missing` and the key name.
     """
     return _resolve_under_root(entry.root, entry.rel, get)
 

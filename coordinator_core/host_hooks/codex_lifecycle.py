@@ -99,7 +99,7 @@ def refresh_status_detached(payload: dict, event: str) -> bool:
         return False
 
 
-_LAZY = {"external_registry": "coordinator_core.session.external_registry",
+_LAZY = {"host_session_registry": "coordinator_core.session.host_session_registry",
          "explicit_worker_marker": "coordinator_core.session.agent_role",
          "role_for_caller": "coordinator_core.session.agent_role"}
 
@@ -111,7 +111,7 @@ def __getattr__(name: str) -> object:
         raise AttributeError(name)
     import importlib
     module = importlib.import_module(target)
-    value = module if name == "external_registry" else getattr(module, name)
+    value = module if name == "host_session_registry" else getattr(module, name)
     globals()[name] = value
     return value
 
@@ -119,7 +119,7 @@ def __getattr__(name: str) -> object:
 def _codex_role(env: dict, session_id) -> str:
     """role_for_caller without its Claude-harness rung.
 
-    A Codex payload's session lives only in the external registry; an absent row there would
+    A Codex payload's session lives only in the host session registry; an absent row there would
     otherwise fall through to a scan of every registered harness session file (~0.5s).
     """
     here = sys.modules[__name__]
@@ -129,7 +129,7 @@ def _codex_role(env: dict, session_id) -> str:
         if explicit in ("reviewer", "workflow-agent") and marker not in ("1", "true", "yes"):
             return explicit
         return "worker"
-    row = here.external_registry.lookup(session_id) if isinstance(session_id, str) else None
+    row = here.host_session_registry.lookup(session_id) if isinstance(session_id, str) else None
     if isinstance(row, dict) and row.get("session_id") == session_id:
         return here.role_for_caller(env, session_id)
     return "unknown"

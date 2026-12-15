@@ -11,8 +11,10 @@ from pathlib import Path
 import pytest
 
 import coordinator_core.machine_profile as mp
+from coordinator_core.bash_guards import guard_xs_lane_shell_write as shell_guard
 from coordinator_core.hooks import _em_post_fire
 from coordinator_core.hooks import _em_write_budget as hook
+from coordinator_core.host_hooks import cold_chain
 from coordinator_core.lifecycle import git_common_dir
 from coordinator_core.ops.dispatch_emit.halted_run import HALTED_FILE
 from coordinator_core.session import touch_record
@@ -64,10 +66,46 @@ def test_a_halted_run_record_edit_is_not_denied(root: Path) -> None:
     assert _deny(root, RECORD) is None
 
 
-def test_a_halted_run_product_write_is_still_denied_without_calling_it_live(root: Path) -> None:
+def test_a_halted_run_product_write_is_advised_never_denied_and_not_called_live(root: Path) -> None:
     _halt(root)
-    text = str(_deny(root, "src/mod.py"))
+    envelope = _deny(root, "src/mod.py")
+    inner = envelope["hookSpecificOutput"]
+    assert set(inner) == {"hookEventName", "additionalContext"}
+    assert inner["hookEventName"] == "PreToolUse"
+    text = inner["additionalContext"]
     assert "halted" in text and "engine run is live" not in text
+    assert "workflow.revise" in text
+
+
+@pytest.mark.parametrize("agent_id", [None, "agent-1"], ids=["em", "agent"])
+def test_the_shell_guard_forwards_the_halted_run_advisory(root: Path, agent_id: str | None) -> None:
+    _halt(root)
+    cmd = "printf x > src/mod.py"
+    payload = {
+        "session_id": SID,
+        "cwd": str(root),
+        "agent_id": agent_id,
+        "tool_name": "Bash",
+        "tool_input": {"command": cmd},
+    }
+    expected = _deny(root, "src/mod.py") if agent_id is None else None
+    assert cold_chain.shell_write_advisory(payload) == expected
+    assert shell_guard.check(cmd, SID, str(root), payload) is None
+
+
+@pytest.mark.parametrize("sep", ["/", "\\"])
+@pytest.mark.parametrize("rel", ["$run/probe.py", "${run}/probe.py", "state/warp/some-run/logs/probe.py"])
+def test_an_unexpanded_var_or_run_logs_target_is_scratch_and_never_judged(root: Path, rel: str, sep: str) -> None:
+    _halt(root)
+    assert _deny(root, rel.replace("/", sep)) is None
+    assert hook.is_coordination_artifact(str(root / rel.replace("/", sep)))
+
+
+@pytest.mark.parametrize("rel", ["pkg/logs/mod.py", "pkg/warp/example/logs/mod.py", "pkg/$-helper.py"])
+def test_a_product_path_with_similar_components_is_still_judged(root: Path, rel: str) -> None:
+    _halt(root)
+    assert not hook.is_coordination_artifact(str(root / rel))
+    assert "Judged write:" in _deny(root, rel)["hookSpecificOutput"]["additionalContext"]
 
 
 def _declare(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,8 +121,10 @@ def test_a_run_with_no_halt_marker_still_denies_and_names_the_live_run(
     root: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _declare(root, monkeypatch)
-    assert "Its engine run is live" in str(_deny(root, RECORD))
-    assert "Its engine run is live" in str(_deny(root, "src/mod.py"))
+    for path in (RECORD, "src/mod.py"):
+        inner = _deny(root, path)["hookSpecificOutput"]
+        assert inner["permissionDecision"] == "deny"
+        assert "Its engine run is live" in inner["permissionDecisionReason"]
 
 
 def test_a_resumed_run_is_live_again(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:

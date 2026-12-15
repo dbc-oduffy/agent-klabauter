@@ -48,6 +48,7 @@ _ROWS: List[CorpusRow] = CONFINEMENT_ROWS + ADVISORY_REWRITE_ROWS + PLATFORM_CON
 #: Exact-set pinned: a guard leaving this set needs a speaking row and a fixture entry.
 _SILENT_FOR_EM: Dict[str, str] = {
     "block-subagent-plan-body-bash-write": "subagent-cohort guard",
+    "deny-subagent-engine-fire": "fires only for a subagent caller",
     "block-reviewer-bash-outside-allowlist": "reviewer-cohort guard",
     "block-subagent-destructive-action": "subagent-cohort guard",
     "block-subagent-commit": "subagent-cohort guard",

@@ -32,6 +32,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "codex_status.refresh": "none",
     "codex_status.snapshot": "none",
     "external_session.handle": "none",
+    "host_session.handle": "none",
     "goal.append":                           "common_dir",
     "session.landing_hold":                  "common_dir",
     "handoff.human_gate_clear":              "common_dir",
@@ -71,6 +72,13 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.subagent_review_mark":            "common_dir",
     "hooks.subagent_fabrication_check":      "common_dir",
     "hooks.subagent_sidecar_fill_check":     "common_dir",
+    "hooks.claude_host_session_registry":    "none",
+    "hooks.guard_family_stage_prompt_preamble": "none",
+    "hooks.example_retrieval_repo_detect":              "common_dir",
+    "hooks.session_start_group_em_autoenter": "common_dir",
+    "hooks.session_start_thread_caps":       "none",
+    "hooks.userpromptexpansion_dispatch":    "common_dir",
+    "sizing.accept_unanchored_addition":     "common_dir",
     "coverage.gate":                         "show_top",
     "cutover.gate":                          "common_dir",
     "cutover.advance":                       "common_dir",
@@ -748,6 +756,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "fleet.prune_closed_bugs":               "common_dir",
     "fleet.prune_emitted_output":            "common_dir",
     "fleet.scratch_hygiene":                 "none",
+    "fleet.checkout_inventory":              "none",
     "fleet.archive_sweep_status":            "common_dir",
     "fleet.migrate_handoff_vocabulary":       "common_dir",
     "fleet.migrate_prose_queue":              "show_top",
@@ -926,6 +935,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.write_receipt":                   "show_top",
     # dispatch.research_belt_gate — MUTATING: the run dir state/warp/<run_id> under the CALLING repo's root.
     "dispatch.research_belt_gate":              "common_dir",
+    # dispatch.research_belt_commission_mark — MUTATING: the run dir state/warp/<run_id> under the CALLING repo's root.
+    "dispatch.research_belt_commission_mark":   "common_dir",
     # dispatch.run_terminality — COMPUTE_ONLY: run_dir is relative to the calling worktree.
     "dispatch.run_terminality":                 "show_top",
     # dispatch.docs_check_rag_gate — COMPUTE_ONLY, "common_dir": detects UE and example-retrieval-repo in the CALLING
@@ -945,6 +956,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.ask_stage":                       "common_dir",
     # dispatch.stage_preview — COMPUTE_ONLY: renders a run's effective briefs into scratch/stage-preview/<run_id>/ under the caller's own worktree.
     "dispatch.stage_preview":                   "common_dir",
+    # dispatch.stage_selected_rows — keyed like dispatch.ask_stage: stages under the caller's own worktree.
+    "dispatch.stage_selected_rows":             "common_dir",
     # dispatch.measured_rev — keyed like dispatch.terminal_commit: writes objects and a run record under the caller's own worktree.
     "dispatch.measured_rev":                    "common_dir",
     # review.reverify.sample / changed_since — read the run record and own paths under the caller's own worktree.
@@ -985,10 +998,13 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.rebind_plan_base":                "common_dir",
     "dispatch.adopt_predecessor_work":          "common_dir",
     "dispatch.close_plan_checkpoints":          "common_dir",
+    "dispatch.checkpoint_candidate":            "common_dir",
     "dispatch.land_combined_index":             "common_dir",
     "dispatch.release_run_token":               "common_dir",
     "dispatch.restore_retired_mint":               "common_dir",
+    "dispatch.transfer_halted_run_owner":       "common_dir",
     "dispatch.release_halted_path":             "common_dir",
+    "dispatch.rehome_dead_owner_runs":          "common_dir",
     # dispatch.checkpoint_reds — MUTATING: writes state/bug-backlog rows under the caller's own worktree.
     "dispatch.checkpoint_reds":                 "common_dir",
     # dispatch.adopt_orphaned_run — MUTATING: re-homes a dead session's run dir under the caller.
@@ -1000,6 +1016,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "workflow.revise":                          "common_dir",
     # workflow.cancel — marks a warp run cancelled in the caller's own worktree's record dir and live-run index.
     "workflow.cancel":                          "common_dir",
+    # workflow.cancelled_check — COMPUTE_ONLY: reads a warp run's cancelled marker under the caller's own worktree's record dir.
+    "workflow.cancelled_check":                 "common_dir",
     # job.start / job.cancel — read and write only the settings-home job record plus the caller-recorded
     # lock and staging paths; no repo state, so no worktree key ("none", as install.write_identity_file).
     "job.start":                                "none",

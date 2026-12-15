@@ -8,6 +8,7 @@ import re
 from pathlib import Path
 
 import pytest
+import yaml
 
 from coordinator_core import machine_resolver
 from coordinator_core.ops.dispatch_emit import emit, land_run
@@ -52,17 +53,17 @@ def _produce_path(row) -> Path:
     return Path(listed[0])
 
 
-def _commit_plan(root: Path, plan_text: str) -> None:
+def _commit_plan(root: Path, plan_text: str, source: str = SOURCE) -> None:
     prod._write(root, PLAN, plan_text)
-    prod._write(root, SIZING, json.dumps({"requirement_register": {"rows": [{"id": "R1", "source_text": SOURCE}]}}))
+    prod._write(root, SIZING, json.dumps({"requirement_register": {"rows": [{"id": "R1", "source_text": source}]}}))
     prod._git(["add", "."], root)
     prod._git(["commit", "-q", "-m", "plan"], root)
 
 
-def _land(root: Path, row_id: str, monkeypatch: pytest.MonkeyPatch) -> dict:
+def _land(root: Path, row_id: str, monkeypatch: pytest.MonkeyPatch, source: str = SOURCE) -> dict:
     marker = f"{RUN_DIR_ROOT}/{RUN}/commit-request.txt"
     # The ask's own bookkeeping chunk (the sizing record) is the one path a real marker carries beside a pathless row.
-    sizing = json.dumps({"status": "routed", "requirement_register": {"rows": [{"id": "R1", "source_text": SOURCE}]}})
+    sizing = json.dumps({"status": "routed", "requirement_register": {"rows": [{"id": "R1", "source_text": source}]}})
     prod._author(root, SIZING, sizing)
     request = CommitRequest(
         chunks=(ChunkCommit(id=row_id, title="t", paths=()), ChunkCommit(id="SZ", title="sizing record", paths=(SIZING,))),
@@ -219,3 +220,46 @@ def test_tracked_writes_row_with_missing_artifact_is_refused(repo, desktop) -> N
     )
     assert not delivered and "produce-missing" in refused["T1"]
     assert not any(desktop.rglob("*.html"))
+
+
+def test_landing_replaces_both_reviewed_build_outputs(repo, tmp_path, monkeypatch) -> None:  # noqa: F811
+    build = tmp_path / "build"
+    build.mkdir()
+    monkeypatch.setattr(
+        machine_resolver, "registry_get", lambda key: str(build) if key == "paths.build_root" else None
+    )
+    row = dict(next(raw for raw in read_spine_raw() if raw["id"] == "A1"))
+    row["artifact_outputs"] = []
+    launchers = {"baseline.py": b"print('baseline')\n", "side.py": b"print('side')\n"}
+    produce_dir = Path(emit._sidecar_dir_memo(emit._SIDECAR_WORKFLOW, emit._sidecar_run_key(PLAN), "A1"))
+    (produce_dir / "out").mkdir(parents=True, exist_ok=True)
+    for name, payload in launchers.items():
+        destination = f"build:repair/{name}"
+        prior = f"# prior {name}\n".encode()
+        target = build / "repair" / name
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(prior)
+        (produce_dir / "out" / name).write_bytes(payload)
+        row["artifact_outputs"].append({
+            "produce": f"run_dir:out/{name}", "deliver_to": destination,
+            "authority": {"sizing": SIZING, "row": "R1", "quote": "replace both launchers", "destination": destination},
+            "preimage_sha256": hashlib.sha256(prior).hexdigest(),
+            "reviewed_sha256": hashlib.sha256(payload).hexdigest(),
+        })
+    plan_text = f"---\ndeliverable_id: dlv-artifact-replay\n---\n\n## Tasks\n\n```yaml plan-tasks\n{yaml.safe_dump([row])}```\n"
+    source = "Please replace both launchers under the repair build directory."
+    _commit_plan(repo, plan_text, source)
+
+    out = _land(repo, "A1", monkeypatch, source)
+
+    assert out.get("committed") is True, out
+    records = out["artifact_delivery"]["A1"]
+    assert len(records) == len(launchers)
+    for record, (name, payload) in zip(records, launchers.items(), strict=True):
+        target = build / "repair" / name
+        assert target.read_bytes() == payload
+        compile(target.read_bytes(), str(target), "exec")
+        assert record["destination"] == str(target.resolve())
+        assert record["sha256"] == hashlib.sha256(payload).hexdigest()
+    assert json.loads((repo / RECORD_DIR_ROOT / RUN / "artifact-delivery.json").read_text()) == records
+    assert not any(name in prod._git(["show", "--name-only", "--format=", "HEAD"], repo) for name in launchers)

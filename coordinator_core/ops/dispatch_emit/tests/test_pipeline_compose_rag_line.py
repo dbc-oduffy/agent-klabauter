@@ -94,3 +94,13 @@ def test_rag_bound_drops_a_blocked_or_citation_less_reply(reply):
 @pytest.mark.parametrize("reply", ["pipeline_compose.py:168 - the bound", "coordinator_core/ops/x - the bound"])
 def test_rag_bound_keeps_a_cited_reply(reply):
     assert _bound(reply).endswith(reply)
+
+
+def test_plugin_token_preamble_gets_the_repo_key_sentence_once(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import emit
+
+    monkeypatch.setattr(_rag_serving, "serves_repo", lambda cwd=None: True)
+    monkeypatch.setattr(_rag_serving, "rag_repo_key", lambda cwd=None: "repos.x")
+    out = emit._with_example_retrieval_repo_line("intro\nEXAMPLE-RETRIEVAL-REPO-FIRST: running", tmp_path)
+    assert out.count('repo="repos.x"') == 1 and _MARK not in out
+    assert emit._with_example_retrieval_repo_line(out, tmp_path) == out

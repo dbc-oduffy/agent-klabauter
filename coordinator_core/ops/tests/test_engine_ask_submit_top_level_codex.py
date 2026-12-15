@@ -15,8 +15,7 @@ from coordinator_core.hooks._envelope import rewrite_input
 from coordinator_core.invoke.__main__ import _dispatch_argv
 from coordinator_core.ops import engine_ask_submit as op
 from coordinator_core.ops.workflow_fire import headless
-from coordinator_core.ops.workflow_fire.op import _workflow_fire_status
-from coordinator_core.session import core, external_registry
+from coordinator_core.session import core, external_registry, host_session_registry
 from coordinator_core.testing.tmp_git_repo import init_tmp_git_repo
 
 THREAD_ID = "01a223e7-4e18-7972-9314-d23bcbc2244b"
@@ -34,6 +33,7 @@ _ASK = {"ask": "build the thing", "ask_source": "pm"}
 def codex_em(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     """A top-level Codex host with its own live SessionStart registration."""
     import psutil
+    from coordinator_core.hooks import _engine_ask_gates
 
     host_markers = tuple(var for var in os.environ if var.startswith(("CLAUDE", "CODEX")))
     for var in (*_IDENTITY_VARS, *host_markers):
@@ -47,6 +47,7 @@ def codex_em(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
         "pid": 701, "start_epoch": 1.0, "cwd": str(tmp_path),
     }
     monkeypatch.setattr(external_registry, "lookup", lambda sid: registration if sid == THREAD_ID else None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: external_registry.lookup(sid))
     proc = SimpleNamespace(pid=701, name=lambda: "node", cmdline=lambda: ["node", "codex.js"],
                            create_time=lambda: 1.0, is_running=lambda: True, parent=lambda: None)
     monkeypatch.setattr(psutil, "Process", lambda *a, **k: proc)
@@ -62,9 +63,18 @@ def codex_em(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace
         return envelope
 
     monkeypatch.setattr(hook, "evaluate", evaluate)
+    submit_ask = _engine_ask_gates.submit_ask
+    submitted: list[dict] = []
+
+    def record_submit(**kwargs):
+        submitted.append(kwargs)
+        return submit_ask(**kwargs)
+
+    monkeypatch.setattr(_engine_ask_gates, "submit_ask", record_submit)
     started: list[dict] = []
     monkeypatch.setattr(headless, "start", lambda *a, **k: started.append(k) or {"fire_id": "f" * 32, "state": "running"})
-    return SimpleNamespace(root=tmp_path, script=script, payloads=payloads, started=started, monkeypatch=monkeypatch)
+    return SimpleNamespace(root=tmp_path, script=script, payloads=payloads, started=started,
+                           submitted=submitted, monkeypatch=monkeypatch)
 
 
 def _stage(root: Path, params: dict) -> None:
@@ -114,6 +124,58 @@ def test_default_invocation_resolves_backend_codex(codex_em) -> None:
     assert codex_em.started[0]["backend"] == "codex"
 
 
+@pytest.mark.parametrize("warm", [False, True])
+@pytest.mark.parametrize("case", ["registered", "inferred-session", "mismatch", "worker", "invalid-grant"])
+def test_default_submit_with_canonical_session_and_installed_registry(codex_em, warm, case):
+    from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.warm.entry_seam import per_request_state
+
+    init_tmp_git_repo(codex_em.root)
+    env = {"CODEX_THREAD_ID": THREAD_ID}
+    if warm:
+        env["COORDINATOR_SESSION_ID"] = THREAD_ID
+    if case == "invalid-grant":
+        env.update(COORDINATOR_SESSION_ID=THREAD_ID, COORDINATOR_ALLOW_HEADLESS_EM_TOKEN="invalid")
+    sid = "23895a0a-d9ed-432c-b3b1-264dc5447eea" if case == "mismatch" else THREAD_ID
+    role = "worker" if case == "worker" else "em"
+    codex_em.monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(THREAD_ID, role, env))
+
+    def missing_registry(*args):
+        raise ImportError("host_session_registry is absent from this installed engine")
+
+    codex_em.monkeypatch.setattr(host_session_registry, "lookup", missing_registry)
+    _stage(codex_em.root, _ASK if case == "inferred-session" else {**_ASK, "session_id": sid})
+    with per_request_state(env=env, warm_served=warm, isolated=True):
+        result = op._engine_ask_submit({}, codex_em.root)
+
+    if case in ("registered", "inferred-session"):
+        assert result.get("fire", {}).get("fire_id") == "f" * 32, result.get("fire_error", result)
+        assert codex_em.submitted[0]["caller"] == "codex-em"
+        assert len(codex_em.started) == 1 and codex_em.started[0]["caller_session_id"] == THREAD_ID
+    else:
+        assert result["refused"] == "bad-request", result
+        assert not codex_em.payloads and not codex_em.started
+
+
+def test_default_submit_preserves_native_claude_family(codex_em):
+    from coordinator_core.ops.workflow_fire import authority
+
+    env = {"CLAUDECODE": "1", "CLAUDE_CODE_SESSION_ID": THREAD_ID}
+    codex_em.monkeypatch.delenv("CODEX_THREAD_ID")
+    codex_em.monkeypatch.setenv("CLAUDECODE", "1")
+    codex_em.monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", THREAD_ID)
+    codex_em.monkeypatch.setattr(external_registry, "lookup", lambda sid: None)
+    codex_em.monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(THREAD_ID, "em", env))
+    _stage(codex_em.root, {**_ASK, "fire": False})
+
+    result = op._engine_ask_submit({}, codex_em.root)
+
+    assert result["fire_params"]["backend"] == "claude"
+    assert codex_em.submitted[0]["caller"] == "claude-em"
+    assert op._start_route("claude").kind == "native"
+    assert not codex_em.started
+
+
 def test_staged_file_cli_passes_fire_authority_and_returns_a_fire_id(codex_em) -> None:
     result = _submit_staged(codex_em)
     assert "fire_error" not in result, result
@@ -121,9 +183,10 @@ def test_staged_file_cli_passes_fire_authority_and_returns_a_fire_id(codex_em) -
     assert codex_em.started[0]["caller_session_id"] == THREAD_ID
 
 
-def test_role_worker_is_still_refused_at_fire(codex_em) -> None:
+def test_role_worker_is_refused_before_mint_or_fire(codex_em) -> None:
     result = _submit_as_worker(codex_em)
-    assert "verified EM" in result["fire_error"]
+    assert result["refused"] == "bad-request" and "engine-fire-refused" in result["reason"], result
+    assert codex_em.payloads == []
     assert codex_em.started == []
 
 
@@ -136,9 +199,13 @@ def test_unregistered_codex_thread_cannot_resolve_default_authority(codex_em) ->
 
 
 def test_a_refused_launch_returns_mint_receipt_without_a_fire_id(codex_em) -> None:
-    result = _submit_as_worker(codex_em)
+    def refuse_launch(*args, **kwargs):
+        raise ValueError("verified launch refused")
+
+    codex_em.monkeypatch.setattr(headless, "start", refuse_launch)
+    result = _submit_default(codex_em)
     assert result["run_id"] == RUN_ID
-    assert result["fire_params"] == {
+    expected = {
         "run_id": RUN_ID,
         "script_path": str(codex_em.script),
         "expected": hashlib.sha256(codex_em.script.read_bytes()).hexdigest(),
@@ -147,9 +214,10 @@ def test_a_refused_launch_returns_mint_receipt_without_a_fire_id(codex_em) -> No
         "backend": "codex",
         "caller_session_id": THREAD_ID,
     }
+    assert {key: result["fire_params"][key] for key in expected} == expected
+    assert "verified launch refused" in result["fire_error"]
     assert "fire" not in result
-    with pytest.raises(ValueError, match="requires param: fire_id"):
-        _workflow_fire_status({"run_id": result["run_id"]}, codex_em.root)
+    assert result["fire_id"] is None
 
 
 @pytest.mark.parametrize("explicit_session", [False, True])

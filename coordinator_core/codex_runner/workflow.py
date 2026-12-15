@@ -31,6 +31,7 @@ import jsonschema
 
 from coordinator_core.agent_pipe.start_context import (agy_omits_mcp, depth_reduction, depth_reduction_env, profile_for,
                                                        reduction, reduction_env)
+from coordinator_core.codex_runner import transcript_record
 from coordinator_core.codex_runner.agy import AgyUnavailable, resolve_agy
 from coordinator_core.codex_runner.agy_spawn_env import AgyHomeContext, cleanup_agy_child, shape_agy_child
 from coordinator_core.codex_runner.grok import GrokUnavailable, resolve_grok
@@ -59,10 +60,11 @@ from coordinator_core.agent_pipe.model_tiers import (
     AGY_EFFORTS, CLAUDE_ALIASES, CLAUDE_EFFORTS, FALLBACK_TIER, GROK_EFFORTS, MISTRAL_ROLE_EFFORTS,
     MUSE_EFFORTS, ZAI_GLM_REASONING_LEVELS, ModelSlotBlocked, agent_tiers, effort_for_role, resolve,
 )
-from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV
+from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, carry_fire_token
 from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenied, fill_omitted_nullable,
                                                                policy_denial, unwrap_rpc_envelope, _first_json_value, clamp_max_length,
-                                                               _persona_source, _routed_agent_type)
+                                                               _persona_source, _routed_agent_type, _claude_envelope,
+                                                               _CLAUDE_STREAM)
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
 from coordinator_core._settings_home import settings_home, settings_home_basename
 from coordinator_core.locked_write import LockTimeout, held_lock
@@ -239,8 +241,28 @@ def _worker_send_refusal(backend: str, env: dict[str, str]) -> str | None:
     return f"{backend} worker send refused: {text}" if text else None
 
 
-def _record_worker_attribution(env, proc, parent_session_id, artifact_dir, thread_id=None) -> None:
-    """Write the (run, row) attribution record for a spawned worker; thread_id fills in once observed.
+def _register_worker_owner(repo_root, thread_id, parent_session_id) -> None:
+    """Write the ``em-session-id.txt`` owner back-pointer for the worker's thread under the session hub.
+
+    Both the hyphenated and the 32-hex form of the thread id get one, since the worker claims under
+    either. An existing back-pointer is kept."""
+    from coordinator_core.hooks.track_dispatched_agents import publish_owner_backpointer
+    from coordinator_core.lifecycle import main_worktree_root
+    from coordinator_core.session import core
+
+    hub = core.sessions_dir(str(main_worktree_root(Path(repo_root))))
+    if not hub or not isinstance(parent_session_id, str) or not parent_session_id.strip():
+        return
+    thread = uuid.UUID(str(thread_id))
+    for name in (str(thread), thread.hex):
+        agent_dir = Path(hub) / ".agents" / name
+        agent_dir.mkdir(parents=True, exist_ok=True)
+        publish_owner_backpointer(agent_dir / "em-session-id.txt", parent_session_id.strip())
+
+
+def _record_worker_attribution(env, proc, parent_session_id, artifact_dir, thread_id=None, repo_root=None) -> None:
+    """Write the (run, row) attribution record for a spawned worker; thread_id fills in once observed,
+    and with ``repo_root`` the worker's thread is then registered as owned by ``parent_session_id``.
 
     A failed write leaves worker-attribution-error.txt in the artifact dir and never halts the worker."""
     from coordinator_core.codex_runner import worker_attribution
@@ -257,7 +279,9 @@ def _record_worker_attribution(env, proc, parent_session_id, artifact_dir, threa
             worker_attribution.clear_refusal(run, row)
         worker_attribution.write_attribution(
             thread_id, run, row, parent_session_id, pid=proc.pid, sid=worker_sid, run_dir=artifact_dir)
-    except (worker_attribution.WorkerRecordRefusal, OSError) as exc:
+        if thread_id and repo_root is not None:
+            _register_worker_owner(repo_root, thread_id, parent_session_id)
+    except (worker_attribution.WorkerRecordRefusal, LockTimeout, OSError, ValueError) as exc:
         try:
             (Path(artifact_dir) / "worker-attribution-error.txt").write_text(str(exc), encoding="utf-8")
         except OSError:
@@ -449,8 +473,8 @@ def _record_terminal_receipt(receipt: dict, proc, birth: float | None) -> None:
         if receipt.get("backend") != "codex" or birth is None or not isinstance(proc.returncode, int):
             return
         thread = str(uuid.UUID(str(receipt.get("native_thread_id"))))
-        from coordinator_core.session import external_registry
-        external_registry.record_terminal_receipt(
+        from coordinator_core.session import host_session_registry
+        host_session_registry.record_terminal_receipt(
             thread, pid=proc.pid, start_epoch=birth, exit_code=proc.returncode)
     except Exception:
         return
@@ -680,7 +704,8 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
 
             def _on_thread_observed(event, _proc=proc, _sid=sid) -> None:
                 caller_native_thread(event)
-                _record_worker_attribution(env, _proc, _sid, artifact_dir, thread_id=event.get('session_id'))
+                _record_worker_attribution(env, _proc, _sid, artifact_dir, thread_id=event.get('session_id'),
+                                           repo_root=repo_root)
 
             observer = _NativeThreadObserver(artifact_dir / 'stdout.jsonl', facts, _on_thread_observed, proc.kill,
                                              capture=observed_output, command_started=on_native_command)
@@ -1558,15 +1583,18 @@ def _codex_reply_value(text: str) -> tuple[object, str]:
 _OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
 _SIZING_SCOUT_AGENT_TYPE = "coordinator:sizing-scout"
 _COMMIT_AGENT_TYPE = "coordinator:git-commit-agent"
-# Children that run coordinator-invoke and nothing else get only this allow rule. The rule grammar is
-# grok's; a rejected pattern surfaces as the named cancel error. Literals match ask_compose's.
+# Children that run coordinator-invoke and nothing else get only these allow rules. The rule grammar is
+# grok's (Bash(<prefix>:*) is a prefix match; measured in the 2026-12-12-headless-allow-grammar synthesis
+# under docs/research/grok-permission-matching/); a rejected pattern surfaces as the named cancel error.
+# Literals match ask_compose's.
 _INVOKE_ONLY_AGENT_TYPES = frozenset({_OP_RELAY_AGENT_TYPE, _COMMIT_AGENT_TYPE})
 _RELAY_ALLOW = "Bash(coordinator-invoke:*)"
 # trap: Grok rejects an allow that names a tool it does not have, and that rejection cancels the agent.
 # The permission prefix for the shell is Bash. Execute(...) and PowerShell(...) are not Grok tools.
 _RELAY_EXE_ALLOW = "Bash(coordinator-invoke.exe:*)"
-# Trap: a headless grok cannot approve a prompt. Bash is the allow prefix for its shell tool
-# (run_terminal_command). Each tool the stage prompt tells it to call is pre-approved here.
+# Trap: a headless grok cannot approve a prompt. Bash is the allow prefix for its shell tool (the prompt
+# label "Execute" is display only; Execute(...) and PowerShell(...) are not rule names, measured). The
+# allows are redundant under bypassPermissions; the mode is what pre-approves a call.
 _SHELL_ALLOW = ("Bash",)
 _EXAMPLE_RETRIEVAL_REPO_ALLOW = "MCPTool(example_retrieval_repo__*)"
 # Trap: grok's headless allow gate never matches a command led by the `&` call operator (measured: every
@@ -1836,21 +1864,23 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
     """
     try:
         if backend == "grok":
-            # acceptEdits still prompts for a shell command, and a headless run cannot
-            # ask. A general stage therefore uses bypassPermissions. An invoke-only
-            # child keeps one coordinator-invoke rule: the absolute launcher on POSIX,
-            # because the prompt rewrite expands the settings-home default into the
-            # bin directory's cli path, and a bare-name rule does not match that path. The commit
-            # prompt emits the bare name, so the bare-name rule rides alongside.
+            # Trap: a headless run cannot answer a prompt, so any call it is not pre-approved
+            # for is cancelled (measured: docs/research/grok-permission-matching/
+            # 2026-12-12-headless-allow-grammar/synthesis.md, grok 1.0.106). Every grok child
+            # (general, sizing-scout, op-relay, commit) runs bypassPermissions, grok's
+            # always-approve mode (PM R2, 2026-12-12); no child gets a narrower mode. An
+            # invoke-only child keeps its coordinator-invoke rules as the declared call shape:
+            # the absolute launcher on POSIX, because the prompt rewrite expands the
+            # settings-home default into the bin directory's cli path, and the bare name,
+            # which the commit prompt emits.
+            permission_mode = "bypassPermissions"
             if agent_type in _INVOKE_ONLY_AGENT_TYPES:
-                permission_mode = "acceptEdits"
                 if os.name == "nt":
                     allows = (_RELAY_ALLOW, _RELAY_EXE_ALLOW)
                 else:
                     launcher = (settings_home() / "bin" / "coordinator-invoke").as_posix()
                     allows = (f"Bash({launcher}:*)", _RELAY_ALLOW)
             else:
-                permission_mode = "bypassPermissions"
                 # A sizing scout only reads the tree and runs the sizing tools; a code stage is
                 # told to run grok's shell tool and the example-retrieval-repo MCP read tools.
                 if agent_type == _SIZING_SCOUT_AGENT_TYPE:
@@ -2052,7 +2082,7 @@ def _grok_cancellation(stdout: Path, stderr: Path) -> str | None:
 
 
 def _save_process(artifact_dir: Path, proc, backend: str, options: dict, requested_model,
-                  *, broker_root_session_id=None, broker_request_id=None, broker_fire_id=None, usage_owner_session_id=None, provider_trace=None, pending_capture=False, agy_home_ctx: AgyHomeContext | None = None, projection_ident: tuple[str, str] | None = None) -> dict:
+                  *, broker_root_session_id=None, broker_request_id=None, broker_fire_id=None, usage_owner_session_id=None, provider_trace=None, pending_capture=False, agy_home_ctx: AgyHomeContext | None = None, projection_ident: tuple[str, str] | None = None, provenance: dict | None = None) -> dict:
     if broker_root_session_id is None:
         try:
             admission = json.loads((artifact_dir / "admission.json").read_text(encoding="utf-8"))
@@ -2069,7 +2099,7 @@ def _save_process(artifact_dir: Path, proc, backend: str, options: dict, request
         "broker_root_session_id": broker_root_session_id,
         "usage_owner_session_id": usage_owner_session_id,
         "broker_request_id": broker_request_id, "broker_fire_id": broker_fire_id,
-        **_event_provenance(artifact_dir / "stdout.jsonl", backend),
+        **(provenance if provenance is not None else _event_provenance(artifact_dir / "stdout.jsonl", backend)),
     }
     _join_startup_model(receipt)
     resolved_tier, resolved_model = _resolved_stamp(backend, options)
@@ -2116,6 +2146,30 @@ def _save_process(artifact_dir: Path, proc, backend: str, options: dict, request
     return receipt
 
 
+def _record_leg_transcript(artifact_dir: Path, backend: str, options: dict) -> dict | None:
+    """Append the transcript location and return collected agy provenance for the receipt."""
+    provenance = None
+    transcript = None
+    try:
+        native_id = None
+        if backend == "agy":
+            provenance = _event_provenance(artifact_dir / "stdout.jsonl", backend)
+            native_id = provenance.get("native_thread_id")
+        host_backend = "claude-headless" if backend == "claude" else backend
+        transcript = transcript_record.host_transcript_path(
+            host_backend, artifact_dir, native_id if native_id != "unknown" else None)
+    except Exception as exc:
+        try:
+            (artifact_dir / transcript_record.ERROR_NAME).write_text(str(exc), encoding="utf-8")
+        except OSError:
+            pass
+    chunk_key = options.get("chunkKey")
+    transcript_record.record(
+        artifact_dir, backend=backend, label=str(options.get("label") or artifact_dir.name),
+        transcript=transcript, chunk_key=chunk_key if isinstance(chunk_key, str) and chunk_key else None)
+    return provenance
+
+
 def _write_commit_params(repo_root: Path, prompt: str) -> None:
     """Write the run's terminal-commit params file from the raw prompt before a commit child spawns.
 
@@ -2142,6 +2196,11 @@ def _write_commit_params(repo_root: Path, prompt: str) -> None:
 
 _GATE_REASK_SECONDS = 60
 _GATE_REPLY_LIMIT = 128 * 1024
+# `_family_text` messages that mean the worker said nothing, as opposed to a stream it could not read.
+_FAMILY_EMPTY_REPLY_MARKERS = (
+    "grok wrote nothing to stdout", "grok reply has no final text", "agy result has no response",
+    "muse completed with no reply text", "vibe emitted no assistant reply",
+)
 _GATE_SCALARS = re.compile(r'"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|\b(?:true|false|null)\b')
 
 
@@ -2354,6 +2413,7 @@ def run_agent(
     on_native_command: Callable[[str, str], None] | None = None,
     private_cli: dict | None = None,
     run_id: str | None = None,
+    mcp_isolation: dict | None = None,
     _gate_reask: bool = False,
 ) -> Any:
     """Return the schema-validated agent value; persist stdout/stderr and result.
@@ -2361,9 +2421,14 @@ def run_agent(
     The caller gives each parallel agent its own artifact directory. This call
     blocks only its worker thread. Failure raises AgentFailed; it never becomes
     a success-shaped value that a Workflow could mistake for completed work.
+
+    ``mcp_isolation`` (a validated ``run_mcp_isolation`` spec) replaces the user's MCP set for this
+    spawn with only the private example-retrieval-repo url on claude and codex; a family backend raises AgentFailed.
     """
     options = {} if options is None else options
     started = time.monotonic()
+    if mcp_isolation is not None and backend in _FAMILY_BACKENDS:
+        raise AgentFailed(f"mcp_isolation is not supported on the {backend} backend")
     if not isinstance(prompt, str) or not isinstance(options, dict):
         raise AgentFailed("agent requires a string prompt and object options")
     if timeout_s <= 0 or timeout_s > 86400:
@@ -2388,6 +2453,7 @@ def run_agent(
         _write_commit_params(repo_root, prompt)
     if backend in ("agy", "codex") and not _gate_reask:
         prompt = _inline_staged_prompts(prompt, repo_root)
+    empty_reask_prompt = prompt
     agent_type = _routed_agent_type(options.get("agentType"), prompt)
     persona = _persona(agent_type)
     if os.name == "nt":
@@ -2410,7 +2476,10 @@ def run_agent(
             '(it is on PATH): never its full path or the & operator, no Set-Location, '
             'variable assignment, pipeline or semicolon; the working directory is already set, so run no cd or '
             'Set-Location even where the task text asks for one. '
-            'Use Python or native PowerShell for file operations. Preserve all operation arguments and JSON payloads.\n\n'
+            + ('Read and write files with your own Read and Write tools, never a shell one-liner (Get-Date, Get-Content); '
+               'put any params or scratch file under the repo scratch/ directory, never the system Temp directory. '
+               if backend == 'grok' else 'Use Python or native PowerShell for file operations. ')
+            + 'Preserve all operation arguments and JSON payloads.\n\n'
         ) + full_prompt
     if backend == "codex":
         full_prompt = (
@@ -2463,6 +2532,13 @@ def run_agent(
     env['COORDINATOR_AGENT_PROVIDER'] = backend
     env['COORDINATOR_AGENT_VENDOR'] = backend
     env['COORDINATOR_AGENT_ROLE'] = 'workflow-agent'
+    if mcp_isolation is not None:
+        from urllib.parse import urlsplit
+
+        private_url = urlsplit(mcp_isolation["example_retrieval_repo_url"])
+        private_host = private_url.hostname or ""
+        env["PROJECT_RAG_HTTP_HOST"] = f"[{private_host}]" if ":" in private_host else private_host
+        env["PROJECT_RAG_HTTP_PORT"] = str(private_url.port or {"http": 80, "https": 443}[private_url.scheme])
     worker_key = _worker_key(run_id, request_id)
     if worker_key is not None:
         from coordinator_core.codex_runner.worker_attribution import ROW_ENV, RUN_ENV
@@ -2566,19 +2642,28 @@ def run_agent(
                 argv += ["--output-schema", str(schema_path)]
         if worker_home_root is not None:
             argv.remove("--ephemeral")
+        if mcp_isolation is not None:
+            from coordinator_core.ops.workflow_fire import run_mcp_isolation
+
+            isolation_tail = run_mcp_isolation.codex_argv(mcp_isolation)
+            if _gate_reask or read_only:
+                isolation_tail = isolation_tail[:2]
+            else:
+                argv += isolation_tail
         model = _codex_model(options)
         if model is not None:
             argv += ["--model", model]
         effort = _codex_effort(options, model, env)
         if effort is not None:
             argv += ["-c", "model_reasoning_effort=" + json.dumps(effort)]
+        carry_fire_token(env)
         argv += ["-"]
     elif backend == "claude":
         claude_effort = _claude_effort(options)
         executable = shutil.which("claude", path=env.get("PATH"))
         if not executable:
             raise AgentFailed("claude executable unavailable")
-        argv = [executable, "-p", "--output-format", "json"]
+        argv = [executable, "-p", *_CLAUDE_STREAM]
         if schema is not None:
             argv += ["--json-schema", json.dumps(schema)]
         claude_model = _resolve_launch("claude", options)[1]
@@ -2588,6 +2673,11 @@ def run_agent(
         argv += _operation_allow(options, prompt)
         argv += _sidecar_write_allow(options, prompt, repo_root)
         argv += _read_only_tools(options)
+        if mcp_isolation is not None:
+            from coordinator_core.ops.workflow_fire import run_mcp_isolation
+
+            isolation_tail = run_mcp_isolation.claude_argv(mcp_isolation, artifact_dir)
+            argv += isolation_tail
     elif backend in _FAMILY_BACKENDS:
         family_model = {"agy": _agy_model, "grok": _grok_model,
                         "muse": lambda o: _mapped_model("muse", o),
@@ -2606,6 +2696,11 @@ def run_agent(
             env.update(depth_reduction_env("mistral", profile_for(options.get("agentType")), family_tier))
     else:
         raise AgentFailed(f"unknown agent backend: {backend}")
+    env[transcript_record.INDEX_ENV] = str(transcript_record.index_path(artifact_dir))
+    if mcp_isolation is not None:
+        from coordinator_core.ops.workflow_fire import run_mcp_isolation
+
+        run_mcp_isolation.write_receipt(artifact_dir, backend, mcp_isolation, isolation_tail)
     stdin_text = full_prompt
     if backend == "agy":
         stdin_text = json.dumps({"event": "user", "message": {"content": full_prompt}}) + "\n"
@@ -2667,6 +2762,7 @@ def run_agent(
     except OSError as exc:
         raise AgentFailed(f"{backend} spawn failed: {exc}") from exc
     finally:
+        provenance = _record_leg_transcript(artifact_dir, backend, options)
         if backend == "codex":
             writeback_codex_auth(env)
         if agy_home_ctx is not None:
@@ -2676,7 +2772,7 @@ def run_agent(
     receipt = _save_process(artifact_dir, proc, backend, options, requested_model,
                   broker_root_session_id=parent_session_id, broker_request_id=request_id,
                   broker_fire_id=fire_id, usage_owner_session_id=usage_owner_session_id, provider_trace=provider_trace,
-                  agy_home_ctx=agy_home_ctx, projection_ident=projection_ident)
+                  agy_home_ctx=agy_home_ctx, projection_ident=projection_ident, provenance=provenance)
     _record_execution(usage_owner_session_id or receipt.get('broker_root_session_id'), fire_id, request_id, 'completed', receipt=receipt)
     if proc.returncode != 0:
         msg = (
@@ -2691,7 +2787,7 @@ def run_agent(
     text = None
     try:
         if backend == "claude":
-            envelope = json.loads((artifact_dir / "stdout.jsonl").read_text(encoding="utf-8"))
+            envelope = _claude_envelope((artifact_dir / "stdout.jsonl").read_text(encoding="utf-8"))
             if envelope.get("is_error"):
                 raise AgentFailed(f"claude reported an error: {envelope.get('result', '')}")
             value = envelope.get("structured_output") if schema is not None else envelope.get("result")
@@ -2702,8 +2798,13 @@ def run_agent(
                 cancelled = _grok_cancellation(artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt")
                 if cancelled:
                     raise AgentFailed(cancelled)
-            text = _family_text(backend, artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt",
-                                _declared_artifacts(prompt, repo_root) if schema is None else None)
+            try:
+                text = _family_text(backend, artifact_dir / "stdout.jsonl", artifact_dir / "stderr.txt",
+                                    _declared_artifacts(prompt, repo_root) if schema is None else None)
+            except ValueError as empty_exc:
+                if any(marker in str(empty_exc) for marker in _FAMILY_EMPTY_REPLY_MARKERS):
+                    text = ""
+                raise
             if schema is None:
                 value = text
             elif backend == "grok":
@@ -2779,7 +2880,7 @@ def run_agent(
                     try:
                         repaired = run_agent(
                             repair_prompt,
-                            {k: v for k, v in options.items() if k != "agentType"},
+                            {k: v for k, v in options.items() if k not in ("agentType", "chunkKey")},
                             repo_root=repo_root,
                             artifact_dir=artifact_dir / "reply-reask",
                             backend=backend,
@@ -2789,6 +2890,7 @@ def run_agent(
                             fire_id=fire_id,
                             run_id=None,
                             usage_owner_session_id=usage_owner_session_id,
+                            mcp_isolation=mcp_isolation,
                             _gate_reask=True,
                         )
                         jsonschema.validate(repaired, schema)
@@ -2804,6 +2906,40 @@ def run_agent(
                         json.dumps(repaired, ensure_ascii=False), encoding="utf-8"
                     )
                     return repaired
+        if schema is not None and not _gate_reask and not codex_gate and text is not None and not text.strip():
+            empty_remaining = timeout_s - (time.monotonic() - started)
+            reask_failure: BaseException | None = None
+            if empty_remaining > 0 and private_cli is None:
+                try:
+                    reasked = run_agent(
+                        empty_reask_prompt,
+                        {k: v for k, v in options.items() if k != "chunkKey"},
+                        repo_root=repo_root,
+                        artifact_dir=artifact_dir / "reply-reask",
+                        backend=backend,
+                        timeout_s=empty_remaining,
+                        parent_session_id=parent_session_id,
+                        request_id=f"{request_id}:reply-reask" if request_id is not None else None,
+                        fire_id=fire_id,
+                        run_id=None,
+                        usage_owner_session_id=usage_owner_session_id,
+                        mcp_isolation=mcp_isolation,
+                        _gate_reask=True,
+                    )
+                    jsonschema.validate(reasked, schema)
+                except (AgentFailed, OSError, ValueError, jsonschema.ValidationError) as second:
+                    reask_failure = second
+                else:
+                    (artifact_dir / "result.json").write_text(json.dumps(reasked, ensure_ascii=False), encoding="utf-8")
+                    return reasked
+            refused = _worker_send_refusal(backend, env)
+            if refused:
+                raise AgentFailed(refused) from exc
+            tail = f" ({reask_failure})" if reask_failure is not None else ""
+            raise StructuredReplyInvalid(
+                f"{StructuredReplyInvalid.cause}: {backend} returned an empty structured reply after one re-ask{tail}; "
+                f"next_action: re-fire the stage or inspect {artifact_dir}"
+            ) from exc
         if not codex_structured_reply or _gate_reask:
             refused = _worker_send_refusal(backend, env)
             if refused:
@@ -2859,11 +2995,12 @@ def run_agent(
             )
             try:
                 repaired = run_agent(
-                    retry_prompt, {k: v for k, v in options.items() if k != "agentType"},
+                    retry_prompt, {k: v for k, v in options.items() if k not in ("agentType", "chunkKey")},
                     repo_root=repo_root, artifact_dir=retry_dir,
                     backend=backend, timeout_s=remaining, parent_session_id=parent_session_id,
                     request_id=f"{request_id}:gate-reask" if request_id is not None else None,
-                    fire_id=fire_id, run_id=run_id, usage_owner_session_id=usage_owner_session_id, _gate_reask=True,
+                    fire_id=fire_id, run_id=run_id, usage_owner_session_id=usage_owner_session_id,
+                    mcp_isolation=mcp_isolation, _gate_reask=True,
                 )
                 repaired_text = (retry_dir / "last.txt").read_text(encoding="utf-8")
                 # A schema-valid prefix can still omit acceptance or manifest fields.

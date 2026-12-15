@@ -11,6 +11,10 @@ from pathlib import Path
 @pytest.fixture
 def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from coordinator_core.ops.workflow_fire import authority
+    from coordinator_core.install.engine_root_for_install import InstallEngineRoot
+    monkeypatch.delenv('COORDINATOR_DOOR_ENGINE_ROOT', raising=False)
+    monkeypatch.setattr('coordinator_core.install.engine_root_for_install.resolve_engine_root_for_install',
+                        lambda: InstallEngineRoot('published', tmp_path, None))
     monkeypatch.setattr(authority, 'caller_principal', lambda *a: authority.Principal('verified-test-em', 'em', {}))
     script = tmp_path / 'native.mjs'
     script.write_text('export const meta={}; return {};', encoding='utf-8')
@@ -21,12 +25,14 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(fire, '_publish_lag_message', lambda *a: None)
     monkeypatch.setattr(fire, '_pid_alive', lambda pid: True)
     monkeypatch.setattr(fire, 'build_fire_env', lambda: {})
+    monkeypatch.setattr(fire, 'write_fire_intake', lambda *a, **k: None)
     monkeypatch.setattr(fire.time, 'sleep', lambda *a: None)
     calls = []
     class Child:
         pid = 424242
         def __init__(self, *args, **kwargs) -> None:
-            calls.append(kwargs)
+            if hasattr(kwargs.get('stdout'), 'name'):
+                calls.append(kwargs)
         def poll(self) -> None:
             return None
     monkeypatch.setattr(headless.subprocess, 'Popen', Child)
@@ -49,6 +55,28 @@ def test_concurrent_native_digest_calls_share_one_spawn(native) -> None:
         handles = list(pool.map(lambda _: headless.start(str(script), expected=digest), range(2)))
     assert handles[0]['fire_id'] == handles[1]['fire_id']
     assert len(calls) == 1
+
+
+def test_interrupted_host_root_checkpoint_leaves_previous_publication(tmp_path, monkeypatch):
+    from coordinator_core.ops.workflow_fire.receipt import read_host_fire
+
+    script = tmp_path / 'run.workflow.mjs'
+    root = {'run_id': 'run', 'script_path': str(script), 'script_sha256': 'digest'}
+    record = {'fire_id': 'new', 'repo_root': str(tmp_path)}
+    monkeypatch.setattr('coordinator_core.ops.dispatch_emit.run_token.minted_at', lambda *a: 42)
+    headless.publish_host_fire(tmp_path, root, 'old')
+
+    def fail_save(path, pending):
+        assert pending['emitted_root'] == root
+        assert read_host_fire(tmp_path, script)['fire_id'] == 'old'
+        raise OSError('checkpoint interrupted')
+
+    monkeypatch.setattr(headless, '_save_record', fail_save)
+    checkpoint = headless._driver_checkpoint(tmp_path / 'record.json', record)
+    with pytest.raises(OSError, match='checkpoint interrupted'):
+        checkpoint(emitted_root=root)
+    assert 'emitted_root' not in record
+    assert read_host_fire(tmp_path, script)['fire_id'] == 'old'
 
 
 @pytest.mark.parametrize('first_kind', ['headless', 'claude'])

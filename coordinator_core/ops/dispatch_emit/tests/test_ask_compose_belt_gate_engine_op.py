@@ -1,5 +1,6 @@
-"""The composed ask script carries no in-script research-belt gate: no engine-op call, no agent relay, no headless fold.
-The gate runs inside dispatch.ask_stage and dispatch.land_run; a checker that returns with no file at the declared
+"""A staging composed ask script carries no in-script research-belt gate: no engine-op call, no agent relay, no headless fold.
+The gate runs inside dispatch.ask_stage and dispatch.land_run; only a stop_after=plan script, which never stages, merges
+the pre-planning basis in-script (test_ask_compose_plan_only_belt_gate.py). A checker that returns with no file at the declared
 path still halts output_missing naming that path."""
 
 from __future__ import annotations

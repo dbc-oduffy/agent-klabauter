@@ -144,7 +144,6 @@ import json
 import re
 import os
 import subprocess
-import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -279,25 +278,26 @@ def _inventory_without_snapshot(repo_root: Path, run_key: str, session: str, mes
 _FLAKY_RERUN_BUDGET_S = 120.0
 
 
-_RERUN_OUTPUT = threading.local()
-_OUTPUT_TAIL_LINES = 40
+#: The last ``_rerun_alone`` run's ``{"exit_code", "tail"}``; ``{}`` when it ran nothing or raised.
+_LAST_RERUN: Dict[str, object] = {}
+_RERUN_TAIL_LINES = 40
+_RERUN_TAIL_LINE_CHARS = 400
+
+_ASSERTION_EVIDENCE = re.compile(r"\bassert\b|\w(?:Error|Exception)\b|^E\s|\.py\b", re.MULTILINE)
 
 
-def _pytest_tail_for(node: str) -> str:
-    """The text a failing id with no failure message carries as its ``failing_output``: the tail of this
-    thread's last ``_rerun_alone`` pytest output, else a line naming that no output was captured. Never an empty string."""
-    lines = [ln for ln in (getattr(_RERUN_OUTPUT, "lines", None) or []) if ln.strip()]
-    if lines:
-        return f"no failure message for {node}; pytest output tail:\n" + "\n".join(lines[-_OUTPUT_TAIL_LINES:])
-    return f"no failure message and no pytest output captured for {node}: the runner sidecar was errored or empty"
+def _no_assertion_text(text: object) -> bool:
+    """True when a failing node's failure text carries no assertion, exception, ``E`` traceback line or source
+    path: a runner, collection or environment fault names nothing the product could answer for."""
+    return _ASSERTION_EVIDENCE.search(str(text or "")) is None
 
 
 def _rerun_alone(repo_root: Path, ids: List[str]) -> List[str]:
     """The ``ids`` that pass when re-run once, together and alone, on the current tree (a red that does
     not reproduce is transient, never a revert's cause). Only ids whose test file exists in the tree
     are run; any runner fault, timeout or unparsable result vouches for nothing, so a revert proceeds
-    as before. The run's output lines are kept on this thread for ``_pytest_tail_for``."""
-    _RERUN_OUTPUT.lines = []
+    as before. The run's exit code and bounded output tail land in ``_LAST_RERUN``."""
+    _LAST_RERUN.clear()
     runnable = [n for n in ids if (repo_root / _node_file(n)).is_file()]
     if not runnable:
         return []
@@ -307,7 +307,9 @@ def _rerun_alone(repo_root: Path, ids: List[str]) -> List[str]:
         rc, lines = test_leg_run._pytest(runnable, str(repo_root), _FLAKY_RERUN_BUDGET_S)
     except Exception:  # noqa: BLE001 -- unmeasured is not flaky
         return []
-    _RERUN_OUTPUT.lines = list(lines)
+    _LAST_RERUN.update(
+        exit_code=rc, tail=[str(ln)[-_RERUN_TAIL_LINE_CHARS:] for ln in lines[-_RERUN_TAIL_LINES:]],
+    )
     if rc not in (0, 1):
         return []
     again = set(test_leg_run._reds(lines))
@@ -416,12 +418,60 @@ def _red_at_head(
     return red, record, error
 
 
-def _merge_foreign_delta(own: bytes, post: bytes, head: bytes) -> Optional[bytes]:
-    """``head`` plus the hunks ``post`` adds over ``own`` (the worktree's foreign hunks); a hunk colliding with
-    a HEAD change, or an image past the fold's bounds, answers None."""
-    from coordinator_core.git.own_delta_merge import apply_own_delta
+_FOREIGN_MERGE_LINE_CAP = 20000
 
-    return apply_own_delta(own, post, head)
+
+def _merge_foreign_delta(own: bytes, post: bytes, head: bytes) -> Optional[bytes]:
+    """``head`` plus the hunks ``post`` adds over ``own`` (the worktree's foreign hunks). ``apply_own_delta``
+    refuses an image over its line cap; a larger test file is merged here, still up to a bound, and a hunk
+    colliding with a HEAD change answers None as it does there.
+
+    trap: a co-tenant test file past the cap answered None, so every foreign red in it stayed unattributed."""
+    import difflib
+
+    from coordinator_core.git.own_delta_merge import MAX_MERGE_LINES, apply_own_delta
+
+    merged = apply_own_delta(own, post, head)
+    if merged is not None:
+        return merged
+    sizes = [len(x.splitlines()) for x in (own, post, head)]
+    if max(sizes) <= MAX_MERGE_LINES or max(sizes) > _FOREIGN_MERGE_LINE_CAP:
+        return None
+
+    def edits(base: List[bytes], other: List[bytes]) -> List[Tuple[int, int, Tuple[bytes, ...]]]:
+        matcher = difflib.SequenceMatcher(None, base, other, autojunk=False)
+        return [
+            (i1, i2, tuple(other[j1:j2])) for tag, i1, i2, j1, j2 in matcher.get_opcodes() if tag != "equal"
+        ]
+
+    def collide(a: Tuple[int, int, tuple], b: Tuple[int, int, tuple]) -> bool:
+        if a[0] == a[1] and b[0] == b[1]:
+            return a[0] == b[0]
+        if a[0] == a[1]:
+            return b[0] < a[0] < b[1]
+        if b[0] == b[1]:
+            return a[0] < b[0] < a[1]
+        return a[0] < b[1] and b[0] < a[1]
+
+    base = own.splitlines(keepends=True)
+    ours = edits(base, post.splitlines(keepends=True))
+    theirs = edits(base, head.splitlines(keepends=True))
+    combined = list(theirs)
+    for edit in ours:
+        if edit in theirs:
+            continue
+        if any(collide(edit, t) for t in theirs):
+            return None
+        combined.append(edit)
+    combined.sort(key=lambda e: (e[0], e[1]))
+    out: List[bytes] = []
+    pos = 0
+    for i1, i2, lines in combined:
+        out.extend(base[pos:i1])
+        out.extend(lines)
+        pos = i2
+    out.extend(base[pos:])
+    return b"".join(out)
 
 
 def _written_print(repo_root: Path, run_id: str, rel: str) -> Optional[bytes]:
@@ -1644,6 +1694,90 @@ def _leaked_fixtures(repo_root: Path, ids: List[str], overlay_root: str, exempt:
     return sorted(n for n, f in files.items() if f in leaked)
 
 
+_OWNER_RUN_BUDGET_S = 600
+_OWNER_COUNT = re.compile(r"(\d+) (passed|failed)\b")
+
+
+def _is_test_path(rel: str) -> bool:
+    name = rel.replace("\\", "/").rsplit("/", 1)[-1]
+    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def _owner_python(repo_root: Path, owner_root: str) -> str:
+    """The pinned interpreter for the owner root, else the home repo's pin; raises ``InterpreterPinDefect``."""
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
+
+    try:
+        return cov._gate_python(Path(owner_root))
+    except InterpreterPinDefect:
+        return cov._gate_python(repo_root)
+
+
+def _owner_run(repo_root: Path, hit: dict) -> dict:
+    """Run pytest on the footprint's test files with cwd the owner root; the owner tree is only read
+    (no cache provider, no bytecode). ``status`` is ``green`` only when tests ran and none failed."""
+    from coordinator_core.ops import test_leg_run
+    from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
+
+    owner_root = str(hit["owner_root"])
+    tests = sorted({p.replace("\\", "/") for p in hit["paths"] if _is_test_path(p)})
+    run: dict = {
+        "owner_repo": hit["owner_repo"], "owner_root": owner_root, "tests_run": 0,
+        "status": "red", "argv": [], "failures": [], "paths": list(hit["paths"]),
+    }
+    if not tests:
+        run["failures"] = ["no test file in the footprint: nothing ran in the owner repo"]
+        return run
+    try:
+        py = _owner_python(repo_root, owner_root)
+    except InterpreterPinDefect as exc:
+        run["failures"] = [f"interpreter pin defect: {exc}"]
+        return run
+    argv = [py, "-m", "pytest", "-q", "-rfE", "-p", "no:cacheprovider", *tests]
+    run["argv"] = argv
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    try:
+        proc = subprocess.run(
+            argv, cwd=owner_root, env=env, capture_output=True, text=True, errors="replace",
+            timeout=_OWNER_RUN_BUDGET_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        run["failures"] = [f"owner run did not complete: {exc}"]
+        return run
+    lines = (proc.stdout or "").splitlines()
+    counts = {}
+    for line in reversed(lines):
+        found = _OWNER_COUNT.findall(line)
+        if found:
+            counts = {kind: int(n) for n, kind in found}
+            break
+    run["tests_run"] = counts.get("passed", 0) + counts.get("failed", 0)
+    reds = sorted(test_leg_run._reds(lines))
+    if proc.returncode == 0 and run["tests_run"] > 0:
+        run["status"] = "green"
+    else:
+        tail = [ln for ln in lines if ln.strip()][-3:] or [(proc.stderr or "").strip()[-300:]]
+        run["failures"] = reds or [f"pytest exit {proc.returncode}: " + " | ".join(tail)]
+    return run
+
+
+def _foreign_footprint_run(repo_root: Path, footprint: List[str]) -> Optional[dict]:
+    """The owner-root run when the whole footprint lies in one registered sibling repo, else None."""
+    if all((repo_root / p).exists() for p in footprint):
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit.foreign_footprint import classify_foreign_footprint
+
+        hit = classify_foreign_footprint(footprint, repo_root)
+    except Exception as exc:  # noqa: BLE001 -- an unclassifiable footprint keeps the home behaviour
+        import logging
+
+        logging.getLogger(__name__).warning("foreign-footprint classification failed: %r", exc)
+        return None
+    return _owner_run(repo_root, hit) if hit else None
+
+
 def review_reverify(
     repo_root: Path,
     *,
@@ -1675,7 +1809,10 @@ def review_reverify(
     ``failing_output`` carries no detail lands ``test_verdict_indeterminate`` (``{node: {detail, argv, cwd, pythonpath,
     overlay_root}}``, ``verdict_context`` and ``setup_errors`` supplying the invocation and the node's collection or
     setup error), and one whose test file is in no tree and not at HEAD lands ``fixture_leak``; both are also
-    ``foreign_red``, so neither blocks. See the module docstring."""
+    ``foreign_red``, so neither blocks. A node still red after the one isolated ``_rerun_alone`` whose
+    ``failing_output`` has no assertion, exception, ``E`` or source-path text lands ``test_infra_failure``
+    (``{node: {detail, rerun_alone, pytest_exit_code, output_tail}}``) and in ``foreign_red``: a runner or
+    environment fault, never a product red. See the module docstring."""
     from coordinator_core.ops.dispatch_emit import repo_gate_env
 
     repo_gate_env.clear_cache()
@@ -1746,9 +1883,6 @@ def review_reverify(
         except TripwireScanUnavailable as exc:
             picked = {"owned": [], "tripwires": [], "tripwires_not_selected": [], "notice": ""}
             scan_error = f"tripwire scan unavailable: {exc}"
-        except FileNotFoundError as exc:
-            picked = {"owned": [], "tripwires": [], "tripwires_not_selected": [], "notice": ""}
-            scan_error = f"list input missing: {exc.filename or exc.strerror or 'unnamed path'}"
         scan_notes: List[str] = []
         scan_degraded: List[str] = []
         land_comments, land_provenance = _land_findings(
@@ -1771,6 +1905,12 @@ def review_reverify(
             "error": scan_error,
             "degraded": scan_degraded,
         }
+        if not picked["owned"] and not picked["tripwires"]:
+            owner_run = _foreign_footprint_run(repo_root, sorted({*rels, *edited, *created}))
+            if owner_run is not None:
+                from coordinator_core.ops.dispatch_emit.landing_targeted_tests import ZERO_RUN_FOREIGN_FOOTPRINT
+
+                out.update({"tests_run": 0, "zero_run_cause": ZERO_RUN_FOREIGN_FOOTPRINT, "owner_run": owner_run})
         if derived:
             out["derived_from"] = derived
         if unreadable:
@@ -1846,7 +1986,7 @@ def review_reverify(
         base_green = {n for n in ids if (base_measured or n in base_green_here) and n not in skip}
         held_red = set(owned_red) | set(not_base_red)
         still_red = [n for n in ids if n not in skip or n in held_red]
-        _RERUN_OUTPUT.lines = []
+        _LAST_RERUN.clear()
         live_green = set(_rerun_alone(repo_root, still_red)) if still_red else set()
         overlay_only = sorted(live_green)
         flaky = sorted(live_green - held_red)
@@ -1866,8 +2006,18 @@ def review_reverify(
             for n in ids if n not in skip and failing_output is not None and _no_detail(failing_output.get(n))
         }
         skip |= set(indeterminate)
-        base_green -= set(fixture_leak) | set(indeterminate)
-        failing_tails = {n: _pytest_tail_for(n) for n in sorted({*mirror_only, *indeterminate})}
+        rerun_tail = list(_LAST_RERUN.get("tail") or []) if still_red else []
+        rerun_code = _LAST_RERUN.get("exit_code") if still_red else None
+        test_infra = {
+            n: {
+                "detail": str(failing_output.get(n) or ""), "rerun_alone": rerun_code is not None,
+                "pytest_exit_code": rerun_code, "output_tail": rerun_tail,
+            }
+            for n in ids
+            if n not in skip and n not in held_red and failing_output is not None and _no_assertion_text(failing_output.get(n))
+        }
+        skip |= set(test_infra)
+        base_green -= set(fixture_leak) | set(indeterminate) | set(test_infra)
     else:
         pre_existing, owned_red, not_base_red, renamed_node, skip, base_green = [], [], [], [], set(), set()
         to_measure, base_red, base_green_here, base_measure_error = [], set(), set(), None
@@ -1881,7 +2031,7 @@ def review_reverify(
         foreign_leg, foreign_leg_runs = {}, {}
         fixture_leak: List[str] = []
         indeterminate: Dict[str, dict] = {}
-        failing_tails: Dict[str, str] = {}
+        test_infra: Dict[str, dict] = {}
     foreign_set, foreign_ids = set(foreign), []  # type: Set[str], List[str]
     foreign_node = {n for n in ids if n not in skip and n not in base_green and _node_file(n) in foreign_set}
     implication = _implication(repo_root, [n for n in ids if n not in skip and n not in foreign_node], edited, created)
@@ -1991,8 +2141,8 @@ def review_reverify(
             }
     if mirror_only:
         foreign_red = {**foreign_red, **{n: [_node_file(n)] for n in mirror_only}}
-    if fixture_leak or indeterminate:
-        foreign_red = {**foreign_red, **{n: [_node_file(n)] for n in (*fixture_leak, *indeterminate)}}
+    if fixture_leak or indeterminate or test_infra:
+        foreign_red = {**foreign_red, **{n: [_node_file(n)] for n in (*fixture_leak, *indeterminate, *test_infra)}}
     if foreign_leg:
         foreign_red = {**foreign_red, **foreign_leg}
         foreign_red_runs = {**foreign_leg_runs, **foreign_red_runs}
@@ -2086,6 +2236,8 @@ def review_reverify(
     if fixture_leak or indeterminate:
         merged["fixture_leak"] = sorted({*(prior.get("fixture_leak") or []), *fixture_leak})
         merged["test_verdict_indeterminate"] = {**(prior.get("test_verdict_indeterminate") or {}), **indeterminate}
+    if test_infra:
+        merged["test_infra_failure"] = {**(prior.get("test_infra_failure") or {}), **test_infra}
     if base_red or base_green_here:
         old = prior.get("base_measured")
         old = old if isinstance(old, dict) else {}
@@ -2114,7 +2266,7 @@ def review_reverify(
         "mirror_only_red": mirror_only,
         "fixture_leak": fixture_leak,
         "test_verdict_indeterminate": indeterminate,
-        "failing_output": failing_tails,
+        "test_infra_failure": test_infra,
         "foreign_red_runs": foreign_red_runs,
         "kept": kept,
         "foreign": foreign_ids,

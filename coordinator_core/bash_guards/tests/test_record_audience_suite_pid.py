@@ -38,7 +38,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv(suite_guard._OVERRIDE_ENV_VAR, raising=False)
     monkeypatch.setattr(suite_guard, "_is_cloud_box", lambda payload: False)
     monkeypatch.setattr(suite_guard, "_tier_u_grant", lambda cwd: (False, None))
-    monkeypatch.setattr(suite_guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(suite_guard, "_mutex_holder", lambda *a, **k: None)
     return tmp_path
 
 
@@ -77,7 +77,7 @@ def test_suite_mutex_deny_is_a_record(repo, monkeypatch: pytest.MonkeyPatch) -> 
         suite_guard, "_command_wrapped_in_suite_mutex", lambda *a, **k: True
     )
     monkeypatch.setattr(
-        suite_guard, "_mutex_holder", lambda: {"pid": 1, "command": "pytest"}
+        suite_guard, "_mutex_holder", lambda *a, **k: {"pid": 1, "command": "pytest"}
     )
     result = suite_guard.check(_suite_payload("pytest", repo))
     assert isinstance(result, AlternativeRecord)

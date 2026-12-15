@@ -9,12 +9,13 @@ import pytest
 from coordinator_core.ops.dispatch_emit import em_context_record as rec
 from coordinator_core.ops.dispatch_emit import minted_run, run_token
 from coordinator_core.ops import sizing_intake_contract as contract
-from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
+from coordinator_core.hooks.submit_engine_ask import _default_emit
 from coordinator_core.ops.dispatch_emit.tests.test_deferred_em_context_arrival import (  # noqa: F401 -- fixtures
     SENTINEL,
     SID,
     _deferred_params,
     repo,
+    with_staged_prompts,
 )
 
 pytestmark = pytest.mark.complete
@@ -30,10 +31,15 @@ def _inline_params(root, args, monkeypatch) -> dict:
     return {**params, "ask_brief": (root / spill).read_text(encoding="utf-8")}
 
 
-def _mint(root, params) -> str:
-    result = _dispatch_emit({**params, "target_root": root.as_posix(), "session_id": SID}, repo_root=root)
+def _mint(root, params, spill: bool = True) -> str:
+    """Mint through the hook's inline emit, which records the params in a `defer-params-*.json` naming the run; `spill=False` drops that file."""
+    result = _default_emit({**params, "target_root": root.as_posix(), "session_id": SID, "launcher_child": True}, root)
     assert result.get("ok", True) is not False, result
-    return result["run_id"]
+    run_id = result["run_id"]
+    if not spill:
+        for path in (root / "scratch" / "warp").glob("defer-params-*.json"):
+            path.unlink()
+    return run_id
 
 
 def _run_dirs(root) -> set:
@@ -64,9 +70,9 @@ def test_recompose_carries_the_recorded_block_keeps_the_run_id_and_rebinds_the_t
     stale = run_token.escrowed(repo, run_id)
     before = _run_dirs(repo)
     out = _call(repo, run_id)
-    assert out["ok"] is True and out["run_id"] == run_id and out["action"] == "recompose", out
+    assert out["ok"] is True and out["run_id"] == run_id and out["action"] == "recompose", out.get("refusal")
     assert _run_dirs(repo) == before
-    assert SENTINEL in (repo / script_rel).read_text(encoding="utf-8")
+    assert SENTINEL in with_staged_prompts(repo, (repo / script_rel).read_text(encoding="utf-8"))
     fresh = run_token.escrowed(repo, run_id)
     assert fresh and fresh != stale
     assert run_token.admits(repo, run_id, fresh, script_rel)
@@ -84,7 +90,7 @@ def test_recompose_recomposes_from_the_deferred_params_file_naming_the_run(repo,
     script_rel = _lost(repo, run_id)
     out = _call(repo, run_id)
     assert out["ok"] is True and out["run_id"] == run_id, out.get("refusal")
-    assert SENTINEL in (repo / script_rel).read_text(encoding="utf-8")
+    assert SENTINEL in with_staged_prompts(repo, (repo / script_rel).read_text(encoding="utf-8"))
 
 
 def test_recompose_refuses_a_claimed_token_naming_started_and_abandon(repo, monkeypatch):
@@ -120,8 +126,38 @@ def test_recompose_with_no_recorded_body_refuses_naming_the_digest_and_record_mi
     assert (repo / script_rel).read_text(encoding="utf-8") == "// brief lost\n"
 
 
+def _no_digest_params(root, monkeypatch) -> dict:
+    """Submission params for an ask carrying no EM context, so no `em_context_digest`."""
+    from coordinator_core.ops.dispatch_emit.tests.test_deferred_em_context_arrival import _inline_params as _raw
+    return dict(_raw(root, {"ask": "build it", "source": "relayed"}))
+
+
+def test_recompose_with_no_em_context_digest_re_runs_the_emit_on_the_recorded_params(repo, monkeypatch):
+    params = _no_digest_params(repo, monkeypatch)
+    assert not params.get("em_context_digest")
+    run_id = _mint(repo, params)
+    stale = run_token.escrowed(repo, run_id)
+    script_rel = _lost(repo, run_id)
+    before = _run_dirs(repo)
+    out = _call(repo, run_id)
+    assert out["ok"] is True and out["run_id"] == run_id, out.get("refusal")
+    assert _run_dirs(repo) == before
+    assert (repo / script_rel).read_text(encoding="utf-8") != "// brief lost\n"
+    fresh = run_token.escrowed(repo, run_id)
+    assert fresh and fresh != stale
+    assert run_token.admits(repo, run_id, fresh, script_rel)
+
+
+def test_recompose_with_no_digest_still_refuses_a_claimed_token(repo, monkeypatch):
+    run_id = _mint(repo, _no_digest_params(repo, monkeypatch))
+    script_rel = _lost(repo, run_id)
+    assert run_token.redeem(repo, run_id, run_token.escrowed(repo, run_id), script_rel)
+    out = _call(repo, run_id)
+    assert out["ok"] is False and out["refusal"].startswith("run-started")
+
+
 def test_recompose_with_no_recorded_params_refuses(repo, monkeypatch):
-    run_id = _mint(repo, _inline_params(repo, ARGS, monkeypatch))
+    run_id = _mint(repo, _inline_params(repo, ARGS, monkeypatch), spill=False)
     rec.record(repo, SENTINEL)
     for carry in (repo / "state" / "warp" / run_id).glob("*.carry.json"):
         carry.unlink()

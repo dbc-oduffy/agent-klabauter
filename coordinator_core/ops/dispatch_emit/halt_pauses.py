@@ -252,7 +252,9 @@ def unsized_recovery_for(root, run_id: str, plan_rel: Optional[str] = None) -> s
     base = Path(root)
     stage = _read_stage(base, run_id)
     fire, worker = _fire_and_worker(stage)
-    sender = stage.get("submitter_session_id") or "unrecorded"
+    from coordinator_core.ops.dispatch_emit.failed_fire_halt import submitter_of
+
+    sender = submitter_of(base, run_id) or stage.get("submitter_session_id") or "unrecorded"
     parts = [
         f"{UNSIZED_HEAD}: run {run_id} has no sizing, so it cannot be resumed. Advisory only, nothing "
         f"is resubmitted automatically; a resubmit needs fresh authorization from the original authority."
@@ -484,8 +486,24 @@ def _stale_refires(base: Path, state) -> dict:
     return causes
 
 
+def _never_woken(base: Path, run_id: str, memo: dict) -> bool:
+    """True when *run_id* is superseded (`supersession_reason`) or its run-stage reads landed/complete (its scope
+    landed by owner commit): neither is offered for wake. Read only; an unreadable record is not closed."""
+    if run_id not in memo:
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+        from coordinator_core.ops.dispatch_emit.halted_hold_release import supersession_reason
+
+        try:
+            stage = (read_run_stage(base, run_id) or {}).get("stage")
+            memo[run_id] = supersession_reason(base, run_id) is not None or stage in ("landed", "complete")
+        except (OSError, ValueError):  # unreadable stage record: not closed, listed as before
+            memo[run_id] = False
+    return memo[run_id]
+
+
 def paused_runs(root) -> dict:
-    """Return active waits with their owner, cause and evidence path."""
+    """Return active waits with their owner, cause and evidence path. A superseded run and a run whose scope
+    landed by owner commit are omitted from `pauses`, never offered for wake."""
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
     from coordinator_core.ops.dispatch_emit.unlanded_ask import _spooled
     from coordinator_core.ops.dispatch_emit.unlanded_ask_ledger import STATE_DIR, STATE_FILE
@@ -508,10 +526,13 @@ def paused_runs(root) -> dict:
             queued.add(run)
         if isinstance(entry.get("status"), dict):
             waits[run] = entry["status"]
+    stale = _stale_refires(base, state)
+    queued -= stale.keys()
     rows = {}
+    closed: dict = {}
     for pause in open_pauses(base):
         run = pause.run_id
-        if run in queued or run in inactive:
+        if run in queued or run in inactive or _never_woken(base, run, closed):
             continue
         cause = CAUSE_CLEARED.get(pause.halt_kind, pause.halt_kind)
         if pause.halt_kind == "usage_limit":
@@ -524,11 +545,20 @@ def paused_runs(root) -> dict:
             "evidence": (record_dir(base, run) / halted_run.HALTED_FILE).as_posix(),
         }
     for run, details in waits.items():
-        if run not in queued and run not in inactive:
+        if run not in queued and run not in inactive and not _never_woken(base, run, closed):
             rows[run] = {
                 "run_id": run, "halted_at": "", "resume_command": resume_command_for(run),
                 **rows.get(run, {}), **details,
             }
+    for run, cause in stale.items():
+        if run in inactive or _never_woken(base, run, closed):
+            continue
+        marker = record_dir(base, run) / halted_run.HALTED_FILE
+        rows[run] = {
+            "run_id": run, "halted_at": "", "resume_command": resume_command_for(run), "owner": "dispatch",
+            "evidence": (marker if marker.exists() else record_dir(base, run)).as_posix(),
+            **rows.get(run, {}), "cause": cause,
+        }
     pauses = sorted(rows.values(), key=lambda row: (row["halted_at"], row["run_id"]))
     return {"exit_code": 0, "applied": False, "count": len(pauses), "pauses": pauses}
 
@@ -542,6 +572,50 @@ def _working_call_tail(base: Path, run_id: str) -> str:
     if exit_["call"] != CALL_ABANDON:
         return ""
     return f"; the working call is: {exit_['command']}"
+
+
+def _dead_owner_fire(base: Path, run_id: str) -> Optional[dict]:
+    """The settled fire record of *run_id*'s dead headless owner, else None.
+
+    Fail-closed: None when any fire of the run is still live or exited clean, when the run shows landed products,
+    or when no headless fire settles as `DEAD_OWNER_BASIS` (a stored settle, or a live-looking record whose owner pid is gone)."""
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+    from coordinator_core.ops.workflow_fire import fire, notify
+
+    try:
+        records = [r for r in fire._list_records(fire._registry_dir(str(base))) if r.get("run_id") == run_id]
+    except RuntimeError:
+        return None
+    dead: list = []
+    for record in records:
+        settled = notify._refresh_headless(record) if record.get("executor") == "headless" else record
+        if settled.get("state") in ("pending", "running") or settled.get("outcome") == "clean":
+            return None
+        if settled.get("executor") == "headless" and settled.get("outcome_basis") == notify.DEAD_OWNER_BASIS:
+            dead.append(settled)
+    if not dead or failed_fire_halt._run_has_landed_products(base, run_id):
+        return None
+    latest = max(dead, key=lambda r: (str(r.get("started_at") or ""), r.get("reserved_at") or 0, str(r.get("fire_id"))))
+    cause = latest.get("owner_death_cause")
+    if not (isinstance(cause, dict) and cause.get("text")):
+        latest = {**latest, "owner_death_cause": notify.owner_death_cause(latest)}
+    return {**latest, "repo_root": str(base), "run_id": run_id, "outcome": "failed"}
+
+
+def _owner_lost_halt(base: Path, run_id: str) -> Optional[dict]:
+    """The run's halted marker, written through `failed_fire_halt.halt_unlanded_fire` when its headless owner died
+    before a terminal checkpoint and the run has no marker; None when it did not die so or the halt was skipped
+    (landed, superseded, live, parked). The marker is left for the normal halt commit; this op never launches."""
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    try:
+        record = _dead_owner_fire(base, run_id)
+        if record is None:
+            return None
+        failed_fire_halt.halt_unlanded_fire(record)
+        return halted_run.read_strict(record_dir(base, run_id))
+    except (ValueError, OSError):
+        return None
 
 
 def _restored_to_halted(base: Path, run_id: str, marker: dict) -> dict:
@@ -593,6 +667,8 @@ def resume_paused(params: dict, root) -> dict:
         marker = halted_run.read_strict(record_dir(base, run_id))
     except ValueError as exc:
         return _err(f"{RESUME_PAUSED_OP}: {UNREADABLE_KIND}: {exc}")
+    if marker is None:
+        marker = _owner_lost_halt(base, run_id)
     if marker is not None and marker.get("status") != STATUS_HALTED:
         marker = _restored_to_halted(base, run_id, marker)
     sizing = marker.get("sizing_rel") if marker else None

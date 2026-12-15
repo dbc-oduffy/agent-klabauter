@@ -43,7 +43,8 @@ def _run_node(prog: str) -> dict:
     if node is None:
         pytest.skip("node is not installed")
     out = subprocess.run(
-        [node, "-e", prog],
+        [node, "-"],
+        input=prog,
         capture_output=True,
         text=True,
         timeout=30,
@@ -356,7 +357,7 @@ def test_place_leg_bypasses_remote_probe_on_direct_run(mode):
     if mode == "direct_run":
         assert out["seen"] == ""
     else:
-        assert "agent_leg_remote --leg executor" in out["seen"]
+        assert "agent_leg_remote --argv " in out["seen"]
 
 
 def test_size_work_and_code_reviewer_remain_agent_calls(monkeypatch):

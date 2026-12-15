@@ -134,7 +134,7 @@ def test_watchdog_updates_bound_codex_title_without_a_notification_target(tmp_pa
     assert not completion.on_idle_tick([tmp_path], clock=lambda: 3)
     assert not completion.on_idle_tick([tmp_path], clock=lambda: 5)
     assert len(titles) == 1
-    assert (titles[0]['state'], titles[0]['outcome']) == ('exited', 'unknown')
+    assert (titles[0]['state'], titles[0]['outcome']) == ('exited', 'failed')
 
 
 @pytest.mark.parametrize('missing', ['executor', 'backend', 'pid', 'caller_session_id', 'registration_generation', 'run_id'])
@@ -402,18 +402,18 @@ def test_active_selection_visits_one_key_without_snapshot(tmp_path: Path, monkey
 
 
 def test_ended_recipient_retains_terminal_artifact_without_keepalive_and_resume_retries(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     registry = tmp_path / "fires"
     registry.mkdir()
     monkeypatch.setattr(fire, "_registry_dir", lambda cwd=None: registry)
     sid = "00000000-0000-4000-8000-000000000001"
-    owned = external_registry.registry_dir()
+    owned = host_session_registry.registry_dir()
     owned.mkdir(parents=True, exist_ok=True)
     (owned / f"{sid}.json").write_text(json.dumps({
         "schema_version":1, "provider":"codex", "session_id":sid,
     }), encoding="utf-8")
-    external_registry.unregister(sid)
+    host_session_registry.unregister(sid)
     path = registry / "fire.json"
     fire._write_record(path, {"fire_id":"fire", "state":"exited", "notify_to":sid})
     monkeypatch.setattr(bridge, "route", lambda msg: pytest.fail("closed thread notified"))
@@ -435,8 +435,8 @@ def test_ended_recipient_retains_terminal_artifact_without_keepalive_and_resume_
             return [self]
     monkeypatch.setattr(psutil, "Process", lambda pid: Host())
     monkeypatch.setattr(core, "ensure_session", lambda *a, **kw: "")
-    external_registry.register_current({"session_id":sid, "cwd":str(tmp_path)})
-    assert not external_registry.is_ended(sid)
+    host_session_registry.register_current({"session_id":sid, "cwd":str(tmp_path)})
+    assert not host_session_registry.is_ended(sid)
     calls = []
     monkeypatch.setattr(bridge, "route", lambda msg: calls.append(msg) or SimpleNamespace(status="queued"))
     assert not completion.on_idle_tick([tmp_path], clock=lambda: 131)
@@ -444,30 +444,30 @@ def test_ended_recipient_retains_terminal_artifact_without_keepalive_and_resume_
 
 
 def test_ended_recipient_does_not_stop_observing_running_driver(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     sid = "00000000-0000-4000-8000-000000000001"
-    owned = external_registry.registry_dir()
+    owned = host_session_registry.registry_dir()
     owned.mkdir(parents=True, exist_ok=True)
     (owned / f"{sid}.json").write_text(json.dumps({
         "schema_version":1, "provider":"codex", "session_id":sid,
     }), encoding="utf-8")
-    external_registry.unregister(sid)
+    host_session_registry.unregister(sid)
     assert completion._pending({"state":"running", "pid":1, "notify_to":sid})
     assert not completion._pending({"state":"exited", "notify_to":sid})
 
 
 def test_ended_uuid_does_not_override_explicit_rebinding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.agent_pipe import roster
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     sid = "00000000-0000-4000-8000-000000000001"
-    owned = external_registry.registry_dir()
+    owned = host_session_registry.registry_dir()
     owned.mkdir(parents=True, exist_ok=True)
     (owned / f"{sid}.json").write_text(json.dumps({
         "schema_version":1, "provider":"codex", "session_id":sid,
     }), encoding="utf-8")
-    external_registry.unregister(sid)
+    host_session_registry.unregister(sid)
     roster.bind(sid, "claude", "replacement")
     assert not completion.recipient_ended(sid)
 
@@ -482,8 +482,8 @@ def test_unregistered_uuid_is_unknown_not_ended(tmp_path: Path, monkeypatch: pyt
 
 def test_unreadable_override_is_unknown_not_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.agent_pipe import roster
-    from coordinator_core.session import external_registry
-    monkeypatch.setattr(external_registry, "is_ended", lambda target: True)
+    from coordinator_core.session import host_session_registry
+    monkeypatch.setattr(host_session_registry, "is_ended", lambda target: True)
     def unreadable(target):
         raise ValueError("corrupt roster")
     monkeypatch.setattr(roster, "resolve", unreadable)

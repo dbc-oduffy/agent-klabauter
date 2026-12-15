@@ -1,5 +1,6 @@
 """review.prep re-derives a run's pins from its measured delta: a measured path is re-pinned, a pinned
-path the run never measured whose bytes moved is refused by name, an absent record leaves pins alone."""
+path the run never measured whose bytes moved is re-pinned and named, an own-delta path carrying
+inseparable foreign hunks is refused by name, an absent record leaves pins alone."""
 
 from __future__ import annotations
 
@@ -96,13 +97,75 @@ def test_a_measured_path_missing_from_the_pin_list_is_re_pinned(repo):
     assert {OWN, MEASURED_ONLY} <= _sliced(reply)
 
 
-def test_a_pinned_path_outside_the_measured_delta_with_moved_bytes_is_refused_by_name(repo):
+def test_a_pinned_path_outside_the_measured_delta_with_moved_bytes_is_re_pinned_not_refused(repo):
     _write_measured(repo, [OWN])
     (repo / FOREIGN).write_text("v = 99\n" * 10, encoding="utf-8")
     reply = _prep(repo)
+    assert reply["error"] is None
+    assert reply["repinned_peer_drift"] == [FOREIGN]
+
+
+def _journal_write(repo: Path, rel: str) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    own_edit_journal.append(record_dir(repo, RUN), rel, "write", "", "v = 2\n" * 30, run_id=RUN)
+
+
+def _own_path_held_by_peer(monkeypatch, outcome, repo=None):
+    if repo is not None:
+        _journal_write(repo, OWN)
+    monkeypatch.setattr(
+        rp, "declared_paths_and_held", lambda *a, **kw: ([OWN, FOREIGN], {OWN: ["sess-other"]})
+    )
+    monkeypatch.setattr(
+        rp, "_own_hunk_views", lambda *a, **kw: {OWN: rp._PathView(None, False, False, ((outcome, "peer-run"),))}
+    )
+
+
+def test_an_own_delta_path_carrying_inseparable_foreign_drift_is_still_refused_by_name(repo, monkeypatch):
+    _write_measured(repo, [OWN])
+    _own_path_held_by_peer(monkeypatch, "refused", repo)
+    reply = _prep(repo)
     assert reply["error"].startswith("review.prep refused: stale-pin:")
-    assert FOREIGN in reply["error"]
-    assert OWN not in reply["error"]
+    assert f"{OWN} (held by sess-other)" in reply["error"]
+    assert FOREIGN not in reply["error"]
+
+
+def test_an_own_delta_path_whose_foreign_hunks_separate_cleanly_is_not_refused(repo, monkeypatch):
+    _write_measured(repo, [OWN])
+    _own_path_held_by_peer(monkeypatch, "narrowed")
+    assert _prep(repo)["error"] is None
+
+
+def _refusing_views(monkeypatch):
+    monkeypatch.setattr(
+        rp, "_own_hunk_views", lambda root, run, paths: {p: rp._PathView(None, False, False, (("refused", "peer"),)) for p in paths}
+    )
+
+
+def _stale(repo: Path, paths):
+    base = _git(repo, "rev-parse", "HEAD").strip()
+    return rp.stale_pins(repo, RUN, base, paths, SESSION, {p: ["sess-other"] for p in paths})[0]
+
+
+def test_a_withheld_peer_held_path_never_stale_pins(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import run_withhold
+
+    _write_measured(repo, [OWN, FOREIGN])
+    _journal_write(repo, FOREIGN)
+    _refusing_views(monkeypatch)
+    assert _stale(repo, [FOREIGN]) == [f"{FOREIGN} (held by sess-other)"]
+    run_withhold.record(record_dir(repo, RUN), [{"path": FOREIGN, "reason": "peer file"}], "t")
+    assert _stale(repo, [FOREIGN]) == []
+
+
+def test_a_never_written_peer_held_path_never_stale_pins_but_a_written_one_does(repo, monkeypatch):
+    _write_measured(repo, [OWN, FOREIGN])
+    _refusing_views(monkeypatch)
+    (repo / FOREIGN).write_text("v = 99\n" * 10, encoding="utf-8")
+    assert _stale(repo, [OWN, FOREIGN]) == []
+    _journal_write(repo, OWN)
+    assert _stale(repo, [OWN, FOREIGN]) == [f"{OWN} (held by sess-other)"]
 
 
 def test_a_pinned_path_outside_the_measured_delta_with_base_bytes_is_not_refused(repo):
@@ -135,14 +198,15 @@ def test_a_measured_overflow_refuses_naming_the_paths(repo):
     assert extra[0] in reply["error"] and extra[-1] in reply["error"]
 
 
-def test_stale_pins_names_the_holder_and_spawns_nothing(repo, monkeypatch):
+def test_stale_pins_names_the_holder_of_a_re_pinned_path_and_spawns_nothing(repo, monkeypatch):
     _write_measured(repo, [OWN])
     (repo / FOREIGN).write_text("v = 99\n", encoding="utf-8")
     monkeypatch.setattr(rp, "run_git", lambda *a, **kw: pytest.fail("a git spawn per path"))
     base = _git(repo, "rev-parse", "HEAD").strip()
-    stale, status = rp.stale_pins(repo, RUN, base, [OWN, FOREIGN], SESSION, {FOREIGN: ["sess-other"]})
+    stale, repinned, status = rp.stale_pins(repo, RUN, base, [OWN, FOREIGN], SESSION, {FOREIGN: ["sess-other"]})
     assert status == "reconciled"
-    assert stale == [f"{FOREIGN} (held by sess-other)"]
+    assert stale == []
+    assert repinned == [f"{FOREIGN} (held by sess-other)"]
 
 
 def test_an_unreadable_stage_snapshot_narrows_the_delta_and_says_so(repo, monkeypatch):
@@ -151,11 +215,9 @@ def test_an_unreadable_stage_snapshot_narrows_the_delta_and_says_so(repo, monkey
     _write_measured(repo, [OWN])
     monkeypatch.setattr(stage_dirt_snapshot, "read_snapshot", lambda record: (_ for _ in ()).throw(ValueError("bad")))
     base = _git(repo, "rev-parse", "HEAD").strip()
-    stale, status = rp.stale_pins(repo, RUN, base, [OWN, FOREIGN], SESSION)
-    assert (stale, status) == ([], "measured-delta-only")
+    assert rp.stale_pins(repo, RUN, base, [OWN, FOREIGN], SESSION) == ([], [], "measured-delta-only")
     (repo / FOREIGN).write_text("v = 99\n", encoding="utf-8")
-    stale, status = rp.stale_pins(repo, RUN, base, [OWN, FOREIGN], SESSION)
-    assert (stale, status) == ([FOREIGN], "measured-delta-only")
+    assert rp.stale_pins(repo, RUN, base, [OWN, FOREIGN], SESSION) == ([], [FOREIGN], "measured-delta-only")
 
 
 def test_a_peer_held_measured_path_is_not_re_pinned(repo, monkeypatch):
@@ -171,22 +233,21 @@ def test_a_peer_held_measured_path_is_not_re_pinned(repo, monkeypatch):
     assert OWN in _sliced(reply)
 
 
-def test_the_handler_refusal_names_the_holder(repo, monkeypatch):
+def test_the_handler_reply_names_the_holder_of_a_re_pinned_path(repo, monkeypatch):
     _write_measured(repo, [OWN])
     (repo / FOREIGN).write_text("v = 99\n" * 10, encoding="utf-8")
     monkeypatch.setattr(
         rp, "declared_paths_and_held", lambda *a, **kw: ([OWN, FOREIGN], {FOREIGN: ["sess-other"]})
     )
     reply = _prep(repo)
-    assert reply["error"].startswith("review.prep refused: stale-pin:")
-    assert f"{FOREIGN} (held by sess-other)" in reply["error"]
+    assert reply["error"] is None
+    assert reply["repinned_peer_drift"] == [f"{FOREIGN} (held by sess-other)"]
 
 
 def test_an_unreadable_base_tree_checks_nothing_and_says_so(repo):
     _write_measured(repo, [OWN])
     (repo / FOREIGN).write_text("v = 99\n", encoding="utf-8")
-    stale, status = rp.stale_pins(repo, RUN, "0" * 40, [OWN, FOREIGN], SESSION)
-    assert (stale, status) == ([], "base-unreadable")
+    assert rp.stale_pins(repo, RUN, "0" * 40, [OWN, FOREIGN], SESSION) == ([], [], "base-unreadable")
 
 
 def test_a_run_without_a_stage_snapshot_reconciles_against_the_measured_record_alone(repo, monkeypatch):
@@ -196,8 +257,7 @@ def test_a_run_without_a_stage_snapshot_reconciles_against_the_measured_record_a
     (repo / FOREIGN).write_text("v = 99\n", encoding="utf-8")
     base = _git(repo, "rev-parse", "HEAD").strip()
     monkeypatch.setattr(stage_dirt_snapshot, "read_snapshot", lambda record: None)
-    stale, status = rp.stale_pins(repo, RUN, base, [OWN, FOREIGN], SESSION)
-    assert (stale, status) == ([FOREIGN], "reconciled")
+    assert rp.stale_pins(repo, RUN, base, [OWN, FOREIGN], SESSION) == ([], [FOREIGN], "reconciled")
 
 
 def _with_snapshot_candidate(monkeypatch, candidate):
@@ -254,6 +314,6 @@ def test_the_handler_reply_lists_unowned_dirt_as_unclaimed_and_slices_hold_none_
 def test_a_backslash_form_pin_is_compared_as_its_posix_path(repo):
     _write_measured(repo, [OWN])
     base = _git(repo, "rev-parse", "HEAD").strip()
-    assert rp.stale_pins(repo, RUN, base, [OWN, "pkg\\foreign.py"], SESSION) == ([], "reconciled")
+    assert rp.stale_pins(repo, RUN, base, [OWN, "pkg\\foreign.py"], SESSION) == ([], [], "reconciled")
     (repo / FOREIGN).write_text("v = 99\n", encoding="utf-8")
-    assert rp.stale_pins(repo, RUN, base, [OWN, "pkg\\foreign.py"], SESSION) == ([FOREIGN], "reconciled")
+    assert rp.stale_pins(repo, RUN, base, [OWN, "pkg\\foreign.py"], SESSION) == ([], [FOREIGN], "reconciled")

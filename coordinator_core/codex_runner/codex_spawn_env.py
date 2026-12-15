@@ -15,7 +15,7 @@ import shutil
 import sys
 import uuid
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 
 from coordinator_core.codex_runner.sandbox_preflight import (
@@ -58,17 +58,14 @@ def _seeder() -> object:
 
 @dataclass(frozen=True)
 class SkillsProjection:
-    """Outcome of projecting the pinned core skills into a worker home; never raised.
+    """Outcome of projecting the resolved plugin root's core skills into a worker home; never raised.
 
-    `status` is `projected`, `stale` (a self-consistent source that lacks a pinned name or carries another manifest;
-    `missing` names the absent skills), `root-split` (an explicit root and the child env root differ; `detail` names
-    both) or `unavailable`. `reason` is empty when projected, else a pin reason, the seeder's CoreSkillsRefused.reason or
-    plugin-root-missing / projection-failed. `root` and `rung` name the plugin root used, `pin` the published Coordinator
-    content pin, `generation` the pinned manifest identity, `launch_id` this launch and `gen_dir` the verified generation
-    directory the launch's skills were copied from (empty unless projected). `manifest_hash` is the manifest identity the
-    validated root matched (the exported CLAUDE_PLUGIN_ROOT's pin), `candidates` the ladder trail as
-    `<rung>|<root>|<verified|stale|unverifiable|error>` and `masked_by_user_skills` maps each skill missing from the
-    effective CODEX_HOME to whether `~/.agents/skills/<name>/SKILL.md` exists (a miss stays a miss either way).
+    `status` is `projected`, `root-split` (an explicit root and the child env root differ; `detail` names both) or
+    `unavailable`. `reason` is empty when projected, else the seeder's CoreSkillsRefused.reason or plugin-root-missing /
+    projection-failed. `root` and `rung` name the plugin root used, `launch_id` this launch and `gen_dir` the generation
+    directory the launch's skills were copied from (empty unless projected). `manifest_hash` is the git blob of the
+    root's own manifest and `generation` the same identity (the launch attribution key); `candidates` is the ladder trail
+    as `<rung>|<root>|<selected|error>`.
     """
 
     status: str
@@ -77,34 +74,20 @@ class SkillsProjection:
     root: str = ""
     rung: str = ""
     skills: tuple[str, ...] = ()
-    missing: tuple[str, ...] = ()
-    pin: str = ""
     launch_id: str = ""
     generation: str = ""
     gen_dir: str = ""
     manifest_hash: str = ""
     candidates: tuple[str, ...] = ()
-    masked_by_user_skills: dict[str, bool] = field(default_factory=dict)
 
 
 PROJECTED = "projected"
-STALE = "stale"
 ROOT_SPLIT = "root-split"
 UNAVAILABLE = "unavailable"
 DRIFT = "drift"
 FAILED = "failed"
-PROJECTION_STATUSES = (PROJECTED, STALE, DRIFT, ROOT_SPLIT, UNAVAILABLE, FAILED)
+PROJECTION_STATUSES = (PROJECTED, DRIFT, ROOT_SPLIT, UNAVAILABLE, FAILED)
 PROJECTION_ENV = "COORDINATOR_SKILLS_PROJECTION"
-PIN_PATH = Path(__file__).with_name("core_skills_pin.json")
-
-
-def _load_pin() -> dict:
-    """The engine's binding to the published Coordinator content it was built against; `{}` when unreadable."""
-    try:
-        pin = json.loads(PIN_PATH.read_text(encoding="utf-8"))
-        return pin if isinstance(pin, dict) else {}
-    except (OSError, ValueError):
-        return {}
 
 
 def _has_core_list(root: str) -> bool:
@@ -202,52 +185,13 @@ def _git_blob(data: bytes) -> str:
     return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
 
 
-def _validate_against_pin(root: str, pin: dict) -> tuple[str, tuple[str, ...], str] | None:
-    """None when `root` is the pinned content; else (reason, missing names, detail) for a stale source.
-
-    A list file that is absent or unreadable is left to the seeder's own refusal. A root with neither a shipped
-    manifest nor a git checkout is `unverifiable` (reason, no missing names). A shipped manifest must be the pinned blob;
-    a git checkout with no manifest must hold every pinned file at its pinned blob.
-    """
-    skills = Path(root) / "skills"
-    try:
-        listed = _seeder()._core_skill_names(skills)
-    except Exception:  # noqa: BLE001 - the seeder reports an unreadable list
-        return None
-    if listed is None:
-        return None
-    required = list(pin.get("required") or ())
-    missing = tuple(n for n in required if n not in listed)
-    if missing:
-        return "required-skills-missing", missing, f"{skills / 'codex-core-skills.txt'} lacks {', '.join(missing)}"
-    manifest = Path(root) / ".coordinator" / "expected-manifest.json"
-    pinned_manifest = str(pin.get("manifest_blob") or "")
-    try:
-        got = _git_blob(manifest.read_bytes())
-    except FileNotFoundError:
-        pins = _seeder()._git_checkout_pins(skills) if skills.is_dir() else None
-        if pins is None:
-            return "unverifiable", (), f"{root} ships no manifest and is no git checkout; its list alone verifies nothing"
-        for rel, blob in (pin.get("files") or {}).items():
-            if pins.get(rel) != blob:
-                return "pin-mismatch", (), f"{rel} is not the pinned blob {blob}"
-        return None
-    except OSError:
-        return None
-    if not pinned_manifest or got != pinned_manifest:
-        return "manifest-mismatch", (), f"{manifest} blob {got} != pinned manifest {pinned_manifest}"
-    return None
-
-
 def _select_root(
     child_env: Mapping[str, str],
     plugin_root: Path | None,
-    pin: dict,
     ident: dict[str, str],
 ) -> tuple[str, str, tuple[str, ...]] | SkillsProjection:
-    """The first candidate root that validates against `pin` as (root, rung, candidate trail), else the SkillsProjection
-    to record. Candidates are tried lazily in ladder order; a stale one is remembered and a later one may still verify, a
-    list-only one is `unverifiable` and skipped. An explicit or child-env bound root never falls through to the ladder."""
+    """The first candidate root as (root, rung, candidate trail), else the SkillsProjection to record.
+    An explicit or child-env bound root never falls through to the ladder; no skill list or version is compared."""
     child_root = next((v for k, v in child_env.items() if k.upper() == "CLAUDE_PLUGIN_ROOT" and v), "")
     if plugin_root and child_root and _norm_root(str(plugin_root)) != _norm_root(child_root):
         return SkillsProjection(
@@ -259,33 +203,16 @@ def _select_root(
             **ident,
         )
     trail: list[str] = []
-    bound = bool(plugin_root) or bool(child_root)
-    stale: SkillsProjection | None = None
-    unverifiable: SkillsProjection | None = None
     for root, rung in _root_candidates(child_env, plugin_root, trail):
-        verdict = _validate_against_pin(root, pin)
-        if verdict is not None and verdict[0] == "unverifiable" and bound:
-            verdict = None
-        if verdict is None:
-            trail.append(f"{rung}|{root}|verified")
-            return root, rung, tuple(trail)
-        reason, missing, detail = verdict
-        if reason == "unverifiable":
-            trail.append(f"{rung}|{root}|unverifiable")
-            unverifiable = unverifiable or SkillsProjection(UNAVAILABLE, "unverifiable", detail, root, rung, **ident)
-            continue
-        trail.append(f"{rung}|{root}|stale")
-        stale = stale or SkillsProjection(STALE, reason, detail, root, rung, missing=missing, **ident)
-    result = stale or unverifiable
-    if result is None:
-        return SkillsProjection(
-            UNAVAILABLE,
-            "plugin-root-missing",
-            "no explicit root, child env CLAUDE_PLUGIN_ROOT, installed plugin cache, installed coordinator-claude plugin, or content root",
-            candidates=tuple(trail),
-            **ident,
-        )
-    return replace(result, candidates=tuple(trail))
+        trail.append(f"{rung}|{root}|selected")
+        return root, rung, tuple(trail)
+    return SkillsProjection(
+        UNAVAILABLE,
+        "plugin-root-missing",
+        "no explicit root, child env CLAUDE_PLUGIN_ROOT, installed plugin cache, installed coordinator-claude plugin, or content root",
+        candidates=tuple(trail),
+        **ident,
+    )
 
 
 def project_core_skills(
@@ -295,31 +222,33 @@ def project_core_skills(
     *,
     child_env: Mapping[str, str] | None = None,
 ) -> SkillsProjection:
-    """Materialise the seeder's pinned core skill generation under `<home>/skill-generations`, from a root validated
-    against the pin; the returned `gen_dir` is what `_isolate_codex_home` copies into the launch's `skills/`.
+    """Materialise the seeder's core skill generation under `<home>/skill-generations`, from whatever skills the resolved
+    plugin root holds; the returned `gen_dir` is what `_isolate_codex_home` copies into the launch's `skills/`.
 
     `child_env` is the composed child env whose CLAUDE_PLUGIN_ROOT and every ladder rung bind the root (default:
-    `environ`); the process os.environ is never read for the root. Never raises: a stale or split root, no root, a missing
-    list, source or pin, a hash mismatch or any other failure returns a non-projected SkillsProjection.
+    `environ`); the process os.environ is never read for the root. Never raises: a split root, no root, a missing
+    list or source, a hash mismatch or any other failure returns a non-projected SkillsProjection.
     """
-    ident = {"pin": "", "launch_id": uuid.uuid4().hex, "generation": ""}
+    ident = {"launch_id": uuid.uuid4().hex, "generation": ""}
     try:
-        pin = _load_pin()
-        ident.update(pin=str(pin.get("coordinator") or ""), generation=str(pin.get("manifest_blob") or ""))
-        chosen = _select_root(child_env if child_env is not None else environ, plugin_root, pin, ident)
+        chosen = _select_root(child_env if child_env is not None else environ, plugin_root, ident)
     except Exception as exc:  # noqa: BLE001 - a registry or resolver fault must not refuse a launch
         return SkillsProjection(UNAVAILABLE, "plugin-root-missing", f"plugin root resolution failed: {exc}", **ident)
     if isinstance(chosen, SkillsProjection):
         return chosen
     root, rung, trail = chosen
     ident["candidates"] = trail
-    ident["manifest_hash"] = ident["generation"]
+    try:
+        ident["manifest_hash"] = _git_blob((Path(root) / ".coordinator" / "expected-manifest.json").read_bytes())
+    except OSError:
+        ident["manifest_hash"] = ""
+    ident["generation"] = ident["manifest_hash"]
     try:
         seed = _seeder()
     except Exception as exc:  # noqa: BLE001 - projection must never refuse a launch
         return SkillsProjection(UNAVAILABLE, "projection-failed", f"{_SEED_PATH}: {exc}", root, rung, **ident)
     try:
-        selection = seed.verify_core_skill_pins(Path(root) / "skills", None, tuple(pin.get("required") or ()))
+        selection = seed.verify_core_skill_pins(Path(root) / "skills", None)
         gen = seed.apply_core_selection(home / GENERATIONS_HOME_DIRNAME, selection)
     except seed.CoreSkillsRefused as exc:
         return SkillsProjection(UNAVAILABLE, exc.reason, exc.detail, root, rung, **ident)
@@ -329,7 +258,7 @@ def project_core_skills(
 
 
 def projection_receipt(result: SkillsProjection) -> dict[str, object]:
-    """The structured receipt field for one launch: {status, reason, missing, root, pin} plus skills, rung and launch identity.
+    """The structured receipt field for one launch: {status, reason, root} plus skills, rung and launch identity.
 
     `status` is one of PROJECTION_STATUSES; a seeder `drift` or `failed` refusal, which `project_core_skills` records as
     unavailable with that reason, is reported under its own status.
@@ -338,28 +267,14 @@ def projection_receipt(result: SkillsProjection) -> dict[str, object]:
     return {
         "status": status,
         "reason": result.reason,
-        "missing": list(result.missing),
         "root": result.root,
-        "pin": result.pin,
         "skills": list(result.skills),
         "rung": result.rung,
         "launch_id": result.launch_id,
         "generation": result.generation,
         "manifest_hash": result.manifest_hash,
         "candidates": list(result.candidates),
-        "masked_by_user_skills": dict(result.masked_by_user_skills),
     }
-
-
-def _user_skills_masking(result: SkillsProjection, launch_home: Path, env: Mapping[str, str], environ: Mapping[str, str]) -> SkillsProjection:
-    """Record, for each pinned skill the launch's own CODEX_HOME/skills lacks, whether `~/.agents/skills/<name>/SKILL.md`
-    exists; that user-skills copy never turns the miss into a pass. The miss is judged on the effective CODEX_HOME only."""
-    if result.status == PROJECTED:
-        return result
-    missing = tuple(n for n in (_load_pin().get("required") or ()) if not (launch_home / WORKER_SKILLS_DIRNAME / n / "SKILL.md").is_file())
-    home = next((src[k] for src in (env, environ) for k in ("HOME", "USERPROFILE") if src.get(k)), "")
-    masked = {n: bool(home) and (Path(home) / ".agents" / "skills" / n / "SKILL.md").is_file() for n in missing}
-    return replace(result, masked_by_user_skills=masked)
 
 
 def _record_projection(env: dict[str, str], home: Path, result: SkillsProjection) -> None:
@@ -455,10 +370,9 @@ def shape_codex_child_launch(
     first, and drops every WindowsApps PATH entry holding a pwsh.exe alias once the installed pwsh
     exists. With `writable_root` (an engine-launched worker), TEMP and TMP become the existing
     `<writable_root>/scratch/codex-tmp` and CODEX_HOME becomes a seeded worker home with no AGENTS.md;
-    with None both are left as inherited. The worker home also gets the pinned core skills from `plugin_root`
-    (see `project_core_skills`); a failed projection never refuses the launch: it is recorded as `skills-projection-unavailable`
-    in `<home>/skills-projection.json`, the child env COORDINATOR_SKILLS_PROJECTION and one stderr line. Ends with `check_pwsh_launchable(env)`, whose
-    `SandboxSetupRefused` propagates. Stat and mkdir only; no spawn.
+    with None both are left as inherited. The worker home also gets the core skills of the resolved plugin root (`plugin_root`)
+    (see `project_core_skills`). Projection failures are recorded in `<home>/skills-projection.<launch_id>.json`,
+    `COORDINATOR_SKILLS_PROJECTION` and stderr. `check_pwsh_launchable(env)` can raise `SandboxSetupRefused`.
     """
     if windows is None:
         windows = os.name == "nt"
@@ -535,7 +449,7 @@ def _isolate_codex_home(
     EM doctrine). Otherwise only when the parent is codex-sandboxed (CODEX_SANDBOX /
     CODEX_SANDBOX_NETWORK_DISABLED set) or the real home rejects a write, else the env is untouched.
     Copies only auth.json, hooks.json, models_cache.json and config.toml (hook trust re-keyed to the isolated hooks.json),
-    never AGENTS.md, sessions, logs or tmp. A worker home also gets the pinned core skills and a projection record.
+    never AGENTS.md, sessions, logs or tmp. A worker home also gets the resolved plugin root's core skills and a projection record.
     Child env only.
     """
     real = _real_codex_home(env, environ)
@@ -551,14 +465,36 @@ def _isolate_codex_home(
     if worker:
         projection = project_core_skills(home, environ, plugin_root, child_env=env)
         projection, launch_home = _place_launch_skills(home, real, projection)
-        projection = _user_skills_masking(projection, launch_home, env, environ)
         _record_projection(env, launch_home, projection)
     env[_key(env, "CODEX_HOME") or "CODEX_HOME"] = str(launch_home)
     return projection
 
 
+_TABLE_HEADER = re.compile(r"^\[\[?([^\[\]\n]*)\]\]?[ \t]*(?:#.*)?$")
+
+
+def _split_mcp_tables(text: str) -> tuple[str, str]:
+    """Split config text into (everything else, the `[mcp_servers]` / `[mcp_servers.*]` tables), each ending in a newline.
+
+    Tables are recognised by column-0 header lines only; a table runs to the next header.
+    """
+    rest: list[str] = []
+    mcp: list[str] = []
+    into = rest
+    for line in text.splitlines(keepends=True):
+        m = _TABLE_HEADER.match(line.rstrip("\r\n"))
+        if m:
+            name = m.group(1).replace(" ", "").replace("\t", "").replace('"', "").replace("'", "")
+            into = mcp if name == "mcp_servers" or name.startswith("mcp_servers.") else rest
+        into.append(line if line.endswith("\n") else line + "\n")
+    return "".join(rest), "".join(mcp)
+
+
 def _seed_home(real: Path, home: Path) -> None:
-    """Create `home` and seed it from the real codex home: auth, config (hook trust re-keyed), hooks, model catalogue."""
+    """Create `home` and seed it from the real codex home: auth, config (hook trust re-keyed), hooks, model catalogue.
+
+    The real config's `[mcp_servers.*]` tables stay authoritative in the isolated config even when the mtime gate
+    skipped the full copy."""
     home.mkdir(parents=True, exist_ok=True)
     (home / "AGENTS.md").unlink(missing_ok=True)
     # Trap: hooks.json carries codex's only guard (PreToolUse host-guard). Without it, or with its trust
@@ -591,6 +527,14 @@ def _seed_home(real: Path, home: Path) -> None:
         rekeyed = rekey_hook_trust(text, real / "hooks.json", home / "hooks.json")
         if rekeyed != text:
             cfg.write_text(rekeyed, encoding="utf-8", newline="")
+    except (OSError, UnicodeError):
+        pass
+    try:
+        real_mcp = _split_mcp_tables((real / "config.toml").read_text(encoding="utf-8"))[1]
+        rest, iso_mcp = _split_mcp_tables(cfg.read_text(encoding="utf-8"))
+        if real_mcp != iso_mcp:
+            merged = (rest.rstrip("\n") + "\n\n" if rest.strip() else "") + real_mcp
+            cfg.write_text(merged, encoding="utf-8", newline="")
     except (OSError, UnicodeError):
         pass
     try:

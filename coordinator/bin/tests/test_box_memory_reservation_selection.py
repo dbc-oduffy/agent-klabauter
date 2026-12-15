@@ -66,9 +66,9 @@ def test_other_run_and_old_issuer_are_not_credited(env, capsys):
     grant(env)
     grant(env, run="other", gib=1)
     grant(env, issuer="stale-holder", gib=2)
-    assert run(env, "--admit-peak", "6", "--run", "mine") == 4
+    assert run(env, "--admit-peak", "6", "--run", "mine") == 0
     snap = json.loads(capsys.readouterr().out)
-    assert snap["admit"]["reserved_gib"] == 3
+    assert snap["admit"]["reserved_gib"] == 1  # the stale issuer's 2 GiB no longer reserves
 
 
 @pytest.mark.parametrize("problem", ["unknown", "expired", "oversized", "other-session", "box-mismatch"])
@@ -131,6 +131,71 @@ def test_explicit_run_with_unknown_recorded_peak_is_not_a_success(env):
     assert refused.value.code == 2
 
 
+def _issue_through_op(env, monkeypatch, gib, status):
+    """Issue a grant of ``gib`` to SID/"mine" through the groupem.slot_grant op against ``status``."""
+    from coordinator_core.ops import group_em_slot_grant as op
+
+    monkeypatch.setattr(core, "resolve_session_id", lambda: HOLDER)
+    monkeypatch.setattr(slot_grant, "_resolve_grantee", lambda grantee: (grantee, None))
+    monkeypatch.setattr(slot_grant, "session_live", lambda sid: True)
+    monkeypatch.setattr(host, "read_memory_status", lambda: status)
+    monkeypatch.setattr(host, "admission_file", lambda: env / "box/admission.jsonl")
+    from coordinator_core.bash_guards import _heavy_command_class as hcc
+    monkeypatch.setattr(hcc, "_load_box_memory_host", lambda: host)
+    return op._groupem_slot_grant(
+        {"grantee": SID, "run": "mine", "declared_peak_mb": gib * 1024, "note": "go"})
+
+
+def _kernel_admit(env, gib, status):
+    return host.admit_selected_reservation(
+        env / "box/admission.jsonl", gib, status, lambda: slot_grant.own_admission_selector(SID, "mine", gib * 1024),
+        rss_fn=lambda p: 0, alive_fn=lambda p: True, create_time_fn=lambda p: 1000, image_fn=lambda p: "python.exe")
+
+
+def test_issued_grant_is_never_held_by_the_kernel_for_the_same_budget(env, monkeypatch):
+    grant(env, sid="peer", gib=20)  # another live holder's reservation, counted by both sides
+    status = host.MemoryStatus(40 * host.GIB, 64 * host.GIB, 4 * host.GIB, 128 * host.GIB)
+    issued = _issue_through_op(env, monkeypatch, 12, status)
+    assert issued["ok"] is True, issued
+    verdict, reserved, selection = _kernel_admit(env, 12, status)
+    assert verdict.admit is True and selection["credited_bytes"] == 12 * 1024**3
+    assert reserved == 20 * 1024**3  # the own grant is credited, only the peer's remains
+
+
+def test_issuance_refuses_a_peak_the_kernel_would_hold_and_writes_no_grant(env, monkeypatch):
+    grant(env, sid="peer", gib=20)
+    status = host.MemoryStatus(40 * host.GIB, 64 * host.GIB, 4 * host.GIB, 128 * host.GIB)
+    refused = _issue_through_op(env, monkeypatch, 20, status)  # needs 25 GiB, 20 left
+    assert refused["ok"] is False and refused["reason"] == "does-not-fit"
+    assert refused["fit"]["admit"] is False and refused["fit"]["avail_ok"] is False
+    assert not (env / "slot-grants" / HOLDER / f"{SID}.mine.json").exists()
+
+
+def test_grant_fit_and_kernel_agree_on_every_boundary(env):
+    grant(env, sid="peer", gib=20)
+    grant(env, gib=12)
+    seen = set()
+    for avail in (31, 36, 37, 44):
+        status = host.MemoryStatus(avail * host.GIB, 64 * host.GIB, 4 * host.GIB, 128 * host.GIB)
+        fit = host.grant_fit(env / "box/admission.jsonl", 12 * 1024, status, session_id=SID, run="mine",
+            rss_fn=lambda p: 0, alive_fn=lambda p: True, create_time_fn=lambda p: 1000, image_fn=lambda p: "python.exe")
+        kernel = _kernel_admit(env, 12, status)[0]
+        assert (fit.admit, fit.avail_ok, fit.commit_ok, fit.need_avail) == (
+            kernel.admit, kernel.avail_ok, kernel.commit_ok, kernel.need_avail)
+        seen.add(fit.admit)
+    assert seen == {True, False}
+
+
+def test_default_run_terminal_reads_a_halted_run_record(tmp_path):
+    (tmp_path / "state/warp/done-run").mkdir(parents=True)
+    (tmp_path / "state/warp/done-run/halted.json").write_text(json.dumps({"status": "landed"}))
+    (tmp_path / "state/warp/live-run").mkdir(parents=True)
+    (tmp_path / "state/warp/live-run/halted.json").write_text(json.dumps({"status": "resumed"}))
+    terminal = host._default_run_terminal_fn(tmp_path)
+    assert terminal("done-run") is True
+    assert terminal("live-run") is False and terminal("never-recorded") is False
+
+
 CHILD = "00000000-0000-4000-8000-000000000010"
 PARENT = "00000000-0000-4000-8000-000000000011"
 
@@ -142,6 +207,12 @@ def pool(env, monkeypatch):
     monkeypatch.setattr(slot_grant, "session_live", lambda sid: sid in (CHILD, PARENT))
     bindings = {CHILD: {"session_id": CHILD, "parent_session_id": PARENT}, PARENT: {"session_id": PARENT}}
     monkeypatch.setattr(external_registry, "lookup", lambda sid: bindings.get(sid))
+    try:
+        from coordinator_core.session import host_session_registry
+    except ImportError:
+        host_session_registry = None
+    if host_session_registry is not None:
+        monkeypatch.setattr(host_session_registry, "lookup", lambda sid: bindings.get(sid))
     grant(env, sid=PARENT, run="parent-pool", gib=8)
     admission = env / "box/admission.jsonl"
     admission.parent.mkdir(parents=True)
@@ -261,3 +332,24 @@ def test_selected_own_registration_and_release_use_actual_session_run(env):
     assert run(env, "--run", "mine", "--command-key", "pool", "--release-pid", "555") == 0
     row = json.loads(admission.read_text().splitlines()[-1])
     assert (row["phase"], row["session_id"], row["run"]) == ("END", SID, "mine")
+
+
+def _grant_reserved_with_run_record(env, tmp_path, run_name, marker):
+    """Reserved bytes of one 6 GiB grant for ``run_name`` under the production ``run_terminal_fn`` over ``tmp_path``'s warp records."""
+    grant(env, run=run_name, gib=6)
+    if marker is not None:
+        (tmp_path / "state/warp" / run_name).mkdir(parents=True)
+        (tmp_path / "state/warp" / run_name / "halted.json").write_text(json.dumps({"status": marker}))
+    return host.reserved_bytes(
+        env / "box/admission.jsonl", rss_fn=lambda p: 0, alive_fn=lambda p: True,
+        create_time_fn=lambda p: 1000, image_fn=lambda p: "python.exe",
+        grantee_live_fn=lambda sid: (True, "registry"), run_terminal_fn=host._default_run_terminal_fn(tmp_path))
+
+
+def test_grant_of_a_terminal_run_reserves_nothing_through_the_production_default(env, tmp_path):
+    assert _grant_reserved_with_run_record(env, tmp_path, "ended", "landed") == 0
+
+
+@pytest.mark.parametrize("marker", [None, "resumed"])
+def test_grant_of_an_unresolvable_or_resumed_run_stays_counted(env, tmp_path, marker):
+    assert _grant_reserved_with_run_record(env, tmp_path, "unknown-run", marker) == 6 * host.GIB

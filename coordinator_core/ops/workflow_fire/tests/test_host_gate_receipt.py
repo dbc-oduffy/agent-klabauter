@@ -357,6 +357,100 @@ def test_resumed_depth0_commit_worker_binding(tmp_path, monkeypatch, root):
     assert calls == ["work", "commit"]
 
 
+def _indeterminate_fire(tmp_path, monkeypatch, script, gate_wrapper, run_fails=False):
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.workflow_fire.tests.test_headless import record
+
+    path = record(tmp_path, script)
+    owner = json.loads(path.read_bytes())
+    owner["run_id"] = "ask-1"
+    path.write_text(json.dumps(owner), encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.delenv("CODEX_RUNNER_ALLOW_API_KEY", raising=False)
+    (tmp_path / "auth.json").write_text(json.dumps({"auth_mode": "chatgpt"}), encoding="utf-8")
+    monkeypatch.setattr(run_token, "is_live", lambda repo, run_id: True)
+    calls = []
+
+    def run(argv, **kwargs):
+        calls.append(argv)
+        if run_fails:
+            raise subprocess.CalledProcessError(7, argv)
+        Path(argv[-1]).write_text(json.dumps({"result": {"arm": "s", "halt": None}}), encoding="utf-8")
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(headless.subprocess, "run", run)
+    real_gate = headless._host_gate
+    monkeypatch.setattr(headless, "_host_gate", lambda *args: gate_wrapper(real_gate, *args))
+    return headless.execute(path), calls, owner
+
+
+_RECEIPT_AFTER_RUN = (
+    "let cut = null;"
+    "try { await engineOp('gate.host_run', {run_id:'ask-1', require_live_token:true, family:'claude'}); }"
+    "catch (error) { cut = String(error && error.message || error); }"
+    "try { const receipt = await engineOp('gate.host_receipt', {});"
+    " return {arm: receipt.arm, cut}; }"
+    "catch (error) { return {error: String(error && error.message || error), cut}; }"
+)
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node unavailable")
+def test_indeterminate_host_run_raising_after_consumed_write_is_recovered(tmp_path, monkeypatch):
+    def gate(real, *args):
+        real(*args)
+        raise RuntimeError("reply cut after consumed.json")
+
+    fire, calls, _ = _indeterminate_fire(tmp_path, monkeypatch, _RECEIPT_AFTER_RUN, gate)
+    assert fire["exit_code"] == 0, fire.get("error")
+    assert fire["result"]["arm"] == "s"
+    assert "reply cut" in fire["result"]["cut"]
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node unavailable")
+def test_indeterminate_host_receipt_waits_for_running_host_run(tmp_path, monkeypatch):
+    import time
+
+    def gate(real, *args):
+        time.sleep(1.0)
+        return real(*args)
+
+    script = (
+        "const running = engineOp('gate.host_run', {run_id:'ask-1', require_live_token:true, family:'claude'});"
+        "await new Promise((resolve) => setTimeout(resolve, 300));"
+        "const receipt = await engineOp('gate.host_receipt', {});"
+        "await running;"
+        "return {arm: receipt.arm};"
+    )
+    fire, calls, _ = _indeterminate_fire(tmp_path, monkeypatch, script, gate)
+    assert fire["exit_code"] == 0, fire.get("error")
+    assert fire["result"]["arm"] == "s"
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node unavailable")
+def test_indeterminate_host_run_failed_before_write_raises_typed_error_without_refire(tmp_path, monkeypatch):
+    fire, calls, _ = _indeterminate_fire(
+        tmp_path, monkeypatch, _RECEIPT_AFTER_RUN, lambda real, *args: real(*args), run_fails=True)
+    assert fire["exit_code"] == 0, fire.get("error")
+    error = fire["result"]["error"]
+    assert "host gate outcome indeterminate" in error
+    assert "never refire gate.host_run" in error
+    assert "receipt missing" not in error
+    assert len(calls) == 1
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="node unavailable")
+def test_host_receipt_without_started_host_run_still_reports_missing(tmp_path, monkeypatch):
+    script = (
+        "try { await engineOp('gate.host_receipt', {}); return {}; }"
+        "catch (error) { return {error: String(error && error.message || error)}; }"
+    )
+    fire, calls, _ = _indeterminate_fire(tmp_path, monkeypatch, script, lambda real, *args: real(*args))
+    assert "host gate receipt missing" in fire["result"]["error"]
+    assert calls == []
+
+
 def test_host_gate_waits_out_handover_pending(tmp_path, monkeypatch):
     """A handover_pending gate reply (a publish handover in flight) is retried, bounded,
     honoring retry_after -- never a fatal 'no typed result' (fire 18dd9ce burned on it)."""

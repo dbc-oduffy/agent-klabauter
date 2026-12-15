@@ -158,7 +158,10 @@ def test_the_session_scratch_root_is_admitted_realpath_normalised(root: Path, tm
     real = tmp_path / "real-scratch"
     (real / "scratchpad").mkdir(parents=True)
     link = tmp_path / "link-scratch"
-    link.symlink_to(real, target_is_directory=True)
+    try:
+        link.symlink_to(real, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlink unavailable")
     monkeypatch.setattr(temp_layout, "scratch_root", lambda repo_root=None: link)
     assert hook.is_coordination_artifact(str(real / "scratchpad" / "x.py"))
     assert hook.is_coordination_artifact(str(link / "scratchpad" / "x.py"))
@@ -174,7 +177,10 @@ def test_a_scratch_root_resolver_error_exempts_nothing_beyond_the_temp_dir(root:
         raise RuntimeError("registry unreadable")
 
     monkeypatch.setattr(temp_layout, "scratch_root", boom)
-    assert not hook.is_coordination_artifact(str(tmp_path / "scratch-root" / "scratchpad" / "x.py"))
+    temp_dir = tmp_path / "temp-dir"
+    temp_dir.mkdir()
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(temp_dir))
+    assert not hook.is_coordination_artifact(str(root / "scratch-root" / "scratchpad" / "x.py"))
     assert hook.is_coordination_artifact(str(Path(tempfile.gettempdir()) / "x.py"))
 
 

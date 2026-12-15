@@ -115,6 +115,22 @@ def test_a_failed_envelope_yields_no_unstaged_marker(repo):
     assert marker is None or marker["halted"] != "driver_exited_unstaged"
 
 
+def test_a_finished_research_run_is_clean_never_staged(repo):
+    research = "pipeline-research-20261213T010517-40c2b9"
+    scratch = repo / "scratch" / "warp"
+    (scratch / research).mkdir(parents=True)
+    (scratch / f"{research}.workflow.mjs.emitted.json").write_text("{}", encoding="utf-8")
+    record = {"run_id": research, "repo_root": str(repo)}
+    assert "never staged" in fire._not_landed_basis(record)
+    (scratch / research / "finished.md").write_text("done\n", encoding="utf-8")
+    (scratch / research / "ledger-gate.json").write_text('{"ok": false}', encoding="utf-8")
+    assert "never staged" in fire._not_landed_basis(record)
+    (scratch / research / "ledger-gate.json").write_text('{"ok": true}', encoding="utf-8")
+    assert fire._not_landed_basis(record) is None
+    ask = {"run_id": RUN, "repo_root": str(repo)}
+    assert "never staged" in fire._not_landed_basis(ask)
+
+
 def test_a_driver_dead_before_staging_with_only_the_intake_is_refirable_and_owned_by_the_claimer(repo):
     from coordinator_core.ops.dispatch_emit import halt_refire
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir

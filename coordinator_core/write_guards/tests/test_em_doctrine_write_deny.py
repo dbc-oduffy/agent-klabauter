@@ -209,12 +209,12 @@ def test_foreign_repo_root_copy_is_denied(box, tmp_path, name) -> None:
 
 
 @pytest.mark.parametrize("name", NAMES)
-def test_nested_doctrine_copy_is_not_protected(box, name) -> None:
+def test_nested_doctrine_copy_is_denied_by_the_shared_predicate(box, name) -> None:
     repo, _home = box
     nested = repo / "sub" / name
     nested.parent.mkdir()
     nested.write_text("# doctrine\n", encoding="utf-8")
-    assert guard.check(_edit(nested, repo)) is None
+    assert guard.check(_edit(nested, repo))["hookSpecificOutput"]["permissionDecision"] == "deny"
 
 
 def test_a_name_merely_ending_in_agents_md_is_not_governed(box) -> None:

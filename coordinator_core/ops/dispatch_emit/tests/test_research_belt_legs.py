@@ -275,6 +275,28 @@ def test_a_halted_run_runs_no_leg_and_declaration_issues_ride_the_report(tmp_pat
 
 
 @needs_node
+def test_a_run_with_only_the_staged_pre_planning_basis_is_pointed_at_it_and_told_unknown_band_is_not_missing(
+    tmp_path: Path,
+) -> None:
+    run_dir = tmp_path / "state" / "warp" / "ask-20261212T233345-a7a59b"
+    staged = run_dir / "pre-planning" / "project-rag-ue-addon" / "corpus-basis.md"
+    staged.parent.mkdir(parents=True)
+    staged.write_text("# basis\n", encoding="utf-8")
+    assert staged.is_file() and not (run_dir / "corpus-basis.md").exists()
+    run_dir_posix = run_dir.as_posix()
+    provs = [_prov("project-rag-ue-addon")]
+    out = _run(tmp_path, _pre(provs, run_dir_js=json.dumps(run_dir_posix)), _stubs(), pre=provs)
+    basis = out["basis"]
+    assert f"{run_dir_posix}/corpus-basis.md" in basis
+    assert f"{run_dir_posix}/pre-planning/<plugin>/corpus-basis.md" in basis
+    assert "not judged by the gate" in basis and "staged copy" in basis
+    assert "not_found or unknown_band is a thin-corpus note" in basis
+    assert "never evidence that the basis is missing" in basis
+    assert "never by itself a reason to return no ready plan" in basis
+    assert len(basis) <= legs.BLOCK_CHAR_CAP
+
+
+@needs_node
 def test_a_long_run_dir_pointer_is_capped_at_the_block_limit(tmp_path: Path) -> None:
     provs = [_prov("alpha")]
     body = _pre(provs, run_dir_js="'" + "d" * 5000 + "/' + _runId")

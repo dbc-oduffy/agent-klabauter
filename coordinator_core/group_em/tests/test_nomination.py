@@ -443,9 +443,12 @@ def test_identify_names_the_evidence_kind(repo_root, record_dir, monkeypatch: py
     unverified = nomination.identify(repo_root, record_dir)["line"]
     assert "its start in the group-em home is not verified" in unverified
     monkeypatch.setattr(nomination, "entry_status", lambda *a, **k: {"status": "pending"})
+    assert nomination.identify(repo_root, record_dir)["state"] == "live"
+    for stale in record_dir.rglob("*.json"):
+        stale.unlink()
+    _REAL_CLAIM(repo_root, "sid-h", peer_name="gem-1", directory=record_dir, prompt_id="p-1")
     pending = nomination.identify(repo_root, record_dir)
     assert pending["state"] == "pending" and "ordinary peer" not in pending["line"]
-    _REAL_CLAIM(repo_root, "sid-h", peer_name="gem-1", directory=record_dir, prompt_id="p-1")
     monkeypatch.setattr(nomination, "entry_status", lambda *a, **k: {"status": "verified"})
     assert "its human-typed /group-em is verified" in nomination.identify(repo_root, record_dir)["line"]
 
@@ -764,6 +767,16 @@ def test_fleet_holder_names_a_vendor_prefixed_group_em(record_dir) -> None:
     _publish(record_dir, "box-win", [_gem_row("sid-grok", "grok-group-em"), _gem_row("sid-other", "coordinator-content-repo-em")])
     out = _fleet(record_dir)
     assert out["session_id"] == "sid-grok" and out["peer_name"] == "grok-group-em"
+
+
+def test_fleet_holder_names_a_multi_token_seat_and_refuses_non_seats(record_dir) -> None:
+    _publish(record_dir, "box-win", [
+        _gem_row("sid-asst", "group-em-assistant"), _gem_row("sid-worker", "worker-group-em-1"),
+    ])
+    assert _fleet(record_dir) is None
+    _publish(record_dir, "box-win", [_gem_row("sid-codex", "group-em-codex-machine-a-130")])
+    out = _fleet(record_dir)
+    assert out["session_id"] == "sid-codex" and out["peer_name"] == "group-em-codex-machine-a-130"
 
 
 def test_fleet_holder_names_the_remote_gem_when_the_local_holder_is_not_live(
@@ -1193,3 +1206,71 @@ def test_a_claim_for_another_box_names_the_displaced_box_on_disk_and_in_the_resu
     out = _network_claim(repo_root, record_dir, "sid-new")
     assert out["displaced"]["box_id"] == "box-a"
     assert nomination.who(repo_root, record_dir)["displaced_holder_box_id"] == "box-a"
+
+
+def _codex_row(provider: str = "codex") -> dict:
+    """A birth-verified host binding row as `host_session_registry.lookup` returns it."""
+    return {"provider": provider, "pid": 1, "start_epoch": 1.0}
+
+
+def test_a_live_codex_holder_reads_live_on_every_call_though_the_snapshot_reads_it_absent(
+    repo_root, record_dir, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.session import host_session_registry
+
+    nomination.claim(repo_root, "sid-codex", directory=record_dir)
+    monkeypatch.setattr(nomination, "session_live", lambda sid: False)
+    monkeypatch.setattr(_liveness, "_cached_registry_lookup", lambda sid: None)
+    monkeypatch.setattr(host_session_registry, "is_ended", lambda sid, directory=None: False)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid, directory=None: _codex_row())
+    answers = [nomination.box_holder(record_dir) for _ in range(3)]
+    assert [(a["session_id"], a["live"], a["live_reason"]) for a in answers] == [("sid-codex", True, "live")] * 3
+
+
+@pytest.mark.parametrize("row,ended", [(None, False), (_codex_row("agy"), False), (_codex_row(), True)])
+def test_a_codex_host_binding_that_is_absent_ended_or_not_codex_does_not_read_live(
+    repo_root, record_dir, monkeypatch: pytest.MonkeyPatch, row, ended
+) -> None:
+    from coordinator_core.session import host_session_registry
+
+    nomination.claim(repo_root, "sid-codex", directory=record_dir)
+    monkeypatch.setattr(nomination, "session_live", lambda sid: False)
+    monkeypatch.setattr(_liveness, "_cached_registry_lookup", lambda sid: None)
+    monkeypatch.setattr(host_session_registry, "is_ended", lambda sid, directory=None: ended)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid, directory=None: row)
+    assert nomination.box_holder(record_dir)["live"] is False
+
+
+def _challenger_verdict(status: str):
+    """Verdict stub: the challenger's record resolves to `status`, every other record verifies."""
+    return lambda record, *a, **k: {"status": status if record.get("session_id") == "sid-challenger" else "verified"}
+
+
+def test_home_start_displaces_live_incumbent_while_pending(repo_root, record_dir, monkeypatch: pytest.MonkeyPatch) -> None:
+    nomination.claim(repo_root, "sid-incumbent", directory=record_dir)
+    monkeypatch.setattr(nomination, "session_live", lambda sid: True)
+    monkeypatch.setattr(nomination.human_entry, "home_start_refusal", lambda sid: None)
+    monkeypatch.setattr(nomination, "entry_status", _challenger_verdict("pending"))
+
+    result = _REAL_CLAIM(repo_root, "sid-challenger", directory=record_dir, entry_kind="home-start")
+
+    assert result["claimed"] is True
+    assert result["holder"] == "sid-challenger"
+    assert result["displaced_holder"] == "sid-incumbent"
+    on_disk = nomination.read_record(repo_root, record_dir)
+    assert on_disk["session_id"] == "sid-challenger"
+    assert on_disk["displaced_holder"] == "sid-incumbent"
+    assert on_disk["entry_evidence"]["kind"] == "home-start"
+
+
+def test_home_start_refuted_displaces_nobody(repo_root, record_dir, monkeypatch: pytest.MonkeyPatch) -> None:
+    nomination.claim(repo_root, "sid-incumbent", directory=record_dir)
+    monkeypatch.setattr(nomination, "session_live", lambda sid: True)
+    monkeypatch.setattr(nomination.human_entry, "home_start_refusal", lambda sid: None)
+    monkeypatch.setattr(nomination, "entry_status", _challenger_verdict("rejected"))
+    before = nomination.read_record(repo_root, record_dir)
+
+    with pytest.raises(nomination.NotHumanEnteredError):
+        _REAL_CLAIM(repo_root, "sid-challenger", directory=record_dir, entry_kind="home-start")
+
+    assert nomination.read_record(repo_root, record_dir) == before

@@ -207,9 +207,10 @@ def test_a_checkpoint_landed_path_holding_only_a_peers_hunk_is_neither_landed_no
 
     out = _call(repo, {"halted": "refusal", "reason": "x", "plan": "docs/plans/p.md"})
 
-    assert out["committed"] is True, out
+    halt = out["halt_commit"]
+    assert out["committed"] is False and halt["committed"] is True, out
     assert out["withheld"] == {"done.py": "halt-record-only"}
-    assert "product.py" not in _landed(repo, out, "--name-only")
+    assert "product.py" not in _landed(repo, {"sha": halt["sha"]}, "--name-only")
 
 
 def test_a_checkpoint_landed_path_is_withheld_when_the_halt_names_no_plan(repo):
@@ -379,3 +380,72 @@ def test_a_named_refusal_and_an_exhausted_retry_are_not_retried_past_their_bound
     assert hrc._transient_commit_failure({"error": "-32004", "refused": "blob-drift"}) is False
     assert hrc._transient_commit_failure({"error": "-32004", "committed": True}) is False
     assert hrc._transient_commit_failure({"error": "pathspec did not match"}) is False
+
+
+def _prior_unstaged_marker(record_dir) -> None:
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    halted_run.write_halt_marker(
+        record_dir, halted=failed_fire_halt.HALT_DRIVER_EXITED_UNSTAGED, sizing_rel=None, fire_id="fire-1",
+        extra={"stage_reached": "none", "owner_session": "sess-1", "unrelated": "dropped"},
+    )
+
+
+def test_unstaged_carry_keeps_an_unstaged_markers_own_fields(tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halted_record_commit
+
+    _prior_unstaged_marker(tmp_path)
+
+    carried = halted_record_commit._unstaged_carry(tmp_path, failed_fire_halt.HALT_DRIVER_EXITED_UNSTAGED)
+
+    assert carried == {"extra": {"stage_reached": "none", "owner_session": "sess-1"}, "fire_id": "fire-1"}
+
+
+def test_unstaged_carry_is_empty_for_another_kind_or_another_prior_marker(tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halted_record_commit
+
+    assert halted_record_commit._unstaged_carry(tmp_path, failed_fire_halt.HALT_DRIVER_EXITED_UNSTAGED) == {}
+    _prior_unstaged_marker(tmp_path)
+    assert halted_record_commit._unstaged_carry(tmp_path, "refusal") == {}
+    halted_run.write_halt_marker(tmp_path, halted="refusal", sizing_rel=None)
+    assert halted_record_commit._unstaged_carry(
+        tmp_path, failed_fire_halt.HALT_DRIVER_EXITED_UNSTAGED
+    ) == {}
+
+
+def test_unstaged_carry_keeps_a_staged_not_landed_markers_own_fields(tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halted_record_commit
+
+    kind = failed_fire_halt.HALT_DRIVER_EXITED_STAGED_NOT_LANDED
+    halted_run.write_halt_marker(
+        tmp_path, halted=kind, sizing_rel=None, fire_id="fire-1",
+        extra={"stage_reached": "staged", "staged_at": "t", "bound_fire_id": "fire-1",
+               "exit_receipt": {"exit_code": None}, "owner_session": "dropped"},
+    )
+
+    carried = halted_record_commit._unstaged_carry(tmp_path, kind)
+
+    assert carried["fire_id"] == "fire-1"
+    assert carried["extra"] == {"stage_reached": "staged", "staged_at": "t", "bound_fire_id": "fire-1",
+                                "exit_receipt": {"exit_code": None}}
+    assert halted_record_commit._unstaged_carry(tmp_path, "run_failed") == {}
+    halted_run.write_halt_marker(tmp_path, halted="refusal", sizing_rel=None)
+    assert halted_record_commit._unstaged_carry(tmp_path, kind) == {}
+
+
+def test_a_halt_commit_names_its_prefix_legs_in_the_deadline_ledger(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import land_deadline
+
+    legs: list = []
+    monkeypatch.setattr(land_deadline, "mark", legs.append)
+    _write_record(repo, RUN)
+
+    out = _call(repo)
+
+    assert out["committed"] is True, out
+    prefix = [
+        "halted_record_commit.plan_naming", "halted_record_commit.sibling_release", "halted_record_commit.token",
+        "halted_record_commit.reap_twins", "halted_record_commit.engine_record", "halted_record_commit.intent",
+        "halted_record_commit.land",
+    ]
+    assert [leg for leg in legs if leg in prefix] == prefix

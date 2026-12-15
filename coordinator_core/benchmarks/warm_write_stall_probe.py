@@ -833,7 +833,8 @@ class _StageTimers:
                     signal = event.set
 
                     def set_done() -> None:
-                        rec["t_done_signal"] = time.perf_counter()
+                        if "t_submit" in rec:
+                            rec["t_done_signal"] = time.perf_counter()
                         signal()
 
                     event.set = set_done

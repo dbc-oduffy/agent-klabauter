@@ -9,6 +9,7 @@ import pytest
 
 from coordinator_core.ops.ceremony import commit_v2
 from coordinator_core.ops.dispatch_emit import run_token, terminal_commit
+from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
 from coordinator_core.win_portability import no_console_creationflags
@@ -411,7 +412,7 @@ def test_done_chunk_product_deletion_is_not_staged_by_a_halt_record_commit(repo)
 
     assert out["committed"] is True, out
     assert not [line for line in _landed(repo, out, "--name-status") if "product.py" in line]
-    assert out["withheld"]["product.py"] in {"halt-record-commit-refuses-product-path", "foreign-hunk-unproduced"}
+    assert out["withheld"]["product.py"] in {hrc.HALT_PRODUCT_REASON, "foreign-hunk-unproduced"}
     assert not (repo / "product.py").exists()
     assert _git(["diff", "--cached", "--name-only"], repo) == ""
 

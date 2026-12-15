@@ -23,9 +23,15 @@ pytestmark = pytest.mark.complete
 from coordinator_core.testing import tier_t_slots
 
 
+_REAL_START_SAMPLER = tier_t_slots._start_sampler
+
+
 @pytest.fixture(autouse=True)
 def isolated_settings_home(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    # One process-tree sampler per held slot is cheap in production (one slot per process) and
+    # slow here, where one process holds K slots; the recording test restores the real one.
+    monkeypatch.setattr(tier_t_slots, "_start_sampler", lambda subject: None)
     yield
 
 
@@ -121,6 +127,86 @@ def test_occupancy_names_who_is_holding():
 def test_read_path_never_raises_on_a_broken_state_dir(monkeypatch):
     monkeypatch.setattr(tier_t_slots, "slot_path", lambda i: (_ for _ in ()).throw(OSError("boom")))
     assert tier_t_slots.free_slots() >= 0
+    assert tier_t_slots.occupancy()[0] == 0
+
+
+def _stamp_sample(ram_avail_mb=40000.0):
+    from coordinator_core.group_em import capacity_record
+
+    assert capacity_record.stamp(
+        {
+            "cores_logical": 16,
+            "cores_physical": 8,
+            "load_pct": 10.0,
+            "ram_total_mb": 65536.0,
+            "ram_avail_mb": ram_avail_mb,
+            "gpus": [],
+        }
+    )
+
+
+def test_measured_peak_and_fresh_sample_admit_past_k():
+    from coordinator_core.group_em import capacity_admit, job_peaks
+
+    cap = tier_t_slots.slot_cap()
+    _stamp_sample()
+    assert job_peaks.record(tier_t_slots.TIER_T_JOB_TYPE, {"ram_mb": 10.0})
+    slots = _take(cap + 3)
+    assert all(s is not None for s in slots)
+    assert len({s.index for s in slots}) == cap + 3
+    assert all(s.run is not None for s in slots)
+    assert tier_t_slots.free_slots() == 0
+    assert {s.run for s in slots} <= {r["run"] for r in capacity_admit.read_booked()}
+
+
+def test_measured_shortage_refuses_and_holds_no_slot():
+    from coordinator_core.group_em import job_peaks
+
+    _stamp_sample(ram_avail_mb=50.0)
+    assert job_peaks.record(tier_t_slots.TIER_T_JOB_TYPE, {"ram_mb": 9000.0})
+    assert tier_t_slots.acquire_slot("big", "pytest a.py") is None
+    assert tier_t_slots.occupancy()[0] == 0
+
+
+def test_no_peak_stays_on_the_fixed_k_bound_even_with_a_fresh_sample():
+    _stamp_sample()
+    cap = tier_t_slots.slot_cap()
+    slots = _take(cap)
+    assert all(s is not None and s.run is None for s in slots)
+    assert tier_t_slots.acquire_slot("over", "pytest x.py") is None
+
+
+def test_peak_without_a_fresh_sample_stays_on_the_fixed_k_bound():
+    from coordinator_core.group_em import job_peaks
+
+    assert job_peaks.record(tier_t_slots.TIER_T_JOB_TYPE, {"ram_mb": 10.0})
+    cap = tier_t_slots.slot_cap()
+    slots = _take(cap)
+    assert all(s is not None and s.run is None for s in slots)
+    assert tier_t_slots.acquire_slot("over", "pytest x.py") is None
+
+
+def test_release_records_the_measured_peak_so_tier_t_gains_one(monkeypatch):
+    from coordinator_core.group_em import job_peaks
+
+    monkeypatch.setattr(tier_t_slots, "_start_sampler", _REAL_START_SAMPLER)
+    assert job_peaks.peak(tier_t_slots.TIER_T_JOB_TYPE) is None
+    slot = tier_t_slots.acquire_slot("first", "pytest a.py", pid=os.getpid())
+    assert slot is not None and slot.run is None
+    tier_t_slots.release_slot(slot)
+    peak = job_peaks.peak(tier_t_slots.TIER_T_JOB_TYPE)
+    assert peak is not None and peak["ram_mb"] > 0
+
+
+def test_release_drops_the_capacity_booking():
+    from coordinator_core.group_em import capacity_admit, job_peaks
+
+    _stamp_sample()
+    assert job_peaks.record(tier_t_slots.TIER_T_JOB_TYPE, {"ram_mb": 10.0})
+    slot = tier_t_slots.acquire_slot("booked", "pytest a.py")
+    assert slot is not None and slot.run in {r["run"] for r in capacity_admit.read_booked()}
+    tier_t_slots.release_slot(slot)
+    assert slot.run not in {r["run"] for r in capacity_admit.read_booked()}
     assert tier_t_slots.occupancy()[0] == 0
 
 

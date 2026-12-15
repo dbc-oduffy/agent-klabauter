@@ -5,7 +5,8 @@ nothing. The Edit/Write hook and the Bash write guard decide through this one mo
 the two admissions every EM hand-write guard shares (`hand_work_admitted`): authorized terminal
 engine-failure recovery, and a recorded PM turn that directed hand work. `prefire_active` is the
 pre-fire twin: an EM main-thread session that never fired an engine-ask is refused product writes and
-Agent spawns by the same three callers, whatever its mode or entrypoint."""
+Agent spawns. The live verified Group EM holder is exempt only on the Agent route (the default
+`holder_exempt`); product-write callers pass `holder_exempt=False`."""
 
 from __future__ import annotations
 
@@ -28,19 +29,6 @@ _POST_FIRE_DENY = (
 )
 
 _NON_PRODUCT_TOP_DIRS = ("state", ".coordinator-local")
-
-#: invariant: a document or data file is never a guarded product path (PM, 2026-12-13: "doctrine and
-#: docs should never be guarded like that ... markdown, json, yaml, toml, txt, whatever is a doctype
-#: and not a code file").
-DOC_SUFFIXES = frozenset({
-    ".md", ".markdown", ".mdx", ".rst", ".txt", ".adoc", ".json", ".jsonl", ".yaml", ".yml", ".toml",
-    ".ini", ".cfg", ".conf", ".csv", ".tsv", ".xml", ".html", ".htm", ".svg", ".lock",
-})
-
-
-def is_doc_path(path: str) -> bool:
-    """True for a document or data file (`DOC_SUFFIXES`, case-insensitive)."""
-    return os.path.splitext(str(path))[1].lower() in DOC_SUFFIXES
 
 #: Registry name of the pre-fire deny: the enforcing twin of `hooks.em_submit_injection`.
 PREFIRE_GUARD_NAME = "em-submit-injection"
@@ -183,7 +171,11 @@ def live_run_ids(session_id: str, root: str) -> list:
         deadline = _now() + SCAN_BUDGET_S
         harness_ids = flag_em_poll_in_flight.session_workflow_run_ids(session_id)
         engine_ids = _engine_run_id_map(session_id)
-        candidates = [engine_ids.get(r, r) for r in harness_ids]
+        candidates = []
+        for harness_id in harness_ids:
+            resolved = _spooled_run_id(engine_ids.get(harness_id, harness_id), root)
+            if resolved and resolved not in candidates:
+                candidates.append(resolved)
         for native_id in _native_run_ids(session_id, root):
             if native_id not in candidates:
                 candidates.append(native_id)
@@ -227,6 +219,33 @@ def live_run_ids(session_id: str, root: str) -> list:
         return live
     except Exception:
         return []
+
+
+_SPOOLED_PREFIX = "spooled-"
+
+
+def _spooled_run_id(engine_id: str, root: str) -> str | None:
+    """A `spooled-<spool id>` launch (a no-op script that only queued an ask) resolves to the run its
+    entry minted, to itself while the entry is still pending, and to None once it is withdrawn or gone.
+
+    invariant: the spooled launch never gets a terminal record of its own, so leaving it unresolved
+    read it as a live run forever and every product path as live-owned."""
+    if not engine_id.startswith(_SPOOLED_PREFIX) or not root:
+        return engine_id
+    from coordinator_core.ask_spool import record
+
+    spool_id = engine_id[len(_SPOOLED_PREFIX):]
+    try:
+        header = record.read_entry(record.entry_path(root, spool_id, record.MINTED_SUFFIX))[0]
+    except (OSError, ValueError):
+        header = None
+    if isinstance(header, dict):
+        run_id = header.get("run_id")
+        return run_id if isinstance(run_id, str) and run_id else None
+    for suffix in (record.PENDING_SUFFIX, record.CLAIMED_SUFFIX):
+        if os.path.exists(record.entry_path(root, spool_id, suffix)):
+            return engine_id
+    return None
 
 
 def _native_live_run_id(session_id: str, root: str, *, deadline: float | None = None) -> str | None:
@@ -400,6 +419,15 @@ def landed_run_paths(session_id: str, root: str) -> frozenset:
         return frozenset()
 
 
+_DOCTYPE_SUFFIXES = (".md", ".json", ".yaml", ".yml", ".toml", ".txt")
+
+
+def _is_markdown_path(abs_path: str) -> bool:
+    """True when the basename ends in a document-type suffix (`.md`, `.json`, `.yaml`, `.yml`,
+    `.toml`, `.txt`), case-insensitive; such a document is never an EM product path."""
+    return os.path.basename(str(abs_path)).lower().endswith(_DOCTYPE_SUFFIXES)
+
+
 def is_product_path(abs_path: str, root: str, session_id: str) -> bool:
     """True for a path inside `root` that a live run of `session_id` declares (manifest or
     commit-request) and that is not under `state/` or `.coordinator-local/`, a
@@ -407,7 +435,9 @@ def is_product_path(abs_path: str, root: str, session_id: str) -> bool:
     The bare repo root counts as product."""
     from coordinator_core.hooks._em_write_budget import _is_bootstrap_or_out_of_repo
 
-    if not abs_path or not root or is_doc_path(abs_path):
+    if not abs_path or not root:
+        return False
+    if _is_markdown_path(abs_path):
         return False
     path = os.path.normcase(os.path.abspath(abs_path))
     base = os.path.normcase(os.path.abspath(root))
@@ -709,9 +739,13 @@ def deny_envelope(session_id: str = "", cwd: str | None = None, paths: tuple[str
         GUARD_NAME, deny("PreToolUse", _deny_text(paths)), session_id=session_id, cwd=cwd)
 
 
-def prefire_active(payload: dict, session_id: str = "", root: str = "") -> bool:
+def prefire_active(
+    payload: dict, session_id: str = "", root: str = "", *, holder_exempt: bool = True
+) -> bool:
     """True for an EM main-thread session with no engine-ask fire recorded
-    (`session_route_phase` unfired) and no hand-work admission. Any read failure answers False."""
+    (`session_route_phase` unfired) and no hand-work admission. `holder_exempt` (the Agent-route
+    default) answers False for the live verified Group EM holder. Product-write callers pass
+    `holder_exempt=False`. Any read failure answers False."""
     try:
         from coordinator_core.hooks._repo_root_walk import repo_root as _repo_root
         from coordinator_core.session.engine_route_state import (
@@ -726,22 +760,20 @@ def prefire_active(payload: dict, session_id: str = "", root: str = "") -> bool:
         root = root or _repo_root(payload) or ""
         if not session_id or not root or session_route_phase(root, session_id) != PHASE_UNFIRED:
             return False
+        if holder_exempt and _is_group_em_holder(root, session_id):
+            return False
         return not hand_work_admitted(root, session_id, payload.get("cwd") or root)
     except Exception:
         return False
 
 
-#: Every `NAG_EVERY`-th pre-fire Agent spawn of a session carries the engine-ask reminder.
-NAG_EVERY = 5
-_AGENT_SPAWNS: dict = {}
+def _is_group_em_holder(root: str, session_id: str) -> bool:
+    """True when `session_id` is the live, verified Group EM holder (`nomination.identify`)."""
+    from coordinator_core.group_em import nomination
 
-
-def prefire_agent_nag(session_id: str) -> str | None:
-    """The engine-ask reminder on a session's first pre-fire Agent spawn and every `NAG_EVERY`-th
-    after it; None otherwise. Never a deny."""
-    n = _AGENT_SPAWNS.get(session_id, 0)
-    _AGENT_SPAWNS[session_id] = n + 1
-    return _PREFIRE_DENY if n % NAG_EVERY == 0 else None
+    identity = nomination.identify(root)
+    holder = identity.get("holder") or {}
+    return identity.get("state") == "live" and str(holder.get("session_id") or "") == session_id
 
 
 def prefire_envelope(session_id: str = "", cwd: str | None = None) -> dict | None:
@@ -755,7 +787,7 @@ def prefire_product_path(abs_path: str, root: str) -> bool:
     bootstrap or out-of-repo dir."""
     from coordinator_core.hooks._em_write_budget import _is_bootstrap_or_out_of_repo
 
-    if is_doc_path(abs_path):
+    if _is_markdown_path(abs_path):
         return False
     path = os.path.normcase(os.path.abspath(abs_path))
     base = os.path.normcase(os.path.abspath(root))
@@ -790,7 +822,7 @@ def prefire_write_deny(payload: dict) -> dict | None:
         paths = _write_paths(tool_input, payload.get("cwd") or root)
         if not any(prefire_product_path(p, root) for p in paths):
             return None
-        if not prefire_active(payload, "", root):
+        if not prefire_active(payload, "", root, holder_exempt=False):
             return None
         return prefire_envelope(payload.get("session_id") or "", payload.get("cwd"))
     except Exception:

@@ -228,7 +228,7 @@ _EAGER_HOOK_MODULES: list[str] = [
     "coordinator_core.hooks.preuse_bash_dispatch",
     "coordinator_core.hooks.preuse_workflow_args_inline",
     "coordinator_core.hooks.guard_family_stage_prompt_preamble",
-    "coordinator_core.hooks.claude_external_registry",
+    "coordinator_core.hooks.claude_host_session_registry",
     "coordinator_core.hooks.example_retrieval_repo_detect",
     "coordinator_core.hooks.session_start_group_em_autoenter",
     "coordinator_core.hooks.session_start_thread_caps",

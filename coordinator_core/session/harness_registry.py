@@ -459,7 +459,7 @@ class RegistryRecord:
 
 
 @dataclass(frozen=True)
-class ExternalRegistryRecord(RegistryRecord):
+class HostSessionRegistryRecord(RegistryRecord):
     """An engine-owned external binding; preserves the harness record contract."""
     provider: str = "codex"
     # A validated router alias for Unimatrix sends.
@@ -751,9 +751,9 @@ def _ready_codex_targets(names: dict[str, str], peers_file: Path, host: str) -> 
 
 def _project_codex_faces(result: dict, bindings: dict, faces: list) -> None:
     """Join local router faces to live engine Codex identities."""
-    from coordinator_core.session import core, external_registry
+    from coordinator_core.session import core, host_session_registry
 
-    if not faces or (external_registry.registry_dir().parents[1] / "unimatrix" / "DISABLED").exists():
+    if not faces or (host_session_registry.registry_dir().parents[1] / "unimatrix" / "DISABLED").exists():
         return
     host = socket.gethostname().casefold()
     endpoints: dict[str, set[str]] = {}
@@ -763,10 +763,10 @@ def _project_codex_faces(result: dict, bindings: dict, faces: list) -> None:
             continue
         binding = bindings.get(target)
         native = result.get(target)
-        if (not isinstance(native, ExternalRegistryRecord) or native.provider != "codex"
+        if (not isinstance(native, HostSessionRegistryRecord) or native.provider != "codex"
                 or not binding or binding.get("role") != "em" or binding.get("agent_id")
-                or not external_registry._retained_address(binding, target)
-                or not external_registry._retained_address(face, target)
+                or not host_session_registry._retained_address(binding, target)
+                or not host_session_registry._retained_address(face, target)
                 or binding["box"].casefold() != host or face["box"].casefold() != host
                 or native.name != record.name or not record.messaging_socket_path
                 or any(face.get(key) for key in ("unimatrixRemote", "macSocketPath", "unimatrixMirror", "farPid"))
@@ -775,7 +775,7 @@ def _project_codex_faces(result: dict, bindings: dict, faces: list) -> None:
         endpoints.setdefault(target, set()).add(record.messaging_socket_path)
 
     names = {target: result[target].name for target, sockets in endpoints.items() if len(sockets) == 1}
-    peers_file = external_registry.registry_dir().parents[1] / "unimatrix" / "peers.json"
+    peers_file = host_session_registry.registry_dir().parents[1] / "unimatrix" / "peers.json"
     ready = _ready_codex_targets(names, peers_file, host)
     for target, name in names.items():
         result[target] = replace(result[target], unimatrix_address=name, unimatrix_ready=target in ready)
@@ -794,10 +794,10 @@ def snapshot() -> dict[str, RegistryRecord]:
     self-pruning. Review: coordinator:code-reviewer.
     """
     try:
-        from coordinator_core.session import external_registry
-        bindings = external_registry.snapshot()
+        from coordinator_core.session import host_session_registry
+        bindings = host_session_registry.snapshot()
         result: dict[str, RegistryRecord] = {
-            sid: ExternalRegistryRecord(pid=row["pid"], start_epoch=row["start_epoch"], cwd=row["cwd"],
+            sid: HostSessionRegistryRecord(pid=row["pid"], start_epoch=row["start_epoch"], cwd=row["cwd"],
                                 name=row.get("name"), provider=row.get("provider", "codex"))
             for sid, row in bindings.items()
         }

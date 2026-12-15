@@ -336,6 +336,20 @@ def _live_run_holders(path: str, cwd: str | None) -> list | None:
     return scan.get(wrd._norm(path), [])
 
 
+def _run_producers_dead(run_id: str, cwd: str | None) -> bool:
+    """True when every producer of run ``run_id`` is provably dead
+    (`co_tenant_owner.producers_dead`, the verdict Stage reclaims on); any read
+    failure is False (fail closed: the run stays `live`). Seam for
+    ``who-claims-path`` tests."""
+    try:
+        owner = _dispatch_import("coordinator_core.ops.dispatch_emit.co_tenant_owner")
+        repo_root = _dispatch_import("coordinator_core.git.repo_root")
+        root = repo_root.show_toplevel(cwd) or cwd or os.getcwd()
+        return bool(owner.producers_dead(Path(root), run_id))
+    except Exception:  # noqa: BLE001 - absent proof is never dead
+        return False
+
+
 def _import_harness_registry_module():
     """Separate seam from ``_import_liveness_module`` so ``who-claims-path``'s
     rung-2 name resolution (``harness_registry.lookup(sid)``) can be stubbed
@@ -1230,7 +1244,8 @@ def _dispatch(argv: list[str]) -> int:
             return _TRANSPORT_FAIL
         remedies = []
         for _minted_at, run_id, run_sid in run_holders:
-            rows.append(f"{run_sid}\tlive\trun {run_id}\t{_RUN_DECLARATION_KIND}\tyes")
+            run_state = "dead" if _run_producers_dead(run_id, cwd) else "live"
+            rows.append(f"{run_sid}\t{run_state}\trun {run_id}\t{_RUN_DECLARATION_KIND}\tyes")
             remedies.append(
                 _dispatch_import("coordinator_core.ops.dispatch_emit.peer_claim_contract")
                 .WITHHOLD_CALL.format(run_id=run_id)

@@ -15,6 +15,7 @@ Role = Literal["em", "agent"]
 
 FAMILIES = ("claude", "codex", "agy", "grok", "vibe", "muse")
 SUBAGENT_KINDS = ("subagent", "subagent_fork", "subagent_resume")
+WORKER_MARKS = ("parent_session_id", "agent_id", "agent_worker", "agent_role", "parent_cascade_id", "spawned_child")
 AGY_CONVERSATIONS_ENV = "UNIMATRIX_AGY_CONVERSATIONS_DIR"
 _TRUTHY = ("1", "true", "yes")
 
@@ -169,6 +170,11 @@ def classify(family: str, evidence: dict) -> Role:
     if _is_child(evidence) or evidence.get("session_kind") in SUBAGENT_KINDS:
         return "agent"
     return "em" if _positive_em(family, evidence) else "agent"
+
+
+def peer_role(family: str, payload, env=None, **extra) -> Role:
+    """The role to stamp on a peers row: `classify` over `payload`'s evidence plus host `extra` evidence."""
+    return classify(family, {**evidence_for(family, payload, env), **extra})
 
 
 def may_enroll(family: str, payload, env=None, **extra) -> bool:

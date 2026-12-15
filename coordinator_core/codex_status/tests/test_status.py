@@ -222,19 +222,19 @@ def test_historical_rollout_prices_its_model_without_overwriting_fresh_native_di
 
 
 def test_canonical_alias_preference_still_requires_actual_transport_projection(tmp_path, monkeypatch):
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
     peers = tmp_path / "unimatrix" / "peers.json"
     peers.parent.mkdir()
     peers.write_text(json.dumps({"peers": [{"name": name, "vendor": "codex", "target": ROOT}
                                            for name in ("legacy-route", "canonical-route")]}))
-    monkeypatch.setattr(external_registry, "lookup", lambda sid: {"session_id": sid, "address_version": 1, "name": "canonical-route"})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: {"session_id": sid, "address_version": 1, "name": "canonical-route"})
     assert registered_alias(ROOT) is None
     (peers.parent / "router").mkdir()
     route_file = peers.parent / "router" / "footer-routes.json"
     route_file.write_text(json.dumps({"codex": {ROOT: "canonical-route"}}))
     assert registered_alias(ROOT) == "canonical-route"
-    monkeypatch.setattr(external_registry, "lookup", lambda sid: {"session_id": sid, "address_version": 1, "name": "not-projected"})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: {"session_id": sid, "address_version": 1, "name": "not-projected"})
     assert registered_alias(ROOT) == "canonical-route"
     route_file.write_text("{}")
     assert registered_alias(ROOT) is None

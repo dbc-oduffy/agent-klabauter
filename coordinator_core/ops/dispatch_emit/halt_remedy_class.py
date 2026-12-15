@@ -35,6 +35,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "touchpoint": (DECISION, None),
     "refusal": (MECHANICAL, "wait-out-transient-refusal"),
     "dependents_unstarted": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "stranded_green_unlanded": (MECHANICAL, "halt-record-carries-refire-next-action"),
     "split": (DECISION, None),
     "misaligned": (DECISION, None),
     "research": (DECISION, None),
@@ -83,7 +84,14 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "review_blocked-foreign_red": (MECHANICAL, "foreign-red-fix-leg-then-attribute"),
     "review_blocked-failing_test": (MECHANICAL, RED_FIX_REMEDY),
     "run_owned_collection_failure": (MECHANICAL, RED_FIX_REMEDY),
+    # A run-touched file keeps a peer hunk the run's own cannot be separated from; a red-fix leg cannot remove a peer's hunk,
+    # so the halt record carries the named next action (land or release the peer's hunks, then resume).
+    "overlay_inseparable": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    # The run's own tests read an untracked file the overlay lacks; a red-fix leg cannot declare it, so the halt record
+    # carries the named next action (declare the path in the row's writes or track it, then resume).
+    "overlay_incomplete": (MECHANICAL, "halt-record-carries-refire-next-action"),
     "mirror_busy": (MECHANICAL, "wait-for-mirror-slot-then-retest"),
+    "cross_repo_owner_red": (DECISION, None),
     "co_tenant_wait": (MECHANICAL, "wait-for-co-tenant-then-retest"),
     "co_tenant_dependency": (MECHANICAL, "wait-for-co-tenant-then-retest"),
     "uncommitted_foreign_dependency": (MECHANICAL, "wait-for-co-tenant-then-retest"),
@@ -94,6 +102,9 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # commit keeps the run's work and the refire resumes it.
     "not_closeable": (MECHANICAL, "halt-record-carries-refire-next-action"),
     "stop_rule": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    # An executor threw: the record carries a same-sizing refire. A provider refusal is the PM's to review.
+    "executor_error": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    "provider_refusal": (DECISION, None),
     SAME_REASON_REHALT: (MECHANICAL, "fixer-leg-or-owner-route"),
     # From the halt census: converting sites call remedy_or_halt under these kinds and never write this table.
     "accepted-plan-exists": (MECHANICAL, "bind-accepted-plan-and-resume"),
@@ -113,11 +124,15 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     PACK_READ_STALL_HALT_KIND: (MECHANICAL, "refire-after-pack-read-stall"),
     # DECISION: a refire alone re-halts; the answer is outside the engine (restore example-retrieval-repo, back the citations).
     "rag_corpus_down": (DECISION, None),
-    # DECISION: a bare refire re-halts until the agents use example-retrieval-repo or the corpus serves.
+    # Legacy read-only rows: unused/under-cadence example-retrieval-repo is the rag_not_used flag and no longer halts;
+    # old halted.json files still carry these kinds.
     "project_rag_unused": (DECISION, None),
     "project_rag_cadence": (MECHANICAL, "emit-reruns-only-halted-agent-labels"),
+    # DECISION: a bare refire re-halts until the corpus serves.
     "project_rag_not_serving": (DECISION, None),
     "ue_corpus_gap": (DECISION, None),
+    # Legacy read-only: ue_retrieval_missing and ue_phase_retrieval_missing are now `ue_retrieval.flag` / `ue_phase.flag`
+    # and never halt; old halted.json files still carry them.
     HALT_UE_RETRIEVAL_MISSING: (DECISION, None),
     HALT_UE_RETRIEVAL_CHECK_FAILED: (DECISION, None),
     HALT_PROJECT_RAG_OUTAGE_REPORTED: (DECISION, None),
@@ -147,6 +162,10 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "fire_ended": (MECHANICAL, "refire-resumes-kept-work"),
     "run_failed": (MECHANICAL, "refire-resumes-kept-work"),
     "stage_pending_unresolved": (MECHANICAL, "refire-resumes-kept-work"),
+    # A clean driver exit that never staged: the record names a refire when a sizing resolves, else an abandon the owner chooses.
+    "driver_exited_unstaged": (DECISION, None),
+    # A driver exited not_landed over a staged run: the staged work is kept and a refire resumes it.
+    "driver_exited_staged_not_landed": (MECHANICAL, "refire-resumes-kept-work"),
     # The halted record carries the computed next_action (refire, re-review, or replan to the widened scope).
     "premise_widened": (MECHANICAL, "refire-replans-widened-scope"),
     "outside_footprint": (MECHANICAL, "refire-replans-widened-scope"),
@@ -170,6 +189,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # An empty test verdict: the pause kinds above (co_tenant_*, test_infra_failure, collection failure) carry the remedy; the residual retests.
     "test_verdict_empty": (MECHANICAL, "landing-runs-targeted-retest"),
     "land-deadline": (MECHANICAL, "refire-resumes-kept-work"),
+    "gate-parked": (MECHANICAL, "resume-queue-relands"),
     "closure_unresolved": (DECISION, None),
 }
 
@@ -201,15 +221,16 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
     "deleted": "restores or removes a deleted path: data loss",
     "out-of-worktree": "writes outside the worktree",
     "halt-on-run-owned-merge": "resolves a merge over run-owned history unasked: history rewrite",
+    "provider_refusal": "the provider's safety filter refused the turn: a refire re-dispatches it, and rewording or re-routing it is the PM's call",
     # Unverifiable claims: continuing ships docs whose citations were never checked against the corpus.
     "rag_corpus_down": "code-index corpus down: the docs-check cannot back citations; continuing ships them unchecked",
-    "project_rag_unused": "gated agents made no project-rag call: the findings skipped the code index; refire after they call it",
+    "project_rag_unused": "legacy halt, no longer raised (flag only): gated agents made no project-rag call, so the findings skipped the code index; refire after they call it",
     "project_rag_not_serving": "project-rag is not serving: agents cannot ground UE work; restore it, then refire",
     "ue_corpus_gap": "the ue-addon corpus answered empty for the run's UE queries: the knowledge is missing; index it, then refire",
-    HALT_UE_RETRIEVAL_MISSING: "a UE-declared run made no UE-corpus retrieval: its UE claims rest on ungrounded knowledge; refire with agents that query the corpus",
+    HALT_UE_RETRIEVAL_MISSING: "legacy halt, no longer raised (flag only): a UE-declared run made no UE-corpus retrieval: its UE claims rest on ungrounded knowledge; refire with agents that query the corpus",
     HALT_UE_RETRIEVAL_CHECK_FAILED: "the research gate denied agents of a UE run: the retrieval check never passed; fix the gate cause, then refire",
     HALT_PROJECT_RAG_OUTAGE_REPORTED: "an agent reported a project-rag outage during a UE run: the corpus was not served; restore it, then refire",
-    HALT_UE_PHASE_RETRIEVAL_MISSING: "a required phase (sizing, planning or review) of a UE run made no UE-corpus retrieval: that phase ran ungrounded; refire with its agents querying the corpus",
+    HALT_UE_PHASE_RETRIEVAL_MISSING: "legacy halt, no longer raised (flag only): a required phase (sizing, planning or review) of a UE run made no UE-corpus retrieval: that phase ran ungrounded; refire with its agents querying the corpus",
     "citation_unbacked": "docs-check found citations the corpus does not back: continuing ships unbacked claims",
     "exec_refused": "the harness refused the scout's sizing-assemble exec: a refire reproduces the refusal, and the permission is the user's",
     "judge_missing": "the run concluded with no exit-criterion judge verdict: continuing claims a completion no judge read",
@@ -220,6 +241,7 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
     "test_runner_undeclared": "no declared test runner covers the JS/TS target: the declaration to add is the user's, and a refire alone re-halts",
     "stage_agent_refused": "the harness refused the stage agent: a refire reproduces the refusal, and the permission is the user's",
     "closure_unresolved": "the closure imports names no halted run supplies: landing it ships code whose imports do not resolve",
+    "cross_repo_owner_red": "the owner repo's own tests are red or ran none for this footprint: a refire re-derives the same empty home selection, and routing the change would hand the owner EM a red footprint",
     "plan-not-continuable": "the sizing cites an ended or missing plan: resuming it revives finished work, and dropping the `plan:` edge rewrites the sizing's scope",
     # Landed state: the commit stands and cannot be un-landed by a refire.
     "post_land_tripwire_red": "a tripwire the land skipped went red on the landed sha: the commit stands, and continuing builds on a sha a guard flagged",

@@ -266,3 +266,35 @@ def test_annotated_frame_still_parses() -> None:
     sender, display, body = protocol.parse_inbound(out)
     assert (display, body) == ("group-em-7", "hi")
     assert protocol.inbound_box(out) == "far"
+
+
+def test_child_session_send_carries_the_parent_em_name_as_sender(monkeypatch, tmp_path) -> None:
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("unimatrix_send_c4", BIN / "unimatrix-send.py")
+    us = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(us)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    for key in ("CODEX_THREAD_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "VIBE_SESSION_ID", "MUSE_SESSION_ID",
+                "ANTIGRAVITY_CONVERSATION_ID", "UNIMATRIX_GROK_SESSION_ID", "GROK_SESSION_ID"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "child-own")
+    monkeypatch.setenv("COORDINATOR_PARENT_SESSION_ID", "em-sid")
+    reqs = []
+
+    class Router:
+        ROUTER_ENDPOINT_SEED = "x"
+
+        def endpoint_path(self, seed, d=None) -> str:
+            return "ctl"
+
+        def request_line(self, ctl, req):
+            reqs.append(req)
+            return {"ok": True, "msg_id": "m"}
+
+    monkeypatch.setattr(us, "_router", lambda: Router())
+    monkeypatch.setattr(us, "_grok_target", lambda: "")
+    monkeypatch.setattr(us, "own_session_name", lambda *a, **k: "")
+    monkeypatch.setattr(us, "_muse_ancestor_root", lambda *a, **k: "")
+    monkeypatch.setattr(us, "_session_entries", lambda: [{"name": "the-em", "pid": 1, "sessionId": "em-sid"}])
+    assert us.main(["--to", "G", "hi"]) == 0
+    assert reqs[0]["as_session"] == "the-em" and reqs[0]["as_target"] == "em-sid"

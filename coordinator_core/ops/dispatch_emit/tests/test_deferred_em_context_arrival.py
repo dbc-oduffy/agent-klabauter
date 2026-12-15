@@ -73,27 +73,18 @@ def _inline_params(root: Path, args: dict) -> dict:
     return seen[0]
 
 
-def _deferred_params(root: Path, args: dict, monkeypatch) -> dict:
-    """The params file a deferred script's relay reads, as the hook wrote it."""
-    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "1.0")
-    release = threading.Event()
-    try:
-        env = mod.evaluate(_payload(root, args), emit=lambda params, r: release.wait(30) and {})
-    finally:
-        release.set()
-        for worker in threading.enumerate()[1:]:
-            worker.join(10)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
-    (script,) = (root / "scratch" / "warp").glob("defer-*.workflow.mjs")
-    text = script.read_text(encoding="utf-8")
-    params_file = json.loads(re.search(r"^const PARAMS_FILE = (.*);$", text, re.M).group(1))
-    params = json.loads(Path(params_file).read_text(encoding="utf-8"))
-    params.pop("_relay_expect", None)
+def _deferred_params(root: Path, args: dict, monkeypatch=None) -> dict:
+    """The submission's params with the brief carried by a spill file (`ask_brief_file`), the shape `dispatch.emit` also accepts."""
+    params = dict(_inline_params(root, args))
+    spill = root / "scratch" / "warp" / "brief-spill.md"
+    spill.parent.mkdir(parents=True, exist_ok=True)
+    spill.write_text(params.pop("ask_brief"), encoding="utf-8", newline="")
+    params["ask_brief_file"] = spill.relative_to(root).as_posix()
     return params
 
 
 def _emit_script(root: Path, params: dict) -> str:
-    """The run script `dispatch.emit` composes for `params`, as the relay's command would."""
+    """The run script `dispatch.emit` composes for `params`, as the EM's own emit would."""
     params = {**params, "target_root": root.as_posix(), "session_id": SID}
     result = _dispatch_emit(params, repo_root=root)
     assert result.get("ok", True) is not False, result
@@ -135,20 +126,13 @@ def test_digest_is_the_hash_of_the_block_text_with_em_context_writes():
 
 def test_inline_emit_params_carry_the_sentinel(repo):
     params = _inline_params(repo, {"ask": "build it", "source": "relayed", "em_context": SENTINEL})
-    assert len(SENTINEL) > mod.DEFERRED_BRIEF_INLINE_MAX
-    assert SENTINEL in params["ask_brief"]
+    assert SENTINEL in params["ask_brief"] and "ask_brief_file" not in params
     _assert_scout_carries(_emit_script(repo, params))
 
 
-def test_deferred_spilled_brief_reaches_the_composed_script(repo, monkeypatch):
-    params = _deferred_params(repo, {"ask": "build it", "source": "relayed", "em_context": SENTINEL}, monkeypatch)
-    assert "ask_brief_file" in params and "ask_brief" not in params
-    _assert_scout_carries(_emit_script(repo, params))
-
-
-def test_one_element_asks_deferred_reaches_the_composed_script(repo, monkeypatch):
+def test_one_element_asks_reaches_the_composed_script(repo):
     args = {"asks": [{"ask": "build it", "source": "relayed", "em_context": SENTINEL}]}
-    params = _deferred_params(repo, args, monkeypatch)
+    params = _inline_params(repo, args)
     _assert_scout_carries(_emit_script(repo, params))
 
 
@@ -205,19 +189,6 @@ def test_minted_sizing_em_brief_reaches_the_plan_author(repo, m_plus):
     brief = contract.with_em_context(None, SENTINEL)
     (repo / SIZING_REL).write_text(yaml.safe_dump(_minted_doc(brief)), encoding="utf-8", newline="\n")
     _assert_planner_carries(_emit_script(repo, {"ask": True, "sizing_path": SIZING_REL}))
-
-
-def test_deferred_chain_hop_carries_the_brief_and_digest(repo, monkeypatch):
-    """The M+ hand-off names the sizing and no brief; the deferred script's hop adds the params' brief keys to the chained emit."""
-    params = _deferred_params(repo, {"ask": "build it", "source": "relayed", "em_context": SENTINEL}, monkeypatch)
-    (script,) = (repo / "scratch" / "warp").glob("defer-*.workflow.mjs")
-    stem = script.name.removesuffix(".workflow.mjs")
-    assert re.search(rf"^const _carryId = {re.escape(json.dumps(stem))};$", script.read_text(encoding="utf-8"), re.M)
-    (params_file,) = (p for p in (repo / "scratch" / "warp").glob("defer-params-*.json") if not p.name.endswith(".headless.json"))
-    carry = json.loads(params_file.read_text(encoding="utf-8"))
-    assert carry["_bind_chain_carry"] == stem
-    assert carry["ask_brief_file"] == params["ask_brief_file"]
-    assert carry[contract.EM_CONTEXT_DIGEST_PARAM] == contract.em_context_digest(SENTINEL)
 
 
 @pytest.mark.parametrize("args", [

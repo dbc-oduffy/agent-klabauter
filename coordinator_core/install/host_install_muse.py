@@ -5,7 +5,7 @@ apply() sets each REQUIRED key path and writes only when a value differs, atomic
 nothing). A missing file starts as {"schema_version": 1}. A file that is unreadable, not a JSON
 object, or holds a non-object where a key path needs one is reported malformed and left
 byte-identical. It also installs one owned SessionStart and SessionEnd hook handler that runs
-session.external_registry for provider muse, one SessionStart handler that starts the per-session
+session.host_session_registry for provider muse, one SessionStart handler that starts the per-session
 persistent status row (muse-coordinator.py --status-row-start), and one PreToolUse and PostToolUse handler
 scoped to the `workflow` tool that runs muse-coordinator.py --workflow-hook, and one PreToolUse handler
 on the edit and shell tools that runs unimatrix-host-guard.py --host muse, keeping every foreign
@@ -56,7 +56,7 @@ REQUIRED: tuple[tuple[tuple[str, ...], Any], ...] = (
 )
 
 HOOK_EVENTS = ("SessionStart", "SessionEnd")
-HOOK_OWNER_MARKER = "coordinator_core.session import external_registry"
+HOOK_OWNER_MARKER = "coordinator_core.session import host_session_registry"
 
 WORKFLOW_HOOK_EVENTS = ("PreToolUse", "PostToolUse")
 WORKFLOW_HOOK_MATCHER = "workflow"
@@ -161,7 +161,7 @@ _HOOK_CODE = (
     "try:\n d=json.load(sys.stdin)\nexcept Exception:\n d={{}}\n"
     "if isinstance(d,dict):d.setdefault('cwd',os.getcwd())\n"
     "sys.stdin=io.StringIO(json.dumps(d))\n"
-    "from coordinator_core.session import external_registry as r\n"
+    "from coordinator_core.session import host_session_registry as r\n"
     "r.main(['--event',{event!r},'--provider','muse'])"
 )
 
@@ -173,7 +173,7 @@ _HOOK_CODE_INSTALLED = (
     "try:\n d=json.load(sys.stdin)\nexcept Exception:\n d={{}}\n"
     "if isinstance(d,dict):d.setdefault('cwd',os.getcwd())\n"
     "sys.stdin=io.StringIO(json.dumps(d))\n"
-    "from coordinator_core.session import external_registry as r\n"
+    "from coordinator_core.session import host_session_registry as r\n"
     "r.main(['--event',{event!r},'--provider','muse'])"
 )
 
@@ -188,7 +188,7 @@ _MISSING = object()
 
 def hook_command(event: str, platform: Optional[str] = None) -> str:
     """The shell command that registers (SessionStart) or unregisters (SessionEnd) a Muse session in
-    the engine's external registry; cwd defaults to the hook's working directory when the payload has none."""
+    the engine's host session registry; cwd defaults to the hook's working directory when the payload has none."""
     dest = _LAUNCH["dest"]
     if dest is not None:
         code = _HOOK_CODE_INSTALLED.format(dest=str(dest), script=str(dest / "unimatrix-install.py"), event=event)

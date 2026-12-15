@@ -72,6 +72,52 @@ def test_a_path_in_neither_the_worktree_nor_head_is_skipped_with_a_note(tmp_path
     assert "NOTE: skipped pkg/never.py -- neither in the worktree nor in HEAD" in err
 
 
+def test_a_staged_only_missing_path_is_refused_naming_it(tmp_path, capsys):
+    root = _repo(tmp_path)
+    (root / "staged.py").write_text("s\n", encoding="utf-8")
+    _git(root, "add", "--", "staged.py")
+    (root / "staged.py").unlink()
+
+    with pytest.raises(SystemExit) as exc:
+        safe_commit._split_paths_for_commit_v2(
+            str(root), ["pkg/kept.py", "staged.py", "pkg/never.py"]
+        )
+
+    assert exc.value.code == 1
+    err = capsys.readouterr().err
+    assert "BLOCKED: staged.py is staged in the index" in err
+    assert "never.py" not in err
+
+
+def test_the_cli_exits_nonzero_and_commits_nothing_for_a_staged_only_path(tmp_path):
+    root = _repo(tmp_path)
+    (root / "b.txt").write_text("b\n", encoding="utf-8")
+    (root / "c.txt").write_text("c\n", encoding="utf-8")
+    _git(root, "add", "--", "b.txt", "c.txt")
+    (root / "b.txt").unlink()
+    head = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout.strip()
+
+    result = subprocess.run(
+        [sys.executable, str(_BIN_DIR / "coordinator-safe-commit.py"),
+         "--prefer-deliberate-stage", "probe", "--", "b.txt", "c.txt"],
+        cwd=str(root), capture_output=True, text=True, timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+    after = subprocess.run(
+        ["git", "-C", str(root), "rev-parse", "HEAD"],
+        capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    ).stdout.strip()
+    assert result.returncode != 0
+    assert "b.txt" in result.stderr
+    assert after == head
+
+
 def test_head_is_not_consulted_when_nothing_is_missing(tmp_path, monkeypatch):
     root = _repo(tmp_path)
 

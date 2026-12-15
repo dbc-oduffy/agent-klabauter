@@ -28,11 +28,16 @@ UNSTAGED_EXTRA_FIELDS = (
     "stage_reached", "exit_receipt", "sizing_rel_absent_reason", "fire_id_absent_reason",
     "owner_session", "owner_host", "owner_absent_reason",
 )
+#: A driver fire exited `not_landed` after its run reached `stage=staged` bound to that fire: the staged work is kept for a refire.
+HALT_DRIVER_EXITED_STAGED_NOT_LANDED = "driver_exited_staged_not_landed"
+#: Marker fields only the `driver_exited_staged_not_landed` halt carries; a commit-time rewrite of the marker keeps them.
+STAGED_EXTRA_FIELDS = (
+    "stage_reached", "staged_at", "bound_fire_id", "registration_generation", "exit_receipt", "sizing_rel_absent_reason",
+)
 #: Pre-driver record `fire_workflow` writes into the run's record dir (see `workflow_fire.fire`).
 FIRE_INTAKE_FILE = "fire-intake.json"
 #: A launcher-child script answered `stage_pending` to a driver that never ran its staged twin (a fire with no launcher).
 HALT_STAGE_PENDING_UNRESOLVED = "stage_pending_unresolved"
-HALT_DRIVER_EXITED_UNSTAGED = "driver_exited_unstaged"
 _REASON_MAX = 600
 #: A record already halted, or closed out by a landing, is never overwritten by a later failed fire.
 _KEEP_STATUSES = (halted_run.STATUS_HALTED, halted_run.STATUS_LANDED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED)
@@ -90,10 +95,13 @@ def halt_failed_fire(repo_root: Path, run_ids: list, error: str, commits: Option
                      and prior.get("halted") != halted)
             if prior.get("status") in _KEEP_STATUSES and not stale:
                 continue
-            unstaged = (unstaged_context(Path(repo_root), run_id, fire_record, prior)
-                        if halted == HALT_DRIVER_EXITED_UNSTAGED and fire_record else None)
+            unstaged = None
+            if fire_record and halted == HALT_DRIVER_EXITED_UNSTAGED:
+                unstaged = unstaged_context(Path(repo_root), run_id, fire_record, prior)
+            elif fire_record and halted == HALT_DRIVER_EXITED_STAGED_NOT_LANDED:
+                unstaged = staged_context(Path(repo_root), run_id, fire_record, prior)
             sizing_rel = ((unstaged or {}).get("sizing_rel") or prior.get("sizing_rel")
-                          or _token_sizing(Path(repo_root), run_id) or _submission_sizing(rd))
+                          or _token_sizing(Path(repo_root), run_id) or _submission_sizing(Path(repo_root), run_id, rd))
             action = None
             if sizing_rel:
                 from coordinator_core.ops.dispatch_emit.ask_contract import refire_next_action_for
@@ -106,7 +114,7 @@ def halt_failed_fire(repo_root: Path, run_ids: list, error: str, commits: Option
             halted_run.write_halt_marker(
                 rd, halted=halted, sizing_rel=sizing_rel,
                 plan_rel=prior.get(halted_run.HALT_PLAN_FIELD), run_base_sha=prior.get(halted_run.HALT_RUN_BASE_FIELD),
-                reason=reason, next_action=action,
+                reason=reason, next_action=action, marker_only=halted == HALT_DRIVER_EXITED_STAGED_NOT_LANDED,
                 **({"fire_id": unstaged["fire_id"], "extra": unstaged["extra"]} if unstaged else {}),
             )
             written.append(run_id)
@@ -128,13 +136,23 @@ def _token_sizing(repo_root: Path, run_id: str) -> Optional[str]:
     return rel if isinstance(rel, str) and rel else None
 
 
-def _submission_sizing(rd: Path) -> Optional[str]:
-    """The `sizing_rel` the run's `submission.json` names, else None (absent, unreadable or not a string)."""
-    try:
-        data = json.loads((rd / "submission.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return _str(data.get("sizing_rel")) if isinstance(data, dict) else None
+def _submission_sizing(repo_root: Path, run_id: str, rd: Path) -> Optional[str]:
+    """The `sizing_rel` the run's `submission.json` names, else None (absent, unreadable or not a string).
+
+    Trap: a research pipeline writes it under `scratch/warp/<run>` while `record_dir` resolves `state/warp/<run>`
+    (no record file selects scratch), so both dirs are read, the record dir first.
+    """
+    from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT
+
+    for base in (rd, Path(repo_root) / RUN_DIR_ROOT / run_id):
+        try:
+            data = json.loads((base / "submission.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        sizing = _str(data.get("sizing_rel")) if isinstance(data, dict) else None
+        if sizing:
+            return sizing
+    return None
 
 
 _SIZING_ABSENT_REASON = (
@@ -180,7 +198,7 @@ def unstaged_context(repo_root: Path, run_id: str, fire_record: dict, prior: dic
     stage = read_run_stage(repo_root, run_id) or {}
     fire_id = _str(intake.get("fire_id")) or _str(fire_record.get("fire_id"))
     sizing_rel = (_str(intake.get("sizing_rel")) or _str(prior.get("sizing_rel")) or _token_sizing(repo_root, run_id)
-                  or _submission_sizing(rd) or halted_run.bound_sizing_rel(repo_root, run_id))
+                  or _submission_sizing(repo_root, run_id, rd) or halted_run.bound_sizing_rel(repo_root, run_id))
     extra: dict = {
         "stage_reached": _str(stage.get("stage")) or "none",
         "exit_receipt": {
@@ -200,6 +218,68 @@ def unstaged_context(repo_root: Path, run_id: str, fire_record: dict, prior: dic
         extra["owner_absent_reason"] = (_str(intake.get("caller_absent_reason"))
                                         or "neither the fire record nor fire-intake.json names a caller_session_id")
     return {"sizing_rel": sizing_rel, "fire_id": fire_id, "extra": extra}
+
+
+def staged_context(repo_root: Path, run_id: str, fire_record: dict, prior: dict) -> dict:
+    """What a `driver_exited_staged_not_landed` halt records for *run_id*: `{sizing_rel, fire_id, extra}`.
+
+    The fire is the one the run-stage binds; the exit code is kept as recorded (`None` stays `None`).
+    """
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    rd = record_dir(repo_root, run_id)
+    stage = read_run_stage(repo_root, run_id) or {}
+    fire_id = _str(stage.get("fire_id")) or _str(fire_record.get("fire_id"))
+    sizing_rel = (_str(_read_intake(rd).get("sizing_rel")) or _str(prior.get("sizing_rel")) or _token_sizing(repo_root, run_id)
+                  or _submission_sizing(repo_root, run_id, rd) or halted_run.bound_sizing_rel(repo_root, run_id))
+    extra: dict = {
+        "stage_reached": _str(stage.get("stage")) or "staged",
+        "staged_at": stage.get("staged_at"),
+        "bound_fire_id": fire_id,
+        "exit_receipt": {
+            "fire_id": _str(fire_record.get("fire_id")), "exit_code": fire_record.get("exit_code"),
+            "outcome_basis": fire_record.get("outcome_basis"), "driver_session_id": fire_record.get("driver_session_id"),
+        },
+    }
+    generation = _str(stage.get("registration_generation"))
+    if generation:
+        extra["registration_generation"] = generation
+    return {"sizing_rel": sizing_rel, "fire_id": fire_id, "extra": extra}
+
+
+def staged_not_landed_refusal(repo_root: Path, run_id: str, record: dict) -> Optional[str]:
+    """Why *record* (a fire record) does not own a staged, unhalted, unlanded run, else None (a pure query).
+
+    Refuses, in order: the fire is not exited; its outcome is not `not_landed`; exit code 0 (never inferred from an
+    absent code, which is admitted); the run-stage is absent or not `staged`; the run-stage binds no fire or another
+    one; the marker is already halted or landed; the run has landed products; a different fire of the run is live.
+    """
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.ops.workflow_fire import fire
+
+    if record.get("state") != "exited":
+        return "fire not exited"
+    if record.get("outcome") != "not_landed":
+        return f"outcome {record.get('outcome')} is not not_landed"
+    if record.get("exit_code") == 0:
+        return "exit code 0 is never halted as a staged failure"
+    stage = read_run_stage(repo_root, run_id)
+    if not stage or stage.get("stage") != "staged":
+        return "run-stage is not staged"
+    bound = stage.get("fire_id")
+    if not isinstance(bound, str) or not bound:
+        return "run-stage binds no fire"
+    if bound != record.get("fire_id"):
+        return f"run-stage is bound to fire {bound}, not this fire"
+    status = (halted_run._read(record_dir(repo_root, run_id)) or {}).get("status")
+    if status in _KEEP_STATUSES:
+        return f"marker already {status}"
+    if _run_has_landed_products(repo_root, run_id):
+        return "run landed"
+    for other in fire._list_records(fire._registry_dir(str(repo_root))):
+        if other.get("run_id") == run_id and other.get("fire_id") != bound and other.get("state") != "exited":
+            return f"a newer fire {other.get('fire_id')} of the run is live"
+    return None
 
 
 def _commit(repo_root: Path, run_id: str, prior: dict, reason: str, halted: str = HALT_RUN_FAILED,
@@ -240,16 +320,52 @@ _inflight: dict = {}
 _inflight_lock = threading.Lock()
 
 
-def submitter_of(repo_root: Path, run_id: str) -> Optional[str]:
-    """The session that submitted the run: its run-stage `submitter_session_id`, else `session_id`; None for an engine placeholder or an unsafe id."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
+def _halt_minted_stage(stage: dict) -> bool:
+    """True when a run-stage record was created by its own `halted` stamp (never minted or staged): the session it names is the halt writer's process, not a submitter."""
+    return (stage.get("stage") == "halted" and "staged_at" not in stage and "warp_run" not in stage
+            and stage.get("started_at") == stage.get("last_activity_at"))
 
+
+def _usable_session(value: object) -> Optional[str]:
+    return value if isinstance(value, str) and value not in _ENGINE_SESSIONS and _SAFE_SESSION.match(value) else None
+
+
+def submitter_of(repo_root: Path, run_id: str) -> Optional[str]:
+    """The session that submitted the run, else None.
+
+    The `caller_session_id` the run's own `fire-intake.json` names comes first (`submission.json` records no
+    session); only without one is the run-stage `submitter_session_id`, else `session_id`, read, and never when a
+    halt writer created that run-stage (`_halt_minted_stage`). A later halt writer's rewrite of the run-stage
+    never retargets the result. None for an engine placeholder or an unsafe id.
+    """
+    from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
+    from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT
+
+    for base in (record_dir(Path(repo_root), run_id), Path(repo_root) / RUN_DIR_ROOT / run_id):
+        if found := _usable_session(_read_intake(base).get("caller_session_id")):
+            return found
     stage = read_run_stage(Path(repo_root), run_id) or {}
-    for key in (SUBMITTER_FIELD, "session_id"):
-        value = stage.get(key)
-        if isinstance(value, str) and value not in _ENGINE_SESSIONS and _SAFE_SESSION.match(value):
-            return value
+    if not _halt_minted_stage(stage):
+        for key in (SUBMITTER_FIELD, "session_id"):
+            if found := _usable_session(stage.get(key)):
+                return found
     return None
+
+
+def run_delivered(repo_root: Path, run_id: str) -> bool:
+    """True when a research run delivered: `research_finished`, or finished (`finished.md`) with no `ledger-gate.json` at all (a gate not reading ok:true stays undelivered). Never raises."""
+    from coordinator_core.ops.dispatch_emit import pipeline_run
+    from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT
+
+    try:
+        if pipeline_run.research_finished(Path(repo_root), run_id):
+            return True
+        if pipeline_run.pipeline_run_state(Path(repo_root), run_id) != "finished":
+            return False
+        run_dir = Path(repo_root) / RUN_DIR_ROOT / run_id
+        return not (run_dir / pipeline_run.LEDGER_GATE_NAME).exists()
+    except (OSError, ValueError):
+        return False
 
 
 def _json_objects(text: str) -> list:
@@ -338,7 +454,7 @@ def _reconcile_superseded(rd: Path, marker: dict, fire_id: str) -> None:
 _SUPERSEDED_PREFIX = "superseded by fire "
 
 
-def _skip_reason(repo_root: Path, run_id: str, record: Optional[dict] = None) -> Optional[str]:
+def _skip_reason(repo_root: Path, run_id: str, record: Optional[dict] = None, check_live: bool = True) -> Optional[str]:
     """Why a fire's run owes no halt record, else None (a pure query; the caller reconciles a superseded marker): no record dir, already ended or closed out, parked or in a stage wait, still live, chained to a live or minted-unfired child run, or landed by a clean sibling fire (*record* names the failed fire)."""
     from coordinator_core.ops.dispatch_emit import minted_run, stage_wait
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
@@ -355,11 +471,13 @@ def _skip_reason(repo_root: Path, run_id: str, record: Optional[dict] = None) ->
             return f"{_SUPERSEDED_PREFIX}{sibling}"
     if status in _KEEP_STATUSES:
         return f"marker already {status}"
+    if run_delivered(repo_root, run_id):
+        return "research finished"
     if (read_run_stage(repo_root, run_id) or {}).get("stage") in ("landed", "complete"):
         return "run-stage landed"
     if stage_wait.read(repo_root, run_id) is not None:
         return "recorded stage wait"
-    if run_stage_live(repo_root, run_id):
+    if check_live and run_stage_live(repo_root, run_id):
         return "run-stage live"
     child = minted_run.pending_chained_child(repo_root, run_id)
     if child:
@@ -380,10 +498,16 @@ def halt_unlanded_fire(record: dict) -> dict:
         from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
 
         root, run_id = Path(record["repo_root"]), record["run_id"]
+        if run_delivered(root, run_id) and not (halted_run._read(record_dir(root, run_id)) or {}).get("status"):
+            stamp["skipped"] = "research finished"
+            return stamp
         unstaged = record.get("outcome") == "not_landed" and read_run_stage(root, run_id) is None
         if unstaged and not record_dir(root, run_id).is_dir() and driver_cause(record)[0] is None:
             record_dir(root, run_id).mkdir(parents=True, exist_ok=True)
-        skip = _skip_reason(root, run_id, record)
+        staged = (record.get("outcome") == "not_landed"
+                  and (read_run_stage(root, run_id) or {}).get("stage") == "staged")
+        skip = staged_not_landed_refusal(root, run_id, record) if staged else None
+        skip = skip or _skip_reason(root, run_id, record, check_live=not staged)
         if skip:
             stamp["skipped"] = skip
             if skip.startswith(_SUPERSEDED_PREFIX):
@@ -393,7 +517,8 @@ def halt_unlanded_fire(record: dict) -> dict:
                     _reconcile_superseded(rd, marker, skip[len(_SUPERSEDED_PREFIX):])
             return stamp
         halted, said = driver_cause(record)
-        halted = halted or (HALT_DRIVER_EXITED_UNSTAGED if unstaged else HALT_RUN_FAILED)
+        halted = halted or (HALT_DRIVER_EXITED_UNSTAGED if unstaged
+                            else HALT_DRIVER_EXITED_STAGED_NOT_LANDED if staged else HALT_RUN_FAILED)
         error = f"the driver ended {record.get('outcome')} without landing: {said or record.get('outcome_basis')}"
         cause = record.get("owner_death_cause")
         owner_lost = isinstance(cause, dict) and bool(cause.get("text"))

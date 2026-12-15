@@ -149,7 +149,8 @@ def test_no_steer_adapter_falls_back_to_hold(tmp_path, monkeypatch):
 
 def test_after_the_bound_steer_is_retried_once_and_lands(tmp_path, monkeypatch):
     async def go():
-        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 5.0)
         results = iter([None, "turn-2"])
         fake = Fake(steer_result=lambda: next(results))
         r = _router(fake, tmp_path, monkeypatch)
@@ -180,7 +181,7 @@ def test_after_the_bound_a_never_echoing_inflight_item_is_abandoned_and_the_held
         await _until(lambda: 'INFLIGHT-AGED' in _log(tmp_path) and not r.outbox[NAME]['held'] and len(fake.queue) == 2)
         log = _log(tmp_path)
         assert resp["held"] is True and "INFLIGHT-AGED" in log and pr.AGED_OUTCOME in log
-        assert r.outbox[NAME]["held"] == [] and 2 <= len(fake.steers) <= 20
+        assert r.outbox[NAME]["held"] == [] and 1 <= len(fake.steers) <= 20
         assert len(fake.queue) == 2 and "two" in fake.queue[1][0]  # delivered behind the stuck item, never dropped
         [aged_id] = r.outbox[NAME]["outcomes"]  # pending-aged, never failed
         assert r.outbox[NAME]["failed"] == [] and r.outbox[NAME]["outcomes"] == {aged_id: pr.AGED_OUTCOME}
@@ -232,7 +233,8 @@ def test_a_held_message_never_outlives_its_deliver_by(tmp_path, monkeypatch):
 
 def test_an_echo_during_the_bound_retry_never_delivers_the_message_twice(tmp_path, monkeypatch):
     async def go():
-        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 5.0)
         gate = asyncio.Event()
 
         async def slow_steer():
@@ -266,7 +268,8 @@ def test_an_echo_during_the_bound_retry_never_delivers_the_message_twice(tmp_pat
 
 def test_a_refusal_after_an_echo_in_the_retry_requeues_the_message_to_the_next_turn(tmp_path, monkeypatch):
     async def go():
-        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 5.0)
         gate = asyncio.Event()
 
         async def refused_late():
@@ -526,3 +529,73 @@ def test_an_adapter_reply_with_no_echo_harvests_without_a_late_row_or_latency(tm
         assert box["outcomes"] == {"a": pr.AGED_OUTCOME, "b": pr.AGED_OUTCOME} and box["failed"] == ["a", "b"]
 
     asyncio.run(go())
+
+
+def test_hold_overdue_logs_once_and_the_age_watch_releases_the_held_message_without_a_recheck(tmp_path, monkeypatch):
+    async def go():
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.05)
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.5)
+        fake = Fake(steer_result=None)
+        r = _router(fake, tmp_path, monkeypatch)
+        first = asyncio.create_task(_send(r, "one"))
+        await _spin()
+        resp = await _send(r, "two")
+        await _until(lambda: "HOLD-OVERDUE" in _log(tmp_path))
+        await asyncio.sleep(0.2)
+        assert resp["held"] is True and r.outbox[NAME]["held"] != [] and len(fake.steers) == 2
+        rechecks = []
+        monkeypatch.setattr(r, "_schedule_bound_check", lambda *a: rechecks.append(a))
+        await _until(lambda: r.outbox[NAME]["held"] == [], timeout=3.0)
+        log = _log(tmp_path)
+        assert log.count("HOLD-OVERDUE") == 1 and "INFLIGHT-AGED" in log and rechecks == []
+        assert "two" in r.outbox[NAME]["inflight"]["text"]
+        await _drain(r)
+        first.cancel()
+
+    asyncio.run(go())
+
+
+def test_an_unechoed_first_item_ages_out_at_its_own_bound_with_nothing_held(tmp_path, monkeypatch):
+    async def go():
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.15)
+        fake = Fake(steer_result=None)
+        r = _router(fake, tmp_path, monkeypatch)
+        t0 = time.time()
+        first = asyncio.create_task(_send(r, "one"))
+        await _spin()
+        await _until(lambda: "INFLIGHT-AGED" in _log(tmp_path), timeout=3.0)
+        assert 0.1 <= time.time() - t0 <= 1.0 and r.outbox[NAME]["inflight"] is None
+        assert set(r.outbox[NAME]["outcomes"].values()) == {pr.AGED_OUTCOME}
+        await _drain(r)
+        first.cancel()
+
+    asyncio.run(go())
+
+
+def test_an_echo_cancels_the_item_age_watch(tmp_path, monkeypatch):
+    async def go():
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.2)
+        fake = Fake(steer_result=None)
+        r = _router(fake, tmp_path, monkeypatch)
+        first = asyncio.create_task(_send(r, "one"))
+        await _spin()
+        await _until(lambda: fake.queue and r.outbox[NAME]["inflight"] is not None)
+        item = r.outbox[NAME]["inflight"]
+        task = item["age_task"]
+        await fake.run_turn()
+        await first
+        assert "age_task" not in item and task.done()
+        await asyncio.sleep(0.4)
+        assert "INFLIGHT-AGED" not in _log(tmp_path)
+        await _drain(r)
+
+    asyncio.run(go())
+
+
+def test_a_hook_delivered_outcome_is_neither_waiting_nor_lost_in_the_sender_notices(monkeypatch):
+    send = _load("unimatrix-send.py", "unimatrix_send_held_steer_hook")
+    line = send.held_line("codex-a", {"pending": 0, "oldest_age_s": 0, "outcomes": {"a": "delivered-hook"}})
+    assert line == "held for codex-a: 0 pending, oldest 0s"
+    assert send._earlier_route_line({"outcomes": {"a": "delivered-hook"}}) == ""
+    assert "earlier not handed off" in send.held_line("codex-a", {"pending": 0, "oldest_age_s": 0, "outcomes": {"a": "failed"}})
+    assert send._earlier_route_line({"outcomes": {"a": "failed"}}) != ""

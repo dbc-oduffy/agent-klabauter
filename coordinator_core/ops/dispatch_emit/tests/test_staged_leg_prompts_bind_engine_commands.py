@@ -146,8 +146,8 @@ def _stage_on(monkeypatch, tmp_path, os_name: str, text: str) -> str:
     return sink["leg"]
 
 
-_BASH_LEG = "FIRST run exactly this one command as its own Bash call, no wrapper: python -m coordinator_core.ops.agent_leg_remote --leg executor"
-_PS_LEG = "Run supplied commands with PowerShell: python -m coordinator_core.ops.agent_leg_remote --leg executor"
+_BASH_LEG = "FIRST run exactly this one command as its own Bash call, no wrapper: python -m coordinator_core.ops.agent_leg_remote --argv WyItLWxlZyJd"
+_PS_LEG = "Run supplied commands with PowerShell: python -m coordinator_core.ops.agent_leg_remote --argv WyItLWxlZyJd"
 
 
 def test_a_staged_leg_naming_bash_binds_posix_on_windows_and_a_powershell_one_binds_the_call_form(monkeypatch, tmp_path) -> None:

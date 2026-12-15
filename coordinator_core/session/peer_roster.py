@@ -275,7 +275,7 @@ def _join_vendor_faces(snapshot: dict, *, raise_on_failure: bool = False) -> _Fa
         peers: Optional[dict] = None
         matches: Dict[str, List[str]] = {}
         for sid, binding in snapshot.items():
-            if (not isinstance(binding, harness_registry.ExternalRegistryRecord)
+            if (not isinstance(binding, harness_registry.HostSessionRegistryRecord)
                     or binding.provider == "codex"
                     or not _process_alive(binding.pid, binding.start_epoch)):
                 continue
@@ -362,9 +362,9 @@ def _unjoined_face_rows(
 def _external_rows() -> dict:
     """Engine-owned registry rows by session id; any read failure yields no rows."""
     try:
-        from coordinator_core.session import external_registry
+        from coordinator_core.session import host_session_registry
 
-        return external_registry.snapshot()
+        return host_session_registry.snapshot()
     except Exception:
         return {}
 
@@ -738,7 +738,7 @@ def build_roster(
 
         provider = getattr(record, "provider", None) or getattr(record, "vendor", None) or "claude"
         box = _box_of(getattr(record, "box", None))
-        if isinstance(record, harness_registry.ExternalRegistryRecord):
+        if isinstance(record, harness_registry.HostSessionRegistryRecord):
             joined_face = join.by_sid.get(sid)
             if getattr(record, "unimatrix_address", None):
                 uni_address, ready = record.unimatrix_address, bool(record.unimatrix_ready)

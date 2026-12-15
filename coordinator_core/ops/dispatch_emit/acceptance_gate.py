@@ -14,7 +14,12 @@ import shlex
 from typing import Any, Iterable, Mapping, Optional
 
 from coordinator_core.ops.dispatch_emit import objective_check
-from coordinator_core.ops.dispatch_emit.clean_overlay_verify import EXPORT_INFRA_LINE
+from coordinator_core.ops.dispatch_emit.clean_overlay_verify import (
+    EXPORT_INFRA_LINE,
+    HALTED_STAGE,
+    ORPHAN_STAGE,
+    OVERLAY_STAGE,
+)
 
 __all__ = [
     "DEMOTE_RED_JS",
@@ -33,7 +38,7 @@ __all__ = [
 TEST_INFRA_ITEM_KEY = "test_infra"
 FLUSH_FAILURE_EXIT = 120  # invariant: a member of retest_targeted.INFRA_EXITS (test-pinned)
 EXPORT_RUN_FAILURE_EXIT = 2
-INFRA_STAGES = ("export", "launch")
+INFRA_STAGES = ("export", "launch", OVERLAY_STAGE, HALTED_STAGE, ORPHAN_STAGE)
 TAIL_CHARS = 800
 _INFRA_LINE_RE = re.compile(rf"^{re.escape(EXPORT_INFRA_LINE)} \[({'|'.join(INFRA_STAGES)})\]:", re.MULTILINE)
 

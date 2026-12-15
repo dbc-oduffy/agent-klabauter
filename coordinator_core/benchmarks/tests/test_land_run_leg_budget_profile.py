@@ -104,6 +104,13 @@ def test_live_siblings_json_covers_every_census_leg(tmp_path: Path, monkeypatch:
     assert reached == ({s["leg"] for s in whole["legs"]} | {s["to"] for s in whole["legs"]}) - {"start"}
 
 
+def test_live_siblings_arm_reads_the_unlanded_siblings_spines(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bind_env(monkeypatch)
+    rows = lb.run_live(tmp_path, 1, 3, tracked=20, chain=3, attribute=False)
+    spine = next(r for r in rows if r.axis == lb.AXIS_SPINE)
+    assert spine.spine_parses > 0 and spine.reads > 0
+
+
 def test_live_siblings_attribute_profiles_per_leg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _bind_env(monkeypatch)
     rows = lb.run_live(tmp_path, 1, 0, tracked=20, chain=3, attribute=True)
@@ -142,7 +149,7 @@ def test_rows_over_small_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     assert holds.spine_parses >= siblings
     whole = by_axis[lb.WHOLE_OP]
     assert whole.spine_parses >= holds.spine_parses
-    assert whole.attribution["sizing_parses"] >= siblings and whole.attribution["plan_parses"] >= siblings
+    assert whole.attribution["sizing_parses"] >= siblings and whole.attribution["plan_parses"] == 0
 
 
 def test_claims_fixture_yields_receipts_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -307,6 +314,43 @@ def test_peer_hunk_gate_rows_carry_a_cprofile_top20(tmp_path: Path, monkeypatch:
         tops = row.attribution["top_functions"]
         assert 1 <= len(tops) <= 20
         assert {"cum_ms", "fn", "calls", "self_ms"} <= set(tops[0])
+
+
+def test_gate_admit_row_covers_acquisition_only_and_spawns_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bind_env(monkeypatch)
+    rows = lb.run(tmp_path, 1, tracked=lb.PARK_TRACKED, chain=lb.PARK_CHAIN, attribute=False)
+    admit = next(r for r in rows if r.axis == lb.AXIS_ADMIT)
+    assert admit.attribution["measured"] is True and len(admit.attribution["calls"]) == 1
+    assert admit.spawns == 0
+
+
+def test_live_siblings_gate_admit_spawns_nothing_under_contention(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bind_env(monkeypatch)
+    rows = lb.run_live(tmp_path, 2, 0, tracked=20, chain=3, attribute=False)
+    admit = next(r for r in rows if r.axis == lb.AXIS_ADMIT)
+    assert admit.attribution["measured"] is True
+    assert admit.spawns == 0
+
+
+def test_timed_entry_records_a_raising_acquisition_and_never_the_guarded_block() -> None:
+    from contextlib import contextmanager
+
+    prof = lb.Profiler(attribute=False)
+
+    @contextmanager
+    def gate(fail: bool):
+        if fail:
+            raise TimeoutError("queued")
+        yield 7
+
+    wrapped = prof.timed_entry(lb.AXIS_ADMIT, gate)
+    with wrapped(False) as got:
+        assert got == 7
+        assert len(prof.calls[lb.AXIS_ADMIT]) == 1  # recorded at the yield, before the block ran
+    with pytest.raises(TimeoutError):
+        with wrapped(True):
+            pass
+    assert len(prof.calls[lb.AXIS_ADMIT]) == 2
 
 
 def test_reverify_park_replay_pins_a_no_launch_spawn_and_a_failed_launch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

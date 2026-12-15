@@ -223,7 +223,8 @@ def unchanged_holder_reason(root, halted_run_id: str, plan_rel: str | None = Non
     The persisted `holder_fingerprint` map in `halted.json` is compared with `ask_contract.holder_fingerprint`
     recomputed from the plan row, its em-discharge entry and any landing since the halt's run base; evidence
     count is not an input. None (admit) when the record is not such a halt, carries no fingerprints, any
-    holder changed or vanished, the hold is stale, or anything is unreadable. Reads files only; spawns one `git log`.
+    holder changed or vanished, a holder's EM-leg closure is non-empty and every leg in it is met
+    (`em_leg_met.met_em_legs`), the hold is stale, or anything is unreadable. Reads files only; spawns one `git log`.
     """
     from .ask_contract import (
         HALT_DEPENDENTS_UNSTARTED,
@@ -252,8 +253,13 @@ def unchanged_holder_reason(root, halted_run_id: str, plan_rel: str | None = Non
         from coordinator_core.ops.plan_tasks_render import load_rows
 
         plan_file = root / plan
-        rows = {r["id"]: r for r in load_rows(plan_file.read_text(encoding="utf-8")).rows if isinstance(r, dict) and isinstance(r.get("id"), str)}
+        from .em_leg_met import em_leg_closure, met_em_legs
+
+        plan_text = plan_file.read_text(encoding="utf-8")
+        row_list = load_rows(plan_text).rows
+        rows = {r["id"]: r for r in row_list if isinstance(r, dict) and isinstance(r.get("id"), str)}
         discharged = read_em_discharges(plan_file)
+        met = met_em_legs(plan_text, plan_file)
         acts = []
         for cid, was in sorted(persisted.items()):
             row = rows.get(cid)
@@ -261,6 +267,9 @@ def unchanged_holder_reason(root, halted_run_id: str, plan_rel: str | None = Non
                 return None
             landed = _holder_landed_sha(root, halted.get("run_base_sha"), cid)
             if holder_fingerprint(row, discharged.get(cid), landed) != was:
+                return None
+            closure = em_leg_closure(row_list, cid)
+            if closure and all(leg in met for leg in closure):
                 return None
             acts.append(f"{cid} owes {_owed_act(row) or 'its act'}, then plan.tasks.mutate em-discharge {cid}")
     except (OSError, ValueError, KeyError, TypeError):

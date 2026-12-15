@@ -95,3 +95,23 @@ def serves_repo(cwd: Optional[str] = None) -> bool:
         return False
     root = _repo_root(cwd or os.getcwd())
     return root is not None and root.name.lower() in sources
+
+
+def rag_repo_key(cwd: Optional[str] = None) -> Optional[str]:
+    """The canonical `repos.<key>` the machine registry holds for the served repo containing `cwd`
+    (default: the process cwd), or None when the repo is unserved, unregistered or anything fails.
+    Never derived from the directory name: the registry reverse map is the owner session's key."""
+    try:
+        if not serves_repo(cwd):
+            return None
+        root = _repo_root(cwd or os.getcwd())
+        if root is None:
+            return None
+        from coordinator_core import machine_resolver
+
+        repo_paths = {
+            k: v for k, v in machine_resolver.merged_flat_registry().items() if k.startswith("repos.")
+        }
+        return machine_resolver.canonical_repo_key_for_root(root, repo_paths)
+    except Exception:  # noqa: BLE001 -- any failure reads as "no key"
+        return None

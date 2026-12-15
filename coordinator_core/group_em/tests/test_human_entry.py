@@ -341,3 +341,63 @@ def test_codex_lookup_stays_fast_over_a_deep_session_store(codex_home) -> None:
     assert len(human_entry.codex_rollout_paths(SID)) == 1
     scan = in_process_time_ms(lambda: human_entry.earliest_cwd_entry(SID))
     assert scan["process_time_ms"] < 500
+
+
+def _grok_write(home, sid=SID, cwd=CODEX_HOME_DIR, **over) -> Path:
+    d = home / ".grok" / "sessions" / "quoted-cwd" / sid
+    d.mkdir(parents=True, exist_ok=True)
+    data = {"info": {"id": sid, "cwd": cwd}, "created_at": "2026-12-12T00:33:01.840755800Z"}
+    data.update(over)
+    path = d / "summary.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    return path
+
+
+@pytest.fixture
+def grok_home(codex_home, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("GROK_HOME", str(codex_home / ".grok"))
+    return codex_home
+
+
+def test_grok_summary_is_a_cwd_bearing_start_entry(grok_home) -> None:
+    path = _grok_write(grok_home)
+    entry = human_entry.earliest_cwd_entry(SID)
+    assert entry["cwd"] == CODEX_HOME_DIR and entry["entrypoint"] == "cli"
+    assert entry["transcript"] == str(path)
+    assert human_entry.grok_session_paths(SID) == [path]
+
+
+def test_grok_home_start_claim_verifies_not_rejected_after_the_window(grok_home, tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _grok_write(grok_home)
+    assert _home_claim(repo)["claimed"] is True
+    assert _status(repo, time.time() + 125) == "verified"
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [{"cwd": "/elsewhere"}, {"session_kind": "headless"}, {"session_kind": "subagent"}],
+    ids=["wrong-cwd", "headless", "subagent"],
+)
+def test_grok_refuting_summary_is_refused(grok_home, tmp_path: Path, kwargs) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _grok_write(grok_home, **kwargs)
+    with pytest.raises(nomination.NotHumanEnteredError):
+        _home_claim(repo)
+
+
+def test_grok_summary_for_another_id_is_a_contradiction(grok_home) -> None:
+    d = grok_home / ".grok" / "sessions" / "q" / SID
+    d.mkdir(parents=True)
+    (d / "summary.json").write_text(
+        json.dumps({"info": {"id": "other", "cwd": CODEX_HOME_DIR}, "created_at": "2026-12-12T00:00:00Z"}),
+        encoding="utf-8",
+    )
+    assert human_entry.earliest_cwd_entry(SID)["contradiction"] is True
+
+
+def test_grok_session_paths_refuse_traversal(grok_home) -> None:
+    _grok_write(grok_home)
+    assert human_entry.grok_session_paths("../*") == []

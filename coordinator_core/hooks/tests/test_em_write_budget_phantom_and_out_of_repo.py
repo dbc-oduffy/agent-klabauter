@@ -122,6 +122,21 @@ def test_real_unfired_sizing_still_denies_an_in_repo_product_write(env) -> None:
     assert REAL in _text(hook.hand_write_deny(_payload(repo), SID, str(repo / "src" / "mod.py")))
 
 
+def test_general_work_session_is_not_hand_write_denied_in_a_checkout_but_a_repo_em_is(env, monkeypatch, tmp_path) -> None:
+    repo, _ = env
+    gw = tmp_path / "general-work"
+    gw.mkdir()
+    (repo / REAL).parent.mkdir(parents=True)
+    (repo / REAL).write_text("route: s\n")
+    _touch(repo, "docs/notes.md")
+    _touch(repo, REAL)
+    target = str(repo / "src" / "mod.py")
+    assert hook.hand_write_deny(_payload(repo), SID, target) is not None
+    monkeypatch.setattr(hook.general_work_scope, "general_work_root", lambda: str(gw))
+    assert hook.hand_write_deny({"session_id": SID, "cwd": str(gw)}, SID, target) is None
+    assert hook.hand_write_deny(_payload(repo), SID, target) is not None
+
+
 def test_in_repo_target_is_not_outside_the_session_repo(env) -> None:
     repo, other = env
     assert not hook._outside_session_repo(_payload(repo), str(repo / "src" / "mod.py"))

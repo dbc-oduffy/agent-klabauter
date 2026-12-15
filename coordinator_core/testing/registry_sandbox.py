@@ -131,9 +131,10 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import tempfile
 import warnings
 from pathlib import Path
-from typing import List, Optional
+from typing import Iterator, List, Optional
 
 from coordinator_core._settings_home import default_settings_home, stale_legacy_override
 
@@ -141,7 +142,20 @@ REGISTRY_FILENAMES = ("registry.local.toml", "registry.toml")
 
 LIVE_REGISTRY_FILENAME = "registry.local.toml"
 
-_PYTEST_TMP_PATH_RE = re.compile(r"pytest-of-|[\\/]pytest-\d+[\\/]", re.IGNORECASE)
+_PYTEST_TMP_PATH_RE = re.compile(
+    r"pytest-of-|[\\/]pytest-\d+[\\/]|[\\/]pytest[\\/]\d+-[0-9a-f]+[\\/]", re.IGNORECASE
+)
+
+
+def _carries_throwaway_path(line: str) -> bool:
+    """True when a registry line names a pytest basetemp or a path under the system temp dir."""
+    if _PYTEST_TMP_PATH_RE.search(line):
+        return True
+    temp = os.path.realpath(tempfile.gettempdir())
+    if not temp:
+        return False
+    flat = line.replace("\\\\", "\\").replace("/", "\\").lower()
+    return temp.replace("/", "\\").lower().rstrip("\\") + "\\" in flat
 
 
 class ForeignRegistryWriteWarning(UserWarning):
@@ -178,8 +192,9 @@ def live_registry_dir() -> Path:
     return Path(settings_home) / "machine-local"
 
 
-def snapshot_live_registry() -> Optional[bytes]:
-    path = live_registry_dir() / LIVE_REGISTRY_FILENAME
+def snapshot_live_registry(registry_dir: Optional[Path] = None) -> Optional[bytes]:
+    """Bytes of ``registry.local.toml`` in ``registry_dir`` (default: :func:`live_registry_dir`)."""
+    path = Path(registry_dir or live_registry_dir()) / LIVE_REGISTRY_FILENAME
     try:
         return path.read_bytes()
     except (OSError, ValueError):
@@ -211,7 +226,10 @@ def sandbox_registry_dir(monkeypatch, dest) -> Path:
 
 
 def assert_live_registry_unchanged(
-    before: Optional[bytes], nodeid: str, before_identity: str
+    before: Optional[bytes],
+    nodeid: str,
+    before_identity: str,
+    registry_dir: Optional[Path] = None,
 ) -> None:
     """Report — never repair — a change to the live ``registry.local.toml``.
 
@@ -250,8 +268,12 @@ def assert_live_registry_unchanged(
     across two files. That branch remains a FAIL: an in-process mutation of
     ``COORDINATOR_SETTINGS_HOME`` is attributable to the running test by
     construction, unlike a write to the file itself.
+
+    ``registry_dir`` pins the compared directory explicitly (a caller that
+    resolved the real registry before any home quarantine); the default is
+    :func:`live_registry_dir`, resolved at call time.
     """
-    after_identity = str(live_registry_dir())
+    after_identity = str(registry_dir or live_registry_dir())
     if after_identity != before_identity:
         import pytest
 
@@ -267,11 +289,11 @@ def assert_live_registry_unchanged(
             pytrace=False,
         )
 
-    after = snapshot_live_registry()
+    after = snapshot_live_registry(registry_dir)
     if after == before:
         return
 
-    path = live_registry_dir() / LIVE_REGISTRY_FILENAME
+    path = Path(registry_dir or live_registry_dir()) / LIVE_REGISTRY_FILENAME
     added = _added_lines(before, after)
     removed = _removed_lines(before, after)
     detail = _describe_change(added, removed)
@@ -304,7 +326,7 @@ def assert_live_registry_unchanged(
     )
 
 
-def fail_on_live_registry_write_fixture(request):
+def fail_on_live_registry_write_fixture(request) -> Iterator[None]:
     """Shared body for the tree-wide autouse live-registry-write tripwire.
 
     ``coordinator/tests/conftest.py`` and ``coordinator/bin/conftest.py`` each
@@ -324,10 +346,34 @@ def fail_on_live_registry_write_fixture(request):
     prevention half is :func:`sandbox_registry_dir`, applied per-test by whoever
     spawns a registry writer.
     """
-    before = snapshot_live_registry()
-    before_identity = str(live_registry_dir())
+    yield from fail_on_registry_write(request)
+
+
+def fail_on_registry_write(request, registry_dir: Optional[Path] = None) -> Iterator[None]:
+    """Generator body of the tripwire over ``registry_dir`` (default: :func:`live_registry_dir`).
+
+    ``coordinator_core/conftest.py`` passes the REAL account registry dir captured
+    before its HOME quarantine, which ``live_registry_dir()`` cannot see.
+    """
+    before = snapshot_live_registry(registry_dir)
+    before_identity = str(registry_dir or live_registry_dir())
     yield
-    assert_live_registry_unchanged(before, request.node.nodeid, before_identity)
+    assert_live_registry_unchanged(
+        before, request.node.nodeid, before_identity, registry_dir
+    )
+
+
+def authored_registry_additions(
+    before: Optional[bytes], after: Optional[bytes]
+) -> tuple[List[str], str]:
+    """``(added throwaway lines, diff evidence)`` between two registry snapshots.
+
+    The session-level twin of :func:`assert_live_registry_unchanged`'s attribution:
+    an empty first element means any difference was not test-authored.
+    """
+    added = _added_lines(before, after)
+    removed = _removed_lines(before, after)
+    return _classify_change(added, removed), _describe_change(added, removed)
 
 
 def _lines(blob: Optional[bytes]) -> List[str]:
@@ -384,4 +430,4 @@ def _classify_change(added: List[str], removed: List[str]) -> List[str]:
     that two events overlapped, which on a box averaging 50–70 concurrent
     sessions is an ordinary coincidence.
     """
-    return [line for line in added if _PYTEST_TMP_PATH_RE.search(line)]
+    return [line for line in added if _carries_throwaway_path(line)]

@@ -113,7 +113,7 @@ def test_an_xs_sizing_owing_its_footprint_embeds_the_no_engine_halt_not_a_guess(
     assert not called
     halt = _literal(script)["halt"]
     assert halt["kind"] == "gate-reply-invalid" and _NO_ENGINE_HALT in halt["reason"]
-    assert "label: 'footprint'" in script
+    assert "_xsNoLeg('footprint')" in script
     _spawns_no_gate_agent(script)
 
 

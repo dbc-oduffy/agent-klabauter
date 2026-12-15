@@ -146,7 +146,7 @@ def observe_codex_registration(env: Mapping, native_id: str, child_pid: int, cwd
 def registered_launch_observation(env: Mapping, sid: str, cwd: str) -> dict | None:
     """Correlate launch provenance; this result conveys no host dispatch authority."""
     from coordinator_core.session.agent_role import explicit_worker_marker
-    from coordinator_core.session.external_registry import lookup
+    from coordinator_core.session.host_session_registry import lookup
 
     if not env.get("CODEX_THREAD_ID") or env.get("COORDINATOR_SESSION_ID") != sid:
         return None

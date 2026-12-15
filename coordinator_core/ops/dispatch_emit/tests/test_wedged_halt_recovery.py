@@ -13,6 +13,8 @@ from coordinator_core.ops.dispatch_emit import abandoned_runs, halt_pauses, halt
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.warm import live_runs
 
+pytestmark = pytest.mark.timeout(60)
+
 REL = "state/sizings/2026-10-16-refire-c2.yaml"
 RUN = "warp-2026-10-16-refire-c2-20260101T000000-aaaaaa"
 BASE = "a" * 40
@@ -123,3 +125,75 @@ def test_minted_run_abandon_refuses_a_landed_run_and_a_live_owned_one(repo, monk
     monkeypatch.setattr(live_runs, "run_owner_holds", lambda root, run_id: True)
     assert minted_run._handler({"run_id": RUN, "action": "abandon"}, repo)["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
     assert _marker(rd)["status"] == "resumed"
+
+
+def _refused_refire(repo: Path, monkeypatch: pytest.MonkeyPatch, stage: str = "staged", tool_use_id: str = "toolu_1") -> Path:
+    """A refire whose door flipped the marker `resumed` and logged a launcher line, but no fire ever attached."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    rd = _wedge(repo, stage=stage)
+    hrr.write_refire_record(rd, rd / "resume-script.workflow.mjs", "launcher", None, 100.0, tool_use_id=tool_use_id)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    monkeypatch.setattr(live_runs, "run_owner_holds", lambda root, run_id: False)
+    return rd
+
+
+@pytest.mark.parametrize("stage", ["staged", "executing"])
+def test_a_refused_refire_with_no_attached_fire_is_repaired_to_halted(repo, monkeypatch, stage):
+    rd = _refused_refire(repo, monkeypatch, stage=stage)
+    assert halted_run.refire_unattached(rd, repo) is True
+    assert halted_run.resumed_marker_is_wedged(rd, repo) is True
+    repaired = halted_run.repair_marker(rd, repo)
+    assert repaired is not None and repaired["status"] == "halted"
+    assert _marker(rd)["status"] == "halted"
+    assert json.loads((rd / "run-stage.json").read_text(encoding="utf-8"))["stage"] == "halted"
+
+
+def test_an_attached_fire_or_a_fire_id_keeps_the_resumed_marker(repo, monkeypatch):
+    rd = _refused_refire(repo, monkeypatch)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: since is not None)
+    assert halted_run.refire_unattached(rd, repo) is False
+    assert halted_run.repair_marker(rd, repo) is None
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    (rd / "run-stage.json").write_text(json.dumps({"stage": "executing", "fire_id": "f1"}), encoding="utf-8")
+    assert halted_run.resumed_marker_is_wedged(rd, repo) is False
+    assert _marker(rd)["status"] == "resumed"
+
+
+def test_a_live_owner_or_no_refire_line_keeps_the_resumed_marker(repo, monkeypatch):
+    rd = _refused_refire(repo, monkeypatch)
+    monkeypatch.setattr(live_runs, "run_owner_holds", lambda root, run_id: True)
+    assert halted_run.refire_unattached(rd, repo) is False
+    monkeypatch.setattr(live_runs, "run_owner_holds", lambda root, run_id: False)
+    (rd / "refire-launches.jsonl").unlink()
+    assert halted_run.refire_unattached(rd, repo) is False
+    assert halted_run.repair_marker(rd, repo) is None
+
+
+def test_rollback_refused_refire_flips_back_marks_the_line_and_is_idempotent(repo, monkeypatch):
+    rd = _refused_refire(repo, monkeypatch, tool_use_id="toolu_9")
+    assert halted_run.rollback_refused_refire(rd, repo, "toolu_9") is True
+    assert _marker(rd)["status"] == "halted"
+    assert json.loads((rd / "run-stage.json").read_text(encoding="utf-8"))["stage"] == "halted"
+    line = json.loads((rd / "refire-launches.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+    assert line["refused"] is True and line["tool_use_id"] == "toolu_9"
+    assert halted_run.rollback_refused_refire(rd, repo, "toolu_9") is False
+    assert _marker(rd)["status"] == "halted"
+
+
+def test_rollback_refused_refire_leaves_a_run_with_an_attached_fire_resumed(repo, monkeypatch):
+    rd = _refused_refire(repo, monkeypatch)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: True)
+    assert halted_run.rollback_refused_refire(rd, repo, "toolu_1") is False
+    assert _marker(rd)["status"] == "resumed"
+
+
+def test_mark_refire_refused_matches_the_tool_use_id_only(repo, monkeypatch):
+    """Only the line carrying the named `tool_use_id` is stamped, once."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+
+    rd = _refused_refire(repo, monkeypatch, tool_use_id="toolu_1")
+    assert hrr.mark_refire_refused(rd, "toolu_other") is False
+    assert hrr.mark_refire_refused(rd, "toolu_1") is True
+    assert hrr.mark_refire_refused(rd, "toolu_1") is False
+    assert hrr.mark_refire_refused(rd.parent / "missing") is False

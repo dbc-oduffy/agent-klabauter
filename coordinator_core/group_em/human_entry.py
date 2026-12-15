@@ -289,18 +289,56 @@ def _codex_start_entry(path: Path, session_id: str) -> dict | None:
     return entry
 
 
+def _grok_start_entry(path: Path, session_id: str) -> dict | None:
+    """The start entry of one Grok session, from its harness-written `summary.json`. `entrypoint`
+    is `cli` only for a session with no `session_kind` (an interactive terminal session); a
+    `headless` fire or a subagent kind records `grok:<kind>`. An `info.id` that differs from the
+    requested id sets `contradiction`. None when the file is unreadable or carries no cwd."""
+    try:
+        data = json.loads(path.read_bytes())
+    except (OSError, ValueError):
+        return None
+    info = data.get("info") if isinstance(data, dict) else None
+    if not isinstance(info, dict):
+        return None
+    cwd = info.get("cwd")
+    if not isinstance(cwd, str) or not cwd:
+        return None
+    entry = {
+        "transcript": str(path),
+        "uuid": info.get("id"),
+        "timestamp": data.get("created_at"),
+        "cwd": cwd,
+        "harness": "grok",
+    }
+    if info.get("id") != session_id:
+        entry["contradiction"] = True
+    kind = data.get("session_kind")
+    entry["entrypoint"] = "cli" if kind is None else f"grok:{json.dumps(kind)}"
+    return entry
+
+
 def earliest_cwd_entry(
-    session_id: str, projects_root: Path | None = None, codex_root: Path | None = None
+    session_id: str,
+    projects_root: Path | None = None,
+    codex_root: Path | None = None,
+    grok_root: Path | None = None,
 ) -> dict | None:
     """The session's earliest cwd-bearing start entry, or None.
 
     Claude: leading `last-prompt`/`mode` lines carry no cwd; the first cwd line is the
     SessionStart attachment, and each file is read only to it. Codex: the rollout's `session_meta`
-    first line. Codex rollouts for one id that disagree on cwd or entrypoint yield an entry with
-    `contradiction` set. Returns `{transcript, uuid, timestamp, cwd, entrypoint}`."""
+    first line. Grok: the session's `summary.json`. Codex rollouts for one id that disagree on cwd
+    or entrypoint yield an entry with `contradiction` set. Returns
+    `{transcript, uuid, timestamp, cwd, entrypoint}`."""
     candidates = [
         entry
         for entry in (_claude_cwd_entry(path) for path in _claude_transcript_paths(session_id, projects_root))
+        if entry is not None
+    ]
+    candidates += [
+        entry
+        for entry in (_grok_start_entry(path, session_id) for path in grok_session_paths(session_id, grok_root))
         if entry is not None
     ]
     codex = [
@@ -335,13 +373,16 @@ def _home_start_reason(entry: dict) -> str | None:
 
 
 def home_start_refusal(
-    session_id: str, projects_root: Path | None = None, codex_root: Path | None = None
+    session_id: str,
+    projects_root: Path | None = None,
+    codex_root: Path | None = None,
+    grok_root: Path | None = None,
 ) -> str | None:
     """Why a home-start claim is refused now, or None when nothing refutes it yet (including
     when the session has no cwd-bearing entry on disk)."""
     if not valid_session_id(session_id):
         return "bad-session-id"
-    entry = earliest_cwd_entry(session_id, projects_root, codex_root)
+    entry = earliest_cwd_entry(session_id, projects_root, codex_root, grok_root)
     return None if entry is None else _home_start_reason(entry)
 
 
@@ -351,9 +392,10 @@ def _home_start_verdict(
     now: float,
     projects_root: Path | None,
     codex_root: Path | None = None,
+    grok_root: Path | None = None,
 ) -> dict:
     base = {"kind": HOME_START, "claimed_at": claimed_at}
-    entry = earliest_cwd_entry(session_id, projects_root, codex_root)
+    entry = earliest_cwd_entry(session_id, projects_root, codex_root, grok_root)
     if entry is None:
         claimed = _parse_iso(claimed_at)
         if claimed is not None and 0 <= now - claimed < PENDING_WINDOW_SECONDS:
@@ -373,6 +415,23 @@ def _projects_root() -> Path:
 def _codex_sessions_root() -> Path:
     home = os.environ.get("CODEX_HOME")
     return (Path(home) if home else Path.home() / ".codex") / "sessions"
+
+
+def _grok_sessions_root() -> Path:
+    home = os.environ.get("GROK_HOME")
+    return (Path(home) if home else Path.home() / ".grok") / "sessions"
+
+
+def grok_session_paths(session_id: str, grok_root: Path | None = None) -> list[Path]:
+    """The `summary.json` of exactly `session_id` under the native Grok store
+    (`<GROK_HOME or ~/.grok>/sessions/<quoted cwd>/<id>/summary.json`)."""
+    if not valid_session_id(session_id):
+        return []
+    root = grok_root or _grok_sessions_root()
+    try:
+        return sorted(root.glob(f"*/{session_id}/summary.json"))
+    except OSError:
+        return []
 
 
 def _codex_rollout_session_id(path: Path) -> str | None:

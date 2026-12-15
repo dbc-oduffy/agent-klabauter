@@ -743,12 +743,16 @@ def _group_em(payload: dict, session_id: str) -> str | None:
     try:
         record = _nomination_record(repo_root)
     except Exception:
+        record = None
+    if isinstance(record, dict) and str(record.get("session_id") or "") == session_id:
+        return _colorize_gold(_GROUP_EM_GLYPH)
+    try:
+        holder = _group_em_helper("nomination").box_holder()
+    except Exception:
         return None
-    if not isinstance(record, dict):
-        return None
-    if str(record.get("session_id") or "") != session_id:
-        return None
-    return _colorize_gold(_GROUP_EM_GLYPH)
+    if isinstance(holder, dict) and str(holder.get("session_id") or "") == session_id:
+        return _colorize_gold(_GROUP_EM_GLYPH)
+    return None
 
 
 def _uhura_module():

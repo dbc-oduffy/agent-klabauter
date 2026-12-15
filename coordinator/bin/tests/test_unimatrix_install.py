@@ -451,6 +451,7 @@ def test_range_constant_and_scripts():
         "unimatrix-host-guard.py",
         "unimatrix-hook-run.py",
         "coordinator-external-session.py",
+        "unimatrix-codex-hook-mcp.py",
         "unimatrix-doctrine-seed.py",
         "unimatrix-autolink.py",
         "unimatrix-inbound-gate.py",
@@ -1231,7 +1232,7 @@ def test_runtime_status_names_the_server_constant_when_entry_is_operator_owned(r
     assert f"Codex runtime: {MCP_SERVER_NAME} MCP entry is operator-owned and left as found; confirm it reaches {MCP_SERVER_NAME}" in text
     assert f"Codex runtime enrolled; {MCP_SERVER_NAME} MCP entry unverified" in text
     config = _codex_toml_beside(hp).read_text(encoding="utf-8")
-    assert config.endswith(foreign) and "coordinator-managed" not in config
+    assert foreign in config and "coordinator-managed mcp_servers.project-rag" not in config
 
 
 def test_runtime_enrolled_config_bytes_are_the_managed_block_on_the_operator_text(runtime_box, monkeypatch):
@@ -1244,7 +1245,9 @@ def test_runtime_enrolled_config_bytes_are_the_managed_block_on_the_operator_tex
     assert ui.enroll_codex_runtime(root, consent=True, out=io.StringIO()) == 0
     block = host_install_codex.render_block(host_install_codex.expected_url(os.environ))
     config = _codex_toml_beside(hp).read_text(encoding="utf-8")
-    assert config == (
+    hook_server = config[config.index(ui.CODEX_HOOK_MCP_BEGIN):config.index(ui.CODEX_HOOK_MCP_END)]
+    assert hook_server.count(f"[mcp_servers.{ui.CODEX_HOOK_MCP_SERVER}]") == 1
+    assert config.replace(hook_server + ui.CODEX_HOOK_MCP_END + "\n", "") == (
         'tui.terminal_title = ["thread-name"]\ntui.status_line = ["thread-name"]\n'
         'model = "operator-choice"\n\n' + block
     )
@@ -1353,7 +1356,7 @@ def test_runtime_enrollment_converges_stale_hook_and_dead_mcp_with_backups_and_k
     owned = [g for g in data["hooks"]["PreToolUse"] if ui._codex_ours(g, dest)]
     assert len(owned) == 1
     stale = json.loads(json.dumps(owned[0]))
-    stale["hooks"][0]["command"] += " --stale-flag"
+    stale["hooks"][0]["timeout"] += 1
     data["hooks"]["PreToolUse"] = [foreign, stale]
     hp.write_text(json.dumps(data), encoding="utf-8")
     config = hp.with_name("config.toml")
@@ -2246,10 +2249,10 @@ def test_default_install_registers_guards_doctrine_and_skills(monkeypatch, tmp_p
     home, rc, out = _default_install(monkeypatch, tmp_path)
     assert rc == 0 and "governance DEGRADED" not in out
     guard = _hooks_file(home / ".codex" / "hooks.json")["hooks"]["PreToolUse"][0]
-    assert guard["matcher"] == ".*"
-    handler = guard["hooks"][0]
-    assert "unimatrix-host-guard.py" in handler["command"] and "--host codex" in _shown(handler["command"])
-    assert _fwd(_engine) not in _shown(handler["command"]) and isinstance(handler["timeout"], int)
+    assert guard["matcher"] == ui.CODEX_SHELL_MATCHER
+    assert guard["hooks"] == [ui._codex_mcp_handler("PreToolUse", 10)]
+    server = tomllib.loads((home / ".codex" / "config.toml").read_text(encoding="utf-8"))["mcp_servers"][ui.CODEX_HOOK_MCP_SERVER]
+    assert Path(server["args"][0]).name == ui.CODEX_HOOK_MCP_SCRIPT and _fwd(_engine) not in json.dumps(server)
     agy = _hooks_file(home / ".gemini" / "config" / "hooks.json")[ui.AGY_HOOK_KEY]
     assert len(agy["PreToolUse"]) == 1 and _fwd(_engine) not in _shown(agy["PreToolUse"][0]["hooks"][0]["command"])
     assert "hooks" not in agy["SessionStart"][0] and agy["SessionStart"][0]["type"] == "command"
@@ -2327,7 +2330,7 @@ def test_reinstall_with_changed_engine_root_updates_guard(monkeypatch, tmp_path)
     buf = io.StringIO()
     assert ui.main(["--install"], version_text="2.1.316", dest_dir=tmp_path / "dest", out=buf) == 0
     codex = _hooks_file(home / ".codex" / "hooks.json")["hooks"]
-    assert len(codex["PreToolUse"]) == 1 and _fwd(other) not in _shown(codex["PreToolUse"][0]["hooks"][0]["command"])
+    assert len(codex["PreToolUse"]) == 1 and _fwd(other) not in _shown(codex["SessionStart"][0]["hooks"][1]["command"])
     assert "codex hook present" in buf.getvalue() and "governance engine root: " + str(other) in buf.getvalue()
 
 
@@ -2521,7 +2524,7 @@ def test_default_hosts_register_grok_hook_under_hooks_path_and_leave_grok_home_a
     ((_, command),) = _grok_guard_commands(hp.with_name("grok-hooks.json"))
     assert "unimatrix-host-guard.py" in command and "--host grok" in _shown(command)
     # codex's own guard entry is a different host's and is not the grok one
-    assert "--host codex" in _shown(chp.read_text(encoding="utf-8"))
+    assert ui.CODEX_HOOK_MCP_SERVER in chp.read_text(encoding="utf-8")
 
 
 def test_uninstall_removes_only_the_grok_hook_entry(tmp_path):
@@ -2654,6 +2657,14 @@ def test_seed_grok_hook_heals_a_stale_engine_root_and_uninstall_empties_it(tmp_p
     assert ui.unseed_grok_hook(ghp) == "absent"
 
 
+def _listed_handler(identity):
+    """A hooks/list row's handler fields as real Codex reports them: `command`, or server/tool for an mcp_tool."""
+    if identity.startswith("mcp:"):
+        server, tool = identity[4:].split("/", 1)
+        return {"handlerType": "mcpTool", "server": server, "tool": tool}
+    return {"handlerType": "command", "command": identity}
+
+
 class _FakeCodex:
     """A codex app-server stand-in: hooks/list rows from `rows`, config/value/write marks them trusted."""
 
@@ -2666,11 +2677,11 @@ class _FakeCodex:
         self.rpc_error = rpc_error
         self.lists = 0
         for i, (event, cmd) in enumerate(commands):
-            if hide_guard and "host-guard" in cmd:
+            if hide_guard and event == "preToolUse" and ("host-guard" in cmd or cmd.startswith("mcp:")):
                 continue
             if hide_session and event == "sessionStart":
                 continue
-            self.rows.append({"key": f"k{i}", "eventName": event, "command": cmd, "sourcePath": str(hooks_file),
+            self.rows.append({"key": f"k{i}", "eventName": event, **_listed_handler(cmd), "sourcePath": str(hooks_file),
                               "enabled": not (disabled and event == "preToolUse"), "currentHash": f"h{i}"})
         self.stdin = self
         self.stdout = self
@@ -2715,7 +2726,7 @@ def _trust_with(monkeypatch, tmp_path, **kw):
     data = _hooks_file(chp)
     data["hooks"]["PreToolUse"].append({"matcher": "Bash", "hooks": [{"type": "command", "command": "theirs"}]})
     chp.write_text(json.dumps(data), encoding="utf-8")
-    cmds = [(event[0].lower() + event[1:], handler["command"])
+    cmds = [(event[0].lower() + event[1:], ui._codex_handler_identity(handler))
             for event, groups in data["hooks"].items()
             for group in groups for handler in group.get("hooks", [])]
     fake = _FakeCodex(chp, cmds, **kw)
@@ -2728,8 +2739,8 @@ def test_trust_covers_guard_and_skips_foreign(monkeypatch, tmp_path):
     (ok, note), fake = _trust_with(monkeypatch, tmp_path)
     assert ok, note
     assert len([r for r in fake.rows if r.get("trustedHash")]) == 11
-    assert all(r.get("trustedHash") == r["currentHash"] for r in fake.rows if r["command"] != "theirs")
-    assert next(r for r in fake.rows if r["command"] == "theirs").get("trustedHash") is None
+    assert all(r.get("trustedHash") == r["currentHash"] for r in fake.rows if r.get("command") != "theirs")
+    assert next(r for r in fake.rows if r.get("command") == "theirs").get("trustedHash") is None
 
 
 def test_native_trust_renews_only_changed_owned_hashes(monkeypatch, tmp_path):
@@ -2780,7 +2791,7 @@ def _trust_status_only(rows):
 
 
 def _duplicate_guard(rows):
-    return rows + [dict(r, key="dup") for r in rows if r["eventName"] == "preToolUse" and r["command"] != "theirs"]
+    return rows + [dict(r, key="dup") for r in rows if r["eventName"] == "preToolUse" and r.get("command") != "theirs"]
 
 
 def _rehash(rows):
@@ -2884,9 +2895,9 @@ def test_trust_reaps_the_codex_daemon_left_under_its_codex_home(monkeypatch, tmp
     chp = home / "hooks.json"
     ui.seed_codex_hook(chp, tmp_path, str(tmp_path))
     data = _hooks_file(chp)
-    handlers = [(event, handler["command"]) for event, groups in data["hooks"].items()
+    handlers = [(event, ui._codex_handler_identity(handler)) for event, groups in data["hooks"].items()
                 for group in groups for handler in group.get("hooks", [])]
-    rows = [{"key": f"k{i}", "eventName": event[0].lower() + event[1:], "command": command,
+    rows = [{"key": f"k{i}", "eventName": event[0].lower() + event[1:], **_listed_handler(command),
              "sourcePath": str(chp), "enabled": True, "currentHash": f"h{i}"}
             for i, (event, command) in enumerate(handlers)]
     stub = tmp_path / "codex_stub.py"
@@ -3037,7 +3048,7 @@ def test_default_install_resolves_engine_root_through_settings_home_door(monkeyp
     home, rc, out = _default_install(monkeypatch, tmp_path)
     assert rc == 0 and f"governance engine root: {root} (published klabauter (repos.agent_klabauter))" in out
     assert "governance DEGRADED" not in out
-    codex = _hooks_file(home / ".codex" / "hooks.json")["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    codex = _hooks_file(home / ".codex" / "hooks.json")["hooks"]["SessionStart"][0]["hooks"][1]["command"]
     agy = _hooks_file(home / ".gemini" / "config" / "hooks.json")[ui.AGY_HOOK_KEY]["PreToolUse"][0]["hooks"][0]["command"]
     assert "--engine-root" not in _shown(codex) and "--engine-root" not in _shown(agy)
 
@@ -3956,6 +3967,9 @@ def test_codex_install_and_remove_preserve_foreign_handlers_inside_owned_group(t
 def test_every_codex_hook_command_runs_its_body_through_the_runner(tmp_path):
     for event, group in ui.codex_hook_events(tmp_path).items():
         for handler in group["hooks"]:
+            if handler["type"] == "mcp_tool":
+                assert handler == ui._codex_mcp_handler(event, handler["timeout"]), handler
+                continue
             words = shlex.split(handler["command"])
             assert Path(words[1]).name == ui.HOOK_RUNNER_SCRIPT, handler
             assert words[2:6] == ["--event", event, "--source", "user"] and words[6] == "--", handler
@@ -3969,11 +3983,11 @@ def test_owned_identity_sees_through_the_runner_and_still_flags_the_wrong_event(
     ui.seed_codex_hook(hp, tmp_path)
     assert len(ui._codex_expected_handlers(hp, tmp_path)) == 11
     guard = next(h for h in ui.codex_hook_events(tmp_path)["PreToolUse"]["hooks"])
-    assert ui._codex_handler_script(guard, tmp_path) == ui.GUARD_SCRIPT
+    assert ui._codex_handler_script(guard, tmp_path) == ui.CODEX_HOOK_MCP_SCRIPT
     data = _hooks_file(hp)
-    data["hooks"]["Stop"].append({"hooks": [guard]})
+    data["hooks"]["SubagentStop"].append({"hooks": [guard]})
     hp.write_text(json.dumps(data), encoding="utf-8")
-    with pytest.raises(ValueError, match="wrong event Stop"):
+    with pytest.raises(ValueError, match="wrong event SubagentStop"):
         ui._codex_expected_handlers(hp, tmp_path)
 
 
@@ -3985,16 +3999,17 @@ def test_a_pre_runner_hooks_file_is_stale_and_reinstall_rewrites_it_then_retrust
     assert ui._codex_handler_script(old["PreToolUse"]["hooks"][0], tmp_path) == ui.GUARD_SCRIPT
     assert ui.seed_codex_hook(hp, tmp_path) in ("updated", "added")
     assert ui.seed_codex_hook(hp, tmp_path) == "present"
-    assert all(ui.HOOK_RUNNER_SCRIPT in h["command"] for g in _hooks_file(hp)["hooks"].values() for e in g for h in e["hooks"])
+    assert all(ui.HOOK_RUNNER_SCRIPT in h["command"] for g in _hooks_file(hp)["hooks"].values() for e in g for h in e["hooks"]
+               if h["type"] == "command")
     (ok, note), fake = _trust_with(monkeypatch, tmp_path)
     assert ok, note
-    assert all(r.get("trustedHash") == r["currentHash"] for r in fake.rows if r["command"] != "theirs")
+    assert all(r.get("trustedHash") == r["currentHash"] for r in fake.rows if r.get("command") != "theirs")
 
 
 def test_duplicate_owned_lifecycle_discovery_is_refused(monkeypatch, tmp_path):
     def duplicate(rows):
         return rows + [dict(row, key="duplicate") for row in rows
-                       if "coordinator-external-session.py" in row["command"] and row["eventName"] == "sessionStart"]
+                       if "coordinator-external-session.py" in row.get("command", "") and row["eventName"] == "sessionStart"]
     (ok, note), _ = _trust_with(monkeypatch, tmp_path, relist=duplicate)
     assert not ok and "duplicated" in note
 
@@ -4093,8 +4108,11 @@ def test_codex_advisory_events_use_one_bounded_owned_handler(tmp_path):
         assert len(group['hooks']) == 1
         hook = group['hooks'][0]
         assert hook['timeout'] <= 3
-        assert '--event '+event in _shown(hook['command'])
-    assert events['PreToolUse']['matcher'] == '.*'
+        if event in ui.CODEX_MCP_EVENT_FIELDS:
+            assert hook == ui._codex_mcp_handler(event, 3)
+        else:
+            assert '--event '+event in _shown(hook['command'])
+    assert events['PreToolUse']['matcher'] == ui.CODEX_SHELL_MATCHER and events['PostToolUse']['matcher'] == ui.CODEX_POST_TOOL_MATCHER
 
 
 @pytest.mark.parametrize('before', ['', 'model = "gpt-test"\n[tui]\ntheme = "custom"\n', 'tui = { theme = "custom" }\n'])
@@ -4257,8 +4275,11 @@ def test_codex_terminal_title_is_automatic_in_install_and_owned_uninstall(monkey
 @pytest.mark.parametrize('event', ['Stop', 'SubagentStop', 'PostCompact'])
 def test_title_refresh_rides_registered_lifecycle_handler(monkeypatch, tmp_path, event):
     from coordinator_core.host_hooks import codex_lifecycle
-    command = ui.codex_hook_events(tmp_path, tmp_path / 'engine')[event]['hooks'][0]['command']
-    assert ui.EXTERNAL_SESSION_SCRIPT in command and '--event ' + event in _shown(command)
+    handler = ui.codex_hook_events(tmp_path, tmp_path / 'engine')[event]['hooks'][0]
+    if event in ui.CODEX_MCP_EVENT_FIELDS:
+        assert handler == ui._codex_mcp_handler(event, 3)
+    else:
+        assert ui.EXTERNAL_SESSION_SCRIPT in handler['command'] and '--event ' + event in _shown(handler['command'])
     seen = []
     monkeypatch.setattr(codex_lifecycle, 'refresh_status', lambda payload, name: seen.append(name))
     codex_lifecycle.handle({'hook_event_name': event, 'session_id': 's'}, {})
@@ -5770,6 +5791,16 @@ def test_real_tool_names_are_selected_by_the_written_matcher(host, tmp_path):
     matcher = _written_matcher(host, tmp_path)
     missing = [e["name"] for e in _REAL_NAMES[host] if not re.fullmatch(matcher, e["name"])]
     assert not missing, f"{host} matcher {matcher!r} does not select real tool names {missing}"
+
+
+def test_codex_tool_matchers_skip_read_and_plan_tools(tmp_path):
+    events = ui.codex_hook_events(tmp_path)
+    pre, post = events["PreToolUse"]["matcher"], events["PostToolUse"]["matcher"]
+    for name in ("update_plan", "view_image", "write_stdin", "mcp__project-rag__project_symbol"):
+        assert not re.fullmatch(pre, name), name
+    for name in ("exec_command", "apply_patch", "update_plan"):
+        assert not re.fullmatch(post, name), name
+    assert re.fullmatch(post, "close_agent") and re.fullmatch(post, "mcp__project-rag__project_symbol")
 
 
 def test_real_tool_grok_matcher_is_not_a_wildcard(tmp_path):

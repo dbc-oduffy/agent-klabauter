@@ -3529,7 +3529,7 @@ def test_peers_file_codex_row_without_a_holder_has_no_face_or_send_route(box, mo
 def test_fixed_codex_holder_refresh_recovers_default_send(tmp_path, monkeypatch, initial_live):
     async def go():
         registry = tmp_path / "peers.json"
-        peer = {"name": "codex-a", "vendor": "codex", "target": THR_HELD,
+        peer = {"name": "codex-a", "vendor": "codex", "target": THR_HELD, "role": "em",
                 "codexPid": os.getpid() if initial_live else 99999999,
                 "codexProcStart": "old-start"}
         registry.write_text(json.dumps([peer]), encoding="utf-8")
@@ -3834,6 +3834,27 @@ def test_relay_target_unknown_name_is_refused_and_recorded_never_a_fallback(tmp_
     assert out["error"] == "no session is registered under the name example-game-workbench-repo-66"
     assert "no unique" not in out["error"]
     assert r.resolve_relay_target("")["ok"] is False
+
+
+@portable
+def test_unique_near_miss_send_and_relay_say_did_you_mean_and_never_route(tmp_path):
+    r, _ = _relay_router(tmp_path, ("claude-unreal-holo-codex-machine-a-193", "/s/h.sock"), ("agent-klabauter-a1", "/s/a1.sock"))
+    typed = "example-game-workbench-repo-codex-machine-a-193"
+    send = r.resolve_send_target(typed)
+    assert send["ok"] is False and send["miss"] is True and "endpoint" not in send
+    assert "did you mean claude-unreal-holo-codex-machine-a-193" in send["error"]
+    relay = r.resolve_relay_target(typed)
+    assert relay["ok"] is False and "endpoint" not in relay
+    assert "did you mean claude-unreal-holo-codex-machine-a-193" in relay["error"]
+
+
+@portable
+def test_ambiguous_near_miss_send_and_relay_give_no_single_suggestion(tmp_path):
+    r, _ = _relay_router(tmp_path, ("claude-unreal-holo-codex-machine-a-193", "/s/h.sock"),
+                         ("claude-unreal-hol-codex-machine-a-193", "/s/g.sock"))
+    typed = "example-game-workbench-repo-codex-machine-a-193"
+    for out in (r.resolve_send_target(typed), r.resolve_relay_target(typed)):
+        assert out["ok"] is False and "did you mean" not in out["error"] and "no session is registered" in out["error"]
 
 
 @portable
@@ -4166,7 +4187,7 @@ def test_a_peers_row_written_after_start_is_adopted_and_delivered_to(tmp_path, m
         r = _late_router(tmp_path, monkeypatch)
         await r.refresh_discovered()
         assert r.peers == {}
-        _write_peers(tmp_path, {"name": "codex-face", "vendor": "codex", "target": THR_HELD, "codexPid": os.getpid()})
+        _write_peers(tmp_path, {"name": "codex-face", "vendor": "codex", "role": "em", "target": THR_HELD, "codexPid": os.getpid()})
         await r.refresh_discovered()
         assert "codex-face" in r.faces and "tui" not in r.peers["codex-face"]
         assert r.peers["codex-face"]["codexPid"] == os.getpid() and r.discovered == set()
@@ -4198,11 +4219,11 @@ def test_a_lock_discovered_codex_peer_is_not_stale_while_its_lock_is_held(tmp_pa
 def test_a_peers_row_whose_recorded_holder_is_dead_stays_stale_until_the_row_changes(tmp_path, monkeypatch):
     async def go():
         r = _late_router(tmp_path, monkeypatch)
-        _write_peers(tmp_path, {"name": "codex-face", "vendor": "codex", "target": THR_HELD, "codexPid": _dead_pid()})
+        _write_peers(tmp_path, {"name": "codex-face", "vendor": "codex", "role": "em", "target": THR_HELD, "codexPid": _dead_pid()})
         await r.refresh_discovered()
         assert "codex-face" in r.dead_holders and "codex-face" not in r.faces and r.peer_stale("codex-face")
         assert (await r.turn("codex-face", "hi")).startswith("not handed off")
-        _write_peers(tmp_path, {"name": "codex-face", "vendor": "codex", "target": THR_HELD, "codexPid": os.getpid()})
+        _write_peers(tmp_path, {"name": "codex-face", "vendor": "codex", "role": "em", "target": THR_HELD, "codexPid": os.getpid()})
         await r.refresh_discovered()
         assert "codex-face" not in r.dead_holders and "codex-face" in r.faces and not r.peer_stale("codex-face")
     run(go())
@@ -4216,7 +4237,7 @@ def test_an_adopted_row_replaces_the_lock_discovered_peer_of_its_thread_and_carr
         r._live_discovered = lambda: {"codex-lock": {"name": "codex-lock", "vendor": "codex", "target": THR_HELD}}
         await r.refresh_discovered()
         assert r.peers["codex-lock"]["tui"] is True
-        _write_peers(tmp_path, {"name": "codex-face", "vendor": "codex", "target": THR_HELD, "codexPid": os.getpid()})
+        _write_peers(tmp_path, {"name": "codex-face", "vendor": "codex", "role": "em", "target": THR_HELD, "codexPid": os.getpid()})
         r._live_discovered = lambda: {}
         await r.refresh_discovered()
         assert list(r.peers) == ["codex-face"] and r.discovered == set() and list(r.faces) == ["codex-face"]
@@ -4473,7 +4494,7 @@ def test_suppressed_codex_alias_reopens_only_after_the_winner_leaves(tmp_path, m
 def test_live_router_adopts_bound_address_for_existing_legacy_thread(tmp_path, monkeypatch, same_name):
     async def go():
         name = "repo-codex-box-42"
-        legacy = dict(name=name if same_name else "aaa-legacy", vendor="codex", target=THR_HELD, codexPid=os.getpid())
+        legacy = dict(name=name if same_name else "aaa-legacy", vendor="codex", role="em", target=THR_HELD, codexPid=os.getpid())
         bound = dict(legacy, name=name, address_version=1, schema_version=1, provider="codex",
                      session_id=THR_HELD, box="box")
         r = _late_router(tmp_path, monkeypatch)
@@ -5160,3 +5181,201 @@ def test_turn_surfaces_queue_full_without_retry(tmp_path, monkeypatch):
         assert reply == {"queue_full": True, "depth": 100} and len(calls) == 1
 
     run(go())
+
+
+@portable
+@pytest.mark.parametrize("peer_extra, want_cwd", [({"cwd": "/work/repo"}, "/work/repo"), ({}, None)])
+def test_codex_adapter_passes_the_peer_row_cwd_to_codex_turn_and_none_without_one(monkeypatch, peer_extra, want_cwd):
+    import contextvars
+    seen = {}
+
+    async def codex_turn(sock, target, text, **kw):
+        seen.update(target=target, text=text, **kw)
+        return "reply"
+
+    fake = types.SimpleNamespace(
+        CLIENT_ID_SINK=contextvars.ContextVar("cid", default=None),
+        TURN_BOUNDARY_SINK=contextvars.ContextVar("tb", default=None),
+        codex_turn=codex_turn, socket_path=lambda: "sock")
+    monkeypatch.setattr(pr, "_load", lambda filename, modname: fake)
+    codex = pr.default_adapters()["codex"]
+    got = asyncio.run(codex({"name": "c", "vendor": "codex", "target": "thr-1", **peer_extra}, "hi"))
+    assert got == "reply" and seen["target"] == "thr-1" and "cwd" in seen and seen["cwd"] == want_cwd
+
+
+_HOOK_THR = "01a1b6aa-0000-7000-8000-0000000000dd"
+
+
+class _HookFake:
+    """Fake Codex adapters: `steer` returns `steer_result`; `adapter` holds the first queued turn open until `release`."""
+
+    def __init__(self, steer_result=None):
+        self.steer_result, self.steers, self.queued = steer_result, [], []
+        self.release = None
+
+    async def steer(self, peer, text):
+        self.steers.append(text)
+        return self.steer_result
+
+    async def adapter(self, peer, text):
+        self.queued.append(text)
+        if peer.get("on_queued"):
+            peer["on_queued"]()
+        self.release = self.release or asyncio.get_running_loop().create_future()
+        await self.release
+        return "reply"
+
+
+def _hook_router(tmp_path, monkeypatch, fake):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {_HOOK_THR: {}})
+    monkeypatch.setattr(pr, "codex_is_sendable_root", lambda row: True)
+    row = {"name": "codex-hook", "vendor": "codex", "target": _HOOK_THR, "codexPid": 1, "tui": True}
+    r = pr.Router([row], sessions_dir=tmp_path, state_dir=tmp_path, endpoint_dir=tmp_path,
+                  adapters={"codex": fake.adapter, "codex_steer": fake.steer})
+    monkeypatch.setattr(r, "peer_stale", lambda name: False)
+    return r
+
+
+def _hook_send(r, text="mid-turn probe"):
+    return r._dispatch({"op": "send", "to": "codex-hook", "text": text, "as": "g-em"})
+
+
+def _hook_events(msg_id):
+    path = pr._core_module("message_status").codex_outcomes_path()
+    rows = [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    return [row["event"] for row in rows if row.get("msg_id") == msg_id]
+
+
+async def _hook_busy(r, fake):
+    """A first send that stays inflight, so the next send for the peer meets a turn in progress."""
+    first = asyncio.create_task(_hook_send(r, "one"))
+    for _ in range(200):
+        if fake.queued:
+            break
+        await asyncio.sleep(0.01)
+    assert fake.queued
+    return first
+
+
+async def _hook_stop(r, fake, first):
+    fake.release.set_result(None)
+    for t in list(r.tasks):
+        t.cancel()
+    await asyncio.gather(first, *r.tasks, return_exceptions=True)
+
+
+@portable
+def test_a_tui_peer_message_is_steered_into_the_running_turn_first(tmp_path, monkeypatch):
+    async def go():
+        fake = _HookFake(steer_result="turn-1")
+        r = _hook_router(tmp_path, monkeypatch, fake)
+        resp = await _hook_send(r)
+        assert resp["ok"] and resp["steered"] is True and fake.queued == []
+        await r._journal_flush()
+        assert _hook_events(resp["msg_id"]) == ["enqueued", "injected"]
+
+    asyncio.run(go())
+
+
+@portable
+def test_a_steer_miss_mid_turn_holds_into_the_spool_and_a_hook_claim_is_journaled_delivered_hook(tmp_path, monkeypatch):
+    async def go():
+        fake = _HookFake(steer_result=None)
+        monkeypatch.setattr(pr, "HOOK_CLAIM_POLL_S", 0.05)
+        r = _hook_router(tmp_path, monkeypatch, fake)
+        first = await _hook_busy(r, fake)
+        resp = await _hook_send(r)
+        mid = resp["msg_id"]
+        assert resp["held"] is True and len(fake.queued) == 1
+        spool = tmp_path / "held-spool"
+        spooled = json.loads((spool / f"{mid}.json").read_text(encoding="utf-8"))
+        assert spooled["peer"] == "codex-hook" and spooled["thread_id"] == _HOOK_THR and "mid-turn probe" in spooled["text"]
+        await r._journal_flush()
+        assert _hook_events(mid) == ["enqueued", "held"]
+        (spool / f"{mid}.json").rename(spool / f"{mid}.hooked")
+        for _ in range(100):
+            if r.outbox["codex-hook"]["held"] == []:
+                break
+            await asyncio.sleep(0.05)
+        assert r.outbox["codex-hook"]["held"] == []
+        await r._journal_flush()
+        assert _hook_events(mid) == ["enqueued", "held", "delivered-hook"]
+        assert not (spool / f"{mid}.hooked").exists()
+        await _hook_stop(r, fake, first)
+        assert len(fake.queued) == 1  # the claimed id is never queued afterwards
+
+    asyncio.run(go())
+
+
+@portable
+def test_a_tui_hold_past_the_hold_bound_is_not_steered_and_a_later_hook_claim_is_still_taken(tmp_path, monkeypatch):
+    async def go():
+        fake = _HookFake(steer_result=None)
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.1)
+        monkeypatch.setattr(pr, "HOOK_CLAIM_POLL_S", 0.03)
+        monkeypatch.setattr(pr, "HOOK_POLL_S", 0.03)
+        r = _hook_router(tmp_path, monkeypatch, fake)
+        first = await _hook_busy(r, fake)
+        resp = await _hook_send(r)
+        mid = resp["msg_id"]
+        assert resp["held"] is True
+        steers_before = len(fake.steers)
+        await asyncio.sleep(0.4)
+        assert len(fake.steers) == steers_before  # no steer after the bound
+        assert [m["id"] for m in r.outbox["codex-hook"]["held"]] == [mid]
+        spool = tmp_path / "held-spool"
+        (spool / f"{mid}.json").rename(spool / f"{mid}.hooked")
+        for _ in range(100):
+            if r.outbox["codex-hook"]["held"] == []:
+                break
+            await asyncio.sleep(0.03)
+        assert r.outbox["codex-hook"]["held"] == []
+        await r._journal_flush()
+        assert _hook_events(mid) == ["enqueued", "held", "delivered-hook"]
+        await _hook_stop(r, fake, first)
+        assert len(fake.queued) == 1
+
+    asyncio.run(go())
+
+
+@portable
+def test_flushing_held_messages_removes_their_spool_rows_so_a_hook_cannot_claim_them(tmp_path, monkeypatch):
+    async def go():
+        fake = _HookFake(steer_result=None)
+        monkeypatch.setattr(pr, "HOOK_CLAIM_POLL_S", 5.0)
+        r = _hook_router(tmp_path, monkeypatch, fake)
+        first = await _hook_busy(r, fake)
+        resp = await _hook_send(r)
+        mid = resp["msg_id"]
+        spool = tmp_path / "held-spool"
+        assert (spool / f"{mid}.json").exists()
+        box = r.outbox["codex-hook"]
+        box["inflight"] = None
+        r._flush_held("codex-hook")
+        assert box["held"] == []
+        assert not (spool / f"{mid}.json").exists() and not (spool / f"{mid}.hooked").exists()
+        await _hook_stop(r, fake, first)
+
+    asyncio.run(go())
+
+
+@portable
+def test_an_unclaimed_hold_still_reaches_the_queue_at_the_hold_bound(tmp_path, monkeypatch):
+    async def go():
+        fake = _HookFake(steer_result=None)
+        monkeypatch.setattr(pr, "HOLD_BOUND_S", 0.2)
+        monkeypatch.setattr(pr, "HOOK_CLAIM_POLL_S", 0.05)
+        r = _hook_router(tmp_path, monkeypatch, fake)
+        first = await _hook_busy(r, fake)
+        resp = await _hook_send(r)
+        assert resp["held"] is True
+        for _ in range(100):
+            if r.outbox["codex-hook"]["held"] == [] or len(fake.queued) > 1:
+                break
+            await asyncio.sleep(0.05)
+        await r._journal_flush()
+        assert "delivered-hook" not in _hook_events(resp["msg_id"])
+        await _hook_stop(r, fake, first)
+
+    asyncio.run(go())

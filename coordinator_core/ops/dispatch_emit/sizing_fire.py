@@ -562,11 +562,9 @@ def resumable_plan(
         return None
     from coordinator_core.ops.dispatch_emit.halted_run import halted_run_to_resume
 
-    evicted = (
-        evicted_coded_rows(root, rows, eviction_run_id or halted_run_to_resume(root, sizing_rel))
-        if _coded_rows(rows) else frozenset()
-    )
-    delivered = withheld_delivered_rows(root, rows, eviction_run_id or halted_run_to_resume(root, sizing_rel))
+    halted_run = eviction_run_id or halted_run_to_resume(root, sizing_rel)
+    evicted = evicted_coded_rows(root, rows, halted_run) if _coded_rows(rows) else frozenset()
+    delivered = withheld_delivered_rows(root, rows, halted_run)
     reasons: dict[str, str] = {}
     open_ids = []
     for r in rows:

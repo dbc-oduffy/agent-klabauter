@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional
@@ -230,13 +231,56 @@ class _PlanParse:
     exclusions: tuple
 
 
+_SELECTS_TEST_RE = re.compile(r"\bpytest\b[^\n]*?([\w./\\-]*test[\w./\\-]*\.py)")
+_CODE_WRITING_KINDS = frozenset({"code-edit", "script-edit"})
+
+
+def _written_by(raw_by_id: Mapping[str, dict], path: str) -> bool:
+    """True when some row's `writes`/`writes_under` covers `path`."""
+    for raw in raw_by_id.values():
+        writes = raw.get("writes")
+        if isinstance(writes, list) and path in {str(w).replace("\\", "/") for w in writes}:
+            return True
+        under = raw.get("writes_under")
+        if isinstance(under, list) and any(path.startswith(str(u).replace("\\", "/")) for u in under if u):
+            return True
+    return False
+
+
+def zero_path_selected_test_refusal(raw_by_id: Mapping[str, dict]) -> Optional[str]:
+    """Refusal text for a code-writing row whose acceptance selects a pytest file while the row declares zero
+    paths and no row writes that file, else None. Staged, such a run's selected test is an undeclared run input
+    that only review would surface."""
+    for rid, raw in raw_by_id.items():
+        if raw.get("change_kind") not in _CODE_WRITING_KINDS:
+            continue
+        if raw.get("writes") or raw.get("writes_under"):
+            continue
+        acceptance = raw.get("acceptance")
+        match = _SELECTS_TEST_RE.search(acceptance) if isinstance(acceptance, str) else None
+        if match is None:
+            continue
+        test_path = match.group(1).replace("\\", "/")
+        if _written_by(raw_by_id, test_path):
+            continue
+        return (
+            f"row {rid} declares zero paths (writes: []) but its acceptance selects {test_path}, which no row "
+            f"writes: declare the paths it writes (the selected test is an undeclared run write)."
+        )
+    return None
+
+
 def _parse_plan(root: Path, plan_path: Path, plan_text: str) -> _PlanParse:
-    """Parse `plan_text` once; `InvalidChangeKindError` from the spine read propagates."""
+    """Parse `plan_text` once; `InvalidChangeKindError` from the spine read propagates. `AskStageError` when a
+    row declares zero paths yet selects a test no row writes."""
     raw_by_id = {
         raw["id"]: with_leg_slot(raw)
         for raw in load_rows(plan_text).rows
         if isinstance(raw, dict) and isinstance(raw.get("id"), str)
     }
+    refusal = zero_path_selected_test_refusal(raw_by_id)
+    if refusal:
+        raise AskStageError(refusal)
     sibling_roots = provisioned_sibling_roots(raw_by_id.values(), root)
     exclusions: list = []
     rows = read_spine(

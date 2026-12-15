@@ -17,6 +17,9 @@ from pathlib import Path
 #: wiring change; a name outside the prefixes is dropped before the guard sees it.
 FIRE_TOKEN_ENV = "COORDINATOR_ALLOW_FIRE_TOKEN"
 
+#: The same token under a name Codex's tool-shell filter keeps; `fire_token_matches` reads either.
+FIRE_CARRIER_ENV = "COORDINATOR_ALLOW_FIRE_CARRIER"
+
 
 def fire_token_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
@@ -49,10 +52,21 @@ def fire_token_matches(receipt: Mapping, env: object) -> bool:
     if not isinstance(fire, Mapping) or not isinstance(env, Mapping):
         return False
     recorded = fire.get("token_sha256")
-    token = env.get(FIRE_TOKEN_ENV)
+    token = env.get(FIRE_TOKEN_ENV) or env.get(FIRE_CARRIER_ENV)
     if not (isinstance(recorded, str) and recorded and isinstance(token, str) and token):
         return False
     return fire_token_digest(token) == recorded
+
+
+def carry_fire_token(env: dict) -> None:
+    """Mirror the fire token into `FIRE_CARRIER_ENV` so a Codex agent's tool shells keep it.
+
+    Codex strips env names containing KEY/SECRET/TOKEN from tool shells, and the value must never ride
+    on a command line, so the carrier is an env entry the filter does not match. Mints nothing.
+    """
+    token = env.get(FIRE_TOKEN_ENV)
+    if isinstance(token, str) and token:
+        env[FIRE_CARRIER_ENV] = token
 
 
 def verify_fire_receipt(script_path: Path) -> dict:

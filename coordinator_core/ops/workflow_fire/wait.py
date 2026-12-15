@@ -280,6 +280,8 @@ def _headless_execute(params: dict, repo_root: Optional[Path] = None) -> dict:
         and re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", sha)
     ):
         reply.update(state="committed", request_id=request_id, committed=True, sha=sha)
+        if isinstance(outcome.get("scope_drift"), dict):
+            reply["scope_drift"] = outcome["scope_drift"]
     elif outcome.get("committed") is False:
         from coordinator_core.ops.workflow_fire.headless import _HALT_CONTRACT_REFUSALS
 

@@ -190,14 +190,14 @@ def test_vibe_status_line_carries_model_and_effort_in_canonical_order(tmp_path, 
 
 
 def test_muse_status_row_carries_model_and_effort_in_canonical_order(tmp_path, monkeypatch):
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
     from coordinator_core.tui_status.session_status import SessionStatusStore
 
     mc = _sibling("muse-coordinator.py")
     sid = "01a229a1-22f3-7ae3-9268-af9da81f4448"
     row = {"pid": 4242, "start_epoch": 1.0, "cwd": str(ROOT), "name": "muse-one", "address_version": 1,
            "registration_generation": "gen-1", "observed_at": 1.0}
-    monkeypatch.setattr(external_registry, "lookup", lambda s, directory=None: row if s == sid else None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda s, directory=None: row if s == sid else None)
     monkeypatch.setattr(mc, "_muse_settings", lambda: {"reasoning_effort": "high"})
     monkeypatch.setenv("NO_COLOR", "1")
     line = mc._status_row(sid, SessionStatusStore(tmp_path / "status"),

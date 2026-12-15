@@ -483,7 +483,7 @@ def test_guard_admits_the_composed_runner_line_and_denies_bare_suites(tmp_path: 
         def envelope_of(out, _caller):
             return out
 
-    monkeypatch.setattr(guard, "_mutex_holder", lambda: None)
+    monkeypatch.setattr(guard, "_mutex_holder", lambda *a, **k: None)
     line = re.search(r"`([^`]*targeted-test-run[^`]*)`", _runner_calls()["verify"]).group(1)
     line = line.replace("' + ", "").replace(" + '", "")
 

@@ -508,6 +508,21 @@ def _save_inflight(repo_root: str, inflight: dict) -> None:
         pass
 
 
+def _prune_state_warp(root: str, now: float, apply: bool, budget_seconds: "Optional[float]" = None) -> dict:
+    """Prune the repo's untracked ended `state/warp` runs via `state_run_prune.prune` and
+    report `{census_before, pruned, census_after}`. Never raises; a failure is `{"error": ...}`."""
+    out: dict = {}
+    try:
+        from coordinator_core.ops import state_run_prune
+
+        out["census_before"] = state_run_prune.census(root)
+        out["pruned"] = state_run_prune.prune(root, now=now, apply=apply, budget_seconds=budget_seconds)
+        out["census_after"] = state_run_prune.census(root) if apply else out["census_before"]
+    except Exception as exc:  # noqa: BLE001 -- the byproduct run never fails on this leg
+        out["error"] = repr(exc)
+    return out
+
+
 def run_prune(
     repo_root,
     now: "Optional[float]" = None,
@@ -552,11 +567,12 @@ def run_prune(
                     _save_inflight(root, ctx.inflight)
                 result["budget_exhausted"] = True
                 return result
+            state_warp = _prune_state_warp(root, now, apply, max(1.0, budget - (_clock() - clock_start)))
             if apply:
                 _save_inflight(root, ctx.inflight)
                 Path(_local_path(root, STAMP_NAME)).touch()
             result.update(
-                ran=True, deleted=ctx.deleted, skipped=ctx.skipped,
+                ran=True, deleted=ctx.deleted, skipped=ctx.skipped, state_warp=state_warp,
                 process_ms=round((_clock() - clock_start) * 1000, 1),
             )
         finally:

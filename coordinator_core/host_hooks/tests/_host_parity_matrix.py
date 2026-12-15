@@ -160,8 +160,8 @@ _LAUNCH_ARGV = {
 
 
 def register_session(family: str, sid: str, cwd: Path, *, worker: bool, monkeypatch, parent: str = "") -> dict:
-    """Write the family's SessionStart registry row through `external_registry.register_current` with a faked host process."""
-    from coordinator_core.session import external_registry as registry
+    """Write the family's SessionStart registry row through `host_session_registry.register_current` with a faked host process."""
+    from coordinator_core.session import host_session_registry as registry
 
     env = {"COORDINATOR_PARENT_SESSION_ID": parent} if parent else {}
     start = {"session_id": sid, "cwd": str(cwd), "hook_event_name": "SessionStart", "source": "startup"}

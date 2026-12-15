@@ -7,13 +7,21 @@ import json
 import re
 from pathlib import Path
 
+import pytest
+
 from coordinator_core.hooks import submit_engine_ask as mod
 from coordinator_core.hooks.tests import test_submit_engine_ask_real_emit as real
-from coordinator_core.hooks.tests.test_submit_engine_ask_deferred_quoting import _node
 
 repo = real.repo
 ASKS = 15
 _PARENT = re.compile(r"ask-parent-\d{8}T\d{6}-[0-9a-f]{6}")
+
+
+@pytest.fixture(autouse=True)
+def _inline_emit_budget(monkeypatch):
+    """These tests pin what the inline per-child emits write, not the hook's time budget: a fan-out of 15 emits does not fit the door deadline (the overrun spools)."""
+    monkeypatch.setattr(mod, "_DOOR_HOOK_READ_DEADLINE_S", 600.0)
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "600")
 
 
 def _asks(n: int = ASKS, pad: int = 200) -> list:
@@ -64,42 +72,17 @@ def test_the_script_embeds_every_ask_and_names_the_fanout_op_and_the_launcher_bo
     assert not re.findall(r"(?<![A-Za-z0-9_])__[A-Z][A-Z_]*__(?![A-Za-z0-9_])", text)
 
 
-def test_the_launcher_names_every_child_with_a_deferred_emit_script_and_the_hook_emits_none(repo):
+def test_the_launcher_names_every_child_and_the_hook_emits_each_inline_with_no_relay_script(repo):
     env = mod.evaluate(_payload(repo, _asks(3, pad=1)))
     text = _script(env).read_text(encoding="utf-8")
     children = _children(text)
-    emitted = re.search(r"^const EMITTED = (\[.*\]);$", text, re.MULTILINE)
-    assert emitted, "the launcher carries each child's emitted reply"
-    replies = json.loads(emitted.group(1))
-    assert len(children) == len(replies) == 3
-    for child, reply in zip(children, replies):
+    assert len(children) == 3
+    emitted = json.loads(re.search(r"^const EMITTED = (\[.*\]);$", text, re.MULTILINE).group(1))
+    assert [e["run_id"] for e in emitted] == [c["run_id"] for c in children]
+    assert all(e["path"].startswith("scratch/warp/") and (repo / e["path"]).is_file() for e in emitted)
+    assert not list((repo / "scratch" / "warp").glob("defer-*.mjs"))
+    for child in children:
         assert (repo / child["sizing_rel"]).is_file()
-        assert reply.get("deferred"), reply
-        assert (repo / reply["path"]).is_file()
-        assert not (repo / "scratch" / "warp" / f"{child['run_id']}.workflow.mjs").exists()
-
-
-def test_an_oversize_submission_params_file_holds_the_payload_and_the_relay_leaves_it(repo):
-    asks = _asks(ASKS, pad=2000)
-    env = mod.evaluate(_payload(repo, asks))
-    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
-    assert len(_children(_script(env).read_text(encoding="utf-8"))) == ASKS
-    files = list((repo / "scratch" / "warp").glob("defer-params-*.json"))
-    assert len(files) == ASKS
-    sent = [json.loads(f.read_text(encoding="utf-8")) for f in files]
-    assert len({p["sizing_path"] for p in sent}) == ASKS
-    assert all(p["session_id"] == "sess-real-emit" and p["target_root"] == repo.as_posix() for p in sent)
-    for deferred in repo.joinpath("scratch", "warp").glob("defer-*.workflow.mjs"):
-        text = deferred.read_text(encoding="utf-8")
-        (named,) = re.findall(r'^const PARAMS_FILE = "([^"]+)";$', text, re.MULTILINE)
-        assert Path(named) in files
-        assert "--params-file" in text
-    # The relay agent is the consumer: its prompt reads the params file and orders no removal (a relay is denied one).
-    one = next(iter(repo.joinpath("scratch", "warp").glob("defer-*.workflow.mjs")))
-    got = _node(one, repo, [{"path": "", "run_id": "", "error": "stop here"}], [])
-    (prompt,) = [c["agent"] for c in got["calls"] if "agent" in c]
-    (read_path,) = re.findall(r'--params-file "([^"]+)"', prompt)
-    assert "rm -f" not in prompt and "Do not delete" in prompt and Path(read_path).is_file()
 
 
 def test_an_injected_fanout_still_runs_inline(repo):

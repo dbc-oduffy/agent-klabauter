@@ -19,7 +19,7 @@ Cap: 300 B. Over-cap or record-pasting sites at this HEAD: 4 of 68 (plus `bin:gr
 |---|---|---|---|---|
 | hooks.assert_em_role | 151 | 3/3 | ok |  |
 | hooks.block_worktree_tool | 216 | 1/2 | ok |  |
-| hooks.claude_external_registry | 0 | 0/4 | ok | op not registered on this branch (LookupError); injects nothing |
+| hooks.claude_host_session_registry | 0 | 0/4 | ok | op not registered on this branch (LookupError); injects nothing |
 | hooks.context_pressure_precompact | 0 | 0/1 | ok | no fixture fire |
 | hooks.guard_codex_exec_windows_sandbox | 0 | 0/2 | ok | op not registered on this branch (LookupError); injects nothing |
 | hooks.guard_config_change_hookstack_selfdefence | 0 | 0/1 | ok | no fixture fire |

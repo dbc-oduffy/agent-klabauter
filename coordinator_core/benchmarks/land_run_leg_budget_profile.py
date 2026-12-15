@@ -15,6 +15,9 @@ Axes:
   peer_hunk_gate.co_declared_peer_holds      every call of that function inside the op, summed
                                              (`attribution.calls` is the per-call split)
   peer_hunk_gate.sibling_spine               every `_sibling_spines` call inside the op, summed
+  land_byte_gate.admit                       the gate acquisition (call to first yield), summed; the
+                                             queue wait behind a live holder is wall time, so only its
+                                             process time and spawns are figures (`attribution.calls`)
   reverify_park                              one `dispatch.land_run` driven to a mismatch, with a
                                              spawn that launches nothing; `attribution` carries
                                              `parked`, `queued_for_resume`, `leg_record_outcome`
@@ -77,11 +80,11 @@ import sys
 import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 _REPO = Path(__file__).resolve().parents[2]
 if str(_REPO) not in sys.path:
@@ -132,11 +135,13 @@ CLAIM_BATON = "claim-baton.md"
 AXIS_READ_TO_INTEGRITY = "land_run.script_read-to-integrity"
 AXIS_HOLDS = "peer_hunk_gate.co_declared_peer_holds"
 AXIS_SPINE = "peer_hunk_gate.sibling_spine"
+AXIS_ADMIT = "land_byte_gate.admit"
 AXIS_REVERIFY_PARK = "reverify_park"
 REVERIFY_REACH = "x/fixtures/data.json"
 REVERIFY_SEED = "t/x.py"
 PARK_TRACKED = 4
 PARK_CHAIN = 1
+PARK_RUN_ID = "ask-20261211T000000-9a1c0e"
 SIZING_MARK = "sizing_profile_mark: 1"
 LEG_AXIS_PREFIX = "leg:"
 RESULT_MARK = "LEG-PROFILE-RESULT "
@@ -290,7 +295,7 @@ class Profiler:
         self.spawns = 0
         self.parses = SpineParseCounter()
         self.marks: list = []
-        self.calls: dict = {AXIS_HOLDS: [], AXIS_SPINE: []}
+        self.calls: dict = {AXIS_HOLDS: [], AXIS_SPINE: [], AXIS_ADMIT: []}
         self.profiles: dict = {}
         self._active = None
 
@@ -363,30 +368,49 @@ class Profiler:
             c["calls"] += 1
         return costs
 
+    @contextmanager
+    def _axis_call(self, axis: str) -> Iterator[None]:
+        """Record one call of `axis` (process ms, spawns, parses, reads) on exit and keep its own cProfile."""
+        t0, s0, r0 = self.tree_ms(), self.spawns, _ReadCounter.count
+        p0 = self.parses.total
+        # invariant: one sys.setprofile slot. Suspend the open span so this axis keeps its own top-20.
+        outer = self._active
+        if outer is not None:
+            outer.disable()
+            self._active = None
+        prof = self.profiles.setdefault(axis, cProfile.Profile(time.process_time))
+        prof.enable()
+        self._active = prof
+        try:
+            yield
+        finally:
+            prof.disable()
+            self._active = None
+            if outer is not None:
+                outer.enable()
+                self._active = outer
+            self.calls[axis].append(
+                {"process_time_ms": round(self.tree_ms() - t0, 3), "spawns": self.spawns - s0,
+                 "spine_parses": self.parses.total - p0, "reads": _ReadCounter.count - r0}
+            )
+
     def timed(self, axis: str, fn):
         def wrapper(*a, **k):
-            t0, s0, r0 = self.tree_ms(), self.spawns, _ReadCounter.count
-            p0 = self.parses.total
-            # invariant: one sys.setprofile slot. Suspend the open span so this axis keeps its own top-20.
-            outer = self._active
-            if outer is not None:
-                outer.disable()
-                self._active = None
-            prof = self.profiles.setdefault(axis, cProfile.Profile(time.process_time))
-            prof.enable()
-            self._active = prof
-            try:
+            with self._axis_call(axis):
                 return fn(*a, **k)
-            finally:
-                prof.disable()
-                self._active = None
-                if outer is not None:
-                    outer.enable()
-                    self._active = outer
-                self.calls[axis].append(
-                    {"process_time_ms": round(self.tree_ms() - t0, 3), "spawns": self.spawns - s0,
-                     "spine_parses": self.parses.total - p0, "reads": _ReadCounter.count - r0}
-                )
+
+        return wrapper
+
+    def timed_entry(self, axis: str, fn):
+        """Wrap a context-manager factory so the call covers only its acquisition (call to first
+        yield, or the raise), never the block it guards."""
+
+        @contextmanager
+        def wrapper(*a, **k):
+            with ExitStack() as stack:
+                with self._axis_call(axis):
+                    admitted = stack.enter_context(fn(*a, **k))
+                yield admitted
 
         return wrapper
 
@@ -421,11 +445,12 @@ def _install(profiler: Profiler) -> "Callable[[], None]":
     """Patch the seams; returns the undo callable."""
     import yaml
 
-    from coordinator_core.ops.dispatch_emit import land_deadline, peer_hunk_gate
+    from coordinator_core.ops.dispatch_emit import land_byte_gate, land_deadline, peer_hunk_gate
 
     spine_name = "_sibling_spines" if hasattr(peer_hunk_gate, "_sibling_spines") else "_spine_writes"
     real_check, real_mark = land_deadline.check, land_deadline.mark
     real_holds, real_spine = peer_hunk_gate.co_declared_peer_holds, getattr(peer_hunk_gate, spine_name)
+    real_admit = land_byte_gate.admit
     real_safe, real_load, real_init = yaml.safe_load, yaml.load, subprocess.Popen.__init__
 
     def check(leg) -> None:
@@ -467,6 +492,7 @@ def _install(profiler: Profiler) -> "Callable[[], None]":
     land_deadline.mark = mark
     peer_hunk_gate.co_declared_peer_holds = profiler.timed(AXIS_HOLDS, real_holds)
     setattr(peer_hunk_gate, spine_name, profiler.timed(AXIS_SPINE, real_spine))
+    land_byte_gate.admit = profiler.timed_entry(AXIS_ADMIT, real_admit)
     yaml.safe_load, yaml.load = safe_load, load
     subprocess.Popen.__init__ = popen_init
 
@@ -475,6 +501,7 @@ def _install(profiler: Profiler) -> "Callable[[], None]":
         land_deadline.mark = real_mark
         peer_hunk_gate.co_declared_peer_holds = real_holds
         setattr(peer_hunk_gate, spine_name, real_spine)
+        land_byte_gate.admit = real_admit
         yaml.safe_load, yaml.load = real_safe, real_load
         subprocess.Popen.__init__ = real_init
 
@@ -546,7 +573,7 @@ def profile_land(root: Path, base: str, *, attribute: bool, call=None, stop_befo
         AXIS_READ_TO_INTEGRITY, span[0] if span else 0.0, span[1] if span else 0, 0,
         {"measured": span is not None, "top_functions": prof.top_functions(AXIS_READ_TO_INTEGRITY)},
     ))
-    for axis in (AXIS_HOLDS, AXIS_SPINE):
+    for axis in (AXIS_HOLDS, AXIS_SPINE, AXIS_ADMIT):
         calls = prof.calls[axis]
         rows.append(AxisRow(
             axis, round(sum(c["process_time_ms"] for c in calls), 3), sum(c["spawns"] for c in calls),
@@ -569,6 +596,16 @@ def kill_gate(rows: list) -> bool:
 
 
 def run(workdir: Path, siblings: int, tracked: int, chain: int, attribute: bool, claims: int = 0) -> list:
+    """Measure one landing; the process environment the run binds is restored on return."""
+    saved = dict(os.environ)
+    try:
+        return _run(workdir, siblings, tracked, chain, attribute, claims)
+    finally:
+        os.environ.clear()
+        os.environ.update(saved)
+
+
+def _run(workdir: Path, siblings: int, tracked: int, chain: int, attribute: bool, claims: int) -> list:
     declare_benchmark_origin()
     _bind_session()
     with ExitStack() as stack:
@@ -659,7 +696,8 @@ def _worker(tag: str, root: Path, base: str, sync: Path, attribute: bool) -> int
             return 3
         time.sleep(0.005)
     if measured:
-        payload = [asdict(r) for r in profile_land(root, base, attribute=attribute, legs=True)]
+        with _siblings_live():  # the fixture siblings carry no session dir; without this they read dead and the spine leg is never reached
+            payload = [asdict(r) for r in profile_land(root, base, attribute=attribute, legs=True)]
     else:
         try:
             payload = {"outcome": _outcome(_call_live_sibling(root, base, spec))}
@@ -757,6 +795,19 @@ def _leg_outcome(root: Path, run_id: str) -> str | None:
     return outcome if isinstance(outcome, str) else None
 
 
+def _manifest_marker() -> str:
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER
+
+    return ASK_MANIFEST_MARKER
+
+
+def _call_land_params(params: dict, root: Path) -> dict:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    land_run._launch_close_job = lambda *a, **k: True
+    return land_run._handler(dict(params), repo_root=root / ".git")
+
+
 def reverify_park_replay(root: Path, base: str, *, spawn: Callable | None = None) -> dict:
     """Drive `dispatch.land_run` at default params to a mismatch verdict.
 
@@ -765,20 +816,20 @@ def reverify_park_replay(root: Path, base: str, *, spawn: Callable | None = None
     land-legs record's `outcome` are what the row reports. `halted_json_on_park` is whether this
     call created a `halted.json` (the product park path, not a later warp commit stage).
     """
-    from coordinator_core.benchmarks.land_run_slow_disk_profile import PATH_P, RUN_ID
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
     from coordinator_core.ops.dispatch_emit import land_resume, land_run
     from coordinator_core.ops.dispatch_emit import measured_rev as mr
     from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
 
     launch = spawn or _no_launch_spawn
-    measured = mr.measured_rev(RUN_ID, [PATH_P], repo_root=root)
-    record_path = measured_rev_record_path(root, RUN_ID)
+    params = install_ask_run(root, base, PARK_RUN_ID, lambda manifest_rel: f"// emitted\n{_manifest_marker()}{manifest_rel}\n")
+    measured = mr.measured_rev(PARK_RUN_ID, [PATH_P], repo_root=root)
+    record_path = measured_rev_record_path(root, PARK_RUN_ID)
     record = json.loads(record_path.read_text(encoding="utf-8"))
     record["reach_dirt"] = {REVERIFY_REACH: "0" * 40}
     record_path.write_text(json.dumps(record), encoding="utf-8", newline="\n")
     cov.write_verdict(
-        root, RUN_ID, {**measured, "blobs": {"x": "0" * 40}},
+        root, PARK_RUN_ID, {**measured, "blobs": {"x": "0" * 40}},
         cov.OverlayVerdict("green", "stale", (REVERIFY_SEED,), argv=("pytest t/x.py",)),
     )
     real_reverify = cov.reverify_on_mismatch
@@ -794,7 +845,7 @@ def reverify_park_replay(root: Path, base: str, *, spawn: Callable | None = None
     before = _halted_json_rels(root)
     cpu0 = time.process_time()
     try:
-        reply = _call_land(root, base)
+        reply = _call_land_params(params, root)
     finally:
         cov.reverify_on_mismatch = real_reverify
         land_resume.queue_dir = real_queue
@@ -804,7 +855,7 @@ def reverify_park_replay(root: Path, base: str, *, spawn: Callable | None = None
     return {
         "parked": bool(isinstance(reply, dict) and reply.get("parked") is True),
         "queued_for_resume": bool(isinstance(reply, dict) and reply.get("queued_for_resume") is True),
-        "leg_record_outcome": _leg_outcome(root, RUN_ID),
+        "leg_record_outcome": _leg_outcome(root, PARK_RUN_ID),
         "halted_json_on_park": bool(created),
         "halted_json_paths": created,
         "halt_write_indeterminate": halted,
@@ -902,8 +953,8 @@ def real_record_params(source_root: Path, run_id: str) -> dict:
     else:
         recorded = reconstructed_recorded(source_root, run_id)
         base = record_run_base(source_root, run_id)
-    outcome = recorded["run_outcome"]
-    review = dict(outcome["inline_review"])
+    outcome = recorded.get("run_outcome") or {}
+    review = dict(outcome.get("inline_review") or {})
     review["prep"] = {**(review.get("prep") or {}), "run_base_sha": base}
     return {
         "script_path": recorded["script_path"], "run_id": run_id, "run_base_sha": base,
@@ -1260,22 +1311,14 @@ def bar_script_text(manifest_rel: str, size: int = SCRIPT_READ_BAR_BYTES) -> str
     return "".join(lines)
 
 
-def build_script_read_bar_fixture(tmp_path: Path, stack: ExitStack) -> dict:
-    """The 1028da landing shape up to the `land_run.dirty_scan` mark: a clean checkpointed landing plus an
-    ask run (record dir with manifest, run.json and bound requirements ledger; marker file under
-    `scratch/warp`; a `SCRIPT_READ_BAR_BYTES` script naming the manifest) and a review-bearing
-    `inline_review`, so the span is reached and not refused `unreviewed`.
-    Returns `{root, base, run_id, script, params}`."""
+def install_ask_run(root: Path, base: str, run_id: str, script_text: Callable) -> dict:
+    """An ask run for `run_id` in `root`: manifest, marker file, bound requirements ledger and a script
+    `script_text(manifest_rel)` naming the manifest, written at `SCRIPT`. Returns the `land_run` params."""
     from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, StageManifest
     from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
     from coordinator_core.ops.dispatch_emit.tests._review_fixture import reviewed
 
-    root, base = build_land_fixture(tmp_path, mode="clean", tracked=20, chain=3, stack=stack)
-    for key, value in (("branch.main.remote", "origin"), ("branch.main.merge", "refs/heads/main"), ("remote.origin.url", str(tmp_path / "clean"))):
-        _git(["config", key, value], root)
-    _git(["update-ref", "refs/remotes/origin/main", base], root)  # HEAD is ahead of its upstream, as a live landing's is
-    run_id = f"ask-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-1028da"
     manifest_rel = f"{RECORD_DIR_ROOT}/{run_id}/manifest.json"
     marker_rel = f"{RUN_DIR_ROOT}/{run_id}/commit-request.txt"
     request = CommitRequest(chunks=(ChunkCommit(id="C1", title="t", paths=(PATH_P,)),), plan_path=PLAN)
@@ -1290,7 +1333,7 @@ def build_script_read_bar_fixture(tmp_path: Path, stack: ExitStack) -> dict:
     )
     rl.start(root, run_id, all_of_pm_ask=False)
     rl.bind(root, run_id, BAR_SIZING)
-    text = bar_script_text(manifest_rel)
+    text = script_text(manifest_rel)
     _write(root, SCRIPT, text)
     review = {**reviewed(), "prep": {"run_base_sha": base}}
     params = {
@@ -1298,6 +1341,21 @@ def build_script_read_bar_fixture(tmp_path: Path, stack: ExitStack) -> dict:
         "run_id": run_id, "run_base_sha": base,
         "ledger_verdict": {"items": [{"id": "R1", "status": "met", "met_by": PATH_P, "wired": True}]},
     }
+    return params
+
+
+def build_script_read_bar_fixture(tmp_path: Path, stack: ExitStack) -> dict:
+    """The 1028da landing shape up to the `land_run.dirty_scan` mark: a clean checkpointed landing plus an
+    ask run (record dir with manifest, run.json and bound requirements ledger; marker file under
+    `scratch/warp`; a `SCRIPT_READ_BAR_BYTES` script naming the manifest) and a review-bearing
+    `inline_review`, so the span is reached and not refused `unreviewed`.
+    Returns `{root, base, run_id, script, params}`."""
+    root, base = build_land_fixture(tmp_path, mode="clean", tracked=20, chain=3, stack=stack)
+    for key, value in (("branch.main.remote", "origin"), ("branch.main.merge", "refs/heads/main"), ("remote.origin.url", str(tmp_path / "clean"))):
+        _git(["config", key, value], root)
+    _git(["update-ref", "refs/remotes/origin/main", base], root)  # HEAD is ahead of its upstream, as a live landing's is
+    run_id = f"ask-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-1028da"
+    params = install_ask_run(root, base, run_id, bar_script_text)
     return {"root": root, "base": base, "run_id": run_id, "script": SCRIPT, "params": params}
 
 

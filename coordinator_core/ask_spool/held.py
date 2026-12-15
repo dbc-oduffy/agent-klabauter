@@ -393,23 +393,88 @@ def _surface_dead(root: Path, spool_id: str, dead: list) -> str:
 _RESUMABLE_PAUSE = "commit"
 
 
-def _owner_halted(root: Path, blocker: dict) -> bool:
-    """True when a `run_end` blocker's run holds a terminal marker (halted, superseded, landed or closed): a terminal run holds nothing, so the entry behind it releases. Only `resumed` holds."""
+def _terminal_marker(root: Path, ref: str) -> Optional[dict]:
+    """The run's marker when it is terminal (halted past a commit pause, superseded, landed or closed), else None."""
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_run
+
+    try:
+        marker = halted_run.read_strict(co_tenant_owner.record_dir(root, ref))
+    except (ValueError, OSError):
+        return None
+    if not marker:
+        return None
+    status = marker.get("status")
+    if status == halted_run.STATUS_HALTED:
+        terminal = marker.get("halted") != _RESUMABLE_PAUSE
+    else:
+        terminal = status in (halted_run.STATUS_SUPERSEDED, halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED)
+    return marker if terminal else None
+
+
+def _marker_transition_time(root: Path, ref: str, marker: dict) -> Optional[float]:
+    """Epoch seconds the marker went terminal: `superseded_evidence.at`, else `revised_at`, else the
+    marker file's mtime (last resort: revise and re-arm flows rewrite the file, so its mtime drifts later)."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_run
+    from coordinator_core.warm.live_runs import _parse_ts
+
+    evidence = marker.get(halted_run.SUPERSEDED_EVIDENCE_FIELD)
+    candidates = [evidence.get("at") if isinstance(evidence, dict) else None, marker.get(halted_run.REVISED_AT_FIELD)]
+    for raw in candidates:
+        ts = _parse_ts(raw)
+        if ts is not None:
+            return ts.timestamp()
+    try:
+        return (Path(co_tenant_owner.record_dir(root, ref)) / halted_run.HALTED_FILE).stat().st_mtime
+    except OSError:
+        return None
+
+
+def _stage_activity_time(root: Path, ref: str) -> Optional[float]:
+    """Epoch seconds of the run's last `run-stage.json` stamp (`last_activity_at`, else the file's mtime)."""
+    from coordinator_core.session import record_homes
+    from coordinator_core.warm.live_runs import _parse_ts, _read_stage
+
+    rec = Path(record_homes.home_dir(str(Path(root)), "warp")) / ref / "run-stage.json"
+    data = _read_stage(rec)
+    if data is None:
+        return None
+    ts = _parse_ts(data.get("last_activity_at"))
+    if ts is not None:
+        return ts.timestamp()
+    try:
+        return rec.stat().st_mtime
+    except OSError:
+        return None
+
+
+def owner_outlives_marker(root: Path, run_id: str) -> bool:
+    """True when the run's owner session still holds it. With a terminal marker the owner holds only if it
+    stamped `run-stage.json` after the marker went terminal: one that went quiet before it abandoned the run.
+    Without a terminal marker this is `live_runs.run_owner_holds` unchanged."""
+    from coordinator_core.warm import live_runs
+
+    if not live_runs.run_owner_holds(root, run_id):
+        return False
+    marker = _terminal_marker(root, run_id)
+    if marker is None:
+        return True
+    transition = _marker_transition_time(root, run_id, marker)
+    activity = _stage_activity_time(root, run_id)
+    if transition is None or activity is None:
+        return True
+    return activity > transition
+
+
+def _owner_halted(root: Path, blocker: dict) -> bool:
+    """True when a `run_end` blocker's run holds a terminal marker (halted, superseded, landed or closed): a terminal run holds nothing, so the entry behind it releases. Only `resumed` holds. A live fire holds, and so does an owner that stamped the run after the marker."""
+    from coordinator_core.ops.dispatch_emit import halted_run
 
     ref = str(blocker.get("ref") or "")
     if blocker.get("kind", "run_end") != "run_end" or not ref or ref.startswith(blocker_check.SPOOL_REF_PREFIX):
         return False
-    try:
-        marker = halted_run.read_strict(co_tenant_owner.record_dir(root, ref))
-    except (ValueError, OSError):
+    if _terminal_marker(root, ref) is None:
         return False
-    if not marker:
-        return False
-    status = marker.get("status")
-    if status == halted_run.STATUS_HALTED:
-        return marker.get("halted") != _RESUMABLE_PAUSE
-    return status in (halted_run.STATUS_SUPERSEDED, halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED)
+    return not (halted_run.fire_live(root, ref) or owner_outlives_marker(root, ref))
 
 
 def evaluate(root: object, header: dict) -> str:

@@ -2986,7 +2986,13 @@ class TestSpawnBudget:
         unpinned arm below is asserted in the same test rather than trusted.
         """
         repo = _make_repo(tmp_path)
-        (repo / ".gitattributes").write_text("*.cmd text eol=crlf\n")
+        # An `[attr]` macro governs the pin: commit_paths no longer refuses a
+        # plain `text eol=crlf` pin (it normalizes CRLF in process), but a
+        # macro-governed attribute is still not resolved in process, so the
+        # batched hash-object fallback is the path under test.
+        (repo / ".gitattributes").write_text(
+            "[attr]crlfpin text eol=crlf\n*.cmd crlfpin\n"
+        )
         subprocess.run(
             ["git", "add", ".gitattributes"], cwd=repo, check=True,
             **no_console_passthrough_kwargs(),
@@ -3129,3 +3135,124 @@ class TestGitignoredPathsAreWithheld:
 
         assert "ledger.jsonl" not in out["safe_paths"]
         assert {"path": "ledger.jsonl", "reason": "gitignored and untracked"} in out["excluded"]
+
+
+class TestLandRecord:
+    """A keyed `session.safe_commit_offer` journals a `safe_commit` land record around the commit;
+    an unkeyed (cold) call writes none."""
+
+    KEY = "1-0-1000100"
+
+    @pytest.fixture
+    def journal(self, tmp_path):
+        from coordinator_core.ops.dispatch_emit import land_intent
+        from coordinator_core.warm import dispatch_ack, dispatch_fence
+
+        claim_dir = tmp_path / "svc" / "claims"
+        claim_dir.mkdir(parents=True)
+        dispatch_fence.hold(str(claim_dir), self.KEY)
+        yield dispatch_ack.journal_dir_beside(claim_dir)
+        dispatch_fence.release()
+        land_intent._held = None
+
+    def _claimed_repo(self, tmp_path):
+        repo = _make_repo(tmp_path)
+        core.init("mine", cwd=str(repo))
+        (repo / "a.py").write_text("a")
+        scope.touch("mine", "a.py", cwd=str(repo))
+        return repo
+
+    def test_keyed_commit_records_intent_then_committed_sha(self, tmp_path, journal):
+        from coordinator_core.warm import dispatch_ack
+
+        repo = self._claimed_repo(tmp_path)
+        params = {"session_id": "mine", "cwd": str(repo), "message": "add a\n\nAttempt-Id: abc123"}
+
+        out = safe_commit_offer._handler(params)
+
+        assert out["failed_groups"] == []
+        rec = dispatch_ack.read_land_intent(journal, self.KEY)
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True,
+            **no_console_creationflags(),
+        ).stdout.strip()
+        assert rec["kind"] == "safe_commit"
+        assert rec["attempt_id"] == "abc123"
+        assert rec["phase"] == "committed" and rec["sha"] == head
+        assert rec["committed_shas"] == [head]
+        assert rec["retry_params"] == params
+        assert len(rec["base"]) == 40 and rec["base"] != head
+
+    def test_a_later_committing_mark_drops_the_prior_groups_expected_blobs(self, tmp_path, journal):
+        from coordinator_core.ops.dispatch_emit import land_intent
+        from coordinator_core.warm import dispatch_ack
+
+        land_intent.record(tmp_path, {}, kind=land_intent.KIND_SAFE_COMMIT)
+        land_intent.mark(land_intent.PHASE_COMMITTING, base="a" * 40, expected_blobs={"gone.py": None})
+        assert dispatch_ack.read_land_intent(journal, self.KEY)["expected_blobs"] == {"gone.py": None}
+        land_intent.mark(land_intent.PHASE_COMMITTING, base="b" * 40, expected_blobs=None)
+        rec = dispatch_ack.read_land_intent(journal, self.KEY)
+        assert "expected_blobs" not in rec and rec["base"] == "b" * 40
+        land_intent.mark(land_intent.PHASE_COMMITTING, base="c" * 40, expected_blobs={"a.py": "w"})
+        assert dispatch_ack.read_land_intent(journal, self.KEY)["expected_blobs"] == {"a.py": "w"}
+
+    def test_a_refused_commit_leaves_the_committing_phase_not_a_sha(self, tmp_path, journal, monkeypatch):
+        from coordinator_core.warm import dispatch_ack
+
+        repo = self._claimed_repo(tmp_path)
+
+        def _refuse(*a, **k):
+            raise CommitRefused("refused")
+
+        monkeypatch.setattr(safe_commit_offer, "commit_paths", _refuse)
+
+        safe_commit_offer._handler({"session_id": "mine", "cwd": str(repo), "message": "add a"})
+
+        rec = dispatch_ack.read_land_intent(journal, self.KEY)
+        assert rec["phase"] == "committing" and "sha" not in rec
+
+    def test_group_journals_the_attempt_id_from_the_effective_message(self, tmp_path, journal):
+        from coordinator_core.warm import dispatch_ack
+
+        repo = self._claimed_repo(tmp_path)
+        params = {
+            "session_id": "mine", "cwd": str(repo),
+            "groups": [{
+                "paths": ["a.py"],
+                "message": "add a\n\nAttempt-Id: earlier",
+                "prose": "Attempt-Id: effective",
+            }],
+        }
+
+        assert safe_commit_offer._handler(params)["failed_groups"] == []
+        record = dispatch_ack.read_land_intent(journal, self.KEY)
+        assert record["attempt_id"] == "effective"
+
+    def test_index_stale_after_commit_still_journals_the_sha(self, tmp_path, journal, monkeypatch):
+        from coordinator_core.git.index_write import IndexStaleAfterCommit
+        from coordinator_core.warm import dispatch_ack
+
+        repo = self._claimed_repo(tmp_path)
+        real = safe_commit_offer.commit_paths
+
+        def stale_index(*args, **kwargs):
+            outcome = real(*args, **kwargs)
+            raise IndexStaleAfterCommit("index stale", outcome=outcome)
+
+        monkeypatch.setattr(safe_commit_offer, "commit_paths", stale_index)
+        with pytest.raises(IndexStaleAfterCommit) as landed:
+            safe_commit_offer._handler({"session_id": "mine", "cwd": str(repo), "message": "add a"})
+
+        record = dispatch_ack.read_land_intent(journal, self.KEY)
+        assert record["phase"] == "committed"
+        assert record["sha"] == landed.value.outcome.sha
+
+    def test_an_unkeyed_call_writes_no_record(self, tmp_path):
+        from coordinator_core.ops.dispatch_emit import land_intent
+
+        repo = self._claimed_repo(tmp_path)
+
+        out = safe_commit_offer._handler({"session_id": "mine", "cwd": str(repo), "message": "add a"})
+
+        assert out["failed_groups"] == []
+        assert land_intent._held is None

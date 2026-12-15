@@ -94,6 +94,7 @@ from coordinator_core.ops.dispatch_emit import halted_run
 from coordinator_core.ops.dispatch_emit.halted_run import halted_run_base
 from coordinator_core.ops.dispatch_emit.fanout_cost import ASK_BRIEF_BASE_BYTES, ASK_UNITS_PER_AGENT, FanoutCost, Unit, propose_groups
 from coordinator_core.ops.dispatch_emit.engine_owned_rows import engine_owner_rows
+import coordinator_core.ops.dispatch_emit.emit  # noqa: F401  # must precede falsifier_integrity_phase: import cycle via land_run
 from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import (
     REVIEWER_AGENT_TYPE,
     review_inputs,
@@ -400,8 +401,9 @@ _EXIT_CRITERIA_HEADING = re.compile(r"^##\s+(Exit criteria\b[^\n]*?)\s*$", re.MU
 
 
 def _declared_pytest_targets(plan_text: str, root: Path) -> tuple[str, ...]:
-    """Return repo-relative pytest files named by commands in the plan's Test surface,
-    else in its first `## Exit criteria...` section; the first section yielding targets wins."""
+    """Return repo-relative pytest targets named by commands in the plan's Test surface,
+    else in its first `## Exit criteria...` section; the first section yielding targets wins.
+    A node ID (`file.py::test_x`) is kept whole; its file part is validated as a file target is."""
     from coordinator_core.bash_guards._heavy_command_class import _pytest_targets
 
     headings = ["Test surface"]
@@ -422,11 +424,15 @@ def _declared_pytest_targets(plan_text: str, root: Path) -> tuple[str, ...]:
             except ValueError:
                 continue
             for token in operands:
-                rel = token.split("::", 1)[0].replace("\\", "/")
+                file_part, sep, node = token.partition("::")
+                rel = file_part.replace("\\", "/")
                 if not re.fullmatch(r"(?:\./)?[\w. -]+(?:/[\w. -]+)*", rel):
                     continue
+                node_suffix = sep + node if node else ""
+                if any(ord(c) < 32 for c in node_suffix):
+                    continue
                 path = PurePosixPath(rel)
-                target = path.as_posix()
+                target = path.as_posix() + node_suffix
                 if target in targets:
                     continue
                 if ".." not in path.parts and _is_test_file(path) and contained_path(root / path, [root]):
@@ -916,8 +922,9 @@ def _only_rows(
     revise_ids: frozenset = frozenset(), pivot_resume: bool = False, kept: Optional[frozenset] = None,
 ) -> tuple[list, list, tuple[str, ...], list]:
     """The resume subset of a spine read, the resume rows a re-plan retired, and the dispatchable
-    rows dropped as landed: `keep` rows only,
-    edges onto the dropped (landed) rows stripped, and only `keep` rows among the owed/gated
+    rows dropped as landed: `keep` rows plus the transitive closure of their open edge targets
+    (a re-plan-added root a kept row depends on starts first), edges onto landed or closed rows
+    stripped, and only `keep` rows among the owed/gated
     exclusions. With `snap` (the gate's snapshot), every known row outside `snap.not_to_run` is
     kept, rows a re-plan added included. A `keep` id the spine lacks but `snap.resume_rows` names
     is retired: reported, never staged, never refused. `revise_ids` (a ledger resume's register
@@ -951,7 +958,29 @@ def _only_rows(
         retired = tuple(sorted({*retired, *superseded}))
     if snap is not None:
         keep = frozenset(known - snap.not_to_run - superseded)
-    landed = known - keep
+    done = {
+        *(snap.not_to_run if snap is not None else ()),
+        *(e.get("id") for e in exclusions if _is_closed_exclusion(e)),
+        *superseded,
+    }
+    by_id = {r.id: r for r in rows}
+    frontier = [by_id[i] for i in keep if i in by_id]
+    closure = set(keep)
+    while frontier:
+        row = frontier.pop()
+        for e in row.depends_on:
+            target = e.get("chunk") if isinstance(e, dict) else None
+            if target is None or target in closure or target in done:
+                continue
+            if target not in known:
+                raise AskStageError(
+                    f"kept row {row.id}: depends_on {target!r} is neither kept nor evidenced done"
+                    f" (not in the plan's spine or exclusions)"
+                )
+            closure.add(target)
+            if target in by_id:
+                frontier.append(by_id[target])
+    keep = frozenset(closure)
     kept_rows = []
     dropped = []
     for row in rows:
@@ -959,7 +988,7 @@ def _only_rows(
             if row.id not in superseded:
                 dropped.append(row)
             continue
-        edges = [e for e in row.depends_on if not (isinstance(e, dict) and e.get("chunk") in landed)]
+        edges = [e for e in row.depends_on if not (isinstance(e, dict) and e.get("chunk") in done)]
         kept_rows.append(row._replace(depends_on=edges) if len(edges) != len(row.depends_on) else row)
     return kept_rows, [e for e in exclusions if e.get("id") in keep], retired, dropped
 
@@ -1209,6 +1238,23 @@ def _declared_delete_brief_clause(run_id: str, row_id: str, writes: Sequence[str
     return _declared_delete_license.brief_clause(run_id, row_id)
 
 
+def memo_draft_brief_text(
+    *, subject: str, slug: str, to: str, kind: str, title: str, draft_rel: str, body: str
+) -> str:
+    """The executor brief that stages one outbox draft with `cross-repo-memo draft` and fills its body.
+
+    Shared by the stage-time memo-draft step and the composed script's cross-repo route leg. The
+    brief never sends: the EM sends."""
+    return (
+        f"Stage the outbox draft for {subject}. Run, from the repo root:\n\n"
+        f"    cross-repo-memo draft {slug} --to {shlex.quote(to)} --kind {kind} "
+        f"--title {shlex.quote(title)}\n\n"
+        f"Then Edit the memo body in {draft_rel} to carry the row's content below. Never run "
+        "`cross-repo-memo send`: the EM sends. Touch no other file.\n\n"
+        f"Row body:\n\n{body}\n"
+    )
+
+
 def _memo_draft_steps(
     root: Path,
     run_dir: Path,
@@ -1257,13 +1303,9 @@ def _memo_draft_steps(
         step_id = f"{o.id}-memo-draft"
         brief = run_dir / "briefs" / f"{step_id}.md"
         body = raw.get("brief") or raw.get("body") or ""
-        text = (
-            f"Stage the outbox draft for memo-send row {o.id}. Run, from the repo root:\n\n"
-            f"    cross-repo-memo draft {slug} --to {shlex.quote(fields['to'])} --kind {fields['kind']} "
-            f"--title {shlex.quote(fields['title'])}\n\n"
-            f"Then Edit the memo body in {draft_rel} to carry the row's content below. Never run "
-            "`cross-repo-memo send`: the EM sends. Touch no other file.\n\n"
-            f"Row body:\n\n{body}\n"
+        text = memo_draft_brief_text(
+            subject=f"memo-send row {o.id}", slug=slug, to=fields["to"], kind=fields["kind"],
+            title=fields["title"], draft_rel=draft_rel, body=body,
         )
         delete_clause = _declared_delete_brief_clause(run_dir.name, step_id, (draft_rel,))
         if delete_clause:
@@ -1814,6 +1856,22 @@ def _renew_park(
     )
 
 
+def _without_blocker_withholds(root: Path, hits: Mapping[str, Sequence[str]]) -> dict[str, list[str]]:
+    """`hits` minus the paths each blocking run withheld; a run left with no path is no blocker."""
+    from coordinator_core.ops.dispatch_emit import live_run_writes, run_withhold
+
+    out: dict[str, list[str]] = {}
+    for rid, paths in hits.items():
+        try:
+            withheld = run_withhold.read([record_dir(root, rid)])
+        except ValueError:
+            withheld = {}
+        kept = live_run_writes.without_withheld(list(paths), withheld)
+        if kept:
+            out[rid] = kept
+    return out
+
+
 def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -> Optional[dict]:
     """Return None when no other live run's staged footprint intersects `writes`. When every
     intersecting run is a live run of this engine (`run_token.is_live`), park instead: keep the token
@@ -1863,6 +1921,8 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
             for rid, paths in live_run_writes.overlaps(writes, box[0]).items()
             if not live_run_index.run_is_stale(root, rid)
         }
+    if hits:
+        hits = _without_blocker_withholds(root, hits)
     if hits:
         held = _held_token_records(root)
         hits = _recorded_run_ids(root, hits, held)
@@ -2158,13 +2218,16 @@ def _missing_register_rows(
 def _settle_unclaimed_register_rows(
     root: Path, plan_path: Path, fm_text: str, plan_posix: str,
     run_sizing_rel: Optional[str], run_sizing: Optional[Mapping],
+    owned_elsewhere: frozenset = frozenset(),
 ) -> list[str]:
     """Claim into the plan every register row it omits, re-checking after each claim; raise
     AskStageError REGISTER-ROWS-UNCLAIMED only when a claim left a row omitted.
+    `owned_elsewhere` (a scoped stage: the `register_rows` of plan rows outside `only_rows`) are not omitted.
     Returns the ids it claimed: a claim is frontmatter only, so no plan row serves them yet."""
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import remedy_or_halt
 
     _, missing = _missing_register_rows(fm_text, run_sizing_rel, run_sizing)
+    missing = [m for m in missing if str(m) not in owned_elsewhere]
     if not missing:
         return []
     claimed_ids = list(missing)
@@ -2175,6 +2238,7 @@ def _settle_unclaimed_register_rows(
         split = split_frontmatter(plan_path.read_text(encoding="utf-8"))
         fm_text = split.fm_text if split is not None else fm_text
         _, missing = _missing_register_rows(fm_text, run_sizing_rel, run_sizing)
+        missing = [m for m in missing if str(m) not in owned_elsewhere]
         if missing:
             raise RuntimeError(f"register row(s) {', '.join(missing)} still omitted")
 
@@ -2556,7 +2620,13 @@ def stage(
             intent = intent + ("\n" if intent else "") + revisions
     stage_claimed: list[str] = []
     if plan_rel and not ledger_resume and _split is not None:
-        stage_claimed = _settle_unclaimed_register_rows(root, plan_path, _split.fm_text, plan_posix, run_sizing_rel, run_sizing)
+        owned_elsewhere = frozenset(
+            str(x) for rid, raw in raw_by_id.items() if only_rows is not None and rid not in only_rows
+            for x in raw.get("register_rows") or ()
+        )
+        stage_claimed = _settle_unclaimed_register_rows(
+            root, plan_path, _split.fm_text, plan_posix, run_sizing_rel, run_sizing, owned_elsewhere,
+        )
     em_block = em_brief_block(run_sizing, root, premise_ref(root, run_sizing_rel))
     if em_block:
         intent = intent + ("\n" if intent else "") + em_block
@@ -2822,6 +2892,7 @@ def stage(
                         stage_role=manifest_stage_role if fallback_rel else "",
                         fallback_brief_path=fallback_rel,
                         fallback_agent_type=fallback_agent,
+                        writes_under=tuple(row.writes_under),
                     )
                 )
                 chunks.append(
@@ -3014,6 +3085,16 @@ def stage(
         review_code = _dedupe_preserve_order(
             [*review_code, *review_floor.code_paths(commit_pathspec_or_none(dropped_landed) or [])]
         )
+    if declared_targets:
+        # invariant: declared targets narrow the locator's scope but never drop a test file the run writes or reviews.
+        have = {t.split("::", 1)[0] for t in test_targets}
+        extra = tuple(
+            dict.fromkeys(
+                p for p in (*declared, *review_code)
+                if isinstance(p, str) and _is_test_file(PurePosixPath(p)) and p not in have
+            )
+        )
+        test_targets = (*test_targets, *extra)
     from coordinator_core.ops.plan_tasks_mutate import read_em_discharges
 
     em_owed = em_owed_test_criterion(list(raw_by_id.values()), declared, read_em_discharges(plan_path))
@@ -3103,6 +3184,16 @@ def stage(
     stamp_run_stage(root, run_id, "staged", steps_planned=len(manifest_rows))
     if run_sizing_rel:
         _retire_minted_shells(root, run_id, run_sizing_rel)
+        if session_id:
+            import sys
+
+            from coordinator_core.ops.sizing_intake import supersede_stale_session_mints
+
+            _, stale_warnings = supersede_stale_session_mints(
+                session_id, run_sizing_rel, root, reason="staged sizing"
+            )
+            for warning in stale_warnings:
+                print(f"advisory: {warning}", file=sys.stderr)
     if session_id:
         # Confined reviewers' Edits are admitted only for review-targets.txt
         # paths; the plan route registers them at compose time, the ask route
@@ -3864,6 +3955,10 @@ class RefireBaselineError(AskStageError):
     """A refire's write baseline could not be read at the halted run's `run_base_sha`."""
 
 
+class RefireBaselineInfraError(AskStageError):
+    """`git cat-file` timed out or could not launch twice: an infra failure, not a verdict on the base."""
+
+
 def _run_base_blobs(root: Path, base: str, paths: Sequence[str]) -> dict[str, Optional[str]]:
     """`blob_sha` of each path's content at commit `base` after checkout conversion (None: absent there).
 
@@ -3871,8 +3966,9 @@ def _run_base_blobs(root: Path, base: str, paths: Sequence[str]) -> dict[str, Op
     checkout-converted blob; a committed blob sha would never equal an unchanged file under an eol rule.
     Zero spawns on the common path (an in-process object read). A path whose checkout conversion
     cannot be reproduced in process (`filter=`, `text=auto`, a config-set eol, `core.autocrlf` truthy at
-    any config level, an included or env-injected config, native CRLF) takes ONE
-    `git cat-file --batch --filters` for all such paths together and succeeds."""
+    any config level, an included or env-injected config, native CRLF) takes one
+    `git cat-file --batch --filters` for all such paths together, retried once when that
+    spawn times out or cannot launch, and succeeds."""
     if not paths:
         return {}
     from coordinator_core.git.git_dir import resolve_git_common_dir
@@ -3915,7 +4011,7 @@ def _run_base_blobs(root: Path, base: str, paths: Sequence[str]) -> dict[str, Op
 
 
 def _git_filtered_blobs(root: Path, base: str, paths: Sequence[str], fail: str) -> dict[str, Optional[str]]:
-    """`blob_sha` of each path at `base` as git's checkout converts it: ONE `git cat-file --batch --filters`."""
+    """`blob_sha` of each path at `base` as git's checkout converts it: one `git cat-file --batch --filters`, retried once on a launch or timeout failure."""
     import uuid
 
     from coordinator_core.git.run import run_git
@@ -3927,11 +4023,18 @@ def _git_filtered_blobs(root: Path, base: str, paths: Sequence[str], fail: str) 
     lines = [base, f"{tok}0"]
     for i, p in enumerate(paths, 1):
         lines += [f"{base}:{p} {p}", f"{tok}{i}"]
-    res = run_git(
-        ["cat-file", "--batch", "--filters"],
-        cwd=str(root),
-        input=("\n".join(lines) + "\n").encode("utf-8"),
-    )
+    payload = ("\n".join(lines) + "\n").encode("utf-8")
+    for attempt in (1, 2):
+        res = run_git(["cat-file", "--batch", "--filters"], cwd=str(root), input=payload)
+        launch_failed = getattr(res, "timed_out", False) or res.returncode in (-1, 127)
+        if not launch_failed:
+            break
+        if attempt == 2:
+            cause = "timed out" if getattr(res, "timed_out", False) or res.returncode == -1 else "could not be launched"
+            raise RefireBaselineInfraError(
+                f"refire write_baseline: git cat-file {cause} twice at run_base_sha {base} "
+                f"(rc={res.returncode}); infra failure, the base is not known to be unreadable"
+            )
     data = res.stdout_bytes
     segments: list[bytes] = []
     pos = 0
@@ -4206,6 +4309,10 @@ def _parse_plan(
         for raw in load_rows(plan_text).rows
         if isinstance(raw, dict) and isinstance(raw.get("id"), str)
     }
+    from coordinator_core.ops.dispatch_emit.ask_stage_plan import zero_path_selected_test_refusal
+
+    if (zero_path_refusal := zero_path_selected_test_refusal(raw_by_id)):
+        raise AskStageError(zero_path_refusal)
     sibling_roots = provisioned_sibling_roots(raw_by_id.values(), root)
     exclusions: list = []
     from coordinator_core.ops.dispatch_emit.sizing_fire import evicted_coded_rows
@@ -4338,6 +4445,7 @@ def _pre_stage_research_belt(root: Path, params: dict, plan_parse: Optional[_Pla
         if not plan_rel and not writes:
             record = record_dir(root, run_id)
             writes = _recorded_xs_writes(root, record, _refire_prior(record, None))
+    plan_text: Optional[str] = None
     if plan_rel:
         commit_sizing_rel = (
             _sizing_file(root, sizing_rel or params.get("commit_sizing_path")) or _recorded_sizing_rel(root, run_id)
@@ -4370,7 +4478,18 @@ def _pre_stage_research_belt(root: Path, params: dict, plan_parse: Optional[_Pla
     return _gate({
         "run_id": run_id, "slot": slot, "sizing": sizing_rel, "tshirt": tshirt, "writes": writes,
         "providers": providers, "answers": bool(params.get("research_belt_answers")) or answered_before_stage,
+        "plan_text": plan_text,
     }, repo_root=root)
+
+
+def _publish_run_basis(run_dir: Path, root: Path, run_id: str) -> None:
+    """Publish the staged providers' corpus basis to the run level on a fresh stage and on re-entry; a failure never changes the reply."""
+    try:
+        from coordinator_core.ops.dispatch_emit import research_belt_gate_op as _belt_gate
+
+        _belt_gate.ensure_run_basis(run_dir, root)
+    except Exception:  # noqa: BLE001 -- the stage reply stands
+        logging.getLogger(__name__).warning("ensure_run_basis failed for run %s", run_id, exc_info=True)
 
 
 @_in_sizing_memo
@@ -4383,6 +4502,14 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
     writes = params.get("writes") or []
     run_id = params["run_id"]
     root = main_worktree_root(Path(repo_root))
+    try:
+        from coordinator_core.ops.dispatch_emit import ask_staged_prompts
+
+        ask_staged_prompts.verify(record_dir(root, run_id))
+    except ask_staged_prompts.StagedBodyRefused as exc:
+        return {"error": str(exc)}
+    except ValueError:
+        pass  # a run id with no record dir stages nothing to verify; the stage refuses it below
     if params.get("materialise_wave") is not None:
         try:
             return {"materialised": materialise_briefs(root, run_id, int(params["materialise_wave"]))}
@@ -4404,6 +4531,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
         with leg("preflight"):
             recorded = ask_stage_receipt.landed(prior_dir, digest, spine_sha)
             if recorded is not None and not _recorded_misses_resume_rows(prior_dir, params.get("only_rows")):
+                _publish_run_basis(prior_dir, root, run_id)
                 again = {"manifest_handle": recorded, ask_stage_receipt.ALREADY_STAGED_KEY: True}
                 _, again_twin = reply_sidecar.handle_and_twin(root, prior_dir / "manifest.json", source_receipt=again)
                 if again_twin is not None:
@@ -4491,6 +4619,8 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             )
             ask_stage_receipt.write(record_dir(root, run_id), digest, handle, spine_sha, gate_text_sha256=gate_hashes)
         engine_identity.append_stage_start_receipt(root, run_id, "ask_stage")
+        if prior_dir is not None:
+            _publish_run_basis(prior_dir, root, run_id)
     except StageWaiting as exc:
         if prior_dir is not None and ask_stage_receipt.partial(prior_dir):
             ask_stage_receipt.vouch_gate(root, prior_dir)

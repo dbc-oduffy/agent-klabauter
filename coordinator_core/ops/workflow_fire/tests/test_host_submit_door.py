@@ -34,7 +34,7 @@ def test_installed_command_returns_receiver_exit(tmp_path, runtime_base, monkeyp
     from coordinator_core.hooks import _engine_ask_gates
     from coordinator_core.ops.workflow_fire import headless_em_grant, op
     from coordinator_core.ops.workflow_fire.host_submit import HostSubmit
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     parent = psutil.Process()
     sid = "fixture-launch"
@@ -46,7 +46,7 @@ def test_installed_command_returns_receiver_exit(tmp_path, runtime_base, monkeyp
     assert headless_em_grant.observe_codex_registration(caller, caller["CODEX_THREAD_ID"], parent.pid, str(work))
     row = {"session_id": caller["CODEX_THREAD_ID"], "role": "em", "provider": "codex", "pid": parent.pid,
            "start_epoch": int(parent.create_time()), "cwd": str(work)}
-    monkeypatch.setattr(external_registry, "lookup", lambda thread: row)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda thread: row)
     allocation = HostSubmit(authorized_params=params, workspace=work, receipt_directory=settings,
                             launcher_session_id=sid)
     def mint(**kwargs):

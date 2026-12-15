@@ -80,6 +80,9 @@ def em_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
         monkeypatch.setattr(target, "_is_bootstrap_or_out_of_repo", lambda file_path: False)
     monkeypatch.setattr(mp, "guard_level", lambda name: "warn")
     monkeypatch.setattr(fl, "session_workflow_run_ids", lambda sid: [])
+    from coordinator_core.git import git_state
+
+    monkeypatch.setattr(git_state, "head_sha", lambda root: "a" * 40)
     return repo
 
 
@@ -98,8 +101,15 @@ def _denied(result) -> bool:
     return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny"
 
 
+def _consecutive_writes_denied(root: Path) -> bool:
+    from coordinator_core.session import xs_lane_budget as xlb
+
+    results = [_em_write(root) for _ in range(xlb.CONSECUTIVE_LIMIT)]
+    return not any(_denied(r) for r in results[:-1]) and _denied(results[-1])
+
+
 def test_p2_em_product_write_with_no_engine_run_is_denied(em_root):
-    assert _denied(_em_write(em_root))
+    assert _consecutive_writes_denied(em_root)
 
 
 def test_p2_a_worker_write_is_never_denied_by_the_em_guard(em_root):
@@ -109,7 +119,7 @@ def test_p2_a_worker_write_is_never_denied_by_the_em_guard(em_root):
 def test_p2_terminal_engine_failure_admits_the_em_write_and_no_record_denies_it(em_root, monkeypatch):
     from coordinator_core.session import engine_route_state as ers
 
-    assert _denied(_em_write(em_root))
+    assert _consecutive_writes_denied(em_root)
     assert ers.record_engine_failure(em_root, SID, "staged_prompt_write_indeterminate")
     assert not _denied(_em_write(em_root))
 

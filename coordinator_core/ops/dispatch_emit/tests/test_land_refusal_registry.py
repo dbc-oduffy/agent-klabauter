@@ -84,3 +84,11 @@ def test_classify_and_engine_bugs():
     assert reg.classify("secret-in-diff").harm == dr.IRREVERSIBLE_EXTERNAL
     bugs = reg.engine_bugs()
     assert "verdict-pin-stale" in bugs and "secret-in-diff" not in bugs
+
+
+def test_stranded_green_unlanded_is_a_registered_park_owned_by_the_ledger_unmet_row():
+    entry = reg.classify("stranded_green_unlanded")
+    assert entry is not None and entry.kind == "park" and entry.engine_bug is True
+    assert entry.owner == "agent-klabauter:land-refusal-ledger-unmet"
+    assert entry.owner in reg.OWNERS
+    assert reg.classify("stranded_green_unlanded-nope") is None

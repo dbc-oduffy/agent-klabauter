@@ -31,7 +31,7 @@ _TEST_PATH = re.compile(r"(^|/)(tests?/|test_[^/]*$|[^/]*_test\.py$|[^/]*\.(test
 #: APM ruling surfaces: a change touching one is never sized XS without a size agent's judgment.
 SENSITIVE_PATH = re.compile(
     r"(^|/)(hooks?|guards?|bash_guards|install|installs|authz|security|agents|skills|commands|contract|rules|\.claude)(/|$)"
-    r"|(^|/)(CLAUDE|AGENTS)\.md$|docs/wiki/|guard|hook|install|secur|doctrine",
+    r"|(^|/)(CLAUDE|AGENTS)\.md$|docs/wiki/|doctrine",
     re.I,
 )
 _BROAD_ASK = re.compile(

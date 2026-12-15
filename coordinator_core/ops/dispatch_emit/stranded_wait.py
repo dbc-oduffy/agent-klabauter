@@ -410,7 +410,7 @@ def _owner_refire(
     if key not in cache:
         cache[key] = unlanded_ask._sizing_info(root, sizing_rel) or {}
     landed = unlanded_ask.landed_work(root, owner, cache[key].get("plan"))
-    if landed is None:
+    if landed is None or (not landed and not cache[key]):
         return None
     witness = None if landed else stage_wait._holder_witness(root, owner, halt_kind)
     if not landed and witness is None:

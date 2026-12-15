@@ -90,6 +90,6 @@ def test_drop_peer_rows_runs_under_the_peers_lock(tmp_path: Path, monkeypatch: p
 def test_register_peer_still_registers_through_the_shared_lock(tmp_path: Path) -> None:
     hook = _hook()
     peers = tmp_path / "peers.json"
-    assert hook.register_peer(peers, "p1", "codex", "t1") == "added"
-    assert hook.register_peer(peers, "p1", "codex", "t1") == "present"
+    assert hook.register_peer(peers, "p1", "codex", "t1", role="em") == "added"
+    assert hook.register_peer(peers, "p1", "codex", "t1", role="em") == "present"
     assert [r["target"] for r in json.loads(peers.read_text())] == ["t1"]

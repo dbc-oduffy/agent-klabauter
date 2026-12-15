@@ -19,7 +19,7 @@ def _event(command, tool_name: str = "Bash", cwd: str = "/nonexistent-backstop-c
     )
 
 
-def test_guard_set_equals_irreversible_external_registry_entries() -> None:
+def test_guard_set_equals_irreversible_host_session_registry_entries() -> None:
     expected = {
         g for g, c in deny_registry.GUARD_DENY_CLASS.items()
         if c == deny_registry.IRREVERSIBLE_EXTERNAL

@@ -358,7 +358,7 @@ def _groupem_idle_capacity_watch(params: dict, repo_root: Optional[Path] = None)
                 found = job_peaks.peak(jt, home)
                 if found is not None:
                     peaks[jt] = found
-        # box_holder() snapshots the external session registry (hundreds of ms on a busy box); with no
+        # box_holder() snapshots the host session registry (hundreds of ms on a busy box); with no
         # waiting run there is no alert to attribute, so the common idle poll never pays it.
         holder = nomination.box_holder() if waits else None
         alerts = idle_capacity.scan(waits, samples, peaks, holder, now=time.time(), held=held)

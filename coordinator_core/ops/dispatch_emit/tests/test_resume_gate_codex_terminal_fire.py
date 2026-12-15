@@ -10,7 +10,7 @@ from coordinator_core import session_hub_path
 from coordinator_core.ops.dispatch_emit import ask_contract, op, resume_gate
 from coordinator_core.ops.dispatch_emit.resume_gate import ResumeRefused, TERMINAL_FIRE_BASIS
 from coordinator_core.ops.workflow_fire import fire
-from coordinator_core.session import external_registry, liveness
+from coordinator_core.session import host_session_registry, liveness
 
 _REAL_OWN_FIRE = resume_gate._own_fire
 RUN = "run-codex"
@@ -38,7 +38,7 @@ def world(tmp_path, monkeypatch):
         json.dumps({"session_id": CODEX_SID, "stage": "commit"}), encoding="utf-8")
     monkeypatch.setattr(session_hub_path, "hub_for_common", lambda _: tmp_path)
     monkeypatch.setattr(liveness, "session_live_with_basis", lambda *a: (False, "unknown"))
-    monkeypatch.setattr(external_registry, "lookup", lambda *a, **k: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda *a, **k: None)
     monkeypatch.setattr(resume_gate, "_boot_epoch", lambda: None)
     monkeypatch.setattr(resume_gate, "_last_activity", lambda *_: None)
     monkeypatch.setattr(fire, "_pid_alive", lambda pid: pid == OWN_PID)
@@ -92,7 +92,7 @@ def test_a_prior_fire_with_a_live_pid_does_not_clear(world, monkeypatch):
 def test_a_live_codex_registry_binding_refuses_despite_a_terminal_fire(world, monkeypatch):
     root, registry = world
     _write_fire(registry, "prior", "exited", PRIOR_PID, 1000)
-    monkeypatch.setattr(external_registry, "lookup", lambda *a, **k: {"session_id": CODEX_SID, "provider": "codex"})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda *a, **k: {"session_id": CODEX_SID, "provider": "codex"})
     verdict = resume_gate.driver_verdict(root, CODEX_SID, RUN)
     assert verdict["live"] is True and not verdict["dead"]
     with pytest.raises(ResumeRefused):
@@ -119,6 +119,6 @@ def test_the_real_own_fire_check_hides_this_process_fire_and_keeps_a_foreign_run
 def test_a_live_registry_binding_refuses_before_a_terminal_receipt_is_consulted(world, monkeypatch):
     root, registry = world
     monkeypatch.setattr(resume_gate, "_terminal_receipt_evidence", lambda *a: {"receipt": "r", "pid": 1, "exit_code": 0})
-    monkeypatch.setattr(external_registry, "lookup", lambda *a, **k: {"session_id": CODEX_SID})
+    monkeypatch.setattr(host_session_registry, "lookup", lambda *a, **k: {"session_id": CODEX_SID})
     verdict = resume_gate.driver_verdict(root, CODEX_SID, RUN)
-    assert verdict["live"] is True and verdict["basis"] == "external-registry" and not verdict["dead"]
+    assert verdict["live"] is True and verdict["basis"] == "host-session-registry" and not verdict["dead"]

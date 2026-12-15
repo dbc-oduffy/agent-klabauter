@@ -75,6 +75,39 @@ def test_blocker_is_none_for_a_dead_suite_holder():
         suite_mutex.release("ghost")
 
 
+def test_measured_sum_caps_the_total_so_a_second_run_is_refused():
+    import subprocess
+    import sys
+
+    from coordinator_core.group_em import capacity_record, job_peaks
+    from coordinator_core.win_portability import no_console_creationflags
+
+    assert capacity_record.stamp(
+        {
+            "cores_logical": 16,
+            "cores_physical": 8,
+            "load_pct": 10.0,
+            "ram_total_mb": 65536.0,
+            "ram_avail_mb": 100.0,
+            "gpus": [],
+        }
+    )
+    assert job_peaks.record(tier_t_slots.TIER_T_JOB_TYPE, {"ram_mb": 80.0})
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"], **no_console_creationflags())
+    try:
+        first = tier_t_slots.acquire_slot("one", "pytest a.py", pid=child.pid)
+        assert first is not None and first.run is not None
+        assert tier_t_slots.acquire_slot("two", "pytest b.py", pid=child.pid) is None
+        assert tier_t_slots.occupancy()[0] == 1
+        tier_t_slots.release_slot(first)
+        again = tier_t_slots.acquire_slot("two", "pytest b.py", pid=child.pid)
+        assert again is not None
+        tier_t_slots.release_slot(again)
+    finally:
+        child.kill()
+        child.wait()
+
+
 def test_acquire_waits_then_succeeds_when_the_suite_mutex_is_released(foreign_suite_holder):
     import threading
 

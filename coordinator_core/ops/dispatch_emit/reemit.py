@@ -1,8 +1,9 @@
 """``dispatch.reemit``: the one EM-facing hand re-emit route.
 
 Params: ``{params_file: str}`` (a path, absolute or under the repo root) or ``{params: dict}``: the
-``dispatch.emit`` params to re-run. Reply: ``{ok, script_path, refusal?}``; ``script_path`` is repo-relative.
-Runs ``dispatch.emit`` in-process and returns the run script and its ``fire_args``; the EM fires it itself.
+``dispatch.emit`` params to re-run. Runs ``dispatch.emit`` in-process so the EM can start the emitted script.
+Success returns ``{ok, script_path, run_id, fire_args}``. The script path is relative to the repo
+when it is under the repo root. Refusal returns ``{ok, script_path, refusal}`` with a null script path.
 """
 
 from __future__ import annotations

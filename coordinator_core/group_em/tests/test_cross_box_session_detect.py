@@ -25,7 +25,7 @@ NAME = "far-peer-1"
 
 
 def _far_session(sid=SID, name=NAME, **extra):
-    return {"session_id": sid, "name": name, "cwd": "/far/repo", "status": "busy", "address": name, **extra}
+    return {"session_id": sid, "name": name, "cwd": "/far/repo", "status": "busy", "address": name, "role": "em", **extra}
 
 
 @pytest.fixture
@@ -61,7 +61,7 @@ def _break_far_publication(boxes):
 
 def _poll(prev_parked=None, prev_names=None):
     emitted: list[str] = []
-    local = [{"sessionId": "local-1", "status": "busy", "cwd": REPO_ROOT, "name": "local-peer"}]
+    local = [{"sessionId": "local-1", "status": "busy", "cwd": REPO_ROOT, "name": "local-peer", "role": "em"}]
     with mock.patch.object(watch.read_pass, "fetch_live_agents", return_value=local), mock.patch.object(
         watch.read_pass, "enumerate_repo_peers", side_effect=lambda a, sid: list(a)
     ), mock.patch.object(watch.read_pass, "classify_peer") as classify:

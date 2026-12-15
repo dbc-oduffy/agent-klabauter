@@ -199,7 +199,7 @@ def _prefire_check(cmd: str, session_id: str, cwd: str, payload: Dict[str, Any])
         return None
     where = cwd or payload.get("cwd") or ""
     targets = [t for t in shell_writes(cmd, where, root, with_git=True) if _em_post_fire.prefire_product_path(t.abs_path, root)]
-    if not targets or not _em_post_fire.prefire_active(payload, session_id, root):
+    if not targets or not _em_post_fire.prefire_active(payload, session_id, root, holder_exempt=False):
         return None
     return _em_post_fire.prefire_envelope(session_id, where or None)
 

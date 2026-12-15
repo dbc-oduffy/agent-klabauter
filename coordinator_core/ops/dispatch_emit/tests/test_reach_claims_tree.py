@@ -393,6 +393,71 @@ def test_claim_reachable_from_landing_definers_spawns_no_git(tmp_path, monkeypat
     assert calls == [] and spawns == []
 
 
+def _replayed_landing_repo(tmp_path: Path) -> Path:
+    files = dict(_R40)
+    for i in range(12):
+        files[f"decoy/d{i}.py"] = f"def decoy_{i}():\n    return {i}\n"
+    repo = _repo(tmp_path, files, commit=True)
+    (repo / "pkg/tools/adopt.py").write_text(
+        "def _handler(q):\n    return adopt(q)\n\n\ndef adopt(q):\n    return _credit(q) + _record(q)\n\n\n"
+        "def _credit(q):\n    return q\n\n\ndef _record(q):\n    return q\n",
+        encoding="utf-8",
+    )
+    (repo / "pkg/lib/a.py").write_text("def helper_a(q):\n    return q + 1\n", encoding="utf-8")
+    return repo
+
+
+def _replayed_claims() -> list[ReachClaim]:
+    return [ReachClaim(x, y, f"`{x}` reaches `{y}`") for x, y in (("_handler", "adopt"), ("adopt", "_credit"), ("adopt", "_record"))]
+
+
+def test_landing_resolved_claims_never_read_the_index_and_spawn_nothing(tmp_path, monkeypatch):
+    from coordinator_core.git import git_state
+
+    repo = _replayed_landing_repo(tmp_path)
+    reads: list[str] = []
+
+    def _boom(root):
+        reads.append("index")
+        raise AssertionError("the index must not be read when the landing definers decide every claim")
+
+    monkeypatch.setattr(git_state, "read_index_paths", _boom)
+    monkeypatch.setattr(git_state, "read_index", _boom)
+    spawns = _count_popen(monkeypatch)
+    out = judge_reach_claims(
+        repo, _replayed_claims(), landing_paths=["pkg/tools/adopt.py"], withheld_paths=["pkg/lib/a.py"]
+    )
+    assert [v.verdict for v in out] == ["reachable"] * 3, [v.why for v in out]
+    assert reads == [] and spawns == []
+
+
+def test_withheld_plus_landing_that_needs_the_grep_spawns_once_and_reads_the_index_once(tmp_path, monkeypatch):
+    from coordinator_core.git import git_state
+
+    repo = _replayed_landing_repo(tmp_path)
+    reads: list[str] = []
+    real = git_state.read_index_paths
+    monkeypatch.setattr(git_state, "read_index_paths", lambda root: (reads.append("index"), real(root))[1])
+    spawns = _count_popen(monkeypatch)
+    claims = _replayed_claims() + [ReachClaim("project_trace", "load_hookimpl", "`project_trace` reaches `load_hookimpl`")]
+    out = judge_reach_claims(repo, claims, landing_paths=["pkg/tools/adopt.py"], withheld_paths=["pkg/lib/a.py"])
+    assert [v.verdict for v in out] == ["reachable"] * 3 + ["unreachable"], [v.why for v in out]
+    assert len(spawns) == 1 and len(reads) == 1
+
+
+def test_unreadable_index_is_undecidable_when_the_claims_need_it(tmp_path, monkeypatch):
+    from coordinator_core.git import git_state
+
+    repo = _replayed_landing_repo(tmp_path)
+
+    def _bad(root):
+        raise OSError("boom")
+
+    monkeypatch.setattr(git_state, "read_index_paths", _bad)
+    v = _judge(repo, "project_trace", "load_hookimpl")
+    assert v.verdict == "undecidable" and "index unreadable" in v.why
+
+
 def test_past_the_cap_with_nothing_to_scope_runs_no_grep(tmp_path, monkeypatch):
     repo = _big_repo(tmp_path)
     monkeypatch.setattr(rct, "INDEX_SCAN_FILE_CAP", 5)

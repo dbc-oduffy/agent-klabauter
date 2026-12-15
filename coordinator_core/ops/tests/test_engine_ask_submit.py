@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import json
 from pathlib import Path
-import re
 import subprocess
 from types import SimpleNamespace
 
@@ -33,6 +32,10 @@ def _allow(script, context: str = "Submitted to the engine as run run-abc123. It
 @pytest.fixture(autouse=True)
 def verified_caller(monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.ops.workflow_fire import authority
+
+    # Each test supplies its own caller; do not inherit the launcher worker's identity.
+    for marker in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID"):
+        monkeypatch.delenv(marker, raising=False)
     monkeypatch.setattr(authority, 'caller_principal', lambda *a: authority.Principal('sess-1', 'em', {}))
 
 
@@ -505,6 +508,7 @@ def vibe_submit(tmp_path, monkeypatch):
     monkeypatch.setenv("VIBE_HOME", str(home))
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
     monkeypatch.setenv("MACHINE_LOCAL_PATHS_ENGINE_DATA_ROOT", str(tmp_path / "data"))
+    monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(foreign))
     monkeypatch.chdir(foreign)
     monkeypatch.setattr(authority, "caller_principal", _CALLER_PRINCIPAL)
@@ -531,7 +535,7 @@ def test_empty_vibe_submit_mints_and_fires_from_the_submitter_worktree(vibe_subm
         meta.write_text(json.dumps({"session_id": sid, "origin_directory": str(submitter.parent)}), encoding="utf-8")
     spawned = []
     monkeypatch.setattr(headless, "_worker_engine_root", lambda: Path(__file__).resolve().parents[3])
-    monkeypatch.setattr(headless.shutil, "which", lambda command: command)
+    monkeypatch.setattr(headless.shutil, "which", lambda command, **_: command)
     monkeypatch.setattr(_heavy_command_class, "admit_before_spawn_in_process",
                         lambda *args: SimpleNamespace(admitted=True))
     monkeypatch.setattr(headless, "_spawn_worker", lambda command, *, cwd, **kwargs:
@@ -543,10 +547,10 @@ def test_empty_vibe_submit_mints_and_fires_from_the_submitter_worktree(vibe_subm
     assert "refused" not in result, result
     script = Path(result["script_path"]).resolve(strict=True)
     assert script.is_relative_to(submitter / "scratch" / "warp")
-    params_file = re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M)
-    minted = json.loads(Path(json.loads(params_file.group(1))).read_text(encoding="utf-8"))
-    assert minted["ask"] == "Update the submitter's changelog."
-    assert minted["preminted_run_id"] == result["run_id"]
+    text = script.read_text(encoding="utf-8")
+    assert "Update the submitter\\'s changelog." in text
+    assert "Foreign staging sentinel." not in text
+    assert result["run_id"] in text
     assert "fire_error" not in result, result
     receipt = result["fire"]
     assert receipt["fire_id"] and receipt["caller_session_id"] == sid
@@ -1046,6 +1050,68 @@ def test_registry_provider_names_the_family_when_no_vendor_is_carried(tmp_path: 
     vendor_em["row"] = {"session_id": VENDOR_SID, "provider": "mistral", "role": "em"}
     result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": VENDOR_SID, "fire": False}, tmp_path)
     assert "refused" not in result and result["fire_params"]["backend"] == "mistral"
+
+
+@pytest.fixture
+def registered_codex_em(monkeypatch: pytest.MonkeyPatch):
+    from coordinator_core.session import host_session_registry
+
+    row = {"session_id": VENDOR_SID, "provider": "codex", "role": "em"}
+    monkeypatch.setattr(authority, "caller_principal", _CALLER_PRINCIPAL)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: row if sid == VENDOR_SID else None)
+    return row
+
+
+@pytest.mark.parametrize("with_backend", [False, True])
+def test_authenticated_codex_em_omitting_caller_binds_codex_em(
+    tmp_path: Path, registered_codex_em, seen, with_backend, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from coordinator_core.session import core
+    from coordinator_core.session.caller_env import bind_caller_env
+
+    submit_ask = gates.submit_ask
+    callers = []
+
+    def capture_caller(**kwargs):
+        callers.append(kwargs["caller"])
+        return submit_ask(**kwargs)
+
+    monkeypatch.setattr(gates, "submit_ask", capture_caller)
+    args = {**_no_args(tmp_path), "session_id": VENDOR_SID, "fire": False}
+    if with_backend:
+        args["backend"] = "codex"
+    with core.warm_served_request(), core.session_identity_override(VENDOR_SID), bind_caller_env({"CODEX_SESSION_ID": VENDOR_SID}):
+        result = op._engine_ask_submit(args, tmp_path)
+    assert result["run_id"] == "run-abc123" and result["fire_params"]["backend"] == "codex"
+    assert callers == ["codex-em"]
+    assert seen[0]["session_id"] == VENDOR_SID
+
+
+@pytest.mark.parametrize("with_backend", [False, True])
+@pytest.mark.parametrize(
+    ("role", "session_id", "carried_sid"),
+    [
+        ("unknown", VENDOR_SID, VENDOR_SID),
+        ("em", "another-session", VENDOR_SID),
+        ("em", VENDOR_SID, None),
+    ],
+)
+def test_codex_caller_binding_refuses_unverified_session(
+    tmp_path: Path, registered_codex_em, seen, with_backend, role, session_id, carried_sid,
+) -> None:
+    from coordinator_core.session import core
+    from coordinator_core.session.caller_env import bind_caller_env
+
+    registered_codex_em["role"] = role
+    args = {**_no_args(tmp_path), "session_id": session_id}
+    if with_backend:
+        args["backend"] = "codex"
+    with core.warm_served_request(), core.session_identity_override(carried_sid), bind_caller_env({"CODEX_SESSION_ID": VENDOR_SID}):
+        result = op._engine_ask_submit(args, tmp_path)
+    assert result["refused"] == "bad-request" and "Identity unresolved" in result["reason"]
+    assert "run_id" not in result and "fire" not in result
+    assert result["fire_id"] is None and result["fire_state"] == "refused"
+    assert seen == []
 
 
 def test_explicit_caller_is_never_replaced_by_the_vendor(tmp_path: Path, vendor_em, seen) -> None:

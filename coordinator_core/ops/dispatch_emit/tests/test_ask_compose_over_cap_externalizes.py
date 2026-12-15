@@ -59,7 +59,7 @@ def _bytes(script: str) -> int:
 
 
 def _pointer_paths(script: str) -> list[str]:
-    return re.findall(r"Read (\S+\.md) in full and follow it as the rest of this brief", script)
+    return re.findall(r"Read ([^\s'+]+\.md) in full and follow it as the rest of this brief", script)
 
 
 def test_over_cap_compose_stages_more_bodies_under_the_cap(_production_inputs, monkeypatch):
@@ -73,7 +73,7 @@ def test_over_cap_compose_stages_more_bodies_under_the_cap(_production_inputs, m
 
     assert _bytes(script) <= cap
     assert len(set(second.values())) > len(set(first.values()))
-    prompts_dir = f"{_REPO_ROOT}/{ask_compose.RECORD_DIR_ROOT}/{_RUN_ID}/prompts/"
+    prompts_dir = f"{Path(_REPO_ROOT).as_posix()}/{ask_compose.RECORD_DIR_ROOT}/{_RUN_ID}/prompts/"
     before = set(_pointer_paths(first_script))
     assert before and all(path.startswith(prompts_dir) for path in before)
     assert prompts_dir in script or "/prompts/" in script

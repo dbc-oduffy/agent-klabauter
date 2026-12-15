@@ -63,30 +63,26 @@ def _hinted_run(env: dict) -> str:
 
 
 def _emit_deferred(env: dict, root: Path) -> str:
-    """The run the premint-deferred script's relay emits: `dispatch.emit` on the params file the script names."""
-    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"])
-    literal = re.search(r"^const PARAMS_FILE = (.*);$", script.read_text(encoding="utf-8"), re.M).group(1)
-    params = json.loads(Path(json.loads(literal)).read_text(encoding="utf-8"))
-    params.pop(relay_argv.EXPECT_KEY, None)
-    return mod._default_emit(params, root)["run_id"]
+    """The run the hook's own emit minted for the submission, named by the revise hint."""
+    return _hinted_run(env)
 
 
-def test_a_refire_folded_into_an_unfired_run_names_that_run_and_revise_accepts_it(repo) -> None:
+def test_a_refire_of_a_run_the_hook_emitted_is_refused_as_already_working_and_revise_accepts_the_run(repo) -> None:
     first = _emit_deferred(_submit(repo, ASK), repo)
 
-    named = _hinted_run(_submit(repo, ASK))
+    env = _submit(repo, ASK)
 
-    assert named == first
-    rl.revise(repo, named, verbatim="also handle the empty widget")
+    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
+    assert "already working this ask" in json.dumps(env)
+    rl.revise(repo, first, verbatim="also handle the empty widget")
 
 
-def test_a_first_submission_still_premints_and_names_its_own_run(repo) -> None:
+def test_a_first_submission_emits_inline_and_names_its_own_run(repo) -> None:
     env = _submit(repo, "an unrelated ask")
 
     named = _hinted_run(env)
 
     assert run_token._record_path(repo, named).is_file()
-    assert _emit_deferred(env, repo) == named
     rl.revise(repo, named, verbatim="and the rest")
 
 

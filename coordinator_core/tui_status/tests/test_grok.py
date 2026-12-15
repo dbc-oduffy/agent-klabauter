@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 
-from coordinator_core.session import external_registry
+from coordinator_core.session import host_session_registry
 from coordinator_core.ops.workflow_fire.session_runs import SessionRun
 from coordinator_core.tui_status import fields, grok, session_status
 from pathlib import Path
@@ -22,7 +22,7 @@ def peers(tmp_path, monkeypatch, rows) -> None:
     (tmp_path / "router").mkdir()
     (tmp_path / "router" / "footer-routes.json").write_text(json.dumps(routes), encoding="utf-8")
     monkeypatch.setattr(fields, "peers_path", lambda: path)
-    monkeypatch.setattr(external_registry, "lookup", lambda sid: None)
+    monkeypatch.setattr(host_session_registry, "lookup", lambda sid: None)
     monkeypatch.setenv("GROK_HOME", str(tmp_path / "no-grok-home"))
 
 
@@ -261,3 +261,45 @@ def test_reference_model_round_trips_the_shared_reference() -> None:
     from coordinator_core.tui_status.model import REFERENCE
 
     assert grok.reference_model() == REFERENCE
+
+
+def _holder(monkeypatch, value) -> None:
+    from coordinator_core.group_em import gem_home
+
+    if isinstance(value, Exception):
+        def boom():
+            raise value
+        monkeypatch.setattr(gem_home, "gem_holder", boom)
+    else:
+        monkeypatch.setattr(gem_home, "gem_holder", lambda: value)
+
+
+def test_seat_holder_session_shows_the_group_em_glyph(tmp_path, monkeypatch) -> None:
+    from coordinator_core.tui_status.model import GROUP_EM_GLYPH
+
+    peers(tmp_path, monkeypatch, [])
+    _holder(monkeypatch, {"session_id": SID_A, "live": True})
+    assert GROUP_EM_GLYPH in grok.line({"session_id": SID_A})
+    assert grok.to_model({"session_id": SID_A}).group_em is True
+    assert grok.session_model(SID_A).group_em is True
+
+
+@pytest.mark.parametrize(
+    "holder",
+    [None, {"session_id": "other", "live": True}, {"session_id": SID_A, "live": False}, RuntimeError("nope")],
+    ids=["no-holder", "other-session", "not-live", "raising-read"],
+)
+def test_non_holder_or_failed_read_omits_the_glyph(tmp_path, monkeypatch, holder) -> None:
+    from coordinator_core.tui_status.model import GROUP_EM_GLYPH
+
+    peers(tmp_path, monkeypatch, [])
+    _holder(monkeypatch, holder)
+    assert GROUP_EM_GLYPH not in grok.line({"session_id": SID_A})
+    assert grok.to_model({"session_id": SID_A}).group_em is False
+    assert grok.session_model(SID_A).group_em is False
+
+
+def test_payload_without_session_id_omits_the_glyph(tmp_path, monkeypatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+    _holder(monkeypatch, {"session_id": SID_A, "live": True})
+    assert grok.to_model({}).group_em is False

@@ -35,8 +35,8 @@ def test_evict_records_bytes_and_writes_nothing_to_the_tree(tmp_path: Path) -> N
     assert (root / "tracked.py").read_bytes() == BAD
     assert (root / "new.py").read_bytes() == BAD
     assert (root / "peer.py").read_bytes() == b"peer broken\n"
-    assert idx["tracked.py"] == {"blob": blob_sha(BAD), "head": blob_sha(BAD)}
-    assert idx["new.py"] == {"blob": blob_sha(BAD), "head": blob_sha(BAD)}
+    assert idx["tracked.py"] == {"blob": blob_sha(BAD), "head": blob_sha(BAD), "base": None}
+    assert idx["new.py"] == {"blob": blob_sha(BAD), "head": blob_sha(BAD), "base": None}
     assert "peer.py" not in idx
     assert (rec / "withheld-blobs" / blob_sha(BAD)).read_bytes() == BAD
     assert json.loads((rec / "evicted.json").read_text()) == idx
@@ -185,7 +185,7 @@ def test_second_evict_records_the_bytes_the_tree_holds_now(tmp_path: Path) -> No
     hte.evict(root, rec, ["tracked.py"])
     (root / "tracked.py").write_bytes(HEAD)
     again = hte.evict(root, rec, ["tracked.py"])
-    assert again["tracked.py"] == {"blob": blob_sha(HEAD), "head": blob_sha(HEAD)}
+    assert again["tracked.py"] == {"blob": blob_sha(HEAD), "head": blob_sha(HEAD), "base": None}
     assert (root / "tracked.py").read_bytes() == HEAD
     assert hte.restore(root, rec, owned_paths=["tracked.py"])["restored"] == []
 
@@ -275,6 +275,56 @@ def test_restore_own_delta_writes_nothing_over_a_tree_that_holds_the_recorded_by
 
     assert hte.restore_own_delta(repo, rec, RUN)["t.py"] == {"status": "already-restored"}
     assert (repo / "t.py").read_bytes() == parked
+
+
+def test_restore_own_delta_supersedes_a_snapshot_the_run_itself_edited_past(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    repo, rec, _ = _evicted_world(tmp_path)
+    _declare(repo, RUN, ["t.py"])
+    own_edit_journal.append(rec, "t.py", "edit", "a = 1", "a = 7")
+    (repo / "t.py").write_bytes(b"a = 7\n")
+
+    result = hte.restore_own_delta(repo, rec, RUN)
+
+    assert result["t.py"] == {"status": hte.OWN_EDIT_SUPERSEDED}
+    assert (repo / "t.py").read_bytes() == b"a = 7\n"
+
+
+def test_restore_own_delta_supersedes_an_own_edit_even_when_head_moved_past_the_snapshot(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    repo, rec, _ = _evicted_world(tmp_path)
+    _declare(repo, RUN, ["t.py"])
+    (repo / "t.py").write_bytes(b"a = 2\n")
+    _git(repo, "add", "t.py")
+    _git(repo, "commit", "-q", "-m", "B")
+    own_edit_journal.append(rec, "t.py", "edit", "a = 2", "a = 5")
+    (repo / "t.py").write_bytes(b"a = 5\n")
+
+    assert hte.restore_own_delta(repo, rec, RUN)["t.py"] == {"status": hte.OWN_EDIT_SUPERSEDED}
+    assert (repo / "t.py").read_bytes() == b"a = 5\n"
+
+
+def test_restore_own_delta_does_not_call_a_foreign_change_beside_a_journaled_edit_the_runs_own(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    repo, rec, _ = _evicted_world(tmp_path)
+    _declare(repo, RUN, ["t.py"])
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import write_object
+    from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
+
+    own_edit_journal.append(rec, "t.py", "edit", "a = 1", "a = 7")
+    oid = write_object(resolve_git_common_dir(repo), b"blob", b"a = 7\n")
+    (rec / WITHHELD_OWN_DELTA_FILE).write_text(json.dumps({"paths": {"t.py": {"blob": oid}}}), encoding="utf-8")
+    foreign = b"a = 7\nforeign = 1\n"
+    (repo / "t.py").write_bytes(foreign)
+
+    result = hte.restore_own_delta(repo, rec, RUN)
+
+    assert result["t.py"] == {"status": "skipped", "reason": "restore-drift"}
+    assert (repo / "t.py").read_bytes() == foreign
 
 
 def _lines(edits=None) -> bytes:

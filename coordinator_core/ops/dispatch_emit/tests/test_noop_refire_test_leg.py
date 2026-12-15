@@ -81,7 +81,7 @@ def test_the_refusal_for_a_spineless_manifest_names_the_plan_tests_never_no_slic
     root, run, sha = world
     with pytest.raises(CallerFacingValidationError) as err:
         dispatch_test_leg._test_leg(
-            {"plan_path": str((run / "manifest.json").relative_to(root)), "run_base_sha": sha}, repo_root=root / ".git"
+            {"plan_path": str((run / "manifest.json").relative_to(root)), "run_base_sha": sha, "wait": True}, repo_root=root / ".git"
         )
     text = str(err.value)
     assert text.startswith("dispatch.test_leg:") and TEST_PATH in text and "no slices" not in text
@@ -150,7 +150,7 @@ def test_the_production_test_leg_op_runs_the_matched_head_leg_and_returns_its_ve
 
     monkeypatch.setattr(dispatch_test_leg, "_RUN_LEG", leg)
     reply = dispatch_test_leg._test_leg(
-        {"plan_path": str((run / "manifest.json").relative_to(root)), "run_base_sha": base}, repo_root=root / ".git"
+        {"plan_path": str((run / "manifest.json").relative_to(root)), "run_base_sha": base, "wait": True}, repo_root=root / ".git"
     )
     assert measured == [[TEST_PATH]] and reply["verdict"] == "APPROVED"
     assert json.loads((run / "test-leg.json").read_text(encoding="utf-8"))["tests_run"] == 3
@@ -160,7 +160,7 @@ def test_a_dirty_test_file_or_a_zero_test_leg_keeps_the_typed_refusal(world, mon
     root, run, _ = world
     base = _git(root, "rev-parse", "HEAD")
     _commit_test_file(root)
-    params = {"plan_path": str((run / "manifest.json").relative_to(root)), "run_base_sha": base}
+    params = {"plan_path": str((run / "manifest.json").relative_to(root)), "run_base_sha": base, "wait": True}
     monkeypatch.setattr(dispatch_test_leg, "_RUN_LEG", lambda r, p, t: {"status": "pass", "tests_run": 0})
     with pytest.raises(CallerFacingValidationError) as err:
         dispatch_test_leg._test_leg(params, repo_root=root / ".git")

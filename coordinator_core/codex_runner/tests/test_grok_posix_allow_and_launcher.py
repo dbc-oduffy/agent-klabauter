@@ -55,15 +55,33 @@ def test_invoke_only_child_gets_exactly_the_absolute_launcher_allow(
 ) -> None:
     argv = workflow._family_argv("grok", tmp_path, agent_type)
     launcher = (posix_home / "bin" / "coordinator-invoke").as_posix()
-    assert _mode(argv) != "bypassPermissions"
-    assert _allows(argv) == [f"Bash({launcher}:*)", workflow._RELAY_ALLOW,
-                             f"PowerShell({launcher}:*)", "PowerShell(coordinator-invoke:*)"]
+    assert _mode(argv) == "bypassPermissions"
+    assert _allows(argv) == [f"Bash({launcher}:*)", workflow._RELAY_ALLOW]
+
+
+@pytest.mark.parametrize("agent_type", [None, "coordinator:executor", "coordinator:sizing-scout",
+                                        *sorted(workflow._INVOKE_ONLY_AGENT_TYPES)])
+def test_every_grok_child_runs_the_measured_always_approve_mode_without_a_forbidden_flag(
+    posix_home: Path, tmp_path: Path, agent_type: str | None
+) -> None:
+    # Recorded cancelling calls (invoke --repo, Get-Date one-liner, Get-Content -Raw, Write outside the repo)
+    # pass only under bypassPermissions (synthesis.md rows H2/V1; acceptEdits row H1 cancels all but a bare invoke).
+    argv = workflow._family_argv("grok", tmp_path, agent_type)
+    assert _mode(argv) == "bypassPermissions"
+    assert "acceptEdits" not in argv
+    assert not {"--dangerously-skip-permissions", "--yolo"} & set(argv)
+
+
+def test_posix_op_relay_child_argv_carries_no_powershell_allow(posix_home: Path, tmp_path: Path) -> None:
+    argv = workflow._family_argv("grok", tmp_path, "coordinator:op-relay")
+    assert not [rule for rule in _allows(argv) if rule.startswith("PowerShell")]
+    assert not any("PowerShell" in arg for arg in argv)
 
 
 def test_grok_prompt_launcher_matches_the_invoke_only_allow(posix_home: Path, tmp_path: Path) -> None:
     prompt = worker_preamble.with_worker_preamble("grok", f"{_FLAT} dispatch.emit\n{_NESTED} dispatch.ask_stage")
     launcher = (posix_home / "bin" / "coordinator-invoke").as_posix()
-    allow, bare, *_powershell = _allows(workflow._family_argv("grok", tmp_path, "coordinator:git-commit-agent"))
+    allow, bare = _allows(workflow._family_argv("grok", tmp_path, "coordinator:git-commit-agent"))
     assert allow == f"Bash({launcher}:*)" and bare == workflow._RELAY_ALLOW
     assert prompt.count(launcher) == 2
     assert f"{launcher} dispatch.emit" in prompt and f"{launcher} dispatch.ask_stage" in prompt

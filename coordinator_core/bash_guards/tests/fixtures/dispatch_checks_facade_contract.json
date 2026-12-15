@@ -341,6 +341,7 @@
   "bump-outside-repo-write": "bash_guards/bump_outside_repo_write.py",
   "offer-git-c": "bash_guards/guard_offer_git_c.py",
   "background-publish": "bash_guards/guard_background_publish.py",
+  "background-suite-mutex": "bash_guards/guard_background_suite_mutex.py",
   "reap-stale-git-lock": "bash_guards/guard_reap_stale_git_lock.py",
   "git-no-optional-locks": "bash_guards/guard_no_optional_locks.py",
   "validate-commit": "bash_guards/dispatch_checks.py",

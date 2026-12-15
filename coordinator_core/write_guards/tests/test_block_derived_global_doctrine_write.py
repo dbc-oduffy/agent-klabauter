@@ -227,3 +227,75 @@ class TestAdvisoryTextNamesTheConsequence:
         out = result["hookSpecificOutput"]
         assert out["permissionDecision"] == "allow"
         assert "Doctrine surfaces reach every session" in out["additionalContext"]
+
+
+class TestAgentsMdAuthoringSource:
+    @pytest.fixture
+    def content_root(self, monkeypatch, tmp_path):
+        root = tmp_path / "authoring"
+        (root / "global-doctrine").mkdir(parents=True)
+        monkeypatch.setattr(guard, "registry_get", lambda key: str(root) if key == "repos.content_root" else None)
+        return root
+
+    @pytest.fixture
+    def settings(self, monkeypatch, tmp_path):
+        home = tmp_path / "settings-home"
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+        return home
+
+    def test_authoring_path_names_agents_md_when_it_exists(self, content_root):
+        (content_root / "global-doctrine" / "AGENTS.md").write_text("a", encoding="utf-8")
+        (content_root / "global-doctrine" / "CLAUDE.md").write_text("c", encoding="utf-8")
+        assert guard._authoring_path().endswith("/global-doctrine/AGENTS.md")
+        assert "global-doctrine/AGENTS.md" in guard._deny_reason()
+
+    def test_authoring_path_falls_back_to_legacy_claude_md(self, content_root):
+        (content_root / "global-doctrine" / "CLAUDE.md").write_text("c", encoding="utf-8")
+        assert guard._authoring_path().endswith("/global-doctrine/CLAUDE.md")
+        assert "global-doctrine/CLAUDE.md" in guard._deny_reason()
+
+    def test_authoring_path_defaults_to_agents_md_when_no_source_exists(self, content_root):
+        assert guard._authoring_path().endswith("/global-doctrine/AGENTS.md")
+
+    def test_advisory_for_the_live_claude_md_names_the_authoring_file(self, content_root):
+        (content_root / "global-doctrine" / "AGENTS.md").write_text("a", encoding="utf-8")
+        ctx = _advised("/Users/alice/.claude/CLAUDE.md")["hookSpecificOutput"]["additionalContext"]
+        assert "global-doctrine/AGENTS.md" in ctx
+
+    @pytest.mark.parametrize("name", ["AGENTS.md", "CLAUDE.md", "doctrine.md"])
+    def test_a_file_directly_under_the_settings_home_live_copy_is_derived(self, content_root, settings, name):
+        target = str(settings / "global-doctrine" / name)
+        assert guard._derived_surface(target) == "live/" + name
+        assert guard._is_derived_live_copy(target) is True
+        ctx = _advised(target)["hookSpecificOutput"]["additionalContext"]
+        assert "global-doctrine/AGENTS.md" in ctx
+
+    def test_live_copy_subdirectories_and_non_markdown_are_not_derived_here(self, content_root, settings):
+        assert guard._derived_surface(str(settings / "global-doctrine" / "rules" / "rules.md")) is None
+        assert guard._derived_surface(str(settings / "global-doctrine" / "notes.txt")) is None
+        _allow(str(settings / "global-doctrine" / "rules" / "rules.md"))
+
+    def test_a_sibling_settings_dir_is_not_derived(self, content_root, settings):
+        _allow(str(settings / "global-doctrine-other" / "AGENTS.md"))
+        _allow(str(settings / "unimatrix" / "AGENTS.md"))
+
+    def test_the_authoring_agents_md_stays_writable_here(self, content_root, settings):
+        _allow(str(content_root / "global-doctrine" / "AGENTS.md"))
+
+    def test_override_env_allows_the_live_copy(self, content_root, settings, monkeypatch):
+        monkeypatch.setenv(guard._OVERRIDE_ENV_VAR, "1")
+        _allow(str(settings / "global-doctrine" / "AGENTS.md"))
+
+    def test_not_a_dev_install_stays_silent_on_the_live_copy(self, content_root, settings, monkeypatch):
+        monkeypatch.setattr(guard, "_is_dev_install", lambda: False)
+        _allow(str(settings / "global-doctrine" / "AGENTS.md"))
+
+    def test_doctrine_deny_label_covers_the_agents_md_source_template_copy_and_codex_slot(self, tmp_path):
+        from coordinator_core.write_guards import _doctrine_surface_paths as paths
+
+        for rel in (
+            "authoring/global-doctrine/AGENTS.md",
+            "authoring/coordinator/templates/global-doctrine/AGENTS.md",
+            "home/.codex/AGENTS.md",
+        ):
+            assert paths.doctrine_deny_label(str(tmp_path / rel)) is not None, rel

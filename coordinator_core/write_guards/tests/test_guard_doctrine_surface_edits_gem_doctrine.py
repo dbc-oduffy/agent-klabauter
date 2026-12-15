@@ -9,6 +9,7 @@ import time
 import pytest
 
 from coordinator_core.group_em import nomination
+from coordinator_core.write_guards import _doctrine_surface_paths as dsp
 from coordinator_core.write_guards import _gem_doctrine_carve_out as co
 from coordinator_core.write_guards import block_derived_global_doctrine_write as derived
 from coordinator_core.write_guards import guard_doctrine_surface_edits as guard
@@ -52,11 +53,14 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
     guard._content_root_memo.clear()
     co._content_root_memo.clear()
+    dsp._content_root_memo.clear()
+    monkeypatch.setattr(dsp, "read_content_root", lambda: str(b.doe))
+    monkeypatch.setattr(dsp, "claude_config_dir", lambda: b.cfg)
     monkeypatch.setattr(guard, "read_content_root", lambda: str(b.doe))
     monkeypatch.setattr(co, "read_content_root", lambda: str(b.doe))
     monkeypatch.setattr(co, "claude_config_dir", lambda: b.cfg)
     monkeypatch.setattr(guard, "_git_root", lambda: str(b.repo))
-    monkeypatch.setattr(guard, "sentinel_present", lambda cwd: True)
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, _targets=(): True)
     monkeypatch.setattr(
         guard, "compute_repo_identity_gate", lambda *a, **k: {"verdict": "MATCH", "message": ""}
     )
@@ -74,6 +78,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     monkeypatch.setattr(nomination, "identify", identify)
     monkeypatch.setattr(derived, "registry_get", lambda key: str(b.doe))
+    monkeypatch.setattr(derived, "_is_dev_install", lambda: True)
     yield b
     guard._content_root_memo.clear()
     co._content_root_memo.clear()
@@ -168,13 +173,13 @@ def test_content_root_file_admits_the_live_gem_quietly_and_not_without_standing(
 ) -> None:
     assert guard.check(box.payload(rel)) is None
     box.state = "vacant"
-    monkeypatch.setattr(guard, "sentinel_present", lambda cwd: False)
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): False)
     assert guard.check(box.payload(rel)) is not None
 
 
 def test_content_root_md_without_standing_or_sentinel_is_denied(box, monkeypatch: pytest.MonkeyPatch) -> None:
     box.state = "vacant"
-    monkeypatch.setattr(guard, "sentinel_present", lambda cwd: False)
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): False)
     assert _denied(guard.check(box.payload("CLAUDE.md")))
 
 

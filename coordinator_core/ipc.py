@@ -2910,13 +2910,18 @@ async def _dispatch_message_impl(msg: dict) -> dict:
             import asyncio
 
             _late = None if _await_on_breach else LATE_COMPLETION.get()
+            _thread_box: list = []
             if _late is None:
                 _fut = asyncio.ensure_future(
-                    asyncio.to_thread(_run_handler_absorbing_base, handler, params, op_repo_key)
+                    asyncio.to_thread(
+                        _note_thread, _thread_box, _run_handler_absorbing_base, handler, params, op_repo_key
+                    )
                 )
             else:
                 _fut = asyncio.ensure_future(
-                    asyncio.to_thread(_run_handler_recording, _late, handler, params, op_repo_key)
+                    asyncio.to_thread(
+                        _note_thread, _thread_box, _run_handler_recording, _late, handler, params, op_repo_key
+                    )
                 )
             _fut.add_done_callback(lambda f: f.cancelled() or f.exception())
             _t0 = time.monotonic()
@@ -2952,14 +2957,15 @@ async def _dispatch_message_impl(msg: dict) -> dict:
                     if _fut.done():
                         # The handler itself raised TimeoutError; that is its error, not the ceiling.
                         raise
+                    _stuck = _stuck_at(_thread_box)
                     _abandon(thread=True)
                     _attempts.append(_cold_attempt("await_ceiling", _t1, _cpu1, "hung"))
                     _log().error(
-                        "coordinator_core.ipc: op %r hung past ceiling %ss; attempts %s",
-                        method, _ceiling, _attempts,
+                        "coordinator_core.ipc: op %r hung past ceiling %ss; attempts %s; stuck %s",
+                        method, _ceiling, _attempts, _stuck,
                     )
                     return _hung_past_ceiling_envelope(
-                        method, op_timeout, _ceiling, time.monotonic() - _t0, id_, _attempts
+                        method, op_timeout, _ceiling, time.monotonic() - _t0, id_, _attempts, _stuck
                     )
                 except asyncio.CancelledError:
                     raise
@@ -3038,6 +3044,34 @@ def _cold_mutating_op(method: str) -> bool:
         return False
 
 
+_STUCK_FRAME_LIMIT = 8
+
+
+def _note_thread(box: list, fn: Callable, *args: Any) -> Any:
+    """Run `fn(*args)` on the offloaded thread after recording that thread's ident in `box`."""
+    import threading  # noqa: PLC0415 - import budget
+
+    box.append(threading.get_ident())
+    return fn(*args)
+
+
+def _stuck_at(box: list) -> dict:
+    """Where the abandoned handler thread is now: `{"stuck_at": [{file, line, function}, ...]}` innermost first,
+    or `{"stuck_at": None, "stuck_at_unavailable": <reason>}` when the thread is unknown or already gone."""
+    import sys  # noqa: PLC0415 - import budget
+
+    if not box:
+        return {"stuck_at": None, "stuck_at_unavailable": "handler thread ident was never recorded"}
+    frame = sys._current_frames().get(box[0])
+    if frame is None:
+        return {"stuck_at": None, "stuck_at_unavailable": f"handler thread {box[0]} is no longer running"}
+    frames: list = []
+    while frame is not None and len(frames) < _STUCK_FRAME_LIMIT:
+        frames.append({"file": frame.f_code.co_filename, "line": frame.f_lineno, "function": frame.f_code.co_name})
+        frame = frame.f_back
+    return {"stuck_at": frames}
+
+
 def _cold_attempt(phase: str, wall0: float, cpu0: float, outcome: str) -> dict:
     """One cold-await attempt record: process ms (whole-process CPU, thread-inclusive) beside wall ms.
 
@@ -3056,13 +3090,23 @@ def _cold_attempt(phase: str, wall0: float, cpu0: float, outcome: str) -> dict:
 def _hung_past_ceiling_envelope(
     method: str, backstop: float, ceiling: float, waited: float, id_: Any,
     attempts: Optional[list] = None,
+    stuck: Optional[dict] = None,
 ) -> dict:
-    """-32004 for a cold mutating op still running at the await ceiling: it may have completed."""
+    """-32004 for a cold mutating op still running at the await ceiling: it may have completed.
+
+    `stuck` (from `_stuck_at`) lands in `diagnosis` as `stuck_at` frames or `stuck_at_unavailable`, and the
+    innermost frame is named in the message."""
     try:
         from coordinator_core.warm.client import WARM_DISPATCH_INDETERMINATE as code  # noqa: PLC0415
     except Exception:  # pragma: no cover - defensive
         code = INTERNAL_ERROR
     idempotent = method in _COLD_FAIL_AT_BACKSTOP_OPS
+    stuck = stuck or {"stuck_at": None, "stuck_at_unavailable": "no stack capture was attempted"}
+    innermost = (stuck.get("stuck_at") or [None])[0]
+    where = (
+        f"stuck at {innermost['file']}:{innermost['line']} in {innermost['function']}; "
+        if innermost else ""
+    )
     return {
         "jsonrpc": "2.0",
         "id": id_,
@@ -3070,7 +3114,7 @@ def _hung_past_ceiling_envelope(
             "code": code,
             "message": (
                 f"cold-run dispatch hung: op {method!r} was still running after "
-                f"{round(waited, 3)}s (ceiling {ceiling}s); it may have completed -- "
+                f"{round(waited, 3)}s (ceiling {ceiling}s); {where}it may have completed -- "
                 + (
                     "re-run the same call once: it reads back the committed state."
                     if idempotent
@@ -3092,6 +3136,7 @@ def _hung_past_ceiling_envelope(
                     "ceiling_secs": ceiling,
                     "backstop_secs": backstop,
                     "attempts": list(attempts or []),
+                    **stuck,
                 }
             },
         },

@@ -30,6 +30,7 @@ from coordinator_core.git import git_index, git_state
 from coordinator_core.ops._path_guard import contained_path
 from coordinator_core.ops._workflow_contract import Severity, run_checks
 from coordinator_core.ops.dispatch_emit import admission
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import deliver_script
 from coordinator_core.ops.dispatch_emit.delivery_credit import rows_backed_before_base
 from coordinator_core.ops.dispatch_emit.emission_receipt import (
     _load_review_inputs,
@@ -373,6 +374,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
         error_count = sum(1 for f in findings if f.severity is Severity.ERROR)
         warn_count = sum(1 for f in findings if f.severity is Severity.WARN)
 
+        script = deliver_script(script)
         data = script.encode("utf-8")
         if not force:
             _refuse_foreign_emission(guarded_path, data, session_id)

@@ -1,6 +1,6 @@
 """dispatch.run_rag_use: the rag_use receipt of one run, built on the stage gate's run resolution and verdict rule.
 
-A Codex caller absent from the Claude projects root is read from its fire record. An unreadable transcript is `gate_evaluated: false`.
+A pinned Claude headless fire is read from its own worker transcripts. An unreadable transcript is `gate_evaluated: false`.
 """
 
 from __future__ import annotations
@@ -72,12 +72,13 @@ def test_receipt_counts_rag_and_grep_per_agent_and_matches_the_gate(env):
     assert receipt["totals"] == {"rag_calls": 1, "grep_calls": 4}
     verdicts = {a["agent_id"]: a["verdict"] for a in receipt["agents"]}
     assert verdicts == {"a1": "pass", "a2": "fail", "a3": "exempt"}
-    assert out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_UNUSED
-    # receipt and gate name the same agents
+    assert "halted_by" not in out
+    # receipt and gate flag the same agents and neither halts
     g = gate._handler({"repo_root": str(env.tmp / "repo"), "run_id": RUN_ID, "session_id": SESSION,
                        "plugin_root": str(env.tmp / "plugin")})
-    assert [a["agent_id"] for a in g["halted_by"]["agents"]] == ["a2"]
-    assert [a["agent_id"] for a in out["halted_by"]["agents"]] == ["a2"]
+    assert "halted_by" not in g and g["verdict"] == "rag_not_used"
+    assert [a["agent_id"] for a in g["per_worker"] if a["rag_calls"] == 0 and a["agent_id"] == "a2"] == ["a2"]
+    assert [a["agent_id"] for a in out["rag_use"]["agents"] if a["verdict"] == "fail"] == ["a2"]
 
 
 def test_all_gated_agents_used_rag_has_no_halt(env):
@@ -117,7 +118,8 @@ def test_headless_receipt_keeps_unknown_workers_out_of_measured_totals(env, monk
     out = env(session_id="no-claude-session")
     assert out["rag_use"]["totals"]["rag_calls"] == 1
     assert [r["agent_id"] for r in out["rag_use"]["agents"]] == ["searched", "silent"]
-    assert [r["agent_id"] for r in out["halted_by"]["agents"]] == ["silent"]
+    assert "halted_by" not in out
+    assert [r["agent_id"] for r in out["rag_use"]["agents"] if r["verdict"] == "fail"] == ["silent"]
     assert out["headless_evidence"]["unknown_workers"][0]["reason"] == "incomplete transcript"
 
     unknown = env(session_id="no-claude-session", labels=["unknown"])
@@ -160,7 +162,7 @@ def test_pre_sizing_terminal_status_is_reported_apart_and_unchanged(env, monkeyp
         "fire_id": FIRE, "state": "exited", "exit_code": 1, "outcome": "failed",
         "outcome_basis": "headless executor error", "error": "RuntimeError: refused before sizing",
         "status_checked_at": 1.5, "pre_sizing": True, "source": "fire_record"}
-    assert "halted_by" in out and "terminal_status" not in out["halted_by"]
+    assert "halted_by" not in out
     assert "terminal_status" not in out["rag_use"] and "terminal_status" not in out["headless_evidence"]
     assert path.read_bytes() == before
 
@@ -202,12 +204,14 @@ def _report(env, agent_id, text):
             "content": [{"type": "text", "text": text}]}}) + "\n")
 
 
-def test_ue_repo_with_no_ue_call_halts_retrieval_missing(env, monkeypatch):
+def test_ue_repo_with_no_ue_call_flags_retrieval_missing_and_never_halts(env, monkeypatch):
     _ue(env, monkeypatch)
     env.add("a1", "scout-A", ["mcp__project-rag__project_symbol"])
-    hb = env()["halted_by"]
-    assert hb["halted"] == hb["cause"] == rag_use.HALT_UE_RETRIEVAL_MISSING
-    assert [a["agent_id"] for a in hb["agents"]] == ["a1"]
+    out = env()
+    assert "halted_by" not in out
+    flag = out["ue_retrieval"]["flag"]
+    assert flag["flag"] == rag_use.HALT_UE_RETRIEVAL_MISSING
+    assert [a["agent_id"] for a in flag["agents"]] == ["a1"]
 
 
 def test_ue_call_passes_and_non_ue_repo_never_gets_the_ue_verdict(env, monkeypatch):
@@ -296,10 +300,10 @@ def test_metrics_retrieval_row_passes_and_breakdown_is_by_phase_and_agent(env, m
     _ue(env, monkeypatch)
     env.add("a1", "scout-A", ["mcp__project-rag__project_symbol"], agent_type="coordinator:sizing-scout")
     env.add("a2", "plan", ["mcp__project-rag__project_engine_symbol_source"], agent_type="coordinator:plan-author")
-    assert env()["halted_by"]["agents"][0]["agent_id"] == "a1"
+    assert env()["ue_retrieval"]["flag"]["agents"][0]["agent_id"] == "a1"
     _metrics(env, _mrow("a1", "retrieval"), _mrow("a1", "deny"), _mrow("zz", "retrieval", run_id="other"))
     out = env()
-    assert "halted_by" not in out
+    assert "halted_by" not in out and "flag" not in out["ue_retrieval"]
     bp = out["ue_retrieval"]["by_phase"]
     assert bp["sizing"]["retrievals"] == 1 and bp["sizing"]["metrics_rows"] == 2
     assert bp["planning"]["agents"][0]["agent_id"] == "a2" and bp["planning"]["retrievals"] == 1
@@ -310,8 +314,7 @@ def test_null_agent_type_is_unmapped_never_a_pass(env, monkeypatch):
     env.add("a1", "scout-A", ["Grep"], agent_type="")
     _metrics(env, _mrow("a1", "deny", agent_type=None))
     out = env()
-    assert out["halted_by"]["halted"] == rag_use.HALT_UE_RETRIEVAL_MISSING
-    assert list(out["halted_by"]["by_phase"]) == ["unmapped"]
+    assert "halted_by" not in out and out["ue_retrieval"]["flag"]["flag"] == rag_use.HALT_UE_RETRIEVAL_MISSING
     assert out["ue_retrieval"]["by_phase"]["unmapped"]["agents"][0]["retrievals"] == 0
 
 
@@ -330,6 +333,7 @@ def test_ue_halted_by_validates_against_the_vendored_wake_digest_schema(env, mon
 
     _ue(env, monkeypatch)
     env.add("a1", "rev", ["Grep"], agent_type="coordinator:plan-reviewer")
+    _friction(env, {"kind": "retrieval_check_failed", "agent_id": "a1"})
     hb = env()["halted_by"]
     assert "by_phase" in hb
     sub = wake_digest.load_doe_schema()["properties"]["halted_by"]
@@ -399,7 +403,109 @@ def test_broker_pinned_fire_judges_its_own_counts_not_the_legacy_directory(env, 
     out = env(headless_fire_id=FIRE)
 
     assert out["rag_use"]["totals"]["rag_calls"] == 2
-    assert [r["agent_id"] for r in out["halted_by"]["agents"]] == ["f2"]
+    assert "halted_by" not in out
+    assert [r["agent_id"] for r in out["rag_use"]["agents"] if r["verdict"] == "fail"] == ["f2"]
+
+
+def _claude_fire_on_disk(env, events):
+    """A Claude-backend headless fire with one worker transcript, written where the engine puts it."""
+    registry = env.tmp / "repo" / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+    directory = registry / "headless" / FIRE
+    (directory / "agents" / "1").mkdir(parents=True)
+    journal = [
+        {"type": "agent", "id": "1", "options": {"label": "scout-A", "phase": "p", "agentType": "coordinator:scout"}},
+        {"type": "event", "event": "agent-start", "label": "scout-A", "phase": "p"},
+        {"type": "event", "event": "agent-complete", "label": "scout-A", "phase": "p"},
+    ]
+    (directory / "journal.jsonl").write_text("".join(json.dumps(e) + "\n" for e in journal), encoding="utf-8")
+    (directory / "agents" / "1" / "stdout.jsonl").write_text(
+        "".join(json.dumps(e) + "\n" for e in events), encoding="utf-8")
+    (registry / f"{FIRE}.json").write_text(json.dumps({
+        "fire_id": FIRE, "run_id": RUN_ID, "backend": "claude", "artifact_dir": str(directory),
+        "state": "exited", "result": {"sizing": {"rows": 1}}}), encoding="utf-8")
+
+
+def test_pinned_claude_fire_is_read_from_its_own_transcript_whatever_the_requester(env, monkeypatch):
+    sid = "01a26f10-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+    home = env.tmp / "codex-home"
+    day = home / "sessions" / "2026" / "12" / "13"
+    day.mkdir(parents=True)
+    (day / f"rollout-2026-12-13T10-00-00-{sid}.jsonl").write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    env.add("legacy1", "scout-L", ["mcp__project-rag__project_symbol"] * 5)
+    call = {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "t1", "name": "mcp__project-rag__project_symbol", "input": {"name": "x"}}]}}
+    done = {"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}
+    _claude_fire_on_disk(env, [call, done, {"type": "result", "result": "Report"}])
+
+    policy_sessions = []
+    load_gated_roles = rag_use.load_gated_roles
+
+    def record_policy_session(plugin_root, session_id):
+        policy_sessions.append(session_id)
+        return load_gated_roles(plugin_root, session_id)
+
+    monkeypatch.setattr(rag_use, "load_gated_roles", record_policy_session)
+    out = env(session_id=sid, headless_fire_id=FIRE)
+
+    assert "error" not in out and out["headless_evidence"]["fire_id"] == FIRE
+    assert out["headless_evidence"]["backend"] == "claude"
+    assert [r["label"] for r in out["rag_use"]["agents"]] == ["scout-A"]
+    assert out["rag_use"]["totals"]["rag_calls"] == 1
+    assert "caller_store" not in out and "legacy1" not in json.dumps(out)
+    assert policy_sessions == [None]
+
+
+def test_pinned_claude_fire_with_an_unparseable_worker_is_unavailable_never_the_requesters(env, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(env.tmp / "empty-codex"))
+    env.add("legacy1", "scout-L", ["mcp__project-rag__project_symbol"] * 5)
+    _claude_fire_on_disk(env, [{"type": "result", "result": "no tool records"}])
+
+    out = env(session_id="other-requester", headless_fire_id=FIRE)
+
+    assert out["error"] == "transcript_unreadable" and out["headless_fire_id"] == FIRE
+    assert "rag_use" not in out and "legacy1" not in json.dumps(out)
+
+
+def _native_fire_record(env, **over):
+    registry = env.tmp / "repo" / ".coordinator-local" / "coordinator-sessions" / "workflow-fires"
+    registry.mkdir(parents=True, exist_ok=True)
+    (registry / f"{FIRE}.json").write_text(json.dumps({
+        "fire_id": FIRE, "run_id": RUN_ID, "backend": "claude", "state": "exited", **over}), encoding="utf-8")
+
+
+def test_pinned_native_driver_fire_reads_the_driver_session_its_record_names(env):
+    env.add("a1", "scout-A", ["mcp__project-rag__project_symbol"])
+    _native_fire_record(env, driver_session_id=SESSION)
+
+    out = env(session_id="a-different-requester", headless_fire_id=FIRE)
+
+    assert "error" not in out and out["headless_evidence"]["fire_id"] == FIRE
+    assert out["headless_evidence"]["driver_session_id"] == SESSION
+    assert [a["agent_id"] for a in out["rag_use"]["agents"]] == ["a1"]
+    assert out["rag_use"]["totals"]["rag_calls"] == 1
+
+
+def test_pinned_native_fire_naming_no_driver_session_is_unavailable_never_the_requesters(env):
+    env.add("a1", "scout-A", ["mcp__project-rag__project_symbol"])
+    _native_fire_record(env)
+
+    out = env(session_id=SESSION, headless_fire_id=FIRE)
+
+    assert out["error"] == "transcript_unreadable" and out["headless_fire_id"] == FIRE
+    assert "rag_use" not in out
+
+
+def test_pinned_native_fire_with_missing_driver_workflow_names_that_session(env):
+    env.add("a1", "scout-A", ["mcp__project-rag__project_symbol"])
+    _native_fire_record(env, driver_session_id="missing-driver")
+
+    out = env(session_id=SESSION, headless_fire_id=FIRE)
+
+    assert out["error"] == "transcript_unreadable" and out["headless_fire_id"] == FIRE
+    assert "native Claude driver session 'missing-driver'" in out["reason"]
+    assert "rag_use" not in out
 
 
 def test_unpinned_call_still_reads_the_legacy_directory_first(env, monkeypatch):
@@ -595,12 +701,14 @@ _FINDINGS = [{"topic": "t", "tool": "project_symbol", "query": "q", "cite": "[ra
 _UE_TOOL = "mcp__project-rag__project_engine_symbol_source"
 
 
-def test_native_run_with_findings_but_no_matching_retrieval_halts_naming_ids_and_check(env, monkeypatch):
+def test_native_run_with_findings_but_no_matching_retrieval_flags_naming_ids_and_check(env, monkeypatch):
     _ue(env, monkeypatch)
     env.add("a1", "scout-A", [_UE_TOOL])
     _found(env, _FINDINGS)
-    hb = env()["halted_by"]
-    assert hb["cause"] == rag_use.HALT_UE_RETRIEVAL_MISSING
+    out = env()
+    assert "halted_by" not in out
+    hb = out["ue_retrieval"]["flag"]
+    assert hb["flag"] == rag_use.HALT_UE_RETRIEVAL_MISSING
     assert hb["missing_finding_ids"] == ["holodeck#0"]
     assert hb["expected"][0]["tool"] == "project_symbol" and hb["observed"] == []
     assert f'"run_id":"{RUN_ID}"' in hb["check_command"] and hb["check_command"].startswith("coordinator-invoke dispatch.run_rag_use ")
@@ -626,10 +734,11 @@ def test_headless_rows_judge_findings_by_tool_names_and_final_text(env, monkeypa
     _found(env, _FINDINGS)
     base = {"agent_id": "h1", "label": "h1", "agent_type": "coordinator:scout", "rag_calls": 1, "ue_calls": 1}
     _headless(monkeypatch, [{**base, "tool_names": ["project_engine_symbol_source"]}])
-    hb = env(session_id="", headless_fire_id=None)["halted_by"]
-    assert hb["missing_finding_ids"] == ["holodeck#0"]
+    out = env(session_id="", headless_fire_id=None)
+    assert "halted_by" not in out
+    assert out["ue_retrieval"]["flag"]["missing_finding_ids"] == ["holodeck#0"]
     _headless(monkeypatch, [{**base, "tool_names": ["project_symbol"]}])
-    assert "halted_by" not in env(session_id="")
+    assert "flag" not in env(session_id="")["ue_retrieval"]
     _headless(monkeypatch, [{**base, "final_text": "done [rag: project_symbol FooBar]"}])
     assert "halted_by" not in env(session_id="")
 
@@ -646,23 +755,7 @@ def test_absent_or_empty_findings_keep_the_ue_calls_rule_and_a_malformed_file_sa
     assert "halted_by" not in reply and "findings_unreadable" in reply["ue_retrieval"]
 
 
-def test_codex_caller_absent_from_the_claude_projects_gets_its_receipt_from_the_fire(env, monkeypatch):
-    sid = "01a262fb-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
-    home = env.tmp / "codex-home"
-    day = home / "sessions" / "2026" / "12" / "11"
-    day.mkdir(parents=True)
-    (day / f"rollout-2026-12-11T10-00-00-{sid}.jsonl").write_text("{}\n", encoding="utf-8")
-    monkeypatch.setenv("CODEX_HOME", str(home))
-    _headless(monkeypatch, [{"agent_id": "w", "label": "w", "agent_type": "coordinator:scout", "rag_calls": 2}])
-
-    out = env(session_id=sid)
-
-    assert "error" not in out and out["caller_store"] == "codex" and "gate_evaluated" not in out
-    assert out["rag_use"]["totals"]["rag_calls"] == 2
-
-
 def test_an_unreadable_run_is_marked_gate_not_evaluated(env, monkeypatch):
-    monkeypatch.setenv("CODEX_HOME", str(env.tmp / "empty-codex"))
     from coordinator_core.ops.dispatch_emit import headless_transcript
 
     _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
@@ -671,4 +764,3 @@ def test_an_unreadable_run_is_marked_gate_not_evaluated(env, monkeypatch):
 
     assert out["error"] == "transcript_unreadable"
     assert out["gate_evaluated"] is False
-    assert "Codex session store" in out["reason"]

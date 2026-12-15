@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 import sys
 import threading
 from pathlib import Path
@@ -117,6 +115,29 @@ def test_a_run_with_no_sizing_anywhere_halts_with_no_refire(tmp_path):
     assert failed_fire_halt.halt_failed_fire(tmp_path, [RUN], "boom") == [RUN]
     marker = halted_run.read_strict(rd)
     assert marker["sizing_rel"] is None and "next_action" not in marker
+
+
+def test_a_run_with_only_a_submission_sizing_halts_with_that_sizing(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    monkeypatch.setattr(failed_fire_halt, "_commit", lambda *_a, **_k: {"committed": False})
+    sizing = "state/sizings/2026-12/2026-12-12-06bc0f-1-warm-guard-pool-saturated.yaml"
+    rd = record_dir(tmp_path, RUN)
+    rd.mkdir(parents=True)
+    (rd / "submission.json").write_text(json.dumps({"run_id": RUN, "sizing_rel": sizing}), encoding="utf-8")
+    assert failed_fire_halt.halt_failed_fire(tmp_path, [RUN], "boom") == [RUN]
+    marker = halted_run.read_strict(rd)
+    assert marker["sizing_rel"] == sizing and marker["next_action"]["resume"]["sizing"] == sizing
+
+
+def test_a_submission_without_a_string_sizing_still_halts_unsized(tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    rd = record_dir(tmp_path, RUN)
+    rd.mkdir(parents=True)
+    (rd / "submission.json").write_text(json.dumps({"run_id": RUN, "sizing_rel": None}), encoding="utf-8")
+    assert failed_fire_halt.halt_failed_fire(tmp_path, [RUN], "boom") == [RUN]
+    assert halted_run.read_strict(rd)["sizing_rel"] is None
 
 
 def test_emit_run_hint_never_raises_on_a_malformed_params_shape(tmp_path):
@@ -268,45 +289,6 @@ def test_an_emit_that_mints_its_own_run_holds_the_record_until_dispatch_emit_exi
     assert seen == [True, True] and not minted_run.emit_live(root, RUN)
 
 
-def _run_wrapper(tmp_path: Path, replies: list) -> dict:
-    """Render the deferred wrapper, run it in node with the emit replies queued and a virtual clock, return {result, calls, waited_ms}."""
-    from coordinator_core.ops.dispatch_emit import deferred_emit_script as des
-
-    node = shutil.which("node")
-    if node is None:
-        pytest.skip("node not available")
-    script = des.write_deferred_script(tmp_path, {"ask_brief": "x", "preminted_run_id": RUN})
-    body = "\n".join(ln for ln in script.read_text(encoding="utf-8").splitlines() if not ln.startswith("export const meta"))
-    code = (
-        f"const REPLIES = {json.dumps(replies)};\n"
-        "const calls = []; let waited = 0;\n"
-        "const setTimeout = (fn, ms) => { waited += ms; fn(); };\n"
-        "const workflow = async () => ({ started: true });\n"
-        "const engineOp = async () => { const r = REPLIES[Math.min(calls.length, REPLIES.length - 1)]; calls.push('emit'); return r; };\n"
-        f"(async () => {{\n{body}\n}})().then((r) => console.log(JSON.stringify({{ result: r, calls, waited }})));\n"
-    )
-    out = subprocess.run([node, "--input-type=commonjs", "-e", code], capture_output=True, text=True, timeout=30,
-                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    assert out.returncode == 0, out.stderr
-    return json.loads(out.stdout)
-
-
-def test_the_wrapper_re_asks_on_emit_pending_past_five_seconds_and_proceeds(tmp_path):
-    pending = {"run_id": RUN, "path": "", "status": "emit_pending", "retry_after": 2}
-    landed = {"path": f"scratch/warp/{RUN}.workflow.mjs", "run_id": RUN, "fire_args": {}}
-    out = _run_wrapper(tmp_path, [pending, pending, pending, landed])
-    assert out["calls"].count("emit") == 4
-    assert out["waited"] > 5000
-    assert "halted_by" not in out["result"] and out["result"].get("status") != "emit_refused"
-
-
-def test_the_wrapper_halts_minted_not_started_when_the_emit_stays_pending_past_its_total_wait(tmp_path):
-    pending = {"run_id": RUN, "path": "", "status": "emit_pending", "retry_after": 2}
-    out = _run_wrapper(tmp_path, [pending])
-    assert out["result"]["status"] == "minted_not_started" and out["result"]["run_id"] == RUN
-    assert 120000 <= out["waited"] < 130000 and out["calls"].count("emit") > 3
-
-
 def _driver_log(tmp_path: Path, result: str) -> dict:
     log = tmp_path / "driver.log"
     log.write_text(json.dumps({"type": "result", "subtype": "success", "result": result}) + "\n", encoding="utf-8")
@@ -342,3 +324,386 @@ def test_driver_cause_never_reads_plain_prose_halted_by_as_a_cause(tmp_path):
 
     assert failed_fire_halt.driver_cause(_driver_log(tmp_path, "The run was halted by the operator."))[0] is None
     assert failed_fire_halt.driver_cause(_driver_log(tmp_path, "halted_by `refusal`"))[0] == "refusal"
+
+
+@pytest.fixture
+def _fire_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.workflow_fire import fire
+
+    monkeypatch.setattr(fire, "_registry_dir", lambda cwd=None: tmp_path / "fires")
+
+
+def _unstaged_record(root, **extra):
+    return {"fire_id": "fire-1", "state": "exited", "outcome": "not_landed", "exit_code": 0,
+            "outcome_basis": f"the driver exited cleanly but run {RUN} has no readable run-stage: it never staged",
+            "driver_session_id": "drv-1", "caller_session_id": "sess-firer", "run_id": RUN,
+            "repo_root": str(root), **extra}
+
+
+def test_clean_exit_before_run_stage_halts_driver_exited_unstaged_with_receipt_and_firing_owner(_fire_registry, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halt_refire
+
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "engine-host-session")
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "engine-host-session")
+    rd = record_dir(tmp_path, RUN)
+    rd.mkdir(parents=True)
+    (rd / "fire-intake.json").write_text(json.dumps({
+        "run_id": RUN, "fire_id": "fire-1", "sizing_rel": "state/sizings/2026-12/x.yaml",
+        "caller_session_id": "sess-firer", "caller_host": "claim-box"}), encoding="utf-8")
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, caller_session_id=None))
+    assert stamp["runs"] == [RUN], stamp
+    assert stamp["halted"] == "driver_exited_unstaged"
+    marker = halted_run.read_strict(rd)
+    assert marker["halted"] == "driver_exited_unstaged" and marker["stage_reached"] == "none"
+    assert marker["exit_receipt"] == {"fire_id": "fire-1", "exit_code": 0, "driver_session_id": "drv-1",
+                                      "outcome_basis": _unstaged_record(tmp_path)["outcome_basis"]}
+    assert marker["fire_id"] == "fire-1" and marker["sizing_rel"] == "state/sizings/2026-12/x.yaml"
+    assert marker["owner_session"] == "sess-firer" and marker["owner_host"] == "claim-box"
+    assert "sizing_rel_absent_reason" not in marker and "fire_id_absent_reason" not in marker
+    assert halt_refire.is_refire_next_action(marker["next_action"])
+    assert marker["next_action"]["resume"]["sizing"] == "state/sizings/2026-12/x.yaml"
+
+
+def test_unstaged_halt_without_sizing_caller_or_fire_id_names_each_absence_and_abandons(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halt_refire, op
+
+    record = {**_unstaged_record(tmp_path), "fire_id": None, "caller_session_id": None}
+    stamp = failed_fire_halt.halt_unlanded_fire(record)
+    rd = record_dir(tmp_path, RUN)
+    assert stamp["runs"] == [RUN], "a run with no record dir still gets the halt: the dir is created"
+    marker = halted_run.read_strict(rd)
+    assert marker["halted"] == "driver_exited_unstaged" and marker["sizing_rel"] is None
+    assert "fire-intake.json" in marker["sizing_rel_absent_reason"]
+    assert marker["fire_id_absent_reason"] and marker["owner_absent_reason"]
+    assert "owner_session" not in marker and "fire_id" not in marker
+    action = marker["next_action"]
+    assert halt_refire.is_exit_next_action(action) and action["route"] == "abandon"
+    assert json.loads(action["call"].split("'")[1]) == {"abandon_run": RUN}
+    reply = op._abandon_run({"abandon_run": RUN}, tmp_path)
+    assert reply["abandoned"] is True
+    assert halted_run.read_strict(rd)["status"] == "closed"
+
+
+def test_abandon_leaves_a_run_halted_for_another_cause_untouched(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import op
+
+    rd = record_dir(tmp_path, RUN)
+    halted_run.write_halt_marker(rd, halted="ledger-check", sizing_rel=None)
+    assert op._abandon_run({"abandon_run": RUN}, tmp_path)["abandoned"] is False
+    assert halted_run.read_strict(rd)["status"] == "halted"
+
+
+def test_failed_fire_and_a_staged_run_still_halt_run_failed(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    rd = record_dir(tmp_path, RUN)
+    rd.mkdir(parents=True)
+    failed = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, outcome="failed"))
+    assert failed["halted"] == "run_failed"
+    assert "owner_session" not in halted_run.read_strict(rd)
+    rd2 = record_dir(tmp_path, RUN + "-b")
+    rd2.mkdir(parents=True)
+    (rd2 / "run-stage.json").write_text(json.dumps({"stage": "minted"}), encoding="utf-8")
+    staged = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=RUN + "-b"))
+    assert staged["halted"] == "run_failed"
+
+
+def test_a_driver_named_cause_wins_over_the_unstaged_cause_and_creates_no_dir(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    log = _driver_log(tmp_path, json.dumps({"halted_by": "refusal", "reason": "no ready plan"}))
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, log_path=log["log_path"]))
+    assert stamp.get("skipped") == "no record dir" and not record_dir(tmp_path, RUN).exists()
+
+
+def test_unstaged_halt_is_startable_and_its_fields_survive_the_commit_rewrite(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halted_record_commit, minted_run
+
+    rd = record_dir(tmp_path, RUN)
+    failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path))
+    assert minted_run._failed_before_staging(rd)
+    carry = halted_record_commit._unstaged_carry(rd, "driver_exited_unstaged")
+    assert carry["fire_id"] == "fire-1" and carry["extra"]["owner_session"] == "sess-firer"
+    halted_run.write_halt_marker(rd, halted="driver_exited_unstaged", sizing_rel=None, **carry)
+    assert halted_run.read_strict(rd)["owner_session"] == "sess-firer"
+    assert halted_record_commit._unstaged_carry(rd, "run_failed") == {}
+
+
+SIZING = "state/sizings/2026-12/x.yaml"
+
+
+def _staged_run(root: Path, *, fire_id: object = "fire-1", stage: str = "staged") -> Path:
+    rd = record_dir(root, RUN)
+    rd.mkdir(parents=True, exist_ok=True)
+    body = {"stage": stage, "staged_at": "2026-12-13T00:00:00+00:00", "registration_generation": "gen-1"}
+    if fire_id:
+        body["fire_id"] = fire_id
+    (rd / "run-stage.json").write_text(json.dumps(body), encoding="utf-8")
+    (rd / "fire-intake.json").write_text(json.dumps({"run_id": RUN, "sizing_rel": SIZING}), encoding="utf-8")
+    return rd
+
+
+def _staged_record(root, **extra):
+    return _unstaged_record(root, **{"exit_code": None, "executor": "headless", **extra})
+
+
+@pytest.mark.parametrize("code", [None, 3])
+def test_bound_not_landed_fire_halts_staged_with_a_typed_action_and_stage_evidence(_fire_registry, tmp_path, code):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halt_refire
+
+    rd = _staged_run(tmp_path)
+    stamp = failed_fire_halt.halt_unlanded_fire(_staged_record(tmp_path, exit_code=code))
+    assert stamp["runs"] == [RUN] and stamp["halted"] == "driver_exited_staged_not_landed", stamp
+    marker = halted_run.read_strict(rd)
+    assert marker["halted"] == "driver_exited_staged_not_landed" and marker["stage_reached"] == "staged"
+    assert marker["bound_fire_id"] == "fire-1" and marker["fire_id"] == "fire-1"
+    assert marker["staged_at"] == "2026-12-13T00:00:00+00:00" and marker["registration_generation"] == "gen-1"
+    assert marker["exit_receipt"]["exit_code"] == code and marker["exit_receipt"]["fire_id"] == "fire-1"
+    assert halt_refire.is_refire_next_action(marker["next_action"])
+    assert marker["next_action"]["resume"]["sizing"] == SIZING
+    assert json.loads((rd / "run-stage.json").read_text(encoding="utf-8"))["stage"] == "staged"
+
+
+def test_staged_halt_without_a_sizing_carries_the_abandon_action(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halt_refire
+
+    rd = _staged_run(tmp_path)
+    (rd / "fire-intake.json").unlink()
+    failed_fire_halt.halt_unlanded_fire(_staged_record(tmp_path))
+    marker = halted_run.read_strict(rd)
+    assert halt_refire.is_exit_next_action(marker["next_action"]) and marker["sizing_rel_absent_reason"]
+
+
+def test_a_second_staged_halt_writes_nothing(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    rd = _staged_run(tmp_path)
+    failed_fire_halt.halt_unlanded_fire(_staged_record(tmp_path))
+    before = (rd / "halted.json").read_bytes()
+    again = failed_fire_halt.halt_unlanded_fire(_staged_record(tmp_path))
+    assert again["runs"] == [] and "already halted" in again["skipped"]
+    assert (rd / "halted.json").read_bytes() == before
+
+
+def test_staged_refusal_names_each_reason_and_halts_nothing(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt as ffh
+    from coordinator_core.ops.workflow_fire import fire
+
+    rd = _staged_run(tmp_path)
+    ok = _staged_record(tmp_path)
+    assert ffh.staged_not_landed_refusal(tmp_path, RUN, ok) is None
+    assert "not exited" in ffh.staged_not_landed_refusal(tmp_path, RUN, {**ok, "state": "running"})
+    assert "not_landed" in ffh.staged_not_landed_refusal(tmp_path, RUN, {**ok, "outcome": "clean"})
+    assert "exit code 0" in ffh.staged_not_landed_refusal(tmp_path, RUN, {**ok, "exit_code": 0})
+    assert "bound to fire fire-1" in ffh.staged_not_landed_refusal(tmp_path, RUN, {**ok, "fire_id": "fire-2"})
+    fire._registry_dir(str(tmp_path)).mkdir(parents=True, exist_ok=True)
+    (fire._registry_dir(str(tmp_path)) / "fire-9.json").write_text(
+        json.dumps({"fire_id": "fire-9", "run_id": RUN, "state": "running"}), encoding="utf-8")
+    assert "newer fire fire-9" in ffh.staged_not_landed_refusal(tmp_path, RUN, ok)
+    for name in list(fire._registry_dir(str(tmp_path)).iterdir()):
+        name.unlink()
+    for refused in (_staged_record(tmp_path, exit_code=0), {**ok, "state": "running"}, {**ok, "fire_id": "fire-2"}):
+        stamp = ffh.halt_unlanded_fire(refused)
+        assert stamp["runs"] == [] and stamp["skipped"], stamp
+        assert not (rd / "halted.json").exists()
+
+
+def test_staged_refusal_refuses_an_unbound_minted_or_landed_run(_fire_registry, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt as ffh
+
+    rd = _staged_run(tmp_path, fire_id=None)
+    assert "binds no fire" in ffh.staged_not_landed_refusal(tmp_path, RUN, _staged_record(tmp_path))
+    _staged_run(tmp_path, stage="minted")
+    assert "not staged" in ffh.staged_not_landed_refusal(tmp_path, RUN, _staged_record(tmp_path))
+    _staged_run(tmp_path)
+    monkeypatch.setattr(ffh, "_run_has_landed_products", lambda *_a: True)
+    assert ffh.staged_not_landed_refusal(tmp_path, RUN, _staged_record(tmp_path)) == "run landed"
+    assert ffh.halt_unlanded_fire(_staged_record(tmp_path))["runs"] == []
+    assert not (rd / "halted.json").exists()
+
+
+def test_staged_halt_runs_with_a_just_settled_live_run_stage(_fire_registry, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+    from coordinator_core.warm import live_runs
+
+    rd = _staged_run(tmp_path)
+    monkeypatch.setattr(live_runs, "run_stage_live", lambda *_a, **_k: True)
+    assert failed_fire_halt.halt_unlanded_fire(_staged_record(tmp_path))["runs"] == [RUN]
+    assert halted_run.read_strict(rd)["halted"] == "driver_exited_staged_not_landed"
+
+
+def test_staged_halt_fields_survive_the_commit_rewrite(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halted_record_commit
+
+    rd = _staged_run(tmp_path)
+    failed_fire_halt.halt_unlanded_fire(_staged_record(tmp_path))
+    carry = halted_record_commit._unstaged_carry(rd, "driver_exited_staged_not_landed")
+    assert carry["fire_id"] == "fire-1" and carry["extra"]["bound_fire_id"] == "fire-1"
+    halted_run.write_halt_marker(rd, halted="driver_exited_staged_not_landed", sizing_rel=None, **carry)
+    assert halted_run.read_strict(rd)["staged_at"] == "2026-12-13T00:00:00+00:00"
+
+
+RESEARCH_RUN = "pipeline-research-20261213T010517-40c2b9"
+RESEARCH_SIZING = "state/sizings/x.yaml"
+
+
+def _research_run(root: Path, *, finished: bool) -> Path:
+    scratch = root / "scratch" / "warp"
+    (scratch / RESEARCH_RUN).mkdir(parents=True)
+    (scratch / f"{RESEARCH_RUN}.workflow.mjs").write_text("// script\n", encoding="utf-8")
+    (scratch / f"{RESEARCH_RUN}.workflow.mjs.emitted.json").write_text("{}", encoding="utf-8")
+    (scratch / RESEARCH_RUN / "submission.json").write_text(
+        json.dumps({"run_id": RESEARCH_RUN, "sizing_rel": RESEARCH_SIZING}), encoding="utf-8")
+    (scratch / RESEARCH_RUN / "synthesis.md").write_text("synthesis\n", encoding="utf-8")
+    if finished:
+        (scratch / RESEARCH_RUN / "finished.md").write_text("done\n", encoding="utf-8")
+        (scratch / RESEARCH_RUN / "ledger-gate.json").write_text('{"ok": true}', encoding="utf-8")
+    return scratch / RESEARCH_RUN
+
+
+def test_a_finished_research_run_is_skipped_never_halted_run_failed(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    rd = _research_run(tmp_path, finished=True)
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=RESEARCH_RUN))
+    assert stamp.get("skipped") == "research finished" and stamp["runs"] == []
+    assert not (rd / "halted.json").exists()
+    assert not (record_dir(tmp_path, RESEARCH_RUN) / "halted.json").exists()
+    assert not (tmp_path / "state" / "warp" / RESEARCH_RUN).exists()
+    record_dir(tmp_path, RESEARCH_RUN).mkdir(parents=True)
+    assert failed_fire_halt._skip_reason(tmp_path, RESEARCH_RUN) == "research finished"
+
+
+def test_a_research_run_whose_ledger_gate_is_not_ok_still_halts_with_the_submission_sizing(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    rd = _research_run(tmp_path, finished=True)
+    (rd / "ledger-gate.json").write_text('{"ok": false}', encoding="utf-8")
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=RESEARCH_RUN))
+    assert stamp["runs"] == [RESEARCH_RUN], stamp
+    assert halted_run.read_strict(record_dir(tmp_path, RESEARCH_RUN))["sizing_rel"] == RESEARCH_SIZING
+
+
+def test_an_unfinished_research_run_halts_with_sizing_from_submission_json(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    _research_run(tmp_path, finished=False)
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=RESEARCH_RUN))
+    assert stamp["runs"] == [RESEARCH_RUN], stamp
+    marker = halted_run.read_strict(record_dir(tmp_path, RESEARCH_RUN))
+    assert marker["sizing_rel"] == RESEARCH_SIZING and "sizing_rel_absent_reason" not in marker
+
+
+def _verdict_only_research_run(root: Path, *, gate: str | None = None) -> Path:
+    rd = _research_run(root, finished=True)
+    (rd / "ledger-gate.json").unlink()
+    (rd / "verdict.md").write_text("verdict\n", encoding="utf-8")
+    if gate is not None:
+        (rd / "ledger-gate.json").write_text(gate, encoding="utf-8")
+    return rd
+
+
+def test_a_finished_research_run_with_a_verdict_and_no_ledger_gate_is_skipped_never_halted(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    rd = _verdict_only_research_run(tmp_path)
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=RESEARCH_RUN))
+    assert stamp.get("skipped") == "research finished" and stamp["runs"] == []
+    assert not (rd / "halted.json").exists()
+    assert not (record_dir(tmp_path, RESEARCH_RUN) / "halted.json").exists()
+
+
+def test_a_finished_run_with_no_verdict_and_no_gate_or_a_failing_gate_still_halts(_fire_registry, tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    rd = _verdict_only_research_run(tmp_path)
+    (rd / "ledger-gate.json").write_text('{"ok": false}', encoding="utf-8")
+    assert not failed_fire_halt.run_delivered(tmp_path, RESEARCH_RUN)
+    (rd / "finished.md").unlink()
+    (rd / "ledger-gate.json").unlink()
+    assert not failed_fire_halt.run_delivered(tmp_path, RESEARCH_RUN)
+
+
+def test_a_verdict_only_finished_run_is_not_never_staged_for_the_fire_classifier(tmp_path):
+    from coordinator_core.ops.workflow_fire import fire
+
+    _verdict_only_research_run(tmp_path)
+    assert fire._not_landed_basis({"run_id": RESEARCH_RUN, "repo_root": str(tmp_path)}) is None
+
+
+_WITNESS_RUNS = [
+    ("pipeline-research-20261213T024713-2bbeaf", ("finished.md", "verdict.md")),
+    ("pipeline-research-20261213T030122-ce618a", ("research.md", "empirical.md", "finished.md")),
+    ("pipeline-research-20261213T011249-ce618a", ("research.md", "empirical.md", "finished.md")),
+    ("pipeline-research-20261213T010624-ce6ea8", ("verdict.md", "finished.md")),
+    ("pipeline-research-20261213T030017-ce6ea8", ("verdict.md", "finished.md")),
+]
+
+
+@pytest.mark.parametrize(("run_id", "files"), _WITNESS_RUNS)
+def test_a_witness_finished_research_run_is_never_halted_and_is_clean(_fire_registry, tmp_path, run_id, files):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+    from coordinator_core.ops.workflow_fire import fire
+
+    scratch = tmp_path / "scratch" / "warp"
+    (scratch / run_id).mkdir(parents=True)
+    (scratch / f"{run_id}.workflow.mjs").write_text("// script\n", encoding="utf-8")
+    (scratch / f"{run_id}.workflow.mjs.emitted.json").write_text("{}", encoding="utf-8")
+    (scratch / run_id / "submission.json").write_text(
+        json.dumps({"run_id": run_id, "sizing_rel": RESEARCH_SIZING}), encoding="utf-8")
+    for name in files:
+        (scratch / run_id / name).write_text("x\n", encoding="utf-8")
+
+    assert failed_fire_halt.run_delivered(tmp_path, run_id)
+    assert fire._not_landed_basis({"run_id": run_id, "repo_root": str(tmp_path)}) is None
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=run_id))
+    assert stamp.get("skipped") == "research finished" and stamp["runs"] == []
+    assert not (scratch / run_id / "halted.json").exists()
+    assert not (record_dir(tmp_path, run_id) / "halted.json").exists()
+
+
+def _halt_writer_stamp(root: Path, run_id: str) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage_at
+
+    rd = record_dir(root, run_id)
+    rd.mkdir(parents=True, exist_ok=True)
+    write_run_stage_at(rd, "halted", session_id="goalnet-daemon-session", now="2026-12-13T03:41:46Z")
+
+
+def test_a_halt_writer_stamp_over_a_never_staged_run_does_not_retarget_the_submitter(tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+
+    _halt_writer_stamp(tmp_path, RUN)
+    stage = json.loads((record_dir(tmp_path, RUN) / "run-stage.json").read_text(encoding="utf-8"))
+    assert stage["submitter_session_id"] == "goalnet-daemon-session"
+    assert failed_fire_halt.submitter_of(tmp_path, RUN) is None
+    (record_dir(tmp_path, RUN) / "fire-intake.json").write_text(
+        json.dumps({"run_id": RUN, "caller_session_id": "owner-session"}), encoding="utf-8")
+    assert failed_fire_halt.submitter_of(tmp_path, RUN) == "owner-session"
+
+
+def test_a_halt_writer_stamp_over_a_staged_run_keeps_its_first_submitter(tmp_path):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt
+    from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage_at
+
+    rd = record_dir(tmp_path, RUN)
+    rd.mkdir(parents=True)
+    write_run_stage_at(rd, "minted", session_id="owner-session", now="2026-12-13T02:00:00Z")
+    write_run_stage_at(rd, "halted", session_id="goalnet-daemon-session", now="2026-12-13T03:41:46Z")
+    assert failed_fire_halt.submitter_of(tmp_path, RUN) == "owner-session"
+
+
+def test_the_halt_notice_wakes_the_fire_owner_not_the_session_a_halt_writer_stamped(_fire_registry, tmp_path):
+    from coordinator_core.ask_spool import notice
+    from coordinator_core.ops.workflow_fire import fire, notify
+
+    _halt_writer_stamp(tmp_path, RUN)
+    (record_dir(tmp_path, RUN) / "fire-intake.json").write_text(
+        json.dumps({"run_id": RUN, "caller_session_id": "owner-session"}), encoding="utf-8")
+    path = tmp_path / "fire-record.json"
+    refreshed = {"fire_id": "fire-1", "repo_root": str(tmp_path), "run_id": RUN,
+                 "unlanded_halt": {"runs": [RUN], "halted": "run_failed", "reason": "boom"}}
+    fire._write_record(path, refreshed)
+    assert notify._halt_notice(path, refreshed).get("halt_notice_at")
+    assert Path(notice.notice_path(str(tmp_path), "owner-session")).is_file()
+    assert not Path(notice.notice_path(str(tmp_path), "goalnet-daemon-session")).exists()

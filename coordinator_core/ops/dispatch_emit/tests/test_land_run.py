@@ -611,15 +611,17 @@ def _upstream_land(repo, monkeypatch, *, local: int, remote: int, tracked: bool 
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_land_refuses_a_land_ref_behind_its_upstream_with_unique_commits_naming_the_counts(product_repo, monkeypatch) -> None:
+def test_land_flags_a_diverged_land_ref_in_the_reply_and_commits_on_the_local_tip(product_repo, monkeypatch) -> None:
     from coordinator_core.ops.dispatch_emit.tests import test_upstream_behind as ub
 
     out = _upstream_land(product_repo, monkeypatch, local=1, remote=2, clash=True)
 
-    assert out["committed"] is False and out["refused"] == "land-ref-behind-upstream", out
-    assert (out["ahead"], out["behind"]) == (1, 2)
-    assert "1 ahead of and 2 behind" in out["error"] and out["upstream"] in out["error"]
-    assert ub.git(product_repo, "log", "-1", "--format=%s") == "local-0"
+    assert out["committed"] is True and out["refused"] is None, out
+    flag = out["land_ref"]
+    assert flag["state"] == "diverged" and (flag["ahead"], flag["behind"]) == (1, 2)
+    assert "1 ahead of and 2 behind" in flag["verdict"] and flag["upstream"] in flag["verdict"]
+    assert flag["remedy"]
+    assert ub.git(product_repo, "log", "-1", "--format=%s", "HEAD~1") == "local-0"
 
 
 @pytest.mark.spawns_process

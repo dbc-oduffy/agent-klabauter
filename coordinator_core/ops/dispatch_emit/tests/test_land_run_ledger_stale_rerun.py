@@ -122,13 +122,43 @@ def test_warm_path_red_rerun_still_refuses(run, monkeypatch) -> None:
     assert probe.judge_calls == 1 and probe.rerun_calls == []
 
 
-def test_warm_path_rerun_still_running_refuses_naming_the_resend(run, monkeypatch) -> None:
+def test_warm_path_rerun_still_running_answers_the_typed_pending_field(run, monkeypatch) -> None:
     pending = {"green": False, "failing": [], "detail": "running", "pending": True}
     probe = Probe(monkeypatch, [_failing([STALE])], pending, warm=True)
     out = _gate(run)
     assert out["refused"] == "ledger-unmet" and STALE_TESTS_REASON in out["error"]
-    assert "still running" in out["error"] and "dispatch.land_run" in out["error"]
+    assert "still running" in out["error"] and "dispatch.land_run" not in out["error"]
+    field = out[ledger_stale_rerun.PENDING_REPLY_KEY]
+    assert field["run_id"] == RUN and field["retry_after_s"] > 0 and isinstance(field["writes"], list)
     assert probe.judge_calls == 1
+
+
+def test_a_red_or_cold_rerun_carries_no_pending_field(run, monkeypatch) -> None:
+    red = {"green": False, "failing": ["pkg/test_a.py::test_x"], "detail": "the rerun is not green"}
+    Probe(monkeypatch, [_failing([STALE])], red, warm=True)
+    assert ledger_stale_rerun.PENDING_REPLY_KEY not in _gate(run)
+
+
+def test_a_process_error_rerun_carries_stranded_green_and_a_red_one_does_not(run, monkeypatch) -> None:
+    errored = {
+        "green": False, "failing": [], "detail": "pytest process error", "process_error": True,
+        "zero_run_cause": "pytest-process-error",
+    }
+    Probe(monkeypatch, [_failing([STALE])], errored)
+    out = _gate(run)
+    assert out["refused"] == "ledger-unmet"
+    assert out["stranded_green"]["run_id"] == RUN and out["stranded_green"]["cause"] == "pytest-process-error"
+    assert isinstance(out["stranded_green"]["writes"], list)
+    assert out["stranded_green"]["exit_code"] is None and out["stranded_green"]["failing"] == []
+    detailed = {**errored, "exit_code": 4, "stderr_tail": "no module named zed", "failing": ["pytest"]}
+    Probe(monkeypatch, [_failing([STALE])], detailed)
+    out = _gate(run)
+    assert "exit 4; stderr: no module named zed" in out["error"]
+    assert out["stranded_green"]["exit_code"] == 4 and out["stranded_green"]["stderr_tail"] == "no module named zed"
+    assert out["stranded_green"]["failing"] == ["pytest"]
+    red = {"green": False, "failing": ["pkg/test_a.py::test_x"], "detail": "the rerun is not green"}
+    Probe(monkeypatch, [_failing([STALE])], red)
+    assert "stranded_green" not in _gate(run)
 
 
 def test_a_still_stale_rejudge_does_not_rerun_twice(run, monkeypatch) -> None:

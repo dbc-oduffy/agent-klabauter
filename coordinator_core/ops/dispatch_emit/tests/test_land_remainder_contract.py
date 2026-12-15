@@ -25,8 +25,32 @@ def test_op_scope_and_ops_init_register_the_name():
 
 def test_keys_and_refusal_codes_pinned():
     assert c.REQUEST_KEYS == {"run_id", "worktree_root"}
-    assert c.REPLY_KEYS == {"landed", "sha", "refused", "omitted", "closure_open", "retest"}
+    assert c.REPLY_KEYS == {
+        "landed", "sha", "refused", "omitted", "closure_open", "retest", "snapshot_id", "diverged", "reattributed",
+    }
     assert {
         "out-of-write-set", "retest-failed", "import-closure-open", "not-halted", "no-base-export",
-        "retest-pending",
+        "retest-pending", "snapshot-unknown", "worktree-diverges-from-frozen",
     } == c.REFUSAL_CODES
+    assert c.REFUSED_SNAPSHOT_UNKNOWN == "snapshot-unknown"
+    assert c.REFUSED_WORKTREE_DIVERGES == "worktree-diverges-from-frozen"
+
+
+def test_protocol_signatures_match_the_implementations():
+    import inspect
+
+    from coordinator_core.ops.dispatch_emit import land_remainder_snapshot as snap
+    from coordinator_core.ops.dispatch_emit import land_remainder_verify as verify
+
+    pairs = (
+        (c.FreezeSnapshot, snap.freeze), (c.LoadSnapshot, snap.load), (c.Diverged, snap.diverged),
+        (c.VerifyRemainder, verify.verify_remainder),
+    )
+    for proto, impl in pairs:
+        want = inspect.signature(proto.__call__).parameters
+        have = inspect.signature(impl).parameters
+        for name, param in want.items():
+            if name == "self":
+                continue
+            assert name in have, f"{impl.__name__} lacks {name}"
+            assert have[name].kind == param.kind, f"{impl.__name__}.{name} kind differs"

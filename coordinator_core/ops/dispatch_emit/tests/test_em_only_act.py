@@ -62,6 +62,24 @@ def test_grep_mention_in_span_is_not_a_run():
     assert forbidden_sole_act(_row("`rg build-plugin.ps1 docs`", writes=[])) is None
 
 
+def test_writes_empty_verification_row_is_em_performed():
+    raw = _row("Run `pytest x`", writes=[])
+    assert forbidden_sole_act(raw) is None
+    assert row_is_em_performed(raw) is True
+
+
+def test_verification_row_with_any_write_act_stays_agent():
+    assert row_is_em_performed(_row("Run `pytest x`", writes=["a.md"])) is False
+    assert row_is_em_performed(_row("Run `pytest x`", writes=[], writes_under=["src/"])) is False
+    assert row_is_em_performed(_row("Run `pytest x`", writes=[], appends=["log.md"])) is False
+
+
+def test_verification_row_without_writes_key_or_code_span_or_kind_stays_agent():
+    assert row_is_em_performed(_row("Run `pytest x`")) is False
+    assert row_is_em_performed(_row("Read the docs and report.", writes=[])) is False
+    assert row_is_em_performed(_row("Run `pytest x`", writes=[], change_kind="script-edit")) is False
+
+
 def test_declared_performer_em():
     assert row_is_em_performed({"performer": "em", "body": "nothing"}) is True
     assert row_is_em_performed({"performer": "em"}) is True

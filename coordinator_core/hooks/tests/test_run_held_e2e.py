@@ -55,7 +55,9 @@ def _assert_held(env: dict) -> None:
 
 def _held_lines(root: Path) -> list:
     stream = io.StringIO()
-    with mock.patch.object(watch, "poll_once", return_value=({}, [], {}, 0)):
+    with mock.patch.object(watch, "poll_once", return_value=({}, [], {}, 0)), mock.patch.object(
+        watch.read_pass, "box_wide_sessions", return_value=None
+    ):
         assert watch.tick_once(str(root), caller_session_id="w", group_em_session_id="c", stream=stream) == 0
     return [line for line in stream.getvalue().splitlines() if line.startswith("HELD")]
 

@@ -45,11 +45,15 @@ Wire params -- workflow.fire:
                                       the driver calls one tool once).
     max_turns (int, optional)     -- child turn cap; when omitted, scales
                                       with the emitted script's own declared
-                                      phase count (``fire._scaled_max_turns``,
+                                      phase and nested ``workflow({`` start
+                                      count (``fire._scaled_max_turns``,
                                       floor ``fire.DEFAULT_MAX_TURNS``) rather
                                       than a bare constant that never grew
                                       with the workflow it bounds
-                                      (klabauter#41).
+                                      (klabauter#41). A run-bound fire that
+                                      ends ``error_max_turns`` before any phase
+                                      is refired once with a manifest-scaled
+                                      cap (``notify.refresh_record``).
     claude_bin (str, optional)    -- the ``claude`` binary to invoke;
                                       defaults to ``"claude"`` (resolved via
                                       PATH, same as the interactive shim).
@@ -259,6 +263,11 @@ def _fire_plan(params: dict) -> dict:
         raise ValueError(f"a {backend} backend cannot use the Claude executor")
     if params.get("private_engine") is not None and (backend != "codex" or executor != "headless"):
         raise ValueError("a private native engine requires an explicit Codex headless executor")
+    if params.get("mcp_isolation") is not None:
+        from coordinator_core.codex_runner.workflow import _FAMILY_BACKENDS
+
+        if executor != "headless" or backend in _FAMILY_BACKENDS:
+            raise ValueError("mcp_isolation requires the headless executor on the codex or claude backend")
     return {
         "notify_to": notify_to, "script_path": script_path, "expected": expected, "run_id": run_id,
         "backend": backend, "executor": executor,
@@ -315,6 +324,14 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
             private_args = {'private_engine': private_spec} if private_spec is not None else {}
             if issued_bound is not None:
                 private_args['issued_deadline'] = issued_bound
+            for landing_key in ('land_mode', 'custodian'):
+                if isinstance(params.get(landing_key), str) and params[landing_key]:
+                    private_args[landing_key] = params[landing_key]
+            from coordinator_core.ops.workflow_fire import run_mcp_isolation
+
+            isolation_spec = run_mcp_isolation.validate(params.get("mcp_isolation"))
+            if isolation_spec is not None:
+                private_args['mcp_isolation'] = isolation_spec
 
             return start(
                 script_path, cwd=str(repo_root) if repo_root is not None else None,
@@ -323,6 +340,7 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
                 timeout_s=params.get("timeout_s", DEFAULT_TIMEOUT_S),
                 args=params.get("args"), run_id=run_id,
                 caller_session_id=fire_record_caller_session_id(principal),
+                caller_host=params.get("caller_host") if isinstance(params.get("caller_host"), str) else None,
                 expected=expected, refire=refire,
                 **private_args,
             )
@@ -337,6 +355,8 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
             notify_to=notify_to.strip() if notify_to else None,
             run_id=run_id,
             refire=refire,
+            caller_session_id=fire_record_caller_session_id(principal),
+            caller_host=params.get("caller_host") if isinstance(params.get("caller_host"), str) else None,
         )
 
     ask_run = isinstance(run_id, str) and run_id.startswith("ask-")

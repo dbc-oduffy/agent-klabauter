@@ -65,11 +65,46 @@ def test_the_diff_leaves_the_baseline_and_the_tree_unchanged(repo):
 def test_each_write_keeps_its_own_root_and_scope_and_tallies_are_not_merged(repo):
     sha = _stage(repo, _tracker(True, "c71eff16"))
     same = _stage(repo, _tracker(False, "ac6934c1"))
-    entries = {e["path"]: e for e in sbd.diff_writes(repo, {"archive/tracker.json": sha, "deploy/tracker.json": same})}
-    assert (entries["archive/tracker.json"]["scope"], entries["archive/tracker.json"]["root"]) == ("archive", "archive")
+    sources = {"archive/tracker.json": {"root": "archive/c71eff16", "pin": "c71eff16"},
+               "deploy/tracker.json": {"root": "deploy-tree", "pin": "dbf67a73"}}
+    entries = {e["path"]: e for e in sbd.diff_writes(repo, {"archive/tracker.json": sha, "deploy/tracker.json": same}, sources)}
+    assert (entries["archive/tracker.json"]["scope"], entries["archive/tracker.json"]["root"]) == ("archive", "archive/c71eff16")
     assert entries["deploy/tracker.json"]["scope"] == "deploy" and entries["deploy/tracker.json"]["regressions"] == 0
     text = sbd.render(list(entries.values()))
     assert "8 regression(s) scoped to this archive write only" in text and "0 regression(s) scoped to this deploy write only" in text
+
+
+def test_archive_source_with_a_deploy_shaped_destination_reads_archive_never_deploy(repo):
+    (repo / "data/serving").mkdir(parents=True)
+    (repo / "data/serving/tracker.json").write_text(json.dumps(_tracker(False, "ac6934c1")))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "serving")
+    sha = _stage(repo, _tracker(True, "c71eff16"))
+    path = "data/serving/tracker.json"
+    entry = sbd.diff_writes(repo, {path: sha}, {path: {"root": "archive/c71eff16", "pin": "c71eff16"}})[0]
+    assert (entry["scope"], entry["root"], entry["pin"]) == ("archive", "archive/c71eff16", "c71eff16")
+    text = sbd.render([entry])
+    assert "scope archive" in text and "pin c71eff16" in text and "scope deploy" not in text
+
+
+def test_a_write_with_no_source_record_reads_unknown_never_deploy_from_its_destination(repo):
+    sha = _stage(repo, _tracker(True, "c71eff16"))
+    entry = sbd.diff_writes(repo, {"deploy/tracker.json": sha})[0]
+    assert entry["scope"] == "unknown" and entry["root"] is None
+    assert "scope unknown" in sbd.render([entry]) and "scope deploy" not in sbd.render([entry])
+
+
+def test_read_sources_prefers_the_per_write_record_then_the_run_default(repo, monkeypatch, tmp_path):
+    from coordinator_core.ops.dispatch_emit import ask_contract
+
+    rec = tmp_path / "rec"
+    rec.mkdir()
+    (rec / sbd.SOURCES_FILE).write_text(json.dumps({"a.json": {"root": "archive/x", "pin": "p1"}}))
+    monkeypatch.setattr(ask_contract, "record_dir", lambda root, run_id: rec)
+    default = {"root": "deploy-tree", "pin": "p2"}
+    got = sbd.read_sources(repo, "run-1", ["a.json", "b.json"], default)
+    assert got == {"a.json": {"root": "archive/x", "pin": "p1"}, "b.json": default}
+    assert sbd.read_sources(repo, "run-1", ["b.json"]) == {}
 
 
 def test_a_count_decrease_and_a_non_evidence_change_are_told_apart(repo):

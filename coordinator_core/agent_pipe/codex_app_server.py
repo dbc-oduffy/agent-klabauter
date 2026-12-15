@@ -302,6 +302,20 @@ def enqueue(argv: list[str], thread_id: str, text: str, message_id: str) -> str:
         return submission["id"]
 
 
+def thread_busy(argv: list[str], thread_id: str) -> bool:
+    """True when `thread_id` has a turn in progress or a non-empty queue, read on one connection.
+
+    Read-only: never thread/resume, turn/start or turn/steer. Any RPC error, timeout, EOF or
+    unreachable daemon raises, so a caller can fall back rather than guess.
+    """
+    with _connect(argv, experimental=True, timeout=_HANDSHAKE_TIMEOUT_S) as conn:
+        deadline = time.monotonic() + _ENQUEUE_REQUEST_S
+        if _in_progress_turn(conn, thread_id, deadline):
+            return True
+        queued = conn.request("thread/queue/list", {"threadId": thread_id}, deadline) or {}
+        return bool(queued.get("data"))
+
+
 _NO_HISTORY_CODE = -32600
 _NO_HISTORY_TEXT = ("no rollout", "not materialized")
 

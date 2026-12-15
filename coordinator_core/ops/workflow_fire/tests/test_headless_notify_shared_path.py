@@ -112,11 +112,12 @@ def test_dead_before_terminal_write_reports_incomplete_without_claude_envelope(t
     monkeypatch.setattr(headless, "_refresh_owner_workflow", refresh)
     monkeypatch.setattr(bridge, "route", lambda msg: delivered.append(msg) or SimpleNamespace(status="queued"))
     result = notify.refresh_record(path, value)
-    assert result["outcome"] == "unknown" and result["exit_code"] is None
+    assert result["outcome"] == "failed" and result["exit_code"] is None
+    assert result["exit_code_unrecoverable"] and result["stderr_tail"]
     assert result["result"] == value["result"] and result["landing"] == value["landing"]
     assert "Workflow incomplete" in delivered[0].content and "driver-done" not in delivered[0].content
     notify.refresh_record(path, value)
-    assert len(titles) == 1 and titles[0]["outcome"] == "unknown"
+    assert len(titles) == 1 and titles[0]["outcome"] == "failed"
 
 
 def test_delivery_checkpoint_failure_preserves_durable_exit_and_title(tmp_path, monkeypatch):

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.ops.dispatch_emit import ask_compose, script_minify, script_rename
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
 from coordinator_core.ops.dispatch_emit.ask_contract import LEG_FOOTPRINT_FILE, record_dir
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
@@ -44,6 +45,13 @@ def repo(tmp_path):
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "init")
     return tmp_path
+
+
+@pytest.fixture
+def source_spelling(monkeypatch):
+    monkeypatch.setattr(ask_compose, "_STAGE_MEMO", {})
+    monkeypatch.setattr(script_rename, "shorten_identifiers", lambda script, _reserved: script)
+    monkeypatch.setattr(script_minify, "minify_code", lambda script, _protected: script)
 
 
 def _compose(root: Path) -> str:
@@ -122,9 +130,9 @@ def test_composed_params_return_the_same_slices_as_explicit_paths(repo):
     assert "leg/extra.py" not in [f for s in by_id["slices"] for f in s["files"]]
 
 
-def test_leg_flag_rides_the_prompt_tail_only_on_a_leg_fire(repo):
+def test_leg_flag_rides_the_prompt_tail_only_on_a_leg_fire(repo, source_spelling):
     script = _compose(repo)
-    decl = re.search(r"const _prepLeg = (.+);\n", script).group(1)
+    decl = re.search(r"const _prepLeg = (.+?);\s", script).group(1)
     assert "remaining_leg?.writes" in decl and "' leg: true'" in decl
     assert script.index("const _prepLeg") < script.index("phase('Review wave')")
     assert "+ _prepLeg" in script

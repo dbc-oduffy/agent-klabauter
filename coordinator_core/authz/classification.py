@@ -82,7 +82,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "box_memory.release": OpClass.MUTATING,  # Removes the admission-file reservation.
     "codex_status.refresh": OpClass.MUTATING,  # Acks at once; the worker writes the status cache and the thread title.
     "codex_status.snapshot": OpClass.MUTATING,  # Derived status cache only; no routing/UI writes.
-    "external_session.handle": OpClass.MUTATING,  # Writes the external-session registry row on SessionStart/SessionEnd.
+    "external_session.handle": OpClass.MUTATING,  # Writes the Codex external-session registry row on lifecycle events.
+    "host_session.handle": OpClass.MUTATING,  # Writes the host-session registry row on SessionStart/SessionEnd.
     "ping": OpClass.COMPUTE_ONLY,
     "spawn_orphans.reap": OpClass.MUTATING,  # Terminates OS processes; writes no coordinator substrate.
     # invoke.from_argv — MUTATING (fail-closed default, DR-208 § Classification
@@ -450,6 +451,13 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.derive_global_doctrine_live_copy": OpClass.MUTATING,
     "hooks.derive_setup_copies": OpClass.MUTATING,
     "hooks.guard_doctrine_surface_ratio": OpClass.MUTATING,
+    "hooks.guard_family_stage_prompt_preamble": OpClass.MUTATING,
+    "hooks.example_retrieval_repo_detect": OpClass.MUTATING,
+    "hooks.claude_host_session_registry": OpClass.MUTATING,
+    "hooks.session_start_group_em_autoenter": OpClass.MUTATING,
+    "hooks.session_start_thread_caps": OpClass.MUTATING,
+    "hooks.userpromptexpansion_dispatch": OpClass.MUTATING,
+    "sizing.accept_unanchored_addition": OpClass.MUTATING,
     "hooks.guard_doctrine_changelog_prose": OpClass.MUTATING,
     "hooks.preuse_write_dispatch": OpClass.MUTATING,
     "hooks.guard_python_syntax_on_write": OpClass.MUTATING,
@@ -2596,21 +2604,24 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # dispatch.stage_preview — COMPUTE_ONLY: renders a run's effective briefs into a scratch perimeter and writes no run state
     # (ops/dispatch_emit/stage_preview_op.py).
     "dispatch.stage_preview": OpClass.COMPUTE_ONLY,
+    # dispatch.stage_selected_rows — MUTATING like dispatch.ask_stage: stages only the named rows of an approved plan under the run's
+    # record dir and stamps the write fence into its manifest (ops/dispatch_emit/stage_selected_rows_op.py).
+    "dispatch.stage_selected_rows": OpClass.MUTATING,
     # dispatch.emit_status — COMPUTE_ONLY: stats one run's emit liveness record and script and reads its recorded refusal;
     # removes no record and records no refusal (ops/dispatch_emit/emit_status.py).
     "dispatch.emit_status": OpClass.COMPUTE_ONLY,
-    # dispatch.reemit — MUTATING: writes one deferred workflow script (and, past the inline bars, a params or
-    # brief spill) under scratch/warp/ (ops/dispatch_emit/reemit.py).
+    # dispatch.reemit — MUTATING: calls dispatch.emit in-process and returns the emitted script path and fire args
+    # to the EM (ops/dispatch_emit/reemit.py). The EM starts the script.
     # DR-208 five-question affirmation (citing dispatch.reemit handler):
     #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
-    #      One scratch script, plus a params or brief spill file when the payload is long.
+    #      The script and the run records written by dispatch.emit.
     #   2. Writes into rag's relational store?                                 No.
     #   3. Opens any file for write (including sentinel creation)?             YES.
-    #      The script and spill files under scratch/warp/.
-    #   4. Mutates shared mutable state outside its own module?                No.
-    #      No git, no queue, no run record.
+    #      The script and the emit's records under scratch/warp/ and state/warp/.
+    #   4. Mutates shared mutable state outside its own module?                YES.
+    #      Run-stage and liveness records are shared with the run lifecycle readers.
     #   5. Persistent state changes observable across process boundaries?     YES.
-    #      The script file, which the EM then starts.
+    #      The script and run records persist across processes.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.reemit": OpClass.MUTATING,
     # dispatch.adopt_orphaned_run — MUTATING: rewrites a dead session's run-stage.json session_id to the
@@ -2627,6 +2638,21 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The rewritten stage record and the halt marker.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.adopt_orphaned_run": OpClass.MUTATING,
+    # dispatch.rehome_dead_owner_runs — MUTATING: rewrites a witnessed-dead session's run-stage.json
+    # session_id to a live owner, writes rehome.json and the run's halt marker
+    # (ops/dispatch_emit/dead_owner_rehome.py).
+    # DR-208 five-question affirmation (citing dispatch.rehome_dead_owner_runs handler):
+    #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
+    #      run-stage.json, rehome.json and halted.json of each re-homed record dir; no queue, no git object.
+    #   2. Writes into rag's relational store?                                 No.
+    #   3. Opens any file for write (including sentinel creation)?             No.
+    #      Files are replaced atomically through ask_contract and halted_run helpers.
+    #   4. Mutates shared mutable state outside its own module?                YES.
+    #      The run record dirs, read by the ask gate and the cockpit.
+    #   5. Persistent state changes observable across process boundaries?     YES.
+    #      The rewritten stage record, the re-home record and the halt marker.
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.rehome_dead_owner_runs": OpClass.MUTATING,
     # dispatch.retract_staged_stall — MUTATING: rewrites a false staged_stall halt.json as resumed and
     # re-stamps run-stage.json staged (ops/dispatch_emit/staged_stall_retract.py).
     # DR-208 five-question affirmation (citing dispatch.retract_staged_stall handler):
@@ -2780,6 +2806,11 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # DR-208 five-question affirmation: 1 YES (git commit); 2 No; 5 YES (persisted in history).
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.close_plan_checkpoints": OpClass.MUTATING,
+    # dispatch.checkpoint_candidate — MUTATING: one checkpoint commit of a row candidate's hunks from a retained
+    # checkout (ops/dispatch_emit/checkpoint_candidate.py); the worktree is never written.
+    # DR-208 five-question affirmation: 1 YES (git commit); 2 No; 5 YES (persisted in history).
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.checkpoint_candidate": OpClass.MUTATING,
     # dispatch.checkpoint_reds — MUTATING: writes state/bug-backlog fix rows for introduced reds
     # (ops/dispatch_emit/checkpoint_reds.py).
     # DR-208 five-question affirmation: 1 YES (bug-backlog yaml write); 2 No; 5 YES (persisted on disk).
@@ -2831,6 +2862,13 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # later briefs read them); 5 YES (persisted).
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.research_belt_gate": OpClass.MUTATING,
+    # dispatch.research_belt_commission_mark — MUTATING: atomically writes one file under
+    # <run_dir>/pre-planning/research-leg (by-question/<key>.json or dispositions.json)
+    # (ops/dispatch_emit/research_belt_commission_mark_op.py).
+    # DR-208 five-question affirmation: 1 YES (one run-dir file); 2 No; 3 YES; 4 YES (the research-belt
+    # gate reads it); 5 YES (persisted).
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.research_belt_commission_mark": OpClass.MUTATING,
     # dispatch.release_run_token — MUTATING: deletes one warp run's unclaimed token record
     # (ops/dispatch_emit/release_run_token.py).
     # DR-208 five-question affirmation (citing dispatch.release_run_token handler):
@@ -2858,6 +2896,20 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The record's presence.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.restore_retired_mint": OpClass.MUTATING,
+    # dispatch.transfer_halted_run_owner — MUTATING: rebinds one halted run's owner session in
+    # run-stage.json and writes owner-transfer.json (ops/dispatch_emit/halted_owner_transfer.py).
+    # DR-208 five-question affirmation (citing dispatch.transfer_halted_run_owner handler):
+    #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
+    #      Creates owner-transfer.json and replaces run-stage.json in one run dir.
+    #   2. Writes into rag's relational store?                                 No.
+    #   3. Opens any file for write (including sentinel creation)?             YES.
+    #      The receipt (temp then exclusive link) and the stage file (atomic replace).
+    #   4. Mutates shared mutable state outside its own module?                YES.
+    #      The run record every owner reader consults; the token dir is not written.
+    #   5. Persistent state changes observable across process boundaries?     YES.
+    #      The run's owner session id and the receipt's presence.
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.transfer_halted_run_owner": OpClass.MUTATING,
     # dispatch.release_halted_path — MUTATING: moves one path of a halted run's marker from
     # run_artifacts.withheld into released_paths (ops/dispatch_emit/release_halted_path.py).
     # DR-208 five-question affirmation (citing dispatch.release_halted_path handler):
@@ -2886,6 +2938,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The objects and the record persist on disk.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.measured_rev": OpClass.MUTATING,
+    # dispatch.acceptance_em_receipts — COMPUTE_ONLY: reads a plan's evidence sidecar and the mtimes of the run's
+    # declared writes and replies the rows an EM receipt credits (ops/dispatch_emit/acceptance_em_receipt.py); writes nothing.
+    "dispatch.acceptance_em_receipts": OpClass.COMPUTE_ONLY,
     # workflow.revise — MUTATING: appends a PM verbatim row to the run's sizing requirement_register (or
     # queues it in the record dir's inbox until the sizing exists) and rewrites the record dir's
     # (state/warp/<run_id>/) requirements view (ops/dispatch_emit/requirements_ledger.py); nothing else.
@@ -2915,6 +2970,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      dispatch.ask_stage and a refire read the marker; peers' overlap checks read the index.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "workflow.cancel": OpClass.MUTATING,
+    # workflow.cancelled_check — COMPUTE_ONLY: reads one run's halted.json marker and replies whether it is a
+    # live cancel; writes nothing (ops/dispatch_emit/run_cancel.py).
+    "workflow.cancelled_check": OpClass.COMPUTE_ONLY,
     # job.start — MUTATING: writes <settings home>/jobs/<job_id>.json (ops/job_cancel.py); nothing else.
     # DR-208 five-question affirmation (citing job.start handler):
     #   1. Writes, deletes, or reorders any state file, queue, or git object?  YES.
@@ -2970,6 +3028,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # dispatch.land_verified_remainder — MUTATING: commits a halted run's verified remainder paths
     # (ops/dispatch_emit/land_remainder.py); the git ref moves.
     "dispatch.land_verified_remainder": OpClass.MUTATING,
+    # dispatch.land_halted_run — MUTATING: lands a halted run whose scoped test-leg.json is green and fresh, then
+    # records it landed (ops/dispatch_emit/land_halted_run.py); the git ref moves.
+    "dispatch.land_halted_run": OpClass.MUTATING,
     # plan.claim_register_rows — MUTATING: stamps claimed register ids into the plan's own file
     # (ops/dispatch_emit/revise_absorb.py).
     # DR-208 five-question affirmation (citing plan.claim_register_rows handler):
@@ -3285,8 +3346,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # groupem.slot_grant -- MUTATING: writes or removes a record under
     # <settings-home>/state/group-em/slot-grants/.
     "groupem.slot_grant": OpClass.MUTATING,
-    # groupem.slot_check -- COMPUTE_ONLY: reads one grant record; writes nothing.
-    "groupem.slot_check": OpClass.COMPUTE_ONLY,
+    # groupem.slot_check -- MUTATING: reads one grant record and appends END to
+    # <settings-home>/state/group-em/box/admission.jsonl for a dead prior run of the repo.
+    "groupem.slot_check": OpClass.MUTATING,
     # runs.withheld_overlap -- COMPUTE_ONLY: reads run records and one pathspec-limited git status.
     "runs.withheld_overlap": OpClass.COMPUTE_ONLY,
     # groupem.box_register / box_place / box_send -- MUTATING: write a registry row, a placement
@@ -4343,6 +4405,8 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # sizing.ship — MUTATING: writes `status: shipped` under locked_rmw
     # (2026-08-13, PM ruling; see coordinator_core/ops/sizing_ship.py docstring).
     "sizing.ship": OpClass.MUTATING,
+    # provenance.verify — MUTATING: rebuilds in a scratch temp dir and writes `<artifact>.provenance.receipt.json`.
+    "provenance.verify": OpClass.MUTATING,
     # sizing.intake_mint — MUTATING: writes a new draft sizing under locked_rmw and raises sized_through_turn.
     "sizing.intake_mint": OpClass.MUTATING,
     # sizing.mark_routed — MUTATING: writes status: routed + goal_id under locked_rmw.
@@ -5230,6 +5294,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #   Temp trees (never scratch-hold or _fleet); DR-208/DR-211: not a substrate write.
     # Spec backlink: docs/plans/2026-10-07-fleet-scratch-hygiene-op.md (C6)
     "fleet.scratch_hygiene": OpClass.MUTATING,
+    # fleet.checkout_inventory — COMPUTE_ONLY: reads .git/config files and one `git worktree list`; deletes,
+    #   moves and writes nothing.
+    "fleet.checkout_inventory": OpClass.COMPUTE_ONLY,
     # fleet.archive_sweep_status — COMPUTE_ONLY despite the "archive" in the name:
     # it reports on the sweeps, it does not run one. `_handler` (ops/fleet/
     # sweep_status.py) reads _sweep_receipt.receipt_path and summarizes the rows;

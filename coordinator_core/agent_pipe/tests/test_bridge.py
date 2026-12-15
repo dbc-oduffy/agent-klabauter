@@ -87,6 +87,15 @@ def test_codex_binding_without_argv_is_unroutable_and_logged() -> None:
     assert json.loads(bridge.log_path().read_text().splitlines()[-1])["event"] == "unroutable"
 
 
+def test_codex_unroutable_reason_carries_the_resolution_miss() -> None:
+    msg = bridge.make_message("a", "cx", "ping")
+    miss = bridge._deliver_codex({"kind": "codex", "id": THREAD, "argv": None, "argv_error": "CodexUnavailable: no codex"}, msg)
+    assert miss.status == "unroutable" and miss.reason.endswith("CodexUnavailable: no codex")
+    assert miss.reason.startswith("codex binding has no app-server argv")
+    bare = bridge._deliver_codex({"kind": "codex", "id": THREAD, "argv": None}, msg)
+    assert bare.reason == "codex binding has no app-server argv"
+
+
 def test_agy_leg_resumes_conversation_with_labelled_text(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     out = tmp_path / "argv.json"
     script = f"import sys,json;open({str(out)!r},'w').write(json.dumps(sys.argv[1:]))"
@@ -368,6 +377,90 @@ def test_ceremony_notice_is_queued_when_the_proxy_upgrade_is_slower_than_200ms()
     assert (res.status, res.reason) == ("queued", None)
 
 
+def _spool_rows() -> list[dict]:
+    from coordinator_core.agent_pipe import codex_held_spool as spool
+    from coordinator_core._settings_home import settings_home
+    folder = spool.spool_dir(settings_home())
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted(folder.glob("*.json"))] if folder.is_dir() else []
+
+
+def _spy_enqueue(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
+    calls: list[tuple] = []
+    monkeypatch.setattr(codex_app_server, "enqueue", lambda argv, thread, text, mid: calls.append((thread, text, mid)) or "sub-1")
+    return calls
+
+
+def test_busy_thread_notice_is_held_in_the_spool_and_not_enqueued(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _spy_enqueue(monkeypatch)
+    monkeypatch.setattr(codex_app_server, "thread_busy", lambda argv, thread: True)
+    roster.bind("cx", "codex", THREAD, argv=["proxy"])
+    res = bridge.route(bridge.make_message("workflow.fire", "cx", "run done"))
+    assert res.status == "queued" and "hook drain" in res.reason
+    assert calls == []
+    [row] = _spool_rows()
+    assert row["thread_id"] == THREAD and row["text"].endswith("run done") and row["sender"] == "bridge"
+
+
+def test_two_busy_notices_coalesce_into_one_digest_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _spy_enqueue(monkeypatch)
+    monkeypatch.setattr(codex_app_server, "thread_busy", lambda argv, thread: True)
+    roster.bind("cx", "codex", THREAD, argv=["proxy"])
+    bridge.route(bridge.make_message("workflow.fire", "cx", "first notice"))
+    bridge.route(bridge.make_message("ceremony.run", "cx", "second notice"))
+    assert calls == []
+    [row] = _spool_rows()
+    assert row["text"].index("first notice") < row["text"].index("second notice")
+
+
+def test_a_claimed_digest_is_not_merged_into_the_next_notice(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.agent_pipe import codex_held_spool as spool
+    from coordinator_core._settings_home import settings_home
+    _spy_enqueue(monkeypatch)
+    monkeypatch.setattr(codex_app_server, "thread_busy", lambda argv, thread: True)
+    roster.bind("cx", "codex", THREAD, argv=["proxy"])
+    bridge.route(bridge.make_message("workflow.fire", "cx", "first notice"))
+    assert [r.text.endswith("first notice") for r in spool.claim(settings_home(), thread_id=THREAD)] == [True]
+    bridge.route(bridge.make_message("workflow.fire", "cx", "second notice"))
+    [row] = _spool_rows()
+    assert "first notice" not in row["text"] and row["text"].endswith("second notice")
+
+
+def test_failed_probe_falls_back_to_the_enqueue(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _spy_enqueue(monkeypatch)
+
+    def broken(argv, thread):
+        raise codex_app_server.AppServerError(-1, "timed out waiting for the app-server")
+
+    monkeypatch.setattr(codex_app_server, "thread_busy", broken)
+    roster.bind("cx", "codex", THREAD, argv=["proxy"])
+    assert bridge.route(bridge.make_message("workflow.fire", "cx", "run done")).status == "queued"
+    assert len(calls) == 1 and _spool_rows() == []
+
+
+def test_unwritable_spool_falls_back_to_the_enqueue(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _spy_enqueue(monkeypatch)
+    monkeypatch.setattr(codex_app_server, "thread_busy", lambda argv, thread: True)
+
+    def refuse(*a, **k):
+        raise OSError("read-only spool")
+
+    monkeypatch.setattr(bridge.codex_held_spool, "append", refuse)
+    roster.bind("cx", "codex", THREAD, argv=["proxy"])
+    assert bridge.route(bridge.make_message("workflow.fire", "cx", "run done")).status == "queued"
+    assert len(calls) == 1
+
+
+def test_thread_busy_reads_both_signals_on_one_connection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    wire = tmp_path / "wire.jsonl"
+    monkeypatch.setenv("FAKE_CODEX_QUEUE_LOG", str(wire))
+    argv = [sys.executable, SCRIPT, "queue_ack_lost"]
+    assert codex_app_server.thread_busy(argv, THREAD) is False
+    wire.write_text(json.dumps({"method": "thread/queue/add", "params": {
+        "threadId": THREAD, "clientUserMessageId": "earlier", "input": []}}) + "\n", encoding="utf-8")
+    assert codex_app_server.thread_busy(argv, THREAD) is True
+    assert codex_app_server.thread_busy([sys.executable, SCRIPT, "busy"], THREAD) is True
+
+
 def test_ceremony_notice_to_a_dead_proxy_stays_unroutable() -> None:
     roster.bind("cx", "codex", THREAD, argv=[sys.executable, SCRIPT, "dead"])
     res = bridge.route(bridge.make_message("ceremony.run", "cx", "pickup brief"))
@@ -384,3 +477,12 @@ def test_no_token_check_on_any_delivery_path() -> None:
     roster.bind("b", "claude", "sess-b", token="rotated")
     assert bridge.route(bridge.make_message("a", "b", "x")).status == "delivered"
     assert "token" not in inspect.getsource(bridge).replace("messaging token", "").replace("a stored token is data", "").split('"""', 2)[2]
+
+
+def test_idle_thread_notice_is_enqueued_once_and_not_spooled(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _spy_enqueue(monkeypatch)
+    monkeypatch.setattr(codex_app_server, "thread_busy", lambda argv, thread: False)
+    roster.bind("cx", "codex", THREAD, argv=["x", "proxy"])
+    res = bridge.route(bridge.make_message("workflow.fire", "cx", "run done"))
+    assert (res.status, res.reason) == ("queued", None)
+    assert len(calls) == 1 and _spool_rows() == []

@@ -93,7 +93,7 @@ def test_checkpoint_lands_own_hunk_and_leaves_foreign_hunk_in_worktree(repo, mon
 
 def test_checkpoint_withholds_path_with_unattributed_hunk(repo, monkeypatch):
     _edit_shared(repo)
-    (repo / "mine.txt").write_text("mine\n")
+    (repo / "mine.txt").write_bytes(b"mine\n")
     monkeypatch.setattr(
         run_hunk_claims, "own_hunks",
         lambda r, run, path, hunks, holders: HunkSplit(own=hunks[:1], unattributed=hunks[1:]),
@@ -206,7 +206,7 @@ def test_run_of_another_plan_still_withholds_the_checkpoint(repo, monkeypatch):
 
 def test_withheld_file_names_the_foreign_hunk(repo, monkeypatch):
     _edit_shared(repo)
-    (repo / "mine.txt").write_text("mine\n")
+    (repo / "mine.txt").write_bytes(b"mine\n")
     monkeypatch.setattr(
         run_hunk_claims, "own_hunks",
         lambda r, run, path, hunks, holders: HunkSplit(
@@ -219,6 +219,22 @@ def test_withheld_file_names_the_foreign_hunk(repo, monkeypatch):
     assert result["committed"] is True, result
     assert result["checkpoint_withheld_paths"] == ["shared.txt"]
     assert "@@ -9,1 @@" in result["checkpoint_withheld_reasons"]["shared.txt"]
+
+
+def test_withheld_reasons_cover_every_path_and_name_the_site_when_unrecorded():
+    got = commit_v2._withheld_reasons(
+        ["a.py", "sub\\b.py", "c.py"], {"a.py": "recorded", "sub/b.py": "  ", "other.py": "stray"}, "site-x"
+    )
+    assert got == {"a.py": "recorded", "sub/b.py": "unrecorded: site-x", "c.py": "unrecorded: site-x"}
+
+
+def test_name_withheld_names_an_unrecorded_path_loudly_and_keys_every_path():
+    out = commit_v2._name_withheld(
+        {"error": "nothing", "nothing_to_commit": True}, ["a.py", "b.py"], {"a.py": "why a"}
+    )
+    assert out["checkpoint_withheld_reasons"] == {"a.py": "why a", "b.py": "unrecorded: _name_withheld"}
+    assert "b.py: unrecorded: _name_withheld" in out["error"]
+    assert "withheld'" not in out["error"]
 
 
 def test_non_checkpoint_commit_lands_the_file_whole(repo):

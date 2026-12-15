@@ -1,8 +1,9 @@
 """A halt-record commit whose tree lacks a declared code write of the run is answered not-landed.
 
 The run declares ``done.py`` (a finished chunk's write); the provenance gate withholds it, so the commit
-holds the records only. The reply keeps ``committed`` (the records are in) but is ``ok``/``landed`` false
-and names the missing path; a run declaring no code write, and a declared deletion that landed, stay landed.
+holds the records only. The reply is ``committed`` false (the records commit rides under ``halt_commit``),
+``ok``/``landed`` false and names the missing path; a run declaring no code write, and a declared
+deletion that landed, stay landed.
 """
 
 from __future__ import annotations
@@ -37,11 +38,13 @@ def test_records_only_commit_is_not_landed_and_names_the_missing_write(repo):
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True and isinstance(out["sha"], str), out
+    assert out["committed"] is False and out["sha"] is None, out
     assert out["ok"] is False and out["landed"] is False, out
     assert out["missing_code_writes"] == ["done.py"], out
     assert "done.py" in out["error"], out
-    assert "done.py" not in _git(["show", "--name-only", "--format=", out["sha"]], repo)
+    halt = out["halt_commit"]
+    assert halt["committed"] is True and isinstance(halt["sha"], str), out
+    assert "done.py" not in _git(["show", "--name-only", "--format=", halt["sha"]], repo)
     assert "_declared_code_writes" not in out
 
 
@@ -74,9 +77,10 @@ def test_land_run_halt_land_answers_not_landed_too(repo):
         "script_path": "run.mjs", "run_id": RUN, HALTED_RECORD_PARAM: LEDGER, **PASSING,
     })
 
-    assert out["committed"] is True, out
+    assert out["committed"] is False and out["sha"] is None, out
     assert out["ok"] is False and out["landed"] is False, out
     assert out["missing_code_writes"] == ["done.py"], out
+    assert out["halt_commit"]["committed"] is True, out
     assert "_declared_code_writes" not in out
 
 
@@ -88,6 +92,7 @@ def test_already_landed_answer_follows_the_same_rule(repo):
     out = land_run_halt.not_landed_reply(repo, answer, ["later.py"])
 
     assert out["ok"] is False and out["missing_code_writes"] == ["later.py"], out
+    assert out["committed"] is False and out["halt_commit"]["sha"] == sha, out
     assert ALREADY_LANDED_KEY not in out
 
     _git(["add", "later.py"], repo)

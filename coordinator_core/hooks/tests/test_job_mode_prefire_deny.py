@@ -1,8 +1,7 @@
-"""Pre-fire reminder, never a refusal (PM, 2026-12-13: "I don't want agent fires to be blocked ... just an
-occasional nag"; "doctrine and docs should never be guarded"). An EM main thread that never fired an
-engine-ask gets the one-line engine-ask reminder on a code write and on its first and every
-`NAG_EVERY`-th Agent spawn; a doc or data file is never a guarded path. Driven through the registered
-op handlers and the Bash write guard."""
+"""Pre-fire deny: an EM main thread (any mode or entrypoint) that never fired an engine-ask is refused
+product writes (Edit door op, shell write), each with the one-line engine-ask remedy, while an Agent
+spawn is admitted with an occasional engine-ask nag; a fire, a subagent, a non-product path and a hand-work admission
+lift it. Driven through the registered op handlers and the Bash write guard."""
 
 from __future__ import annotations
 
@@ -47,6 +46,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setattr(pf, "terminal_recovery_authorized", lambda *a, **k: False)
     pf._VERDICTS.clear()
     pf._LANDED.clear()
+    agent_guard._PREFIRE_SPAWNS.clear()
     return root
 
 
@@ -90,46 +90,86 @@ def _reason(result) -> str:
     return ((result or {}).get("hookSpecificOutput") or {}).get("permissionDecisionReason", "") or ""
 
 
-def _advised(result) -> bool:
-    return "coordinator:engine-ask" in (((result or {}).get("hookSpecificOutput") or {}).get("additionalContext") or "")
-
-
-def test_before_fire_code_edit_is_admitted_with_the_reminder(repo: Path) -> None:
+def test_job_mode_before_fire_refuses_edit_with_one_line_remedy(repo: Path) -> None:
     out = door._handler(_edit(repo))
-    assert not _denied(out)
-    assert _advised(out)
+    assert _denied(out)
+    reason = _reason(out)
+    assert 'Workflow({name: "coordinator:engine-ask", args: {ask: "<the PM ask verbatim>"}})' in reason
+    assert reason.count("coordinator:engine-ask") == 1
 
 
-def test_before_fire_agent_spawn_is_never_denied_and_nags_occasionally(repo: Path) -> None:
-    pf._AGENT_SPAWNS.clear()
-    outs = [agent_guard._handler(_spawn(repo)) for _ in range(pf.NAG_EVERY + 1)]
+def _context(result) -> str:
+    return ((result or {}).get("hookSpecificOutput") or {}).get("additionalContext", "") or ""
+
+
+def test_job_mode_before_fire_agent_spawn_is_admitted_with_an_occasional_nag(repo: Path) -> None:
+    outs = [agent_guard._handler(_spawn(repo)) for _ in range(agent_guard.NAG_EVERY * 2)]
     assert not any(_denied(o) for o in outs)
-    assert [_advised(o) for o in outs] == [True] + [False] * (pf.NAG_EVERY - 1) + [True]
+    nagged = [i for i, o in enumerate(outs) if "coordinator:engine-ask" in _context(o)]
+    assert nagged == [0, agent_guard.NAG_EVERY]
 
 
-def test_cli_session_without_job_mode_is_never_denied(repo: Path) -> None:
-    assert not _denied(door._handler(_edit(repo, env=None, **CLI)))
-    assert not _denied(agent_guard._handler(_spawn(repo, env=None, **CLI)))
+def test_after_a_fire_spawn_carries_no_nag(repo: Path) -> None:
+    _fire(repo)
+    assert "coordinator:engine-ask" not in _context(agent_guard._handler(_spawn(repo)))
 
 
-@pytest.mark.parametrize("rel", ['AGENTS.md', 'docs/a.json', 'cfg/x.yaml', 'p.toml', 'n.txt', 'README.MD'])
-def test_doc_and_data_files_are_never_guarded(repo: Path, rel: str) -> None:
-    assert pf.prefire_write_deny(_edit(repo, rel)) is None
-    assert pf.prefire_product_path(str(repo / rel), str(repo)) is False
-    assert pf.is_product_path(str(repo / rel), str(repo), SID) is False
+def test_after_a_fire_agent_spawn_is_allowed(repo: Path) -> None:
+    _fire(repo)
+    assert not _denied(agent_guard._handler(_spawn(repo)))
 
 
-def test_after_a_fire_edit_gets_no_prefire_envelope(repo: Path) -> None:
+def test_after_a_fire_edit_is_not_refused_by_the_prefire_deny(repo: Path) -> None:
     _fire(repo)
     assert pf.prefire_write_deny(_edit(repo)) is None
 
 
+def test_cli_session_without_job_mode_is_refused_pre_fire(repo: Path) -> None:
+    assert _denied(door._handler(_edit(repo, env=None, **CLI)))
+    assert not _denied(agent_guard._handler(_spawn(repo, env=None, **CLI)))
+    assert _denied(door._handler(_edit(repo, env={"COORDINATOR_JOB_MODE": "interactive"}, **CLI)))
+
+
+def test_cli_session_with_pm_hand_work_turn_or_after_fire_is_allowed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pf, "pm_directed_hand_work", lambda *a, **k: True)
+    assert not _denied(door._handler(_edit(repo, env=None, **CLI)))
+    assert not _denied(agent_guard._handler(_spawn(repo, env=None, **CLI)))
+    monkeypatch.setattr(pf, "pm_directed_hand_work", lambda *a, **k: False)
+    _fire(repo)
+    assert not _denied(agent_guard._handler(_spawn(repo, env=None, **CLI)))
+
+
+def test_scratch_state_and_local_paths_stay_writable(repo: Path) -> None:
+    for rel in ("scratch/note.txt", "state/x.yaml", ".coordinator-local/y.json"):
+        assert not _denied(door._handler(_edit(repo, rel))), rel
+
+
 def test_subagent_payload_is_not_gated(repo: Path) -> None:
-    assert pf.prefire_write_deny(_edit(repo, agent_id="a1")) is None
-    assert not _advised(agent_guard._handler(_spawn(repo, agent_id="a1")))
+    assert not _denied(door._handler(_edit(repo, agent_id="a1")))
+    assert not _denied(agent_guard._handler(_spawn(repo, agent_id="a1")))
 
 
-def test_shell_writes_before_fire_are_never_refused(repo: Path) -> None:
+def test_pm_directed_hand_work_and_terminal_recovery_admit(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(pf, "pm_directed_hand_work", lambda *a, **k: True)
+    assert not _denied(door._handler(_edit(repo)))
+    assert not _denied(agent_guard._handler(_spawn(repo)))
+    monkeypatch.setattr(pf, "pm_directed_hand_work", lambda *a, **k: False)
+    monkeypatch.setattr(pf, "terminal_recovery_authorized", lambda *a, **k: True)
+    assert not _denied(door._handler(_edit(repo)))
+
+
+def test_shell_product_write_refused_before_fire_and_reads_pass(repo: Path) -> None:
     payload = {"cwd": str(repo), "env": JOB_ENV}
-    assert shell_guard.check(f"sed -i 's/a/b/' {PRODUCT}", SID, str(repo), payload) is None
-    assert shell_guard.check("echo row >> docs/PM-REGISTER.md", SID, str(repo), payload) is None
+    record = shell_guard.check(f"sed -i 's/a/b/' {PRODUCT}", SID, str(repo), payload)
+    assert record is not None
+    assert "coordinator:engine-ask" in str(record)
+    assert shell_guard.check("echo hi > scratch/n.txt", SID, str(repo), payload) is None
+    assert shell_guard.check(f"cat {PRODUCT} | grep a", SID, str(repo), payload) is None
+    assert shell_guard.check("git commit -m x", SID, str(repo), payload) is None
+
+
+def test_shell_product_write_refused_without_job_mode_and_allowed_after_fire(repo: Path) -> None:
+    cmd = f"sed -i 's/a/b/' {PRODUCT}"
+    assert shell_guard.check(cmd, SID, str(repo), {"cwd": str(repo), **CLI}) is not None
+    _fire(repo)
+    assert shell_guard.check(cmd, SID, str(repo), {"cwd": str(repo), "env": JOB_ENV}) is None

@@ -200,15 +200,15 @@ def test_clear_removes_record_and_marker(repo) -> None:
     assert [w["run_id"] for w in stage_wait.wake_on_end(repo, "b2")] == ["waiter"]
 
 
-def test_stage_hold_prompt_names_no_standalone_sleep_and_keeps_deadline_bound() -> None:
+def test_stage_hold_prompt_runs_the_op_once_with_no_shell_clock_or_sleep() -> None:
     from coordinator_core.ops.dispatch_emit import ask_compose
 
     js = ask_compose._stage_recover_js(head="H", anchor="A", repo_root="/r", run_id="r1")
-    assert "run `sleep 60`" not in js
-    assert "as its own Bash call and re-run" not in js
-    assert "until [" in js and "do sleep 2; done" in js
-    assert "Never re-run it at or after the deadline" in js
-    assert "Return the last reply verbatim" in js
+    assert "date -u +%s" not in js
+    assert "until [" not in js and "do sleep 2; done" not in js and "run `sleep 60`" not in js
+    assert "Never wait, sleep, loop or read a clock" in js
+    assert "never re-run the op" in js
+    assert "Return its reply verbatim as stage_reply" in js
 
 
 def test_wake_without_record_home_is_empty(tmp_path: Path) -> None:
@@ -598,3 +598,149 @@ def test_staged_recovery_with_a_release_witness_starts_its_wave(repo) -> None:
     run_token._wake_stage_waiters(repo, "b1")
     assert stage_wait.read(repo, "waiter")["started"] is True
     assert len(spool.list_pending(str(repo))) == 1
+
+
+def _park_on_holder(repo: Path, waiter: str = "w1", holder: str = "h1", writes=("a.py",)) -> None:
+    stage_wait.park(repo, waiter, [{"kind": "run_landed", "ref": holder}], list(writes), session_id="s1")
+
+
+def _owner(monkeypatch: pytest.MonkeyPatch, owners: dict) -> None:
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    monkeypatch.setattr(
+        co_tenant_owner, "owner_of",
+        lambda root, path, *, exclude_run_id, include_waiting=False: {"run_id": owners.get(path), "state": None},
+    )
+
+
+def test_release_on_holder_release_starts_an_uncontended_waiter(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _park_on_holder(repo)
+    _owner(monkeypatch, {})
+    acted = stage_wait.release_on_holder_release(repo, "h1")
+    assert [(a["waiter"], a["owner"], a["action"], a["started"]) for a in acted] == [("w1", "h1", "release-uncontended", True)]
+    record = stage_wait.read(repo, "w1")
+    assert record["started"] is True and record["proceeded_without"] == ["h1"] and record["blockers"] == []
+
+
+def test_release_on_holder_release_keeps_a_waiter_with_a_live_owned_path(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _park_on_holder(repo, writes=("a.py", "b.py"))
+    _owner(monkeypatch, {"b.py": "live-run"})
+    before = stage_wait.read(repo, "w1")
+    acted = stage_wait.release_on_holder_release(repo, "h1")
+    assert acted == [{"waiter": "w1", "owner": "h1", "action": "still-held"}]
+    assert stage_wait.read(repo, "w1") == before and not before["started"]
+
+
+def test_release_on_holder_release_ignores_other_holders_and_started_waiters(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _park_on_holder(repo, "w1", "other")
+    _park_on_holder(repo, "w2", "h1")
+    _owner(monkeypatch, {})
+    assert [a["waiter"] for a in stage_wait.release_on_holder_release(repo, "h1")] == ["w2"]
+    assert stage_wait.read(repo, "w1")["started"] is False
+    assert stage_wait.release_on_holder_release(repo, "h1") == []
+
+
+def test_release_on_holder_release_reports_a_withheld_start_as_not_started(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_hold
+
+    _park_on_holder(repo)
+    _owner(monkeypatch, {})
+    monkeypatch.setattr(run_hold, "blocks_launch", lambda root, run_id: True)
+    acted = stage_wait.release_on_holder_release(repo, "h1")
+    assert [(a["action"], a["started"]) for a in acted] == [("release-uncontended", False)]
+    assert stage_wait.read(repo, "w1")["started"] is False
+
+
+def test_release_on_holder_release_keeps_a_waiter_with_no_writes(repo) -> None:
+    _park_on_holder(repo, writes=())
+    acted = stage_wait.release_on_holder_release(repo, "h1")
+    assert [a["action"] for a in acted] == ["still-held"]
+    assert stage_wait.read(repo, "w1")["started"] is False
+
+
+def test_release_on_holder_release_with_an_empty_holder_acts_on_nothing(repo) -> None:
+    _park_on_holder(repo)
+    assert stage_wait.release_on_holder_release(repo, "") == []
+    assert stage_wait.read(repo, "w1")["started"] is False
+
+
+def _legacy_waiter(repo: Path, waiter: str = "w1", holder: str = "h1", writes=("a.py",)) -> Path:
+    """A `parked` halt marker naming `waits_on`, a manifest footprint and no stage-wait record file."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    directory = record_dir(repo, waiter)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "halted.json").write_text(
+        json.dumps({"status": "halted", "halted": "parked", "waits_on": [holder], "run_id": waiter}), encoding="utf-8",
+    )
+    (directory / "manifest.json").write_text(json.dumps({"rows": [{"id": "C1", "writes": list(writes)}]}), encoding="utf-8")
+    return directory
+
+
+def test_a_legacy_parked_marker_reads_as_a_run_end_wait_with_the_manifest_writes(repo) -> None:
+    _legacy_waiter(repo, writes=("a.py", "b.py"))
+    record = stage_wait.read(repo, "w1")
+    assert record["legacy_marker"] is True and record["started"] is False
+    assert record["typed_blockers"] == [{"kind": "run_end", "ref": "h1"}] and record["writes"] == ["a.py", "b.py"]
+    assert not stage_wait._path(repo, "w1").exists()
+
+
+def test_release_on_holder_release_starts_an_uncontended_legacy_marker_waiter(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    _legacy_waiter(repo)
+    _owner(monkeypatch, {})
+    acted = stage_wait.release_on_holder_release(repo, "h1")
+    assert [(a["waiter"], a["action"], a["started"], a["legacy_marker"]) for a in acted] == [
+        ("w1", "release-uncontended", True, True),
+    ]
+    record = stage_wait.read(repo, "w1")
+    assert record["started"] is True and record["proceeded_without"] == ["h1"] and "legacy_marker" not in record
+
+
+def test_release_on_holder_release_keeps_a_legacy_marker_waiter_with_a_live_owned_path(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    directory = _legacy_waiter(repo, writes=("a.py", "b.py"))
+    _owner(monkeypatch, {"b.py": "live-run"})
+    marker = (directory / "halted.json").read_bytes()
+    acted = stage_wait.release_on_holder_release(repo, "h1")
+    assert acted == [{"waiter": "w1", "owner": "h1", "action": "still-held"}]
+    assert not stage_wait._path(repo, "w1").exists() and (directory / "halted.json").read_bytes() == marker
+
+
+def test_releasing_a_legacy_marker_waiter_writes_nothing_under_the_holders_run_dir(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    _legacy_waiter(repo, holder="e08da7")
+    holder_dir = record_dir(repo, "e08da7")
+    holder_dir.mkdir(parents=True, exist_ok=True)
+    (holder_dir / "halted.json").write_text(json.dumps({"status": "halted", "halted": "died_mid_stage"}), encoding="utf-8")
+    before = {p.name: p.read_bytes() for p in holder_dir.iterdir()}
+    _owner(monkeypatch, {})
+    acted = stage_wait.release_on_holder_release(repo, "e08da7")
+    assert [(a["waiter"], a["action"]) for a in acted] == [("w1", "release-uncontended")]
+    assert stage_wait.read(repo, "w1")["started"] is True
+    assert {p.name: p.read_bytes() for p in holder_dir.iterdir()} == before
+
+
+_CBF9A7_FIXTURE = Path("D:/example-game-workbench-repo-data/run-scratch/debug-evidence/cbf9a7-park-repro.json")
+
+
+@pytest.mark.skipif(not _CBF9A7_FIXTURE.is_file(), reason="cbf9a7 park-repro fixture not on this machine")
+def test_the_cbf9a7_legacy_parked_marker_resolves_from_the_recorded_fixture(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    fixture = json.loads(_CBF9A7_FIXTURE.read_text(encoding="utf-8"))
+    waiter, holder = fixture["run_id"], fixture["declared_waits_on"][0]
+    path = fixture["exact_path_intersection"]
+    _legacy_waiter(repo, waiter=waiter, holder=holder, writes=(path,))
+    holder_dir = record_dir(repo, holder)
+    holder_dir.mkdir(parents=True, exist_ok=True)
+    (holder_dir / "halted.json").write_text(
+        json.dumps({"status": "halted", "reason": fixture["peer_reason"]}), encoding="utf-8",
+    )
+    before = {p.name: p.read_bytes() for p in holder_dir.iterdir()}
+    record = stage_wait.read(repo, waiter)
+    assert record["legacy_marker"] is True and record["typed_blockers"] == [{"kind": "run_end", "ref": holder}]
+    _owner(monkeypatch, {})
+    acted = stage_wait.release_on_holder_release(repo, holder)
+    assert [(a["waiter"], a["action"]) for a in acted] == [(waiter, "release-uncontended")]
+    assert stage_wait.read(repo, waiter)["started"] is True
+    assert {p.name: p.read_bytes() for p in holder_dir.iterdir()} == before

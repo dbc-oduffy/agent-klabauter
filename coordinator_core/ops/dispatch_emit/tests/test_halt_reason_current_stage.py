@@ -32,7 +32,7 @@ def _stage(d: Path, claimed_by_rows: dict) -> str:
 def _halt(d: Path, ids: list) -> dict:
     reason = (
         f"{REGISTER_ROWS_UNCLAIMED_REFUSAL}: register row(s) {json.dumps(ids)} still unclaimed: "
-        "the re-plan leg added no row; held until the plan names them (refire after editing the plan)"
+        "the re-plan leg added no row; held until the plan names them (resume after editing the plan)"
     )
     path = hr.write_halt_marker(d, halted=HALTED, sizing_rel=SIZING, plan_rel=PLAN, reason=reason, marker_only=True)
     return json.loads(path.read_text())

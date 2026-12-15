@@ -165,9 +165,10 @@ machine-wide (leg 0.5):
      ``workday-complete-step1-validate`` is denied on identity.
 
   3. MUTEX leg (layer 6, fail-OPEN) -- a suite-shaped command is denied while
-     ANOTHER suite run holds the machine-wide mutex
-     (``coordinator_core.testing.suite_mutex.holder()``), including for the
-     top-level EM. One suite run at a time, machine-wide. This is not
+     ANOTHER suite run holds the command's own resource -- its worktree, or the
+     legacy machine-wide lock (``coordinator_core.testing.suite_admission.holder_for``,
+     falling back to ``suite_mutex.holder()``) -- including for the
+     top-level EM. One suite run at a time per worktree. This is not
      politeness: concurrent runs against a shared tree produce *fake*
      assertion failures (mid-edit reads against constants HEAD already defines
      correctly) and can abort a pytest process outright when one session holds
@@ -2940,10 +2941,26 @@ def _tier_t_slot_verdict(
 
 
 def _tier_t_occupancy() -> Tuple[int, int]:
-    try:
-        from coordinator_core.testing import tier_t_slots
+    """``(taken, K)`` for the advisory text, without ``occupancy()``'s CPU-load sample.
 
-        taken, cap, _ = tier_t_slots.occupancy()
+    ``slot_cap`` reads total RAM and logical CPUs only, so K comes from the memory reader alone;
+    the held count scans the same slot lock paths ``occupancy()`` scans.
+    """
+    try:
+        from coordinator_core.benchmarks.concurrency_probe import compute_measured_cap
+        from coordinator_core.telemetry import host_sampler
+        from coordinator_core.testing import suite_mutex, tier_t_slots
+
+        total_mb = host_sampler.avail_mb()[1]
+        cap = compute_measured_cap(total_mb / 1024.0, 0.5, os.cpu_count() or 1) if total_mb else 1
+        probe = getattr(tier_t_slots, "_holder_of", None) or (lambda p: suite_mutex.holder(path=p))
+        taken = 0
+        slots_dir = tier_t_slots.slots_dir()
+        if slots_dir.is_dir():
+            for index in range(max(cap, getattr(tier_t_slots, "_MEASURED_SLOT_CEILING", 64))):
+                path = slots_dir / ("slot-%d.lock" % index)
+                if path.is_dir() and probe(path) is not None:
+                    taken += 1
         return taken, cap
     except Exception:
         return 0, 0
@@ -2954,10 +2971,11 @@ def _deny_reason_mutex(detected: str, cmd_safe: str, holder: Dict[str, Any]) -> 
         "Wait for the in-flight suite run, or scope this to what you touched "
         "in the meantime:\n"
         + _scoped_alternatives_block(detected) + "\n"
-        "A suite run already holds the machine-wide test mutex — one at a "
-        "time, machine-wide. Concurrent runs on this fleet do not merely cost "
-        "wall-clock; they produce untrustworthy output (mid-edit reads, and "
-        "write-lock contention that aborts the pytest process outright).\n\n"
+        "A suite run already holds this worktree's test lock (or the legacy "
+        "machine-wide lock) — one at a time per worktree. Concurrent runs in "
+        "one tree do not merely cost wall-clock; they produce untrustworthy "
+        "output (mid-edit reads, and write-lock contention that aborts the "
+        "pytest process outright). Runs in other worktrees are not held back.\n\n"
         "  Held by: pid %s | owner %s | started %s\n"
         "  Holding command: %s\n\n"
         "Block until it releases (this passes the guards; a pid poll does not), "
@@ -3614,13 +3632,30 @@ def _deny_reason_subagent_directory(
     )
 
 
-def _mutex_holder() -> Optional[Dict[str, Any]]:
+def _mutex_holder(cwd: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """The live holder of the command's own suite resource (its worktree), or of the legacy lock.
+
+    A holder on another worktree is not returned. Never raises: when the resource-keyed read
+    fails the legacy machine-wide holder is read instead, and a failure there reads as free.
+    """
     try:
         from coordinator_core.testing import suite_mutex
-
-        holder = suite_mutex.holder()
     except Exception:
         return None
+    try:
+        from coordinator_core.testing import suite_admission
+
+        root = _cheap_repo_root(cwd)
+        if root is not None:
+            key = suite_admission.resource_key_at_root(root)
+        else:
+            key = suite_admission.resource_key(Path(cwd or os.getcwd()))
+        holder = suite_admission.holder_for(key)
+    except Exception:
+        try:
+            holder = suite_mutex.holder()
+        except Exception:
+            return None
     return holder if isinstance(holder, dict) else None
 
 
@@ -3630,6 +3665,62 @@ def _matched_tiers(cmd: str, cwd: Optional[str], testpaths: Sequence[str],
         match.tier
         for match in _classify_command_core(cmd, cwd, testpaths, configured)
     )
+
+
+def _command_pytest_positionals(segments_argv: Sequence[Sequence[str]]) -> List[str]:
+    """Test-target positionals of every pytest segment in ``segments_argv`` (wrapper heads skipped); [] when none."""
+    from coordinator_core.bash_guards._heavy_command_class import _pytest_args
+
+    found: List[str] = []
+    for argv in segments_argv:
+        for start in range(len(argv)):
+            args = _pytest_args(argv[start:])
+            if args is not None:
+                found.extend(_walk_pytest_args(args)[1])
+                break
+    return found
+
+
+def _group_em_leg(
+    cwd: Optional[str], granted: bool, record: Optional[Dict[str, Any]]
+) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """The second basis: the live box Group EM's grant naming this session.
+
+    Fail-CLOSED -- an unreadable authority basis never authorizes. A miss returns the
+    caller's ``(granted, record)`` so the deny's diagnosis of that grant is unchanged.
+    """
+    try:
+        from coordinator_core.group_em.suite_grant import check_group_em_suite_grant
+
+        em_granted, em_record = check_group_em_suite_grant(cwd, repo_root=resolve_git_root(cwd) or cwd)
+    except Exception:
+        return granted, record
+    if em_granted:
+        return True, em_record
+    return granted, record
+
+
+def _scope_narrowed_grant(
+    cwd: Optional[str],
+    positionals: Sequence[str],
+    granted: bool,
+    record: Optional[Dict[str, Any]],
+) -> Tuple[bool, Optional[Dict[str, Any]]]:
+    """Narrow a live ``(granted, record)`` by a present ``grant_scope`` sidecar (DR-396, narrow-only).
+
+    No sidecar, or no Tier-U grant behind ``granted`` (a group-em basis), is unchanged. An invocation
+    outside the scope reads UNGRANTED with the Tier-U record, then meets the group-em leg.
+    """
+    if not granted:
+        return granted, record
+    try:
+        from coordinator_core.session import grant_scope
+    except ImportError:
+        return granted, record
+    scoped_ok, scoped_record, reason = grant_scope.check_tier_u_grant_scoped(positionals, cwd)
+    if scoped_ok or reason == grant_scope.REASON_NO_GRANT:
+        return granted, record
+    return _group_em_leg(cwd, False, scoped_record)
 
 
 def _tier_u_grant(cwd: Optional[str]) -> Tuple[bool, Optional[Dict[str, Any]]]:
@@ -3662,18 +3753,7 @@ def _tier_u_grant(cwd: Optional[str]) -> Tuple[bool, Optional[Dict[str, Any]]]:
     granted, record = grant.check_tier_u_grant(cwd)
     if granted:
         return granted, record
-    # Second basis: the live box Group EM's grant naming this session. Fail-CLOSED, unlike the
-    # import above -- an unreadable authority basis never authorizes. The pm-grant record is
-    # returned on a miss so the deny's diagnosis of that grant is unchanged.
-    try:
-        from coordinator_core.group_em.suite_grant import check_group_em_suite_grant
-
-        em_granted, em_record = check_group_em_suite_grant(cwd, repo_root=resolve_git_root(cwd) or cwd)
-    except Exception:
-        return granted, record
-    if em_granted:
-        return True, em_record
-    return granted, record
+    return _group_em_leg(cwd, granted, record)
 
 
 def _fast_tier_unscoped_declaration(repo_root: Optional[str]) -> str:
@@ -4132,7 +4212,9 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         granted = declared_unscoped_fast_tier or cloud_box
         grant_record: Optional[Dict[str, Any]] = None
         if not granted:
-            granted, grant_record = _tier_u_grant(cwd)
+            granted, grant_record = _scope_narrowed_grant(
+                cwd, _command_pytest_positionals(segments_argv), *_tier_u_grant(cwd)
+            )
         if granted:
             # A granted broad run chose its filter deliberately; the note is for the ungranted.
             note = variable_note
@@ -4158,7 +4240,7 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
                 em_override=True,
             )
 
-    holder = _mutex_holder()
+    holder = _mutex_holder(cwd)
     if holder:
         return _deny(
             _deny_reason_mutex(detected, cmd_safe, holder) + note,

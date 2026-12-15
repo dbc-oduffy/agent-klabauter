@@ -39,6 +39,18 @@ def engine_stamp_lines(engine_root: Path, stamp: str, sha: str) -> str:
     return f"engine-stamp: {stamp}\nsource-sha: {sha}\n"
 
 
+def key_worker_header(key: Optional[str], pid: Optional[int]) -> str:
+    """`dump-key:` and `key-worker-pid:` header lines naming whose record this is: the worker that
+    claimed `key`, or `none` when no worker claimed it. A reader never takes a worker block of another
+    pid in the same record as this key's stack."""
+    return f"dump-key: {key or 'nokey'}\nkey-worker-pid: {pid if pid is not None else 'none (no worker claimed this key)'}\n"
+
+
+def key_worker_block(key: Optional[str], pid: Optional[int], stack_text: str) -> str:
+    """The `--- key worker ---` section of a stub: `stack_text` is the pull of the worker `pid` alone."""
+    return f"{key_worker_header(key, pid)}--- key worker ---\n{stack_text}"
+
+
 def _mkdir(directory: Path) -> None:
     directory.mkdir(parents=True, exist_ok=True)
 

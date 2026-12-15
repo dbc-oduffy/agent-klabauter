@@ -195,11 +195,14 @@ doctrine-cut-and-refill-gate.md § C7a (coordinator-content-repo)
 
 from __future__ import annotations
 
+import ast
 import fnmatch
+import io
 import os
 import posixpath
 import re
 import shlex
+import tokenize
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
@@ -2324,6 +2327,274 @@ def _open_call_spans(segment: str) -> "list[tuple[int, int, str]]":
     return spans
 
 
+def _python_c_body(segment: str) -> Optional[str]:
+    """The program text of a segment that is exactly ``python[3] -c <body>``
+    (shell quoting resolved), or ``None`` for any other shape: extra argv, a
+    redirect, a pipe, or text the shell split cannot read."""
+    if exceeds_tokenizable_ceiling(segment):
+        return None
+    try:
+        words = shlex.split(segment)
+    except ValueError:
+        return None
+    idx = 0
+    while idx < len(words) and _ASSIGN_RE.match(words[idx]):
+        idx += 1
+    rest = words[idx:]
+    if len(rest) != 3 or rest[1] != "-c":
+        return None
+    if _command_token_basename(rest[0]) not in _PYTHON_BASENAMES:
+        return None
+    return rest[2]
+
+
+_PY_IGNORED_TOKENS = frozenset({
+    tokenize.NL, tokenize.NEWLINE, tokenize.INDENT, tokenize.DEDENT, tokenize.ENDMARKER,
+})
+_PY_DATA_OPS = frozenset("{}[](),:-+")
+_PY_DATA_NAMES = frozenset({"True", "False", "None"})
+_PY_FILE_WRITE_METHODS = ("write", "write_text", "write_bytes")
+
+
+def _py_significant_tokens(body: str) -> "Optional[Tuple[list, list]]":
+    """``(tokens, line_offsets)`` for ``body`` (comment and layout tokens are
+    kept; the caller filters them); ``None`` when the text does not tokenize or holds
+    an f-string (its replacement fields are code the scan below cannot see)."""
+    try:
+        raw = list(tokenize.generate_tokens(io.StringIO(body).readline))
+    except (tokenize.TokenError, SyntaxError):
+        return None
+    fstring_start = getattr(tokenize, "FSTRING_START", None)
+    offsets: "list[int]" = []
+    total = 0
+    for line in body.split("\n"):
+        offsets.append(total)
+        total += len(line) + 1
+    kept = []
+    for tok in raw:
+        if tok.type == tokenize.ERRORTOKEN or (fstring_start is not None and tok.type == fstring_start):
+            return None
+        if tok.type == tokenize.STRING and "f" in tok.string.split("'", 1)[0].split('"', 1)[0].lower():
+            return None
+        kept.append(tok)
+    return kept, offsets
+
+
+def _py_match_close(sig: "list", open_idx: int) -> Optional[int]:
+    depth = 0
+    for j in range(open_idx, len(sig)):
+        if sig[j].type == tokenize.OP:
+            if sig[j].string in "([{":
+                depth += 1
+            elif sig[j].string in ")]}":
+                depth -= 1
+                if depth == 0:
+                    return j
+    return None
+
+
+def _py_call_args(sig: "list", open_idx: int, close_idx: int) -> "Optional[list]":
+    """The token slices of a call's depth-1 comma-separated arguments."""
+    args: "list[list]" = []
+    current: "list" = []
+    depth = 0
+    for tok in sig[open_idx + 1:close_idx]:
+        if tok.type == tokenize.OP:
+            if tok.string in "([{":
+                depth += 1
+            elif tok.string in ")]}":
+                depth -= 1
+            elif tok.string == "," and depth == 0:
+                args.append(current)
+                current = []
+                continue
+        current.append(tok)
+    if current:
+        args.append(current)
+    if any(arg and arg[0].type == tokenize.OP and arg[0].string in ("*", "**") for arg in args):
+        return None
+    return args
+
+
+def _py_string_value(arg: "list") -> Optional[str]:
+    if len(arg) != 1 or arg[0].type != tokenize.STRING:
+        return None
+    try:
+        value = ast.literal_eval(arg[0].string)
+    except (ValueError, SyntaxError):
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _py_split_keywords(args: "list") -> "Tuple[list, dict]":
+    positional: "list" = []
+    keywords: "dict" = {}
+    for arg in args:
+        if len(arg) >= 2 and arg[0].type == tokenize.NAME and arg[1].type == tokenize.OP and arg[1].string == "=":
+            keywords[arg[0].string] = arg[2:]
+        else:
+            positional.append(arg)
+    return positional, keywords
+
+
+def _py_mode_writes(mode: "Optional[list]") -> bool:
+    if mode is None:
+        return False
+    value = _py_string_value(mode)
+    if value is None:
+        return True
+    return any(ch in value for ch in "wax+")
+
+
+def _py_path_receiver_literal(sig: "list", dot_idx: int) -> "Optional[Tuple[str, int]]":
+    """For ``<dotted>.Path('<literal>')`` ending just before the ``.`` at
+    ``dot_idx``: ``(literal, index of the chain's first token)``; else ``None``."""
+    close = dot_idx - 1
+    if close < 1 or sig[close].string != ")":
+        return None
+    depth = 0
+    start = None
+    for j in range(close, -1, -1):
+        if sig[j].type == tokenize.OP:
+            if sig[j].string in ")]}":
+                depth += 1
+            elif sig[j].string in "([{":
+                depth -= 1
+                if depth == 0:
+                    start = j
+                    break
+    if start is None or start < 1 or sig[start - 1].type != tokenize.NAME or sig[start - 1].string != "Path":
+        return None
+    literal = _py_string_value(sig[start + 1:close])
+    if literal is None:
+        return None
+    first = start - 1
+    while first >= 2 and sig[first - 1].string == "." and sig[first - 2].type == tokenize.NAME:
+        first -= 2
+    return literal, first
+
+
+def _python_c_write_sinks_are_ungoverned(
+    body: str, identifiers_lower: Tuple[str, ...]
+) -> Optional[bool]:
+    """Classify the python ``-c`` program ``body`` by the path it opens for
+    writing. True only when the body writes through at least one analysable
+    literal-path sink (``open(<literal>, <write mode>)``, ``Path(<literal>)``
+    ``.open(<write mode>)`` / ``.write_text`` / ``.write_bytes``), every such
+    path names no governed surface, and no write marker or governed name survives once those
+    sink calls, the string literals inside ``.write`` / ``.write_text`` / ``.write_bytes``
+    payloads, comments, and the string literals inside a pure-data first argument
+    of ``json.dump``/``json.dumps`` are blanked. A doctrine filename or a
+    write-marker word inside that data is therefore not a write target.
+    ``None`` when the body is unanalysable or holds no such sink (the caller
+    falls back to the generic scan); ``False`` when a sink was analysed and
+    something governed or write-like survives; ``True`` when it is clean."""
+    scanned = _py_significant_tokens(body)
+    if scanned is None:
+        return None
+    toks, offsets = scanned
+    sig = [t for t in toks if t.type not in _PY_IGNORED_TOKENS and t.type != tokenize.COMMENT]
+    kills: "list[Tuple[Tuple[int, int], Tuple[int, int]]]" = [
+        (t.start, t.end) for t in toks if t.type == tokenize.COMMENT
+    ]
+    analysable = False
+    for i, tok in enumerate(sig):
+        if tok.type != tokenize.NAME:
+            continue
+        nxt = sig[i + 1] if i + 1 < len(sig) else None
+        prev = sig[i - 1] if i else None
+        is_call = nxt is not None and nxt.type == tokenize.OP and nxt.string == "("
+        after_dot = prev is not None and prev.type == tokenize.OP and prev.string == "."
+        if tok.string == "json" and not after_dot and i + 3 < len(sig):
+            if (
+                sig[i + 1].string == "."
+                and sig[i + 2].string in ("dump", "dumps")
+                and sig[i + 3].string == "("
+            ):
+                close = _py_match_close(sig, i + 3)
+                args = _py_call_args(sig, i + 3, close) if close is not None else None
+                if args:
+                    data = args[0]
+                    if all(
+                        t.type in (tokenize.STRING, tokenize.NUMBER)
+                        or (t.type == tokenize.OP and t.string in _PY_DATA_OPS)
+                        or (t.type == tokenize.NAME and t.string in _PY_DATA_NAMES)
+                        for t in data
+                    ):
+                        kills.extend((t.start, t.end) for t in data if t.type == tokenize.STRING)
+            continue
+        if tok.string == "open" and is_call:
+            close = _py_match_close(sig, i + 1)
+            if close is None:
+                return None
+            args = _py_call_args(sig, i + 1, close)
+            if args is None:
+                return None
+            positional, keywords = _py_split_keywords(args)
+            if after_dot:
+                receiver = _py_path_receiver_literal(sig, i - 1)
+                if receiver is None:
+                    return None
+                path_value, first = receiver
+                mode = positional[0] if positional else keywords.get("mode")
+                start_tok = sig[first]
+            else:
+                path_arg = positional[0] if positional else keywords.get("file")
+                mode = positional[1] if len(positional) > 1 else keywords.get("mode")
+                start_tok = tok
+                path_value = _py_string_value(path_arg) if path_arg is not None else None
+            if not _py_mode_writes(mode):
+                kills.append((start_tok.start, sig[close].end))
+                continue
+            if path_value is None:
+                return None
+            if _mentions_governed_identifier(path_value, identifiers_lower):
+                return None
+            analysable = True
+            end_tok = sig[close]
+            kills.append((start_tok.start, end_tok.end))
+            if (
+                close + 3 < len(sig)
+                and sig[close + 1].string == "."
+                and sig[close + 2].string in _PY_FILE_WRITE_METHODS
+                and sig[close + 3].string == "("
+            ):
+                payload_close = _py_match_close(sig, close + 3)
+                if payload_close is None:
+                    return None
+                kills.append((sig[close + 1].start, sig[close + 2].end))
+                for payload in sig[close + 4:payload_close]:
+                    if payload.type == tokenize.STRING:
+                        kills.append((payload.start, payload.end))
+            continue
+        if tok.string in ("write_text", "write_bytes") and is_call and after_dot:
+            receiver = _py_path_receiver_literal(sig, i - 1)
+            if receiver is None:
+                return None
+            path_value, first = receiver
+            if _mentions_governed_identifier(path_value, identifiers_lower):
+                return None
+            payload_close = _py_match_close(sig, i + 1)
+            if payload_close is None:
+                return None
+            analysable = True
+            kills.append((sig[first].start, tok.end))
+            for payload in sig[i + 2:payload_close]:
+                if payload.type == tokenize.STRING:
+                    kills.append((payload.start, payload.end))
+    if not analysable:
+        return None
+    skeleton = list(body)
+    for (srow, scol), (erow, ecol) in kills:
+        begin = offsets[srow - 1] + scol
+        end = offsets[erow - 1] + ecol
+        for k in range(begin, min(end, len(skeleton))):
+            if skeleton[k] != "\n":
+                skeleton[k] = " "
+    remaining = "".join(skeleton)
+    return not _has_write_marker(remaining) and not _mentions_governed_identifier(remaining, identifiers_lower)
+
+
 def _interpreter_write_sinks_are_ungoverned(
     segment: str, identifiers_lower: Tuple[str, ...]
 ) -> bool:
@@ -2359,6 +2630,11 @@ def _interpreter_write_sinks_are_ungoverned(
     READS ARE NOT SINKS. A read-mode ``open('<governed>')`` is left standing
     on purpose: reading a governed surface is exactly the shape this
     narrowing exists to stop denying."""
+    body = _python_c_body(segment)
+    if body is not None:
+        verdict = _python_c_write_sinks_are_ungoverned(body, identifiers_lower)
+        if verdict is not None:
+            return verdict
     blanked = list(segment)
     analysable = False
     for start, end, args in _open_call_spans(segment):

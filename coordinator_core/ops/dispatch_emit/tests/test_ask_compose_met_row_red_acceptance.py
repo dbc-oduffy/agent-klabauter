@@ -81,7 +81,6 @@ def _demote(report: str, *, items: list | None = None) -> list:
     harness = (
         "const _runId = 'run-1'; const _manifest = { review_declared_paths: [] }; const _USAGE_LIMIT_RE = /nomatch/;\n"
         "const log = () => {};\n"
-        "const _testReuse = async () => null;\n"
         f"const _stubLeg = async () => ({report});\n"
         f"let _ledger = {{ items: {json.dumps(items or [{'id': 'R1', 'status': 'met'}, {'id': 'R2', 'status': 'met'}])} }};\n"
         f"{decls}\n"

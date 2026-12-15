@@ -73,11 +73,13 @@ def test_claude_worker_argv_inherits_em_permission_mode_with_no_invoke_allowlist
     monkeypatch.setattr(headless_agents, "_host_os_name", lambda: os_name)
     monkeypatch.setattr(headless_agents.shutil, "which", lambda *_a, **_k: sys.executable)
     monkeypatch.setattr(headless_agents, "_run_admitted", run)
+    monkeypatch.setattr(headless_agents, "servers_for", lambda grant, out: out / "mcp.json")
     with pytest.raises(headless_agents.AgentFailed):
         headless_agents.run_agent("x", {}, repo_root=tmp_path, artifact_dir=tmp_path / "agent", backend="claude")
 
     argv = seen[0]
-    granted = argv[argv.index("--allowedTools") + 1:argv.index("--permission-mode")]
+    tail = argv[argv.index("--allowedTools") + 1:]
+    granted = tail[:next(i for i, t in enumerate(tail) if t.startswith("--"))]
     assert argv[argv.index("--permission-mode") + 1] == "acceptEdits"
     assert granted and all(t.startswith("mcp__project-rag__") for t in granted)
     assert not any("coordinator-invoke" in t or "coordinator-doc-new" in t for t in argv)

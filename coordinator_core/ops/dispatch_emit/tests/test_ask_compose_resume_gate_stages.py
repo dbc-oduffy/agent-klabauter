@@ -42,5 +42,6 @@ def test_the_44e645_resume_gate_shape_is_staged(repo, monkeypatch: pytest.Monkey
 def test_an_s_gate_without_resume_plan_a_halted_gate_and_other_arms_are_not(repo, monkeypatch: pytest.MonkeyPatch) -> None:
     assert not _staged(repo, monkeypatch, {**_FIXTURE, "resume_plan": None})
     assert not _staged(repo, monkeypatch, {**_FIXTURE, "halt": {"kind": "refusal"}})
-    assert not _staged(repo, monkeypatch, {**_FIXTURE, "arm": "m_plus"})
+    assert not _staged(repo, monkeypatch, {**_FIXTURE, "arm": "m_plus", "resume_rows": None})
+    assert not _staged(repo, monkeypatch, {**_FIXTURE, "arm": "roadmap"})
     assert _staged(repo, monkeypatch, {**_FIXTURE, "arm": "xs", "resume_plan": None})

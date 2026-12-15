@@ -75,7 +75,7 @@ def _green_leg(root: Path, monkeypatch) -> None:
     monkeypatch.setattr(dispatch_test_leg, "_RUN_LEG", lambda r, plan_file, targets: dict(GREEN))
     sha = _git(root, "rev-parse", "HEAD").strip()
     out = dispatch_test_leg._test_leg(
-        {"plan_path": f"{RUN_DIR_ROOT}/{RUN}/manifest.json", "run_base_sha": sha}, repo_root=root
+        {"plan_path": f"{RUN_DIR_ROOT}/{RUN}/manifest.json", "run_base_sha": sha, "wait": True}, repo_root=root
     )
     assert out["verdict"] == "APPROVED", out
 

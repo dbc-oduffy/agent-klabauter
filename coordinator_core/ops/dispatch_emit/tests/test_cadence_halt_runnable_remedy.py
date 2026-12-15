@@ -47,9 +47,10 @@ def test_short_single_call_stage_does_not_halt_cadence(label):
     assert rag_use.agent_rag_halt([_row(label, 4, [1])], tier="ue", roles=ROLES) is None
 
 
-def test_a_sparse_fan_out_agent_still_halts_cadence():
-    halt = rag_use.agent_rag_halt([_row("scout-sonnet:1", 30, [1])], tier="ue", roles=ROLES)
-    assert halt and halt["halted"] == "project_rag_cadence"
+def test_a_sparse_fan_out_agent_is_cadence_flagged_not_halted():
+    rows = [_row("scout-sonnet:1", 30, [1])]
+    assert rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES) is None
+    assert [a["label"] for a in rag_use.agent_rag_flags(rows, tier="ue", roles=ROLES)] == ["scout-sonnet:1"]
 
 
 @pytest.mark.spawns_process
@@ -77,6 +78,7 @@ def test_close_after_the_fix_keeps_the_existing_synthesis(tmp_path, monkeypatch)
     assert (scratch / "synthesis.md").is_file()
 
 
-def test_a_single_call_stage_with_zero_calls_is_still_unused():
-    halt = rag_use.agent_rag_halt([_row("synthesize", 4, [])], tier="ue", roles=ROLES)
-    assert halt and halt["halted"] == "project_rag_unused"
+def test_a_single_call_stage_with_zero_calls_is_still_flagged_unused():
+    rows = [_row("synthesize", 4, [])]
+    assert rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES) is None
+    assert [a["label"] for a in rag_use.agent_rag_flags(rows, tier="ue", roles=ROLES)] == ["synthesize"]

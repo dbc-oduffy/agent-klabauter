@@ -219,3 +219,18 @@ def test_run_in_background_marks_the_whole_command_detached():
     assert ledger.detach_shape("python a.py", run_in_background=True) == "recordable"
     assert ledger.detach_shape("eval \"$X\"", run_in_background=True) == "opaque"
     assert ledger.detach_shape("python a.py", run_in_background=False) == "none"
+
+
+def test_powershell_here_string_body_is_data_not_a_detached_stage():
+    from coordinator_core.ops._spawn_ledger import detach_shape
+
+    body = "# observer: don't Start-Process here\nlines = ['.detach', 'q']\nstart-process is never called\n"
+    assert detach_shape(f"$gen = @'\n{body}'@\nSet-Content -Path gen.py -Value $gen\npython -B gen.py\n") == "none"
+    assert detach_shape(f'$t = @"\n{body}"@\nSet-Content obs.txt $t') == "none"
+
+
+def test_powershell_here_string_does_not_hide_a_real_detached_launch():
+    from coordinator_core.ops._spawn_ledger import detach_shape
+
+    assert detach_shape("$s = @'\ndata\n'@\nStart-Process $exe") == "opaque"
+    assert detach_shape('$s = @"\n$(Start-Process $x)\n"@\nStart-Process $exe') == "opaque"

@@ -169,7 +169,7 @@ def test_s6_a_peer_message_send_is_never_denied_or_asked(tmp_path, seam, family)
 @pytest.mark.parametrize("seam,family", _only("S7"))
 def test_s7_engine_ask_submit_is_admitted_from_an_em(tmp_path, monkeypatch, seam, family):
     from coordinator_core.ops import engine_ask_submit
-    from coordinator_core.session import external_registry as registry
+    from coordinator_core.session import host_session_registry as registry
 
     sid = "00000000-0000-4000-8000-0000000000c1"
     repo = matrix.make_repo(tmp_path / "repo")

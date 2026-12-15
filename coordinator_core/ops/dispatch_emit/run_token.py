@@ -293,20 +293,25 @@ def _unlink_both(repo_root: Path, run_id: str, **kind: bool) -> None:
     _drop_legacy(repo_root, run_id, **kind)
 
 
-def _bounded_glob(directory: Path, deadline_ms: float, *, reap: bool = False) -> list[Path]:
+def _bounded_glob(directory: Path, deadline_ms: float, *, reap: bool = False, strict: bool = False) -> list[Path]:
     """`directory`'s `*.json` modified inside one `TTL_SECONDS`, [] when the listing outlives
     `deadline_ms` or fails. An older legacy file holds an expired token: reading it (one bounded
     thread per file) cost every landing and hook ~2s CPU over ~300 dead records. `reap` deletes
     those expired files in the same pass, so the legacy dir drains instead of being statted forever;
     only the unclaimed dir reaps (a claimed record's expiry is `_claim_expirable`'s call)."""
-    box: list[list[Path]] = []
+    box: list[list[Path] | OSError] = []
     done = threading.Event()
 
     def work() -> None:
         try:
             cutoff = time.time() - TTL_SECONDS
             kept: list[Path] = []
-            with os.scandir(directory) as it:
+            try:
+                scan = os.scandir(directory)
+            except FileNotFoundError:
+                box.append([])
+                return
+            with scan as it:
                 for entry in it:
                     if not entry.name.endswith(".json"):
                         continue
@@ -318,16 +323,31 @@ def _bounded_glob(directory: Path, deadline_ms: float, *, reap: bool = False) ->
                         except OSError:
                             pass
             box.append(sorted(kept))
-        except OSError:
-            box.append([])
+        except OSError as exc:
+            box.append(exc)
         finally:
             done.set()
 
     try:
         threading.Thread(target=work, daemon=True).start()
-    except RuntimeError:
+    except RuntimeError as exc:
+        if strict:
+            raise OSError(f"cannot scan token directory {directory}") from exc
         return []
-    return box[0] if done.wait(deadline_ms / 1000.0) and box else []
+    if not done.wait(deadline_ms / 1000.0):
+        if strict:
+            raise TimeoutError(f"token directory scan timed out: {directory}")
+        return []
+    if not box:
+        if strict:
+            raise OSError(f"token directory scan failed: {directory}")
+        return []
+    result = box[0]
+    if isinstance(result, OSError):
+        if strict:
+            raise result
+        return []
+    return result
 
 
 def _digest(token: str) -> str:
@@ -379,19 +399,25 @@ def read_cached(path: Optional[Path]) -> Optional[dict]:
     return None if record is None else dict(record)
 
 
-def _cached_records(directory: Path) -> list[tuple[str, dict]]:
+def _cached_records(directory: Path, *, strict: bool = False) -> list[tuple[str, dict]]:
     """`directory`'s `*.json` records, sorted by name. One listing; a file is opened only when its
     (mtime, size) from the listing differs from the cached read, so an unchanged token dir opens nothing.
     A write replaces the file (new mtime/size) and so invalidates its own entry."""
     records: list[tuple[str, dict]] = []
     try:
-        with os.scandir(directory) as it:
+        try:
+            scan = os.scandir(directory)
+        except FileNotFoundError:
+            return []
+        with scan as it:
             entries = sorted((e for e in it if e.name.endswith(".json")), key=lambda e: e.name)
             signed = []
             for entry in entries:
                 try:
                     st = entry.stat()
                 except OSError:
+                    if strict:
+                        raise
                     continue
                 signed.append((entry, (st.st_mtime_ns, st.st_size)))
             misses = [e.path for e, sig in signed if (_RECORD_CACHE.get(e.path) or (None,))[0] != sig]
@@ -400,7 +426,11 @@ def _cached_records(directory: Path) -> list[tuple[str, dict]]:
                 record = _read_signed(entry.path, sig, fetched)
                 if record is not None:
                     records.append((entry.name[:-5], dict(record)))
+                elif strict:
+                    raise OSError(f"cannot read token record {entry.path}")
     except OSError:
+        if strict:
+            raise
         return []
     return records
 
@@ -1326,22 +1356,29 @@ def _listed(repo_root: Path, *, claimed: bool) -> list[dict]:
     return [dict(r) for r in snapshot[key]]
 
 
-def _list_records(repo_root: Path, *, claimed: bool) -> list[dict]:
+def _list_records(repo_root: Path, *, claimed: bool, strict: bool = False) -> list[dict]:
     home = _record_home(repo_root)
     if home is None:
         return []
     sub = (_CLAIMED,) if claimed else ()
     new_dir = (home / _DIR).joinpath(*sub)
-    listed = _cached_records(new_dir)
+    listed = _cached_records(new_dir, strict=True) if strict else _cached_records(new_dir)
     records = [r for _stem, r in listed]
     seen = {stem for stem, _r in listed}
     common = legacy_record_dir(repo_root)
     if common is not None:
-        for path in _bounded_glob((common / _DIR).joinpath(*sub), LEGACY_READ_DEADLINE_MS, reap=not claimed):
+        legacy_dir = (common / _DIR).joinpath(*sub)
+        paths = (
+            _bounded_glob(legacy_dir, LEGACY_READ_DEADLINE_MS, strict=True)
+            if strict else _bounded_glob(legacy_dir, LEGACY_READ_DEADLINE_MS, reap=not claimed)
+        )
+        for path in paths:
             if path.stem not in seen:
                 legacy = _read_legacy(repo_root, path.stem, claimed=claimed)
                 if legacy is not None:
                     records.append(legacy)
+                elif strict:
+                    raise OSError(f"cannot read legacy token record {path}")
     return records
 
 
@@ -1409,11 +1446,19 @@ def _predates_halt(repo_root: Path, record: dict, statuses: Optional[tuple] = No
         return False
 
 
-def held_records(repo_root: Path) -> list[dict]:
+def held_records(repo_root: Path, *, strict: bool = False) -> list[dict]:
     """Every record a run still holds: each fresh unclaimed one (`live_records`) plus every
     claimed one (a run mid terminal-commit). One directory listing each; no spawn. A claimed
     record is not freshness-checked here. An unclaimed record its run minted before halting
-    (`_predates_halt`) is not listed: a halted run holds nothing."""
+    (`_predates_halt`) is not listed: a halted run holds nothing.
+    `strict=True` bypasses snapshots and raises OSError on an incomplete scan."""
+    if strict:
+        live = _list_records(repo_root, claimed=False, strict=True)
+        claimed = _list_records(repo_root, claimed=True, strict=True)
+        for record in live + claimed:
+            if not isinstance(record.get("run_id"), str) or not isinstance(record.get("minted_at"), (int, float)):
+                raise OSError("invalid token record")
+        return [r for r in live if _fresh(r) and not _predates_halt(repo_root, r)] + claimed
     records = [r for r in live_records(repo_root) if not _predates_halt(repo_root, r)]
     records.extend(r for r in _listed(repo_root, claimed=True) if isinstance(r.get("run_id"), str))
     return records
@@ -1665,14 +1710,39 @@ def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = Non
             })
         done = True if outcome in (REFIRE_SPOOLED, REFIRE_ESCROW) else None
     if done is not None:
-        _stamp_resume(repo_root, waiter["run_id"], {
+        now = time.time()
+        fields = {
             "resumed_by": "pm" if waiter.get("pm_resolved") else "engine",
             "session": None,
             "action": action,
             "sha": sha if action == "close_landed" else None,
-            "resumed_at": time.time(),
-        })
+            "resumed_at": now,
+        }
+        if fields["resumed_by"] == "engine":
+            fields["em_notice"] = _notify_resume_owner(repo_root, waiter, action, now)
+        _stamp_resume(repo_root, waiter["run_id"], fields)
     return bool(done)
+
+
+def _notify_resume_owner(repo_root: Path, waiter: dict, action: str, now: float) -> dict:
+    """Tell the waiter's owning session that the engine resumed its run: one bridge message, walking the waiter's
+    own `session_id` then `unlanded_ask._live_repo_ems`; an ended session passes to the next, a failed delivery
+    stops the walk. Returns `em_notice` `{target, sent_at}`, both None when nobody was told. Never the Group EM."""
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
+    waited = max(0.0, now - float(waiter.get("parked_at") or now))
+    entry = {"line": f"run {waiter['run_id']} resumed by the engine (action {action}) after {int(waited)}s", "call": "none"}
+    targets: list = []
+    for candidate in [waiter.get("session_id"), *unlanded_ask._live_repo_ems(repo_root)]:
+        if isinstance(candidate, str) and candidate and candidate not in targets:
+            targets.append(candidate)
+    for target in targets:
+        sent = unlanded_ask._wake(target, entry)
+        if sent:
+            return {"target": target, "sent_at": now}
+        if sent is None:
+            break
+    return {"target": None, "sent_at": None}
 
 
 REFIRE_SPOOLED = "spooled"

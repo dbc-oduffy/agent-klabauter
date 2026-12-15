@@ -481,3 +481,29 @@ def test_draws_no_line_is_agy_only_and_a_read_failure_still_draws():
     assert mod._draws_no_line("claude", {"conversation_id": _CHILD_CONV}) is False
     assert mod._draws_no_line("agy", None) is False
     assert mod._draws_no_line("agy", {"conversation_id": "no-such-conversation"}) is False
+
+
+def _group_em_statusline(monkeypatch, box_holder_sid):
+    """The statusline module with no per-repo nomination record and a box-wide holder `box_holder_sid`."""
+    sl = _load_statusline()
+    nomination = sl._group_em_helper("nomination")
+    monkeypatch.setattr(nomination, "read_authoritative", lambda *a, **k: None)
+    holder = {"session_id": box_holder_sid} if box_holder_sid else None
+    monkeypatch.setattr(nomination, "box_holder", lambda *a, **k: holder)
+    return sl
+
+
+_GEM_PAYLOAD = {"cwd": "/some/repo"}
+
+
+def test_group_em_marker_shown_for_box_holder(monkeypatch):
+    sl = _group_em_statusline(monkeypatch, "sid-gem")
+    assert sl._group_em(_GEM_PAYLOAD, "sid-gem") == sl._colorize_gold(sl._GROUP_EM_GLYPH)
+
+
+def test_group_em_marker_removed_after_displacement(monkeypatch):
+    sl = _group_em_statusline(monkeypatch, "sid-gem")
+    assert sl._group_em(_GEM_PAYLOAD, "sid-gem")
+    nomination = sl._group_em_helper("nomination")
+    monkeypatch.setattr(nomination, "box_holder", lambda *a, **k: {"session_id": "sid-other"})
+    assert sl._group_em(_GEM_PAYLOAD, "sid-gem") is None

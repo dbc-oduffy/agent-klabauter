@@ -43,6 +43,7 @@ import os
 import shutil
 import site
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 import sys
@@ -2002,7 +2003,7 @@ def _worker_home_plugin_root_unresolvable(request: pytest.FixtureRequest, monkey
 _LITERAL_TEXT_MODULES = frozenset({
     "test_ask_compose.py", "test_ask_compose_end_to_end.py", "test_ask_compose_prompt_fragments.py", "test_ask_compose_anchor_premises.py",
     "test_ask_compose_bound_sizing_path.py", "test_ledger_clause_narrowing_keeps_tree.py",
-    "test_ask_compose_xs_fast_path.py",
+    "test_ask_compose_xs_fast_path.py", "test_ask_compose_run_end_validation.py", "test_ask_compose_gate_in_process.py", "test_ask_gate.py",
 })
 
 
@@ -2018,6 +2019,9 @@ def _unhoisted_ask_scripts(request: pytest.FixtureRequest, monkeypatch: pytest.M
         from coordinator_core.ops.dispatch_emit import emit
 
         monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+        from coordinator_core.ops.dispatch_emit import ask_compose
+
+        monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
 
 
 @pytest.fixture(autouse=True)
@@ -2304,13 +2308,41 @@ def managed_temp_session_finish(session: pytest.Session, exitstatus) -> None:
         shutil.rmtree(p, ignore_errors=True)
 
 
+_REAL_REGISTRY_DIR = Path(_REAL_SETTINGS_HOME) / "machine-local" if _REAL_SETTINGS_HOME else None
+_REAL_REGISTRY_BEFORE: bytes | None = None
+_REAL_REGISTRY_SNAPSHOT_TAKEN = False
+
+
+@pytest.fixture(autouse=True)
+def _fail_on_real_registry_write(request) -> Iterator[None]:
+    """Fail a test whose own write added a throwaway path to the REAL registry.local.toml.
+
+    Pinned to `_REAL_SETTINGS_HOME` (captured before the HOME quarantine), never
+    `live_registry_dir()`, which would read the quarantine copy. Inert and loud when
+    the real settings home is unresolvable.
+    """
+    if _REAL_REGISTRY_DIR is None:
+        print("real-registry tripwire inert: _REAL_SETTINGS_HOME is unresolvable", file=sys.stderr)
+        yield
+        return
+    from coordinator_core.testing.registry_sandbox import fail_on_registry_write
+
+    yield from fail_on_registry_write(request, _REAL_REGISTRY_DIR)
+
+
 _ENGINE_RECORDS_BEFORE: dict | None = None
 
 
 def pytest_sessionstart(session: pytest.Session) -> None:
-    global _ENGINE_RECORDS_BEFORE
+    global _ENGINE_RECORDS_BEFORE, _REAL_REGISTRY_BEFORE, _REAL_REGISTRY_SNAPSHOT_TAKEN
     managed_temp_session_start(session)
     _ENGINE_RECORDS_BEFORE = None
+    _REAL_REGISTRY_SNAPSHOT_TAKEN = False
+    if _REAL_REGISTRY_DIR is not None and not hasattr(session.config, "workerinput"):
+        from coordinator_core.testing.registry_sandbox import snapshot_live_registry
+
+        _REAL_REGISTRY_BEFORE = snapshot_live_registry(_REAL_REGISTRY_DIR)
+        _REAL_REGISTRY_SNAPSHOT_TAKEN = True
     if hasattr(session.config, "workerinput") or not _REAL_SETTINGS_HOME:
         return
     if not (Path(_REAL_SETTINGS_HOME) / "machine-local" / "engine-records").is_dir():
@@ -2321,6 +2353,29 @@ def pytest_sessionstart(session: pytest.Session) -> None:
 @pytest.hookimpl(tryfirst=True)
 def pytest_sessionfinish(session: pytest.Session, exitstatus) -> None:
     managed_temp_session_finish(session, exitstatus)
+    if _REAL_REGISTRY_SNAPSHOT_TAKEN and _REAL_REGISTRY_DIR is not None:
+        from coordinator_core.testing.registry_sandbox import (
+            authored_registry_additions,
+            snapshot_live_registry,
+        )
+
+        authored, detail = authored_registry_additions(
+            _REAL_REGISTRY_BEFORE, snapshot_live_registry(_REAL_REGISTRY_DIR)
+        )
+        if authored:
+            print(
+                "real-registry tripwire FAILED: the session added throwaway paths to the REAL "
+                f"registry.local.toml (left in place, never restored).{detail}",
+                file=sys.stderr,
+            )
+            if int(session.exitstatus) == 0:
+                from coordinator_core.testing.fs_containment import force_exit_status
+
+                force_exit_status(
+                    session,
+                    pytest.ExitCode.TESTS_FAILED,
+                    f"real-registry tripwire: throwaway paths added: {authored}",
+                )
     if _ENGINE_RECORDS_BEFORE is None:
         return
     added_dirs, fixture, other = diff_engine_records(
