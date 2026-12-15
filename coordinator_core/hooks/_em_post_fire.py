@@ -104,7 +104,7 @@ def is_publish_only(cmd: str) -> bool:
 
 def has_terminal_prior_fires(root: str, session_id: str) -> bool:
     """True when `session_id` fired at least one Workflow run on `root` and none is live: its runs
-    are all halted or landed. False on an empty id or root, a live run or any read failure."""
+    are all halted, landed, superseded or closed. False on an empty id or root, a live run or any read failure."""
     if not root or not session_id:
         return False
     try:
@@ -121,7 +121,7 @@ def has_terminal_prior_fires(root: str, session_id: str) -> bool:
         return False
 
 
-#: `(root, engine run id)` pairs already read as landed: terminal, so never re-read for the warm
+#: `(root, engine run id)` pairs already read as landed or closed: terminal, so never re-read for the warm
 #: engine's life. Halted is not cached: a refire resumes the same id and makes it live again.
 _LANDED: set = set()
 
@@ -157,17 +157,26 @@ def _native_run_ids(session_id: str, root: str) -> list:
 
 
 def live_run_ids(session_id: str, root: str) -> list:
-    """Engine run ids this session launched that are neither halted nor landed. Empty on an empty
-    id, any read failure, or a scan past `SCAN_BUDGET_S`: the record fails open. Each run's
-    markers are read at most once per `VERDICT_WINDOW_S`. A superseded run owns nothing, like a halted one."""
+    """Engine run ids this session launched that are neither halted, landed, superseded nor closed.
+    Only an id naming an engine run is listed: a deferred-emit carry id (`defer-<hex12>`) and an id
+    with no record dir are not (a pending `spooled-<id>` launch is). Empty on an empty id, any read
+    failure, or a scan past `SCAN_BUDGET_S`: the record fails open. Each run's markers are read at
+    most once per `VERDICT_WINDOW_S`. A superseded or closed run owns nothing, like a halted one."""
+    return _live_launches(session_id, root)[0]
+
+
+def _live_launches(session_id: str, root: str) -> tuple[list, list]:
+    """`(run ids, carry ids)` of this session's live launches: `live_run_ids` plus the live deferred-emit
+    carry ids it withholds, which `_carry_awaiting_emit` reads to hold the pre-emit window."""
     if not session_id:
-        return []
+        return [], []
     try:
         from pathlib import Path
 
         from coordinator_core.hooks import flag_em_poll_in_flight
 
         live = []
+        carries = []
         deadline = _now() + SCAN_BUDGET_S
         harness_ids = flag_em_poll_in_flight.session_workflow_run_ids(session_id)
         engine_ids = _engine_run_id_map(session_id)
@@ -187,22 +196,25 @@ def live_run_ids(session_id: str, root: str) -> list:
             if bound and bound not in candidates:
                 candidates.append(bound)
         for engine_id in candidates:
-            if engine_id in live:
+            if engine_id in live or engine_id in carries:
                 continue
+            is_carry = bool(_CARRY_ID.fullmatch(engine_id))
             if root:
+                if not is_carry and not _names_a_run(engine_id, root):
+                    continue
                 key = (os.path.normcase(os.path.abspath(root)), engine_id)
                 if key in _LANDED:
                     continue
                 stamp = _now()
                 if stamp > deadline:
-                    return []
+                    return [], []
                 cached = _VERDICTS.get(key)
                 if cached is not None and stamp - cached[0] < VERDICT_WINDOW_S:
                     skip = cached[1]
                 else:
                     from coordinator_core.ops import warp_run_deliverable as wrd
 
-                    if wrd._landed(Path(root), engine_id):
+                    if wrd._landed(Path(root), engine_id) or wrd._closed(Path(root), engine_id):
                         _LANDED.add(key)
                         continue
                     from coordinator_core.ops.dispatch_emit import live_run_index
@@ -215,10 +227,16 @@ def live_run_ids(session_id: str, root: str) -> list:
                     _VERDICTS[key] = (stamp, skip)
                 if skip:
                     continue
-            live.append(engine_id)
-        return live
+            (carries if is_carry else live).append(engine_id)
+        return live, carries
     except Exception:
-        return []
+        return [], []
+
+
+def _names_a_run(engine_id: str, root: str) -> bool:
+    """True when `engine_id` names an engine run: it has a record dir, or it is a `spooled-<id>` launch
+    `_spooled_run_id` kept because its spool entry is still pending or claimed (no run minted yet)."""
+    return engine_id.startswith(_SPOOLED_PREFIX) or os.path.isdir(record_homes.record_path(root, "warp", engine_id))
 
 
 _SPOOLED_PREFIX = "spooled-"
@@ -274,12 +292,12 @@ def _native_live_run_id(session_id: str, root: str, *, deadline: float | None = 
 
 
 def fired(session_id: str, root: str = "") -> bool:
-    """True when this session has a live Workflow run: launched, and neither halted nor landed
-    under `root`. Without `root` liveness is unknowable, so no run counts as live. False on an
-    empty id or any read failure."""
+    """True when this session has a live Workflow launch: a run or a deferred-emit carry, launched, and
+    not halted, landed, superseded or closed under `root`. Without `root` liveness is unknowable, so
+    no run counts as live. False on an empty id or any read failure."""
     if not session_id or not root:
         return False
-    return bool(live_run_ids(session_id, root))
+    return any(_live_launches(session_id, root))
 
 
 _CARRY_ID = re.compile(r"defer-[0-9a-f]{12}")
@@ -310,7 +328,7 @@ def _carry_launched_at(session_id: str, carries: list) -> float:
 
 def _carry_settled(root: str, session_id: str, launched_at: float = 0.0) -> bool:
     """True when the run this session last judged (`last_engine_run_id`) was touched at or after
-    `launched_at` and has landed, halted or been superseded: a run that ended before the carry
+    `launched_at` and has landed, halted, been superseded or closed: a run that ended before the carry
     launched is a prior run's, not the carry's. False on no such run or any read failure."""
     try:
         from pathlib import Path
@@ -323,17 +341,21 @@ def _carry_settled(root: str, session_id: str, launched_at: float = 0.0) -> bool
             return False
         if os.path.getmtime(record_homes.record_path(root, "warp", last)) < launched_at:
             return False
-        return bool(wrd._landed(Path(root), last) or wrd._halted(Path(root), last) or wrd._superseded(Path(root), last))
+        return bool(
+            wrd._landed(Path(root), last)
+            or wrd._halted(Path(root), last)
+            or wrd._superseded(Path(root), last)
+            or wrd._closed(Path(root), last)
+        )
     except Exception:
         return False
 
 
-def _carry_awaiting_emit(live: list, root: str, session_id: str) -> bool:
+def _carry_awaiting_emit(live: list, carries: list, root: str, session_id: str) -> bool:
     """True when the only launch evidence is a deferred-emit carry script (`defer-<hex12>`, no record
-    dir of its own): the run's emit has minted no run yet. A real live run, or a run of this carry
-    that has since ended, ends the window; a halted or landed carry is not in `live`."""
-    carries = [r for r in live if _CARRY_ID.fullmatch(r)]
-    if not carries or len(carries) != len(live):
+    dir of its own): the run's emit has minted no run yet. A real live run (`live`), or a run of this
+    carry that has since ended, ends the window; a halted or landed carry is not in `carries`."""
+    if not carries or live:
         return False
     if any(os.path.isdir(record_homes.record_path(root, "warp", r)) for r in carries):
         return False
@@ -366,7 +388,7 @@ def _owned_by_live_run(path: str, base: str, session_id: str) -> bool:
         owned = os.path.normcase(os.path.abspath(os.path.join(root, rel)))
         return owned == path or owned.startswith(held)
 
-    live = live_run_ids(session_id, root)
+    live, carries = _live_launches(session_id, root)
     unemitted = False
     for run_id in live:
         try:
@@ -391,7 +413,7 @@ def _owned_by_live_run(path: str, base: str, session_id: str) -> bool:
             plan_known = True
         if not (paths or prefixes or plan_known) and _minted_without_emit(root, run_id):
             unemitted = True
-    return (unemitted or _carry_awaiting_emit(live, root, session_id)) and _window_refuses(path, root, session_id)
+    return (unemitted or _carry_awaiting_emit(live, carries, root, session_id)) and _window_refuses(path, root, session_id)
 
 
 def landed_run_paths(session_id: str, root: str) -> frozenset:

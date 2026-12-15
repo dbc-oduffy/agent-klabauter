@@ -176,6 +176,7 @@ def test_unfired_session_gets_no_post_fire_record(root, monkeypatch: pytest.Monk
 
 def test_post_fire_record_decides_on_liveness(root, monkeypatch: pytest.MonkeyPatch) -> None:
     _fire(monkeypatch, ["run-1"])
+    (root / "state" / "warp" / "run-1").mkdir(parents=True, exist_ok=True)
     assert mod._post_fire_deny(SID, (), str(root)) is not None
     _declare(root, marker="landed")
     _em_post_fire._VERDICTS.clear()

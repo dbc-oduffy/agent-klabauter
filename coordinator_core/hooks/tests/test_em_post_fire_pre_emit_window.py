@@ -92,7 +92,8 @@ def _shell_denied(root: Path, cmd: str) -> bool:
 
 def test_edit_right_after_launch_before_any_emit_record_is_refused(repo) -> None:
     _launch_carry(repo)
-    assert pf.live_run_ids(SID, str(repo)) == [CARRY]
+    assert pf.live_run_ids(SID, str(repo)) == []
+    assert pf._live_launches(SID, str(repo)) == ([], [CARRY])
     assert _door_denied(repo) is True
 
 
@@ -189,7 +190,8 @@ def test_a_carry_beside_a_real_live_run_defers_to_the_real_runs_declarations(rep
         json.dumps({"rows": [{"id": "C1", "writes": ["owned.py"]}], "doc_writes": []}), encoding="utf-8")
     _launch_carry(repo)
     monkeypatch.setattr(pf, "_native_run_ids", lambda sid, root: ["run-1"])
-    assert sorted(pf.live_run_ids(SID, str(repo))) == sorted([CARRY, "run-1"])
+    assert pf.live_run_ids(SID, str(repo)) == ["run-1"]
+    assert pf._live_launches(SID, str(repo)) == (["run-1"], [CARRY])
     assert _door_denied(repo, "owned.py") is True
     assert _door_denied(repo, PRODUCT) is False
 

@@ -30,6 +30,12 @@ def _fresh_verdicts():
     pf._VERDICTS.clear()
 
 
+def _record_dirs(root: Path, *run_ids: str) -> None:
+    """Give each id an engine run record dir: `live_run_ids` lists only ids that name a run."""
+    for run_id in run_ids:
+        (root / "state" / "warp" / run_id).mkdir(parents=True, exist_ok=True)
+
+
 def _clock(monkeypatch, start: float = 1000.0) -> list[float]:
     t = [start]
     monkeypatch.setattr(pf, "_now", lambda: t[0])
@@ -42,6 +48,7 @@ def test_markers_are_read_once_per_window_and_a_refire_is_live_after_it(monkeypa
     t = _clock(monkeypatch)
     reads = []
     halted = {"run-h": True}
+    _record_dirs(tmp_path, "run-h", "run-l")
     monkeypatch.setattr(wrd, "_landed", lambda root, rid: False)
     monkeypatch.setattr(wrd, "_halted", lambda root, rid: reads.append(rid) or halted.get(rid, False))
     _runs(monkeypatch, ["run-h", "run-l"])
@@ -67,6 +74,7 @@ def test_scan_past_the_time_budget_stops_and_fails_open(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(wrd, "_landed", lambda root, rid: False)
     monkeypatch.setattr(wrd, "_halted", slow_halted)
+    _record_dirs(tmp_path, "run-1", "run-2", "run-3")
     _runs(monkeypatch, ["run-1", "run-2", "run-3"])
     assert pf.live_run_ids("s1", str(tmp_path)) == []
     assert reads == ["run-1"]
@@ -78,6 +86,7 @@ def test_guard_name_is_not_a_floor_guard() -> None:
 
 
 def test_fired_true_with_a_run(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _record_dirs(tmp_path, "run-1")
     _runs(monkeypatch, ["run-1"])
     assert pf.fired("s1", str(tmp_path)) is True
 
@@ -593,6 +602,7 @@ def test_live_run_ids_includes_a_native_codex_fire_without_harness_runs(monkeypa
     from coordinator_core.session import engine_route_state as ers
 
     seen = []
+    _record_dirs(tmp_path, "7be471")
     monkeypatch.setattr(ers, "native_live_run_ids", lambda root, sid, prior=None: seen.append(prior) or ["7be471"])
     monkeypatch.setattr(wrd, "_landed", lambda root, rid: False)
     monkeypatch.setattr(wrd, "_halted", lambda root, rid: False)
@@ -615,6 +625,7 @@ def test_native_and_harness_ids_are_not_duplicated_in_live_run_ids(monkeypatch: 
     from coordinator_core.ops import warp_run_deliverable as wrd
     from coordinator_core.session import engine_route_state as ers
 
+    _record_dirs(tmp_path, "run-l")
     monkeypatch.setattr(ers, "native_live_run_ids", lambda root, sid, prior=None: ["run-l"])
     monkeypatch.setattr(wrd, "_landed", lambda root, rid: False)
     monkeypatch.setattr(wrd, "_halted", lambda root, rid: False)
@@ -649,6 +660,7 @@ def test_a_spooled_launch_resolves_to_its_minted_run_and_drops_once_withdrawn(mo
     from coordinator_core.ops import warp_run_deliverable as wrd
 
     _clock(monkeypatch)
+    _record_dirs(tmp_path, "run-minted")
     monkeypatch.setattr(wrd, "_landed", lambda root, rid: False)
     monkeypatch.setattr(wrd, "_halted", lambda root, rid: False)
     monkeypatch.setattr(wrd, "_superseded", lambda root, rid: False)
@@ -659,3 +671,72 @@ def test_a_spooled_launch_resolves_to_its_minted_run_and_drops_once_withdrawn(mo
     Path(record.entry_path(str(tmp_path), "bbbb", record.PENDING_SUFFIX)).write_bytes(b"{}\n")
     # cccc: withdrawn, so no pending, claimed or minted entry remains.
     assert pf.live_run_ids("s1", str(tmp_path)) == ["run-minted", "spooled-bbbb"]
+
+
+def _marked(root: Path, run_id: str, status: str) -> None:
+    rec = root / "state" / "warp" / run_id
+    rec.mkdir(parents=True, exist_ok=True)
+    (rec / "halted.json").write_text(json.dumps({"status": status, "halted": "criterion_not_met"}), encoding="utf-8")
+
+
+@pytest.mark.parametrize("status,live", [("closed", False), ("halted", False), ("superseded", False), ("resumed", True)])
+def test_a_closed_marker_run_is_not_live_and_a_resumed_one_is(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, status, live
+) -> None:
+    pf._LANDED.clear()
+    run = "warp-2026-12-15-x-20261215T000000-0e3eee"
+    _marked(tmp_path, run, status)
+    _runs(monkeypatch, [run])
+    assert pf.live_run_ids("s1", str(tmp_path)) == ([run] if live else [])
+
+
+def test_a_closed_run_is_cached_terminal_and_not_re_read(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.ops import warp_run_deliverable as wrd
+
+    pf._LANDED.clear()
+    t = _clock(monkeypatch)
+    run = "warp-2026-12-15-x-20261215T000000-376eff"
+    _marked(tmp_path, run, "closed")
+    reads = []
+    real = wrd._closed
+    monkeypatch.setattr(wrd, "_closed", lambda root, rid: reads.append(rid) or real(root, rid))
+    _runs(monkeypatch, [run])
+    for _ in range(3):
+        assert pf.live_run_ids("s1", str(tmp_path)) == []
+        t[0] += pf.VERDICT_WINDOW_S + 0.1
+    assert reads == [run]
+
+
+def test_only_ids_naming_an_engine_run_are_live(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    pf._LANDED.clear()
+    _record_dirs(tmp_path, "run-live")
+    _runs(monkeypatch, ["defer-a5e192604cdd", "no-such-run", "run-live"])
+    assert pf.live_run_ids("s1", str(tmp_path)) == ["run-live"]
+
+
+def test_a_carry_id_is_withheld_from_live_run_ids_but_kept_for_the_pre_emit_window(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    pf._LANDED.clear()
+    carry = "defer-a5e192604cdd"
+    _runs(monkeypatch, [carry])
+    assert pf.live_run_ids("s1", str(tmp_path)) == []
+    assert pf._live_launches("s1", str(tmp_path)) == ([], [carry])
+    monkeypatch.setattr(pf, "_carry_launched_at", lambda sid, carries: 0.0)
+    monkeypatch.setattr(pf, "_carry_settled", lambda root, sid, launched_at=0.0: False)
+    assert pf._carry_awaiting_emit([], [carry], str(tmp_path), "s1") is True
+    assert pf._carry_awaiting_emit(["run-1"], [carry], str(tmp_path), "s1") is False
+    _marked(tmp_path, carry, "closed")
+    pf._VERDICTS.clear()
+    assert pf._live_launches("s1", str(tmp_path)) == ([], [])
+
+
+def test_has_terminal_prior_fires_when_every_run_is_closed_or_a_carry(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from coordinator_core.session import em_turn_count as etc
+
+    pf._LANDED.clear()
+    run = "warp-2026-12-15-x-20261215T000000-0e3eee"
+    _marked(tmp_path, run, "closed")
+    _runs(monkeypatch, [run, "defer-a5e192604cdd"])
+    monkeypatch.setattr(etc, "read_state", lambda *a, **k: {})
+    assert pf.has_terminal_prior_fires(str(tmp_path), "s1") is True

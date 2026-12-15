@@ -319,6 +319,20 @@ def _superseded(root: Path, run_id: str) -> bool:
     return marker is not None and marker.get("status") == halted_run.STATUS_SUPERSEDED
 
 
+def _closed(root: Path, run_id: str) -> bool:
+    """A run whose record marker is `closed` (`halted_run.mark_closed`, `halted_run_rejected`,
+    `halted_run_superseded`): terminal, it writes nothing more. False with no marker or an unreadable one."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    if _no_marker(root, run_id):
+        return False
+    try:
+        marker = halted_run.read_strict_run(record_dir(root, run_id))
+    except ValueError:
+        return False
+    return marker is not None and marker.get("status") == halted_run.STATUS_CLOSED
+
+
 def resumed_run_released(root: Path, run_id: str, exclude_run: Optional[str]) -> bool:
     """Whether `run_id`'s marker reads `resumed` or `landed` and `halted_hold_release.release_reason`
     frees it (recorded landed, superseded or shipped sizing, or a landed successor). A run with no
