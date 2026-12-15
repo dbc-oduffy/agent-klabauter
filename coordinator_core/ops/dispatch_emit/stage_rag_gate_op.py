@@ -497,9 +497,10 @@ def _judge(root: str, tier: str, rows: list[dict], plugin_root: Any, stamp: dict
     halt_rows = [{**r, "agent_type": ""} if str(r.get("agent_id") or "") in excused else r for r in rows]
     serving: Any = None
     if tier == rag_use.TIER_UE:
-        from coordinator_core.bash_guards._rag_serving import serves_repo
+        from coordinator_core.bash_guards._rag_serving import serving_state
 
-        serving = bool(serves_repo(root))
+        # invariant: a stale or absent serving verdict is unknown (None), never a not-serving halt.
+        serving = serving_state(root)
     halted_by = rag_use.agent_rag_halt(halt_rows, tier=tier, roles=roles, serving=serving)
     failed_ids = {a.get("agent_id") for a in rag_use.agent_rag_flags(halt_rows, tier=tier, roles=roles)}
     per_worker: list[dict] = []

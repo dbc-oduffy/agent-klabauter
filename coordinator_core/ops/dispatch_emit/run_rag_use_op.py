@@ -461,9 +461,9 @@ def _receipt(params: dict, repo_root: Optional[Path]) -> dict:
         serving: Any = None
         if tier == rag_use.TIER_UE:
             try:
-                from coordinator_core.bash_guards._rag_serving import serves_repo
+                from coordinator_core.bash_guards._rag_serving import serving_state
 
-                serving = bool(serves_repo(root))
+                serving = serving_state(root)
             except Exception as exc:  # noqa: BLE001 -- unknown serving stays None, never False
                 serving = None
                 _LOG.warning("serves_repo failed for %s: %r", root, exc)

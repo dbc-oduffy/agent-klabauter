@@ -59,11 +59,19 @@ def main(argv=None) -> int:
     except roster.MissingSettingsError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    # invariant: a falsifier records the box-qualified peer it bound, so a reply from that peer on another box verifies (e4c174).
+    try:
+        to = roster.resolve_peer_binding(args.to)["peer"]
+    except roster.PeerBindingError as exc:
+        to = args.to
+        print(f"bound-peer: unresolved ({exc}); sending to {to}")
+    else:
+        print(f"bound-peer: {to}")
     nonce = f"nonce-{uuid.uuid4().hex[:8]}"
     started = time.time() - 1
     text = f"{nonce}: unimatrix nonce probe; reply with this nonce to confirm you received it"
     try:
-        done = subprocess.run([sys.executable, str(HERE / "unimatrix-send.py"), "--to", args.to, text],
+        done = subprocess.run([sys.executable, str(HERE / "unimatrix-send.py"), "--to", to, text],
                               capture_output=True, text=True, timeout=args.timeout, creationflags=NO_CONSOLE)
     except subprocess.TimeoutExpired:
         print(f"nonce: {nonce}")

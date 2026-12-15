@@ -97,6 +97,27 @@ def serves_repo(cwd: Optional[str] = None) -> bool:
     return root is not None and root.name.lower() in sources
 
 
+def serving_state(cwd: Optional[str] = None) -> Optional[bool]:
+    """True when a fresh, reachable verdict lists the repo containing `cwd`; False when a fresh verdict says
+    the server is unreachable or omits the repo; None when the verdict is absent, stale or unreadable (unknown:
+    a halt needs a definite False, never a missing refresh)."""
+    try:
+        st = _verdict_path().stat()
+    except OSError:
+        return None
+    if not 0 <= time.time() - st.st_mtime <= _MAX_AGE_S:
+        return None
+    try:
+        data = json.loads(_verdict_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("reachable") is False:
+        return False
+    return serves_repo(cwd)
+
+
 def rag_repo_key(cwd: Optional[str] = None) -> Optional[str]:
     """The canonical `repos.<key>` the machine registry holds for the served repo containing `cwd`
     (default: the process cwd), or None when the repo is unserved, unregistered or anything fails.

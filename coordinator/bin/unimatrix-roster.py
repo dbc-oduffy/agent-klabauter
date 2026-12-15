@@ -1220,6 +1220,46 @@ def live_sessions():
     return result
 
 
+class PeerBindingError(ValueError):
+    """A named peer denotes zero or several live peers, so it binds to none."""
+
+
+def _scan_peer_box(sock) -> str:
+    """The box key of a `live_sessions` row's far socket; '' for a local session."""
+    return box_key(sock.partition("\0")[0]) if isinstance(sock, str) and "\0" in sock else ""
+
+
+def resolve_peer_binding(name, scan=None) -> dict:
+    """Bind a plan/falsifier's named peer to the one live peer it denotes: {"peer", "bare", "box"}.
+
+    `peer` is the box-qualified name (`<bare>.<box>`; the bare name for a local session) and `box` its
+    box key ('' when local). A bare name binds to its sole live holder wherever that box is; a qualified
+    name binds to the live peer on that box. Zero or several matches raise PeerBindingError."""
+    if not isinstance(name, str) or not name:
+        raise PeerBindingError(f"no peer named {name!r}")
+    if scan is None:
+        scan = live_sessions()
+    bare, _, label = name.partition(LABEL_SEP)
+    matches = {(n, _scan_peer_box(s)) for n, s in scan if n == bare}
+    if label:
+        matches = {m for m in matches if m[1] and m[1] == box_key(label)}
+    if len(matches) != 1:
+        raise PeerBindingError(f"{name!r} matches {len(matches)} live peers: "
+                               f"{sorted(f'{n}{LABEL_SEP}{b}' if b else n for n, b in matches)}")
+    (n, box), = matches
+    return {"peer": f"{n}{LABEL_SEP}{box}" if box else n, "bare": n, "box": box}
+
+
+def reply_from_bound_peer(binding, sender) -> bool:
+    """True when `sender` is the peer `binding` resolved, on whatever box it lives.
+
+    A bare sender matches by name alone: binding already proved that name has one live holder."""
+    if not isinstance(sender, str) or not isinstance(binding, dict):
+        return False
+    bare, _, label = sender.partition(LABEL_SEP)
+    return bare == binding.get("bare") and (not label or box_key(label) == binding.get("box"))
+
+
 def session_entries() -> list:
     """Every readable session entry on this box: the scan set `listed_row` collapses duplicates over."""
     sess = sessions_dir()
@@ -2574,8 +2614,30 @@ def supervisor_record(pid, say) -> dict | None:
     return {"pid": pid, "procStart": start}
 
 
+def bind_peer_cli(argv, scan=None) -> int:
+    """`bind-peer NAME [--reply-from SENDER]`: the verification-target binder entry.
+
+    Prints the box-qualified binding as one JSON line. Exit 0 when NAME binds (and SENDER, when given,
+    is that peer); 1 when SENDER is not the bound peer; 2 when NAME denotes zero or several live peers."""
+    p = argparse.ArgumentParser(prog="unimatrix-roster.py bind-peer")
+    p.add_argument("name")
+    p.add_argument("--reply-from", default=None, help="sender of the verifying reply to check against the binding")
+    a = p.parse_args(argv)
+    try:
+        binding = resolve_peer_binding(a.name, scan)
+    except PeerBindingError as ex:
+        print(json.dumps({"bound": False, "error": str(ex)}))
+        return 2
+    accepted = a.reply_from is None or reply_from_bound_peer(binding, a.reply_from)
+    print(json.dumps({"bound": True, **binding, "reply_accepted": accepted}))
+    return 0 if accepted else 1
+
+
 def main(argv=None) -> None:
-    cfg = parse_args(sys.argv[1:] if argv is None else argv)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv[:1] == ["bind-peer"]:
+        raise SystemExit(bind_peer_cli(argv[1:]))
+    cfg = parse_args(argv)
     require_relay_key(cfg)
     lock = _core_module("singleton").hold("roster", cfg.remote)
     try:
