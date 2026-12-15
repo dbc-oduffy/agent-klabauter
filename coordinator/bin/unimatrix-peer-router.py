@@ -3630,6 +3630,11 @@ class Router:
             if (sender not in self.peers and isinstance(as_session, str) and as_session
                     and self._session_route_bound(as_session, as_target)):
                 sender, session_bound = as_session, True  # the calling session's roster name: a reply to the stamped `from` reaches it
+            if (req.get("as_session_explicit") is True and sender not in self.peers
+                    and (not session_bound or not as_target) and isinstance(as_session, str) and as_session):
+                # An explicit --from fails closed: it never degrades to the unreplyable cli sender, and a missing as_target never binds it.
+                return {"ok": False, "error": f"--from {as_session!r} is not a live session bound to this caller; "
+                        "it names a session this shell does not belong to"}
             reply_to = None
             if sender not in self.peers and not session_bound and isinstance(as_target, str) and as_target:
                 root = await asyncio.to_thread(self.codex_subagent_root, as_target)
@@ -3637,7 +3642,11 @@ class Router:
                     return {"ok": False, "error": f"Codex sub-agent {as_target} has no resolvable sendable root parent to reply through"}
                 if root:
                     reply_to = by_target.get(root) or root
-                    sender = f"codex-{as_target}"
+                    named = self._reply_name(reply_to, root, self._session_rows())  # on the loop: it saves/restores shared resolver state
+                    if not named:
+                        return {"ok": False, "error": f"root parent {reply_to} of Codex sub-agent {as_target} "
+                                "is not a registered session; a reply could not reach it; not sent"}
+                    sender = reply_to = named
                 else:
                     # A pending agy leg is unlisted in self.peers, but the router owns its record: bind the
                     # sender from it (conversation id == target) so CLI agy sessions can still send and reply.
@@ -3649,6 +3658,12 @@ class Router:
                         if worker is None:
                             return {"ok": False, "error": refusal}
                         sender, reply_to = worker
+                        if reply_to:  # the parent's address is the reply route: it must be a registered name
+                            reply_to = self._reply_name(reply_to, None, self._session_rows())
+            if sender not in self.peers and not session_bound and not reply_to and not as_target:
+                alias = self._reply_name(sender, None, self._session_rows())
+                if alias:
+                    sender = alias
             if return_binding:
                 sender_id = self._transport_identity(reply_to or sender)
                 if sender_id and sender_id == return_binding["destination_id"]:
@@ -5509,6 +5524,44 @@ class Router:
         rows = [r for r in self._session_rows() if r.get("name") == name]
         return any(as_target in (r.get("sessionId"), r.get("target")) for r in rows)
 
+    def _reply_name(self, sender, as_target, rows) -> str:
+        """The registered roster name a reply to `sender` reaches, or '' when none does.
+
+        A transport face aliases to the live session it carries; a peer or live roster session is its own
+        name; else the one live roster session bound to `as_target`. Leaves the `last_*` resolver state as found."""
+        before = (self.last_refusal, self.last_resolved_far, self.last_resolved_row, self.last_transport_identity)
+        try:
+            if isinstance(sender, str) and sender:
+                if sender in self.transport_sources or sender in self.transport_origins:
+                    origin = self.transport_origins.get(sender) or self.transport_sources.get(sender)
+                    if isinstance(origin, dict):
+                        origin = origin.get("source") if origin.get("source_id") else ""
+                    if isinstance(origin, str) and origin and (
+                            origin in self.peers or self.resolve_sender(origin, rows=rows)):
+                        return origin
+                    return ""
+                if sender in self.peers or self.resolve_sender(sender, rows=rows):
+                    return sender
+            if isinstance(as_target, str) and as_target:
+                bound = {n for n, p in self.peers.items() if p.get("target") == as_target}
+                bound |= {r["name"] for r in rows if isinstance(r.get("name"), str) and r["name"]
+                          and as_target in (r.get("sessionId"), r.get("target"))
+                          and self.resolve_sender(r["name"], rows=rows)}
+                if len(bound) == 1:
+                    return next(iter(bound))
+            return ""
+        finally:
+            (self.last_refusal, self.last_resolved_far,
+             self.last_resolved_row, self.last_transport_identity) = before
+
+    def _unsendable_source(self, source, bound_target, rows) -> str:
+        """Refusal text when no live registered session owns `source`, else ''; a listed peer (a dead holder included) sends."""
+        if source in self.peers or self._reply_name(source, bound_target, rows):
+            return ""
+        if any(r.get("name") == source for r in rows):
+            return f"{source} has no live process; not sent"
+        return f"{source} is not a registered session, so a reply to it could not be delivered; not sent"
+
     def _sender_route(self, source, rows) -> tuple:
         """(route name, repo) of the roster session `source` in the `rows` snapshot, or ("", "") when it is no live roster session."""
         if not isinstance(source, str) or not source or not self.resolve_sender(source, rows=rows):
@@ -5528,6 +5581,9 @@ class Router:
         endpoint, refusal = self.relay_route(endpoint, to)
         if refusal:
             return {"ok": False, "error": refusal}
+        refused = self._unsendable_source(source, bound_target, rows)
+        if refused:
+            return {"ok": False, "error": refused}
         transport = None
         try:
             if self.transport_sources and not self.draining and not self.transport_lock.locked():

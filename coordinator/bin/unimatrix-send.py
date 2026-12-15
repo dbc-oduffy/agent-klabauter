@@ -97,6 +97,16 @@ def _core_module(subname):
     return importlib.import_module(f"_unimatrix.{subname}")
 
 
+def _in_typed_box(typed, candidate) -> bool:
+    """False only when `typed` carries a box suffix and `candidate` names a different box; unsuffixed names always pass."""
+    typed_label = typed.partition(".")[2] if isinstance(typed, str) else ""
+    cand_label = candidate.partition(".")[2] if isinstance(candidate, str) else ""
+    if not typed_label or not cand_label:
+        return True
+    box_id = _core_module("paths").box_id
+    return box_id(cand_label) == box_id(typed_label)
+
+
 def _mirror_name(name, entries=None) -> str:
     """The live mirror entry's own name when `name` is that name or its far name, else ''.
 
@@ -114,6 +124,10 @@ def _mirror_name(name, entries=None) -> str:
     if any(e.get("name") == name and not _is_mirror(e) for e in live):
         return ""
     mirrors = [e for e in live if _is_mirror(e)]
+    typed_label = name.partition(".")[2]
+    if typed_label:
+        # invariant: an explicit box suffix pins the lookup to that box; a mirror named for another box never answers it.
+        mirrors = [e for e in mirrors if _in_typed_box(name, e.get("name"))]
     exact = next((e["name"] for e in mirrors if name in contract.mirror_addresses(e)), "")
     if exact:
         return exact
@@ -328,6 +342,8 @@ def held_line(to, resp) -> str:
     latency = resp.get("late_latency_s") or {}
     late = "".join(f"; {k} queued late, not seen ({latency[k]}s)" if k in latency else f"; {k} queued late, not seen"
                    for k, v in sorted(every.items()) if str(v).startswith(_LATE_OUTCOME_PREFIX))
+    if when:
+        when += f"; stays tracked to the {_router().INFLIGHT_AGE_BOUND_S}s inflight bound, a late echo reads delivered"
     return f"held for {to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}{when}{failed}{late}"
 
 
@@ -963,6 +979,19 @@ def _vibe_route(target) -> str:
     return ""
 
 
+def _codex_route(target) -> str:
+    """The roster name of the live session row whose target/sessionId is `target` when this shell is that Codex thread, else ''."""
+    try:
+        if target and os.environ.get("CODEX_THREAD_ID") == target:
+            contract, memo = _core_module("protocol"), _minted_memo()
+            for e in _session_entries():
+                if target in (e.get("target"), e.get("sessionId")):
+                    return contract.minted_name(e, memo)
+    except Exception:
+        pass
+    return ""
+
+
 def _muse_route(target, parent_of=None) -> str:
     """The roster route name of the Muse root `target` that owns this shell, else ''."""
     try:
@@ -1015,6 +1044,8 @@ def main(argv=None) -> int:
     p.add_argument("--gem", action="store_true", help="name the live Group EM and the command that reaches it")
     p.add_argument("--status", metavar="MSG_ID", help="furthest observed state of a message id or wire digest (handed to, queued, seen at hook, replied; unknown when nothing on this box proves it)")
     p.add_argument("--resend", metavar="MSG_ID", help="re-send the kept text of a message the router reported undelivered (once per id; only its original sender)")
+    p.add_argument("--from", dest="sender_from", metavar="NAME", default=None,
+                   help="a stable replyable name for an anonymous cli sender; replies to it route to that name's inbox")
     p.add_argument("--endpoint-dir", default=None)
     p.add_argument("--broadcast-box", metavar="TEXT", default=None,
                    help="EM-only, for box-wide outages only: send TEXT to every live session on this box, one receipt per recipient; rate-limited per sender, never crosses boxes")
@@ -1053,9 +1084,9 @@ def main(argv=None) -> int:
     if a.sid and a.to:
         p.error("--sid and --to are alternatives; give one")
     if a.sid and a.text:
-        return _send_one(r, ctl, "sid:" + a.sid, " ".join(a.text))
+        return _send_one(r, ctl, "sid:" + a.sid, " ".join(a.text), a.sender_from or "")
     if a.to and a.text:
-        return _send_one(r, ctl, a.to, " ".join(a.text))
+        return _send_one(r, ctl, a.to, " ".join(a.text), a.sender_from or "")
     p.error("give --to NAME or --sid SESSION_ID and the message text, or --list")
 
 
@@ -1252,10 +1283,10 @@ def _earlier_route_line(resp) -> str:
     return f"earlier not handed off: {_resend_route(ids)}" if ids else ""
 
 
-def _send_one(r, ctl, to, text) -> int:
+def _send_one(r, ctl, to, text, sender_from="") -> int:
     """Send `text` to `to` through the router, print the receipt line and then the reply's footer notices; returns the exit code."""
     seen = []
-    rc = _send_one_reply(r, ctl, to, text, seen)
+    rc = _send_one_reply(r, ctl, to, text, seen, sender_from)
     for line in footer_lines(seen[0]) if seen else ():
         print(line)
     return rc
@@ -1268,7 +1299,7 @@ def _resend(r, ctl, msg_id) -> int:
     except ValueError as exc:
         print(f"undelivered: {msg_id}: {exc}", file=sys.stderr)
         return 1
-    me = own_session_name() or _vibe_route(target) or _muse_route(target) or target
+    me = own_session_name() or _vibe_route(target) or _muse_route(target) or _codex_route(target) or target
     req = {"op": "resend", "id": msg_id, "from": me, "as_target": target, "as": "cli"}
     if me != target:
         req["as_session"] = me
@@ -1287,8 +1318,8 @@ def _resend(r, ctl, msg_id) -> int:
     return 0
 
 
-def _send_one_reply(r, ctl, to, text, seen) -> int:
-    """The send itself: prints the receipt line and appends the router's reply to `seen`."""
+def _send_one_reply(r, ctl, to, text, seen, sender_from="") -> int:
+    """The send itself: prints the receipt line and appends the router's reply to `seen`; `sender_from` names an anonymous cli sender so replies reach its inbox."""
     started = time.time() - 1  # one second of slack: the bridge stamps `at` on its own clock read, after ours
     # Resolved before the send: a misrouted mirror is unmirrored by the roster sync while the bridge
     # records its FAILED row, so a lookup after the router's reply finds no mirror and reads success.
@@ -1302,10 +1333,15 @@ def _send_one_reply(r, ctl, to, text, seen) -> int:
         print(f"undelivered: {to}: {exc}", file=sys.stderr)
         return 1
     req = {"op": "send", "to": to, "text": text, "as_target": target, "as": "cli"}
-    if me := (own_session_name() or _vibe_route(target) or _muse_route(target)):
+    if me := (own_session_name() or _vibe_route(target) or _muse_route(target) or _codex_route(target)):
         req["as_session"] = me
     elif os.environ.get("COORDINATOR_PARENT_SESSION_ID") and (inherited := _parent_binding(os.environ, _session_entries())[0]):
         req["as_session"], req["as_target"] = inherited, os.environ["COORDINATOR_PARENT_SESSION_ID"]
+    elif sender_from:
+        req["as_session"], req["as_session_explicit"] = sender_from, True
+    if sender_from and req.get("as_session") and req["as_session"] != sender_from:
+        print(f"undelivered: {to}: --from {sender_from} differs from this session's resolved name {req['as_session']}", file=sys.stderr)
+        return 1
     wr = _core_module("worker_records")
     if (run_id := os.environ.get(wr.RUN_ENV)) and (row_id := os.environ.get(wr.ROW_ENV)):
         req["run"], req["row"] = run_id, row_id
@@ -1374,9 +1410,9 @@ def _send_one_reply(r, ctl, to, text, seen) -> int:
     elif resp.get("written") is True or resp.get("msg_id"):
         resolved = resp.get("resolved_to")
         shown = resolved if isinstance(resolved, str) and resolved else to
-        if shown != to and not to_mirror_name:
+        if shown != to and not to_mirror_name and _in_typed_box(to, shown):
             to_mirror_name = _mirror_name(shown, before_send)
-        if resp.get("wire_digest") and resp.get("reached"):
+        if resp.get("wire_digest") and resp.get("reached") and _in_typed_box(to, resp["reached"]):
             to_mirror_name = resp["reached"]
         outcome = relay_outcome(to_mirror_name, started, resp) if to_mirror_name else {"ok": True}
         if outcome is None:
