@@ -5393,6 +5393,12 @@ def own_delta_detail(root: Path, run_id: str, seed: Sequence[str]) -> tuple:
     """`_own_delta_unpinned` with every hunk-pinned path of the run (`pinned_overrides`) set to HEAD plus exactly its
     pinned hunks and added to `paths`; the pinned bytes win over any other override. Raises `HunkPinError` (an
     `ExportError`) when a pin cannot be applied, never leaving the path at worktree bytes."""
+    from coordinator_core.git.call_io_scope import call_io_scope, scope_open
+
+    if not scope_open():
+        # invariant: one scope per call, so the per-run owner checks below share one registry read.
+        with call_io_scope():
+            return own_delta_detail(root, run_id, seed)
     paths, overrides, excluded = _own_delta_unpinned(root, run_id, seed)
     pinned = pinned_overrides(root, run_id)
     if not pinned:

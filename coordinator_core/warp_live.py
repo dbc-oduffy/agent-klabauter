@@ -430,7 +430,11 @@ def _owner_exited(session_id: str, minted_at: Optional[float]) -> bool:
         directory = session_registry.registry_dir()
         if not directory.is_dir():
             return False
-        row = session_registry.find_registry_row(session_id, directory)
+        from coordinator_core.git.call_io_scope import memo
+
+        # invariant: inside one call_io_scope the registry dir is read once, not once per run checked.
+        rows = memo("session-registry-rows", str(directory), lambda: session_registry.read_rows(directory))
+        row = next((r for r in rows if r.session_id == session_id), None)
         if row is None:
             return minted_at is not None and time.time() - minted_at > OWNER_ROW_GRACE_SECONDS
         return row.pid > 0 and not session_registry.pid_alive(row.pid)
