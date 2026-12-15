@@ -2314,6 +2314,23 @@ def _reemit_never_emitted(
     return _REEMIT_READY
 
 
+def _marker_is_settled(marker: dict) -> bool:
+    """True when a `halted.json` payload records an accepted EM abandon (current or in its `history`) or a terminal status.
+
+    A halted `abandoned` marker with another reason (a multi-ask child) is not settled and keeps its refire."""
+    from coordinator_core.ops.dispatch_emit import abandoned_runs, halted_run
+    from coordinator_core.ops.dispatch_emit.minted_run import ABANDON_REASON
+
+    if marker.get("status") in (halted_run.STATUS_LANDED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
+        return True
+    history = marker.get(halted_run.HALT_HISTORY_FIELD)
+    entries = [marker, *(h for h in history if isinstance(h, dict))] if isinstance(history, list) else [marker]
+    return any(
+        e.get("halted") == abandoned_runs.HALTED_KIND and e.get(halted_run.HALT_REASON_FIELD, e.get("reason")) == ABANDON_REASON
+        for e in entries
+    )
+
+
 def _close_never_launched(root: Path, run_id: str, reason: str, *, bound_sizing: bool) -> bool:
     """Halt `run_id` as `minted_never_launched` (terminal run-stage `halted`); False when the marker could not be written.
 
@@ -2321,6 +2338,8 @@ def _close_never_launched(root: Path, run_id: str, reason: str, *, bound_sizing:
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
+    if _marker_is_settled(_read_json_file(record_dir(root, run_id) / halted_run.HALTED_FILE)):
+        return False
     try:
         halted_run.write_halt_marker(
             record_dir(root, run_id),
@@ -2341,11 +2360,13 @@ def _never_launched_candidate(root: Path, run_id: str, stage: dict) -> bool:
 
     if stage.get("warp_run") or "staged_at" in stage:
         return False
-    if stage.get("stage") == "minted":
-        return True
-    if stage.get("stage") != "halted":
+    if stage.get("stage") not in ("minted", "halted"):
         return False
     marker = _read_json_file(record_dir(root, run_id) / halted_run.HALTED_FILE)
+    if _marker_is_settled(marker):
+        return False
+    if stage.get("stage") == "minted":
+        return True
     return marker.get("status") == halted_run.STATUS_HALTED and marker.get("halted") in (
         abandoned_runs.HALTED_KIND,
         MINTED_WITHOUT_DISPATCH,

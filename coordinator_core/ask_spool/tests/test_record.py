@@ -341,7 +341,9 @@ def _fake_ctypes(monkeypatch, *, handle, last_error: int = 0, exit_code: int = 2
     )
     fake = types.SimpleNamespace(
         windll=types.SimpleNamespace(kernel32=k32),
+        WinDLL=lambda name, **kw: k32,
         GetLastError=lambda: last_error,
+        get_last_error=lambda: last_error,
         c_ulong=_Code,
         byref=lambda x: x,
     )
@@ -352,8 +354,12 @@ def _fake_ctypes(monkeypatch, *, handle, last_error: int = 0, exit_code: int = 2
 def test_pid_alive_windows_branch_dead_only_when_provably_gone(monkeypatch: pytest.MonkeyPatch) -> None:
     _fake_ctypes(monkeypatch, handle=0, last_error=87)
     assert record._pid_alive(999999) is False
-    _fake_ctypes(monkeypatch, handle=0, last_error=5)  # access denied: doubt
+    _fake_ctypes(monkeypatch, handle=0, last_error=5)  # access denied, process list unreadable: doubt
     assert record._pid_alive(999999) is True
+    monkeypatch.setattr(record, "_win_pid_listed", lambda pid: True)  # access denied, listed: doubt
+    assert record._pid_alive(999999) is True
+    monkeypatch.setattr(record, "_win_pid_listed", lambda pid: False)  # access denied, not listed: gone
+    assert record._pid_alive(999999) is False
     _fake_ctypes(monkeypatch, handle=7, exit_code=1)  # exited
     assert record._pid_alive(999999) is False
     _fake_ctypes(monkeypatch, handle=7, exit_code=259)  # STILL_ACTIVE
@@ -542,3 +548,19 @@ def test_pending_duplicate_finds_a_pending_entry_of_the_same_ask_only(tmp_path) 
     assert record.pending_duplicate(str(tmp_path), {"tool_input": {}}) is None
     assert record.claim(str(tmp_path), sid)
     assert record.pending_duplicate(str(tmp_path), payload("tu2", "Fix the bug")) is None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows OpenProcess semantics")
+def test_access_denied_pid_absent_from_the_process_list_reads_dead(monkeypatch):
+    from coordinator_core.ask_spool import record as rec
+
+    assert rec.win_pid_state(4) is None
+    monkeypatch.setattr(rec, "_win_pid_listed", lambda pid: False)
+    assert rec.win_pid_state(4) is False
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows OpenProcess semantics")
+def test_the_process_list_holds_a_live_pid():
+    from coordinator_core.ask_spool import record as rec
+
+    assert rec._win_pid_listed(os.getpid()) is True

@@ -87,6 +87,27 @@ def test_invalid_peak_refused(env, peak) -> None:
     assert (result.ok, result.reason) == (False, slot_grant.PEAK_INVALID)
 
 
+def test_issue_round_trips_declared_vram_mb_on_the_record(env) -> None:
+    result = _issue(env, declared_vram_mb=10240)
+    assert result.ok and result.record["declared_vram_mb"] == 10240.0
+    assert json.loads(_files(env)[0].read_text(encoding="utf-8"))["declared_vram_mb"] == 10240.0
+    assert _check(env)[1]["declared_vram_mb"] == 10240.0
+    assert "declared_vram_mb" not in _issue(env, run="run-2").record
+
+
+@pytest.mark.parametrize("vram", [0, -1, True, "big", float("nan"), 10**12])
+def test_invalid_vram_refused_and_writes_nothing(env, vram) -> None:
+    result = _issue(env, declared_vram_mb=vram)
+    assert (result.ok, result.reason) == (False, slot_grant.VRAM_INVALID)
+    assert _files(env) == []
+
+
+def test_reissue_without_vram_keeps_the_recorded_figure(env) -> None:
+    _issue(env, declared_vram_mb=8192)
+    assert _issue(env).record["declared_vram_mb"] == 8192.0
+    assert _issue(env, declared_vram_mb=4096).record["declared_vram_mb"] == 4096.0
+
+
 def test_bad_run_refused(env) -> None:
     assert _issue(env, run="a/b").reason == slot_grant.RUN_INVALID
 
@@ -636,6 +657,16 @@ def test_amend_keeps_slot_id_issued_at_and_receipt(env) -> None:
     assert len(_receipts(env)) == 1
     assert json.loads(_files(env)[0].read_text()) == rec
     assert slot_grant.check_slot_grant(PEER, RUN, env["dir"], NOW + 3600, peak_mb=8192)[0] is True
+
+
+def test_amend_changes_declared_vram_mb_in_place_and_refuses_an_invalid_one(env) -> None:
+    before = _issue(env, declared_vram_mb=10240).record
+    result = _amend(env, declared_vram_mb=20480)
+    assert (result.ok, result.reason) == (True, "amended")
+    assert result.record["declared_vram_mb"] == 20480.0 and result.record["slot_id"] == before["slot_id"]
+    assert _amend(env, note="n2").record["declared_vram_mb"] == 20480.0
+    assert _amend(env, declared_vram_mb=0).reason == slot_grant.VRAM_INVALID
+    assert json.loads(_files(env)[0].read_text())["declared_vram_mb"] == 20480.0
 
 
 def test_amend_absent_grant_reports_absent_and_writes_nothing(env) -> None:

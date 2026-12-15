@@ -96,6 +96,7 @@ CAPACITY_WAIT_TTL_S = 900
 
 RUN_INVALID = "RUN_INVALID"
 PEAK_INVALID = "PEAK_INVALID"
+VRAM_INVALID = "VRAM_INVALID"
 RENDER_REASON_REQUIRED = "render_reason required for a rendering test slot"
 UNKNOWN_BOX = "UNKNOWN_BOX"
 BOX_SPECS_UNKNOWN = "BOX_SPECS_UNKNOWN"
@@ -192,6 +193,12 @@ def _read_receipt(grantee_sid: str, slot_id: str, directory: Optional[Path]) -> 
     return (received is not None), received
 
 
+def valid_vram_mb(value: object) -> Optional[float]:
+    """``value`` as a positive finite float of VRAM MB under the ``valid_peak_mb`` bound, else None."""
+    vram = valid_peak_mb(value)
+    return vram if vram is not None and vram > 0 else None
+
+
 def _clean_render_reason(value: object) -> Optional[str]:
     if not isinstance(value, str):
         return None
@@ -214,6 +221,7 @@ def issue_slot_grant(
     box_id: Optional[str] = None,
     run_prefix: Optional[str] = None,
     run_set: Optional[list] = None,
+    declared_vram_mb: Optional[float] = None,
 ) -> IssueResult:
     """Write the calling live verified box holder's slot grant for ``run`` to ``grantee`` (a
     session id, or a registry name resolving to exactly one session). Issuing over a still-usable
@@ -230,6 +238,9 @@ def issue_slot_grant(
     ``ram_mb`` and written into that box's own store (``UNKNOWN_BOX`` / ``BOX_SPECS_UNKNOWN`` /
     ``DOES_NOT_FIT_BOX`` / ``BOX_ROOT_UNREACHABLE`` refuse and write nothing). ``None`` or this box
     is the local grant.
+
+    ``declared_vram_mb`` (optional, positive) is stored on the record as the granted VRAM figure
+    (``VRAM_INVALID`` when not a positive number); an amend-over-issue without it keeps the old one.
     """
     reason_text = _clean_render_reason(render_reason)
     if test_slot and headless is not True and reason_text is None:
@@ -257,6 +268,11 @@ def issue_slot_grant(
     peak = valid_peak_mb(declared_peak_mb)
     if peak is None:
         return IssueResult(False, PEAK_INVALID, None)
+    vram = None
+    if declared_vram_mb is not None:
+        vram = valid_vram_mb(declared_vram_mb)
+        if vram is None:
+            return IssueResult(False, VRAM_INVALID, None)
     if (
         isinstance(ttl_minutes, bool)
         or not isinstance(ttl_minutes, int)
@@ -302,6 +318,8 @@ def issue_slot_grant(
             "render_reason": reason_text,
             **run_match,
         }
+        if vram is not None:
+            updates["declared_vram_mb"] = vram
         return _write_amended(target, previous, updates, issued)
     record = {
         "schema_version": SCHEMA_VERSION,
@@ -322,6 +340,8 @@ def issue_slot_grant(
         "render_reason": reason_text,
         **run_match,
     }
+    if vram is not None:
+        record["declared_vram_mb"] = vram
     if remote_row is not None:
         record["issued_on_box"] = box_registry.local_box_id()
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -400,9 +420,11 @@ def amend_slot_grant(
     directory: Optional[Path] = None,
     now: Optional[float] = None,
     box_id: Optional[str] = None,
+    declared_vram_mb: Optional[float] = None,
 ) -> IssueResult:
     """Change the calling live box holder's existing grant of ``run`` to ``grantee`` in place: only the
-    named fields change; ``slot_id``, ``issued_at`` and the receipt survive. ``ttl_minutes`` re-expires
+    named fields change (``declared_vram_mb`` included; ``VRAM_INVALID`` unless positive); ``slot_id``,
+    ``issued_at`` and the receipt survive. ``ttl_minutes`` re-expires
     the grant ``ttl_minutes`` after its original ``issued_at``. Same refusals as ``issue_slot_grant``;
     no grant to amend is ``ok False`` reason ``"absent"`` (nothing written). ``box_id`` names the box
     whose store holds a grant issued for another box."""
@@ -423,6 +445,11 @@ def amend_slot_grant(
         peak = valid_peak_mb(declared_peak_mb)
         if peak is None:
             return IssueResult(False, PEAK_INVALID, None)
+    vram = None
+    if declared_vram_mb is not None:
+        vram = valid_vram_mb(declared_vram_mb)
+        if vram is None:
+            return IssueResult(False, VRAM_INVALID, None)
     if ttl_minutes is not None and (
         isinstance(ttl_minutes, bool) or not isinstance(ttl_minutes, int) or not 1 <= ttl_minutes <= TTL_CEILING_MINUTES
     ):
@@ -461,6 +488,8 @@ def amend_slot_grant(
         updates["note"] = note.strip()
     if peak is not None:
         updates["declared_peak_mb"] = peak
+    if vram is not None:
+        updates["declared_vram_mb"] = vram
     if ttl_minutes is not None:
         new_expiry = _parse_iso(previous["issued_at"]) + ttl_minutes * 60
         if new_expiry <= current:

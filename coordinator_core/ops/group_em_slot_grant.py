@@ -66,19 +66,49 @@ def _fit_refusal(grantee: str, run: str, declared_peak_mb: object) -> Optional[d
         return {"error": f"fit check failed: {type(exc).__name__}: {exc}"}
 
 
-def _peak_rises(grantee: str, run: str, declared_peak_mb: object) -> bool:
-    """True when an amend declares a valid peak above the existing grant's (or no existing grant is
-    readable, so the fit check stays the safe default); False when no peak is declared or it does not rise."""
+def _vram_refusal(declared_vram_mb: object) -> Optional[dict]:
+    """The issuance VRAM-fit check: None when no valid VRAM is declared, the local box sample has no GPU
+    row with measured VRAM, or the figure fits the freest GPU's free VRAM (``capacity_admit.headroom``);
+    else the refusal reply. Writes nothing; a failing sample is reported, never raised."""
+    vram = slot_grant.valid_vram_mb(declared_vram_mb)
+    if vram is None:
+        return None
+    try:
+        from coordinator_core.group_em import capacity_admit, capacity_probe
+
+        free = capacity_admit.headroom(capacity_probe.sample())
+        avail = free["vram_mib"]
+        if avail is None or vram <= avail:
+            return None
+        return {
+            "ok": False, "reason": "does-not-fit",
+            "fit": {"axis": "vram_mib", "vram_mb": vram, "free_vram_mib": avail, "gpu_index": free["gpu_index"]},
+        }
+    except Exception as exc:  # noqa: BLE001 -- degrade-never-raise
+        return {"error": f"vram fit check failed: {type(exc).__name__}: {exc}"}
+
+
+def _peak_rises(grantee: str, run: str, declared_peak_mb: object, field: str = "declared_peak_mb") -> bool:
+    """True when an amend declares a valid ``field`` figure (peak, or ``declared_vram_mb``) above the existing
+    grant's (or no existing grant is readable, so the fit check stays the safe default); False when none is
+    declared or it does not rise."""
     new = slot_grant.valid_peak_mb(declared_peak_mb)
     if new is None:
         return False
     try:
         grantee_sid, _row = slot_grant._resolve_grantee(grantee)
         _granted, record = slot_grant.check_slot_grant(grantee_sid or grantee, run)
-        old = slot_grant.valid_peak_mb((record or {}).get("declared_peak_mb"))
+        old = slot_grant.valid_peak_mb((record or {}).get(field))
     except Exception:  # noqa: BLE001 -- degrade to the fit check
         return True
     return old is None or new > old
+
+
+#: Every param key the op reads; any other key is reported under ``ignored`` in the reply.
+_ACCEPTED_KEYS = frozenset({
+    "action", "grantee", "run", "declared_peak_mb", "declared_vram_mb", "note", "ttl_minutes", "run_prefix",
+    "run_set", "test_slot", "headless", "render_reason", "box_id",
+})
 
 
 @register_op("groupem.slot_grant")
@@ -102,14 +132,28 @@ def _groupem_slot_grant(params: dict, repo_root: Optional[Path] = None) -> dict:
         headless (bool, optional) -- issue only; True declares a headless test slot.
         render_reason (str, optional) -- issue only; required when test_slot is true and headless is not True.
         box_id (str, optional) -- issue only; a registered box other than this one. The grant is admitted
-            against that box's registered specs (the local memory-fit check is skipped) and an unknown
-            id replies ``UNKNOWN_BOX: <box_id>``. A non-str value is an {"error"}.
+            against that box's registered specs (the local memory-fit and VRAM-fit checks are skipped) and an
+            unknown id replies ``UNKNOWN_BOX: <box_id>``. A non-str value is an {"error"}.
+        declared_vram_mb (number, optional) -- issue or amend; a positive VRAM figure stored on the grant
+            record (``VRAM_INVALID`` otherwise). When the local box sample has GPU rows it must fit the
+            freest GPU's free VRAM (``does-not-fit`` otherwise; amend checks only a rising figure); with no
+            GPU rows the check is skipped. Amend changes it in place.
 
     Returns:
         {"ok": True, "reason", "record"} or {"ok": False, "reason"} on refusal,
-        or {"error": str} on an invalid param.
+        or {"error": str} on an invalid param. Any param key the op does not read is never refused: it is
+        listed in the reply as ``"ignored": [keys]`` (sorted), whatever the outcome.
     """
     p = params if isinstance(params, dict) else {}
+    reply = _slot_grant_reply(p)
+    ignored = sorted(str(k) for k in p if k not in _ACCEPTED_KEYS)
+    if ignored:
+        reply["ignored"] = ignored
+    return reply
+
+
+def _slot_grant_reply(p: dict) -> dict:
+    """The grant op's reply for ``p`` before the ``ignored`` list is attached."""
     action = p.get("action", "issue")
     grantee, run = p.get("grantee"), p.get("run")
     if action not in ("issue", "revoke", "amend"):
@@ -141,16 +185,26 @@ def _groupem_slot_grant(params: dict, repo_root: Optional[Path] = None) -> dict:
                     kwargs["note"] = p["note"]
                 if "declared_peak_mb" in p:
                     kwargs["declared_peak_mb"] = p["declared_peak_mb"]
+                if "declared_vram_mb" in p:
+                    kwargs["declared_vram_mb"] = p["declared_vram_mb"]
                 refusal = None if remote or not _peak_rises(grantee, run, p.get("declared_peak_mb")) else _fit_refusal(
                     grantee, run, p.get("declared_peak_mb")
                 )
+                if refusal is None and not remote and _peak_rises(
+                    grantee, run, p.get("declared_vram_mb"), "declared_vram_mb"
+                ):
+                    refusal = _vram_refusal(p.get("declared_vram_mb"))
                 if refusal is not None:
                     return refusal
                 res = slot_grant.amend_slot_grant(grantee, run, **kwargs)
             else:
                 refusal = None if remote else _fit_refusal(grantee, run, p.get("declared_peak_mb"))
+                if refusal is None and not remote:
+                    refusal = _vram_refusal(p.get("declared_vram_mb"))
                 if refusal is not None:
                     return refusal
+                if "declared_vram_mb" in p:
+                    kwargs["declared_vram_mb"] = p["declared_vram_mb"]
                 res = slot_grant.issue_slot_grant(
                     grantee, run, p.get("declared_peak_mb"), p.get("note", ""), **kwargs
                 )

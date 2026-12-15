@@ -487,7 +487,9 @@ def _fake_kernel32(monkeypatch, *, handle, last_error=0, exit_code=259):
     )
     fake = types.SimpleNamespace(
         windll=types.SimpleNamespace(kernel32=k32),
+        WinDLL=lambda name, **kw: k32,
         GetLastError=lambda: last_error,
+        get_last_error=lambda: last_error,
         c_ulong=_Code,
         byref=lambda x: x,
     )

@@ -72,20 +72,27 @@ def _stale(path: str, after_s: float = TMP_STALE_S) -> bool:
 _PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 _STILL_ACTIVE = 259
 _ERROR_INVALID_PARAMETER = 87
+_ERROR_ACCESS_DENIED = 5
 _FILETIME_UNIX_EPOCH = 116444736000000000
 
 
 def win_pid_state(pid: int) -> Optional[bool]:
     """Windows proof of life via ctypes: True only when GetExitCodeProcess reads
-    STILL_ACTIVE, False when OpenProcess says no such pid or the exit code is set,
-    None when the kernel could not be asked (access denied, ctypes failure)."""
+    STILL_ACTIVE, False when OpenProcess says no such pid, the exit code is set, or access is
+    denied to a pid absent from the system process list; None when the kernel could not be asked."""
     try:
         import ctypes
 
-        kernel32 = ctypes.windll.kernel32
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         handle = kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
-            return False if ctypes.GetLastError() == _ERROR_INVALID_PARAMETER else None
+            err = ctypes.get_last_error()
+            if err == _ERROR_INVALID_PARAMETER:
+                return False
+            # trap: an exited process whose object lingers answers OpenProcess with access denied.
+            if err == _ERROR_ACCESS_DENIED and _win_pid_listed(pid) is False:
+                return False
+            return None
         try:
             code = ctypes.c_ulong()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
@@ -94,6 +101,27 @@ def win_pid_state(pid: int) -> Optional[bool]:
         finally:
             kernel32.CloseHandle(handle)
     except Exception:  # noqa: BLE001 - the caller applies its own doubt policy
+        return None
+
+
+def _win_pid_listed(pid: int) -> Optional[bool]:
+    """Whether EnumProcesses lists pid; None when the list could not be read."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        psapi = ctypes.WinDLL("psapi", use_last_error=True)
+        size = 4096
+        while True:
+            arr = (wintypes.DWORD * size)()
+            got = wintypes.DWORD()
+            if not psapi.EnumProcesses(arr, ctypes.sizeof(arr), ctypes.byref(got)):
+                return None
+            n = got.value // ctypes.sizeof(wintypes.DWORD)
+            if n < size:
+                return pid in arr[:n]
+            size *= 2
+    except Exception:  # noqa: BLE001 - doubt is the caller's
         return None
 
 

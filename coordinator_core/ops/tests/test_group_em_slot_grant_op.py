@@ -293,6 +293,93 @@ def test_issue_forwards_run_prefix_and_run_set(tmp_path: Path, monkeypatch: pyte
     assert kws[0]["run_prefix"] == "p" and kws[0]["run_set"] == ["a"]
 
 
+def _gpu_sample(monkeypatch: pytest.MonkeyPatch, gpus: list) -> None:
+    from coordinator_core.group_em import capacity_probe
+
+    monkeypatch.setattr(capacity_probe, "sample", lambda *a, **kw: {"box_id": "b", "gpus": gpus})
+
+
+def test_issue_forwards_declared_vram_mb_and_unknown_keys_are_listed_as_ignored(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    kws: list = []
+    _fit_world(tmp_path, monkeypatch, lambda *a, report=None, **kw: _Verdict(True))
+    _gpu_sample(monkeypatch, [])
+    monkeypatch.setattr(
+        slot_grant, "issue_slot_grant",
+        lambda *a, **kw: kws.append(kw) or IssueResult(True, "issued", {"run": a[1]}),
+    )
+    out = op._groupem_slot_grant(
+        {"grantee": "s1", "run": "r1", "declared_peak_mb": 1, "note": "n", "declared_vram_mb": 10240,
+         "zeta": 1, "alpha": 2}
+    )
+    assert out["ok"] is True and kws[0]["declared_vram_mb"] == 10240
+    assert out["ignored"] == ["alpha", "zeta"]
+
+
+def test_a_call_with_only_accepted_keys_carries_no_ignored_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fit_world(tmp_path, monkeypatch, lambda *a, report=None, **kw: _Verdict(True))
+    out = op._groupem_slot_grant({"grantee": "s1", "run": "r1", "declared_peak_mb": 1, "note": "n"})
+    assert out["ok"] is True and "ignored" not in out
+
+
+def test_an_unknown_key_is_listed_even_on_an_error_reply() -> None:
+    out = op._groupem_slot_grant({"action": "amend", "grantee": "no-such-session", "run": "vram-probe", "bogus_key": 1})
+    assert out["ignored"] == ["bogus_key"] and ("error" in out or out.get("ok") is False)
+
+
+def test_vram_above_the_freest_gpu_is_refused_and_writes_no_grant(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issued = _fit_world(tmp_path, monkeypatch, lambda *a, report=None, **kw: _Verdict(True))
+    _gpu_sample(monkeypatch, [
+        {"index": 0, "vram_total_mib": 24000, "vram_used_mib": 20000},
+        {"index": 1, "vram_total_mib": 16000, "vram_used_mib": 4000},
+    ])
+    out = op._groupem_slot_grant(
+        {"grantee": "s1", "run": "r1", "declared_peak_mb": 1, "note": "n", "declared_vram_mb": 12001}
+    )
+    assert out["ok"] is False and out["reason"] == "does-not-fit"
+    assert out["fit"]["free_vram_mib"] == 12000 and out["fit"]["gpu_index"] == 1 and issued == []
+    fits = op._groupem_slot_grant(
+        {"grantee": "s1", "run": "r1", "declared_peak_mb": 1, "note": "n", "declared_vram_mb": 12000}
+    )
+    assert fits["ok"] is True and len(issued) == 1
+
+
+def test_vram_check_is_skipped_without_gpu_rows_and_for_a_remote_box(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    issued = _fit_world(tmp_path, monkeypatch, lambda *a, report=None, **kw: _Verdict(True))
+    _gpu_sample(monkeypatch, [])
+    body = {"grantee": "s1", "run": "r1", "declared_peak_mb": 1, "note": "n", "declared_vram_mb": 10**6}
+    assert op._groupem_slot_grant(body)["ok"] is True
+    _gpu_sample(monkeypatch, [{"index": 0, "vram_total_mib": 100, "vram_used_mib": 0}])
+    monkeypatch.setattr(op, "_fit_refusal", lambda *a: None)
+    assert op._groupem_slot_grant({**body, "box_id": "box-remote00"})["ok"] is True
+    assert len(issued) == 2
+
+
+def test_amend_forwards_declared_vram_mb_and_fits_only_a_rising_figure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls = _amend_world(tmp_path, monkeypatch, lambda *a, **kw: pytest.fail("memory fit must not run"), 4096)
+    _gpu_sample(monkeypatch, [{"index": 0, "vram_total_mib": 16000, "vram_used_mib": 0}])
+    monkeypatch.setattr(
+        slot_grant, "check_slot_grant", lambda sid, run: (True, {"declared_peak_mb": 4096, "declared_vram_mb": 8000})
+    )
+    low = op._groupem_slot_grant(
+        {"action": "amend", "grantee": "s1", "run": "r1", "declared_vram_mb": 4000}
+    )
+    assert low["ok"] is True and calls[0][1]["declared_vram_mb"] == 4000
+    rising = op._groupem_slot_grant(
+        {"action": "amend", "grantee": "s1", "run": "r1", "declared_vram_mb": 20000}
+    )
+    assert rising["ok"] is False and rising["reason"] == "does-not-fit" and len(calls) == 1
+
+
 def test_invalid_params_return_error() -> None:
 
     assert "error" in op._groupem_slot_grant({"grantee": "s1"})

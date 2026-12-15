@@ -1250,6 +1250,54 @@ def test_a_minted_ask_is_a_never_launched_candidate_and_a_landed_one_is_not(tmp_
     assert drain._never_launched_candidate(tmp_path, rd.name, read_run_stage(tmp_path, rd.name)) is False
 
 
+def _halted_ask(tmp_path, marker):
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, write_run_stage_at
+
+    rd = record_dir(tmp_path, "ask-20261203T215018-61943e")
+    rd.mkdir(parents=True)
+    write_run_stage_at(rd, "halted")
+    (rd / halted_run.HALTED_FILE).write_text(json.dumps({"status": halted_run.STATUS_HALTED, **marker}), encoding="utf-8")
+    return rd, halted_run
+
+
+def test_the_never_launched_sweep_leaves_an_accepted_abandon_with_prior_abandons_in_its_history_untouched(tmp_path):
+    from coordinator_core.ops.dispatch_emit.minted_run import ABANDON_REASON
+
+    prior = {"status": "halted", "halted": "abandoned", "reason": ABANDON_REASON}
+    rd, halted_run = _halted_ask(tmp_path, {"halted": "abandoned", "reason": ABANDON_REASON, "history": [prior, prior]})
+    before = (rd / halted_run.HALTED_FILE).read_text(encoding="utf-8")
+    drain.run(str(tmp_path), now=time.time() + 2 * drain.NEVER_LAUNCHED_SECONDS)
+    assert (rd / halted_run.HALTED_FILE).read_text(encoding="utf-8") == before
+    assert not (rd / "never-launched.json").exists()
+    assert json.loads(before)["halted"] == "abandoned"
+
+
+def test_the_never_launched_sweep_leaves_a_run_whose_history_records_an_accepted_abandon_untouched(tmp_path):
+    from coordinator_core.ops.dispatch_emit.minted_run import ABANDON_REASON
+
+    history = [{"status": "halted", "halted": "abandoned", "reason": ABANDON_REASON}]
+    rd, halted_run = _halted_ask(tmp_path, {"halted": "minted_never_launched", "reason": "x", "history": history})
+    assert drain._close_never_launched(tmp_path, rd.name, "again", bound_sizing=False) is False
+    assert json.loads((rd / halted_run.HALTED_FILE).read_text(encoding="utf-8"))["reason"] == "x"
+
+
+def test_a_terminal_marker_is_never_a_candidate_nor_overwritten_by_the_close(tmp_path):
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    rd, halted_run = _halted_ask(tmp_path, {"halted": "abandoned", "reason": "other"})
+    (rd / halted_run.HALTED_FILE).write_text(json.dumps({"status": halted_run.STATUS_CLOSED, "halted": "abandoned"}), encoding="utf-8")
+    assert drain._never_launched_candidate(tmp_path, rd.name, read_run_stage(tmp_path, rd.name)) is False
+    assert drain._close_never_launched(tmp_path, rd.name, "again", bound_sizing=False) is False
+    assert json.loads((rd / halted_run.HALTED_FILE).read_text(encoding="utf-8"))["status"] == halted_run.STATUS_CLOSED
+
+
+def test_an_abandoned_halt_without_an_accepted_abandon_is_still_swept_to_never_launched(tmp_path):
+    rd, halted_run = _halted_ask(tmp_path, {"halted": "abandoned", "reason": "multi-ask-child abandoned"})
+    drain.run(str(tmp_path), now=time.time() + 2 * drain.NEVER_LAUNCHED_SECONDS)
+    assert json.loads((rd / halted_run.HALTED_FILE).read_text(encoding="utf-8"))["halted"] == drain.MINTED_NEVER_LAUNCHED
+
+
 def _blitz_drain(tmp_path, monkeypatch, **hook_kwargs):
     from coordinator_core.bug_blitz import continuation_fire
     from coordinator_core.bug_blitz.tests.test_continuation_fire import PARENT, Hook, _park, _record
