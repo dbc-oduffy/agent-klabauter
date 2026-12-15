@@ -61,12 +61,14 @@ def _booked_alive(row: dict) -> bool:
     if not (_is_booked(row) and pid_alive(row["pid"])):
         return False
     recorded = _num(row.get("pid_started_at"))
-    if recorded is None:
-        return True
     from coordinator_core.ask_spool.record import pid_create_time
     from coordinator_core.group_em.job_ledger import START_TOLERANCE_S
 
     seen = pid_create_time(row["pid"])
+    if recorded is None:
+        # invariant: with no recorded birth, a process born after the grant is a recycled pid, never the booked one.
+        granted = _num(row.get("granted_at"))
+        return seen is None or granted is None or seen <= granted + START_TOLERANCE_S
     return seen is None or abs(recorded - seen) <= START_TOLERANCE_S
 
 
@@ -364,6 +366,11 @@ def admit(
                         **{a: axes.get(a) for a in _AXES},
                     }
                 )
+                if pid is not None and pid_started_at is None:
+                    # invariant: a pid booking carries its birth, so a recycled pid never reads as the booked process.
+                    from coordinator_core.ask_spool.record import pid_create_time
+
+                    pid_started_at = pid_create_time(pid)
                 booking = {
                     "pid": pid,
                     "pid_started_at": pid_started_at,

@@ -286,3 +286,19 @@ def test_started_booked_grant_still_charges_its_whole_vram(tmp_path: Path, monke
     ca.admit("b1", "t", _sample(), {"vram_mib": 20000}, home=tmp_path, now=NOW, pid=4242)
     reply = ca.decide(_sample(), {"vram_mib": 10000}, ca.read_held(_sample(), tmp_path, NOW + 1), now=NOW + 1)
     assert reply["grant"] is False and reply["short"][0]["resource"] == "vram"
+
+
+def test_a_birthless_booking_whose_pid_was_born_after_the_grant_is_a_recycled_pid(monkeypatch):
+    """Machine-a 08:06Z: with-suite-mutex booking pid 30196, no pid_started_at, granted 08:06:09; the pid was
+    reborn as conhost at 08:08:22 and the gate held every suite run behind it."""
+    from coordinator_core.ask_spool import record
+    from coordinator_core.group_em import capacity_admit, session_registry
+
+    monkeypatch.setattr(session_registry, "pid_alive", lambda pid: True)
+    row = {"pid": 30196, "granted_at": 1000.0, "job_type": "suite"}
+    monkeypatch.setattr(record, "pid_create_time", lambda pid: 1133.0)
+    assert capacity_admit._booked_alive(row) is False
+    monkeypatch.setattr(record, "pid_create_time", lambda pid: 990.0)
+    assert capacity_admit._booked_alive(row) is True
+    monkeypatch.setattr(record, "pid_create_time", lambda pid: None)
+    assert capacity_admit._booked_alive(row) is True
