@@ -5081,6 +5081,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if verdict_refused:
             widen_refused.append({"input": "ledger_verdict", "reason": verdict_refused})
     halted_run.reconcile_phantom_resumed(dir_, root)  # a phantom `resumed` marker is halted again, so the re-emit below finds a sizing
+    halted_run.supersede_emit_halt_by_live_stage(root, params["run_id"])  # a stale emit-failure halt over a run its stage shows executing
     halted_run.mark_revised(dir_, _now())
     resumed_live = _resumer_driving(root, params["run_id"], dir_, halted_run)
     halted = halted_run.revised_halt(dir_) is not None and not resumed_live

@@ -2435,7 +2435,9 @@ def supersede_if_resume_fire_live(repo_root: Path, run_id: str) -> bool:
 _LEGACY_DETACHED_EMIT_REASONS = ("the detached emit of ", "emit defect: the detached emit of ")
 
 
-def supersede_detached_emit_halt(repo_root: Path, run_id: str, fire_id: str) -> bool:
+def supersede_detached_emit_halt(
+    repo_root: Path, run_id: str, fire_id: str, evidence: Optional[dict] = None,
+) -> bool:
     """Rewrite a stale detached-emit `run_failed` halt as `superseded` (evidence `fire-started` naming `fire_id`) when the run's script stands; True then.
 
     A halt of any other kind or origin, or a run with no script, is left halted (False, no write). The origin is the marker's
@@ -2443,7 +2445,7 @@ def supersede_detached_emit_halt(repo_root: Path, run_id: str, fire_id: str) -> 
     from coordinator_core.ops.dispatch_emit import emit_failure
     from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX
 
-    if not isinstance(run_id, str) or not safe_id(run_id) or not fire_id:
+    if not isinstance(run_id, str) or not safe_id(run_id) or not (fire_id or evidence):
         return False
     rd = Path(repo_root) / RECORD_DIR_ROOT / run_id
     marker = _read(rd)
@@ -2455,10 +2457,43 @@ def supersede_detached_emit_halt(repo_root: Path, run_id: str, fire_id: str) -> 
     )
     if not detached or not (Path(repo_root) / RUN_DIR_ROOT / f"{run_id}{RUN_SCRIPT_SUFFIX}").is_file():
         return False
-    if not mark_superseded(rd, marker, {"kind": "fire-started", "fire_id": fire_id}):
+    if not mark_superseded(rd, marker, evidence or {"kind": "fire-started", "fire_id": fire_id}):
         return False
     _index_call("remove_run", rd)
     return True
+
+
+def supersede_emit_halt_by_live_stage(repo_root: Path, run_id: str) -> bool:
+    """Supersede a stale detached-emit `run_failed` halt when the run's own stage proves it was started after it:
+    a non-terminal stage that reached `staged_at`, fresh `last_activity_at`, a live owner session and a held run
+    token (`live_runs._live_stage` without its halted-marker test). The interactive Workflow route of
+    `dispatch.minted_run start` leaves no fire record, so `stamp_run_fire` never supersedes there. True when
+    it wrote; a failed read answers False."""
+    try:
+        from datetime import datetime, timezone
+
+        from coordinator_core.warm import live_runs
+
+        stage = _read_run_stage(Path(repo_root) / RECORD_DIR_ROOT / run_id)
+        name = stage.get("stage") if stage else None
+        if not (isinstance(name, str) and name not in live_runs._TERMINAL_STAGES | {"minted"} and stage.get("staged_at")):
+            return False
+        ts = live_runs._parse_ts(stage.get("last_activity_at"))
+        if ts is None or ts < datetime.now(timezone.utc) - live_runs.FRESHNESS_WINDOW:
+            return False
+        if not live_runs._owner_live(stage.get("session_id")) or not live_runs._token_held(Path(repo_root), run_id):
+            return False
+        return supersede_detached_emit_halt(repo_root, run_id, "", {"kind": "stage-live", "stage": name})
+    except Exception:  # noqa: BLE001 -- unproven is not superseded
+        return False
+
+
+def _read_run_stage(run_dir: Path) -> Optional[dict]:
+    try:
+        data = json.loads((run_dir / "run-stage.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def fire_record_attached(record: dict) -> bool:

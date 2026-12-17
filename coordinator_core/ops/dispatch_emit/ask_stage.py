@@ -3280,6 +3280,11 @@ def stage(
         review_code = _dedupe_preserve_order(
             [*review_code, *review_floor.code_paths(commit_pathspec_or_none(dropped_landed) or [])]
         )
+        if not test_targets and dropped_landed:
+            # invariant: a resume whose rows all delivered (withheld own delta) still measures their files' tests.
+            own_scope, _ = _test_scope([list(dropped_landed)], root, widen_probes)
+            if own_scope:
+                test_targets, no_test_target = own_scope, None
     if declared_targets:
         # invariant: declared targets narrow the locator's scope but never drop a test file the run writes or reviews.
         have = {t.split("::", 1)[0] for t in test_targets}
