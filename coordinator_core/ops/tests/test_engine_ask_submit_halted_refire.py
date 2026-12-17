@@ -73,6 +73,11 @@ def _halted_repo(root: Path) -> Path:
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", halted_record_message(HALTED_RUN, {"halted": "ledger-check", "plan": PLAN_REL}) + "\nLands-Chunks: C1\n")
     rl.bind(repo, HALTED_RUN, SIZING_REL)
+    # An absent run script makes each staged-twin write recompose it (a nested compose per level, minutes in all);
+    # a stand-in with the inline slot keeps the revise re-emit to one compose.
+    script = repo / "scratch" / "warp" / f"{HALTED_RUN}.workflow.mjs"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("// run script stand-in\nconst _STAGED_INLINE = null;\n", encoding="utf-8", newline="\n")
     reply = rl._handler({"run_id": HALTED_RUN, "verbatim": REVISE_NOTE}, repo_root=repo)
     assert reply.get("ok") is True, reply
     return repo
@@ -118,13 +123,16 @@ def test_codex_sizing_refire_resumes_the_halted_run_not_the_started_ask_root(rep
     assert ASK_ROOT not in json.dumps(reply)
 
 
-def test_only_the_codex_caller_takes_the_registered_launch_branch_and_both_resume_the_halted_run(repo, monkeypatch) -> None:
+def test_only_the_codex_caller_takes_the_registered_launch_branch_and_both_resume_the_halted_run(repo, tmp_path, monkeypatch) -> None:
     from coordinator_core.ops.workflow_fire import headless_em_grant
 
     marker = {"registered": "launch-record"}
     monkeypatch.setattr(headless_em_grant, "registered_launch_observation", lambda *a, **k: marker)
     codex = _submit(repo, "codex-em")
-    claude = _submit(repo, "claude-em")
+    (tmp_path / "claude").mkdir()
+    claude_repo = _halted_repo(tmp_path / "claude")  # a resumed run is live to a second submit, so each caller gets its own halted run
+    _started_ask_root(claude_repo)
+    claude = _submit(claude_repo, "claude-em")
     assert codex["fire_params"]["backend"] == "codex"
     assert claude["fire_params"]["backend"] == "claude"
     assert codex["launch_observation"] == marker
@@ -171,3 +179,66 @@ def test_a_failed_record_read_returns_the_roots_found_so_far(repo, monkeypatch) 
 
     monkeypatch.setattr(rl, "read_run", _boom)
     assert hook._continued_roots(repo, SIZING_REL, SESSION) == []
+
+
+def _marker_status(repo: Path) -> str:
+    return json.loads((repo / RECORD_DIR_ROOT / HALTED_RUN / "halted.json").read_text(encoding="utf-8"))["status"]
+
+
+def _flipped_call(repo: Path) -> dict:
+    from coordinator_core.ops.dispatch_emit.halted_run import mark_resumed
+
+    assert mark_resumed(repo / RECORD_DIR_ROOT / HALTED_RUN)
+    assert _marker_status(repo) == "resumed"
+    token = hook._CALL.set({"flipped": []})
+    try:
+        hook._note_flip(repo, HALTED_RUN)
+        return hook._CALL.get()
+    finally:
+        hook._CALL.reset(token)
+
+
+def test_a_deny_after_this_calls_resumed_flip_leaves_the_halt_halted(repo) -> None:
+    call = _flipped_call(repo)
+    deny = hook.deny("PreToolUse", f"Run {ASK_ROOT} is already working {SIZING_REL}; its completion is your one wake.")
+    assert hook._roll_back_denied_flips(call, {"tool_use_id": "toolu_x"}, deny) is deny
+    assert _marker_status(repo) == "halted"
+
+
+def test_an_allow_keeps_the_resumed_flip(repo) -> None:
+    call = _flipped_call(repo)
+    allow = hook.rewrite_input("PreToolUse", {"scriptPath": "x"}, "ok")
+    assert hook._roll_back_denied_flips(call, {"tool_use_id": "toolu_x"}, allow) is allow
+    assert _marker_status(repo) == "resumed"
+
+
+def test_a_deny_rolls_back_only_flips_this_call_recorded(repo) -> None:
+    from coordinator_core.ops.dispatch_emit.halted_run import mark_resumed
+
+    assert mark_resumed(repo / RECORD_DIR_ROOT / HALTED_RUN)  # flipped by an earlier call, not recorded here
+    deny = hook.deny("PreToolUse", "already working")
+    assert hook._roll_back_denied_flips({"flipped": []}, {}, deny) is deny
+    assert _marker_status(repo) == "resumed"
+
+
+def _fresh_submit(repo: Path, **extra) -> dict:
+    return op._engine_ask_submit(
+        {"sizing": SIZING_REL, "session_id": SESSION, "caller": "codex-em", "cwd": str(repo), "fire": False, **extra}, repo
+    )
+
+
+def test_fresh_on_a_sizing_with_a_halted_run_mints_a_new_run_and_leaves_the_halt(repo) -> None:
+    reply = _fresh_submit(repo, fresh=True)
+    assert "refused" not in reply, reply
+    assert reply["run_id"] != HALTED_RUN
+    assert "resumed_from" not in reply and "stop_after" not in reply, reply
+    assert _marker_status(repo) == "halted"
+
+
+def test_without_fresh_the_same_submit_still_resumes_the_halted_run(repo) -> None:
+    assert _fresh_submit(repo, fresh=False)["run_id"] == HALTED_RUN
+
+
+def test_fresh_naming_resume_run_id_is_refused_as_contradictory(repo) -> None:
+    reply = _fresh_submit(repo, fresh=True, resume_run_id=HALTED_RUN)
+    assert reply["refused"] == "gate-refused" and "contradict" in reply["reason"], reply

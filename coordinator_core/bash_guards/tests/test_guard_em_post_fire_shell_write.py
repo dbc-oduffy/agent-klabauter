@@ -429,6 +429,8 @@ def test_a_landed_run_is_not_reread_and_a_halted_one_can_resume(repo, monkeypatc
 
     landed_reads = []
     halted = {"ask-halted-1": True}
+    for run_id in ("ask-landed-1", "ask-halted-1"):
+        (repo / "state" / "warp" / run_id).mkdir(parents=True)
     monkeypatch.setattr(wrd, "_landed", lambda root, rid: landed_reads.append(rid) or rid == "ask-landed-1")
     monkeypatch.setattr(wrd, "_halted", lambda root, rid: halted.get(rid, False))
     _fire(monkeypatch, ["ask-landed-1", "ask-halted-1"])

@@ -569,6 +569,25 @@ def log_prints(
         )
     except Exception:  # noqa: BLE001 -- the ledger is evidence only
         pass
+    _index_prints(root, run_id, shas)
+
+
+def _index_prints(root: Path, run_id: str, shas: dict[str, Optional[str]]) -> None:
+    """Append a `written` own-delta entry for each print in `shas` that has a blob. Advisory: a failed append
+    leaves the print and the ledger standing. Never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import own_delta_index
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        entries = [
+            own_delta_index.Entry(path=_norm(key), kind="written", blob=sha, source="run_write_prints.log_prints")
+            for key, sha in shas.items()
+            if sha is not None and _norm(key)
+        ]
+        if entries:
+            own_delta_index.append(record_dir(Path(root), run_id), entries)
+    except Exception:  # noqa: BLE001 -- the index is advisory; the reader falls back
+        pass
 
 
 def _completed_change_paths(raw: str) -> list[str]:

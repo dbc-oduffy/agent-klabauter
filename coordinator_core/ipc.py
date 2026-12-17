@@ -3143,7 +3143,9 @@ def _hung_past_ceiling_envelope(
     }
 
 
-def _timeout_error_envelope(method: str, op_timeout: float, id_: Any) -> dict:
+def _timeout_error_envelope(
+    method: str, op_timeout: float, id_: Any, dispatch_key: Optional[str] = None
+) -> dict:
     """The error envelope for a dispatch that exceeded its budget.
 
     WHY A TIMED-OUT MUTATION IS NOT A FAILURE (F1, 2026-08-27). `asyncio.
@@ -3191,6 +3193,7 @@ def _timeout_error_envelope(method: str, op_timeout: float, id_: Any) -> dict:
             WARM_DISPATCH_INDETERMINATE,
             _OP_TIMEOUT_INDETERMINATE_MESSAGE,
             _op_may_mutate,
+            _poll_command_for,
             stall_dir_named,
         )
     except Exception:  # pragma: no cover - defensive, see negative-spec
@@ -3218,6 +3221,11 @@ def _timeout_error_envelope(method: str, op_timeout: float, id_: Any) -> dict:
             ).replace("inside the warm engine", "in this cold (in-process) run", 1)
         )
         stall_dir = stall_dir_named()
+        poll = (
+            f" Reconcile: {_poll_command_for(dispatch_key)} (finished carries the op's late result)."
+            if dispatch_key
+            else ""
+        )
         return {
             "jsonrpc": "2.0",
             "id": id_,
@@ -3228,7 +3236,7 @@ def _timeout_error_envelope(method: str, op_timeout: float, id_: Any) -> dict:
                     f"(op {method!r} ran {'warm' if warm else 'cold'}, timed out after "
                     f"{op_timeout}s and is hung; its thread is "
                     f"abandoned, not stopped -- reconcile before any retry; "
-                    f"stall_dir={stall_dir})"
+                    f"stall_dir={stall_dir}){poll}"
                 ),
                 "data": {
                     "retry_safe": False,

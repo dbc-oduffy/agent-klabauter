@@ -161,7 +161,7 @@ def parked_next_action(plan_rel: str | None) -> str:
 #: Halt-record field of a parked halt: the blocker run ids a stage-wait park waits on (a list), or
 #: `{stop_after: plan}` for a PM-requested stop that nothing resumes by itself.
 HALT_WAITS_ON_FIELD = "waits_on"
-_STAGE_WAIT_DETAIL = "The engine resumes this run when {blockers} ends (run_token._wake_stage_waiters spools the refire); no manual refire."
+_STAGE_WAIT_DETAIL = "The engine resumes this run when {blockers} ends (run_token._wake_stage_waiters spools the refire for the owner session's hook to launch). Until a fire is live, dispatch.stage_wait_status reads 'wake spooled, not started'; start it with dispatch.minted_run start."
 
 
 def parked_waits_on_reason(waits_on: object) -> str:
@@ -423,6 +423,29 @@ def stop_after_source(root: Path, run_id: str) -> Optional[dict]:
 def lineage_stop_after(root: Path, run_id: str) -> Optional[str]:
     """`STOP_AFTER_PLAN` when `stop_after_source` finds a live marker for `run_id`; else None."""
     return STOP_AFTER_PLAN if stop_after_source(root, run_id) else None
+
+
+def with_lineage_stop_after(root: Path, run_id: str, next_action: Any) -> Any:
+    """`next_action` stamped with `stop_after` when it is an engine-ask refire/replan envelope without one and
+    `lineage_stop_after(root, run_id)` is plan; any other value comes back unchanged. Returns a copy; idempotent."""
+    from coordinator_core.ops.dispatch_emit import halt_refire
+
+    if (
+        not isinstance(next_action, dict)
+        or next_action.get("kind") not in (halt_refire.REFIRE_KIND, halt_refire.REPLAN_KIND)
+        or next_action.get("op") != halt_refire.OP_ENGINE_ASK
+        or next_action.get(halt_refire.STOP_AFTER_ENVELOPE_KEY)
+        or not isinstance(next_action.get("call"), str)
+    ):
+        return next_action
+    stop_after = lineage_stop_after(root, run_id)
+    if not stop_after:
+        return next_action
+    return {
+        **next_action,
+        "call": halt_refire.call_with_stop_after(next_action["call"], stop_after),
+        halt_refire.STOP_AFTER_ENVELOPE_KEY: stop_after,
+    }
 
 
 #: Record-dir file holding a run's revised premise-check base ref.
@@ -801,6 +824,7 @@ ASK_SCOUT_SCHEMA = {
                 },
                 "questions": {"type": "array", "items": _STR},
                 "question_targets": {"type": "array", "items": _STR},
+                "question_requirements": {"type": "array", "items": _STR},
                 "then_build": {"type": "boolean"},
             },
         },
@@ -850,6 +874,9 @@ RESEARCH_CLASSIFY_CLAUSE = (
     "leave `sources`, `targets` and `seeds` empty. For each numbered `questions` entry, set a "
     "`question_targets` entry `<n>=local:<probe>` using an allowlisted probe ref (with its "
     "argument if required), and pass it as `--research-question-target` when assembling. "
+    "Name every recorded requirement (a register row id or a revise note id) under the question "
+    "that answers it with `question_requirements` entries `<n>=<requirement id>`, passed as "
+    "`--research-question-requirement` when assembling; a requirement no question names halts the emit. "
     "An ask that declares one writes path and reads a bounded input set it names (files, "
     "transcripts, cells) is a change to files, not knowledge: return `research` null, even "
     "when it says census or classify or is read-only. A synthesis over the research outputs of "
@@ -950,6 +977,7 @@ def research_assemble_flags_js(scouted: str, quote: str) -> str:
         f" + {each('seeds', '--research-seed')}"
         f" + {each('questions', '--research-question')}"
         f" + {each('question_targets', '--research-question-target')}"
+        f" + {each('question_requirements', '--research-question-requirement')}"
         f" : '')"
     )
 
@@ -1039,6 +1067,7 @@ def scout_assemble_argv(
             ("seeds", "--research-seed"),
             ("questions", "--research-question"),
             ("question_targets", "--research-question-target"),
+            ("question_requirements", "--research-question-requirement"),
         ):
             for v in _items(research.get(key)):
                 argv += [flag, str(v)]
@@ -1252,18 +1281,42 @@ def record_dir(repo_root: Path, run_id: str) -> Path:
     return call_io_scope.memo("record-dir", f"{repo_root}\0{run_id}", lambda: _record_dir(repo_root, run_id))
 
 
+@functools.lru_cache(maxsize=256)
+def _resolved_base(base: str) -> Optional[Path]:
+    try:
+        return Path(base).resolve()
+    except OSError:
+        return None
+
+
+def _contained_child(base: Path, segment: str) -> Optional[Path]:
+    """`contained_path(base / segment, [base])` for a `safe_id` segment, with `base` resolved once per process: a plain
+    child of a resolved base is contained by construction, so only a link at the child takes the full resolve.
+    invariant: Windows realpath costs ~1.3ms a call; two per record dir held the idle tick over its budget."""
+    resolved = _resolved_base(os.fspath(base)) if base.is_absolute() else None
+    if resolved is None:
+        return contained_path(base / segment, [base])
+    child = resolved / segment
+    try:
+        if child.is_symlink() or child.is_junction():
+            return contained_path(base / segment, [base])
+    except OSError:
+        return None
+    return child
+
+
 def _record_dir(repo_root: Path, run_id: str) -> Path:
     if not isinstance(run_id, str) or not safe_id(run_id):
         raise ValueError(f"run_id {run_id!r} is not a single safe path segment")
     root = Path(repo_root)
-    state = contained_path(root / RECORD_DIR_ROOT / run_id, [root / RECORD_DIR_ROOT])
+    state = _contained_child(root / RECORD_DIR_ROOT, run_id)
     if state is None:
         raise ValueError(f"record dir for {run_id!r} escapes {RECORD_DIR_ROOT}")
     # A measurement can create the state directory while the active run still lives in scratch.
     if state.is_dir() and (not (state / MEASURED_REV_RECORD).is_file()
                            or any((state / name).is_file() for name in RUN_RECORD_FILES)):
         return state
-    scratch = contained_path(root / RUN_DIR_ROOT / run_id, [root / RUN_DIR_ROOT])
+    scratch = _contained_child(root / RUN_DIR_ROOT, run_id)
     if scratch is not None and scratch.is_dir():
         if any((scratch / name).is_file() for name in RUN_RECORD_FILES) or any(
             child.name.endswith(SPINE_SUFFIX) for child in scratch.iterdir()
@@ -1960,7 +2013,8 @@ _HALT_PASSABLE_STAGES = frozenset({"halted", "landed"})
 class RunHalted(RuntimeError):
     """A further stage was stamped over a run whose `halted.json` records `wall_timeout`: the launcher
     must exit. Not a ValueError or OSError, so `stamp_run_stage_at`'s best-effort wrapper lets it
-    through. A resume rewrites the marker to `resumed` before it stamps, so it never meets this."""
+    through. A resume rewrites the marker to `resumed` before it stamps (`halt_pauses.resume_paused`, the emit
+    rebound and the Claude Workflow hook each mark it), so it never meets this."""
 
     def __init__(self, record_path: Path, stage: str) -> None:
         super().__init__(f"run {Path(record_path).name} halted wall_timeout; stage {stage!r} refused")

@@ -7,6 +7,8 @@ the network. The upstream sha is read for the OWNED push remote only, not
 `push_outstanding._upstream_sha` (first remote carrying the branch), so a stale
 fork cannot read `pushed` for a commit the owned remote never received.
 
+`retrying` and `last_error` also read the detached push job file (a running or queued job bound to HEAD).
+
 Reply states: `pushed`, `pending`, `not_auto_pushed` (main, non-work branch,
 non-owned or absent remote, detached HEAD), `no_upstream` (no tracking ref yet).
 """
@@ -79,12 +81,27 @@ def _read_last_error(common_dir: Path, branch: str) -> Optional[str]:
     return rest.split(_STDERR_SEP, 1)[0].strip() or None
 
 
-def _is_retrying(root: Path) -> bool:
-    """True while the warm cadence holds `root` due or in failure backoff.
+def _live_job(root: Path, head: Optional[str]) -> Optional[dict]:
+    """The push-job record when it is bound to `head` and still unfinished (running or queued), else None."""
+    try:
+        from coordinator_core.warm.push_background import STATE_QUEUED, STATE_RUNNING, read_push_job
 
-    Reads the already-loaded cadence module only; a cold process has no cadence
-    state, so it never imports it.
+        job = read_push_job(root)
+    except Exception:  # noqa: BLE001 -- a readback never fails on the job file
+        return None
+    if job is None or job.get("sha") != head or job.get("state") not in (STATE_RUNNING, STATE_QUEUED):
+        return None
+    return job
+
+
+def _is_retrying(root: Path, head: Optional[str] = None) -> bool:
+    """True while the warm cadence holds `root` due or in failure backoff, or its push job is running or queued.
+
+    The cadence module is read only when already loaded; a cold process has no
+    cadence state, so it never imports it. The job file is read from disk.
     """
+    if head is not None and _live_job(root, head) is not None:
+        return True
     cadence = sys.modules.get("coordinator_core.warm.push_cadence")
     if cadence is None:
         return False
@@ -184,8 +201,11 @@ def push_state(root: Path) -> dict:
             ahead=0,
         )
 
-    retrying = _is_retrying(root)
-    last_error = _read_last_error(common_dir, branch)
+    retrying = _is_retrying(root, head)
+    job = _live_job(root, head)
+    last_error = (job.get("last_stderr") or None) if job else None
+    if last_error is None:
+        last_error = _read_last_error(common_dir, branch)
 
     if upstream is None:
         return _reply(

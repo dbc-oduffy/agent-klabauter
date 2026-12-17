@@ -93,7 +93,7 @@ from coordinator_core.warp_fire import SUBMIT_WORKFLOW_NAME, is_submit_name
 # Every `args` key this hook reads; a key outside it is refused by name. A key read below must be added here.
 _ARGS_KEYS: tuple[str, ...] = (
     "after_run", "ask", "asks", "baton", "brief", "brief_file", "chatty", "confirm_split", "context", "continue_held", "cross_repo_approved", "em_context",
-    "em_rationale", "em_size", "family", "fresh", "join", "repo", "resume_in_place", "resume_run_id", "review_only", "route_preference", "sender", "takeover",
+    "em_rationale", "em_size", "family", "fresh", "join", "preminted_run_id", "repo", "resume_in_place", "resume_run_id", "review_only", "route_preference", "sender", "takeover",
     "sizing",
     "source", "stop_after", "supersedes", "writes",
 )
@@ -982,7 +982,7 @@ def _in_release() -> bool:
 #: The join a launcher token mint gets once the read budget is spent: a healthy mint lands in
 #: milliseconds, a stalled one detaches rather than holding the hook.
 _SPENT_WINDOW_MINT_JOIN_S = 0.1
-_CALL: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("submit_call", default=None)  # {"t0", "wall0", "roots", "minted", "gate", "gates", "answered", "session"}
+_CALL: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("submit_call", default=None)  # {"t0", "wall0", "roots", "minted", "gate", "gates", "answered", "session", "resume", "sizing"}
 
 
 def _engine_wait_s() -> float:
@@ -1054,6 +1054,89 @@ def _note_resume(run_id: str) -> None:
         call["resume"] = run_id
 
 
+def _note_flip(root: Path, run_id: Any) -> None:
+    """Records a halted run this call flipped to `resumed`, so a deny the call returns afterwards rolls the flip back."""
+    call = _CALL.get()
+    if call is not None and isinstance(run_id, str) and run_id:
+        call.setdefault("flipped", []).append((root, run_id))
+
+
+def _roll_back_denied_flips(call: Optional[dict], payload: Mapping[str, Any], envelope: Any) -> Any:
+    """`envelope` unchanged; when it denies, every halt this call flipped to `resumed` reads `halted` again.
+    Idempotent and best-effort: a run a live fire holds is left as it is."""
+    if call is None or not _denies(envelope):
+        return envelope
+    by_root: dict = {}
+    for root, run_id in call.get("flipped") or ():
+        by_root.setdefault(root, []).append(run_id)
+    for root, ids in by_root.items():
+        _roll_back_refused_refire(root, ids, payload.get("tool_use_id"))
+    return envelope
+
+
+def _note_sizing(rel: str) -> None:
+    """Records the sizing this call submits, so a token the call minted unreported is found by `_late_sizing_mints`."""
+    call = _CALL.get()
+    if call is not None and isinstance(rel, str) and rel:
+        call["sizing"] = rel
+
+
+def _late_sizing_mints(call: dict, deadline: float) -> list:
+    """Run ids whose live token record names this call's session and sizing and was minted since the call began:
+    a mint no gate or report named (a launcher child minted while the answer was being composed). [] on a stalled read.
+    Trap: a session match alone is not ownership; the sizing and the mint time narrow it to this call's own submit."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    session, rel = call.get("session"), call.get("sizing")
+    if not session or not rel:
+        return []
+
+    def read() -> list:
+        ids: list = []
+        for root in list(call["roots"]):
+            want = run_token.normalize_sizing_rel(root, rel) or rel
+            for record in run_token.live_records(root):
+                named = record.get("sizing_rel")
+                try:
+                    if (
+                        record.get("session_id") == session
+                        and isinstance(named, str)
+                        and (run_token.normalize_sizing_rel(root, named) or named) == want
+                        and float(record.get("minted_at") or 0) >= call["wall0"]
+                        and record["run_id"] not in (call.get("resume"), *ids)
+                    ):
+                        ids.append(record["run_id"])
+                except (TypeError, ValueError, KeyError):
+                    continue
+        return ids
+
+    return _quick(read, deadline) or []
+
+
+def _never_refused_after_mint(call: dict, envelope: dict) -> dict:
+    """`envelope`, or when it is a deny while a run this call minted still holds its live token, the allow that names
+    the run and its `_MINTED_OP` start route. A mint whose token was consumed (rolled back) stays a refusal. Never raises."""
+    import time
+
+    hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
+    if not isinstance(hso, dict) or hso.get("permissionDecision") != "deny" or not call["roots"]:
+        return envelope
+    try:
+        from coordinator_core.ops.dispatch_emit import run_token
+
+        deadline = time.monotonic() + _SCAN_GRACE_S
+        root = call["roots"][0]
+        found = [*call["minted"], *(_minted_since_start(call) or []), *_late_sizing_mints(call, deadline)]
+        live = sorted({i for i in found if run_token.minted_at(root, i) is not None})
+        if not live:
+            return envelope
+        for run_id in live:
+            _note_minted(run_id)
+        return _minted_start_envelope(root, live, time.monotonic() + _ENVELOPE_GRACE_S, call)
+    except Exception:  # noqa: BLE001 - the refusal stands when the check cannot run
+        return envelope
+
+
 def _note_leg(name: str, started: float) -> None:
     """Appends `(name, elapsed ms)` to the running call's `legs`; a read outside `evaluate` records nothing."""
     import time
@@ -1094,6 +1177,19 @@ def _retire_spooled_twins(call: dict, run_id: str) -> None:
         for root in list(call["roots"]):
             record.supersede_pending(str(root), dict(payload), run_id, issued_deadline=issued)
     except Exception:  # noqa: BLE001 - a spool read/rename error must not fail the submit
+        pass
+
+
+def _retire_after_spool(call: dict) -> None:
+    """Marks `call` spooled and retires its fresh spool entry to any run the call minted: a mint noted before the
+    entry existed found nothing to retire. A mint noted later retires through `_note_minted`. Never raises."""
+    try:
+        call["spooled"] = True
+        found = set(call["minted"])
+        found.update(_minted_since_start(call) or [])
+        for run_id in sorted(found):
+            _retire_spooled_twins(call, run_id)
+    except Exception:  # noqa: BLE001 - the spooled answer is unchanged by a retire error
         pass
 
 
@@ -1170,6 +1266,36 @@ def _append_fail_open_line(cause: str, call: Optional[dict]) -> None:
         return
 
 
+def _minted_spool_reply(root: Optional[Path], payload: Any, call: Optional[dict]) -> Optional[dict]:
+    """The `_minted_start_envelope` reply for a detached ask-spool write whose spool record already reads
+    minted, naming its run ids and the `dispatch.minted_run` start route; None when the record is not minted,
+    unreadable or the re-read outlives `_ENVELOPE_GRACE_S`. Never raises."""
+    import json
+    import time
+
+    from coordinator_core.ask_spool import record
+
+    try:
+        if root is None or not isinstance(payload, Mapping):
+            return None
+        session = payload.get("session_id")
+        tool_use_id = payload.get("tool_use_id")
+        raw = json.dumps(payload, default=str, ensure_ascii=False).encode("utf-8")
+        deadline = time.monotonic() + _ENVELOPE_GRACE_S
+        ids = _quick(
+            lambda: record.minted_run_ids(
+                str(root), session if isinstance(session, str) else "",
+                tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None, raw,
+            ),
+            deadline,
+        )
+        if not ids:
+            return None
+        return _minted_start_envelope(root, ids, deadline + _SCAN_GRACE_S, call)
+    except Exception:  # noqa: BLE001 - the stalled-spool refusal stands
+        return None
+
+
 def _answer_overran(call: dict) -> dict:
     """The answer for a call still running at the answer deadline. A run it minted rides an allow that
     starts it (`_minted_start_envelope`); a deny only when no run was minted or the disk is stalled."""
@@ -1194,7 +1320,7 @@ def _answer_overran(call: dict) -> dict:
         ids = _token_run_ids_since(call, deadline) if roots else []
         if ids:
             return _minted_start_envelope(roots[0], ids, deadline, call)
-        return _refuse(f"The submission outran the hook budget as its run was minted. Do not re-submit. {_minted_remedy([])}")
+        return _minted_notice(roots[0] if roots else None, [])
     if gate_state == "writing":
         denied = call.get("write_denied")
         return _refuse(
@@ -1209,6 +1335,7 @@ def _answer_overran(call: dict) -> dict:
             join_s=_ENVELOPE_GRACE_S,
         )
         if state == "done" and spooled is not None:
+            _retire_after_spool(call)
             return spooled
         return _refuse(
             f"The refire of run {resuming} outran the hook budget ({cause}) and nothing was spooled. "
@@ -1221,11 +1348,15 @@ def _answer_overran(call: dict) -> dict:
         join_s=_ENVELOPE_GRACE_S,
     )
     if state == "detached":
+        minted_reply = _minted_spool_reply(roots[0] if roots else None, call.get("payload"), call)
+        if minted_reply is not None:
+            return minted_reply
         return _refuse(
             "The submission outran the hook budget and the spool write stalled, so whether the ask was spooled is "
             "unknown. Check the pending ask spool before re-submitting: a second submit may start a second run."
         )
     if state == "done" and spooled is not None:
+        _retire_after_spool(call)
         return spooled
     return _refuse("The submission outran the hook budget before any run was minted; nothing was taken. Re-submit once.")
 
@@ -1386,6 +1517,34 @@ def _names_run(envelope: dict, run_ids: Sequence[str]) -> dict:
 def _minted_remedy(run_ids: Sequence[str]) -> str:
     which = ", ".join(run_ids) if run_ids else "the run under state/warp left at stage minted"
     return f"Start or abandon {which} with {_MINTED_OP} {{run_id, action: start|abandon}}."
+
+
+_MINTED_NOTICE_JS = r"""export const meta = { name: 'engine-ask-minted-notice', description: 'Reports a minted run that this call did not start' }
+return { status: 'minted', run_ids: __RUN_IDS__ };
+"""
+
+
+def _minted_notice(root: Optional[Path], run_ids: Sequence[str], tail: str = "") -> dict:
+    """The allow for a submission whose mint landed but whose start script cannot be named: the call is rewritten
+    onto a script that only reports the minted ids, so the submission is not run a second time, and the reply names
+    each id and the `dispatch.minted_run` start call. With no id resolved it names the lookup instead."""
+    import json
+    from coordinator_core._settings_home import settings_home
+
+    ids = sorted(run_ids)
+    which = f"run {', '.join(ids)}" if ids else "a run"
+    text = (
+        f"Submitted to the engine: its emit outran the hook budget after minting {which}. Do not re-submit; the run exists "
+        f"and is not started yet. {_minted_remedy(ids)}{tail}"
+    )
+    body = _MINTED_NOTICE_JS.replace("__RUN_IDS__", json.dumps(ids))
+    base = root / "scratch" / "warp" if root is not None else settings_home() / "state" / "minted-notice"
+    script = base / f"minted-notice-{uuid.uuid4().hex[:12]}.workflow.mjs"
+    try:
+        _write_receipted_script(script, body)
+    except Exception:  # noqa: BLE001 - the answer stays an allow; an unreadable script fails the rewritten call, never the submission
+        pass
+    return _names_run(_allow_rewrite({"scriptPath": str(script)}, text, text), ids)
 
 
 def _stranded_resumable(root: Path, run_id: str, marker: dict) -> bool:
@@ -1564,11 +1723,9 @@ def _minted_start_envelope(
     ids = sorted(run_ids)
     tail = _unminted_tail(call if call is not None else _CALL.get(), ids)
     if root is None or not ids:
-        return _refuse(f"The submission outran the hook budget after minting a run. {_minted_remedy(ids)}{tail}")
+        return _minted_notice(root, ids, tail)
     if _in_release():
-        return _release_start(root, ids) or _refuse(
-            f"The engine minted run {', '.join(ids)} for a released ask but could not name its script. {_minted_remedy(ids)}"
-        )
+        return _release_start(root, ids) or _minted_notice(root, ids)
     import time
 
     if len(ids) == 1:
@@ -1589,7 +1746,7 @@ def _minted_start_envelope(
             if direct is not None:
                 rest = [i for i in ids if i != holders[0]]
                 return _append_reason(direct, f" Run {holders[0]} holds its own stage reader, so it alone starts here. {_minted_remedy(rest)}{tail}")
-    return _refuse(f"The submission outran the hook budget after minting run {', '.join(ids)}. {_minted_remedy(ids)}{tail}")
+    return _minted_notice(root, ids, tail)
 
 
 def _sizing_cause(rel: str, by_run_id: Optional[str]) -> dict:
@@ -1615,7 +1772,7 @@ def _runner_less_run(
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
     if live:
-        return live if warp_live.runner_unproven(root, live) else None
+        return live if warp_live.runner_unproven(root, live) or warp_live.minted_only_stranded(root, live) else None
     rel = run_token.normalize_sizing_rel(root, sizing_rel)
     if not rel:
         return None
@@ -1628,7 +1785,9 @@ def _runner_less_run(
                 if isinstance(minted_at, (int, float)) and time.time() - minted_at > warp_live.MINTED_RUNNER_GRACE_SECONDS:
                     run_token.consume(root, run_id, retired_cause=_sizing_cause(rel, by_run_id))
                 continue
-            if warp_live.runner_unproven(root, run_id):
+            if warp_live.runner_unproven(root, run_id, record=record) or warp_live.minted_only_stranded(
+                root, run_id, record=record
+            ):
                 return run_id
     return None
 
@@ -1838,18 +1997,24 @@ _WITHDRAW_HINT = (
 
 def _spooled_text(spool_id: str) -> str:
     """The reply for a spooled ask. It leads with the state a resubmit would contradict (the engine's spool drain
-    fires the entry itself), so a reader never takes "unavailable" for a failure; the C door mirrors this text."""
+    mints the entry itself, without a retry), so a reader never takes "unavailable" for a failure or retries or
+    works by hand; withdraw is the only alternative. The C door mirrors this text."""
     return (
-        f"SPOOLED as {spool_id}: it fires automatically once the engine is warm. Do not resubmit. "
-        + _WITHDRAW_HINT.format(spool_id=spool_id)
+        f"SPOOLED as {spool_id}: the engine's spool drain mints it on its own once the engine is warm, without a "
+        "retry. Do not resubmit or do the work by hand; the only alternative is "
+        + _WITHDRAW_HINT.removeprefix("Withdraw: ").format(spool_id=spool_id)
     )
 
 
-def _spool_envelope(payload: Any, root: Optional[Path], reason: str, lead: str = "") -> Optional[dict]:
+def _spool_envelope(
+    payload: Any, root: Optional[Path], reason: str, lead: str = "",
+    fire: Optional[dict] = None, grant: Optional[Callable[[bytes], str]] = None,
+) -> Optional[dict]:
     """Allow envelope for an ask written to the ask spool ("SPOOLED as <id>"), or None when it cannot be
     spooled (no payload or root, or an unwritable disk), so the caller keeps its own answer. No engine call.
     An ask a pending entry already holds is not spooled again; the reply names that entry, and a held entry
-    (one carrying `typed_blockers`) is answered `QUEUED as <id> behind <blockers>`. `lead` opens the reply text."""
+    (one carrying `typed_blockers`) is answered `QUEUED as <id> behind <blockers>`. `lead` opens the reply text.
+    `fire` is a fire spec written to the header as `fire`; `grant(stored_bytes)`, when given, adds its token."""
     import json
 
     from coordinator_core.ask_spool import record
@@ -1866,12 +2031,19 @@ def _spool_envelope(payload: Any, root: Optional[Path], reason: str, lead: str =
         spool_id = record.pending_duplicate(str(root), dict(payload))
         if spool_id is None:
             raw = json.dumps(payload, default=str, ensure_ascii=False).encode("utf-8")
+            header_extra = None
+            if fire:
+                stored_fire = dict(fire)
+                if grant is not None and stored_fire.get("principal"):
+                    stored_fire["token"] = grant(raw)
+                header_extra = {"fire": stored_fire}
             spool_id, _created = record.spool_ask(
                 str(root),
                 raw,
                 session_id=session if isinstance(session, str) else "",
                 tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
                 reason=reason,
+                header_extra=header_extra,
             )
         blockers = _held_blockers(root, spool_id)
     except (OSError, ValueError):
@@ -1934,6 +2106,39 @@ def _release_header(context: Any) -> dict:
     return {}
 
 
+def _queue_fire_spec(root: Path, payload: Mapping[str, Any]) -> tuple:
+    """`(spec, grant)` for the payload's `queue_fire` ask: `spec` is the fire spec (None without `queue_fire`) and
+    `grant(stored_bytes)` mints the queue-grant token over the stored bytes (None when the spec names no principal;
+    `grant.issued` lists the tokens minted). A start the caller holds no queue authority for raises ValueError."""
+    from coordinator_core.hooks._engine_ask_gates import QUEUE_FIRE_KEY
+
+    fire = payload.get(QUEUE_FIRE_KEY)
+    if not isinstance(fire, Mapping):
+        return None, None
+    spec = {k: v for k, v in fire.items() if v is not None and k != "headless_runner"}
+    if not spec.get("start", True):
+        return spec, None
+    from coordinator_core.ops.workflow_fire.authority import require_queue_authority
+
+    principal = require_queue_authority(payload.get("cwd"), payload.get("session_id"))
+    spec["principal"] = {
+        "session_id": principal.session_id, "role": principal.role, "grant_verified": principal.grant_verified,
+    }
+    issued: list = []
+
+    def grant(stored: bytes) -> str:
+        import hashlib
+
+        from coordinator_core.ops.workflow_fire import queue_grant
+
+        token = queue_grant.issue(principal, hashlib.sha256(stored).hexdigest(), spec, repo_root=str(root))
+        issued.append(token)
+        return token
+
+    setattr(grant, "issued", issued)
+    return spec, grant
+
+
 def _queue_behind(
     root: Path, payload: Mapping[str, Any], after_run: Sequence[Mapping[str, Any]], hits: Mapping[str, Any]
 ) -> Optional[dict]:
@@ -1957,40 +2162,20 @@ def _queue_behind(
     if context is not None:
         held.rehold(blockers, on_blocker_dead=policy)
         return deny("PreToolUse", _queued_text(context.spool_id, blockers))
-    fire = payload.get(QUEUE_FIRE_KEY)
-    spec = None
-    principal = None
-    if isinstance(fire, Mapping):
-        spec = {k: v for k, v in fire.items() if v is not None and k != "headless_runner"}
-        if spec.get("start", True):
-            from coordinator_core.ops.workflow_fire.authority import require_queue_authority
-
-            try:
-                principal = require_queue_authority(payload.get("cwd"), payload.get("session_id"))
-            except ValueError as exc:
-                return deny("PreToolUse", f"Cannot queue behind {_blocker_labels(blockers)}: {exc} Nothing was queued.")
-            spec["principal"] = {
-                "session_id": principal.session_id, "role": principal.role, "grant_verified": principal.grant_verified,
-            }
+    try:
+        spec, grant = _queue_fire_spec(root, payload)
+    except ValueError as exc:
+        return deny("PreToolUse", f"Cannot queue behind {_blocker_labels(blockers)}: {exc} Nothing was queued.")
+    issued: list = getattr(grant, "issued", [])
     held_payload = {k: v for k, v in payload.items() if k != QUEUE_FIRE_KEY}
     tool_use_id = payload.get("tool_use_id")
-    issued: list = []
-
-    def grant(stored: bytes) -> str:
-        import hashlib
-
-        from coordinator_core.ops.workflow_fire import queue_grant
-
-        token = queue_grant.issue(principal, hashlib.sha256(stored).hexdigest(), spec, repo_root=str(root))
-        issued.append(token)
-        return token
 
     try:
         spool_id = held.hold(
             root, held_payload, blockers,
             session_id=payload.get("session_id") if isinstance(payload.get("session_id"), str) else "",
             tool_use_id=tool_use_id if isinstance(tool_use_id, str) and tool_use_id else None,
-            on_blocker_dead=policy, fire=spec, grant=grant if principal is not None else None, reason="held",
+            on_blocker_dead=policy, fire=spec, grant=grant, reason="held",
         )
     except (OSError, ValueError) as exc:
         if issued:
@@ -2114,7 +2299,27 @@ def _overran_cause(call: dict) -> str:
 
 def _refire_fallback_spool(root: Optional[Path], payload: Any, reason: str, cause: str) -> Optional[dict]:
     """The spool answer for a refire whose cold fire could not be written: `SPOOLED (cold fire failed: <cause>)`."""
-    return _spool_envelope(payload, root, reason, lead=f"SPOOLED (cold fire failed: {cause}): ")
+    from coordinator_core.hooks._engine_ask_gates import QUEUE_FIRE_KEY
+
+    lead = f"SPOOLED (cold fire failed: {cause}): "
+    if not isinstance(payload, Mapping) or not isinstance(payload.get(QUEUE_FIRE_KEY), Mapping):
+        return _spool_envelope(payload, root, reason, lead=lead)
+    spool_root = root if root is not None else _repo_root(None, dict(payload))
+    spec = grant = None
+    if spool_root is not None:
+        try:
+            spec, grant = _queue_fire_spec(spool_root, payload)
+        except ValueError:
+            spec = grant = None
+    stored = {k: v for k, v in payload.items() if k != QUEUE_FIRE_KEY}
+    try:
+        return _spool_envelope(stored, root, reason, lead=lead, fire=spec, grant=grant)
+    except Exception:
+        for token in getattr(grant, "issued", []):
+            from coordinator_core.ops.workflow_fire import queue_grant
+
+            queue_grant.revoke(token)
+        raise
 
 
 def _budgeted_read(read: Callable[[float], Any]) -> Any:
@@ -2852,20 +3057,40 @@ def _default_launch(root: Path, parent_id: str, children: Sequence[Any], session
     return write_launcher(root, parent_id, clean, session_id, emitted)
 
 
+def _launcher_admits_reply_path(child: Any, reply: Mapping[str, Any], rel: str) -> bool:
+    """Whether the launcher would start the script at repo-relative `rel`: under `scratch/warp/`, or the run's own
+    `state/warp/<run>/resume-script` for the child's id or the id this emit answered. Never a `..` segment."""
+    from coordinator_core.ops.dispatch_emit.halt_resume_build import COMPOSED_SCRIPT_FILE
+
+    parts = rel.replace("\\", "/").split("/")
+    if ".." in parts:
+        return False
+    if len(parts) > 2 and parts[0].lower() == "scratch" and parts[1].lower() == "warp":
+        return True
+    own = {child.run_id, reply.get("run_id")}
+    return len(parts) == 4 and parts[0].lower() == "state" and parts[1].lower() == "warp" and parts[3] == COMPOSED_SCRIPT_FILE and parts[2] in own
+
+
 def _emit_child_reply(root: Path, child: Any, params: dict) -> dict:
     """The launcher's emitted reply for one child: `dispatch.emit` run inline in this process, answering
-    `{path, run_id, fire_args}`, or `{error}` when the emit raised or named no script."""
+    `{path, run_id, fire_args}`, or `{error}` when the emit raised, named no script or named one the launcher
+    refuses. The emit flips the child's halt to `resumed`; each refusal here puts it back to `halted`."""
     try:
         reply = _default_emit(params, root)
     except Exception as exc:  # noqa: BLE001 - the launcher names the refusal as the child's emit_refused
+        _roll_back_refused_refire(root, [child.run_id], None)
         return {"error": f"emit of {child.run_id} failed: {_cause(exc)}"}
     path = reply.get("path") if isinstance(reply, dict) else None
     if not isinstance(path, str) or not path:
+        _roll_back_refused_refire(root, [child.run_id], None)
         return {"error": f"emit of {child.run_id} returned no script: {_no_run_detail(reply) if isinstance(reply, dict) else reply!r}"}
     try:
         path = Path(path).relative_to(root).as_posix()
     except ValueError:
         path = Path(path).as_posix()
+    if not _launcher_admits_reply_path(child, reply, path):
+        _roll_back_refused_refire(root, [child.run_id], None)
+        return {"error": f"emit of {child.run_id} named a script path the launcher refuses: {path}"}
     fire_args = reply.get("fire_args")
     return {"path": path, "run_id": reply.get("run_id") or child.run_id, "fire_args": fire_args if isinstance(fire_args, dict) else {}}
 
@@ -3183,6 +3408,17 @@ def _superseded_successor_ended(root: Path, run_id: str, ended: Any, depth: int 
     return bool(ended(successor) or _superseded_successor_ended(root, successor, ended, depth - 1))
 
 
+def _parked_behind(root: Path, run_id: str, blockers: "set[str]") -> bool:
+    """True when `run_id`'s stage-wait record names one of `blockers`; an unreadable record is False."""
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    try:
+        wait = stage_wait.read(root, run_id)
+    except (OSError, ValueError):
+        return False
+    return bool(wait) and any(ref in blockers for ref in wait.get("blockers") or ())
+
+
 def _live_write_overlap_hits(
     root: Path, tool_input: Mapping[str, Any], sizing_doc: Mapping[str, Any], sizing_rel: Optional[str] = None
 ) -> dict[str, list]:
@@ -3238,8 +3474,12 @@ def _live_write_overlap_hits(
         def ended(rid: str) -> bool:
             return self_ended(rid) or _superseded_successor_ended(root, rid, self_ended)
 
+        # A run parked behind the refire's own run waits on it, so it cannot be what the refire must queue behind.
+        resumed = {r for r in (own, _resume_run_id(tool_input)) if isinstance(r, str) and r}
         live: dict = {}
         for rid, paths in hits.items():
+            if resumed and _parked_behind(root, rid, resumed):
+                continue
             verdict = _bounded_call(("ended", str(root), rid), lambda rid=rid: ended(rid))
             if verdict is True:
                 if _bounded_call(("dead", str(root), rid), lambda rid=rid: _run_row_dead(root, rid)) is True:
@@ -3879,7 +4119,15 @@ def _hand_off_emit(root: Path, params: dict, run_id: str) -> bool:
             ),
             encoding="utf-8", newline="\n",
         )
-        started = bool(spawn_detached(str(root), str(script), [str(root), run_id, str(os.getpid()), str(spill)]))
+        from coordinator_core.ops.dispatch_emit.detached_emit import hook_holder_identity
+
+        holder_pid, holder_birth = hook_holder_identity()
+        started = bool(
+            spawn_detached(
+                str(root), str(script),
+                [str(root), run_id, str(holder_pid or 0), str(spill), "" if holder_birth is None else str(holder_birth)],
+            )
+        )
         if not started:
             spill.unlink(missing_ok=True)
         return started
@@ -4299,6 +4547,9 @@ def _resume_route(
                 return spooled, None
             subject = named_id if named_ask_form else sizing_rel
             if state == "detached":
+                minted_reply = _minted_spool_reply(root, payload, None)
+                if minted_reply is not None:
+                    return minted_reply, None
                 return _refuse(
                     f"The halted-run lookup of {subject} outran its budget and the spool write stalled, so whether "
                     "the ask was spooled is unknown. Check the pending ask spool before re-submitting: "
@@ -4436,6 +4687,8 @@ def _resume_route(
         ):
             if retired is not None:
                 retired.append(halted_id)
+            if _fresh_flag(tool_input):
+                params["fresh"] = True  # the emit's halted pick reads it; the gate's void would rebind the closed run
             return None, None
         if cancelled_fresh:
             # trap: resuming the cancelled target here re-hits the gate's cancelled refusal, whose remedy is
@@ -4545,8 +4798,10 @@ def _resume_route(
         # retire the halt so the plain emit below mints a fresh run id and token.
         from coordinator_core.ops.dispatch_emit.halted_run import mark_resumed
 
-        if mark_resumed(rd) and retired is not None:
-            retired.append(halted_id)
+        if mark_resumed(rd):
+            _note_flip(root, halted_id)
+            if retired is not None:
+                retired.append(halted_id)
         return None, None
     _record_refire(rd, script, "launcher", None, payload.get("tool_use_id"))
     _mint_resume_parent(root, halted_id)
@@ -4672,7 +4927,9 @@ def evaluate(
                 _CALL.set(call)
                 try:
                     with sizing_memo():  # the hook's and every child emit's reads of one slice sizing parse it once
-                        box["envelope"] = _evaluate(payload, emit=emit, fanout=fanout, launch=launch)
+                        box["envelope"] = _roll_back_denied_flips(
+                            call, payload, _evaluate(payload, emit=emit, fanout=fanout, launch=launch)
+                        )
                 except BaseException as exc:  # re-raised on the caller's thread
                     box["error"] = exc
 
@@ -4680,11 +4937,11 @@ def evaluate(
             worker.start()
             worker.join(max(0.0, answer_by - time.monotonic()))
             if worker.is_alive():
-                envelope = _answer_overran(call)
+                envelope = _never_refused_after_mint(call, _answer_overran(call))
             elif "error" in box:
                 raise box["error"]
             else:
-                envelope = box["envelope"]
+                envelope = _never_refused_after_mint(call, box["envelope"])
         else:
             envelope = _evaluate(payload, emit=emit, fanout=fanout, launch=launch)
     finally:
@@ -5086,6 +5343,8 @@ def _evaluate(
         reserved_run_id = None
 
     hits: dict = {}
+    if sizing_rel:
+        _note_sizing(sizing_rel)
     with warp_live.listing_scope():
         if sizing_rel:
             from coordinator_core.ops.dispatch_emit import run_token
@@ -5172,6 +5431,7 @@ def _evaluate(
             spent = _bounded_call(("retire", str(root), sizing_rel), lambda: retire_token_spent_halt(root, sizing_rel))
             if isinstance(spent, str):
                 retired.append(spent)
+                _note_flip(root, spent)
         except (OSError, ValueError) as exc:  # non-blocking: a failed retire leaves the halted run resumable
             retire_note = f" Retiring the spent halt failed: {type(exc).__name__}: {exc}."
 
@@ -5192,8 +5452,11 @@ def _evaluate(
             params.update({"ask": True, "sizing_path": sizing_rel})
             if reserved_run_id:
                 params["reserved_run_id"] = reserved_run_id
-            # An XS sizing carries no footprint; a resubmission (applying review findings) names it.
             args = payload["tool_input"].get("args")
+            call_premint = args.get("preminted_run_id") if isinstance(args, dict) else None
+            if isinstance(call_premint, str) and call_premint.strip():
+                params["preminted_run_id"] = call_premint.strip()
+            # An XS sizing carries no footprint; a resubmission (applying review findings) names it.
             writes = args.get("writes") if isinstance(args, dict) else None
             if isinstance(writes, list) and writes and all(isinstance(w, str) and w.strip() for w in writes):
                 params["writes"] = [w.strip() for w in writes]
@@ -5309,6 +5572,14 @@ def _evaluate(
 
     run_id = result.get("run_id") or Path(script).name
     call_id = payload.get("tool_use_id")
+    submitted = payload.get("queue_fire")
+    if isinstance(submitted, Mapping) and submitted.get("em_family"):
+        from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
+
+        try:
+            _ledger.record_em_family(root, str(run_id), submitted["em_family"])
+        except (OSError, ValueError):
+            pass  # the chained emit then reads no record and resolves as before
     try:
         _write_or_detach(
             "warp_live.record_submission",

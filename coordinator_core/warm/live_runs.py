@@ -120,7 +120,9 @@ def _owner_live(session_id: object, memo: Optional[dict] = None) -> bool:
     return live
 
 
-owner_live = _owner_live  # public name for cross-module callers
+def owner_live(session_id: object, memo: Optional[dict] = None) -> bool:
+    """Public name of `_owner_live` for cross-module callers; resolves `_owner_live` at call time."""
+    return _owner_live(session_id, memo)
 
 
 def _token_held(repo_root: Path, run_id: str) -> bool:
@@ -264,13 +266,127 @@ def run_owner_holds(repo_root: Path, run_id: str) -> bool:
     of `last_activity_at`. A long stage (an executor, a review) stamps nothing for its whole length,
     so freshness alone reads a live run as abandoned. This is the reaper's bar, which is stricter
     than `run_stage_live` (no freshness window), because reaping a live run is not undone by a refire."""
+    return run_owner_basis(repo_root, run_id) is not None
+
+
+def run_holds_paths(repo_root: Path, run_id: str) -> tuple[bool, str]:
+    """`(held, basis)`: whether the run still claims its stage-dirt paths.
+
+    A terminal `halted.json` outranks `run-stage.json`; a terminal or never-started stage releases; a
+    positively dead owner releases. A live or unknown owner, an unreadable stage, or any error holds:
+    doubt is never dead. File reads plus one `owner_alive` judgement (a process-table read, shared inside
+    `owner_liveness.process_table_batch()`)."""
+    try:
+        from coordinator_core import warp_live
+
+        root = Path(repo_root)
+        if warp_live.run_is_over(root, run_id):
+            return False, "halted-marker"
+        data = _read_stage(Path(record_homes.home_dir(str(root), "warp")) / run_id / "run-stage.json")
+        if data is None:
+            return True, "unreadable"
+        stage = data.get("stage")
+        if not isinstance(stage, str) or not stage:
+            return True, "unreadable"
+        if stage in _TERMINAL_STAGES:
+            return False, "terminal-stage"
+        if _record_terminal(root, run_id, stage) or _minted_without_fire_past_grace(root, run_id, stage, data):
+            return False, "never-started"
+        state, basis = _owner_state(root, run_id, data)
+        if state == "dead":
+            return False, "owner-dead"
+        if state == "live":
+            return True, basis
+        return True, "owner-unknown"
+    except Exception:  # noqa: BLE001 - doubt holds
+        return True, "error"
+
+
+def run_owner_basis(repo_root: Path, run_id: str) -> Optional[str]:
+    """The basis naming why `run_owner_holds` is True for the run (`pid+birth`, `descendant`, `heartbeat`,
+    `transcript-fresh`, `session`), else None. One owner judgement: the basis and
+    the hold come from the same read."""
     data = _read_stage(Path(record_homes.home_dir(str(Path(repo_root)), "warp")) / run_id / "run-stage.json")
     if data is None:
-        return False
+        return None
     stage = data.get("stage")
     if not isinstance(stage, str) or not stage or stage in _TERMINAL_STAGES:
+        return None
+    if _minted_without_fire_past_grace(Path(repo_root), run_id, stage, data):
+        return None
+    state, basis = _owner_state(Path(repo_root), run_id, data)
+    return basis if state == "live" else None
+
+
+def _owner_inputs(repo_root: Path, run_id: str) -> tuple[list[dict], Optional[str]]:
+    """`(pid_records, transcript_path)` for a run: the pending/running fire records naming it that carry a
+    numeric pid, and the transcript the run's submission recorded. Records only; a read failure yields none."""
+    from coordinator_core import warp_live
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    fires: list[dict] = []
+    try:
+        records = call_io_scope.memo("fire-records", str(repo_root), lambda: halted_run._fire_records(repo_root))
+        if isinstance(records, list):
+            fires = [
+                r for r in records
+                if r.get("state") in ("pending", "running") and type(r.get("pid")) is int
+                and halted_run.fire_record_matches_run(r, run_id)
+            ]
+    except Exception:  # noqa: BLE001 - an unreadable registry adds no witness
+        fires = []
+    transcript = (warp_live._read_json(warp_live._submission_path(repo_root, run_id)) or {}).get("transcript_path")
+    return fires, transcript if isinstance(transcript, str) and transcript else None
+
+
+def _owner_state(repo_root: Path, run_id: str, data: dict) -> tuple[str, str]:
+    """`(state, basis)`, state `live`, `dead` or `unknown`, for the owner of a non-terminal run, through `owner_alive`.
+
+    The recorded fire pid/birth and the submission transcript are judged first; a live signal wins, then a
+    positive process-gone witness (`dead`), and an unjudged owner falls back to the session registry."""
+    from coordinator_core.warm.owner_liveness import owner_alive
+
+    try:
+        fires, transcript = _owner_inputs(repo_root, run_id)
+        verdicts = [
+            owner_alive(
+                pid=f.get("pid"), pid_birth=f.get("pid_birth"), heartbeat_paths=(f.get("log_path"),),
+                transcript_path=transcript,
+            )
+            for f in fires
+        ] or [owner_alive(transcript_path=transcript)]
+    except Exception:  # noqa: BLE001 - an unreadable signal is unknown, never dead
+        verdicts = []
+    for wanted in ("live", "dead"):
+        hit = next((v for v in verdicts if v.state == wanted), None)
+        if hit is not None:
+            return wanted, hit.basis
+    session = owner_alive(session_id=data.get("session_id"))
+    return session.state, session.basis
+
+
+def _minted_without_fire_past_grace(repo_root: Path, run_id: str, stage: str, data: dict) -> bool:
+    """True when the run is still at stage `minted`, no fire is registered for it, and it was minted more than
+    `warp_live.MINTED_RUNNER_GRACE_SECONDS` ago: a live owner session alone is no runner, so such a run holds
+    no stage-wait slot. Minted time is the held token's `minted_at`, else the stage file's mtime. Records only;
+    a read failure answers False (unknown holds)."""
+    if stage != "minted" or "plan_started_at" in data:
         return False
-    return _owner_live(data.get("session_id"))
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    try:
+        if warp_live._fire_hosts_run(repo_root, run_id):
+            return False
+        record = next((r for r in run_token.held_records(repo_root) if r.get("run_id") == run_id), None)
+        if record is not None:
+            minted_at = float(record["minted_at"])
+        else:
+            minted_at = (Path(record_homes.home_dir(str(repo_root), "warp")) / run_id / "run-stage.json").stat().st_mtime
+        return time.time() - minted_at > warp_live.MINTED_RUNNER_GRACE_SECONDS
+    except Exception:
+        return False
 
 
 def find_live_runs(

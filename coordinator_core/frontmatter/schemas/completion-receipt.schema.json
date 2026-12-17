@@ -138,6 +138,20 @@
         "actual": {
           "anyOf": [{ "enum": ["XS", "S", "M", "L", "XL", "XXL"] }, { "type": "null" }],
           "description": "Measured t-shirt for the run; null when not captured."
+        },
+        "legs": {
+          "type": "array",
+          "description": "XL/XXL runs only: the session's dispatched legs grouped by agent type and model tier.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["agent_type", "tier", "count"],
+            "properties": {
+              "agent_type": { "type": "string" },
+              "tier": { "type": "string" },
+              "count": { "type": "integer", "minimum": 1 }
+            }
+          }
         }
       }
     },

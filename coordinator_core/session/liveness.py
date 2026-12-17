@@ -188,7 +188,33 @@ def registry_snapshot_ttl(ttl_sec: float) -> Iterator[None]:
             _registry_snapshot_ttl_override = max(_registry_ttl_holds, default=None)
 
 
-def _cached_registry_lookup(sid: str):
+_scope_lock = threading.Lock()
+_scope_depth = 0
+_scope_snapshot: Optional[dict] = None
+_scope_verdicts: dict = {}
+
+
+@contextmanager
+def session_snapshot_scope() -> Iterator[None]:
+    """Share ONE harness-registry snapshot and one verdict per `(sid, cwd)` across every `session_live_with_basis`
+    call in the block, whatever its length; both are dropped when the outermost block ends.
+
+    The scope is process-wide, not per-thread: a `session_live_with_basis` call from any thread while a block is open
+    reads the shared snapshot and verdicts, so callers that need a fresh read must not run during a pass."""
+    global _scope_depth, _scope_snapshot
+    with _scope_lock:
+        _scope_depth += 1
+    try:
+        yield
+    finally:
+        with _scope_lock:
+            _scope_depth -= 1
+            if _scope_depth == 0:
+                _scope_snapshot = None
+                _scope_verdicts.clear()
+
+
+def _cached_registry_lookup(sid: str) -> "Optional[harness_registry.RegistryRecord]":
     """``harness_registry.lookup(sid)`` via a 2 s-TTL-memoized ``snapshot()``
     (see cache docstring above) -- ``session_live`` is the ONLY caller; other
     module call sites (``_verdict_for_sdir``'s batch scan, ``session_verdict``'s
@@ -206,7 +232,16 @@ def _cached_registry_lookup(sid: str):
     "registry_dir", ...)`` for up to the TTL. Still production-safe
     (spawn-per-call or warm-with-TTL); this is a test-suite-only staleness
     window."""
-    global _registry_snapshot_cache, _registry_snapshot_cache_at
+    global _registry_snapshot_cache, _registry_snapshot_cache_at, _scope_snapshot
+    if _scope_depth > 0:
+        held = _scope_snapshot
+        if held is None:
+            try:
+                held = harness_registry.snapshot()
+            except Exception:
+                held = {}
+            _scope_snapshot = held
+        return held.get(sid)
     now = time.monotonic()
     ttl = _registry_snapshot_ttl_override or _REGISTRY_SNAPSHOT_TTL_SEC
     expired = (
@@ -577,11 +612,18 @@ def session_live_with_basis(
     scan of the sessions dir) and is resolved only here, after the verdict is
     fixed; ``session_live`` itself never pays it and it cannot change ``live``.
     """
+    scoped = _scope_depth > 0
+    if scoped:
+        held = _scope_verdicts.get((sid, cwd))
+        if held is not None:
+            return held
     live, basis, probe = _decide_session_live(sid, cwd)
     if probe is not None:
         sdir, stable_pid = probe
         if str(stable_pid) in _shared_stable_pids(os.path.dirname(sdir)):
             basis = "stable-pid-shared"
+    if scoped and _scope_depth > 0:
+        _scope_verdicts[(sid, cwd)] = (live, basis)
     return live, basis
 
 

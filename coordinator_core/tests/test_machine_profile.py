@@ -100,11 +100,9 @@ def test_floor_guards_are_the_registry_and_name_the_degrading_set() -> None:
     assert "guard-heavy-command-admission" in mp.FLOOR_GUARDS
     assert "block-external-workspace-vcs-write" in mp.FLOOR_GUARDS
     for demoted in (
-        "block-em-post-fire-product-write",
         "block-approval-sentinel-creation",
         "block-consumed-handoff-edit",
         "block-topic-branch",
-        "block-subagent-destructive-action",
         "block-unreal-engine-resave",
     ):
         assert demoted not in mp.FLOOR_GUARDS
@@ -129,13 +127,41 @@ def test_heavy_ue_launch_guard_is_a_subagent_floor() -> None:
     assert mp.apply_guard_level("guard-subagent-heavy-ue-launch", deny, subagent=True) is deny
 
 
-@pytest.mark.parametrize("name", sorted(mp.FLOOR_GUARDS))
+@pytest.mark.parametrize("name", sorted(mp.FLOOR_GUARDS - mp.DOCTRINE_LEVEL_GUARDS))
 @pytest.mark.parametrize("level", ["warn", "off"])
 def test_floor_guard_denies_at_every_level(reg, name, level) -> None:
     _write(reg, '"coordinator.guard_level" = "%s"\n' % level)
     deny = _deny()
     assert mp.apply_guard_level(name, deny) is deny
     assert mp.apply_guard_level(name.replace("-", "_"), deny) is deny
+
+
+@pytest.mark.parametrize("name", sorted(mp.DOCTRINE_LEVEL_GUARDS))
+def test_doctrine_guard_defaults_to_warn_and_honours_only_its_own_key(reg, name) -> None:
+    assert mp.doctrine_guard_level(name) == "warn"
+    out = mp.apply_guard_level(name, _deny())
+    assert _nudges(out) and out["guardLevel"] == "log"
+    _write(reg, '"coordinator.guard_level" = "strict"\n')
+    assert _nudges(mp.apply_guard_level(name, _deny()))
+
+
+@pytest.mark.parametrize("name", sorted(mp.DOCTRINE_LEVEL_GUARDS))
+def test_doctrine_guard_strict_key_denies_and_off_key_allows(reg, name) -> None:
+    _write(reg, '"coordinator.guard_level.%s" = "strict"\n' % name)
+    deny = _deny()
+    assert mp.apply_guard_level(name, deny) is deny
+    assert deny["guardLevel"] == "floor"
+    _write(reg, '"coordinator.guard_level.%s" = "off"\n' % name)
+    assert mp.apply_guard_level(name, _deny()) is None
+
+
+@pytest.mark.parametrize("name", sorted(mp.DOCTRINE_LEVEL_GUARDS))
+@pytest.mark.parametrize("level", ["warn", "off"])
+def test_doctrine_guard_subagent_is_denied_at_every_level(reg, name, level) -> None:
+    _write(reg, '"coordinator.guard_level.%s" = "%s"\n' % (name, level))
+    deny = _deny()
+    assert mp.apply_guard_level(name, deny, subagent=True) is deny
+    assert deny["guardLevel"] == "floor"
 
 
 def test_empty_registry_is_consumer_warn(reg) -> None:
@@ -336,7 +362,6 @@ def test_out_of_repo_write_block_explicit_wins_on_both_profiles(reg, tmp_path: P
         "bump-foreign-repo-write",
         "bump-outside-repo-write",
         "bump-out-of-repo-tool-write",
-        "block-drive-root-new-dir-bash-write",
         "block-home-root-bash-write",
     ],
 )
@@ -408,14 +433,14 @@ def test_ladder_arm_registry_pin_resolves_strict_and_is_never_stale(reg) -> None
 def test_resolved_level_is_floor_or_log_whatever_the_key(reg, monkeypatch: pytest.MonkeyPatch) -> None:
     for level in ("warn", "strict", "off"):
         monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", level)
-        assert mp.resolved_level("nudge_em_code_dispatch") == "log"
+        assert mp.resolved_level("unregistered-nudge") == "log"
         assert mp.resolved_level("destructive-rm") == "floor"
 
 
 def test_envelope_records_floor_and_unregistered_returns_a_nudge(reg, monkeypatch: pytest.MonkeyPatch) -> None:
     for level in ("strict", "warn", "off"):
         monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", level)
-        assert _nudges(mp.apply_guard_level("nudge-em-code-dispatch", _deny()))
+        assert _nudges(mp.apply_guard_level("unregistered-nudge", _deny()))
         out = mp.apply_guard_level("destructive-rm", _deny())
         assert out["guardLevel"] == "floor"
         assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
@@ -425,7 +450,6 @@ _OFF_LIST_OUT_OF_REPO = (
     "bump-foreign-repo-write",
     "bump-outside-repo-write",
     "bump-out-of-repo-tool-write",
-    "block-drive-root-new-dir-bash-write",
     "block-home-root-bash-write",
 )
 

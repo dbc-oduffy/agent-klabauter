@@ -82,7 +82,7 @@ def test_baton_threads_into_size_and_gate() -> None:
 
 def test_accept_prompt_stages_xs_after_regate(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "xs")
-    kw = dict(prompt=None, sizing_rel="state/sizings/x.yaml", accept_pending=True, writes=["a.py"])
+    kw = dict(prompt=None, sizing_rel="state/sizings/x.yaml", accept_pending=True, writes=["a.py"], xs_minimal=False)
     script = _compose(**kw)
     section = _accept_section(script)
     assert "dispatch.ask_stage" in section

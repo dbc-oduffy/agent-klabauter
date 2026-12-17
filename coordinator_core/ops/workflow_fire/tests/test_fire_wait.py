@@ -238,6 +238,25 @@ def test_reply_carries_the_run_view_for_a_fire_id_call(registry, git_calls, tmp_
     assert view["next_action"]
 
 
+def test_later_stamp_compares_instants_not_strings():
+    assert wait._later_stamp("2026-12-17T00:01:32Z", "2026-12-16T23:57:37+00:00") == "2026-12-17T00:01:32Z"
+    assert wait._later_stamp("2026-12-17T01:00:00+02:00", "2026-12-17T00:30:00Z") == "2026-12-17T00:30:00Z"
+
+
+def test_observed_at_never_goes_backwards_across_polls(registry, git_calls, tmp_path, monkeypatch):
+    monkeypatch.setattr(wait, "_OBSERVED_HIGH_WATER", {})
+    put(registry, repo_root=str(tmp_path), status_checked_at_iso="2026-12-17T00:01:32Z")
+    from coordinator_core.ops.workflow_fire import run_feed
+
+    current = {}
+    real = run_feed.run_view
+    monkeypatch.setattr(run_feed, "run_view", lambda root, rec: {**real(root, rec), "observed_at": current["at"]})
+    seen = []
+    for current["at"] in ("2026-12-17T00:01:32Z", "2026-12-16T23:57:37Z", None):
+        seen.append(wait._workflow_fire_wait({"fire_id": "f1"}, repo_root=tmp_path)["run_view"]["observed_at"])
+    assert seen == ["2026-12-17T00:01:32Z"] * 3
+
+
 def test_reply_and_view_carry_the_full_exact_run_id_and_bound_fire_id(registry, git_calls, tmp_path):
     full = "ask-20261203T212859-001d69"
     put(registry, repo_root=str(tmp_path), run_id=full)
@@ -724,8 +743,8 @@ print(json.dumps({{"type": "message", "role": "assistant", "sessionId": {sid!r},
     monkeypatch.setattr(runner, "_mapped_model", lambda *args: "fixture-model")
 
     if damage == "missing-pin":
-        def without_pin(event, repo, root, *args):
-            return measure(event, repo, {k: v for k, v in root.items() if k != "script_sha256"}, *args)
+        def without_pin(event, repo, root, *args, **kwargs):
+            return measure(event, repo, {k: v for k, v in root.items() if k != "script_sha256"}, *args, **kwargs)
 
         monkeypatch.setattr(headless, "verify_halt_contract", without_pin)
 

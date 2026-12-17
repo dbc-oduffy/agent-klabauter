@@ -453,7 +453,8 @@ def test_blitz_stage_read_gates_on_direct_run_unrestricted(monkeypatch, mode):
         + "const _runId = 'r1'; const _planRel = 'docs/plans/p.md'; const _sizingRel = 'state/sizings/s.yaml';\n"
         "const _crossRepoApproved = true; const _SESSION_ID = 's1'; const _gate = { resume_rows: ['C1'] };\n"
         "let _diskHalt = null; let _stageRecovered = false; const _adopted = [];\n"
-        "const _agentHead = () => 'HEAD'; const _BB0 = ''; const _BB3 = ''; const _BB5 = '';\n"
+        "const _agentHead = () => 'HEAD'; const _BB0 = '';\n"
+        + "".join(f"const {n} = '';\n" for n in sorted(set(re.findall(r"_BB\d+", m.group(0))) - {"_BB0"}))
         + "".join(f"const {n} = {{}};\n" for n in sorted(set(re.findall(r"_SJ\d+", m.group(0)))))
         + "const _adoptStageReply = async (sr) => { _adopted.push(sr); };\n"
         + m.group(0)
@@ -566,15 +567,22 @@ def test_commit_stage_call_gates_on_direct_run_unrestricted(monkeypatch, tmp_pat
         ("const engineOp = async () => ({ error: 'bad params' });\n", "bad params"),
     ],
 )
-def test_xs_verdict_op_failure_is_a_deterministic_not_met_never_the_verify_agent(monkeypatch, engine_js, why):
+def test_xs_verdict_op_failure_halts_as_a_named_engine_fault_never_a_not_met(monkeypatch, engine_js, why):
     monkeypatch.setattr(ask_compose, "_criterion_judge_brief", lambda *a, **kw: ("judge prompt", {"type": "object"}))
     script = _compose(monkeypatch, in_run_commit=True)
     out = _drive_verify(script, engine_js=engine_js)
     assert out["vAskCalls"] == 0
     assert "vAsk" not in out["events"]
-    assert [i["status"] for i in out["verify"]["items"]] == ["not_met"]
-    assert why in out["verify"]["items"][0]["evidence"]
-    assert out["verify"]["judge"]["status"] == "not_met"
+    assert out["verify"] is None and out["ledger"] is None
+    halted = out["halted"]
+    assert halted["halted"] == "ledger-check" and halted["kind"] == "ledger-check"
+    assert halted["xs_verdict_op_failed"] is True
+    assert ask_compose.XS_VERDICT_OP_FAILED in halted["reason"]
+    assert why in halted["detail"]
+    assert halted["items"] == []
+    assert halted["run_id"] == "r1" and halted["sizing"] == "state/sizings/x.yaml"
+    assert any(a.endswith(f"/{ask_compose.ASK_VERIFY_LABEL}/") for a in halted["artifacts"])
+    assert "refire the verdict" in halted["next_action"] and "state/sizings/x.yaml" in halted["next_action"]
 
 
 _RELAY_AGENT_JS = (
@@ -612,6 +620,19 @@ def test_xs_zero_doc_verify_with_no_engine_op_relays_the_verdict_through_one_op_
     assert "dispatch.xs_verify_verdict" in call["prompt"]
     assert '"owed_ids":["R1"]' in call["prompt"]
     assert f'"judged":{str(judged).lower()}' in call["prompt"]
+
+
+@pytest.mark.spawns_process
+def test_xs_relay_reply_with_stringified_fields_still_meets(monkeypatch):
+    monkeypatch.setattr(ask_compose, "_criterion_judge_brief", lambda *a, **kw: None)
+    script = _compose(monkeypatch, in_run_commit=True)
+    stringify = _RELAY_AGENT_JS.replace("  return JSON.parse(", "  const _r = JSON.parse(").replace(
+        "};\n", "  return { fast: String(_r.fast), verify: JSON.stringify(_r.verify), error: String(_r.error ?? null) };\n};\n", 1
+    )
+    out = _drive_verify(script, judged=False, engine_js=stringify)
+    assert len(out["relayCalls"]) == 1
+    assert [i["status"] for i in out["verify"]["items"]] == ["met"]
+    assert "xs verdict op failed" not in out["verify"]["items"][0].get("evidence", "")
 
 
 @pytest.mark.spawns_process
@@ -677,5 +698,10 @@ def test_xs_verdict_reply_shapes_typed_string_and_missing(monkeypatch, reply_js,
     engine_js = f"const engineOp = undefined;\nconst agent = async () => {reply_js};\n"
     out = _drive_verify(script, judged=False, engine_js=engine_js)
     assert out["vAskCalls"] == 0
-    status = [i["status"] for i in out["verify"]["items"]]
-    assert status == (["met"] if expect_met else ["not_met"])
+    if expect_met:
+        assert [i["status"] for i in out["verify"]["items"]] == ["met"]
+        assert out["halted"] is None
+    else:
+        assert out["verify"] is None
+        assert out["halted"]["xs_verdict_op_failed"] is True
+        assert out["halted"]["items"] == []

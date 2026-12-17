@@ -109,7 +109,8 @@ from datetime import datetime, timezone
 # enable. See module docstring "No coordinator self-entry" above.
 GENERATES = []  # writes settings.local.json and known_marketplaces.json under the resolved Claude home/settings-home (module docstring: "Only settings.local.json (gitignored, per-machine)") — outside agent-klabauter's own tracked tree
 
-_COORDINATOR_MARKETPLACE_NAME = "coordinator-claude"
+_COORDINATOR_MARKETPLACE_NAME = "agent-coordinator"
+_COORDINATOR_MARKETPLACE_NAMES = ("agent-coordinator", "coordinator-claude")
 
 # Subpaths (relative to a sibling repo root) searched for a marketplace
 # manifest, in order. "" = repo root; "plugin" = example-game-workbench-repo's
@@ -520,7 +521,7 @@ def _enumerate_present_plugin_keys(
             warnings.append(f"skip '{slug}' ({manifest_path}): manifest missing 'name'")
             continue
 
-        if marketplace_name == _COORDINATOR_MARKETPLACE_NAME:
+        if marketplace_name in _COORDINATOR_MARKETPLACE_NAMES:
             continue  # no coordinator self-entry — see module docstring
 
         # D4: manifest_path = <manifest_dir>/.claude-plugin/marketplace.json

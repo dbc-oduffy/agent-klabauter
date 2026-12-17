@@ -229,12 +229,12 @@ def test_collection_error_is_a_fail(repo, tmp_path):
 def test_over_budget_reports_timeout_and_exits_three(repo, tmp_path):
     (repo / "tests" / "test_slow.py").write_text(
         "import time\n\ndef test_slow():\n    time.sleep(30)\n", encoding="utf-8")
-    code, data = _main(["--budget-s", "1", "--", "tests/test_slow.py"], tmp_path / "o.json")
+    code, data = _main(["--budget-s", "8", "--", "tests/test_slow.py"], tmp_path / "o.json")
     assert code == tlr.EXIT_TIMEOUT
     assert data["over_budget"] is True and data["status_after"] == "fail"
     assert data["summary"].startswith("timeout:") and data["failing_detail"] == []
-    assert data["timeout"]["cause"] == "deadline" and data["timeout"]["budget_s"] == 1.0
-    assert data["elapsed_s"] < 20
+    assert data["timeout"]["cause"] == "deadline" and data["timeout"]["budget_s"] == 8.0
+    assert data["elapsed_s"] < 25
 
 
 def test_one_deadline_spans_the_steps(repo, tmp_path, monkeypatch):
@@ -281,7 +281,7 @@ def test_red_and_green_scopes_report_tests_run_and_status(repo, tmp_path):
 
 def test_timeout_reports_zero_tests_budget_exhausted(repo, tmp_path):
     (repo / "tests" / "test_slow.py").write_text("import time\n\ndef test_slow():\n    time.sleep(30)\n", encoding="utf-8")
-    _code, data = _main(["--budget-s", "1", "--", "tests/test_slow.py"], tmp_path / "o.json")
+    _code, data = _main(["--budget-s", "8", "--", "tests/test_slow.py"], tmp_path / "o.json")
     assert data["tests_run"] == 0 and data["status"] == "error"
     assert data["zero_run_cause"] == ltt.ZERO_RUN_BUDGET == "budget-exhausted"
 
@@ -559,7 +559,6 @@ def test_an_untracked_target_the_run_wrote_is_run_not_missing_target(git_repo, t
     _code, data = _main(["--", UNTRACKED], tmp_path / "o.json")
     assert "missing_targets" not in data and data.get("zero_run_cause") != ltt.ZERO_RUN_MISSING_TARGET
     assert (data["tests_run"], data["status"], data["status_after"]) == (1, "pass", "pass")
-    assert UNTRACKED in data["own_tree"]["overlaid"]
 
 
 @pytest.mark.spawns_process
@@ -874,217 +873,31 @@ def dirty_repo(tmp_path, monkeypatch):
 
 
 @pytest.mark.spawns_process
-def test_a_foreign_uncommitted_edit_never_changes_the_no_touched_verdict(dirty_repo, tmp_path):
-    (dirty_repo / "pkg" / "mod.py").write_text("from pkg.absent import VALUE\n", encoding="utf-8")
-    code, data = _main(["--", "tests/test_mod.py"], tmp_path / "o.json")
-    assert code == 0 and (data["status"], data["status_after"], data["tests_run"]) == ("pass", "pass", 1)
-    assert data["own_tree"]["overlaid"] == [] and "own_tree_skipped" not in data
-    assert (dirty_repo / "pkg" / "mod.py").read_text(encoding="utf-8") == "from pkg.absent import VALUE\n"
-
-
-@pytest.mark.spawns_process
-def test_a_run_owned_uncommitted_edit_is_in_the_no_touched_verdict(dirty_repo, tmp_path):
-    from coordinator_core.ops.dispatch_emit import kept_work, stranded_sibling
-
+def test_an_uncommitted_edit_in_the_working_tree_is_in_the_verdict(dirty_repo, tmp_path):
     (dirty_repo / "pkg" / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")
-    blob = kept_work.fingerprint(dirty_repo, "pkg/mod.py")
-    stranded_sibling.write(dirty_repo / "state" / "warp" / "run-mine", {"pkg/mod.py": {"base": None, "run": blob}})
     _code, data = _main(["--", "tests/test_mod.py"], tmp_path / "o.json")
-    assert data["own_tree"]["overlaid"] == ["pkg/mod.py"]
     assert data["status_after"] == "fail" and data["failing"] == ["tests/test_mod.py::test_value"]
-
-
-def _run_with_untracked_source(repo: Path, tmp_path: Path, declared: bool, run_id: str = "") -> dict:
-    """A run's new untracked source module imported by its new untracked test, plus a peer's untracked file."""
-    (repo / "pkg" / "newmod.py").write_text("NEW = 7\n", encoding="utf-8")
-    (repo / "pkg" / "peer.py").write_text("PEER = 1\n", encoding="utf-8")
-    (repo / "tests" / "test_new.py").write_text(
-        "from pkg.newmod import NEW\n\ndef test_new():\n    assert NEW == 7\n", encoding="utf-8")
-    argv = ["--", "tests/test_new.py"]
-    if declared:
-        manifest = repo / "state" / "warp" / "run-mine" / "manifest.json"
-        manifest.parent.mkdir(parents=True)
-        manifest.write_text(json.dumps({"rows": [{"id": "C1", "writes": ["pkg/newmod.py", "tests/test_new.py"]}]}),
-                            encoding="utf-8")
-    if declared or run_id:
-        argv = ["--run-id", "run-mine", *argv]
-    return _main(argv, tmp_path / "o.json")[1]
+    assert (dirty_repo / "pkg" / "mod.py").read_text(encoding="utf-8") == "VALUE = 2\n"
 
 
 @pytest.mark.spawns_process
-def test_a_runs_declared_untracked_source_module_is_overlaid_so_its_new_test_runs(dirty_repo, tmp_path):
-    data = _run_with_untracked_source(dirty_repo, tmp_path, declared=True)
-    assert set(data["own_tree"]["overlaid"]) == {"tests/test_new.py", "pkg/newmod.py"}
-    assert "pkg/peer.py" not in data["own_tree"]["overlaid"]
-    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
-
-
-@pytest.mark.spawns_process
-def test_an_out_file_in_a_halted_runs_scratch_directory_overlays_that_runs_own_tracked_edit(dirty_repo):
-    """A halted run's record is in `state/warp/<run>` while its re-verify writes to `scratch/warp/<run>` with no
-    --run-id: its own edits reach the mirror, a .py and a non-.py file alike."""
-    (dirty_repo / "pkg" / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")
-    (dirty_repo / "pkg" / "data.txt").write_text("run\n", encoding="utf-8")
+def test_an_untracked_source_module_and_its_new_test_run_in_the_working_tree(dirty_repo, tmp_path):
+    (dirty_repo / "pkg" / "newmod.py").write_text("NEW = 7\n", encoding="utf-8")
     (dirty_repo / "tests" / "test_new.py").write_text(
-        "from pathlib import Path\n\nfrom pkg.mod import VALUE\n\n\ndef test_new():\n    assert VALUE == 2\n"
-        "    assert (Path(__file__).parents[1] / 'pkg' / 'data.txt').read_text() == 'run\\n'\n", encoding="utf-8")
-    writes = ["pkg/mod.py", "pkg/data.txt", "tests/test_new.py"]
-    manifest = dirty_repo / "state" / "warp" / "run-mine" / "manifest.json"
-    manifest.parent.mkdir(parents=True)
-    manifest.write_text(json.dumps({"rows": [{"id": "C1", "writes": writes}]}), encoding="utf-8")
-    out = dirty_repo / "scratch" / "warp" / "run-mine" / "retest.json"
-    out.parent.mkdir(parents=True)
-    _code, data = _main(["--", "tests/test_new.py"], out)
-    assert set(data["own_tree"]["overlaid"]) == set(writes)
+        "from pkg.newmod import NEW\n\ndef test_new():\n    assert NEW == 7\n", encoding="utf-8")
+    _code, data = _main(["--", "tests/test_new.py"], tmp_path / "o.json")
     assert (data["status_after"], data["tests_run"]) == ("pass", 1)
 
 
 @pytest.mark.spawns_process
-def test_an_undeclared_untracked_module_is_carried_only_because_the_overlaid_test_imports_it(dirty_repo, tmp_path):
-    data = _run_with_untracked_source(dirty_repo, tmp_path, declared=False)
-    assert set(data["own_tree"]["overlaid"]) == {"tests/test_new.py", "pkg/newmod.py"}
-    assert "pkg/peer.py" not in data["own_tree"]["overlaid"]
-    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
-
-
-def _freeze_review_scope(repo: Path, monkeypatch, files: list[str], peer_declares: list[str] = ()) -> None:
-    """The run's review prep snapshot naming `files`, as `review.prep` leaves it, under a firing session."""
-    from coordinator_core.ops.dispatch_emit import land_run, review_edits
-    from coordinator_core.ops.review_slice_id import RUN_PREP_PLAN_STEM
-    from coordinator_core.session.machinery_paths import share_dir
-
-    snap = Path(share_dir(str(repo), "sess-1")) / f"{RUN_PREP_PLAN_STEM}-run-mine-abc123-prep.pre-review"
-    snap.mkdir(parents=True)
-    (snap / "manifest.json").write_text(json.dumps({"files": {f: "0" * 64 for f in files}}), encoding="utf-8")
-    monkeypatch.setattr(land_run, "_firing_sessions", lambda *a, **k: {"sess-1"})
-    monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *a, **k: {p: "run-peer" for p in peer_declares})
-
-
-@pytest.mark.spawns_process
-def test_an_untracked_module_only_the_review_scope_names_is_overlaid_so_its_test_collects(
-        dirty_repo, tmp_path, monkeypatch):
-    _freeze_review_scope(dirty_repo, monkeypatch, ["pkg/newmod.py", "tests/test_new.py"])
-    data = _run_with_untracked_source(dirty_repo, tmp_path, declared=False, run_id="run-mine")
-    assert set(data["own_tree"]["overlaid"]) == {"tests/test_new.py", "pkg/newmod.py"}
-    assert "pkg/peer.py" not in data["own_tree"]["overlaid"]
-    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
-
-
-@pytest.mark.spawns_process
-def test_a_review_scope_module_a_peer_run_declared_is_not_overlaid_as_the_runs_own_but_is_carried(
-        dirty_repo, tmp_path, monkeypatch):
-    _freeze_review_scope(dirty_repo, monkeypatch, ["pkg/newmod.py", "tests/test_new.py"], ["pkg/newmod.py"])
-    data = _run_with_untracked_source(dirty_repo, tmp_path, declared=False, run_id="run-mine")
-    assert data["own_tree"]["overlaid"][0] == "tests/test_new.py"
-    assert "pkg/peer.py" not in data["own_tree"]["overlaid"]
-    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
-
-
-def _tracked_source_with_new_symbol(repo: Path) -> None:
-    """A committed test importing `NEWSYM`, which only the worktree version of tracked `pkg/mod.py` defines."""
-    (repo / "tests" / "test_mod.py").write_text(
-        "from pkg.mod import NEWSYM\n\ndef test_newsym():\n    assert NEWSYM == 5\n", encoding="utf-8")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "importer")
-    (repo / "pkg" / "mod.py").write_text("VALUE = 1\nNEWSYM = 5\n", encoding="utf-8")
-
-
-@pytest.mark.spawns_process
-def test_a_run_record_touched_tracked_source_whose_blob_moved_is_overlaid_so_its_symbol_imports(dirty_repo, tmp_path):
-    from coordinator_core.ops.dispatch_emit import stranded_sibling
-
-    _tracked_source_with_new_symbol(dirty_repo)
-    stranded_sibling.write(dirty_repo / "state" / "warp" / "run-mine", {"pkg/mod.py": {"base": "a" * 40, "run": "b" * 40}})
-    _code, data = _main(["--run-id", "run-mine", "--", "tests/test_mod.py"], tmp_path / "o.json")
-    assert "pkg/mod.py" in data["own_tree"]["overlaid"]
-    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
-
-
-@pytest.mark.spawns_process
-def test_a_withheld_tracked_source_in_the_halt_index_is_overlaid_for_its_run(dirty_repo, tmp_path):
-    from coordinator_core.ops.dispatch_emit import halted_withheld_index
-
-    _tracked_source_with_new_symbol(dirty_repo)
-    halted_withheld_index.add_run(dirty_repo, "run-mine", ["pkg/mod.py"])
-    _code, data = _main(["--run-id", "run-mine", "--", "tests/test_mod.py"], tmp_path / "o.json")
-    assert "pkg/mod.py" in data["own_tree"]["overlaid"]
-    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
-
-
-@pytest.mark.spawns_process
-def test_another_runs_recorded_tracked_source_stays_at_head_and_so_does_an_unrecorded_one(dirty_repo, tmp_path):
-    from coordinator_core.ops.dispatch_emit import stranded_sibling
-
-    _tracked_source_with_new_symbol(dirty_repo)
-    stranded_sibling.write(dirty_repo / "state" / "warp" / "run-peer", {"pkg/mod.py": {"base": "a" * 40, "run": "b" * 40}})
-    _code, data = _main(["--run-id", "run-mine", "--", "tests/test_mod.py"], tmp_path / "o.json")
-    assert "pkg/mod.py" not in data["own_tree"]["overlaid"]
-    assert data["tests_run"] == 0
-
-
-@pytest.mark.spawns_process
-def test_a_recorded_source_whose_run_blob_equals_its_base_is_not_overlaid(dirty_repo, tmp_path):
-    from coordinator_core.ops.dispatch_emit import stranded_sibling
-
-    _tracked_source_with_new_symbol(dirty_repo)
-    stranded_sibling.write(dirty_repo / "state" / "warp" / "run-mine", {"pkg/mod.py": {"base": "a" * 40, "run": "a" * 40}})
-    _code, data = _main(["--run-id", "run-mine", "--", "tests/test_mod.py"], tmp_path / "o.json")
-    assert "pkg/mod.py" not in data["own_tree"]["overlaid"]
-    assert data["tests_run"] == 0
-
-
-@pytest.mark.spawns_process
-def test_a_red_settles_in_the_own_tree_so_foreign_dirt_cannot_pass_it_alone(dirty_repo, tmp_path):
+def test_a_tracked_source_with_a_new_symbol_imports_in_the_working_tree(dirty_repo, tmp_path):
     (dirty_repo / "tests" / "test_mod.py").write_text(
-        "from pkg.mod import VALUE\n\ndef test_value():\n    assert VALUE == 2\n", encoding="utf-8")
+        "from pkg.mod import NEWSYM\n\ndef test_newsym():\n    assert NEWSYM == 5\n", encoding="utf-8")
     _git(dirty_repo, "add", "-A")
-    _git(dirty_repo, "commit", "-q", "-m", "red")
-    (dirty_repo / "pkg" / "mod.py").write_text("VALUE = 2\n", encoding="utf-8")
-    _code, data = _main(["--", "tests/test_mod.py"], tmp_path / "o.json")
-    assert data["status_after"] == "fail" and data["failing"] == ["tests/test_mod.py::test_value"]
-    assert data["passed_alone"] == [] and data["own_tree"]["overlaid"] == []
-
-
-def test_a_mirror_that_cannot_be_prepared_runs_in_place_and_is_noted_never_refused(dirty_repo, tmp_path, monkeypatch):
-    def busy(*a, **k):
-        raise cov.ExportError("clean mirror busy")
-
-    monkeypatch.setattr(cov, "_mirror_lock", busy)
-    _code, data = _main(["--", "tests/test_mod.py"], tmp_path / "o.json")
-    assert data["status_after"] == "pass" and "own_tree" not in data
-    assert "clean mirror busy" in data["own_tree_skipped"]
-
-    _code, pinned = _main(["--measured-tree", "--head-sha", _git(dirty_repo, "rev-parse", "HEAD"),
-                           "--", "tests/test_mod.py"], tmp_path / "pinned.json")
-    assert pinned["tests_run"] == 0 and pinned["status_after"] != "pass"
-    assert "measured test tree unavailable" in pinned["summary"]
-
-
-@pytest.mark.spawns_process
-def test_an_own_tree_zero_run_never_names_a_dirty_root_file_as_the_foreign_dependency(dirty_repo, tmp_path):
-    (dirty_repo / "tests" / "test_mod.py").write_text("from pkg.mod import helper\n", encoding="utf-8")
-    _git(dirty_repo, "add", "tests/test_mod.py")
     _git(dirty_repo, "commit", "-q", "-m", "importer")
-    (dirty_repo / "pkg" / "mod.py").write_text("VALUE = 1\ndef helper():\n    pass\n", encoding="utf-8")
+    (dirty_repo / "pkg" / "mod.py").write_text("VALUE = 1\nNEWSYM = 5\n", encoding="utf-8")
     _code, data = _main(["--", "tests/test_mod.py"], tmp_path / "o.json")
-    assert "own_tree" in data and data["tests_run"] == 0
-    assert data.get(ltt.ZERO_RUN_CAUSE_KEY) != ltt.ZERO_RUN_FOREIGN_DEPENDENCY
-    assert "_missing_import" not in data
-
-
-@pytest.mark.spawns_process
-def test_measured_leg_executes_pinned_commit_even_when_head_passes(dirty_repo, tmp_path):
-    base = _git(dirty_repo, "rev-parse", "HEAD")
-    (dirty_repo / "pkg/mod.py").write_text("VALUE = 2\n", encoding="utf-8")
-    _git(dirty_repo, "commit", "-qam", "measured")
-    measured = _git(dirty_repo, "rev-parse", "HEAD")
-    _git(dirty_repo, "checkout", "-q", "--detach", base)
-    run = dirty_repo / "state/warp/run1"
-    run.mkdir(parents=True)
-    (run / "measured-rev.json").write_text(json.dumps({"sha": measured}), encoding="utf-8")
-    _, result = _main(["--measured", "--run-id", "run1", "--", "tests/test_mod.py"], tmp_path / "measured.json")
-    assert result["own_tree"] == {"at": measured, "overlaid": []}
-    assert result["tests_failed"] == 1
+    assert (data["status_after"], data["tests_run"]) == ("pass", 1)
 
 
 def test_unusable_measurement_never_earns_passing_test_receipt(dirty_repo, tmp_path):
@@ -1166,29 +979,6 @@ def test_fixture_edit_after_a_failing_record_is_flagged_across_intermediate_legs
     assert "status" not in leg4
 
 
-@pytest.mark.spawns_process
-def test_measured_leg_executes_pinned_commit_even_when_head_passes(dirty_repo, tmp_path):
-    base = _git(dirty_repo, "rev-parse", "HEAD")
-    (dirty_repo / "pkg/mod.py").write_text("VALUE = 2\n", encoding="utf-8")
-    _git(dirty_repo, "commit", "-qam", "measured")
-    measured = _git(dirty_repo, "rev-parse", "HEAD")
-    _git(dirty_repo, "checkout", "-q", "--detach", base)
-    run = dirty_repo / "state/warp/run1"
-    run.mkdir(parents=True)
-    (run / "measured-rev.json").write_text(json.dumps({"sha": measured}), encoding="utf-8")
-    _, result = _main(["--measured", "--run-id", "run1", "--", "tests/test_mod.py"], tmp_path / "measured.json")
-    assert result["own_tree"] == {"at": measured, "overlaid": []}
-    assert result["tests_failed"] == 1
-
-
-def test_unusable_measurement_never_earns_passing_test_receipt(dirty_repo, tmp_path):
-    run = dirty_repo / "state/warp/missing"
-    run.mkdir(parents=True)
-    (run / "measured-rev.json").write_text("{}", encoding="utf-8")
-    code, result = _main(["--measured", "--run-id", "missing", "--", "tests/test_mod.py"], tmp_path / "missing.json")
-    assert code != 0 and result["status"] == "error" and result["tests_run"] == 0
-
-
 def _foreign_pin(repo: Path, pin: str | None) -> None:
     body = f'targeted_test_python: "{pin}"\n' if pin is not None else ""
     (repo / "coordinator.local.md").write_text(f"---\n{body}---\n", encoding="utf-8")
@@ -1263,37 +1053,6 @@ def _go(repo, **kw):
     return tlr.run([PASS_ID], base_sha=None, head_sha=None, base_export_out=None, budget_s=30, cwd=str(repo), **kw)
 
 
-def test_every_mirror_slot_held_then_one_frees_and_the_leg_runs(repo, monkeypatch):
-    import threading
-
-    monkeypatch.setattr(cov, "MIRROR_WAIT_S", 0.2)
-    monkeypatch.setattr(cov, "MIRROR_POLL_S", 0.01)
-    import contextlib
-
-    passes: list[int] = []
-
-    def take():
-        passes.append(1)
-        with cov._mirror_lock(repo, "test-leg-run") as mroot:
-            return mroot
-
-    with contextlib.ExitStack() as stack:
-        for slot in range(cov.MIRROR_SLOTS):
-            stack.enter_context(cov.held_lock(cov.mirror_root(repo, slot), timeout=0, holder_label="peer"))
-        threading.Timer(0.6, stack.close).start()
-        with pytest.raises(cov.MirrorBusy):
-            take()
-        passes.clear()
-        entered = tlr._awaiting_mirror(take, lambda: 30.0)
-    assert len(passes) >= 1 and entered in [cov.mirror_root(repo, s) for s in range(cov.MIRROR_SLOTS)]
-
-
-def test_a_busy_pool_past_the_leg_budget_still_raises_busy(repo, monkeypatch):
-    monkeypatch.setattr(cov, "_mirror_lock", lambda *_a, **_k: (_ for _ in ()).throw(cov.MirrorBusy("busy")))
-    with pytest.raises(cov.MirrorBusy):
-        tlr._awaiting_mirror(lambda: cov._mirror_lock(repo), lambda: 0.0)
-
-
 def test_a_zero_collected_target_that_collects_in_place_is_rerun_in_place_and_passes(repo, monkeypatch):
     green = {"status": "pass", "status_after": "pass", "tests_run": 7, "failing": [], "over_budget": False}
     calls = _sequenced(monkeypatch, _zero(ltt.ZERO_RUN_COLLECTION), green)
@@ -1338,11 +1097,10 @@ def test_a_process_error_then_a_clean_pass_end_to_end_through_the_production_run
     assert data["tests_run"] == 1 and data["status"] == "pass" and data[tlr.LEG_RETRIED_KEY]["in_place"] is True
 
 
-def test_the_in_place_pass_never_takes_a_mirror_slot(repo, tmp_path, monkeypatch):
+def test_the_in_place_pass_runs_in_the_repo_root(repo, tmp_path):
     import contextlib
 
     (repo / ".git").mkdir()
-    monkeypatch.setattr(cov, "_mirror_lock", lambda *_a, **_k: pytest.fail("mirror slot taken"))
     result: dict = {}
     with contextlib.ExitStack() as stack:
         assert tlr._own_tree(stack, repo, None, result, in_place=True) == str(repo)

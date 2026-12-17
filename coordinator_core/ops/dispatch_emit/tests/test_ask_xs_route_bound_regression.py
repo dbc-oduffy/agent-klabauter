@@ -13,7 +13,7 @@ from coordinator_core.ops.dispatch_emit.fanout_cost import STARTUP_TOKENS_PER_AG
 _FIXTURE = json.loads((Path(__file__).parent / "fixtures" / "ask-20261210T113511-2a398d.json").read_text(encoding="utf-8"))
 
 #: An XS ask emits a handful of agents; the startup bound follows from it at the per-agent estimate.
-XS_AGENTS_BOUND = 4
+XS_AGENTS_BOUND = 6
 XS_STARTUP_TOKENS_BOUND = XS_AGENTS_BOUND * STARTUP_TOKENS_PER_AGENT
 
 
@@ -27,6 +27,12 @@ def xs_bound_violations(fanout: dict | None) -> list[str]:
     if fanout["startupTokensTotal"] > XS_STARTUP_TOKENS_BOUND:
         out.append(f"startupTokensTotal {fanout['startupTokensTotal']} > {XS_STARTUP_TOKENS_BOUND}")
     return out
+
+
+def _script_names_land_run(reply: dict) -> bool:
+    """Whether the emitted script at the reply's path routes its next_action through dispatch.land_run."""
+    script = Path(reply["path"]).read_text(encoding="utf-8")
+    return "next_action" in script and "dispatch.land_run" in script
 
 
 @pytest.fixture
@@ -66,6 +72,8 @@ def test_the_replayed_xs_ask_emits_within_the_xs_bound(repo, capsys, monkeypatch
     reply = json.loads(capsys.readouterr().out)
     assert xs_bound_violations(reply["fanout"]) == []
     assert reply["fanout"]["expectedAgents"] < _FIXTURE["estimate_at_emit"]["agents"]
+    assert _script_names_land_run(reply)
+    assert any((repo / "state" / "sizings").rglob("*.yaml"))
 
 
 #: Synthetic stand-in for ask-20261210T174939-712ef6 (text unavailable locally): one new JSON settings file plus two new
@@ -106,6 +114,8 @@ def test_the_three_new_file_ask_emits_within_the_xs_bound(small_surface_repo, ca
     reply = json.loads(capsys.readouterr().out)
     assert xs_bound_violations(reply["fanout"]) == []
     assert reply["fanout"]["expectedAgents"] < _712EF6_ESTIMATE_AT_EMIT["agents"]
+    assert _script_names_land_run(reply)
+    assert any((small_surface_repo / "state" / "sizings").rglob("*.yaml"))
 
 
 def test_a_four_source_file_ask_is_not_sized_by_the_scan(small_surface_repo) -> None:

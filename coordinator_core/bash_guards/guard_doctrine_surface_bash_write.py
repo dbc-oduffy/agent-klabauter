@@ -3854,6 +3854,7 @@ def _class_write_denied(cmd: str, payload: Dict[str, Any], cwd: str) -> Any:
         doctrine_surface_risk("this command writes a CLAUDE.md, AGENTS.md or rules file."),
         offer_edit=False,
         floor=True,
+        subagent=dispatched,
     )
 
 
@@ -3896,7 +3897,7 @@ def _record(verdict_kind: str, text: str, *, offer_edit: bool = True) -> Any:
 
 
 def _levelled_deny(
-    message: str, risk: str, *, offer_edit: bool = True, floor: bool = False
+    message: str, risk: str, *, offer_edit: bool = True, floor: bool = False, subagent: bool = False
 ) -> Any:
     """The deny record; a non-strict guard level returns the levelled envelope instead."""
     from coordinator_core.guard_messages.alternative_record import Audience
@@ -3904,7 +3905,9 @@ def _levelled_deny(
 
     record = _record("deny", message, offer_edit=offer_edit)
     envelope = render(record, Audience.EM)
-    leveled = apply_guard_level(_GUARD_NAME if floor else _ADVISORY_LEG_NAME, envelope, risk=risk)
+    leveled = apply_guard_level(
+        _GUARD_NAME if floor else _ADVISORY_LEG_NAME, envelope, risk=risk, subagent=subagent
+    )
     return record if leveled == envelope else leveled
 
 

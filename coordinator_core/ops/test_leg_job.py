@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -42,12 +43,30 @@ def _manifest_run_id(plan_file: Path) -> Optional[str]:
     return held if isinstance(held, str) and held else plan_file.parent.name
 
 
+def loose_home(plan_file: Path) -> Optional[Path]:
+    """The receipt-and-result directory of a plan file that is no run `manifest.json`, else None.
+
+    It sits under `temp_layout.scratch_root()` (the `paths.scratch_root` key, else the managed Temp root),
+    in `test-leg/<plan_id>`; a plan with no readable `plan_id` has no home."""
+    if plan_file.name == "manifest.json":
+        return None
+    from coordinator_core import temp_layout
+    from coordinator_core.ops import dispatch_test_leg as dtl
+
+    try:
+        plan_id = dtl._plan_id(plan_file)
+    except Exception:  # noqa: BLE001 -- an unreadable plan has no home
+        return None
+    return temp_layout.scratch_root() / "test-leg" / (re.sub(r"[^A-Za-z0-9_.-]", "-", plan_id) or "plan")
+
+
 def receipt_paths(plan_file: Path, root: Path) -> "list[Path]":
     """Where the receipt of the run owning `plan_file` lives: beside the manifest, then the record dir copy.
 
-    A plan file that is no run `manifest.json` has no run directory and so no receipt path."""
+    A plan file that is no run `manifest.json` keeps its receipt in `loose_home`; with no home it has none."""
     if plan_file.name != "manifest.json":
-        return []
+        home = loose_home(plan_file)
+        return [home / RECEIPT_FILE] if home is not None else []
     dests = [plan_file.parent / RECEIPT_FILE]
     run_id = _manifest_run_id(plan_file)
     if run_id is not None:
@@ -90,6 +109,7 @@ def claim_receipt(plan_file: Path, root: Path, receipt: dict) -> bool:
     if not paths:
         return False
     body = json.dumps(receipt, indent=2).encode("utf-8")
+    paths[0].parent.mkdir(parents=True, exist_ok=True)
     try:
         fd = os.open(str(paths[0]), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
     except FileExistsError:
@@ -128,6 +148,16 @@ def read_receipt(plan_file: Path, root: Path) -> Optional[dict]:
     return None
 
 
+def journaled_verdict(plan_file: Path, root: Path) -> Optional[dict]:
+    """`{state, verdict, job_id, ended_at}` when the receipt records an ended job (done/failed/timed_out), else None."""
+    receipt = read_receipt(plan_file, root)
+    if not isinstance(receipt, dict) or receipt.get("state") not in ("done", "failed", "timed_out"):
+        return None
+    if not receipt.get("ended_at"):
+        return None
+    return {k: receipt.get(k) for k in ("state", "verdict", "job_id", "ended_at")}
+
+
 def receipt_is_live(receipt: Optional[dict]) -> bool:
     """True when the receipt's job is unfinished: a live state, no `ended_at`, and its pid alive.
 
@@ -140,6 +170,22 @@ def receipt_is_live(receipt: Optional[dict]) -> bool:
     from coordinator_core.ops import test_leg_remote
 
     return bool(test_leg_remote._alive(pid))
+
+
+def durable_outcome(plan_file: Path, root: Path) -> Optional[dict]:
+    """The run's test leg outcome from its receipt: `{state, verdict, job_id}`, or None while it still measures.
+
+    An ended receipt answers its own state (`done`/`failed`/`timed_out`); an absent receipt, or an unended
+    one whose job is dead, is the definite `not_run` (never a pass). A live receipt is None."""
+    verdict = journaled_verdict(plan_file, root)
+    if verdict is not None:
+        return {k: verdict.get(k) for k in ("state", "verdict", "job_id")}
+    receipt = read_receipt(plan_file, root)
+    if receipt is None:
+        return {"state": "not_run", "verdict": None, "job_id": None}
+    if receipt_is_live(receipt):
+        return None
+    return {"state": "not_run", "verdict": None, "job_id": receipt.get("job_id")}
 
 
 def _now() -> str:

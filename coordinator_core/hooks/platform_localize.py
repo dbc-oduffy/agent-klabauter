@@ -206,7 +206,9 @@ def discover_marketplace_dirs(plugins_dir: str, registry: Dict[str, str]) -> Dic
     if os.path.isdir(plugins_dir):
         for entry in sorted(os.listdir(plugins_dir)):
             if os.path.isdir(os.path.join(plugins_dir, entry, ".claude-plugin")):
-                marketplace_dirs[entry] = os.path.join(plugins_dir, entry)
+                mp_dir = os.path.join(plugins_dir, entry)
+                mp_key = _manifest_marketplace_name(mp_dir) or entry
+                marketplace_dirs[mp_key] = mp_dir
 
     for mp_name, reg_key in EXTERNAL_MARKETPLACES.items():
         repo_path = registry.get(reg_key, "").strip()
@@ -224,6 +226,15 @@ def read_json_file(path: str) -> Dict[str, Any]:
             return json.load(f)
     except (json.JSONDecodeError, OSError):
         return {}
+
+
+def _manifest_marketplace_name(mp_dir: str) -> Optional[str]:
+    data = read_json_file(os.path.join(mp_dir, ".claude-plugin", "marketplace.json"))
+    if isinstance(data, dict):
+        name = data.get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return None
 
 
 def atomic_write(path: str, content: str) -> None:
@@ -259,6 +270,13 @@ def build_local_settings(
 
     existing_plugins = existing_local.get("enabledPlugins", {})
     for k, v in existing_plugins.items():
+        if (
+            k == f"coordinator@{COORDINATOR_MP_LEGACY}"
+            and COORDINATOR_MP in marketplace_dirs
+            and COORDINATOR_MP_LEGACY not in marketplace_dirs
+        ):
+            plugin_overrides.setdefault(f"coordinator@{COORDINATOR_MP}", v)
+            continue
         if k not in plugin_overrides:
             plugin_overrides[k] = v
 
@@ -382,6 +400,26 @@ def _prune_stale_directory_entries(existing_km: Dict[str, Any], marketplace_dirs
     return bool(stale_keys)
 
 
+def _rekey_mismatched_directory_marketplaces(existing_km: Dict[str, Any]) -> bool:
+    changed = False
+    for mp_name, entry in list(existing_km.items()):
+        if not isinstance(entry, dict):
+            continue
+        src = entry.get("source", {})
+        if not (isinstance(src, dict) and src.get("source") == "directory"):
+            continue
+        mp_path = src.get("path", "")
+        if not (isinstance(mp_path, str) and mp_path and os.path.isdir(mp_path)):
+            continue
+        actual_name = _manifest_marketplace_name(mp_path)
+        if actual_name and actual_name != mp_name:
+            del existing_km[mp_name]
+            if actual_name not in existing_km:
+                existing_km[actual_name] = entry
+            changed = True
+    return changed
+
+
 def patch_known_marketplaces(
     known_mp_path: str,
     marketplace_dirs: Dict[str, str],
@@ -392,7 +430,8 @@ def patch_known_marketplaces(
     now_iso = _now_iso()
     warnings: List[str] = []
 
-    changed = _update_discovered_marketplaces(existing_km, marketplace_dirs, now_iso)
+    changed = _rekey_mismatched_directory_marketplaces(existing_km)
+    changed = _update_discovered_marketplaces(existing_km, marketplace_dirs, now_iso) or changed
     changed = _backfill_last_updated(existing_km, now_iso) or changed
 
     heal_changed, heal_warning = self_heal_coordinator_marketplace(
@@ -408,6 +447,19 @@ def patch_known_marketplaces(
         atomic_write(known_mp_path, json.dumps(existing_km, indent=2) + "\n")
 
     return changed, warnings
+
+
+def rekey_mismatched_known_marketplaces(known_mp_path: str) -> bool:
+    if not os.path.isfile(known_mp_path):
+        return False
+    existing_km = read_json_file(known_mp_path)
+    if not existing_km or not isinstance(existing_km, dict):
+        return False
+    changed = _rekey_mismatched_directory_marketplaces(existing_km)
+    if changed:
+        _backfill_last_updated(existing_km, _now_iso())
+        atomic_write(known_mp_path, json.dumps(existing_km, indent=2) + "\n")
+    return changed
 
 
 def run(claude_home: str, plugins_dir: str, settings_local_path: str, known_mp_path: str, registry_paths: List[str]) -> None:

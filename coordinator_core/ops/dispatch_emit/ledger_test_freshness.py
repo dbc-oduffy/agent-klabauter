@@ -11,7 +11,7 @@ import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Mapping, Optional, Sequence, Tuple
+from typing import Iterator, Mapping, Optional, Sequence, Tuple
 
 TESTS_RAN_AT_KEY = "tests_ran_at"
 STALE_TESTS_REASON = "met without a test run after the last edit of its writes"
@@ -292,9 +292,13 @@ def leg_credit(record: object) -> bool:
     return failing <= known
 
 
-def stamp_green_leg(record: Mapping, repo_root: Path, paths: Sequence[str]) -> dict:
+def stamp_green_leg(
+    record: Mapping, repo_root: Path, paths: Sequence[str], targets: Optional[Sequence[str]] = None,
+) -> dict:
     """`record` as a copy; a credited one (`leg_credit`) also carries `tests_ran_at` (now, UTC), `covered_writes`
     (the files that exist among `paths`) and `tested_blobs` (`{path: check-in blob sha}` for each).
+    `targets`, when given, is stamped as `tested_targets`: the paths the leg handed pytest, which `tested_blobs`
+    cannot tell from a declared path the leg never ran.
 
     A red-beyond-`pre_existing`, errored, zero-run or over-budget record is returned without a stamp: it vouches for nothing."""
     out = dict(record)
@@ -310,6 +314,8 @@ def stamp_green_leg(record: Mapping, repo_root: Path, paths: Sequence[str]) -> d
     out[TESTS_RAN_AT_KEY] = datetime.now(timezone.utc).isoformat()
     out["covered_writes"] = list(blobs)
     out["tested_blobs"] = blobs
+    if targets is not None:
+        out["tested_targets"] = [t.replace("\\", "/") for t in targets if isinstance(t, str) and t]
     return out
 
 
@@ -365,13 +371,12 @@ def _recorded_run_at(
     return max(stamps, default=None)
 
 
-def _tested_blobs(repo_root: Path, run_id: Optional[str]) -> dict:
-    """`{path: {blob sha, ...}}` from the `tested_blobs` of the run's credited leg records (`leg_credit`).
+def credited_leg_records(repo_root: Path, run_id: Optional[str]) -> Iterator[Mapping]:
+    """Each leg record of the run's chain that `leg_credit` accepts, one at a time and unmerged.
 
-    Reads the same records, run chain and dirs as `_recorded_run_at`; an unreadable or uncredited record adds nothing."""
+    Reads the same records, run chain and dirs as `_recorded_run_at`; an unreadable or uncredited record is skipped."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir, safe_id
 
-    out: dict = {}
     root = Path(repo_root)
     for rid in dict.fromkeys((run_id, leg_source_run(repo_root, run_id))):
         if not (isinstance(rid, str) and safe_id(rid)):
@@ -386,12 +391,20 @@ def _tested_blobs(repo_root: Path, run_id: Optional[str]) -> dict:
                     record = json.loads((rdir / name).read_text(encoding="utf-8"))
                 except (OSError, ValueError):
                     continue
-                blobs = record.get("tested_blobs") if leg_credit(record) else None
-                if not isinstance(blobs, Mapping):
-                    continue
-                for rel, sha in blobs.items():
-                    if isinstance(rel, str) and isinstance(sha, str) and sha:
-                        out.setdefault(rel.replace("\\", "/"), set()).add(sha)
+                if leg_credit(record):
+                    yield record
+
+
+def _tested_blobs(repo_root: Path, run_id: Optional[str]) -> dict:
+    """`{path: {blob sha, ...}}` from the `tested_blobs` of the run's credited leg records (`credited_leg_records`)."""
+    out: dict = {}
+    for record in credited_leg_records(repo_root, run_id):
+        blobs = record.get("tested_blobs")
+        if not isinstance(blobs, Mapping):
+            continue
+        for rel, sha in blobs.items():
+            if isinstance(rel, str) and isinstance(sha, str) and sha:
+                out.setdefault(rel.replace("\\", "/"), set()).add(sha)
     return out
 
 

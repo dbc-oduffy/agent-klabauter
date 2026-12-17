@@ -9,9 +9,10 @@ auth, state, keychain, gitconfig, and hook surfaces an Agy process needs. By def
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sys
-import uuid
+import threading
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -42,6 +43,18 @@ _COORDINATOR_PLUGIN_ENTRIES: tuple[str, ...] = (
     "bin",
     "scripts",
 )
+
+
+# invariant: guarded by _HOLDERS_LOCK; counts live shaped contexts per scratch HOME so a worker
+# sharing a stable path never has it removed by a peer's cleanup.
+_HOLDERS: dict[str, int] = {}
+_HOLDERS_LOCK = threading.Lock()
+
+
+def _worker_identity(real_home: Path, profile: str, keep_em_doctrine: bool, omit_mcp: bool, platform: str) -> str:
+    """Stable id of a worker's HOME shape: same inputs, same directory name, across spawns."""
+    raw = "\0".join((str(real_home), profile, str(keep_em_doctrine), str(omit_mcp), platform))
+    return hashlib.sha256(raw.encode("utf-8", "surrogateescape")).hexdigest()[:12]
 
 
 @dataclass(frozen=True)
@@ -89,7 +102,7 @@ def _make_junction(src: str, dst: str) -> None:
 
 
 def _link_entry(src: Path, dst: Path, *, windows: bool) -> None:
-    if not os.path.lexists(src):
+    if not os.path.lexists(src) or os.path.lexists(dst):
         return
     dst.parent.mkdir(parents=True, exist_ok=True)
     if os.path.isdir(src):
@@ -200,11 +213,16 @@ def shape_agy_child(
     scratch_home = (
         temp_layout.scratch_root(repo_root)
         / "agy-worker-home"
-        / f"agy-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+        / f"agy-{profile}-{_worker_identity(real_home, profile, keep_em_doctrine, effective_omit_mcp, eff_platform)}"
     )
 
+    holder_key = str(scratch_home)
+    _HOLDERS_LOCK.acquire()
+    reused = _HOLDERS.get(holder_key, 0) > 0
     try:
-        scratch_home.mkdir(parents=True, exist_ok=False)
+        if not reused and os.path.lexists(scratch_home):
+            fast_rmtree(scratch_home)
+        scratch_home.mkdir(parents=True, exist_ok=reused)
         if not windows:
             os.chmod(scratch_home, 0o700)
 
@@ -245,8 +263,10 @@ def shape_agy_child(
         if keep_em_doctrine:
             _link_entry(real_gemini / "GEMINI.md", scratch_gemini / "GEMINI.md", windows=windows)
             _link_entry(real_plugin / "rules", scratch_plugin / "rules", windows=windows)
+        _HOLDERS[holder_key] = _HOLDERS.get(holder_key, 0) + 1
     except BaseException as exc:
-        fast_rmtree(scratch_home)
+        if not reused:
+            fast_rmtree(scratch_home)
         if windows and isinstance(exc, OSError):
             return AgyHomeContext(
                 status="skipped",
@@ -256,6 +276,8 @@ def shape_agy_child(
                 omitted_mcp=False,
             )
         raise
+    finally:
+        _HOLDERS_LOCK.release()
 
     env[_key(env, "HOME") or "HOME"] = str(scratch_home)
     if windows:
@@ -274,4 +296,11 @@ def cleanup_agy_child(ctx: AgyHomeContext | None) -> bool:
     """Remove the per-worker scratch HOME without following symlinks or junctions."""
     if ctx is None or ctx.scratch_home is None:
         return False
-    return fast_rmtree(ctx.scratch_home)
+    key = str(ctx.scratch_home)
+    with _HOLDERS_LOCK:
+        left = _HOLDERS.get(key, 0) - 1
+        if left > 0:
+            _HOLDERS[key] = left
+            return True
+        _HOLDERS.pop(key, None)
+        return fast_rmtree(ctx.scratch_home)

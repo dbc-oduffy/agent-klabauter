@@ -94,6 +94,38 @@ def _dial_resident_engine(root: Path, key: str, expect_engine: Optional[dict]) -
     return None
 
 
+def _test_leg_answer(journal: Any, key: str) -> Optional[dict]:
+    """The answer the run's test-leg receipt gives for a dead engine's `dispatch.test_leg` intent, or None.
+
+    None when `key` holds no such intent with a subject, its owner still runs, or the leg is still measuring.
+    An ended receipt answers `finished`; no receipt (or a dead unended one) answers `not_received` with
+    `test_leg.state: not_run`."""
+    from coordinator_core.warm import dispatch_ack
+
+    intent = dispatch_ack.read_pool_intent(journal, key)
+    if not isinstance(intent, dict) or intent.get("method") != "dispatch.test_leg":
+        return None
+    subject = intent.get("subject")
+    if not isinstance(subject, dict) or not isinstance(subject.get("plan_path"), str) or not subject["plan_path"]:
+        return None
+    if dispatch_ack._intent_owner_alive(intent):
+        return None
+    from coordinator_core.ops import test_leg_job
+
+    raw_root = intent.get("repo_root")
+    root = Path(raw_root) if isinstance(raw_root, str) and raw_root else Path.cwd()
+    plan_file = Path(subject["plan_path"])
+    if not plan_file.is_absolute():
+        plan_file = root / plan_file
+    outcome = test_leg_job.durable_outcome(plan_file, root)
+    if outcome is None:
+        return None
+    base: "dict[str, Any]" = {"engine_boot_ns": None, "engine_pid": None, "test_leg": outcome}
+    if outcome["state"] == "not_run":
+        return {"state": dispatch_ack.STATE_NOT_RECEIVED, "outcome": dispatch_ack.OUTCOME_NOT_DISPATCHED, **base}
+    return {"state": dispatch_ack.STATE_FINISHED, "outcome": dispatch_ack.OUTCOME_RESULT, **base}
+
+
 def _journal_answer(root: Path, key: str) -> Optional[dict]:
     """The poll answer the durable journal under `root` supports for `key`, or None. Read-only."""
     from coordinator_core.warm import breadcrumb, dispatch_ack
@@ -102,6 +134,9 @@ def _journal_answer(root: Path, key: str) -> Optional[dict]:
     finished = dispatch_ack.read_outcome(journal, key)
     if finished is not None:
         return {**finished, **{k: None for k in ("engine_boot_ns", "engine_pid")}}
+    leg = _test_leg_answer(journal, key)
+    if leg is not None:
+        return leg
     resolution = dispatch_ack.read_resolution(journal, key)
     if resolution is not None:
         reconciled = {
@@ -117,9 +152,82 @@ def _journal_answer(root: Path, key: str) -> Optional[dict]:
             return {"state": dispatch_ack.STATE_NOT_RECEIVED, "outcome": dispatch_ack.OUTCOME_NOT_DISPATCHED, **base}
         return {**_NO_ENGINE, "reconciled": reconciled}
     land = dispatch_ack.read_land_intent(journal, key)
+    if land is not None and land.get("kind") == dispatch_ack.LAND_KIND_SAFE_COMMIT:
+        # No engine holds the worker probe: writer liveness is unknown, so the retry gate stays closed.
+        return {
+            **_NO_ENGINE,
+            "land_record": {
+                "verdict": dispatch_ack.LAND_VERDICT_INCONCLUSIVE,
+                "phase": land.get("phase"),
+                "settles_on": ["worker_end", "attributable_commit"],
+                "retry": {"eligible": False, "settles_on": ["worker_end", "attributable_commit"]},
+            },
+        }
     if land is not None:
         return {**_NO_ENGINE, "land_record": {"verdict": dispatch_ack.LAND_VERDICT_UNRESOLVED, "phase": land.get("phase")}}
     return None
+
+
+def _resident_unknowable_leg(roots: "list[Path]", key: str) -> Optional[dict]:
+    """The receipt answer for a `dispatch.test_leg` key a resident engine called unknowable, from any root's journal."""
+    from coordinator_core.warm import breadcrumb, dispatch_ack
+
+    for root in roots:
+        leg = _test_leg_answer(dispatch_ack.journal_dir_under(breadcrumb.svc_dir(root)), key)
+        if leg is not None:
+            return leg
+    return None
+
+
+def _unknowable(detail: str) -> dict:
+    return {
+        "state": "unknowable",
+        "reason": "no-resident-engine",
+        "detail": detail,
+        "engine_boot_ns": None,
+        "engine_pid": None,
+    }
+
+
+def _journaled_answer(key: str) -> dict:
+    """The answer the engine's on-disk ack journal gives for `key`; `unknowable` only when it holds no
+    record of `key`, and `detail` then says why. Never raises (a guard that cannot run allows and says so)."""
+    try:
+        from coordinator_core.warm import breadcrumb, dispatch_ack
+        from coordinator_core.warm.engine_root import current_engine_clone
+
+        journal = dispatch_ack.journal_dir_under(breadcrumb.svc_dir(current_engine_clone()))
+        outcome = dispatch_ack.read_outcome(journal, key)
+        if outcome is not None:
+            return {**outcome, "engine_boot_ns": None, "engine_pid": None}
+        leg = _test_leg_answer(journal, key)
+        if leg is not None:
+            return leg
+        resolution = dispatch_ack.reconcile_intent(journal, key)
+        if resolution is not None:
+            verdict = resolution.get("verdict")
+            if verdict == dispatch_ack.RESOLUTION_LANDED:
+                return {"state": "finished", "outcome": "result", "reconciled": {"verdict": verdict},
+                        "engine_boot_ns": None, "engine_pid": None}
+            if verdict == dispatch_ack.RESOLUTION_ABORTED:
+                return {"state": "not_received", "outcome": "not-dispatched", "reconciled": {"verdict": verdict},
+                        "engine_boot_ns": None, "engine_pid": None}
+            return _unknowable(
+                f"the engine that journaled this key's intent is gone and its effect is unresolved ({verdict}); "
+                "inspect the repo HEAD before re-running"
+            )
+        intent = dispatch_ack.read_pool_intent(journal, key)
+        if intent is not None:
+            pid = intent.get("pid")
+            return {
+                "state": "executing",
+                "journaled": True,
+                "engine_boot_ns": None,
+                "engine_pid": pid if isinstance(pid, int) and not isinstance(pid, bool) else None,
+            }
+        return _unknowable(f"no resident engine store and no journal record for this key under {journal}")
+    except Exception as exc:  # noqa: BLE001 -- the journal read is best effort
+        return _unknowable(f"no resident engine store and the ack journal could not be read: {type(exc).__name__}: {exc}")
 
 
 @register_op("warm.request_status")
@@ -129,7 +237,7 @@ def _warm_request_status(params: dict, repo_root: Path | None = None) -> dict:
     Contract (dispatch-ack-reconcile-contract.md § 9): every answer carries
     `state`, `reason` (when unknowable), `engine_boot_ns` and `engine_pid`. The
     resident engine's own answer wins; the durable journal answers when no engine
-    does; `unknowable(no-resident-engine)` only when neither knows the key.
+    does; `unknowable(no-resident-engine)` with a `detail` naming why only when neither knows the key.
     """
     key = params.get("key") or params.get("dispatch_key")
     if not key or not isinstance(key, str):
@@ -137,16 +245,23 @@ def _warm_request_status(params: dict, repo_root: Path | None = None) -> dict:
     claimed = params.get("expect_engine")
     expect_engine = dict(claimed) if isinstance(claimed, dict) else None
     if not _may_reach_shared_engine():
-        return dict(_NO_ENGINE)
+        return _journaled_answer(key)
     try:
         roots = _candidate_roots()
     except Exception:  # noqa: BLE001 -- discovery never fails a poll
-        return dict(_NO_ENGINE)
+        return _journaled_answer(key)
     for root in roots:
         try:
             answer = _dial_resident_engine(root, key, expect_engine)
         except Exception:  # noqa: BLE001 -- a failed dial falls to the next root
             answer = None
+        if answer is not None and answer.get("state") == "unknowable":
+            try:
+                leg = _resident_unknowable_leg(roots, key)
+            except Exception:  # noqa: BLE001 -- an unreadable journal leaves the resident answer
+                leg = None
+            if leg is not None:
+                return leg
         if answer is not None:
             return answer
     for root in roots:
@@ -156,4 +271,4 @@ def _warm_request_status(params: dict, repo_root: Path | None = None) -> dict:
             answer = None
         if answer is not None:
             return answer
-    return dict(_NO_ENGINE)
+    return _journaled_answer(key)

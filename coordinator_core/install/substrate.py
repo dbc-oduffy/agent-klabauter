@@ -232,6 +232,7 @@ SETTINGS_HOME_WRITER_CARVE_OUT = (
     "scripts/setup.py::install_write_hook_plane_verdict",
     "scripts/setup.py::write_rag_state_dir_pointer",
     "scripts/setup.py::write_rule_surface",
+    "scripts/setup.py::repair_status_lines",
 )
 
 CARVE_OUT_INSTALL_PLANE = "install-plane"
@@ -359,6 +360,7 @@ MACHINE_MUTATION_SWITCH_CARVE_OUTS: dict[str, tuple[str, str]] = {
     ),
     "step_zero_emit.py": (CARVE_OUT_NOT_A_WRITE, "detector false positive: str.replace in json_escape"),
     "git_perf_config.py": (CARVE_OUT_NOT_A_WRITE, "detector false positive: sys.path.remove"),
+    "door_install_manifest.py": (CARVE_OUT_CALLER_GATED, "snapshot/restore/mirror are whole-bin mechanics parameterized by the caller's bin_dst; door_install gates"),
     "sandbox_check.py": (
         CARVE_OUT_NOT_A_WRITE,
         "writes are confined to a throwaway sandbox dir; live files are only read and backed up into it",

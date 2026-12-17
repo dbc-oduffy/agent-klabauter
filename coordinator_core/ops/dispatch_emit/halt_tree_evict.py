@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit import tree_write_fence
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
@@ -256,15 +256,36 @@ def restore_own_delta(root: Path, record_dir: Path, run_id: str) -> dict:
     except (OSError, ValueError):
         return {p: {"status": "skipped", "reason": "unreadable-head"} for p in index}
     common = resolve_git_common_dir(root)
+    union = None
     for rel, entry in sorted(index.items()):
         target = root / rel
         delta = deltas.get(rel) if isinstance(deltas, dict) else None
         oid = delta.get("blob") if isinstance(delta, dict) else None
+        payload: Optional[bytes] = None
         try:
-            held = blob_sha(target.read_bytes()) if isinstance(oid, str) else None
+            held_early = blob_sha(target.read_bytes())
+        except OSError:
+            held_early = None
+        if held_early is not None and held_early == entry["blob"]:
+            result[rel] = {"status": "already-restored"}
+            continue
+        if not (isinstance(oid, str) and len(oid) == 40 and all(c in "0123456789abcdef" for c in oid)):
+            if union is None:
+                from coordinator_core.ops.dispatch_emit.refire_own_delta_union import own_delta_union
+
+                union = own_delta_union(root, run_id)
+            if rel in union.refused:
+                result[rel] = {"status": "skipped", "reason": f"refire-own-delta-refused: {union.refused[rel].reason}"}
+                continue
+            image = union.paths[rel].image if rel in union.paths else None
+            if image is not None:
+                payload, oid = image, blob_sha(image)
+        settled_oid = oid if isinstance(oid, str) else entry["blob"]
+        try:
+            held = blob_sha(target.read_bytes())
         except OSError:
             held = None
-        if held is not None and held == oid:
+        if held is not None and held == settled_oid:
             result[rel] = {"status": "already-restored"}
             continue
         # A current entry's `head` is the run's own parked bytes (== `blob`), not a HEAD blob: it names no
@@ -313,7 +334,7 @@ def restore_own_delta(root: Path, record_dir: Path, run_id: str) -> dict:
             elif base != head_sha:
                 reason = tree_write_fence.OLDER_THAN_HEAD
         if not reason:
-            obj = read_object(common, oid)
+            obj = ("blob", payload) if payload is not None else read_object(common, oid)
             if obj is None or obj[0] != "blob" or blob_sha(obj[1]) != oid:
                 reason = "missing-own-delta"
             else:
@@ -332,6 +353,9 @@ def restore_own_delta(root: Path, record_dir: Path, run_id: str) -> dict:
                     target.parent.mkdir(parents=True, exist_ok=True)
                     atomic_write_bytes(target, obj[1])
                     declare_write(target)
+                    if target.read_bytes() != obj[1]:
+                        result[rel] = {"status": "skipped", "reason": "restore-drift"}
+                        continue
                     result[rel] = {"status": "restored"}
                     continue
         result[rel] = {"status": "skipped", "reason": reason}

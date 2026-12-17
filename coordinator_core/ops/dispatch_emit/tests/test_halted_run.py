@@ -38,9 +38,11 @@ def test_round_trip(tmp_path: Path) -> None:
     assert p == d / hr.HALTED_FILE
     written = json.loads(p.read_text())
     written.pop(hr.HALT_ENGINE_FIELD, None)
+    refire = written.pop("next_action")
+    assert refire["kind"] == "refire" and "dispatch.resume_paused" not in written["resume_command"]
     assert written == {
         "status": "halted", "halted": "criterion_not_met", "sizing_rel": SIZING, "test_leg": NO_LEG_STAMP,
-        "resume_command": halt_pauses.resume_command_for(d.name),
+        "resume_command": halt_pauses.recovery_command_for(tmp_path, d.name, SIZING, halted="criterion_not_met"),
         "reason": hr.halt_reason_for("criterion_not_met"),
     }
     assert hr.halted_run_for(tmp_path, SIZING) == d.name
@@ -531,7 +533,9 @@ def _ask(root, stamp):
 def test_marker_without_base_is_byte_identical_and_with_base_carries_it(tmp_path: Path) -> None:
     def _body(path: Path) -> dict:
         marker = json.loads(path.read_text())
-        assert marker.pop("resume_command") == halt_pauses.resume_command_for(path.parent.name)
+        assert marker.pop("resume_command") == halt_pauses.recovery_command_for(
+            tmp_path, path.parent.name, SIZING, halted="x")
+        marker.pop("next_action")
         return marker
 
     a = hr.write_halt_marker(_dir(tmp_path, "20261016T010000-aaaaaa"), halted="x", sizing_rel=SIZING)
@@ -984,7 +988,7 @@ def test_rag_corpus_down_marker_carries_the_restore_message_in_a_refire_envelope
     assert data["next_action"]["kind"] == "refire"
     other_dir = _dir(tmp_path, "20261016T020000-bbbbbb")
     other = json.loads(hr.write_halt_marker(other_dir, halted="criterion_not_met", sizing_rel=SIZING).read_text())
-    assert "next_action" not in other
+    assert other["next_action"]["kind"] == "refire" and "dispatch.resume_paused" not in other["resume_command"]
 
 
 def test_judge_missing_marker_carries_a_judge_leg_refire_envelope(tmp_path: Path) -> None:
@@ -1001,7 +1005,7 @@ def test_citation_unbacked_marker_names_the_unbacked_citations_through_its_reaso
     d = _dir(tmp_path, "20261016T010000-aaaaaa")
     data = json.loads(hr.write_halt_marker(d, halted="citation_unbacked", sizing_rel=SIZING, reason=reason).read_text())
     assert data["reason"] == reason
-    assert "next_action" not in data
+    assert data["next_action"]["kind"] == "refire" and "dispatch.resume_paused" not in data["resume_command"]
 
 
 def _split_fixture(tmp_path, *, lock_newer: bool = True, build_script: bool = True) -> None:
@@ -1187,11 +1191,11 @@ def test_stop_after_park_waits_on_the_plan_stop_and_a_started_wait_record_is_ign
     assert "docs/plans/p.md" in written["next_action"]["detail"]
 
 
-def test_a_non_parked_halt_carries_neither_waits_on_nor_a_synthesized_next_action(tmp_path: Path) -> None:
+def test_a_non_parked_halt_carries_no_waits_on_and_the_refire_as_its_next_action(tmp_path: Path) -> None:
     d = _dir(tmp_path, "20261016T010000-aaaaaa")
     written = json.loads(hr.write_halt_marker(d, halted="criterion_not_met", sizing_rel=SIZING).read_text())
     assert hr.HALT_WAITS_ON_FIELD not in written
-    assert "next_action" not in written
+    assert written["next_action"]["kind"] == "refire" and "dispatch.resume_paused" not in written["resume_command"]
 
 
 def _repo(parent: Path, name: str) -> Path:
@@ -1319,10 +1323,11 @@ def test_a_stage_relay_gap_halt_records_a_refire_next_action(tmp_path: Path) -> 
     assert SIZING in action["call"]
 
 
-def test_a_halt_that_is_not_a_relay_gap_still_records_no_next_action(tmp_path: Path) -> None:
+def test_a_halt_that_is_not_a_relay_gap_records_the_terminality_refire(tmp_path: Path) -> None:
     d = _dir(tmp_path, "20261016T040000-dddddd")
     written = json.loads(hr.write_halt_marker(d, halted="refused", sizing_rel=SIZING, reason="stage refused: x").read_text())
-    assert hr.HALT_NEXT_ACTION_FIELD not in written
+    assert written[hr.HALT_NEXT_ACTION_FIELD]["kind"] == "refire"
+    assert "dispatch.resume_paused" not in written["resume_command"]
 
 
 def _run_blitz_stage_read(ready: str, disk_adopts: bool) -> dict:

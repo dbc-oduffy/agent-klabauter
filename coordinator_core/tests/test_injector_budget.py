@@ -30,9 +30,12 @@ def test_measure_counts_utf8_bytes():
     assert measure(env.context_only("SessionStart", "é" * 10)) == 20
 
 
-def test_measure_counts_a_deny_reason_but_not_a_system_message():
+def test_measure_counts_a_deny_reason_a_system_message_and_inject_steps():
     assert measure(env.deny("PreToolUse", "y" * 25)) == 25
-    assert measure({"systemMessage": "z" * 500}) == 0
+    assert measure({"systemMessage": "z" * 500}) == 500
+    steps = {"injectSteps": [{"systemMessage": {"systemMessage": "a" * 40}}, {"systemMessage": "b" * 2}]}
+    assert measure(steps) == 40 + 1 + 2
+    assert measure({"injectSteps": "not-a-list"}) == 0
 
 
 def test_a_pointer_is_clean():

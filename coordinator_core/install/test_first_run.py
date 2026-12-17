@@ -33,6 +33,21 @@ pytestmark = [
 # ---------------------------------------------------------------------------
 
 
+@pytest.fixture(autouse=True)
+def _engine_root_env_literal_is_resolved(monkeypatch):
+    """Tests name a tmp engine root through COORDINATOR_ENGINE_ROOT; that tree
+    carries no engine stamp, so the production resolver refuses it. Resolve the
+    env literal as-is here; a test that stubs the resolver itself overrides this."""
+
+    def _resolve():
+        root = os.environ.get("COORDINATOR_ENGINE_ROOT") or ""
+        if root and os.path.isdir(root):
+            return root, "engine-literal"
+        return None, "unresolved"
+
+    monkeypatch.setattr(fr, "coordinator_engine_root_with_class", _resolve)
+
+
 def test_parse_args_no_flags_defaults_off():
     args = fr.parse_args([])
     assert args.dry_run is False

@@ -713,6 +713,25 @@ _EXPECTED_CLAIM_INDEX_LOOKUP_CALL_SITES = frozenset(
             "coordinator_core/benchmarks/claim_lookup_spike.py",
             "_run",
         ),
+        # Abandoned-agent withhold: names which left-behind paths a live dispatched agent still claims
+        # so the landing leaves them out. A lookup that cannot answer withholds every path; it only
+        # subtracts from the landing and adds no path to a pathspec.
+        (
+            "coordinator_core/ops/dispatch_emit/terminal_commit.py",
+            "_paths_held_by_live_agent",
+        ),
+        # Claim-on-first-write recorder: tells which of a session's paths a live peer already claims
+        # so it records nothing for those. Read-only; it raises on a read failure and never refuses.
+        (
+            "coordinator_core/ipc.py",
+            "_foreign_claimed_paths",
+        ),
+        # Write-stall benchmark: times `claim_index.lookup` with no index built. Read-only measurement;
+        # it never refuses a land or widens a pathspec.
+        (
+            "coordinator_core/benchmarks/warm_write_stall_probe.py",
+            "measure_claim_lookup",
+        ),
     }
 )
 

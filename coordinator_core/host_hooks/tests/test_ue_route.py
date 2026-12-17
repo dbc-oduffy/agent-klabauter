@@ -1,6 +1,9 @@
 """MCP serving proof, not source-folder guessing, controls the UE solution label."""
 import json
+import time
+import urllib.error
 
+from coordinator_core.host_hooks import session_context
 from coordinator_core.host_hooks.ue_route import REQUIRED_TOOLS, probe_example_retrieval_repo
 from pathlib import Path
 
@@ -38,7 +41,111 @@ def test_exhausted_probe_budget_performs_no_network(tmp_path: Path) -> None:
         raise AssertionError('network after budget exhausted')
     result = probe_example_retrieval_repo(config_path=config, budget=0.2, clock=lambda:next(ticks), opener=forbidden)
     assert result['ready'] is False and result['reason'] == 'budget_exhausted'
+    assert result['verdict'] == 'unverified'
     assert result['stage'] == 'initialize' and result['error_type'] == 'TimeoutError'
+
+
+class _Response:
+    headers = {}
+    def __init__(self, value) -> None: self.value = value
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+    def read(self, *args) -> bytes: return json.dumps(self.value).encode()
+
+
+def _route_config(tmp_path: Path) -> Path:
+    config = tmp_path / 'config.toml'
+    config.write_text('[mcp_servers.project-rag]\nurl="http://localhost/mcp"\n')
+    return config
+
+
+def _slow_status_opener(pause: float):
+    def open(request, timeout):
+        method = json.loads(request.data)['method']
+        if method == 'tools/call':
+            time.sleep(timeout)
+            raise TimeoutError('timed out')
+        time.sleep(pause)
+        if method == 'tools/list':
+            return _Response({'result': {'tools': [{'name': n} for n in REQUIRED_TOOLS]}})
+        return _Response({'result': {}})
+    return open
+
+
+def test_slow_fourth_call_is_unverified_not_unavailable(tmp_path: Path) -> None:
+    result = probe_example_retrieval_repo(config_path=_route_config(tmp_path), opener=_slow_status_opener(0.03))
+    assert result['ready'] is False and result['verdict'] == 'unverified'
+    assert result['reason'] in {'budget_exhausted', 'transport_timeout'}
+    assert result['stage'] == 'engine_domain_status'
+
+
+def test_client_side_url_timeout_is_unverified(tmp_path: Path) -> None:
+    def open(*args, **kwargs): raise urllib.error.URLError(TimeoutError('timed out'))
+    result = probe_example_retrieval_repo(config_path=_route_config(tmp_path), opener=open)
+    assert result['verdict'] == 'unverified' and result['reason'] == 'transport_timeout'
+
+
+def test_connection_failure_and_refusals_stay_unavailable(tmp_path: Path) -> None:
+    config = _route_config(tmp_path)
+    def refused(*args, **kwargs): raise urllib.error.URLError(ConnectionRefusedError('refused'))
+    result = probe_example_retrieval_repo(config_path=config, opener=refused)
+    assert result['ready'] is False and result['verdict'] == 'unavailable'
+    assert result['reason'] == 'transport_unavailable'
+    def http_500(*args, **kwargs): raise urllib.error.HTTPError('http://localhost/mcp', 500, 'x', {}, None)
+    assert probe_example_retrieval_repo(config_path=config, opener=http_500)['verdict'] == 'unavailable'
+    rejected = probe_example_retrieval_repo(config_path=config, opener=lambda *a, **k: _Response({'error': {'code': -1}}))
+    assert rejected['verdict'] == 'unavailable' and rejected['reason'] == 'mcp_request_rejected'
+    assert probe_example_retrieval_repo(config_path=tmp_path / 'missing')['verdict'] == 'unavailable'
+
+
+def test_ready_probe_carries_ready_verdict(tmp_path: Path) -> None:
+    def open(request, timeout):
+        method = json.loads(request.data)['method']
+        if method == 'tools/list':
+            return _Response({'result': {'tools': [{'name': n} for n in REQUIRED_TOOLS]}})
+        if method == 'tools/call':
+            return _Response({'result': {'structuredContent': {'engine_queryable': True, 'source_root_path': 'x/example-retrieval-repo-ue-addon/y'}}})
+        return _Response({'result': {}})
+    assert probe_example_retrieval_repo(config_path=_route_config(tmp_path), opener=open)['verdict'] == 'ready'
+
+
+def test_spent_budget_skips_the_status_call(tmp_path: Path) -> None:
+    now = [0.0]
+    calls = []
+    def open(request, timeout):
+        method = json.loads(request.data)['method']
+        calls.append(method)
+        now[0] += 0.19 if method == 'tools/list' else 0.0
+        if method == 'tools/list':
+            return _Response({'result': {'tools': [{'name': n} for n in REQUIRED_TOOLS]}})
+        return _Response({'result': {}})
+    result = probe_example_retrieval_repo(config_path=_route_config(tmp_path), clock=lambda: now[0], opener=open)
+    assert 'tools/call' not in calls
+    assert result['verdict'] == 'unverified' and result['reason'] == 'budget_exhausted'
+
+
+def test_hook_renders_unverified_route_as_call_directly_within_latency_budget(tmp_path: Path) -> None:
+    adapter = tmp_path / 'hooks' / 'scripts' / 'codex-session-context.py'
+    adapter.parent.mkdir(parents=True)
+    adapter.write_text('def is_unreal(p):\n    return True\n'
+                       'def render_context(p, role, route=None):\n'
+                       '    return "UE retrieval route not verified for this launch. Report the unavailable route to the operator and example-retrieval-repo/UE owners; do not substitute training recall."\n',
+                       encoding='utf-8')
+    config = _route_config(tmp_path)
+    payload = {'hook_event_name': 'SubagentStart', 'session_id': 's', 'cwd': str(tmp_path)}
+    opener = _slow_status_opener(0.03)
+    started = time.monotonic()
+    out = session_context.context(payload, {}, plugin_root=tmp_path, observed={},
+                                  probe=lambda: probe_example_retrieval_repo(config_path=config, opener=opener))
+    elapsed = time.monotonic() - started
+    text = out['hookSpecificOutput']['additionalContext']
+    assert elapsed < 0.3
+    assert 'call the example-retrieval-repo tools directly' in text
+    assert 'Report the unavailable route' not in text
+    refused = session_context.context(payload, {}, plugin_root=tmp_path, observed={},
+                                      probe=lambda: {'ready': False, 'verdict': 'unavailable', 'reason': 'transport_unavailable'})
+    refused_text = refused['hookSpecificOutput']['additionalContext']
+    assert 'call the example-retrieval-repo tools directly' not in refused_text and 'Report the unavailable route' in refused_text
 
 
 def test_configured_tools_without_ue_capabilities_never_claim_solution(tmp_path: Path) -> None:

@@ -636,3 +636,150 @@ def test_stale_claim_is_cleared_handed_back_child_survives_and_only_the_abandone
                 p.wait(timeout=5)
             except Exception:  # noqa: BLE001
                 pass
+
+
+def _bump(path: Path, data: bytes) -> None:
+    """Rewrite `path` with `data` and move its mtime forward, so the stat key changes on any filesystem."""
+    before = path.stat().st_mtime_ns
+    path.write_bytes(data)
+    os.utime(path, ns=(before + 5_000_000_000, before + 5_000_000_000))
+
+
+def _plugin(tmp_path: Path, name: str = "plug", agent: bytes = b"agent v1") -> Path:
+    root = tmp_path / name
+    (root / ".claude-plugin").mkdir(parents=True)
+    (root / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": name}))
+    (root / "agents").mkdir()
+    (root / "agents" / "reviewer.md").write_bytes(agent)
+    (root / "pre-planning-stage.json").write_text(json.dumps({"selects": f"{name}:reviewer"}))
+    for f in root.rglob("*"):
+        _age(f)
+    return root
+
+
+def _age(path: Path) -> None:
+    """Back-date `path` past the racy window so its stat signature may key a memo entry."""
+    old = time.time_ns() - 60_000_000_000
+    os.utime(path, ns=(old, old))
+
+
+@pytest.fixture
+def fresh_memos():
+    hrr._FILE_SHA_MEMO.clear()
+    hrr._WORKFLOW_SHA_MEMO.clear()
+    hrr._PROVIDER_ROOT_MEMO.clear()
+    yield
+    hrr._FILE_SHA_MEMO.clear()
+    hrr._WORKFLOW_SHA_MEMO.clear()
+    hrr._PROVIDER_ROOT_MEMO.clear()
+
+
+def test_unchanged_file_is_not_rehashed_and_an_edit_changes_the_hash(tmp_path: Path, fresh_memos, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan = tmp_path / "plan.md"
+    plan.write_bytes(b"plan v1")
+    _age(plan)
+    first = hrr.fingerprint_of(tmp_path, "plan.md", None, "h")
+    reads: list = []
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (reads.append(self), real(self))[1])
+    assert hrr.fingerprint_of(tmp_path, "plan.md", None, "h") == first
+    assert plan not in reads
+    _bump(plan, b"plan v2")
+    second = hrr.fingerprint_of(tmp_path, "plan.md", None, "h")
+    assert second["plan_sha256"] != first["plan_sha256"] and plan in reads
+    plan.unlink()
+    assert hrr.fingerprint_of(tmp_path, "plan.md", None, "h")["plan_sha256"] is None
+
+
+def test_same_size_rewrite_with_a_new_mtime_is_rehashed(tmp_path: Path, fresh_memos) -> None:
+    plan = tmp_path / "plan.md"
+    plan.write_bytes(b"aaaa")
+    _age(plan)
+    first = hrr.fingerprint_of(tmp_path, "plan.md", None, "h")["plan_sha256"]
+    _bump(plan, b"bbbb")
+    assert hrr.fingerprint_of(tmp_path, "plan.md", None, "h")["plan_sha256"] != first
+
+
+def test_a_just_written_file_is_never_memoised(tmp_path: Path, fresh_memos) -> None:
+    plan = tmp_path / "plan.md"
+    plan.write_bytes(b"aaaa")
+    stat = plan.stat()
+    first = hrr.fingerprint_of(tmp_path, "plan.md", None, "h")["plan_sha256"]
+    plan.write_bytes(b"bbbb")
+    os.utime(plan, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert hrr.fingerprint_of(tmp_path, "plan.md", None, "h")["plan_sha256"] != first
+    assert hrr._FILE_SHA_MEMO == {}
+
+
+def test_provider_hash_is_memoised_and_follows_declaration_agent_and_root_changes(tmp_path: Path, fresh_memos, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _plugin(tmp_path)
+    base = hrr.provider_prompt_sha256([root])
+    reads: list = []
+    real = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (reads.append(self), real(self))[1])
+    assert hrr.provider_prompt_sha256([root]) == base and reads == []
+    _bump(root / "agents" / "reviewer.md", b"agent v2")
+    changed_agent = hrr.provider_prompt_sha256([root])
+    assert changed_agent != base and reads
+    _bump(root / "pre-planning-stage.json", json.dumps({"selects": "plug:other", "x": 1}).encode())
+    changed_decl = hrr.provider_prompt_sha256([root])
+    assert changed_decl != changed_agent
+    other = _plugin(tmp_path, "second")
+    added = hrr.provider_prompt_sha256([root, other])
+    assert added != changed_decl
+    assert hrr.provider_prompt_sha256([root]) == changed_decl
+
+
+def test_memoised_provider_hash_equals_the_uncached_recomputation(tmp_path: Path, fresh_memos) -> None:
+    roots = [_plugin(tmp_path, "a"), _plugin(tmp_path, "b", agent=b"other")]
+    warm = hrr.provider_prompt_sha256(roots)
+    assert hrr.provider_prompt_sha256(roots) == warm
+    hrr._PROVIDER_ROOT_MEMO.clear()
+    assert hrr.provider_prompt_sha256(roots) == warm
+
+
+def test_a_moved_git_index_mtime_does_not_invalidate_the_memo(tmp_path: Path, fresh_memos, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".git").mkdir()
+    index = tmp_path / ".git" / "index"
+    index.write_bytes(b"i")
+    (tmp_path / "plan.md").write_bytes(b"plan")
+    _age(tmp_path / "plan.md")
+    _age(index)
+    first = hrr.fingerprint_of(tmp_path, "plan.md", None, "h")
+    _bump(index, b"ii")
+    monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail(f"rehashed {self}"))
+    assert hrr.fingerprint_of(tmp_path, "plan.md", None, "h") == first
+
+
+def test_workflow_hash_is_memoised_and_follows_the_source_files(tmp_path: Path, fresh_memos, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_roadmap import ROADMAP_BLITZ_SOURCE
+    from coordinator_core.warm import caller_context
+
+    wf = tmp_path / "workflows"
+    wf.mkdir()
+    (wf / "plan-blitz.mjs").write_text("plan v1", encoding="utf-8")
+    rb = tmp_path.joinpath(*ROADMAP_BLITZ_SOURCE)
+    rb.write_text("roadmap v1", encoding="utf-8")
+    _age(wf / "plan-blitz.mjs")
+    _age(rb)
+    ctx = caller_context.CallerContext(plugin_root=str(tmp_path), cwd=None, session_id=None, agent_id=None, pid=None)
+    monkeypatch.setattr(caller_context, "resolve_caller_context", lambda payload=None: ctx)
+    first = hrr.workflow_text_sha256()
+    reads: list = []
+    real = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (reads.append(self), real(self, *a, **k))[1])
+    assert hrr.workflow_text_sha256() == first and reads == []
+    _bump(wf / "plan-blitz.mjs", b"plan v2")
+    assert hrr.workflow_text_sha256() != first
+    hrr._WORKFLOW_SHA_MEMO.clear()
+    assert hrr.workflow_text_sha256() == hrr.workflow_text_sha256()
+
+
+def test_a_patched_loader_is_never_served_from_the_memo(tmp_path: Path, fresh_memos, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_plan_blitz
+
+    text = {"v": "one"}
+    monkeypatch.setattr(ask_plan_blitz, "load_plan_blitz_text", lambda plugin_root=None: text["v"])
+    first = hrr.workflow_text_sha256()
+    text["v"] = "two"
+    assert hrr.workflow_text_sha256() != first

@@ -1,6 +1,7 @@
 """Per-far-box single ssh carrier: one spawn for concurrent sends, HostKeyAlias + host-name argv, IP refusal."""
 import base64
 import importlib.util
+import io
 import json
 import subprocess
 import sys
@@ -718,3 +719,13 @@ def test_the_mirror_all_stale_mark_given_an_unmapped_ip_remote_dials_the_ip_and_
     r = mirror_all._send_stale_mark(types.SimpleNamespace(remote="me@192.168.0.116", key="k"), "stale x")
     assert r.returncode == 0
     assert "me@192.168.0.116" in calls[0] and "HostKeyAlias=192.168.0.116" in calls[0]
+
+
+def test_the_near_carrier_ttl_is_strictly_below_the_relay_idle_watchdog_it_is_pinned_against(mux, monkeypatch):
+    monkeypatch.syspath_prepend(str(BIN))
+    relay = _load(BIN / "unimatrix-relay.py", "unimatrix_relay_ttl_pin")
+    armed = []
+    relay._serve_send_mux(io.BytesIO(b""), io.BytesIO(), armed.append)
+    assert armed[0] == relay.SEND_MUX_IDLE_WATCHDOG_SECONDS
+    assert mux.SEND_CARRIER_TTL_SECONDS < relay.SEND_MUX_IDLE_WATCHDOG_SECONDS
+    assert relay.SEND_MUX_IDLE_WATCHDOG_SECONDS - mux.SEND_CARRIER_TTL_SECONDS >= 30

@@ -151,10 +151,10 @@ def _verify(params: dict) -> dict:
 
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "dispatch.xs_verify_verdict": the XS review waiver or the XS verify fast-path verdict, computed in process.
+    """JSON-RPC "dispatch.xs_verify_verdict": the retired XS review waiver (always unwaived) or the XS verify fast-path verdict, computed in process.
 
     Params `{mode: "waiver", arm, xs_tail, leg, declares_falsifier, test_targets, review_code_paths}` reply
-    `{waived, xs_diff_lines, falsifier_ran}`. Params `{mode: "verify", is_xs_zero_doc, missing, fh_deferred,
+    `{waived: false, xs_diff_lines, falsifier_ran}` (the review waiver is retired). Params `{mode: "verify", is_xs_zero_doc, missing, fh_deferred,
     test_wanted, tests, reverify_clean, owed_ids, judged}` reply `{fast: true, verify}` (a met or not_met verdict,
     with the judge object when `judged`) or `{fast: false}` when the verify agent path applies. Spawns no process
     and writes nothing; bad input replies `{error}`."""

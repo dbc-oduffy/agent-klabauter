@@ -720,7 +720,7 @@ def _pre_commit_gates(
         if report is not None:
             report.append(_gate_row(name, outcome.passed, mark))
         # A failing gate's diagnostics go to its refusal, never to advisories.
-        if name in ("reparse_advisory_gate", "landed_names_gate") and advisories is not None and (
+        if name in ("reparse_advisory_gate", "landed_names_gate", "import_closure_gate") and advisories is not None and (
             name == "reparse_advisory_gate" or outcome.passed
         ):
             advisories.extend(outcome.diagnostics)
@@ -1988,6 +1988,7 @@ def _handler_body(params: dict, repo_root: Optional[Path], ledger: PhaseLedger) 
             "passed": gate_refusal is None,
             "refusal": gate_refusal,
             "gates": gate_report,
+            "advisories": list(reparse_advisories),
             "process_ms": round((time.process_time() - gate_mark[0]) * 1000.0, 3),
             "spawns": spawn_counter.spawn_count() - gate_mark[1],
         }

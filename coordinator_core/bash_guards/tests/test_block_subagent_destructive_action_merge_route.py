@@ -55,9 +55,11 @@ def test_deny_record_carries_the_adaptable_stage_template() -> None:
     assert _STAGE in templates
 
 
-def test_scratch_clone_merge_and_ff_only_still_allowed(trees) -> None:
+def test_scratch_clone_merge_is_denied_and_ff_only_still_allowed(trees) -> None:
     main, clone = trees
-    assert _run("git merge --no-ff origin/feature", clone) is None
+    out = _run("git merge --no-ff origin/feature", clone)
+    assert out is not None
+    assert "git merge (not --ff-only)" in out["hookSpecificOutput"]["permissionDecisionReason"]
     assert _run("git merge --ff-only x", main) is None
 
 
@@ -65,15 +67,17 @@ def _c(path) -> str:
     return str(path).replace("\\", "/")
 
 
-def test_dash_c_into_isolated_nested_clone_merge_is_allowed(trees) -> None:
+def test_dash_c_into_a_repo_under_scratch_is_denied(trees) -> None:
     main, clone = trees
-    assert _run(f"git -C {_c(clone)} merge --no-ff shared/tip", main) is None
-    assert _run(f"git -C {_c(clone)} merge --no-ff shared/tip", clone.parent.parent.parent) is None
+    for cwd in (main, clone.parent.parent.parent):
+        out = _run(f"git -C {_c(clone)} merge --no-ff shared/tip", cwd)
+        assert out is not None, cwd
+        assert "git merge (not --ff-only)" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
-def test_dash_c_relative_nested_clone_merge_is_allowed(trees) -> None:
+def test_dash_c_relative_into_a_repo_under_scratch_is_denied(trees) -> None:
     main, _clone = trees
-    assert _run("git -C scratch/merge-clone merge --no-ff shared/tip", main) is None
+    assert _run("git -C scratch/merge-clone merge --no-ff shared/tip", main) is not None
 
 
 def test_dash_c_clone_does_not_cover_a_bare_merge_in_the_same_command(trees) -> None:

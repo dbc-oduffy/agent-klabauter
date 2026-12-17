@@ -250,6 +250,22 @@ def test_a_line_a_router_started_leg_spooled_is_claimed_after_its_record_is_gone
     assert not (tmp_path / f"{CONV}.queue.wake").exists()
 
 
+def test_spool_reply_hint_only_targets_people(monkeypatch, tmp_path):
+    hook = _hook_module()
+    spool = tmp_path / "claimed.jsonl"
+    rows = [
+        {"from": "workflow.fire", "text": "Workflow halted"},
+        {"text": "[from workflow.fire on Mac] Workflow halted"},
+        {"from": "bridge", "text": "[from workflow.fire (unknown) via bridge]\nWorkflow halted"},
+        {"from": "peer-x", "text": "Hello"},
+    ]
+    spool.write_text("\n".join(json.dumps(row) for row in rows), encoding="utf-8")
+    monkeypatch.setattr(hook, "claim_spool", lambda *args: [spool])
+    messages = [step["systemMessage"]["systemMessage"] for step in hook.spool_steps(CONV, tmp_path)]
+    assert messages[:3] == [row["text"] for row in rows[:3]]
+    assert "Reply to peer-x" in messages[3]
+
+
 def test_a_line_a_leg_not_router_started_spooled_leaves_no_wake_file(inproc_leg, monkeypatch, tmp_path):
     monkeypatch.setattr(inproc_leg, "LOG", str(tmp_path / "leg.log"))
     monkeypatch.setenv("AGY_LEG_SPOOL", str(tmp_path / f"{CONV}.queue.jsonl"))

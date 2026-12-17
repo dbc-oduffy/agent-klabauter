@@ -44,11 +44,30 @@ def test_row_lives_in_claude_registry_not_codex(home, monkeypatch):
     assert row['provider'] == 'claude' and row['role'] == 'em' and row['pid'] == os.getpid()
     assert reg.lookup_claude(SID)['role'] == 'em'
     assert reg.lookup(SID) is None  # the Codex path never sees a Claude row
+    assert not reg.is_ended(SID)
+    reg.unregister_claude(SID)
+    assert reg.is_ended(SID)
 
 
 def test_verified_claude_em_is_admitted_for_headless_fire(home, monkeypatch):
     _register(monkeypatch, home)
     assert _fire(monkeypatch, {}).role == 'em'
+
+
+def test_claude_host_binding_participates_in_death_checks(home, monkeypatch):
+    row = _register(monkeypatch, home)
+    receipt_pid = row["pid"] + 1
+    reg.record_terminal_receipt(
+        SID, pid=receipt_pid, start_epoch=row["start_epoch"], exit_code=1
+    )
+    monkeypatch.setattr(
+        core, "stable_pid_alive", lambda pid, **kwargs: pid == row["pid"]
+    )
+    assert not reg.host_gone(SID)
+    assert not reg.terminal_receipt_dead(SID)
+    monkeypatch.setattr(core, "stable_pid_alive", lambda *args, **kwargs: False)
+    assert reg.host_gone(SID)
+    assert reg.terminal_receipt_dead(SID)
 
 
 def test_claude_env_without_row_is_refused(home, monkeypatch):

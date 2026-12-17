@@ -20,6 +20,8 @@ from typing import Any, Callable
 import jsonschema
 
 from coordinator_core import tenant_priority
+from coordinator_core._settings_home import settings_home_child_env
+from coordinator_core.agent_pipe.contract import PAYMENT_PATTERN as _PAYMENT_PATTERN
 from coordinator_core.agent_pipe.start_context import reduction
 from coordinator_core.codex_runner.codex_spawn_env import (
     projection_receipt, shape_codex_child, writeback_codex_auth)
@@ -96,6 +98,56 @@ class AgentPolicyDenied(AgentFailed):
         self.denial = denial
         super().__init__(f"policy denial: tool={denial['tool']} command={denial['command']} "
                          f"decision={denial['decision']}")
+
+
+class AgentBackendExhausted(AgentFailed):
+    """The worker died on a backend credit or auth failure; `reason` is in backend_preflight.REASONS and `backend` names the family."""
+
+    def __init__(self, backend: str, reason: str, detail: str) -> None:
+        self.backend = backend
+        self.reason = reason
+        super().__init__(f"{backend} {reason}: {detail}")
+
+
+_EXHAUSTION_TAIL_BYTES = 65536
+
+# A bare 429 / rate limit / too-many-requests line is a transient throttle: it halts typed but never marks the family.
+_CREDIT_EVIDENCE = re.compile(
+    r"usage[ _-]?limit|quota|resource[ _-]?exhausted|out of credits|insufficient[ _-]credit|" + _PAYMENT_PATTERN,
+    re.IGNORECASE,
+)
+
+
+def backend_exhaustion(artifact_dir: Path, backend: str) -> AgentBackendExhausted | None:
+    """Typed error for a credit or auth marker in the bounded tail of the worker's stderr.txt / stdout.jsonl, else None.
+
+    A credit_exhausted hit also marks `backend` unavailable so the next fire on that family is refused at preflight.
+    """
+    from coordinator_core.ops.dispatch_emit import family_availability
+    from coordinator_core.ops.workflow_fire.backend_preflight import classify_backend_error
+
+    if backend == "claude":
+        return None
+    for name in ("stderr.txt", "stdout.jsonl"):
+        try:
+            with open(artifact_dir / name, "rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, handle.tell() - _EXHAUSTION_TAIL_BYTES))
+                text = handle.read().decode("utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in reversed(text.splitlines()):
+            reason = classify_backend_error(backend, line)
+            if not reason:
+                continue
+            matched = line.strip()[:500]
+            if reason == "credit_exhausted" and _CREDIT_EVIDENCE.search(line):
+                try:
+                    family_availability.mark_unavailable(backend, matched)
+                except OSError:
+                    pass
+            return AgentBackendExhausted(backend, reason, matched)
+    return None
 
 
 _DENIAL = re.compile(r"permission required: (?P<tool>\w+) `(?P<command>.*?)`? (?P<decision>was not run, as a headless "
@@ -208,11 +260,15 @@ def unwrap_rpc_envelope(value: Any, schema: Any) -> Any:
 
     Applies only when the schema itself has no ``jsonrpc`` member and the
     envelope carries nothing beyond jsonrpc/id/result (and a string note).
+    A JSON-RPC ``error`` reply raises AgentFailed: it is a deterministic refusal, never re-asked of the model.
     """
     if not (isinstance(value, dict) and value.get("jsonrpc") == "2.0" and isinstance(schema, dict)):
         return value
     if "jsonrpc" in (schema.get("properties") or {}):
         return value
+    error = value.get("error")
+    if isinstance(error, dict) and "result" not in value:
+        raise AgentFailed(f"worker replied with a JSON-RPC error: {error.get('code')}: {error.get('message')}")
     keys = set(value)
     if keys - {"jsonrpc", "id", "result", "note"} or "result" not in keys or "id" not in keys:
         return value
@@ -364,9 +420,12 @@ def _environment() -> dict[str, str]:
     env['COORDINATOR_DOOR_ENGINE_ROOT'] = env['COORDINATOR_ENGINE_ROOT']
     # Native tools/hooks need these Windows and coordinator runtime locations.
     for key in ("TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC",
-                "COORDINATOR_SETTINGS_HOME", "MACHINE_LOCAL_REGISTRY_DIR", "COORDINATOR_PERMISSION_MODE"):
+                "MACHINE_LOCAL_REGISTRY_DIR", "COORDINATOR_PERMISSION_MODE"):
         if source.get(key):
             env[key] = source[key]
+    if source.get("COORDINATOR_SETTINGS_HOME"):
+        env["COORDINATOR_SETTINGS_HOME"] = settings_home_child_env(
+            {"COORDINATOR_SETTINGS_HOME": source["COORDINATOR_SETTINGS_HOME"]})["COORDINATOR_SETTINGS_HOME"]
     return env
 
 
@@ -475,6 +534,67 @@ def _run_admitted(argv, prompt, *, env, repo_root, artifact_dir, backend,
         _cleanup(capacity.release_spawn, key, supervisor_pid, host=host)
 
 
+REDACTED = "[REDACTED]"
+
+# A key ending in a credential word, then its separator and value; JSON-escaped text (`\"key\": \"v\"`) matches too.
+# Plural `tokens` (usage counters) never matches: the credential word must close the key.
+_CREDENTIAL_PAIR = re.compile(
+    r"(?P<key>[A-Za-z0-9_.-]*(?:token|secret|password|passwd|credentials?|api[_-]?key))"
+    r"(?P<kq>\\*\"?)(?P<sep>\s*[:=]\s*)(?P<vq>\\*\"?)(?P<val>[^\s\"\\,}\]]+)",
+    re.IGNORECASE,
+)
+_LITERAL_FLOOR = 8
+_NOT_A_VALUE = frozenset({"null", "true", "false", "none", REDACTED})
+
+
+def redact_credentials(text: str) -> str:
+    """Replace the value of every credential-keyed pair in `text`, then every verbatim repeat of a captured value."""
+    captured: set[str] = set()
+
+    def swap(match: re.Match) -> str:
+        value = match["val"]
+        if value.lower() in _NOT_A_VALUE or value.startswith(REDACTED):
+            return match[0]
+        captured.add(value)
+        return f"{match['key']}{match['kq']}{match['sep']}{match['vq']}{REDACTED}"
+
+    text = _CREDENTIAL_PAIR.sub(swap, text)
+    for value in sorted((v for v in captured if len(v) >= _LITERAL_FLOOR), key=len, reverse=True):
+        text = text.replace(value, REDACTED)
+    return text
+
+
+def _redact_capture(path: Path) -> None:
+    """Rewrite a worker capture file with credential values redacted; a file that cannot be rewritten is removed."""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return
+    except OSError:
+        _cleanup(path.unlink, missing_ok=True)
+        return
+    text = raw.decode("utf-8", errors="surrogateescape")
+    cleaned = redact_credentials(text)
+    if cleaned == text:
+        return
+    scratch = path.with_name(path.name + ".redacting")
+    try:
+        scratch.write_bytes(cleaned.encode("utf-8", errors="surrogateescape"))
+        os.replace(scratch, path)
+    except OSError:
+        _cleanup(scratch.unlink, missing_ok=True)
+        _cleanup(path.unlink, missing_ok=True)
+
+
+def _owner_only(artifact_dir: Path) -> None:
+    """Restrict the agent artifact dir (and an enclosing `agents` dir) to the owner on POSIX."""
+    if os.name == "nt":
+        return
+    for directory in (artifact_dir, artifact_dir.parent if artifact_dir.parent.name == "agents" else None):
+        if directory is not None:
+            _cleanup(os.chmod, directory, 0o700)
+
+
 _REFUSAL_KEYS = frozenset({"refused", "reason"})
 
 
@@ -525,6 +645,14 @@ def _routed_agent_type(agent_type: str | None, prompt: str) -> str | None:
     return routed[0] if routed else agent_type
 
 
+def _persona_body(path: Path) -> str:
+    from coordinator_core.frontmatter.primitives import split_frontmatter
+
+    text = path.read_text(encoding="utf-8")
+    parts = split_frontmatter(text)
+    return parts.body_with_leading_newline.removeprefix("\n") if parts else text
+
+
 def _persona(agent_type: str | None) -> str:
     if not agent_type or agent_type == "general-purpose":
         return ""
@@ -536,7 +664,7 @@ def _persona(agent_type: str | None) -> str:
 
         _, found = plugin_agent_model(agent_type)
         if found is not None and found.is_file():
-            return found.read_text(encoding="utf-8")
+            return _persona_body(found)
         raise AgentFailed(f"agent definition missing: {agent_type}")
     from coordinator_core.content_root import read_content_root
 
@@ -547,7 +675,7 @@ def _persona(agent_type: str | None) -> str:
     basename = agent_type.split(":", 1)[1] + ".md"
     for path in (root / "coordinator" / "agents" / basename, root / "agents" / basename):
         if path.is_file():
-            return path.read_text(encoding="utf-8")
+            return _persona_body(path)
     raise AgentFailed(f"agent definition missing: {agent_type}")
 
 
@@ -704,7 +832,8 @@ def run_agent(
             + json.dumps(schema, ensure_ascii=False)
         )
     artifact_dir = Path(artifact_dir).resolve()
-    artifact_dir.mkdir(parents=True, exist_ok=True)
+    artifact_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+    _owner_only(artifact_dir)
     (artifact_dir / "prompt.txt").write_text(full_prompt, encoding="utf-8")
     env = _environment()
     env['COORDINATOR_AGENT_PROVIDER'] = backend
@@ -787,12 +916,16 @@ def run_agent(
         attempt = 0
         attempts: list[dict[str, Any]] = []
         while True:
-            with (artifact_dir / "stdout.jsonl").open("wb") as out, (artifact_dir / "stderr.txt").open("wb") as err:
-                proc = _run_admitted(
-                    argv, "" if backend == "muse" else full_prompt, env=env, repo_root=repo_root, artifact_dir=artifact_dir,
-                    backend=backend, options=options, parent_session_id=parent_session_id,
-                    timeout_s=timeout_s, on_spawn=on_spawn, stdout=out, stderr=err,
-                )
+            try:
+                with (artifact_dir / "stdout.jsonl").open("wb") as out, (artifact_dir / "stderr.txt").open("wb") as err:
+                    proc = _run_admitted(
+                        argv, "" if backend == "muse" else full_prompt, env=env, repo_root=repo_root, artifact_dir=artifact_dir,
+                        backend=backend, options=options, parent_session_id=parent_session_id,
+                        timeout_s=timeout_s, on_spawn=on_spawn, stdout=out, stderr=err,
+                    )
+            finally:
+                _redact_capture(artifact_dir / "stdout.jsonl")
+                _redact_capture(artifact_dir / "stderr.txt")
             attempts.append({
                 "attempt": attempt + 1, "pid": proc.pid,
                 "birth": getattr(proc, "birth_epoch", None), "exit_code": proc.returncode,
@@ -841,6 +974,9 @@ def run_agent(
     if denial and proc.returncode != 0:
         raise AgentPolicyDenied(denial)
     if proc.returncode != 0:
+        exhausted = backend_exhaustion(artifact_dir, backend)
+        if exhausted:
+            raise exhausted
         raise AgentFailed(
             f"{backend} agent exited {proc.returncode}; see {artifact_dir / 'stderr.txt'} "
             f"and {artifact_dir / 'stdout.jsonl'}"

@@ -180,3 +180,42 @@ def test_judge_leg_under_a_0_10s_land_share_costs_under_100ms_process_time_and_o
     assert [v.verdict for v in verdicts] == ["unreachable"], detail
     assert spawns == SPAWN_CEILING, f"the index grep path did not run exactly once: {detail}"
     assert best["process_time_ms"] < LAND_BOUND_MS, f"over the {LAND_BOUND_MS}ms land bound: {detail}"
+
+
+NOISE_FILES = 6000
+
+
+def test_index_dominated_by_test_and_non_code_files_stays_under_the_land_bound(tmp_path):
+    """The live tree's shape: a large index of which few paths are production code. The judge filters
+    it by extension before any test-path regex, so the land bound holds without raising it."""
+    repo = _build_small_repo(tmp_path)
+    for i in range(NOISE_FILES):
+        d = repo / "noise" / f"d{i % 30}"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / (f"test_n{i}.py" if i % 2 else f"n{i}.md")).write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    claims = [ReachClaim("landing_new_fn", "helper_7", "`landing_new_fn` reaches `helper_7`")]
+    popens = []
+    real_popen = subprocess.Popen
+
+    class _Counting(real_popen):
+        def __init__(self, *a, **k):
+            popens.append(a)
+            super().__init__(*a, **k)
+
+    subprocess.Popen = _Counting
+    try:
+        best, spawns, verdicts = float("inf"), 0, ()
+        for _ in range(SAMPLES):
+            popens.clear()
+            t0 = time.process_time()
+            verdicts = judge_reach_claims(repo, claims, landing_paths=["pkg/landing_new.py"])
+            best = min(best, (time.process_time() - t0) * 1000)
+            spawns = max(spawns, len(popens))
+    finally:
+        subprocess.Popen = real_popen
+    detail = f"{NOISE_FILES} noise files: process_ms={best:.1f} spawns={spawns} verdicts={verdicts}"
+    print(f"REACH-CLAIMS-NOISY-INDEX {detail}")
+    assert [v.verdict for v in verdicts] == ["unreachable"], detail
+    assert spawns == SPAWN_CEILING, detail
+    assert best < LAND_BOUND_MS, f"over the {LAND_BOUND_MS}ms land bound: {detail}"

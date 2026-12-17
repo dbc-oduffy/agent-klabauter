@@ -557,6 +557,69 @@ def is_test_blocker_halt(halted: dict) -> bool:
     return halted.get("halted") in _TEST_BLOCKER_HALTS and halted.get("blocker") == TEST_BLOCKER
 
 
+#: ``withheld`` reason for an own path whose changed hunks a peer's cannot be told apart from.
+FOREIGN_HUNKS = "peer-hunks-unattributed"
+
+
+def lands_own_set(halted: dict) -> bool:
+    """True for a ``review_blocked`` halt whose blocker is a failing test: the review measured the run's
+    whole own write set, so the halt commit lands that same set."""
+    return halted.get("halted") == "review_blocked" and halted.get("blocker") == TEST_BLOCKER
+
+
+def _peer_named(root: Path, run_id: str, rel: str) -> bool:
+    """True when a live sibling declares ``rel`` or another run recorded a hunk of it; unknown reads as shared."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, review_edits
+
+    try:
+        if rel in {review_edits.norm(p) for p in review_edits.live_sibling_declared(root, run_id)}:
+            return True
+        return bool(co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id))
+    except Exception:  # noqa: BLE001 -- peers unknown: the path is shared
+        return True
+
+
+def own_set_landing(
+    root: Path, run_id: str, landing: set, removed: Sequence[str], own: set, withheld: dict
+) -> tuple:
+    """``(landing, supplied, foreign)`` for a halt that lands the measured own set.
+
+    A tracked path a peer also changed lands as HEAD plus the run's own hunks (``supplied`` maps it to that
+    blob sha, ``foreign`` names the peer hunks left in the tree); one whose own hunks cannot be told from
+    a peer's leaves whole. Then a test, importer or consumer (a call site passing a keyword only a
+    withheld own path defines included) of an own path that did not land leaves too, so the set lands
+    whole or not at all. Every path that leaves is added to ``withheld`` with its reason."""
+    from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate
+
+    landing = set(landing)
+    supplied: dict = {}
+    foreign: dict = {}
+    tracked = _entries_at(root, None, sorted(p for p in landing if p not in removed)) or {}
+    for p in sorted(p for p in landing if p in tracked):
+        # A path no peer names is the run's whole; a shared one needs a recorded block for every own hunk.
+        res = hrc._candidate_for(root, run_id, p, declared=not _peer_named(root, run_id, p))
+        if not res or res.get("error") or "bytes" not in res:
+            withheld[p] = FOREIGN_HUNKS
+            landing.discard(p)
+        elif res.get("excluded"):
+            if not hrc._supply(root, p, res, supplied):
+                withheld[p] = FOREIGN_HUNKS
+                landing.discard(p)
+            else:
+                foreign[p] = res["excluded"]
+    while True:
+        held = sorted(p for p in own if p not in landing)
+        found = own_hunk_candidate.close_over(root, sorted(landing), held, own_sources=sorted(own))
+        found = {p: why for p, why in found.items() if p in landing}
+        if not found:
+            break
+        for p, why in found.items():
+            withheld[p] = why
+            landing.discard(p)
+    return landing, {p: s for p, s in supplied.items() if p in landing}, {p: h for p, h in foreign.items() if p in landing}
+
+
 def marker_kind(halted: dict) -> str:
     """The kind a halt's marker records: a failing-test halt is recorded as ``ledger-check`` so the
     halt record carries its blocking items to the refire's remaining-work leg."""
@@ -564,16 +627,25 @@ def marker_kind(halted: dict) -> str:
 
 
 def held_rows_for(repo_root: Path, run_id: str, plan_rel: Optional[str]) -> Optional[list]:
-    """``[{id, reason}, ...]`` the run's resume snapshot holds back; None when the plan is unknown
-    or no snapshot exists (the marker then carries no ``held_rows`` key)."""
+    """``[{id, reason}, ...]`` the run's resume snapshot holds back, less the rows the plan's spine
+    and evidence.yaml now close; None when the plan is unknown or no snapshot exists (the marker
+    then carries no ``held_rows`` key)."""
+    return held_rows_split(repo_root, run_id, plan_rel)[0]
+
+
+def held_rows_split(repo_root: Path, run_id: str, plan_rel: Optional[str]) -> tuple:
+    """``(held_rows_for result, resolved ids)``: the snapshot's held rows re-derived against the
+    plan's spine, and the ids that re-derivation dropped."""
     if not plan_rel:
-        return None
-    from coordinator_core.ops.dispatch_emit import resume_snapshot
+        return None, []
+    from coordinator_core.ops.dispatch_emit import halt_live_legs, resume_snapshot
 
     snap = resume_snapshot.read(repo_root, run_id, plan_rel)
     if snap is None:
-        return None
-    return [{"id": i, "reason": r} for i, r in snap.held]
+        return None, []
+    held = [{"id": i, "reason": r} for i, r in snap.held]
+    kept, resolved = halt_live_legs.rederive_held_rows(repo_root, plan_rel, held)
+    return list(kept), list(resolved)
 
 
 def _settle_ledger_pointer(
@@ -984,14 +1056,16 @@ def _land(
         plan_rel, blocking, blocking_items = (
             _ledger_halt_plan_and_blocking(repo_root, halted) if marker_kind(halted) == "ledger-check" else (None, (), [])
         )
+        held_rows, held_resolved = held_rows_split(repo_root, run_id, plan_rel)
         write_halt_marker(
             root / record_dir_rel,
             halted=marker_kind(halted), sizing_rel=sizing_rel, plan_rel=plan_rel,
+            extra={"held_rows_resolved": held_resolved} if held_resolved else None,
             blocking=blocking if plan_rel else None,
             blocking_items=blocking_items if plan_rel else None,
             run_base_sha=run_base, reason=halt_reason,
             next_action=halted.get("next_action") if isinstance(halted.get("next_action"), dict) else None,
-            held_rows=held_rows_for(repo_root, run_id, plan_rel),
+            held_rows=held_rows,
         )
 
     owner, done_ids, cache, inband = _done_owners(root, params)
@@ -1062,6 +1136,17 @@ def _land(
     idle |= peer_only
     product = [p for p in product if p not in idle]
     removed = [p for p in removed if p not in idle]
+    own_set = lands_own_set(halted)
+    if own_set:
+        # The review measured every path measured-rev.json records, declared or not: the halt lands that set.
+        seen = set(declared) | set(artifacts.paths()) | set(paths) | set(deleted)
+        more = [p for p in _measured_own_paths(root, run_id, record_dir_rel) if p not in seen and p not in peer_only]
+        more_entries = _entries_at(root, None, more) if more else {}
+        if more and more_entries is not None:
+            more_differ, more_gone = _differs(root, more_entries, more)
+            product += sorted(more_differ)
+            removed += sorted(more_gone)
+    own_product = set(product) | set(removed)
     withheld: dict = dict(process_withheld)
     handled = set(paths) | set(deleted) | set(declared)
     own_record = {p for p in artifacts.paths() if artifacts.class_of(p) == "record-dir"}
@@ -1117,8 +1202,19 @@ def _land(
     unexecuted = unexecuted_withholds(root, params.get("script_path"), halted, record_dir_rel, inband)
     owed_proofs = _owed_proofs(repo_root, halted, params, done_ids)
     landing = (
-        {p for p in product + removed if p not in withheld and p not in unexecuted} if owed_proofs else set()
+        {p for p in product + removed if p not in withheld and p not in unexecuted} if owed_proofs or own_set else set()
     )
+    supplied: dict = {}
+    foreign: dict = {}
+    if own_set and landing:
+        landing, supplied, foreign = own_set_landing(root, run_id, landing, removed, own_product, withheld)
+    if landing:
+        from coordinator_core.ops.dispatch_emit.halt_landed_closure import close_landing
+
+        landing, _pulled, closed_withheld = close_landing(root, landing, removed, own_product, withheld)
+        withheld.update(closed_withheld)
+        foreign = {p: h for p, h in foreign.items() if p in landing}
+        supplied = {p: s for p, s in supplied.items() if p in landing}
     withheld.update({
         p: unexecuted.get(p, HALT_RECORD_ONLY) for p in product + removed if p not in withheld and p not in landing
     })
@@ -1149,6 +1245,16 @@ def _land(
     run_written += [
         p for p in _baseline_declared_product(root, run_id, product, withheld, unexecuted) if p not in run_written
     ]
+    from coordinator_core.ops.dispatch_emit import review_edits
+    from coordinator_core.ops.dispatch_emit.halted_record_commit import _coded_rows
+
+    request, _manifest_withheld, _rows = _run_request(root, params.get("script_path"))
+    coded, _coded_error = _coded_rows(root, halted)
+    coded_uncredited = [
+        review_edits.norm(p) for c in (request.chunks if request is not None else ()) if c.id in coded
+        for p in c.paths if p not in owner and review_edits.norm(p) not in peer_only
+    ]
+    run_written += [p for p in coded_uncredited if p not in run_written]
     written_entries = _entries_at(root, None, run_written) if run_written else {}
     if written_entries is None:
         own_changed = {p for p in run_written if (root / p).exists()}
@@ -1244,13 +1350,19 @@ def _land(
     deferral_rel = f"{RECORD_DIR_ROOT}/{run_id}/{peer_merge_hold.DEFERRAL_NAME}"
     paths = [p for p in paths if p != deferral_rel]
     deleted = [p for p in deleted if p != deferral_rel]
+    from coordinator_core.ops.dispatch_emit.halted_record_commit import _drop_ignored_records
+
+    ignored_excluded: list = []
+    paths = _drop_ignored_records(root, paths, ignored_excluded)
+    ignored_reply = {"ignored_excluded": sorted(ignored_excluded)} if ignored_excluded else {}
     try:
         outcome = commit_paths(
             root, paths, message, deleted_paths=deleted, declared_reverts=deleted,
             blob_fallback=partial(hash_worktree_blobs_via_spawn, cwd=root),
+            supplied_blobs={p: s for p, s in supplied.items() if p in paths} or None,
         )
     except NothingToCommit:
-        return {"committed": False, "sha": None, "nothing_to_commit": True, **peer_held_by, **baton_reply, **own_delta_reply, **base}
+        return {"committed": False, "sha": None, "nothing_to_commit": True, **peer_held_by, **baton_reply, **own_delta_reply, **ignored_reply, **base}
     except CommitRefused as exc:
         raced_owner = peer_merge_hold.peer_merge_open(root, run_id)
         if raced_owner is not None:
@@ -1267,7 +1379,10 @@ def _land(
     left_over = run_artifacts.residue(artifacts, changed - set(paths) - set(deleted), paths + deleted, withheld)
     if left_over:
         out["run_artifact_residue"] = left_over
-    out["run_artifacts"] = {"landed": sorted(paths + deleted), "withheld": withheld}
+    out["run_artifacts"] = {"landed": sorted(paths + deleted), "withheld": withheld, **ignored_reply}
+    out.update(ignored_reply)
     if withheld:
         out["withheld"] = withheld
+    if foreign:
+        out["foreign_hunks"] = foreign
     return {**out, "paths": paths + deleted, **code_writes, **own_delta_reply, **base}

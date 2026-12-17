@@ -329,6 +329,24 @@ def test_load_em_brief_reaches_the_real_ruling_gate(tmp_path: Path, via_file: bo
     assert load_em_brief(tmp_path, **clean).text == "Read the callers."
 
 
+@pytest.mark.parametrize(
+    "text, accepted",
+    [
+        ("The prior doc's Open Questions for the PM heading maps to DR-309.", True),
+        ("Quoted from the prior doc:\n\n> Open questions for the PM\n> 1. which backend", True),
+        ("Quoted from the prior doc:\n\n```\nOpen questions for the PM\n```", True),
+        ("Open questions for the PM: which backend wins.", False),
+    ],
+    ids=["prose-named", "blockquote", "code-fence", "live-ask"],
+)
+def test_brief_gate_treats_a_quoted_open_questions_heading_as_a_mention(tmp_path: Path, text: str, accepted: bool) -> None:
+    if accepted:
+        assert load_em_brief(tmp_path, brief=text, brief_file=None).text == text
+    else:
+        with pytest.raises(EmBriefRefused):
+            load_em_brief(tmp_path, brief=text, brief_file=None)
+
+
 _FLEET_INTAKE_WITNESSES = (
     pytest.param(
         (

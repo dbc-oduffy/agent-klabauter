@@ -156,7 +156,7 @@ def test_build_fire_command_allowed_tools_grant_is_widened_beyond_workflow():
 
 def test_prompt_reads_script_before_calling_workflow():
     prompt = fire.render_prompt("/s/wf.js")
-    read_at = prompt.index("Read tool: read '/s/wf.js'")
+    read_at = prompt.index("Read tool: read '/s/wf.js' with limit: 5")
     assert read_at < prompt.index("Workflow tool")
 
 
@@ -285,6 +285,33 @@ def test_resolve_plugin_dir_fails_loud_when_both_paths_fail(monkeypatch):
 
 def _patch_plugin_dir(monkeypatch, plugin_dir="/plugins/coordinator"):
     monkeypatch.setattr(fire, "resolve_plugin_dir", lambda claude_bin="claude": plugin_dir)
+
+
+def test_fire_workflow_args_handoff_writes_args_file_and_names_it_in_prompt(repo, script, monkeypatch):
+    _patch_plugin_dir(monkeypatch)
+    monkeypatch.setattr(fire.subprocess, "Popen", lambda *a, **k: _FakePopen(*a, **k))
+    monkeypatch.setattr(fire.time, "sleep", lambda *_: None)
+    _FakePopen._instances.clear()
+
+    record = fire.fire_workflow(str(script), cwd=str(repo), args={"runToken": "t"})
+
+    args_file = script.with_name(script.name + ".start-args.json")
+    assert json.loads(args_file.read_text(encoding="utf-8")) == {"runToken": "t"}
+    command = _FakePopen._instances[-1].args
+    prompt = command[command.index("-p") + 1] if "-p" in command else " ".join(map(str, command))
+    assert args_file.name in prompt
+    assert "runToken" not in json.dumps(record)
+    assert "runToken" not in " ".join(map(str, command))
+
+
+def test_fire_workflow_without_args_writes_no_args_file(repo, script, monkeypatch):
+    _patch_plugin_dir(monkeypatch)
+    monkeypatch.setattr(fire.subprocess, "Popen", lambda *a, **k: _FakePopen(*a, **k))
+    monkeypatch.setattr(fire.time, "sleep", lambda *_: None)
+
+    fire.fire_workflow(str(script), cwd=str(repo), args={})
+
+    assert not script.with_name(script.name + ".start-args.json").exists()
 
 
 def test_fire_workflow_returns_registry_record_not_bare_pid(repo, script, monkeypatch):
@@ -516,6 +543,18 @@ def test_fire_workflow_child_env_is_not_narrowed(repo, script, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
+def _driver_spawn_kwargs(repo, script, monkeypatch):
+    monkeypatch.setattr(fire.subprocess, "Popen", _FakePopen)
+    monkeypatch.setattr(fire.time, "sleep", lambda *_: None)
+    first = len(_FakePopen._instances)
+    record = fire.fire_workflow(str(script), cwd=str(repo))
+    driver, = [
+        process for process in _FakePopen._instances[first:]
+        if getattr(process.kwargs.get("stdout"), "name", None) == record["log_path"]
+    ]
+    return driver.kwargs
+
+
 def test_win32_spawn_uses_no_window_process_group_flags(repo, script, monkeypatch):
     """The fired driver spawns WINDOWLESS, never DETACHED.
 
@@ -532,16 +571,7 @@ def test_win32_spawn_uses_no_window_process_group_flags(repo, script, monkeypatc
     # Pin the real Win32 values so the flag assertions hold on every host.
     monkeypatch.setattr(fire, "_CREATE_NO_WINDOW", 0x08000000)
     monkeypatch.setattr(fire, "_CREATE_NEW_PROCESS_GROUP", 0x00000200)
-    captured = {}
-
-    def fake_popen(command, **kwargs):
-        captured.update(kwargs)
-        return _FakePopen(command, **{})
-
-    monkeypatch.setattr(fire.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(fire.time, "sleep", lambda *_: None)
-
-    fire.fire_workflow(str(script), cwd=str(repo))
+    captured = _driver_spawn_kwargs(repo, script, monkeypatch)
 
     assert "creationflags" in captured
     assert captured["creationflags"] & fire._CREATE_NO_WINDOW
@@ -553,16 +583,7 @@ def test_win32_spawn_uses_no_window_process_group_flags(repo, script, monkeypatc
 def test_posix_spawn_uses_start_new_session(repo, script, monkeypatch):
     _patch_plugin_dir(monkeypatch)
     monkeypatch.setattr(fire, "sys", SimpleNamespace(platform="linux"))
-    captured = {}
-
-    def fake_popen(command, **kwargs):
-        captured.update(kwargs)
-        return _FakePopen(command, **{})
-
-    monkeypatch.setattr(fire.subprocess, "Popen", fake_popen)
-    monkeypatch.setattr(fire.time, "sleep", lambda *_: None)
-
-    fire.fire_workflow(str(script), cwd=str(repo))
+    captured = _driver_spawn_kwargs(repo, script, monkeypatch)
 
     assert captured.get("start_new_session") is True
     assert "creationflags" not in captured

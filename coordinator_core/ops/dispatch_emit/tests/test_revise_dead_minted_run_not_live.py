@@ -78,6 +78,28 @@ def test_sibling_token_whose_halt_reason_is_abandoned_is_not_live(tmp_path: Path
     assert _revise(root)["run_live"] is False
 
 
+def test_sibling_token_halted_minted_without_dispatch_with_no_fire_is_not_live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _repo(tmp_path)
+    _tokens(monkeypatch, own=False, sibling=True)
+    monkeypatch.setattr(warp_live, "runner_unproven", lambda _r, _id: False)
+    halted_run.write_halt_marker(record_dir(root, SIBLING), halted="minted_without_dispatch", sizing_rel=REL)
+    assert _revise(root)["run_live"] is False
+
+
+def test_sibling_token_resumed_with_no_fire_is_not_live_and_a_fire_keeps_it_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = _repo(tmp_path)
+    _tokens(monkeypatch, own=False, sibling=True)
+    monkeypatch.setattr(warp_live, "runner_unproven", lambda _r, _id: False)
+    halted_run.write_halt_marker(record_dir(root, SIBLING), halted="stalled", sizing_rel=REL)
+    assert halted_run.mark_resumed(record_dir(root, SIBLING))
+    (record_dir(root, SIBLING) / "run-stage.json").write_text('{"stage": "minted"}', encoding="utf-8")
+    assert _revise(root)["run_live"] is False
+    monkeypatch.setattr(warp_live, "_fire_hosts_run", lambda _r, _id: True)
+    assert _revise(root)["run_live"] is True
+
+
 def test_sibling_token_with_an_ordinary_halt_stays_live(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     root = _repo(tmp_path)
     _tokens(monkeypatch, own=False, sibling=True)

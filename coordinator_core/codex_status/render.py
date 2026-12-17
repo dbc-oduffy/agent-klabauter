@@ -52,9 +52,34 @@ def render(value: dict, *, label: bool = False, columns: int | None = None, styl
     return render_model(status, family="codex", columns=columns)
 
 
+_MIN_TITLE_NAME = 12
+
+
 def render_native_title(value: dict, columns: int) -> str:
-    """Keep observed identity and telemetry together within the native title's width."""
+    """Keep observed identity and telemetry together within the native title's width.
+
+    An observed model and effort outrank the session name: the name is shortened before either is dropped."""
     status = to_model(value, label=True)
+    title = _native_title(status, columns)
+    if (not status.name or not status.model or not status.effort
+            or status.model == MODEL_NOT_OBSERVED or status.effort == UNKNOWN):
+        return title
+    head = status.name + SEPARATOR
+    identity = f"{status.model}{SEPARATOR}{status.effort}"
+    if not title.startswith(head) or title[len(head):].startswith(identity):
+        return title
+    rest = title[len(head):]
+    name = status.name
+    over = _columns(SEPARATOR.join((name, identity, rest))) - columns
+    if over > 0:
+        keep = len(name) - over - 1
+        if keep < _MIN_TITLE_NAME:
+            return title
+        name = name[:keep] + "…"
+    return SEPARATOR.join((name, identity, rest))
+
+
+def _native_title(status: StatusModel, columns: int) -> str:
     title = render_model(status, family="codex", columns=columns)
     if (not status.name or status.model in (None, MODEL_NOT_OBSERVED)
             or status.effort in (None, UNKNOWN)

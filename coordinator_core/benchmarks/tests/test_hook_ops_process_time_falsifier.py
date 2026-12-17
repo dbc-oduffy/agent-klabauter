@@ -7,9 +7,18 @@ import os
 import time
 from pathlib import Path
 
+import pytest
+
 from coordinator_core.benchmarks import hook_ops_process_time as bench
 from coordinator_core.benchmarks.preuse_dispatch_phase_cost import _build_fixture
 from coordinator_core.warm import server
+
+
+@pytest.fixture(autouse=True)
+def _no_skew_eviction(monkeypatch):
+    """trap: the in-process server over a temp fixture root reads engine skew, and `skew.evict_on_skew` drains with
+    `os._exit`, ending the pytest process (an xdist worker: the session deadlocked under --dist loadfile, 2026-12-16)."""
+    monkeypatch.setattr(server.skew, "evict_on_skew", lambda *_a, **_k: None)
 
 
 def _fixture(tmp_path: Path):

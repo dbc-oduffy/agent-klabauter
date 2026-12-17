@@ -506,13 +506,27 @@ def _cyclic_derived_edges(
     }
 
 
+def _order_pairs(
+    order: Sequence[str], row_ids: set[str]
+) -> list[tuple[str, str]]:
+    """``(earlier, later)`` for each consecutive pair of ``order`` once ids
+    absent from ``row_ids`` (and repeats) are dropped, so a held-out or
+    unknown id never breaks the chain around it."""
+    present = [rid for rid in dict.fromkeys(order) if rid in row_ids]
+    return list(zip(present, present[1:]))
+
+
 def _predecessors(
     rows: list[EmitterRow],
     provenance: dict[tuple[str, str], str] | None = None,
+    order: Sequence[str] = (),
 ) -> dict[str, set[str]]:
     """Row id -> set of row ids that must land in a strictly earlier wave.
 
-    Combines two computed edge sources: declared ``depends_on`` edges, and
+    Combines three edge sources: declared ``depends_on`` edges, declared
+    ``order`` edges (the durable ``order_rows``: each consecutive pair of
+    ids present in ``rows`` lands earlier-before-later, labelled
+    ``declared: order_rows``), and
     read-after-write edges (a row's ``reads`` intersecting another row's
     declared ``writes``). Both are COMPUTED here, never hand-declared.
 
@@ -548,6 +562,14 @@ def _predecessors(
                     provenance[(row.id, chunk)] = (
                         f"declared: depends_on, gate_kind={gate_kind}"
                     )
+
+    for earlier_id, later_id in _order_pairs(order, row_ids):
+        preds[later_id].add(earlier_id)
+        declared[later_id].add(earlier_id)
+        if provenance is not None:
+            provenance.setdefault(
+                (later_id, earlier_id), "declared: order_rows"
+            )
 
     declared_closure = _declared_closure(declared)
 
@@ -961,7 +983,17 @@ def build_waves(
         _report_held_out(held)
     rows = [row for row in rows if row.id not in held]
 
-    preds = _predecessors(rows)
+    preds = _predecessors(rows, order=priority)
+    if priority:
+        try:
+            _detect_cycle(preds)
+        except WaveCycleError:
+            order_provenance: dict[tuple[str, str], str] = {}
+            _detect_cycle(
+                _predecessors(rows, order_provenance, order=priority),
+                order_provenance,
+            )
+            raise
     ordered_rows = _blocked_rows_last(rows, preds)
     if priority:
         ordered_rows = _prioritized(ordered_rows, preds, priority)
@@ -1031,7 +1063,9 @@ def cap_waves(waves: list[list[WaveRow]], cap: int) -> list[list[WaveRow]]:
     return [wave[i : i + size] for wave in waves for i in range(0, len(wave), size)]
 
 
-def dag_from_waves(waves: list[list[WaveRow]]) -> DagPlan:
+def dag_from_waves(
+    waves: list[list[WaveRow]], order: Sequence[str] = ()
+) -> DagPlan:
     """Waves (as ``build_waves`` returns them) -> the DAG the emitter schedules from.
 
     ``after(row)`` is the union of: ``_predecessors`` over the flattened row
@@ -1046,8 +1080,8 @@ def dag_from_waves(waves: list[list[WaveRow]]) -> DagPlan:
     """
     flat = [row for wave in waves for row in wave]
     order_index = {row.id: i for i, row in enumerate(flat)}
-    preds = _predecessors(flat)
-    wave_of = {row.id: wave_idx for wave_idx, wave in enumerate(waves) for row in wave}
+    preds = _predecessors(flat, order=order)
+    wave_of ={row.id: wave_idx for wave_idx, wave in enumerate(waves) for row in wave}
 
     nodes: list[DagNode] = []
     depth: dict[str, int] = {}

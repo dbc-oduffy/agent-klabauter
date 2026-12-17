@@ -255,6 +255,7 @@ PLUGIN_REFUSED = "refused"
 REGISTRY_FILE = Path("installed-plugins") / "registry.json"
 BACKUP_DIR = "coordinator-plugin-backup"
 KEEP_BACKUPS = 3
+BACKUP_MAX_BYTES = 20 * 1024 * 1024
 _MANIFESTS = (".grok-plugin/plugin.json", "plugin.json", ".claude-plugin/plugin.json")
 
 Runner = Callable[[Sequence[str], Mapping[str, str]], tuple[int, str]]
@@ -299,19 +300,45 @@ def _grok_dir(home: Optional[Path], env: Mapping[str, str], platform: Optional[s
 
 LOCAL_ONLY_FILES = frozenset({".claude/settings.local.json"})
 LEGACY_MARKETPLACE = "coordinator-claude"
+#: Claude-only parts of the plugin tree that Grok's installed copy never keeps: directories by name, files by relative path.
+RAW_TREE_DIRS = frozenset({"tests", ".trash", BACKUP_DIR})
+RAW_TREE_FILES = frozenset({"hooks/hooks.json"})
+
+
+def raw_leftovers(root: Path) -> list[str]:
+    """Relative paths under `root` that belong to the raw Claude plugin tree only (a `tests/` or backup directory, `hooks/hooks.json`)."""
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        base = Path(dirpath).relative_to(root)
+        for d in list(dirnames):
+            if d in RAW_TREE_DIRS:
+                found.append((base / d).as_posix())
+                dirnames.remove(d)
+        found.extend(rel for f in filenames if (rel := (base / f).as_posix()) in RAW_TREE_FILES)
+    return sorted(found)
+
+
+def _strip_raw(root: Path) -> None:
+    """Delete the raw-tree-only parts from an installed copy."""
+    for rel in raw_leftovers(root):
+        target = root / rel
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+        else:
+            target.unlink(missing_ok=True)
 
 
 def tree_digest(root: Path) -> Optional[str]:
-    """sha256 over every file's relative path and bytes under root (`.git` and LOCAL_ONLY_FILES skipped); None when root is no directory."""
+    """sha256 over every file's relative path and bytes under root (`.git`, LOCAL_ONLY_FILES and the raw-tree-only parts skipped); None when root is no directory."""
     root = Path(root)
     if not root.is_dir():
         return None
     digest = hashlib.sha256()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d != ".git")
+        dirnames[:] = sorted(d for d in dirnames if d != ".git" and d not in RAW_TREE_DIRS)
         for name in sorted(filenames):
             path = Path(dirpath) / name
-            if path.relative_to(root).as_posix() in LOCAL_ONLY_FILES:
+            if path.relative_to(root).as_posix() in LOCAL_ONLY_FILES | RAW_TREE_FILES:
                 continue
             try:
                 data = path.read_bytes()
@@ -377,8 +404,11 @@ def _fault(entry: dict, source: Path, want: str) -> Optional[str]:
     if _real(origin) != _real(source):
         gone = "" if Path(origin).is_dir() else " (that source is missing)"
         return f"registered from {origin}{gone}, not {source}"
-    if tree_digest(Path(str(entry.get("path")))) != want:
+    installed = Path(str(entry.get("path")))
+    if tree_digest(installed) != want:
         return "installed copy is missing or its bytes differ from the source"
+    if raw_leftovers(installed):
+        return "installed copy still carries the raw Claude plugin tree (tests or hooks/hooks.json)"
     return None
 
 
@@ -623,6 +653,9 @@ def reconcile_plugin(
             failure = f"grok plugin install exited {code}: {out.strip()[:200]}"
     missing: tuple[str, ...] = ()
     if failure is None:
+        for installed in (_read_registry(grok_dir) or {}).values():
+            if name in installed.get("plugins", {}) and isinstance(installed.get("path"), str):
+                _strip_raw(Path(installed["path"]))
         failure, missing = _verify(grok_dir, run, env, binary, name, source, want, before)
     if failure is not None:
         try:
@@ -666,10 +699,27 @@ def _verify(grok_dir: Path, run: Runner, env: Mapping[str, str], binary: str, na
     return fault, rules_undiscovered(view, grok_dir / "rules")
 
 
+def _tree_bytes(path: Path) -> int:
+    total = 0
+    for dirpath, _dirs, files in os.walk(path):
+        for f in files:
+            try:
+                total += os.lstat(os.path.join(dirpath, f)).st_size
+            except OSError:
+                pass
+    return total
+
+
 def _prune(root: Path, name: str) -> None:
+    """After a verified reconcile: drop every saved repo tree (metadata only is kept), keep the newest KEEP_BACKUPS, and hold the backup dir under BACKUP_MAX_BYTES."""
     saved = sorted(p for p in root.glob(f"{name}-*") if p.is_dir())
     for old in saved[:-KEEP_BACKUPS]:
         shutil.rmtree(old, ignore_errors=True)
+    kept = saved[-KEEP_BACKUPS:]
+    for keep in kept:
+        shutil.rmtree(keep / "repos", ignore_errors=True)
+    while len(kept) > 1 and _tree_bytes(root) > BACKUP_MAX_BYTES:
+        shutil.rmtree(kept.pop(0), ignore_errors=True)
 
 
 WRITE_SURFACE = WriteSurfaceDeclaration(
@@ -680,7 +730,7 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
             entries=(
                 WriteSurfaceEntry(kind="file-path", path="<home>/.grok/installed-plugins/registry.json", reason="reconcile_plugin: restored byte for byte when an install step fails"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.grok/config.toml", reason="reconcile_plugin: restored byte for byte when an install step fails; Grok itself edits only [plugins]"),
-                WriteSurfaceEntry(kind="file-path", path="<home>/.grok/coordinator-plugin-backup/<plugin>-<epoch>", reason="reconcile_plugin: saved registry, config and replaced repo dirs; the newest three are kept"),
+                WriteSurfaceEntry(kind="file-path", path="<home>/.grok/coordinator-plugin-backup/<plugin>-<epoch>", reason="reconcile_plugin: saved registry, config and replaced repo dirs; repo dirs are dropped once verified, the newest three registry/config pairs are kept"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.grok/trusted_folders.toml", reason="apply: (under $GROK_HOME when set) appends a trusted [folders.'<checkout>'] table per missing checkout"),
                 WriteSurfaceEntry(kind="file-path", path="<home>/.grok/trusted_folders.toml.lock", reason="apply: advisory lock held across the write; the file is removed after only when apply created it"),
             ),

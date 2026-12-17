@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import io
+import json
 import pathlib
 import sys
 import types
@@ -33,6 +34,26 @@ def _load_cli_module() -> ModuleType:
 
 def _names(n: int = _N) -> list[str]:
     return [f"gen/sub{i % 40}/file_{i:05d}.txt" for i in range(n)]
+
+
+def test_commit_receipt_caps_porcelain_without_losing_committed_paths(monkeypatch, capsys):
+    cli = _load_cli_module()
+    status = [f"?? {path}" for path in _names()]
+    results = iter([["committed.py"], status, ["committed.py"], status[:2]])
+    monkeypatch.setattr(cli, "_git_nul_records", lambda _: next(results))
+
+    cli._print_committed_state(".", "abcd")
+    output = capsys.readouterr().err
+    receipt = json.loads(output)
+    shown = receipt["porcelain_records"]
+    assert len(output) < cli._PORCELAIN_RECEIPT_BUDGET + 256
+    assert receipt["committed_paths"] == ["committed.py"]
+    assert shown == status[:len(shown)]
+    assert receipt["porcelain_records_omitted"] == len(status) - len(shown)
+
+    cli._print_committed_state(".", "abcd")
+    receipt = json.loads(capsys.readouterr().err)
+    assert receipt == {"committed_paths": ["committed.py"], "porcelain_records": status[:2]}
 
 
 def _write_list(tmp_path, lines: list[str]) -> str:

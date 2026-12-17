@@ -110,9 +110,13 @@ def _names(root: Path, args: list) -> frozenset:
     return frozenset(line for line in (res.stdout or "").split("\0" if "-z" in args else "\n") if line)
 
 
-def _dirty_paths(root: Path) -> frozenset:
-    """Repo-relative paths dirty in the shared tree (modified, staged or untracked)."""
-    res = _git(root, ["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+def _dirty_paths(root: Path, *, untracked_all: bool = True) -> frozenset:
+    """Repo-relative paths dirty in the shared tree (modified, staged or untracked).
+
+    `untracked_all=False` is the tick probe: git's default `normal` untracked scope (an untracked directory is
+    one trailing-slash entry) under `--no-optional-locks`, so it neither walks every untracked file nor rewrites the index."""
+    argv = ["status", "--porcelain=v1", "-z", "-uall"] if untracked_all else ["--no-optional-locks", "status", "--porcelain=v1", "-z"]
+    res = _git(root, argv)
     if res.timed_out or res.returncode != 0:
         return frozenset()
     entries = (res.stdout or "").split("\0")
@@ -190,7 +194,14 @@ def reconcile_in_checkout(checkout: Path, shared_root: Path) -> dict:
     }
 
 
-def diverged_remedy(root: Path, ref_path: str, upstream: str, run_id: Optional[str]) -> dict:
+def _covered(path: str, dirty: frozenset) -> bool:
+    """True when `path` is a dirty entry or lies under a trailing-slash untracked-directory entry."""
+    if path in dirty:
+        return True
+    return any(entry.endswith("/") and path.startswith(entry) for entry in dirty)
+
+
+def diverged_remedy(root: Path, ref_path: str, upstream: str, run_id: Optional[str], *, untracked_all: bool = True) -> dict:
     """The reconcile route for a land ref that is ahead of and behind `upstream`, filtered against the shared tree's dirty paths.
 
     `isolated-checkout` (offered when `run_id` names a run): rebase or merge the run's own commits onto
@@ -198,11 +209,14 @@ def diverged_remedy(root: Path, ref_path: str, upstream: str, run_id: Optional[s
     path and the run's requirement ledger stays. `shared-tree` (`git rebase`/`git merge` on the land ref) is
     offered only when no path either side changed is dirty in the shared tree. `collisions` is
     `{path: [owner run ids]}` for every dirty path the shared-tree route would touch; with no route
-    left, `routes` is empty and `collisions` names the paths and owners."""
-    touched = _names(root, ["diff", "-z", "--name-only", f"HEAD...{ref_path}"]) | _names(
-        root, ["diff", "-z", "--name-only", f"{ref_path}...HEAD"]
+    left, `routes` is empty and `collisions` names the paths and owners. `untracked_all=False` is the tick
+    probe (`_dirty_paths`); an untracked directory entry then covers every touched path beneath it."""
+    lock = [] if untracked_all else ["--no-optional-locks"]
+    touched = _names(root, [*lock, "diff", "-z", "--name-only", f"HEAD...{ref_path}"]) | _names(
+        root, [*lock, "diff", "-z", "--name-only", f"{ref_path}...HEAD"]
     )
-    colliding = sorted(touched & _dirty_paths(root))
+    dirty = _dirty_paths(root, untracked_all=untracked_all)
+    colliding = sorted(path for path in touched if _covered(path, dirty))
     owners: dict = {}
     for path in colliding:
         try:
@@ -232,7 +246,7 @@ def diverged_remedy(root: Path, ref_path: str, upstream: str, run_id: Optional[s
     return {"routes": routes, "collisions": owners, "next_action": action}
 
 
-def _self_merge(root: Path, branch: str, info, head: str) -> "tuple[Optional[Verdict], Optional[str]]":
+def _self_merge(root: Path, branch: str, info, head: str, *, untracked_all: bool = True) -> "tuple[Optional[Verdict], Optional[str]]":
     """Merge the upstream into a diverged land ref through `dispatch.commit_merge`; (None, error) when it must refuse,
     `error` naming the exception when the merge could not run (None for a plain refusal).
 
@@ -244,7 +258,7 @@ def _self_merge(root: Path, branch: str, info, head: str) -> "tuple[Optional[Ver
         from coordinator_core.ops.dispatch_emit import merge_commit
 
         _git(root, ["fetch", "--no-tags", info.remote_name], remote=True)
-        if diverged_remedy(root, info.ref_path, info.abbrev, None)["collisions"]:
+        if diverged_remedy(root, info.ref_path, info.abbrev, None, untracked_all=untracked_all)["collisions"]:
             return None, None
         reply = merge_commit.commit_merge(root, {
             "theirs_ref": info.ref_path,
@@ -261,7 +275,7 @@ def _self_merge(root: Path, branch: str, info, head: str) -> "tuple[Optional[Ver
     return None, None
 
 
-def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True, self_merge: bool = True) -> Verdict:
+def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True, self_merge: bool = True, untracked_all: bool = True) -> Verdict:
     """Compare HEAD's branch with its upstream: refuse when behind with unique commits, fast-forward
     when behind without (`mutate=False` reports `behind` instead: no fetch, no merge). A diverged ref that merges
     cleanly with no dirty path touched is merged (`merged`; `self_merge=False` keeps it `diverged`); any other
@@ -296,13 +310,13 @@ def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True, self
     if ahead:
         merge_error = None
         if mutate and self_merge:
-            merged, merge_error = _self_merge(root, branch, info, head)
+            merged, merge_error = _self_merge(root, branch, info, head, untracked_all=untracked_all)
             if merged is not None:
                 return merged
         remedy = {"routes": [], "collisions": {}, "next_action": f"reconcile with `git rebase {info.abbrev}` or `git merge {info.abbrev}`, then re-fire"}
         if run_id:
             try:
-                remedy = diverged_remedy(root, info.ref_path, info.abbrev, run_id)
+                remedy = diverged_remedy(root, info.ref_path, info.abbrev, run_id, untracked_all=untracked_all)
             except Exception:  # noqa: BLE001 -- the divergence refuses with the generic route
                 pass
         return Verdict(
@@ -317,3 +331,84 @@ def check(root: Path, run_id: Optional[str] = None, *, mutate: bool = True, self
         return _fast_forward(root, branch, info.abbrev, info.remote_name, info.ref_path, behind)
     except Exception:  # noqa: BLE001
         return Verdict(UNKNOWN, 0, behind, info.abbrev)
+
+
+_INDEX_PATHS: dict = {}
+_MEMO: dict = {}
+
+
+def _index_mtime_ns(root: Path) -> Optional[int]:
+    """The index file's mtime_ns; its path is resolved once per root by `git rev-parse --git-path index`. None when it cannot be read."""
+    import os
+
+    key = str(root)
+    path = _INDEX_PATHS.get(key)
+    if path is None:
+        res = _git(root, ["--no-optional-locks", "rev-parse", "--git-path", "index"])
+        out = (res.stdout or "").strip()
+        if res.timed_out or res.returncode != 0 or not out:
+            return None
+        path = out if os.path.isabs(out) else os.path.join(key, out)
+        _INDEX_PATHS[key] = path
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
+
+
+def state_key(root: Path) -> Optional[tuple]:
+    """`(HEAD sha, upstream sha, index mtime_ns)`: it changes when the land ref, its upstream or the shared tree's index moved.
+
+    An edit to an already-tracked file that is not staged leaves the index untouched, so the key does not move and a
+    memoised remedy's `collisions` can lag that edit until HEAD, the upstream or the index moves.
+
+    HEAD and the upstream sha are in-process ref reads; the index path costs one spawn per root, ever. None when
+    HEAD, the upstream or the index cannot be read (the caller recomputes)."""
+    try:
+        from coordinator_core.git.git_state import head_branch, head_sha
+        from coordinator_core.ops.ceremony import push
+
+        branch = head_branch(root)
+        if not branch or branch == "HEAD":
+            return None
+        info = push._resolve_upstream_local(root, branch)
+        if info is None:
+            return None
+        head = head_sha(root, fresh=True)
+        upstream = push._ref_sha_local(root, info.ref_path)
+        mtime = _index_mtime_ns(root)
+    except Exception:  # noqa: BLE001 -- an unreadable key means no memo
+        return None
+    if not head or not upstream or mtime is None:
+        return None
+    return (head, upstream, mtime)
+
+
+def remedy_for(root: Path, run_id: Optional[str] = None) -> Verdict:
+    """The tick-path verdict for `root`, memoised per `(root, run_id)` on `state_key`.
+
+    While the key is unchanged the stored `Verdict` (state, ahead, behind, upstream, refusal, remedy) is returned and
+    nothing is spawned; a key change runs one `check` (fetch and self-merge included, probes under `--no-optional-locks`
+    with git's default untracked scope) and re-stores under the key read AFTER it ran, since the probes and a merge
+    move the index and HEAD. `behind` (a failed fast-forward), `unknown` and the mutation outcomes are never stored."""
+    key = state_key(root)
+    memo_key = (str(root), run_id)
+    if key is not None:
+        hit = _MEMO.get(memo_key)
+        if hit is not None and hit[0] == key:
+            return hit[1]
+    verdict = check(root, run_id, untracked_all=False)
+    if verdict.state in (NONE, CURRENT, AHEAD, DIVERGED):
+        after = state_key(root)
+        if after is not None:
+            _MEMO[memo_key] = (after, verdict)
+            return verdict
+    _MEMO.pop(memo_key, None)
+    return verdict
+
+
+def check_cached(root: Path, run_id: Optional[str] = None) -> Verdict:
+    """`check` for a tick caller: the memo while `state_key` is unchanged, one full `check` when it moved (see `remedy_for`)."""
+    if _DEFERRED.get():
+        return Verdict(UNKNOWN)
+    return remedy_for(root, run_id)

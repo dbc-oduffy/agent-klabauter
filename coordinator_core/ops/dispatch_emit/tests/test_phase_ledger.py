@@ -164,3 +164,98 @@ def test_resume_phases_shape_reuses_valid_and_reruns_invalid() -> None:
     revised = pl.resume_phases(landed, None, ["plan"])
     assert revised["reuse"] == ["plan"] and "execute" in revised["rerun"]
     assert pl.RESUME_PHASES_FIELD == "resume_phases"
+
+
+def _writer_constants() -> dict:
+    from coordinator_core.ops.dispatch_emit import ask_compose, commit_stage_halt, failed_fire_halt, sizing_fire, staged_stall
+
+    return {
+        sizing_fire.COMMIT_HALT_KIND: "commit",
+        commit_stage_halt.HALT_COMMIT_STAGE: "commit",
+        ask_compose.HALT_STAGE_AGENT_REFUSED: "execute",
+        failed_fire_halt.HALT_STAGE_PENDING_UNRESOLVED: "execute",
+        staged_stall.HALT_STAGED_STALL: "execute",
+        ask_compose.TEST_INDETERMINATE_HALT: "test",
+        ask_compose.TEST_LEG_OVER_BUDGET_HALT: "test",
+        ask_compose.HALT_TESTS_NOT_RUN: "test",
+        ask_compose.HALT_TEST_RUNNER_UNDECLARED: "test",
+        ask_compose.HALT_TEST_RELAY_INVALID: "test",
+        ask_compose.HALT_TEST_RELAY_HOOK_DENIED: "test",
+        ask_compose.FOREIGN_DEPENDENCY_HALT: "test",
+        ask_compose.RUN_OWNED_COLLECTION_HALT: "test",
+        ask_compose.GUARD_REFUSED_HALT: "test",
+        ask_compose.CO_TENANT_WAIT_HALT: "test",
+        ask_compose.CO_TENANT_CYCLE_CAUSE: "test",
+        ask_compose.CO_TENANT_UNOWNED_CAUSE: "test",
+    }
+
+
+def test_post_approval_halt_kinds_equal_their_writers_constants() -> None:
+    for kind, phase in _writer_constants().items():
+        assert pl.HALT_PHASE[kind] == phase, kind
+    for kind, phase in {
+        "test_verdict_empty": "test",
+        "verify_reply_missing": "criterion",
+        "completion-gate": "commit",
+        "ledger-check": "criterion",
+        "all-landed": "criterion",
+        "unclaimed-rows": "criterion",
+    }.items():
+        assert pl.HALT_PHASE[kind] == phase, kind
+
+
+def test_past_plan_gate_is_true_for_every_post_approval_class() -> None:
+    kinds = [*_writer_constants(), "test_verdict_empty", "verify_reply_missing", "completion-gate",
+             pl.LEDGER_HALT_KIND, pl.ALL_LANDED_HALT_KIND, pl.UNCLAIMED_ROWS_HALT_KIND,
+             "footprint_gap", "criterion_not_met", "orphaned_staged", "review_blocked", "refusal_after_execute"]
+    for kind in kinds:
+        assert pl.past_plan_gate(kind) is True, kind
+
+
+def test_past_plan_gate_is_false_before_approval_and_for_unknown_kinds() -> None:
+    for kind in ("plan_gate", "plan_gate_ruling", "ruling", "rulings", "orphaned_planned",
+                 "premise_widened", "outside_footprint", "mystery", "refusal", "toString", "", None):
+        assert pl.past_plan_gate(kind) is False, kind
+
+
+def test_commit_and_ledger_check_narrow_the_rerun_to_their_phase_and_dependents() -> None:
+    assert pl.invalidated("commit") == {"commit"}
+    assert pl.invalidated("ledger-check") == {"criterion", "commit"}
+    landed = {"plan": {}, "plan_review": {}, "plan_gate_rulings": {}, "execute": {"x": 1}}
+    out = pl.resume_phases(landed, "commit")
+    assert {"plan", "plan_review", "execute"} <= set(out["reuse"]) and "commit" in out["rerun"]
+    assert pl.invalidated("mystery") == frozenset(pl.PHASES)
+
+
+def test_verdict_pin_stale_resumes_at_review_and_reuses_execute() -> None:
+    assert pl.HALT_PHASE[pl.VERDICT_PIN_STALE_HALT] == "review"
+    assert "execute" not in pl.invalidated(pl.VERDICT_PIN_STALE_HALT)
+    assert {"review", "test", "criterion", "commit"} <= pl.invalidated(pl.VERDICT_PIN_STALE_HALT)
+    out = pl.resume_phases({"plan": {}, "execute": {"chunks": ["C1"]}}, pl.VERDICT_PIN_STALE_HALT)
+    assert out["reuse"] == ["plan", "execute"] and "review" in out["rerun"]
+    assert pl.invalidated("commit") == {"commit"}  # a plain commit halt stays commit-only
+
+
+_PIN_REASON = "verdict-pin-stale: review verdict judged other bytes than the tree carries for 2 file(s); re-review only: "
+
+
+def test_verdict_pin_stale_paths_reads_the_refusal_reason() -> None:
+    marker = {"halted": "commit", "reason": _PIN_REASON + "a/x.py, b/y.py"}
+    assert pl.verdict_pin_stale_paths(marker) == ["a/x.py", "b/y.py"]
+
+
+def test_verdict_pin_stale_paths_prefers_the_structured_refusal() -> None:
+    marker = {"halted": "commit", "refused": "verdict-pin-stale", "refused_paths": [{"path": "z.py"}], "reason": "x"}
+    assert pl.verdict_pin_stale_paths(marker) == ["z.py"]
+
+
+def test_verdict_pin_stale_paths_is_none_for_any_other_commit_halt() -> None:
+    assert pl.verdict_pin_stale_paths({"halted": "commit", "reason": "commit refused: dirty tree"}) is None
+    assert pl.verdict_pin_stale_paths({"halted": "commit"}) is None
+    assert pl.verdict_pin_stale_paths(None) is None
+
+
+def test_verdict_pin_stale_paths_fails_closed_to_empty_when_unreadable() -> None:
+    assert pl.verdict_pin_stale_paths({"reason": _PIN_REASON + "a.py, b.py ..."}) == []  # truncated list
+    assert pl.verdict_pin_stale_paths({"reason": "verdict-pin-stale: no marker text"}) == []
+    assert pl.verdict_pin_stale_paths({"reason": _PIN_REASON + "a.py, , b.py"}) == []

@@ -459,9 +459,8 @@ def test_composed_output_is_wholly_accounted_for_by_the_three_declared_legs(
         marker = SIDECAR_PATH_MARKER_PREFIX + resolved_sidecar_path
         assert expected_sidecar_leg.endswith(marker)
         assert len(result) <= ADDITIONAL_CONTEXT_CHAR_CAP
-        companion_rel_path = _marker_rel_path(
-            result.replace("Read first: ", ""), BLOCKS_COMPANION_MARKER_PREFIX
-        )
+        assert "Read first" not in result
+        companion_rel_path = _marker_rel_path(result, BLOCKS_COMPANION_MARKER_PREFIX)
         assert result == "\n" + marker + "\n" + _compose_blocks_pointer_text(companion_rel_path)
         companion_text = (git_repo / companion_rel_path).read_text(encoding="utf-8")
         assert companion_text == "\n\n".join(
@@ -1251,9 +1250,10 @@ def test_real_staff_eng_payload_spills_blocks_to_companion_file(
 
         result_lines = result.splitlines()
         marker_line = next(
-            line for line in result_lines if line.startswith("Read first: " + BLOCKS_COMPANION_MARKER_PREFIX)
+            line for line in result_lines if line.startswith(BLOCKS_COMPANION_MARKER_PREFIX)
         )
-        companion_rel_path = marker_line[len("Read first: " + BLOCKS_COMPANION_MARKER_PREFIX):]
+        assert "Read first" not in result
+        companion_rel_path = marker_line[len(BLOCKS_COMPANION_MARKER_PREFIX):]
         companion_file = Path(CONTENT_ROOT) / companion_rel_path
         assert companion_file.is_file()
         companion_text = companion_file.read_text(encoding="utf-8")

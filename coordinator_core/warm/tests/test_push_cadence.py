@@ -49,6 +49,22 @@ def _make_context():
 def _author_profile(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(push_cadence, "machine_profile", lambda: "author")
 
+
+def _job(monkeypatch: pytest.MonkeyPatch, state=None, **fields) -> list:
+    """Stub the sweep's job seam: `read_push_job` returns a record in `state` bound to the repo's HEAD
+    (None when `state` is None) and `launch_push_job` records each launch. Returns the launch list."""
+    launches: list = []
+
+    def _read(root):
+        if state is None:
+            return None
+        return {"state": state, "sha": push_cadence.head_sha(root), "updated_at": 1.0, **fields}
+
+    monkeypatch.setattr(push_cadence, "read_push_job", _read)
+    monkeypatch.setattr(push_cadence, "launch_push_job", lambda root: launches.append(root) or "launching")
+    monkeypatch.setattr(push_cadence, "_consume_job", lambda root, job: launches.append(("consumed", job["state"])))
+    return launches
+
 def test_on_idle_tick_seeds_first_tick_then_waits_for_interval() -> None:
     fake_now = [0.0]
     calls = []
@@ -282,19 +298,7 @@ def test_release_only_removes_own_record(tmp_path: Path) -> None:
 
 def test_sweep_repos_touches_only_the_served_set(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     served = _repo(tmp_path, "served")
-    unserved_marker = []
-
-
-    class _Outcome:
-        failed = []
-        acted = []
-        unconfirmed = []
-
-    def _fake_push_outstanding(root, **kwargs):
-        unserved_marker.append(root)
-        return _Outcome()
-
-    monkeypatch.setattr(push_cadence, "push_outstanding", _fake_push_outstanding)
+    unserved_marker = _job(monkeypatch)
     _all_ahead(monkeypatch)
 
     push_cadence.sweep_repos([served])
@@ -316,12 +320,7 @@ def test_failed_push_feeds_the_failure_detector(tmp_path: Path, monkeypatch: pyt
     repo = _repo(tmp_path)
     monkeypatch.setattr(push_cadence, "head_branch", lambda root: "work/x/2026-08-30")
 
-    class _FailedOutcome:
-        failed = ["git push: non-fast-forward"]
-        unconfirmed = []
-        attempts = 3
-
-    monkeypatch.setattr(push_cadence, "push_outstanding", lambda root, **kw: _FailedOutcome())
+    _job(monkeypatch, "failed", last_stderr="git push: non-fast-forward", attempt=3)
 
     logged = []
     monkeypatch.setattr(
@@ -332,7 +331,7 @@ def test_failed_push_feeds_the_failure_detector(tmp_path: Path, monkeypatch: pyt
         ),
     )
 
-    push_cadence._sweep_one(repo)
+    assert push_cadence._sweep_one(repo) == "failed"
 
     assert len(logged) == 1
     repo_root, branch, route, err_class, attempts, first_err, unconfirmed = logged[0]
@@ -356,45 +355,30 @@ def test_sweep_feed_reports_the_outcomes_own_attempt_count(tmp_path: Path, monke
     )
 
     for reported in (1, 2, 3, None):
-
-        class _Unconfirmed:
-            failed = []
-            unconfirmed = ["git push: timed out"]
-            attempts = reported
-
-        monkeypatch.setattr(push_cadence, "push_outstanding", lambda root, o=_Unconfirmed, **kw: o())
+        _job(monkeypatch, "queued", last_stderr="git push: timed out", attempt=reported)
         push_cadence._sweep_one(repo)
 
     assert seen == [1, 2, 3, None]
 
 
-def test_sweep_one_passes_the_cadence_budget_not_the_interactive_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`_sweep_one` must hand `push_outstanding` the cadence's OWN, smaller
-    `CADENCE_PUSH_RETRY_BUDGET_SECS` -- never the interactive
-    `PUSH_RETRY_BUDGET_SECS` every other `push_outstanding` caller defaults
-    to. Pinned directly at the seam, not inferred from timing."""
-    from coordinator_core.ops.ceremony import push as push_mod
-
+def test_sweep_one_launches_the_detached_job_and_never_pushes_inline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sweep only reads and launches: the push (and its network budget) lives in the detached job."""
     repo = _repo(tmp_path)
-    calls = []
+    launches = _job(monkeypatch)
+    monkeypatch.setattr(
+        push_cadence, "push_outstanding", lambda *a, **kw: pytest.fail("the sweep pushed inline")
+    )
 
-    def _fake_push_outstanding(root, **kwargs):
-        calls.append(kwargs)
+    assert push_cadence._sweep_one(repo) == "in_flight"
 
-        class _Outcome:
-            failed = []
-            acted = []
-            unconfirmed = []
+    assert launches == [repo]
 
-        return _Outcome()
 
-    monkeypatch.setattr(push_cadence, "push_outstanding", _fake_push_outstanding)
-
-    push_cadence._sweep_one(repo)
-
-    assert len(calls) == 1
-    assert calls[0].get("budget_secs") == push_mod.CADENCE_PUSH_RETRY_BUDGET_SECS
-    assert calls[0].get("budget_secs") != push_mod.PUSH_RETRY_BUDGET_SECS
+def test_spawn_failure_is_a_failed_sweep(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo(tmp_path)
+    _job(monkeypatch)
+    monkeypatch.setattr(push_cadence, "launch_push_job", lambda root: "failed")
+    assert push_cadence._sweep_one(repo) == "failed"
 
 
 def test_a_push_longer_than_the_sweep_ceiling_still_starts_for_every_ahead_repo(
@@ -501,13 +485,7 @@ def test_cadence_push_retry_budget_secs_was_not_retired() -> None:
 def test_successful_push_does_not_feed_the_failure_detector(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _repo(tmp_path)
 
-    class _OkOutcome:
-        failed = []
-        acted = []
-        unconfirmed = []
-        attempts = None
-
-    monkeypatch.setattr(push_cadence, "push_outstanding", lambda root, **kw: _OkOutcome())
+    _job(monkeypatch, "pushed")
 
     logged = []
     monkeypatch.setattr(
@@ -516,7 +494,7 @@ def test_successful_push_does_not_feed_the_failure_detector(tmp_path: Path, monk
         lambda *a, **kw: logged.append(1),
     )
 
-    push_cadence._sweep_one(repo)
+    assert push_cadence._sweep_one(repo) == "pushed"
 
     assert logged == []
 
@@ -538,8 +516,7 @@ def test_sweep_is_silent_noop_on_fresh_branch_with_no_upstream(tmp_path: Path, m
     monkeypatch.setattr(push_cadence, "machine_profile", lambda: "author")
     monkeypatch.setattr(push_cadence, "head_branch", lambda root: "work/x/day")
     monkeypatch.setattr(push_cadence, "head_sha", lambda root: "a" * 40)
-    calls = []
-    monkeypatch.setattr(push_cadence, "push_outstanding", lambda root, **kw: calls.append(root))
+    calls = _job(monkeypatch)
     push_cadence._sweep_one(repo)
     assert calls == []
 
@@ -550,13 +527,7 @@ def test_sweep_still_pushes_branch_with_new_commits_and_no_upstream(tmp_path: Pa
     monkeypatch.setattr(push_cadence, "head_branch", lambda root: "work/x/day")
     monkeypatch.setattr(push_cadence, "head_sha", lambda root: "a" * 40)
 
-    class _Ok:
-        failed = False
-        unconfirmed = False
-        acted = []
-
-    calls = []
-    monkeypatch.setattr(push_cadence, "push_outstanding", lambda root, **kw: calls.append(root) or _Ok())
+    calls = _job(monkeypatch)
     push_cadence._sweep_one(repo)
     assert len(calls) == 1
 
@@ -564,8 +535,7 @@ def test_sweep_still_pushes_branch_with_new_commits_and_no_upstream(tmp_path: Pa
 def test_sweep_does_not_run_on_consumer_profile(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     repo = _fresh_branch_repo(tmp_path, remote_ref_sha="b" * 40)
     monkeypatch.setattr(push_cadence, "machine_profile", lambda: "consumer")
-    calls = []
-    monkeypatch.setattr(push_cadence, "push_outstanding", lambda root, **kw: calls.append(root))
+    calls = _job(monkeypatch)
     push_cadence._sweep_one(repo)
     assert calls == []
 
@@ -576,10 +546,11 @@ _LOCK_ERR = (
 )
 
 
-def _ref_lock_sweep(tmp_path, monkeypatch, *, reaped):
+def _ref_lock_attempt(tmp_path, monkeypatch, *, reaped):
+    """One detached-job attempt (`push_background._run_one_attempt`) against a ref-lock failure."""
+    from coordinator_core.warm import push_background
+
     repo = _repo(tmp_path)
-    monkeypatch.setattr(push_cadence, "head_branch", lambda root: "work/x/day")
-    monkeypatch.setattr(push_cadence, "log_failure", lambda *a, **kw: None)
 
     class _Fail:
         failed = [_LOCK_ERR]
@@ -600,29 +571,32 @@ def _ref_lock_sweep(tmp_path, monkeypatch, *, reaped):
         return _Fail() if len(pushes) == 1 or not reaped else _Ok()
 
     reap_calls = []
-    monkeypatch.setattr(push_cadence, "push_outstanding", _push)
+    import coordinator_core.ops.push_outstanding as po
     import coordinator_core.ops.reap_stale_locks as rsl
 
+    monkeypatch.setattr(po, "push_outstanding", _push)
     monkeypatch.setattr(
         rsl, "reap_ref_lock", lambda root, p: reap_calls.append(p) or reaped
     )
-    return push_cadence._sweep_one(repo), pushes, reap_calls
+    return push_background._run_one_attempt(repo, 16.0), pushes, reap_calls
 
 
 def test_ref_lock_failure_reaps_named_lock_and_retries_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    result, pushes, reap_calls = _ref_lock_sweep(tmp_path, monkeypatch, reaped=True)
-    assert result == "pushed"
+    outcome, pushes, reap_calls = _ref_lock_attempt(tmp_path, monkeypatch, reaped=True)
+    assert not outcome.failed
     assert len(pushes) == 2
     assert reap_calls == ["/r/.git/refs/remotes/origin/work/x/day.lock"]
 
 
 def test_ref_lock_failure_left_alone_when_reaper_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    result, pushes, _ = _ref_lock_sweep(tmp_path, monkeypatch, reaped=False)
-    assert result == "failed"
+    outcome, pushes, _ = _ref_lock_attempt(tmp_path, monkeypatch, reaped=False)
+    assert outcome.failed
     assert len(pushes) == 1
 
 
 def test_non_lock_failure_never_calls_the_reaper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.warm import push_background
+
     repo = _repo(tmp_path)
 
     class _Fail:
@@ -631,10 +605,93 @@ def test_non_lock_failure_never_calls_the_reaper(tmp_path: Path, monkeypatch: py
         attempts = 1
 
     pushes = []
-    monkeypatch.setattr(push_cadence, "push_outstanding", lambda r, **kw: pushes.append(1) or _Fail())
-    monkeypatch.setattr(push_cadence, "log_failure", lambda *a, **kw: None)
+    import coordinator_core.ops.push_outstanding as po
     import coordinator_core.ops.reap_stale_locks as rsl
 
+    monkeypatch.setattr(po, "push_outstanding", lambda r, **kw: pushes.append(1) or _Fail())
     monkeypatch.setattr(rsl, "reap_ref_lock", lambda *a: pytest.fail("reaper called"))
-    assert push_cadence._sweep_one(repo) == "failed"
+    assert push_background._run_one_attempt(repo, 16.0).failed
     assert len(pushes) == 1
+
+
+# --- the sweep's job-record mapping (read_push_job -> sweep result) ---------
+
+
+def test_queued_job_logs_sweep_queued_relaunches_and_is_not_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo(tmp_path)
+    monkeypatch.setattr(push_cadence, "head_branch", lambda root: "work/x/day")
+    launches = _job(monkeypatch, "queued", last_stderr="git push: timed out", attempt=3)
+    logged = []
+    monkeypatch.setattr(push_cadence, "log_failure", lambda *a, **kw: logged.append((a[3], a[5], kw.get("unconfirmed"))))
+
+    assert push_cadence._sweep_one(repo) == "queued"
+
+    assert logged == [("sweep-queued", "git push: timed out", True)]
+    assert launches == [repo]
+
+
+def test_running_job_with_live_pid_launches_no_second_child(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo(tmp_path)
+    launches = _job(monkeypatch, "running", pid=1, pid_start=1.0)
+    monkeypatch.setattr(push_cadence, "job_pid_alive", lambda job: True)
+    assert push_cadence._sweep_one(repo) == "in_flight"
+    assert launches == []
+
+
+def test_running_job_with_dead_pid_is_treated_as_queued(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo(tmp_path)
+    monkeypatch.setattr(push_cadence, "head_branch", lambda root: "work/x/day")
+    launches = _job(monkeypatch, "running", pid=1, pid_start=1.0, last_stderr="timed out")
+    monkeypatch.setattr(push_cadence, "job_pid_alive", lambda job: False)
+    monkeypatch.setattr(push_cadence, "log_failure", lambda *a, **kw: None)
+    assert push_cadence._sweep_one(repo) == "queued"
+    assert launches == [repo]
+
+
+def test_dead_pid_running_job_writes_unconfirmed_row_never_a_push_failed_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo(tmp_path)
+    monkeypatch.setattr(push_cadence, "head_branch", lambda root: "work/x/day")
+    _job(monkeypatch, "running", pid=1, pid_start=1.0, last_stderr="timed out")
+    monkeypatch.setattr(push_cadence, "job_pid_alive", lambda job: False)
+
+    assert push_cadence._sweep_one(repo) == "queued"
+
+    log = (repo / ".git" / "push-failures.log").read_text(encoding="utf-8")
+    assert "PUSH UNCONFIRMED" in log and "sweep-queued" in log
+    assert "PUSH FAILED" not in log
+
+
+def test_launching_job_inside_grace_is_in_flight(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import time
+
+    repo = _repo(tmp_path)
+    launches = _job(monkeypatch, "launching", launched_at=time.time())
+    assert push_cadence._sweep_one(repo) == "in_flight"
+    assert launches == []
+
+
+def test_pushed_record_for_an_older_sha_is_stale_and_launches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo(tmp_path)
+    launches: list = []
+    monkeypatch.setattr(push_cadence, "head_sha", lambda root: "b" * 40)
+    monkeypatch.setattr(push_cadence, "head_branch", lambda root: "work/x/day")
+    monkeypatch.setattr(push_cadence, "no_upstream_and_no_new_commits", lambda *a: False)
+    monkeypatch.setattr(
+        push_cadence, "read_push_job", lambda root: {"state": "pushed", "sha": "a" * 40, "updated_at": 1.0}
+    )
+    monkeypatch.setattr(push_cadence, "launch_push_job", lambda root: launches.append(root) or "launching")
+    assert push_cadence._sweep_one(repo) == "in_flight"
+    assert launches == [repo]
+
+
+def test_queued_streak_never_sends_push_failing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = _repo(tmp_path)
+    monkeypatch.setattr(push_cadence, "head_branch", lambda root: "work/x/day")
+    monkeypatch.setattr(push_cadence, "log_failure", lambda *a, **kw: None)
+    _job(monkeypatch, "queued", last_stderr="timed out", attempt=3)
+    alerts: list = []
+    monkeypatch.setattr(push_cadence, "_alert_persistent_failure", lambda root, streak: alerts.append(streak))
+    for _ in range(push_cadence.PERSISTENT_FAILURE_STREAK + 2):
+        push_cadence._note_sweep_result(repo, push_cadence._sweep_one(repo))
+    assert alerts == []
+    assert repo not in push_cadence._backoff

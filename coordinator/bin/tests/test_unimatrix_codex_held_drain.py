@@ -34,7 +34,7 @@ def home(tmp_path, monkeypatch):
     return h
 
 
-def _hold(home, msg_id, text, received, thread_id=SID, peer=None):
+def _hold(home, msg_id, text, received, thread_id=SID, peer="em-codex-1"):
     spool.append(home, spool.HeldRecord(msg_id, "claude.box", text, thread_id, peer, received))
 
 
@@ -59,7 +59,7 @@ def test_two_held_entries_drain_once_into_one_context_then_empty(home):
 
 def test_claims_by_peer_name_and_leaves_other_threads(home):
     _hold(home, "mine", "by peer", NOW - 2, thread_id=None, peer="em-codex-1")
-    _hold(home, "other", "elsewhere", NOW - 1, thread_id="another-thread")
+    _hold(home, "other", "elsewhere", NOW - 1, thread_id="another-thread", peer="em-codex-2")
     text, ids = drain_mod.drain({"session_id": SID})
     assert ids == ["mine"] and "by peer" in text
     assert (spool.spool_dir(home) / "other.json").exists()
@@ -119,6 +119,16 @@ def test_stale_row_is_never_drained(home):
     assert (spool.spool_dir(home) / "old.json").exists()
 
 
+def test_row_lacking_peer_is_never_claimed(home):
+    _hold(home, "nopeer", "pre-peer row", NOW - 5, peer=None)
+    assert drain_mod.drain({"session_id": SID}) == ("", [])
+    assert (spool.spool_dir(home) / "nopeer.json").exists()
+
+
+def test_inflight_bound_is_the_one_shared_constant():
+    assert spool.MAX_AGE_S == spool.INFLIGHT_AGE_BOUND_S == 900.0
+
+
 def _mcp_server():
     spec = importlib.util.spec_from_file_location("unimatrix_codex_hook_mcp_t", BIN / "unimatrix-codex-hook-mcp.py")
     module = importlib.util.module_from_spec(spec)
@@ -162,3 +172,15 @@ def test_bridge_falls_back_to_a_settings_home_drain_with_only_held_context(monke
     legacy.held_context = lambda payload: f"held for {payload['session_id']}"
     monkeypatch.setattr(bridge, "_HELD_DRAIN", [legacy])
     assert bridge.held_drain({"session_id": SID}) == f"held for {SID}"
+
+
+def test_status_reads_a_hook_drained_message_as_drained_not_unknown(home):
+    ms = importlib.util.module_from_spec(importlib.util.spec_from_file_location("ms_drain", BIN / "_unimatrix" / "message_status.py"))
+    sys.path.insert(0, str(BIN))
+    ms.__spec__.loader.exec_module(ms)
+    _hold(home, "m-status", "text", NOW - 5)
+    assert ms.lookup("m-status", settings_home=home)["state"] == "unknown"
+    drain_mod.drain({"session_id": SID})
+    result = ms.lookup("m-status", settings_home=home)
+    assert result["state"] == "queued" and result["route"] == "codex"
+    assert "drained by em-codex-1's PostToolUse hook" in ms.describe(result)

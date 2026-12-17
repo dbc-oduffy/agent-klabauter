@@ -199,7 +199,7 @@ def test_an_xs_ask_composes_the_minimal_script_with_no_size_agent(repo: Path, mo
     script = _compose(repo, ASK, monkeypatch)
     assert '"tshirt": "XS"' in script
     assert "label:'size'" not in script
-    assert script.count("agent(") == 1, "the XS lane's one executor is the only agent call site"
+    assert script.count("agent(") == 2, "the XS lane's agent sites are the worker and the one kept reviewer"
 
 
 def test_an_ambiguous_ask_carries_no_default_so_the_size_agent_runs(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:

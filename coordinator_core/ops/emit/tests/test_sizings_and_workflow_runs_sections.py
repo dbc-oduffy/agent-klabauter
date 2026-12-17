@@ -4,7 +4,10 @@ the pinned fields; stay under the 500ms process-time bar on the live corpus."""
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -347,6 +350,7 @@ def test_live_corpus_sections_stay_under_the_500ms_bar(pinned):
     if len(list((_REPO_ROOT / "state" / "sizings").glob("*.yaml"))) < 100:
         pytest.skip("live sizing corpus absent")
     ctx = _ctx(_REPO_ROOT)
+    ctx.observed_at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")  # the fixture clock would make every live-corpus run "recent"
     sizings.collect(ctx)  # populate the parse memo and per-worktree record cache
     workflow_runs.collect(ctx)  # populate the per-run memo the warm engine carries
     t = time.process_time()
@@ -471,3 +475,155 @@ def test_workflow_runs_ignores_a_snapshot_written_before_identity_projection(tmp
     workflow_runs._MEMO.clear()
     assert workflow_runs._load_snapshot(tmp_path) == {}
     assert _listed(tmp_path, monkeypatch)["r-child"]["worker_session_id"] == _WORKER
+
+
+def _age_roots(root: Path, seconds: float = 3600.0) -> None:
+    """Backdate the run-dir roots past the racy window so the root-mtime gate trusts them."""
+    past = time.time() - seconds
+    for rel in ("state/warp", "scratch/warp"):
+        d = root / rel
+        if d.is_dir():
+            os.utime(d, (past, past))
+
+
+def _count_scandirs(monkeypatch, root: Path) -> list[str]:
+    seen: list[str] = []
+    real = os.scandir
+
+    def spy(path="."):
+        if str(path).startswith(str(root / "state")) or str(path).startswith(str(root / "scratch")):
+            seen.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(workflow_runs.os, "scandir", spy)
+    return seen
+
+
+def test_workflow_runs_warm_call_with_unchanged_roots_skips_the_scandir(tmp_path, pinned, monkeypatch):
+    for i in range(5):
+        _run(tmp_path, f"r-old-{i}", _stage("landed", last="2026-01-01T00:00:00Z"))
+    _run(tmp_path, "r-live", _stage("staged", steps_planned=2))
+    _age_roots(tmp_path)
+    workflow_runs._MEMO.clear()
+    ctx = _ctx(tmp_path)
+    first, _ = workflow_runs.collect(ctx)
+    scans = _count_scandirs(monkeypatch, tmp_path)
+    again, _ = workflow_runs.collect(ctx)
+    assert again == first and [r["run_id"] for r in again] == ["r-live"]
+    assert scans == []
+
+
+def test_workflow_runs_young_root_mtime_is_not_trusted_as_a_gate(tmp_path, pinned, monkeypatch):
+    _run(tmp_path, "r-live", _stage("staged"))
+    workflow_runs._MEMO.clear()
+    ctx = _ctx(tmp_path)
+    workflow_runs.collect(ctx)
+    scans = _count_scandirs(monkeypatch, tmp_path)
+    workflow_runs.collect(ctx)
+    assert any(s.endswith("warp") for s in scans)  # root mtime inside the racy window: rescanned
+
+
+def test_workflow_runs_new_and_removed_dirs_are_reflected_through_the_gate(tmp_path, pinned):
+    _run(tmp_path, "r-a", _stage("staged"))
+    _age_roots(tmp_path)
+    workflow_runs._MEMO.clear()
+    ctx = _ctx(tmp_path)
+    assert [r["run_id"] for r in workflow_runs.collect(ctx)[0]] == ["r-a"]
+    _run(tmp_path, "r-b", _stage("staged"))
+    assert [r["run_id"] for r in workflow_runs.collect(ctx)[0]] == ["r-a", "r-b"]
+    _age_roots(tmp_path)
+    workflow_runs.collect(ctx)
+    shutil.rmtree(tmp_path / "state" / "warp" / "r-a")
+    assert [r["run_id"] for r in workflow_runs.collect(ctx)[0]] == ["r-b"]
+
+
+def test_workflow_runs_live_stage_change_is_reflected_with_roots_unchanged(tmp_path, pinned, monkeypatch):
+    _run(tmp_path, "r-live", _stage("staged", steps_planned=2))
+    _age_roots(tmp_path)
+    workflow_runs._MEMO.clear()
+    ctx = _ctx(tmp_path)
+    workflow_runs.collect(ctx)
+    scans = _count_scandirs(monkeypatch, tmp_path)
+    (tmp_path / "state" / "warp" / "r-live" / "run-stage.json").write_text(
+        json.dumps(_stage("staged", steps_planned=7)), encoding="utf-8")
+    rows, _ = workflow_runs.collect(ctx)
+    assert [r["steps_planned"] for r in rows] == [7]
+    assert scans == []
+
+
+def test_workflow_runs_dormant_run_revived_in_place_shows_within_the_slice_bound(tmp_path, pinned, monkeypatch):
+    monkeypatch.setattr(workflow_runs, "_DORMANT_SLICE", 4)
+    for i in range(10):
+        _run(tmp_path, f"r-old-{i:02d}", _stage("landed", last="2026-01-01T00:00:00Z"))
+    _age_roots(tmp_path)
+    workflow_runs._MEMO.clear()
+    ctx = _ctx(tmp_path)
+    assert workflow_runs.collect(ctx)[0] == []
+    (tmp_path / "state" / "warp" / "r-old-07" / "run-stage.json").write_text(
+        json.dumps(_stage("staged", steps_planned=3)), encoding="utf-8")
+    bound = -(-10 // 4)
+    seen_on = None
+    for call in range(1, bound + 1):
+        if [r["run_id"] for r in workflow_runs.collect(ctx)[0]] == ["r-old-07"]:
+            seen_on = call
+            break
+    assert seen_on is not None and seen_on <= bound
+    # Once revived it is live and sig-checked every call: a further change shows at once.
+    (tmp_path / "state" / "warp" / "r-old-07" / "run-stage.json").write_text(
+        json.dumps(_stage("staged", steps_planned=8)), encoding="utf-8")
+    assert [r["steps_planned"] for r in workflow_runs.collect(ctx)[0]] == [8]
+
+
+def test_workflow_runs_dormant_runs_are_not_stated_outside_the_slice(tmp_path, pinned, monkeypatch):
+    monkeypatch.setattr(workflow_runs, "_DORMANT_SLICE", 3)
+    for i in range(20):
+        _run(tmp_path, f"r-old-{i:02d}", _stage("landed", last="2026-01-01T00:00:00Z"))
+    _age_roots(tmp_path)
+    workflow_runs._MEMO.clear()
+    ctx = _ctx(tmp_path)
+    workflow_runs.collect(ctx)
+    stats: list[str] = []
+    real = workflow_runs._sig
+    monkeypatch.setattr(workflow_runs, "_sig", lambda p: (stats.append(p), real(p))[1])
+    workflow_runs.collect(ctx)
+    assert len([p for p in stats if p.endswith("run-stage.json")]) == 3
+
+
+def test_workflow_runs_cold_snapshot_with_unchanged_roots_resigs_a_live_run_replaced_in_place(tmp_path, pinned, monkeypatch):
+    (tmp_path / ".coordinator-local").mkdir()
+    for i in range(5):
+        _run(tmp_path, f"r-old-{i}", _stage("landed", last="2026-01-01T00:00:00Z"))
+    _run(tmp_path, "r-live", _stage("staged", steps_planned=2))
+    _age_roots(tmp_path)
+    workflow_runs._MEMO.clear()
+    ctx = _ctx(tmp_path)
+    workflow_runs.collect(ctx)
+    snap = json.loads((tmp_path / ".coordinator-local" / "workflow-runs-index.json").read_text(encoding="utf-8"))
+    assert snap["r"] is not None
+
+    atomic_write_bytes(
+        tmp_path / "state" / "warp" / "r-live" / "run-stage.json",
+        json.dumps(_stage("staged", steps_planned=9)).encode("utf-8"),
+    )
+    workflow_runs._MEMO.clear()  # engine restart
+    scans = _count_scandirs(monkeypatch, tmp_path)
+    rows, _ = workflow_runs.collect(ctx)
+    assert [(r["run_id"], r["steps_planned"]) for r in rows] == [("r-live", 9)]
+    assert scans == []  # roots unchanged: adopted from the snapshot, no per-dir scan
+
+    # Later a run.json change on that adopted entry still projects a complete row.
+    (tmp_path / "state" / "warp" / "r-live" / "run.json").write_text(json.dumps({"sizing_rel": "state/sizings/z.yaml"}), encoding="utf-8")
+    rows, _ = workflow_runs.collect(ctx)
+    assert rows[0]["sizing_rel"] == "state/sizings/z.yaml" and rows[0]["steps_planned"] == 9
+
+
+def test_workflow_runs_cold_snapshot_gate_refuses_when_a_root_moved(tmp_path, pinned, monkeypatch):
+    (tmp_path / ".coordinator-local").mkdir()
+    _run(tmp_path, "r-live", _stage("staged"))
+    _age_roots(tmp_path)
+    workflow_runs._MEMO.clear()
+    ctx = _ctx(tmp_path)
+    workflow_runs.collect(ctx)
+    _run(tmp_path, "r-new", _stage("staged"))  # moves the root mtime
+    workflow_runs._MEMO.clear()
+    assert [r["run_id"] for r in workflow_runs.collect(ctx)[0]] == ["r-live", "r-new"]

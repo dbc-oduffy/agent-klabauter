@@ -131,3 +131,17 @@ def test_live_corpus_handlers_stay_under_the_500ms_bar(pinned):
     assert sizing_out["records"]
     assert sizings_secs < _BAR_SECS
     assert runs_secs < _BAR_SECS
+
+
+def test_reply_caps_records_and_malformed_and_names_the_totals(tmp_path, monkeypatch):
+    limit = cockpit_sections_query.RECORDS_LIMIT
+    rows = [{"n": i} for i in range(limit + 7)]
+    bad = [{"path": f"p{i}", "reason": "r", "extra": 1} for i in range(limit + 3)]
+    monkeypatch.setattr(cockpit_sections_query.resolvers, "resolve_context", lambda root: None)
+    monkeypatch.setattr(cockpit_sections_query, "main_worktree_root", lambda root: root)
+    over = cockpit_sections_query._serve("x", lambda ctx: (rows, bad), tmp_path)
+    assert len(over["records"]) == limit and over["records_total"] == limit + 7
+    assert len(over["malformed"]) == limit and over["malformed_total"] == limit + 3
+    assert set(over["malformed"][0]) == {"path", "reason"}
+    at = cockpit_sections_query._serve("x", lambda ctx: (rows[:limit], bad[:limit]), tmp_path)
+    assert len(at["records"]) == limit and "records_total" not in at and "malformed_total" not in at

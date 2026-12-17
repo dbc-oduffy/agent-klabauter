@@ -19,7 +19,6 @@ from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_landing_integ
     _git,
     repo,
 )
-from coordinator_core.testing import baseline_export
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -63,7 +62,6 @@ def forbidden(monkeypatch):
             raise AssertionError(f"{name} called on the land_run op path")
         return raiser
 
-    monkeypatch.setattr(baseline_export, "clone_tree", spy("baseline_export.clone_tree"))
     monkeypatch.setattr(landing_export, "build_head_export", spy("landing_export.build_head_export"))
     monkeypatch.setattr(retest_targeted, "_run_pass", spy("retest_targeted._run_pass"))
     return calls

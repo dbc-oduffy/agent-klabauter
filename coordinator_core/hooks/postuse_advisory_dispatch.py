@@ -673,23 +673,12 @@ def _check_context_pressure_sync(
         # compact more than once and each PreCompact fire rewrites a fresh
         # sentinel that must be picked up again).
         #
-        # Read pre-compaction transcript size BEFORE deleting, so a delete
-        # failure can't strand us mid-read.
-        pre_size = 0
+        # The transcript is append-only JSONL: it never shrinks, so the sentinel
+        # alone is the evidence of a compaction.
         try:
             sentinel_mtime = os.path.getmtime(compaction_sentinel)
         except Exception:
             sentinel_mtime = None
-        try:
-            with open(compaction_sentinel, encoding="utf-8") as fh:
-                line = fh.readline().strip()
-                if line.isdigit():
-                    pre_size = int(line)
-        except Exception:
-            # pre_size stays 0, which the false-positive guard below treats
-            # as "no baseline to compare against" -- degrades to skipping
-            # the shrink check rather than blocking the compaction advisory.
-            pass
 
         try:
             os.unlink(compaction_sentinel)
@@ -697,25 +686,6 @@ def _check_context_pressure_sync(
             # Delete failed -- fail open toward "fires again next call" rather
             # than silently losing the advisory forever.
             pass
-
-        # False-positive guard: post_size must be < pre_size * 0.85 to count as real.
-        # Mirrors context-pressure-advisory.sh.
-        if pre_size > 0 and transcript_path and os.path.isfile(transcript_path):
-            try:
-                post_size = os.path.getsize(transcript_path)
-                threshold = pre_size * 85 // 100
-                if post_size >= threshold:
-                    # No meaningful shrink — consume silently (clean up the
-                    # state snapshot too) and exit.
-                    try:
-                        os.unlink(compaction_state)
-                    except Exception:
-                        pass
-                    return ""
-            except Exception:
-                # getsize() failed -- fall through and treat the guard as
-                # inconclusive rather than blocking the advisory.
-                pass
 
         # A snapshot older than this compaction's sentinel is left over from an
         # earlier compaction (the PreCompact snapshot write failed): never cite it.
@@ -2358,7 +2328,7 @@ def _em_turn_budget_sync(params: dict) -> str:
 _TOUCH_RECORDING_TOOLS = frozenset({"Write", "Edit", "MultiEdit", "NotebookEdit"})
 
 
-def _ask_spool_notice_sync(session_id: str, repo_root, cwd: str = "") -> str:
+def _ask_spool_notice_sync(session_id: str, repo_root, cwd: str = "", turn_id: str = "") -> str:
     from coordinator_core.ask_spool import notice
 
     # TRAP: this op is keyed scope "none", so dispatch always hands repo_root=None; the spool sits
@@ -2368,7 +2338,7 @@ def _ask_spool_notice_sync(session_id: str, repo_root, cwd: str = "") -> str:
         from coordinator_core.git.repo_root import show_toplevel
 
         repo_root = show_toplevel(cwd)
-    return notice.advisory_text(None if repo_root is None else str(repo_root), session_id)
+    return notice.advisory_text(None if repo_root is None else str(repo_root), session_id, turn_id)
 
 
 def _touched_path(params: dict) -> str:
@@ -2568,8 +2538,17 @@ async def _handler(params: dict, repo_root=None) -> dict:
     async def _idle() -> None:
         return None
 
+    # A subagent payload carries the parent EM's session_id and transcript_path: the legs that
+    # read or consume EM-session state (notice file, stall, watch arm, turn budget, grind
+    # bookkeeping, context pressure) run only for the EM's own payload (no agent_id).
+    em_own = not agent_id
+
     results = await asyncio.gather(
-        asyncio.to_thread(_check_context_pressure_sync, session_id, transcript_path),
+        (
+            asyncio.to_thread(_check_context_pressure_sync, session_id, transcript_path)
+            if em_own
+            else _idle()
+        ),
         asyncio.to_thread(_check_runtime_tripwire_sync, session_id, agent_id),
         (
             asyncio.to_thread(_check_first_agent_dispatch_sync, session_id, tool_name)
@@ -2577,7 +2556,11 @@ async def _handler(params: dict, repo_root=None) -> dict:
             else _idle()
         ),
         uh_coro,
-        asyncio.to_thread(_check_group_em_watch_arm_sync, session_id, transcript_path),
+        (
+            asyncio.to_thread(_check_group_em_watch_arm_sync, session_id, transcript_path)
+            if em_own
+            else _idle()
+        ),
         (
             asyncio.to_thread(
                 _capture_workflow_run_record_sync, session_id, transcript_path, tool_name
@@ -2607,10 +2590,10 @@ async def _handler(params: dict, repo_root=None) -> dict:
         hw_coro,
         (
             asyncio.to_thread(_check_workflow_stall_sync, session_id, transcript_path)
-            if transcript_path
+            if transcript_path and em_own
             else _idle()
         ),
-        asyncio.to_thread(_em_turn_budget_sync, params) if transcript_path else _idle(),
+        asyncio.to_thread(_em_turn_budget_sync, params) if transcript_path and em_own else _idle(),
         (
             asyncio.to_thread(
                 _record_run_write_print_sync, session_id, agent_id, touch_path, repo_root,
@@ -2621,7 +2604,7 @@ async def _handler(params: dict, repo_root=None) -> dict:
         ),
         (
             asyncio.to_thread(_run_grind_bookkeep_on_completion_sync, session_id, transcript_path)
-            if transcript_path
+            if transcript_path and em_own
             else _idle()
         ),
         return_exceptions=True,
@@ -2663,10 +2646,14 @@ async def _handler(params: dict, repo_root=None) -> dict:
         _text_or_breadcrumb("grind_bookkeep_on_completion", results[12])
 
     # One stat when no notice is pending, so it runs inline rather than on a thread.
-    try:
-        spool_text = _ask_spool_notice_sync(session_id, repo_root, field(params, "cwd"))
-    except Exception as exc:  # noqa: BLE001 -- advisory legs fail open
-        spool_text = _text_or_breadcrumb("ask_spool_notice", exc)
+    spool_text = ""
+    if em_own:
+        try:
+            spool_text = _ask_spool_notice_sync(
+                session_id, repo_root, field(params, "cwd"), field(params, "prompt_id")
+            )
+        except Exception as exc:  # noqa: BLE001 -- advisory legs fail open
+            spool_text = _text_or_breadcrumb("ask_spool_notice", exc)
 
     texts = [
         text

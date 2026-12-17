@@ -159,16 +159,29 @@ def _deny_log_path() -> Path:
     return settings_home() / "heavy-admission" / "would-deny.jsonl"
 
 
+MAX_DENY_LOG_BYTES = 1_000_000
+_DENY_LOG_LOCK_TIMEOUT = 0.05
+
+
 def _append_log(record: Dict[str, Any]) -> None:
-    """One JSON line per deny or advisory; append-only, spawn-free, never raises."""
+    """Append a JSON line and retain one rotated generation."""
     import json
+    from coordinator_core.locked_write import LockTimeout, held_lock
 
     try:
         path = _deny_log_path()
+        line = json.dumps(record, sort_keys=True) + "\n"
         path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "a", encoding="utf-8", newline="\n") as fh:
-            fh.write(json.dumps(record, sort_keys=True) + "\n")
-    except (OSError, TypeError, ValueError) as exc:
+        with held_lock(path, timeout=_DENY_LOG_LOCK_TIMEOUT, holder_label="heavy-admission-log"):
+            try:
+                size = path.stat().st_size
+            except FileNotFoundError:
+                size = 0
+            if size and size + len(line.encode("utf-8")) > MAX_DENY_LOG_BYTES:
+                path.replace(path.with_name(path.name + ".1"))
+            with open(path, "a", encoding="utf-8", newline="\n") as fh:
+                fh.write(line)
+    except (OSError, TypeError, ValueError, LockTimeout) as exc:
         print("%s: failed to write would-deny log: %s" % (GUARD_NAME, exc), file=sys.stderr)
 
 
@@ -635,6 +648,8 @@ def _cap_leg(
         snapshot_out.append(rows)
     caller = _caller_pid(payload)
     anchor = census_mod.resolve_anchor({"pid": caller}, primitives, snapshot=rows)
+    if anchor is None and not heavy:
+        return None, None, None, 0
     if anchor is None:
         return (
             _deny_text(

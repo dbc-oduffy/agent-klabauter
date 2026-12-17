@@ -892,7 +892,7 @@ def _touch_world(monkeypatch: pytest.MonkeyPatch, head: bytes, own: bytes):
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
     monkeypatch.setattr(cov, "_head_sources", lambda _r, rels: {r: head for r in rels})
-    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _r, _id, rels: {r: own for r in rels})
+    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _r, _id, rels, **_k: {r: own for r in rels})
 
 
 def test_touched_by_own_hunks_splits_a_changed_test_from_an_untouched_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -916,7 +916,9 @@ def test_touched_by_own_hunks_ignores_a_file_the_run_never_wrote(tmp_path: Path,
 
 
 def test_merge_foreign_delta_refuses_an_image_past_its_own_bound() -> None:
-    n = rr._FOREIGN_MERGE_LINE_CAP + 1
+    from coordinator_core.git.own_delta_merge import MAX_FOLD_LINES
+
+    n = MAX_FOLD_LINES + 1
     own = _numbered(n)
     assert rr._merge_foreign_delta(own, _numbered(n, {3: "x"}), _numbered(n, {9: "h"})) is None
 

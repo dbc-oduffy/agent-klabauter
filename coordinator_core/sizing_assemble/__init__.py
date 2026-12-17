@@ -3015,6 +3015,7 @@ def build_research_block(
     primary: Optional[str] = None,
     notebooklm_needs: Optional[list[str]] = None,
     notebooklm_vetted: bool = False,
+    question_requirements: Optional[list[str]] = None,
 ) -> tuple[Optional[dict[str, Any]], list[str]]:
     """The sizing-object `research:` block from the --research-* flag values, with
     one refusal string per bad value. `(None, [])` when no research flag was given.
@@ -3027,11 +3028,12 @@ def build_research_block(
     strings split on the first `=`; repeats of a (kind, url) pair are dropped."""
     questions = [q.strip() for q in questions or ()]
     question_targets = list(question_targets or ())
+    question_requirements = list(question_requirements or ())
     seeds = list(seeds or ())
     notebooklm_needs = list(notebooklm_needs or ())
     if not (
         value_class or appetite or sources or depth or targets or questions or destination
-        or question_mode or question_targets or seeds or primary or notebooklm_needs
+        or question_mode or question_targets or question_requirements or seeds or primary or notebooklm_needs
     ):
         return None, []
     from coordinator_core.ops import _research_contract as rc
@@ -3144,6 +3146,23 @@ def build_research_block(
             parsed_question_targets.append(entry)
     if question_targets and not questions:
         errors.append("--research-question-target needs --research-question")
+    by_question: dict[int, list[str]] = {}
+    req_flag = "--research-question-requirement"
+    for raw in question_requirements:
+        n_raw, sep, rid = raw.partition("=")
+        rid = rid.strip()
+        try:
+            n = int(n_raw.strip())
+        except ValueError:
+            n = 0
+        if not sep or not rid or n < 1:
+            errors.append(f"{req_flag} {raw!r}: expected <n>=<requirement id>, n a positive integer")
+        elif questions and n > len(questions):
+            errors.append(f"{req_flag} {raw!r}: question {n} exceeds the {len(questions)} --research-question values")
+        elif rid not in by_question.setdefault(n, []):
+            by_question[n].append(rid)
+    if question_requirements and not questions:
+        errors.append(f"{req_flag} needs --research-question")
     ordered_needs: list[str] = []
     for need in notebooklm_needs:
         if need not in NOTEBOOKLM_NEEDS:
@@ -3194,6 +3213,10 @@ def build_research_block(
         block["question_mode"] = question_mode
     if parsed_question_targets:
         block["question_targets"] = parsed_question_targets
+    if by_question:
+        block["question_requirements"] = [
+            {"question": n, "requirements": by_question[n]} for n in sorted(by_question)
+        ]
     return block, []
 
 
@@ -3289,6 +3312,14 @@ def amend_research(root: Path, sizing: str, given: dict[str, Any]) -> dict[str, 
                     for t in prior.get("question_targets") or []
                 ],
             ),
+            "question_requirements": given.get(
+                "question_requirements",
+                [
+                    f"{e['question']}={rid}"
+                    for e in prior.get("question_requirements") or []
+                    for rid in e.get("requirements") or []
+                ],
+            ),
         }
         if given.get("sources") and merged["seeds"]:
             from coordinator_core.ops import _research_contract as rc
@@ -3316,6 +3347,7 @@ def amend_research(root: Path, sizing: str, given: dict[str, Any]) -> dict[str, 
                 "notebooklm" in (prior.get("sources") or [])
                 or any(t.get("source") == "notebooklm" for t in prior.get("targets") or [])
             ),
+            list(merged["question_requirements"]),
         )
         if errors:
             raise MutateAbort("; ".join(errors))
@@ -3529,6 +3561,7 @@ def _usage(prog: str, stream=None) -> int:
         "    [--research-question <text> ...]\n"
         "    [--research-question-mode split|combine]\n"
         "    [--research-question-target <n>=<source>[:<ref>][@optional|@required] ... (source web|repo|local|unreal; ref for repo/local only)]\n"
+        "    [--research-question-requirement <n>=<requirement id> ... (the emitted question n answers that register row or revise note)]\n"
         "    [--research-destination repo|local-only]\n"
         "    [--design-route canvas|reviewer|none (records design_route; requires --write)]\n"
         "    [--initiatives '[{\"label\":..,\"rows\":[..]}]' (2+ with disjoint rows at XL sets the bundle detent)]\n"
@@ -3800,6 +3833,7 @@ def main(argv: list[str]) -> int:
     research_questions: list[str] = []
     research_question_mode = None
     research_question_targets: list[str] = []
+    research_question_requirements: list[str] = []
     research_destination = None
     design_route_flag = None
     acceptance_rows_json = None
@@ -4006,6 +4040,9 @@ def main(argv: list[str]) -> int:
         elif tok == "--research-question-target" and i + 1 < len(argv):
             research_question_targets.append(argv[i + 1])
             i += 2
+        elif tok == "--research-question-requirement" and i + 1 < len(argv):
+            research_question_requirements.append(argv[i + 1])
+            i += 2
         elif tok == "--research-destination" and i + 1 < len(argv):
             research_destination = argv[i + 1]
             i += 2
@@ -4069,6 +4106,13 @@ def main(argv: list[str]) -> int:
             ask_path = contained_path(ask_candidate, [ask_root])
             if ask_path is None:
                 raise ValueError("path is outside the repo root")
+            if ask_path.is_dir():
+                print(
+                    f"{prog}: --relayed-ask-file {relayed_ask_file!r} is a directory, not the relayed ask; "
+                    "pass the record's relayed-ask.md file (state/warp/<run>/relayed-ask.md)",
+                    file=sys.stderr,
+                )
+                return EXIT_USAGE
             relayed_ask_text = ask_path.read_text(encoding="utf-8")
         except (OSError, ValueError) as exc:
             print(f"{prog}: --relayed-ask-file unreadable: {exc}", file=sys.stderr)
@@ -4258,7 +4302,7 @@ def main(argv: list[str]) -> int:
         )
         other_lists = (
             research_sources, research_targets, research_seeds, research_notebooklm_needs,
-            research_questions, research_question_targets,
+            research_questions, research_question_targets, research_question_requirements,
         )
         if not route_arg or any(v is not None for v in other_modes) or any(other_lists) or clear_research_seeds:
             print(f"{prog}: --amend-route takes only --route", file=sys.stderr)
@@ -4280,6 +4324,7 @@ def main(argv: list[str]) -> int:
                 ("questions", research_questions), ("destination", research_destination),
                 ("question_mode", research_question_mode),
                 ("question_targets", research_question_targets),
+                ("question_requirements", research_question_requirements),
                 ("seeds", research_seeds), ("clear_seeds", clear_research_seeds),
                 ("primary", research_primary), ("notebooklm_need", research_notebooklm_needs),
             )
@@ -4306,7 +4351,8 @@ def main(argv: list[str]) -> int:
     research_block, research_errors = build_research_block(
         research_class, research_appetite, research_sources, research_depth, research_targets,
         research_questions, research_destination, research_question_mode, research_question_targets,
-        research_seeds, research_primary, research_notebooklm_needs,
+        research_seeds, research_primary, research_notebooklm_needs, False,
+        research_question_requirements,
     )
     if research_errors:
         for message in research_errors:

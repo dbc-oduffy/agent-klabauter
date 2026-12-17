@@ -13,7 +13,7 @@ from coordinator_core.session import record_homes
 
 CEILING_BYTES = 400
 _FACT_KEYS = ("reason", "detail", "error")
-_NEXT_BUDGET = 150
+_NEXT_BUDGET = 200
 _RECORD_BUDGET = 90
 _SENTENCE_END = re.compile(r"(?<=[.!?])\s")
 
@@ -70,6 +70,11 @@ def _refused(reply: dict) -> Optional[str]:
     for value in (reply.get("refused"), reply.get("halted"), halted_by.get("halted") if isinstance(halted_by, dict) else None):
         if (text := _str(value)) is not None:
             return text
+    fired = reply.get("fire")
+    if isinstance(fired, dict) and (text := _str(fired.get("refused"))) is not None:
+        return text
+    if _str(reply.get("fire_error")) is not None:
+        return "fire-error"
     return None
 
 
@@ -79,6 +84,10 @@ def _fact(reply: dict) -> str:
         for key in _FACT_KEYS:
             if (text := _str(source.get(key))) is not None:
                 return _first_line(text)
+    fired = reply.get("fire")
+    for text in (_str(reply.get("fire_error")), _str(fired.get("reason")) if isinstance(fired, dict) else None):
+        if text is not None:
+            return _first_line(text)
     return ""
 
 
@@ -108,8 +117,8 @@ def _record(reply: dict, record: Optional[str]) -> Optional[str]:
 def brief(reply: dict, record: str | None = None) -> dict | None:
     """`{refused, fact, next, record}` for a refusal or halt `reply`, else None.
 
-    A reply is a refusal when `refused`, `halted` or `halted_by.halted` is a non-empty string; a list-valued
-    `refused` (batch ops) is a result and yields None. The result serialises to at most `CEILING_BYTES`.
+    A reply is a refusal when `refused`, `halted`, `halted_by.halted` or `fire.refused` is a non-empty string, or
+    `fire_error` is non-empty; a list-valued `refused` (batch ops) is a result and yields None. The result serialises to at most `CEILING_BYTES`.
     """
     if not isinstance(reply, dict) or (refused := _refused(reply)) is None:
         return None

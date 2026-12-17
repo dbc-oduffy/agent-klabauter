@@ -139,8 +139,93 @@ def test_sizing_without_pipeline_run_keeps_halted_run_resolution(repo) -> None:
     assert reply == {"error": f"workflow.revise: no halted run for sizing {SIZING}"}
 
 
+_COVERAGE_ASK = (
+    "Ask\n\n## alpha\n\nAlpha?\n\n## Requirement coverage\n\n"
+    "- R1 | - | question 1 | alpha | finding: pending | gap: none\n"
+    "- R2 | - | question - | - | finding: pending | gap: no question\n\n"
+    "## Not researched\n\nnothing\n"
+)
+
+
+def _brief(repo, name="ask.md", text=_COVERAGE_ASK):
+    path = repo / DIR / RID / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_revision_after_dispatch_joins_the_coverage_section_as_no_question(repo) -> None:
+    _emit(repo, f"// {MARKER}\n")
+    ask = _brief(repo)
+    reply = _call(repo, note="also cover cell B")
+    new = f"{RID}:revision-1"
+    assert reply["unassigned_requirements"] == ["R2", new]
+    text = ask.read_text(encoding="utf-8")
+    row = f"- {new} | {new} | question - | - | finding: pending | gap: no question"
+    assert row in text
+    assert text.index("- R2 |") < text.index(row) < text.index("## Not researched")
+    assert "also cover cell B" in (repo / reply["revisions"]).read_text(encoding="utf-8")
+
+
+def test_second_revision_gets_its_own_row_and_the_reply_lists_both(repo) -> None:
+    _emit(repo, f"// {MARKER}\n")
+    ask = _brief(repo)
+    _call(repo, note="first")
+    reply = _call(repo, verbatim="second")
+    assert reply["unassigned_requirements"] == ["R2", f"{RID}:revision-1", f"{RID}:revision-2"]
+    assert ask.read_text(encoding="utf-8").count("gap: no question") == 3
+
+
+def test_revision_creates_the_coverage_section_when_the_brief_has_none(repo) -> None:
+    _emit(repo, f"// {MARKER}\n")
+    ask = _brief(repo, text="Ask\n\n## alpha\n\nAlpha?\n")
+    reply = _call(repo, note="x")
+    assert reply["unassigned_requirements"] == [f"{RID}:revision-1"]
+    assert "## Requirement coverage" in ask.read_text(encoding="utf-8")
+
+
+def test_a_sizing_brief_file_is_read_when_there_is_no_ask(repo) -> None:
+    _emit(repo, f"// {MARKER}\n")
+    brief = _brief(repo, name="brief.md", text="The brief is `state/s.yaml`; read it first.\n")
+    reply = _call(repo, note="x")
+    assert reply["unassigned_requirements"] == [f"{RID}:revision-1"]
+    assert "gap: no question" in brief.read_text(encoding="utf-8")
+
+
+def test_halted_run_records_the_gap_for_the_refire(repo) -> None:
+    _emit_for(repo, RID, SIZING, 1000)
+    ask = _brief(repo)
+    (repo / DIR / RID / "halted.md").write_text("halted", encoding="utf-8")
+    reply = _call(repo, note="after halt")
+    assert reply["pipeline_kept_for_refire"] is True
+    assert reply["unassigned_requirements"] == ["R2", f"{RID}:revision-1"]
+    assert f"{RID}:revision-1" in ask.read_text(encoding="utf-8")
+
+
+def test_a_run_with_no_brief_file_reports_no_unassigned_requirements(repo) -> None:
+    _emit(repo, f"// {MARKER}\n")
+    assert "unassigned_requirements" not in _call(repo, note="x")
+
+
+def test_a_refused_revision_leaves_the_brief_untouched(repo) -> None:
+    _emit(repo, "// old script\n")
+    ask = _brief(repo)
+    assert "predates revision delivery" in _call(repo, note="x")["error"]
+    assert ask.read_text(encoding="utf-8") == _COVERAGE_ASK
+
+
 def test_unemitted_pipeline_id_is_not_delivered(repo) -> None:
     reply = _call(repo, note="x")
     assert "not delivered" in reply["error"]
     assert "delivered" not in reply and "revisions" not in reply and "held" not in reply
     assert not (repo / DIR / RID).exists()
+
+
+def test_only_rows_of_the_coverage_section_are_reported_and_a_heading_in_a_note_keeps_ids_distinct(repo) -> None:
+    _emit(repo, f"// {MARKER}\n")
+    text = _COVERAGE_ASK.replace("## Not researched\n\nnothing\n", "## Not researched\n\n- stray bullet | gap: no question\n")
+    _brief(repo, text=text)
+    first = _call(repo, note="first\n\n## inner heading\n\nbody")
+    assert first["unassigned_requirements"] == ["R2", f"{RID}:revision-1"]
+    second = _call(repo, note="second")
+    assert second["unassigned_requirements"] == ["R2", f"{RID}:revision-1", f"{RID}:revision-2"]

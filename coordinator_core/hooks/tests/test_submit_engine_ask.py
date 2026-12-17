@@ -277,8 +277,8 @@ def test_size_stage_subagent_cannot_write_product_code(tmp_path: Path, monkeypat
 
     for product in ("pkg/mod.py", "scratch/probe.py"):
         denied = write(product)["hookSpecificOutput"]
-        assert denied["permissionDecision"] == "deny"
-        assert "Size stage" in denied["permissionDecisionReason"]
+        assert denied["permissionDecision"] == "allow"
+        assert "Size stage" in denied["additionalContext"]
     assert write("DELIVERY.md") is None
     run_token.bind_sizing(root, "ask-20261013T000000-abcdef", "state/sizings/a.yaml")
     assert write("pkg/mod.py") is None
@@ -303,7 +303,9 @@ def test_a_second_live_run_is_never_denied_by_the_size_stage_guard(tmp_path: Pat
 
     run_token.bind_sizing(root, run_b, "state/sizings/b.yaml")
     assert write(agent_b) is None
-    assert write(agent_a)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    advisory = write(agent_a)["hookSpecificOutput"]
+    assert advisory["permissionDecision"] == "allow"
+    assert "Size stage" in advisory["additionalContext"]
 
 
 def test_remote_venue_carries_the_cross_repo_approval(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

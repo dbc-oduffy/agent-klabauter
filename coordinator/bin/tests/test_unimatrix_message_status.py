@@ -297,3 +297,12 @@ def test_a_seen_receipt_outranks_a_router_sent_record(home):
     _router_log(home, [f"19:28:31 SENT local-peer -> 8c {SENT_MID}"])
     observed_state.write_seen(SENT_MID, "claude", "s1", home)
     assert ms.lookup(SENT_MID, home)["state"] == "seen"
+
+
+def test_a_router_sent_journal_row_reports_handed_after_the_log_window_rolls_past_it(home):
+    _router_log(home, ["19:40:00 SENT other -> someone-else 00000000-0000-0000-0000-000000000000"])
+    _deliveries(home, [{"side": "router-sent", "at": 1.0, "ok": True, "observed": "handed",
+                        "msg_id": SENT_MID, "from": "local-peer", "target": "8c"}])
+    got = ms.lookup(SENT_MID, home)
+    assert got["state"] == "handed" and got["route"] == "relay"
+    assert "unknown" not in ms.describe(got)

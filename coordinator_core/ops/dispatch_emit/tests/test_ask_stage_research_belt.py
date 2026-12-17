@@ -5,12 +5,15 @@ import json
 import pytest
 import yaml
 
-from coordinator_core.ops.dispatch_emit import ask_stage, ask_stage_receipt, research_belt_gate_op, research_belts, reply_sidecar
+from coordinator_core.ops.dispatch_emit import ask_stage, ask_stage_receipt, requirements_ledger, research_belt_gate_op, research_belts, reply_sidecar
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.tests._size_l_plan import build_size_l_plan, isolate_launch_dirs
 from coordinator_core.ops.dispatch_emit.tests.conftest import write_run_scripts
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage import PLAN, PLAN_REL, SIZING_REL
 from coordinator_core.ops.dispatch_emit.tests.test_research_belt_gate_op import _basis, _found
+
+
+_ADDON_DIR = "project-rag-ue-addon"  # the quoted whole token is what the publish transform leaves alone
 
 
 @pytest.fixture
@@ -26,7 +29,7 @@ def landed_stage(tmp_path, monkeypatch):
 
 
 def _stage_basis(root, run_id):
-    staged = record_dir(root, run_id) / "pre-planning" / "project-rag-ue-addon"
+    staged = record_dir(root, run_id) / "pre-planning" / _ADDON_DIR
     staged.mkdir(parents=True, exist_ok=True)
     (staged / "corpus-basis.md").write_text(_basis(), encoding="utf-8")
     return record_dir(root, run_id) / "corpus-basis.md"
@@ -40,7 +43,7 @@ def test_already_staged_reply_publishes_the_staged_corpus_basis(landed_stage):
     assert again == {"manifest_handle": first["manifest_handle"], ask_stage_receipt.ALREADY_STAGED_KEY: True}
     assert target.is_file()
     parsed = research_belt_gate_op._check_basis(target.read_bytes())
-    assert list(parsed["sections"]) == ["example-retrieval-repo-ue-addon/D1"]
+    assert list(parsed["sections"]) == [f"{_ADDON_DIR}/D1"]
 
 
 def test_already_staged_reply_keeps_an_existing_run_level_basis(landed_stage):
@@ -71,7 +74,7 @@ def test_fresh_stage_publishes_the_staged_corpus_basis_a7a59b_layout(tmp_path, m
     assert not target.exists()
     first = ask_stage._handler({"run_id": run_id, "plan_path": plan_rel}, repo_root=root)
     assert "manifest_handle" in first and ask_stage_receipt.ALREADY_STAGED_KEY not in first, first
-    assert list(research_belt_gate_op._check_basis(target.read_bytes())["sections"]) == ["example-retrieval-repo-ue-addon/D1"]
+    assert list(research_belt_gate_op._check_basis(target.read_bytes())["sections"]) == [f"{_ADDON_DIR}/D1"]
 
 
 @pytest.fixture
@@ -229,3 +232,62 @@ def test_plan_stage_honours_a_not_needed_mark_only_when_the_plan_does_not_name_t
         assert reply["research_belt"]["verdict"] == "ok", reply
         assert [n["id"] for n in reply["research_belt"]["not_needed"]] == ["tools/G1"]
         assert "manifest_handle" in reply, reply
+
+
+@pytest.mark.parametrize("field,value", [
+    ("resumed_from", "belt-parent"), ("adopted_from", ["belt-parent"]), ("supersedes", "belt-parent"),
+])
+def test_plan_stage_reissues_a_commission_its_lineage_parent_issued_and_never_answered(
+    tmp_path, stage_belt, field, value,
+):
+    declaration, policy = stage_belt
+    declaration.write_text(json.dumps({**policy, "output_contract": "json-and-basis"}), encoding="utf-8")
+    plan = tmp_path / PLAN_REL
+    plan.parent.mkdir(parents=True)
+    plan.write_text(PLAN, encoding="utf-8")
+    record = record_dir(tmp_path, "belt-stage")
+    output = record / "pre-planning" / "tools"
+    output.mkdir(parents=True)
+    (output / "research-found-material.json").write_text(
+        json.dumps(_found(agent="tools:checker", sizing=SIZING_REL)), encoding="utf-8",
+    )
+    (output / "corpus-basis.md").write_text(
+        _basis(decisions=(("D1", "low"),), commissions=(("G1", "D1"),)), encoding="utf-8",
+    )
+    answers = record / "pre-planning" / "research-leg"
+    answers.mkdir()
+    (tmp_path / SIZING_REL).write_text(yaml.safe_dump({
+        "schema": "sizing-object", "intent": "Fix the thing", "estimate": {"tshirt": "XS", "provisional": True},
+        "route": "dispatch", "detents": [], "fork": None, "xl_exit": None, "status": "sized",
+        "premise": {"provenance": "not-applicable", "evidence": "fixture"},
+        "exit_criterion": {"statement": "it works", "accepted": None}, "deliverable_id": "dlv-xs-abc123",
+    }), encoding="utf-8")
+    requirements_ledger.start(tmp_path, "belt-stage")
+    run_file = record / "run.json"
+    run_file.write_text(json.dumps({**json.loads(run_file.read_text(encoding="utf-8")), field: value}), encoding="utf-8")
+    parent_answers = record_dir(tmp_path, "belt-parent") / "pre-planning" / "research-leg"
+    parent_answers.mkdir(parents=True)
+    key = research_belt_gate_op._question_key({"plugin": "tools", "question": "q"})
+    (parent_answers / "issued.json").write_text(json.dumps({"tools/G1": key}), encoding="utf-8")
+    assert not (answers / "issued.json").exists()
+
+    params = {"run_id": "belt-stage", "plan_path": PLAN_REL, "commit_sizing_path": SIZING_REL}
+    reissued = ask_stage._handler(params, repo_root=tmp_path)
+    assert reissued["research_belt"]["verdict"] == "research_leg", reissued
+    assert reissued["research_belt"]["gap_ids"] == ["tools/G1"]
+    assert list(json.loads((answers / "issued.json").read_text(encoding="utf-8"))) == ["tools/G1"]
+    assert not (record / "manifest.json").exists()
+
+    halted = ask_stage._handler({**params, "research_belt_answers": True}, repo_root=tmp_path)
+    assert halted["research_belt"]["cause"] == "knowledge_gap", halted
+    assert halted["research_belt"]["next_action"], halted
+    assert "research_belt_answers=true" in halted["research_belt"]["next_action"]
+    assert not (record / "manifest.json").exists()
+
+    (answers / "tools__G1.json").write_text(json.dumps({
+        "schema": "research-answer", "commission_id": "tools/G1", "answer": "Use the current API",
+        "cites": ["https://example.com/current"],
+    }), encoding="utf-8")
+    done = ask_stage._handler({**params, "research_belt_answers": True}, repo_root=tmp_path)
+    assert "manifest_handle" in done, done
+    assert done["research_belt"]["answered_ids"] == ["tools/G1"], done

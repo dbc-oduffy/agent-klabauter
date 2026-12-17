@@ -295,6 +295,7 @@ from coordinator_core.ops.dispatch_emit import emit_failure as _emit_failure
 from coordinator_core.ops.dispatch_emit import route_preference as _route_pref
 from coordinator_core.ops.dispatch_emit import run_pins as _run_pins
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import slice_ask_source
+from coordinator_core.ops.dispatch_emit import ask_staged_prompts as _asp
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import PROMPTS_DIR, deliver_script
 from coordinator_core.ops.dispatch_emit.blob_pins import read_input_text
 from coordinator_core.ops.dispatch_emit.extant_work import normalized_ask_hash
@@ -1252,6 +1253,22 @@ def _gate_resume(root: Path, run_id: str, params: dict, sizing_rel: Optional[str
     resume_gate.gate_resume(root, run_id, _receipt_session_id(params) or None, params, sizing_rel)
 
 
+def _resume_halt_marker(root: Path, run_id: str, resumed_id: str, *, launched: bool) -> bool:
+    """Mark `resumed_id`'s halt resumed for the emit of `run_id`; False when it was left halted.
+
+    A same-ID launcher child (`launched`) never resumes its own run at emit: its launcher may never fire, so with
+    no live fire the marker stays `halted` and the resume request is stamped, and
+    `halted_run.supersede_if_resume_fire_live` flips it once a fire started after the stamp is live. A direct
+    emit, or a different `resumed_id` (a successor's predecessor), flips at once."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    rd = record_dir(root, resumed_id)
+    if launched and resumed_id == run_id and not halted_run.fire_live(root, run_id):
+        halted_run.stamp_resume_requested(rd)
+        return False
+    return halted_run.mark_resumed(rd)
+
+
 def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[object]:
     """Make the run ledger-bearing and, for a `--sizing` run, seed that sizing's
     requirement_register with its PM words and the ask now; a raw ask's sizing is minted in-run and
@@ -1270,14 +1287,11 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
         # Before the bind, which records HEAD write-once: a resumed halted run keeps its halted base.
         _seed_run_base(root, ask_ctx["run_id"], ask_ctx.get("inherited_base"))
         _bind_reserved_run(root, ask_ctx["run_id"], ask_ctx["reserved_parent"], ask_ctx.get("sizing_rel"))
+    launched = bool(ask_ctx.get("launcher_child"))
     if ask_ctx.get("rebound"):
-        from coordinator_core.ops.dispatch_emit.halted_run import mark_resumed
-
-        mark_resumed(record_dir(root, ask_ctx["run_id"]))
+        _resume_halt_marker(root, ask_ctx["run_id"], ask_ctx["run_id"], launched=launched)
     if ask_ctx.get("resumes_ask"):
-        from coordinator_core.ops.dispatch_emit.halted_run import mark_resumed
-
-        mark_resumed(record_dir(root, ask_ctx["resumes_ask"]))
+        _resume_halt_marker(root, ask_ctx["run_id"], ask_ctx["resumes_ask"], launched=launched)
     if ask_ctx.get("sizing_rel") and not ask_ctx.get("reserved_parent"):
         _seed_run_base(root, ask_ctx["run_id"], ask_ctx.get("inherited_base"))
         _record_run_base(root, ask_ctx["run_id"])
@@ -1285,7 +1299,7 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
     pm_raw_ask = ask_ctx.get("ask_source") == ASK_SOURCE_PM and not ask_ctx.get("sizing_rel")
     run_dir_ = ledger.start(
         root, ask_ctx["run_id"], all_of_pm_ask=all_of_pm_ask or pm_raw_ask, resumed_from=ask_ctx.get("resumes_ask") or ask_ctx.get("resumed_from"),
-        chain_parent=ask_ctx.get("chain_parent") or None,
+        chain_parent=ask_ctx.get("chain_parent") or None, em_family=ask_ctx.get("em_family"),
     )
     if ask_ctx.get("stop_after") and not (run_dir_ / STOP_AFTER_FILE).is_file():
         write_stop_after_marker(run_dir_, ask_ctx["stop_after"], "dispatch.emit")
@@ -1309,6 +1323,25 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
                 return None
             raise
     return None
+
+
+def _recorded_em_family(root: Path, chain_parent: Optional[str], run_id: str) -> Optional[str]:
+    """The family the minted run records as `em_family`, bound for this emit's composition.
+
+    The chain parent's record, else this run's own, else the family this process's authenticated EM session
+    resolves; a recorded family wins over host markers. Never read from a request parameter."""
+    from coordinator_core.ops.dispatch_emit import em_family as _em_family, requirements_ledger as ledger
+
+    family = ledger.recorded_em_family(root, chain_parent) or ledger.recorded_em_family(root, run_id)
+    if family is None:
+        try:
+            family = _em_family.em_family(root)
+        except Exception:  # an unresolvable session records nothing; the host fallback stands
+            family = None
+    stack = _EMIT_LIVENESS.get()
+    if family is not None and stack is not None:
+        stack.enter_context(_em_family.bind_recorded_family(family))
+    return family
 
 
 def _chain_parent_param(root: Path, params: dict) -> Optional[str]:
@@ -1394,6 +1427,16 @@ def _unstamped_stem(sizing_rel: str) -> str:
 #: failure (which rolls the first mint back) hands it back as `preminted_run_id` and the reported id survives.
 FRESH_RUN_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_fresh_run_id", default=None)
 PRE_GATE_ASK_RUN_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_pre_gate_ask_run_id", default=None)
+
+
+def fresh_run_stamp() -> str:
+    """`<%Y%m%dT%H%M%S>-<hex6>`, the tail of every run id this emit path mints."""
+    return f"{datetime.now().strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:6]}"
+
+
+def mint_warp_run_id(sizing_rel: str) -> str:
+    """A fresh `warp-<unstamped sizing stem>-<stamp>` id of `sizing_rel`, the shape `_preminted_run_id` accepts."""
+    return f"warp-{_unstamped_stem(sizing_rel)}-{fresh_run_stamp()}"
 
 
 def _preminted_run_id(value: Any, sizing_rel: Optional[str]) -> str:
@@ -2032,6 +2075,60 @@ def _cadence_rerun_emit(root: Path, segments: list, params: dict) -> Optional[di
     }
 
 
+def _requirement_coverage(
+    root: Path,
+    sizing_rel: str,
+    sizing: dict,
+    research: dict,
+    raw_questions: list,
+    questions: list,
+    overridden: bool,
+) -> str:
+    """The `## Requirement coverage` block for a sizing's research brief; "" when it records no requirement.
+
+    Rows are the sizing's register plus the live revise notes of its run. Each maps to an emitted
+    question only through `research.question_requirements`. Raises PipelineEmitRefused naming every
+    row no question owns, and when `lists.questions` (`overridden`) replaces the questions that
+    mapping indexes."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+
+    run_params, no_run = _ledger._run_of_sizing({"sizing": sizing_rel}, root)
+    notes = [] if no_run else _ledger.carried_notes(root, run_params["run_id"])
+    rows = rmap.recorded_requirements(sizing, notes)
+    if not rows:
+        return ""
+    declared = research.get("question_requirements") or []
+    if overridden and declared:
+        raise PipelineEmitRefused([
+            f"lists.questions ({len(raw_questions)} given) replaces the sizing's own questions, but "
+            f"research.question_requirements of {sizing_rel} indexes the sizing's questions, not the given list; "
+            "drop lists.questions, or amend the sizing's questions and mapping together"
+        ])
+    try:
+        mapping = rmap.map_requirements(rows, raw_questions, declared)
+    except ValueError as exc:
+        raise PipelineEmitRefused([f"{sizing_rel}: {exc}"]) from exc
+    kept = {q["text"] for q in questions if isinstance(q, dict)}
+    for rid, entry in mapping.items():
+        n = entry.get("question")
+        if n is None:
+            continue
+        raw = raw_questions[n - 1]
+        if (raw.get("text") if isinstance(raw, dict) else raw) not in kept:
+            mapping[rid] = {"question": None, "owner": None}
+    missing = set(rmap.unassigned(mapping))
+    if missing:
+        listed = "".join(f"\n  - {r['id']}: {r['text']}" for r in rows if r["id"] in missing)
+        raise PipelineEmitRefused([
+            f"{len(missing)} recorded requirement(s) of {sizing_rel} map to no emitted research question; the run "
+            f"would spend with them unresearched:{listed}\n"
+            f"fix: sizing-assemble --amend-research {sizing_rel} --research-question-requirement <question number>=<id>, "
+            "or add a question for it with workflow.revise"
+        ])
+    return rmap.coverage_block(rows, mapping)
+
+
 def _research_route_setup(
     params: dict,
     repo_root: Optional[Path],
@@ -2135,6 +2232,12 @@ def _research_route_setup(
     skipped_targets: list = []
     questions = research_emit.normalize_scout_questions(root, questions, allowlist, skipped_targets)
     shape = _shape_or_refuse(research)
+    coverage = ""
+    if from_sizing:
+        coverage = _requirement_coverage(
+            root, sizing_rel, loaded_sizing, research, _sizing_scout_questions(research) if lists.get("questions") else raw_scout_questions,
+            questions, bool(lists.get("questions")),
+        )
     digest_parts = {
         "brief": brief_rel or str(ask), "research": research, "lists": lists,
         "flags": params.get("flags") or {}, "context": [str(c) for c in params.get("context") or ()],
@@ -2168,18 +2271,22 @@ def _research_route_setup(
             **research,
             "targets": [*(research.get("targets") or ()), {"source": research_emit.REPO_PIPELINE, "ref": str(root)}],
         }
-    if not from_sizing or (questions and not lists.get("questions")):
+    ask_written = not from_sizing or bool(questions and not lists.get("questions"))
+    if ask_written:
         ask_text = str(ask or "")
         if (raw_questions or from_sizing) and not ask_text.strip():
             ask_text = questions[0]["text"]
         brief_rel = research_emit.write_ask(
             root, scratch_rel, ask_text, questions, mode, allowlist, research, intent=sizing_intent,
             not_researched=research_emit.not_researched_block(skipped_targets, raw_scout_questions),
+            coverage=coverage,
         )
     members_brief = research_emit.bind_context(
         root, scratch_rel, brief_rel, [str(c) for c in params.get("context") or ()]
     )
-    members_brief = research_emit.bind_output_paths(root, scratch_rel, members_brief)
+    if not ask_written:
+        members_brief = research_emit.bind_coverage(root, scratch_rel, members_brief, coverage)
+    members_brief = research_emit.bind_output_paths(root, scratch_rel, members_brief, coverage=bool(coverage))
     nb_all_existing = False
     if "notebooklm" in shape["pipelines"]:
         nb_roster, nb_existing = research_emit.notebook_slot_map(
@@ -3116,13 +3223,26 @@ def _dispatch_emit(
         if refusal := engine_fire_refusal("dispatch.emit", caller_env, params):
             return {"error": refusal}
         if workflow_agent_emit_exempt("dispatch.emit", caller_env, params):
-            from coordinator_core.ops.workflow_fire.authority import own_run_chain_emit_delegation
+            from coordinator_core.ops.workflow_fire.authority import resolve_own_run_chain_emit
 
             chain_parent = params.get("chain_parent") if isinstance(params, dict) else None
-            own_run, own_run_reason = own_run_chain_emit_delegation(chain_parent, repo_root, caller_env)
-            if not own_run:
+            proof_root = _caller_root(params, repo_root) if isinstance(params, dict) else repo_root
+            own_run, own_run_reason, derived_run, _derived_root = resolve_own_run_chain_emit(
+                chain_parent, proof_root, caller_env)
+            launcher_child_own = False
+            if not own_run and isinstance(params, dict) and not chain_parent and params.get("launcher_child") is True:
+                from coordinator_core.ops.workflow_fire.authority import resolve_own_launcher_child_emit
+
+                launcher_child_own, launcher_reason = resolve_own_launcher_child_emit(
+                    params.get("reserved_run_id") or params.get("resume_run_id"), proof_root, caller_env)
+                own_run_reason = f"{own_run_reason}; {launcher_reason}"
+            if not own_run and not launcher_child_own:
                 marker = "workflow-agent emit outside its own run"
                 return {"error": f"{engine_fire_refused_message('dispatch.emit', marker)} [own-run delegation: {own_run_reason}]"}
+            if isinstance(params, dict) and not params.get("chain_parent") and derived_run and not launcher_child_own:
+                params = {**params, "chain_parent": derived_run}
+            if isinstance(params, dict) and not params.get("session_id"):
+                params = {**params, "session_id": caller_env["COORDINATOR_PARENT_SESSION_ID"]}
     carry_id = None
     if isinstance(params, dict) and ("_bind_chain_carry" in params or "_chain_carry" in params):
         params = dict(params)
@@ -3394,6 +3514,36 @@ def _emit_liveness_root(params: dict, repo_root: Optional[Path]) -> Optional[Pat
     except (ValueError, OSError):
         return None
     return Path(root) if root and isinstance(root, (str, Path)) else None
+
+
+def _native_xs_preassembly(ask_ctx: dict, params: dict) -> Optional[Any]:
+    """The `NativeXsPreassembly` of a native raw XS ask, or None when the full script composes.
+
+    Only a raw, non-headless ask that no EM steer, resume, plan-only stop, launcher child or chain hop moved off
+    the XS lane is settled here; any other ask (a headless fire keeps its engineOp legs) returns None.
+    """
+    if (
+        ask_ctx["sizing_rel"] is not None or not ask_ctx["prompt"] or params.get("headless_runner") is True
+        or params.get("launcher_child") is True or params.get("review_only") is True or params.get("objective")
+        or ask_ctx.get("stop_after") or ask_ctx.get("chain_parent") or ask_ctx.get("reserved_parent")
+        or ask_ctx.get("rebound") or ask_ctx.get("resumes_ask") or ask_ctx.get("resumed_from")
+        or ask_ctx["route_preference"].route_preference is not None
+        or (ask_ctx.get("em_size") is not None and str(ask_ctx["em_size"]).strip().upper() not in ("", "XS"))
+    ):
+        return None
+    from coordinator_core.ops.dispatch_emit.ask_compose import preassemble_native_xs
+
+    baton = ask_ctx.get("baton")
+    root = Path(ask_ctx["root"])
+    relayed_file = (
+        (record_dir(root, ask_ctx["run_id"]) / RELAYED_ASK_FILE).as_posix()
+        if ask_ctx["ask_source"] == ASK_SOURCE_RELAYED else None
+    )
+    return preassemble_native_xs(
+        root.as_posix(), ask_ctx["prompt"], ask_ctx["run_id"], relayed_ask_file=relayed_file,
+        deliverable_id=str(baton["deliverable_id"]) if baton and baton.get("deliverable_id") else "",
+        em_size=ask_ctx.get("em_size"), family=ask_ctx.get("family"),
+    )
 
 
 def _hold_emit_liveness(root: Path, run_id: str) -> None:
@@ -3752,6 +3902,8 @@ def _dispatch_emit_body(
             if needs_size_stage(intake_doc):
                 # Sized in-run: the gate and plan-blitz args are the run's, as for a raw ask.
                 ask_sizing = {"writes": list(params.get("writes") or []), "batons": []}
+                if ask_sizing["writes"]:
+                    ask_sizing["writes"] = _merge_scoped_writes(ask_root, ask_sizing["writes"])
                 route_pref = _route_pref.from_em_analysis(intake_doc)
                 if slice_ask_source(intake_doc) == ASK_SOURCE_RELAYED:
                     ask_source = ASK_SOURCE_RELAYED
@@ -3807,7 +3959,7 @@ def _dispatch_emit_body(
         # reservation, and never rebinds to an `ask-` run, whose script the hop's caller refuses to start.
         chain_hop = params.get("chain_parent") is not None
         reserved_param = None if chain_hop else params.get("reserved_run_id")
-        run_stamp = f"{datetime.now().strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:6]}"
+        run_stamp = fresh_run_stamp()
         run_id = f"warp-{_unstamped_stem(sizing_rel)}-{run_stamp}" if sizing_rel else f"ask-{run_stamp}"
         if not chain_hop and params.get("preminted_run_id") is not None:
             run_id = _preminted_run_id(params["preminted_run_id"], sizing_rel)
@@ -3822,6 +3974,8 @@ def _dispatch_emit_body(
         from coordinator_core.ops.dispatch_emit.ask_gate import token_spent as _token_spent
 
         chain_parent = _chain_parent_param(ask_root, params)
+        fresh_mint = bool(sizing_rel) and params.get("fresh") is True
+        recorded_family = _recorded_em_family(ask_root, chain_parent, run_id)
         retired_reserved = (
             reserved_param
             if reserved_param is not None and isinstance(reserved_param, str)
@@ -3838,7 +3992,7 @@ def _dispatch_emit_body(
             run_id, reserved_parent = _reserved_run(ask_root, reserved_param, sizing_doc, sizing_rel)
             from coordinator_core.ops.dispatch_emit.halted_run import halted_run_to_resume, notes_predecessor
 
-            predecessor = halted_run_to_resume(
+            predecessor = None if fresh_mint else halted_run_to_resume(
                 ask_root, sizing_rel, caller_session=_receipt_session_id(params) or None
             )
             closed_predecessor = None
@@ -3846,10 +4000,12 @@ def _dispatch_emit_body(
                 closed_predecessor, predecessor = predecessor, None
             resumed_from = predecessor if predecessor != run_id else None
             resumed_real = resumed_from
-            if resumed_from is None:
+            if resumed_from is None and not fresh_mint:
                 resumed_from = (
                     None if closed_predecessor == chain_parent else closed_predecessor
                 ) or notes_predecessor(ask_root, sizing_rel, exclude=run_id)
+        elif sizing_rel and fresh_mint:
+            pass  # `fresh` on a sizing submit mints past every halted run: no pick, no lineage, record untouched
         elif sizing_rel:
             from coordinator_core.ops.dispatch_emit.halted_run import (
                 halted_ask_run_for, halted_run_base, halted_run_for, notes_predecessor, preferred_halted_run,
@@ -3956,6 +4112,7 @@ def _dispatch_emit_body(
             "chain_parent": chain_parent,
             "root": ask_root, "prompt": prompt, "sizing_rel": sizing_rel, "run_id": run_id,
             "reserved_parent": reserved_parent, "rebound": rebound, "output_redirect": output_redirect,
+            "launcher_child": params.get("launcher_child") is True,
             "inherited_base": inherited_base, "resumes_ask": resumes_ask,
             "resumed_from": resumed_from,
             "ask_source": ask_source, "pm_verification": pm_verdict,
@@ -3964,6 +4121,7 @@ def _dispatch_emit_body(
             "route_preference": route_pref,
             "em_size": em_size,
             "family": family,
+            "em_family": recorded_family,
             "required_reviewers": list(params.get("required_reviewers") or ()),
             "chatty": bool(params.get("chatty")),
         }
@@ -4486,20 +4644,28 @@ def _dispatch_emit_body(
             ask_ctx["carried_notes"] = _live_carried_notes(
                 Path(ask_ctx["root"]), ask_ctx["run_id"], ask_ctx.get("resumes_ask") or ask_ctx.get("resumed_from")
             )
+            native_xs = _native_xs_preassembly(ask_ctx, params)
+            if native_xs is not None:
+                ask_ctx["preassembled_sizing"] = native_xs.sizing_rel
             script = compose_ask_script(
                 staged_out=staged_prompts,
                 review_roster_fragment=review_roster_fragment,
                 review_stage_schemas=review_stage_schemas,
                 repo_root=Path(ask_ctx["root"]).as_posix(),
-                prompt=ask_ctx["prompt"],
-                sizing_rel=ask_ctx["sizing_rel"],
+                prompt=None if native_xs is not None else ask_ctx["prompt"],
+                sizing_rel=native_xs.sizing_rel if native_xs is not None else ask_ctx["sizing_rel"],
+                gate_reply=native_xs.gate_reply if native_xs is not None else None,
+                preassembled_xs=native_xs is not None,
                 run_id=ask_ctx["run_id"],
                 session_id=emitting_session_id,
                 carried_notes=ask_ctx["carried_notes"],
                 prior_run_ids=tuple(filter(None, [ask_ctx.get("resumes_ask") or ask_ctx.get("resumed_from")])),
                 script_path=ask_script_path,
                 plan_blitz_args=ask_ctx.get("plan_blitz_args"),
-                writes=ask_ctx.get("writes", ()),
+                writes=(
+                    list(dict.fromkeys([*ask_ctx.get("writes", ()), *native_xs.writes]))
+                    if native_xs is not None else ask_ctx.get("writes", ())
+                ),
                 cross_repo_approved=bool(params.get("cross_repo_approved")),
                 agent_type_host=agent_type_host,
                 baton=ask_ctx.get("baton"),
@@ -4509,12 +4675,13 @@ def _dispatch_emit_body(
                 em_size=ask_ctx.get("em_size"),
                 family=ask_ctx.get("family"),
                 stop_after=ask_ctx.get("stop_after"),
-                in_run_commit=ask_run_token is not None,
+                in_run_commit=ask_run_token is not None and native_xs is None,
                 ask_source=ask_ctx["ask_source"],
                 route_preference=ask_ctx["route_preference"],
                 required_reviewers=ask_ctx["required_reviewers"],
                 launcher_child=params.get("launcher_child") is True,
                 chain_hop=bool(ask_ctx.get("chain_parent")),
+                xs_minimal=params.get("headless_runner") is True or native_xs is not None,
                 review_only=params.get("review_only") is True or bool(
                     ask_ctx["sizing_rel"]
                     and _pending_oracle_sizing_scope(Path(ask_ctx["root"]), ask_ctx["sizing_rel"]) == "review-only"
@@ -4530,10 +4697,9 @@ def _dispatch_emit_body(
                 ask_ctx["prompt"] or ask_ctx["relayed_slice_text"],
             )
             if staged_prompts:
-                staged_dir = record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]) / PROMPTS_DIR
-                staged_dir.mkdir(parents=True, exist_ok=True)
-                for staged_name, staged_text in staged_prompts.items():
-                    _write_staged_prompt(staged_dir / f"{staged_name}.md", staged_text.encode("utf-8"))
+                _asp.publish_bodies(
+                    record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]) / PROMPTS_DIR, staged_prompts, _write_staged_prompt
+                )
             if not ask_ctx["route_preference"].is_empty():
                 pref_file = record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]) / _route_pref.ROUTE_PREFERENCE_FILE
                 pref_file.parent.mkdir(parents=True, exist_ok=True)
@@ -4562,6 +4728,8 @@ def _dispatch_emit_body(
                 import shutil
 
                 shutil.rmtree(record_dir(Path(ask_ctx["root"]), ask_ctx["run_id"]), ignore_errors=True)
+                if ask_ctx.get("preassembled_sizing"):
+                    (Path(ask_ctx["root"]) / ask_ctx["preassembled_sizing"]).unlink(missing_ok=True)
             from coordinator_core.ops.dispatch_emit.requirements_ledger import HandoverPending
 
             if isinstance(exc, StagedPromptWriteIndeterminate):
@@ -5540,6 +5708,19 @@ def _writes_needing_cross_repo_check(writes: list, root: Path) -> list:
     return out
 
 
+def _merge_scoped_writes(root: Path, writes: list) -> list:
+    """``writes`` narrowed to what a live merge leaves the ask owning (unchanged when no merge is in progress).
+
+    A merge that leaves no owned path, or git failing to answer, is a ``SizingFireRefused``."""
+    from coordinator_core.ops.dispatch_emit.merge_ask_scope import MergeOverlapEmpty, merge_overlap_writes
+    from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
+
+    try:
+        return merge_overlap_writes(Path(root), writes)
+    except (MergeOverlapEmpty, RuntimeError) as exc:
+        raise SizingFireRefused([str(exc)]) from exc
+
+
 def _gate_sizing_at_emit(
     root: Path,
     sizing_rel: str,
@@ -5556,7 +5737,7 @@ def _gate_sizing_at_emit(
     the script embeds the accept phase and re-gates in-run. In-process only; ``uncommitted``
     is derived from whether the sizing already named a baton, never from git.
     """
-    from coordinator_core.ops.dispatch_emit.ask_gate import gate
+    from coordinator_core.ops.dispatch_emit.ask_gate import RUN_TIME_FOOTPRINT_PLACEHOLDER, gate
     from types import SimpleNamespace
 
     from coordinator_core.ops.dispatch_emit.ask_contract import HALT_TOUCHPOINT
@@ -5575,6 +5756,8 @@ def _gate_sizing_at_emit(
         from coordinator_core.ops.dispatch_emit.sizing_xs_mint import recorded_xs_writes
 
         writes = recorded_xs_writes(Path(root), sizing_rel)
+    else:
+        writes = _merge_scoped_writes(Path(root), writes)
     try:
         to_check = _writes_needing_cross_repo_check(writes, Path(root))
         check_cross_repo_writes(
@@ -5590,7 +5773,7 @@ def _gate_sizing_at_emit(
     verdict = gate(
         root,
         sizing_rel,
-        writes=writes or ["<footprint authored at run time>"],
+        writes=writes or [RUN_TIME_FOOTPRINT_PLACEHOLDER],
         baton=baton["path"] if baton else None,
     )
     accept_pending = False
@@ -5613,6 +5796,8 @@ def _gate_sizing_at_emit(
         line =f"{halt['kind']}: {halt['reason']}"
         if halt.get("touchpoint"):
             line += f" — run: {halt['touchpoint']}"
+        elif halt.get("fire"):
+            line += f" — run: {halt['fire'][0]}"
         raise SizingFireRefused([line], locations=halt.get("locations"))
     minted = verdict.baton or baton
     if minted:

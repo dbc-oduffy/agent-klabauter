@@ -1,5 +1,5 @@
 """A resume_ledger leg of action `fixer` runs one executor leg per in-repo row carrying its remaining lines
-(capped at SELF_CORRECTION_CAP), then the verify leg once; a still-unmet row halts `same_reason_rehalt`
+(uncapped), then the verify leg once; a still-unmet row halts `same_reason_rehalt`
 naming the owner route and advising no refire. The composed script runs under node with agent legs stubbed."""
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     RESUME_LEDGER_LEG_FIELD,
     SAME_REASON_REHALT,
 )
-from coordinator_core.ops.dispatch_emit.self_correction import SELF_CORRECTION_CAP
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import (  # noqa: F401
     WORKFLOW_FAKE_JS,
@@ -80,8 +79,15 @@ def _resume(rows: list[str], owner_route: list[dict] | None = None, action: str 
     }
 
 
-def _script(monkeypatch) -> str:
+def _script(monkeypatch, resume: dict) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(
+        ask_compose, "compose_time_gate_reply",
+        lambda *_a, **_k: {
+            "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": resume, "tshirt": "M",
+            "route": "spec-dispatch", "run_id": "run-1", "sizing_path": _SIZING, "stage_reply": stage_reply(_DISK),
+        },
+    )
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
@@ -109,12 +115,16 @@ def _run(script: str, *, verify: dict, resume: dict) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+def _go(monkeypatch: pytest.MonkeyPatch, *, verify: dict, resume: dict) -> dict:
+    return _run(_script(monkeypatch, resume), verify=verify, resume=resume)
+
+
 def _labeled(out: dict, label: str) -> list[dict]:
     return [c for c in out["calls"] if c["label"] == label]
 
 
 def test_a_fixer_action_runs_one_executor_leg_per_row_carrying_its_remaining_lines(monkeypatch: pytest.MonkeyPatch) -> None:
-    out = _run(_script(monkeypatch), verify=_MET, resume=_resume(["R1", "R2"]))
+    out = _go(monkeypatch, verify=_MET, resume=_resume(["R1", "R2"]))
     fixers = _labeled(out, "ledger-fixer")
     assert len(fixers) == 2, [c["label"] for c in out["calls"]]
     assert "muse.py still unchanged" in fixers[0]["prompt"] and "stale allowlist test" not in fixers[0]["prompt"]
@@ -127,27 +137,29 @@ def test_a_fixer_action_runs_one_executor_leg_per_row_carrying_its_remaining_lin
 
 
 def test_a_dispatch_action_still_runs_the_single_remaining_leg_and_no_fixer(monkeypatch: pytest.MonkeyPatch) -> None:
-    out = _run(_script(monkeypatch), verify=_MET, resume=_resume(["R1", "R2"], action="dispatch"))
+    out = _go(monkeypatch, verify=_MET, resume=_resume(["R1", "R2"], action="dispatch"))
     assert _labeled(out, "ledger-remaining") and not _labeled(out, "ledger-fixer")
 
 
 def test_a_row_the_owner_route_names_gets_no_fixer_leg(monkeypatch: pytest.MonkeyPatch) -> None:
     route = [{"id": "R3", "owner": "other-repo"}]
-    out = _run(_script(monkeypatch), verify=_MET, resume=_resume(["R1", "R3"], owner_route=route))
+    out = _go(monkeypatch, verify=_MET, resume=_resume(["R1", "R3"], owner_route=route))
     fixers = _labeled(out, "ledger-fixer")
     assert len(fixers) == 1 and "muse.py still unchanged" in fixers[0]["prompt"]
     assert "foreign write" not in fixers[0]["prompt"]
 
 
-def test_fixer_legs_are_capped_at_the_self_correction_cap(monkeypatch: pytest.MonkeyPatch) -> None:
-    ids = [f"R{n}" for n in range(1, SELF_CORRECTION_CAP + 3)]
-    out = _run(_script(monkeypatch), verify=_MET, resume=_resume(ids))
-    assert len(_labeled(out, "ledger-fixer")) == SELF_CORRECTION_CAP
+def test_fixer_legs_are_uncapped_one_per_row_however_many_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    ids = [f"R{n}" for n in range(1, 9)]
+    resume = _resume(ids)
+    resume["remaining"] = {i: {"remaining": [f"{i} line"], "evidence": "e"} for i in ids}
+    out = _go(monkeypatch, verify=_MET, resume=resume)
+    assert len(_labeled(out, "ledger-fixer")) == len(ids)
 
 
 def test_a_still_unmet_row_after_the_fixer_halts_same_reason_rehalt_naming_the_owner_route(monkeypatch: pytest.MonkeyPatch) -> None:
     route = [{"id": "R3", "owner": "other-repo"}]
-    out = _run(_script(monkeypatch), verify=_UNMET, resume=_resume(["R1", "R2", "R3"], owner_route=route))
+    out = _go(monkeypatch, verify=_UNMET, resume=_resume(["R1", "R2", "R3"], owner_route=route))
     halted = out["result"]["halted_by"]
     assert len(_labeled(out, "verify")) == 1
     assert halted["halted"] == SAME_REASON_REHALT and halted["kind"] == SAME_REASON_REHALT
@@ -155,11 +167,11 @@ def test_a_still_unmet_row_after_the_fixer_halts_same_reason_rehalt_naming_the_o
     na = halted["next_action"]
     assert na["kind"] == "owner_route" and na["op"] is None
     assert na["params"]["rows"] == ["R1", "R2"] and na["params"]["owner_route"] == route
-    assert "R3 -> other-repo" in na["params"]["note"] and "do not refire" in na["params"]["note"]
+    assert "R3 -> other-repo" in na["params"]["note"] and "do not resume it unchanged" in na["params"]["note"]
 
 
 def test_a_ledger_check_halt_without_a_fixer_leg_keeps_its_kind_and_refire_advice(monkeypatch: pytest.MonkeyPatch) -> None:
-    out = _run(_script(monkeypatch), verify=_UNMET, resume=_resume(["R1", "R2"], action="dispatch"))
+    out = _go(monkeypatch, verify=_UNMET, resume=_resume(["R1", "R2"], action="dispatch"))
     halted = out["result"]["halted_by"]
     assert halted["halted"] == "ledger-check"
     assert halted["next_action"]["kind"] == "refire"

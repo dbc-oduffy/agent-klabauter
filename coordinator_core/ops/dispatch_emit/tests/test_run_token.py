@@ -439,6 +439,28 @@ def test_the_retired_receipt_keeps_every_earlier_held_digest(tmp_path: Path) -> 
         assert run_token.halt_admits(repo, "ask-1", held, "a.mjs")
 
 
+def test_a_launch_held_digest_survives_remints_past_ttl_for_halt_only(tmp_path: Path, monkeypatch) -> None:
+    repo = _repo(tmp_path)
+    launched = run_token.mint(repo, "ask-1", "a.mjs")
+    run_token.mint(repo, "ask-1", "b.mjs", carry_prior=True)
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + run_token.TTL_SECONDS + 5)
+    run_token.mint(repo, "ask-1", "b.mjs", carry_prior=True)
+    run_token.mint(repo, "ask-1", "a.mjs")
+    assert run_token.halt_own_token(repo, "ask-1", launched, "a.mjs")
+    assert not run_token.halt_own_token(repo, "ask-1", launched, "b.mjs")
+    assert not run_token.halt_own_token(repo, "ask-1", "f" * 32, "a.mjs")
+    assert not run_token.halt_own_token(repo, "ask-2", launched, "a.mjs")
+    assert not run_token.admits(repo, "ask-1", launched, "a.mjs")
+
+
+def test_a_launch_held_digest_stays_bounded_by_max_prior(tmp_path: Path) -> None:
+    repo = _repo(tmp_path)
+    tokens = [run_token.mint(repo, "ask-1", "a.mjs") for _ in range(run_token.MAX_PRIOR + 3)]
+    assert run_token.halt_own_token(repo, "ask-1", tokens[-2], "a.mjs")
+    assert not run_token.halt_own_token(repo, "ask-1", tokens[0], "a.mjs")
+
+
 def test_the_retired_chain_is_bounded_and_script_scoped(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     tokens = [run_token.mint(repo, "ask-1", "a.mjs") for _ in range(run_token.MAX_PRIOR + 3)]

@@ -89,6 +89,8 @@ def test_agy_and_peer_paths_resolve_under_the_test_home():
     router = _load(BIN / "unimatrix-peer-router.py", "unimatrix_peer_router_t")
     for p in (router.default_presence_dir(), router.default_legs_dir(), router.default_peers_file()):
         assert home in Path(p).resolve().parents, p
+    install = _load(BIN / "unimatrix-install.py", "unimatrix_install_t")
+    assert home in Path(install.agy_settings_path()).resolve().parents
 
 
 def test_isolated_settings_home_removes_its_dir_at_teardown(guard, tmp_path_factory):

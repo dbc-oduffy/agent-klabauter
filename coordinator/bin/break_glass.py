@@ -636,6 +636,48 @@ def repair_registry_pollution(diagnose: Optional[Finding] = None) -> RepairOutco
     except OSError as exc:
         return RepairOutcome("registry-pollution", applied=False, detail="read failed", error=str(exc))
 
+    kept_text, removed = _strip_tmp_shaped_lines(text)
+
+    if not removed:
+        return RepairOutcome(
+            "registry-pollution", applied=False,
+            detail="pollution found by TOML-table read but not by line-level rewrite — nested-table "
+            "value, review registry.local.toml by hand",
+        )
+
+    try:
+        from coordinator_core.install._shared import ml_replace_registry
+    except Exception as exc:  # noqa: BLE001
+        return RepairOutcome(
+            "registry-pollution", applied=False, detail="repair unavailable",
+            error=_engine_failure_line(exc, "The registry was not repaired and is unchanged."),
+        )
+
+    removed_holder: List[str] = removed
+
+    def _text_fn(old_text: str) -> str:
+        new_text, now_removed = _strip_tmp_shaped_lines(old_text)
+        removed_holder[:] = now_removed
+        return new_text
+
+    ok, reason = ml_replace_registry(
+        _text_fn,
+        removes_fn=_dropped_keys_of_strip,
+        registry_dir=str(local_path.parent),
+        plugin_root=str(Path(__file__).resolve().parents[1]),
+    )
+    if not ok:
+        return RepairOutcome(
+            "registry-pollution", applied=False, detail="write failed", error=reason,
+        )
+    _declare_write_best_effort(local_path)
+    return RepairOutcome(
+        "registry-pollution", applied=True, detail=f"removed {len(removed_holder)} line(s): {removed_holder}",
+    )
+
+
+def _strip_tmp_shaped_lines(text: str) -> "tuple[str, List[str]]":
+    """Return ``(text without tmp-shaped ``key = value`` lines, the stripped lines)``."""
     kept_lines = []
     removed = []
     for line in text.splitlines(keepends=True):
@@ -646,22 +688,28 @@ def repair_registry_pollution(diagnose: Optional[Finding] = None) -> RepairOutco
                 removed.append(stripped)
                 continue
         kept_lines.append(line)
+    return "".join(kept_lines), removed
 
-    if not removed:
-        return RepairOutcome(
-            "registry-pollution", applied=False,
-            detail="pollution found by TOML-table read but not by line-level rewrite — nested-table "
-            "value, review registry.local.toml by hand",
-        )
+
+def _dropped_keys_of_strip(old_text: str) -> List[str]:
+    """Dotted leaf keys that stripping tmp-shaped lines from ``old_text`` removes on purpose."""
+    import tomllib
+
+    def leaves(data: dict, prefix: str = "") -> set:
+        out: set = set()
+        for k, v in data.items():
+            if isinstance(v, dict):
+                out |= leaves(v, f"{prefix}{k}.")
+            else:
+                out.add(f"{prefix}{k}")
+        return out
 
     try:
-        local_path.write_text("".join(kept_lines), encoding="utf-8", newline="\n")
-    except OSError as exc:
-        return RepairOutcome(
-            "registry-pollution", applied=False, detail="write failed", error=str(exc),
-        )
-    _declare_write_best_effort(local_path)
-    return RepairOutcome("registry-pollution", applied=True, detail=f"removed {len(removed)} line(s): {removed}")
+        before = leaves(tomllib.loads(old_text))
+        after = leaves(tomllib.loads(_strip_tmp_shaped_lines(old_text)[0]))
+    except tomllib.TOMLDecodeError:
+        return []
+    return sorted(before - after)
 
 
 # ---------------------------------------------------------------------------

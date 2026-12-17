@@ -304,6 +304,16 @@ def _read_quoted_token(s: str) -> tuple[str, str]:
     return token, rest
 
 
+class FreezeGitError(ValueError):
+    """A freeze's git spawn failed. `cause` is "timeout" | "spawn" | "killed" | "exit"
+    (`GitResult.cause`); `returncode` is git's raw status."""
+
+    def __init__(self, message: str, *, cause: str, returncode: int) -> None:
+        super().__init__(message)
+        self.cause = cause
+        self.returncode = returncode
+
+
 def _git(args, *, cwd, input_data=None) -> GitResult:
     result = run_git(
         args, cwd=str(cwd), binary=True, wall_cap=dispatch_abandon.remaining(),
@@ -645,16 +655,19 @@ def _freeze_diff_worktree(
             "untracked additions from."
         )
 
+    # `git diff` has no --pathspec-from-file (add/commit/reset/restore/rm/checkout/stash only), so the argv
+    # stays bounded by batching: each spawn carries at most _ARGV_CHAR_BUDGET chars of pathspecs.
     diff_prefix = ["--no-optional-locks", "diff", "--src-prefix=a/", "--dst-prefix=b/", base, "--"]
     diff_parts: List[str] = []
     for chunk in _pathspec_chunks([_git_pathspec(p) for p in paths]):
         dr = _git([*diff_prefix, *chunk], cwd=repo_root)
         if not dr.ok:
-            # Trap: git can exit non-zero with empty stderr (example-stats-repo 2026-11-01 got a bare base), so
-            # the exit code is the only fact left; never drop it.
-            raise ValueError(
+            # Trap: git can exit non-zero with empty stderr, so the typed cause is the only fact left.
+            raise FreezeGitError(
                 f"git diff failed while freezing worktree base {base!r} over {len(paths)} path(s): "
-                f"exit {dr.returncode}: {dr.stderr.strip() or '(no stderr)'}"
+                f"cause {dr.cause}, exit {dr.returncode}: {dr.stderr.strip() or '(no stderr)'}",
+                cause=dr.cause,
+                returncode=dr.returncode,
             )
         diff_parts.append(dr.stdout)
     # Per-file diff sections are independent, so chunk outputs concatenate into one valid diff.

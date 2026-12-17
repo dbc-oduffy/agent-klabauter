@@ -82,3 +82,115 @@ def test_the_gate_refuses_rows_measured_on_the_real_path_once_pushed_over_the_ba
     over_ms = dataclasses.replace(span, process_time_ms=SCRIPT_READ_BAR_MS + 1.0)
     over_spawns = dataclasses.replace(span, spawns=SCRIPT_READ_SPAWNS + 1)
     assert lb.bar_verdict([over_ms]) and lb.bar_verdict([over_spawns])
+
+
+LEG_READ_BAR_MS = 50.0  # the script read itself: windows only, never the whole composed script
+
+
+def _marker_script(tmp_path: Path, *, size: int, inline_tail: bool = False, manifest: bool = True) -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER
+    from coordinator_core.ops.dispatch_emit.commit_request import MARKER_PREFIX
+
+    head = "// emitted\n" + (f"{ASK_MANIFEST_MARKER}state/m.json\n" if manifest else "")
+    tail = f"{MARKER_PREFIX}{{}}\n" if inline_tail else ""
+    filler = "  const x = await agent('row', { model: 'sonnet' });\n"
+    body = filler * max(0, (size - len(head) - len(tail)) // len(filler))
+    path = tmp_path / "script.mjs"
+    path.write_text(head + body + tail, encoding="utf-8")
+    return path
+
+
+def test_the_landing_text_of_a_big_script_reads_only_the_two_windows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER
+    from coordinator_core.ops.dispatch_emit.commit_request import MARKER_PREFIX
+
+    script = _marker_script(tmp_path, size=lb.SCRIPT_READ_BAR_BYTES, inline_tail=True)
+    read_bytes: list = []
+    real_open = Path.open
+
+    def spy_open(self, mode="r", *a, **k):
+        fh = real_open(self, mode, *a, **k)
+        if self != script:
+            return fh
+
+        class _Counting:
+            def __enter__(s):
+                return s
+
+            def __exit__(s, *exc):
+                fh.close()
+
+            def read(s, n=-1):
+                data = fh.read(n)
+                read_bytes.append(len(data))
+                return data
+
+            def seek(s, *args):
+                return fh.seek(*args)
+
+        return _Counting()
+
+    def no_whole_read(self, *a, **k):
+        raise AssertionError("the whole composed script was read")
+
+    monkeypatch.setattr(Path, "open", spy_open)
+    monkeypatch.setattr(Path, "read_text", no_whole_read)
+    monkeypatch.setattr(Path, "read_bytes", no_whole_read)
+    text = land_run._landing_marker_text(script)
+    lines = text.split("\n")
+    assert len(lines) == 2 and lines[0].startswith(ASK_MANIFEST_MARKER) and lines[1].startswith(MARKER_PREFIX)
+    assert sum(read_bytes) <= 2 * (land_run.LANDING_MARKER_WINDOW + 1) < lb.SCRIPT_READ_BAR_BYTES // 2
+
+
+def test_the_landing_text_reads_a_big_script_inside_the_leg_bar(tmp_path: Path) -> None:
+    import time
+
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    script = _marker_script(tmp_path, size=lb.SCRIPT_READ_BAR_BYTES, inline_tail=True)
+    land_run._landing_marker_text(script)
+    best = float("inf")
+    for _ in range(5):
+        t0 = time.process_time()
+        land_run._landing_marker_text(script)
+        best = min(best, (time.process_time() - t0) * 1000.0)
+    assert best <= LEG_READ_BAR_MS, f"{best:.1f}ms over {LEG_READ_BAR_MS:.0f}ms"
+
+
+def test_both_markers_survive_the_windowed_read_and_a_markerless_big_script_asks_for_a_whole_read(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+    from coordinator_core.ops.dispatch_emit.commit_request import MARKER_PREFIX, parse_manifest_marker
+
+    both = land_run._landing_marker_text(_marker_script(tmp_path, size=300000, inline_tail=True))
+    assert parse_manifest_marker(both) == "state/m.json"
+    assert any(ln.startswith(MARKER_PREFIX) for ln in both.splitlines())
+    assert land_run._landing_marker_text(_marker_script(tmp_path, size=300000, manifest=False)) is None
+    small = land_run._landing_marker_text(_marker_script(tmp_path, size=2000, manifest=False))
+    assert small == ""
+
+
+def test_a_missing_script_still_raises_file_not_found(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    with pytest.raises(FileNotFoundError):
+        land_run._landing_marker_text(tmp_path / "gone.mjs")
+
+
+def test_the_land_leg_never_reads_the_whole_script_and_holds_the_leg_bar(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _bind(monkeypatch)
+    whole_reads: list = []
+    real_read_text = Path.read_text
+
+    def spy_read_text(self, *a, **k):
+        import sys
+
+        if sys._getframe(1).f_code.co_name != "_script_micro" and self.name.endswith(".mjs") and self.stat().st_size > 100000:
+            whole_reads.append(str(self))
+        return real_read_text(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", spy_read_text)
+    rows = lb.run_script_read_bar(tmp_path, cold=False)
+    leg = next(r for r in rows if r.axis == lb.AXIS_SCRIPT_READ_LEG)
+    assert whole_reads == [], f"land_run read the whole composed script: {whole_reads}"
+    assert leg.process_time_ms <= LEG_READ_BAR_MS, f"{leg.process_time_ms:.1f}ms\n{_describe(rows)}"

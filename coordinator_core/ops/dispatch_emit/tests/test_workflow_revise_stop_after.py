@@ -44,12 +44,47 @@ def test_not_emitted_run_refuses_and_writes_nothing(repo):
     assert not rl.run_dir(repo, "run-never").exists()
 
 
-def test_staged_run_refuses_and_writes_nothing(repo):
-    _bound(repo, "run-one", ask="first ask")
-    (rl.run_dir(repo, "run-one") / "manifest.json").write_text("{}", encoding="utf-8")
-    with pytest.raises(rl.LedgerRefused, match="the run has staged; stop_after=plan can no longer park it"):
-        rl.revise(repo, "run-one", stop_after="plan")
+def _staged(repo, run_id="run-one"):
+    _bound(repo, run_id, ask="first ask")
+    (rl.run_dir(repo, run_id) / "manifest.json").write_text("{}", encoding="utf-8")
+
+
+def _successors(repo, staged="run-one"):
+    return sorted(
+        d.name for d in rl.run_dir(repo, staged).parent.iterdir()
+        if d.name != staged and (rl.read_run(d) or {}).get("resumed_from") == staged
+    )
+
+
+def test_staged_run_mints_one_parked_successor_and_is_untouched(repo):
+    _staged(repo)
+    (rl.run_dir(repo, "run-one") / "ask.md").write_text("first ask\n", encoding="utf-8")
+    outcome: dict = {}
+    rl.revise(repo, "run-one", stop_after="plan", sender="em-1", outcome=outcome)
     assert not (rl.run_dir(repo, "run-one") / STOP_AFTER_FILE).exists()
+    (succ,) = _successors(repo)
+    assert outcome["parked_successor"] == succ
+    assert _marker(repo, succ)["stop_after"] == STOP_AFTER_PLAN and _marker(repo, succ)["from"] == "em-1"
+    assert rl.read_run(rl.run_dir(repo, succ))["sizing_rel"]
+    assert (rl.run_dir(repo, succ) / "ask.md").read_text(encoding="utf-8") == "first ask\n"
+    assert not (rl.run_dir(repo, succ) / "manifest.json").exists()
+
+
+def test_staged_run_repeat_returns_the_same_successor(repo):
+    _staged(repo)
+    first, second = {}, {}
+    rl.revise(repo, "run-one", stop_after="plan", outcome=first)
+    rl.revise(repo, "run-one", stop_after="plan", outcome=second)
+    assert first["parked_successor"] == second["parked_successor"] and len(_successors(repo)) == 1
+
+
+def test_staged_run_without_a_sizing_still_refuses_and_writes_nothing(repo):
+    rl.start(repo, "run-bare")
+    (rl.run_dir(repo, "run-bare") / "manifest.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(rl.LedgerRefused, match="bound to no sizing"):
+        rl.revise(repo, "run-bare", stop_after="plan")
+    assert not (rl.run_dir(repo, "run-bare") / STOP_AFTER_FILE).exists()
+    assert _successors(repo, "run-bare") == []
 
 
 def test_repeat_is_idempotent(repo):

@@ -23,7 +23,7 @@ def test_opted_in_repeat_is_the_terse_counted_line(tmp_path):
     assert first == warp_fire.fire_step()
     second = warp_fire.nag_text("s1", state_dir=tmp_path, repeat=True)
     third = warp_fire.nag_text("s1", state_dir=tmp_path, repeat=True)
-    assert second.startswith("[engine-ask nag #2]") and third.startswith("[engine-ask nag #3]")
+    assert second.startswith("[engine-ask nag]") and third == second
     assert "\n" not in second and len(second) < len(first)
     assert warp_fire.fire_command() in second
 

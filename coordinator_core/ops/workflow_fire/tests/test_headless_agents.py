@@ -177,6 +177,97 @@ def test_nonzero_exit_fails_even_with_valid_result(tmp_path: Path, monkeypatch: 
         assert artifact.is_file() and str(artifact) in str(failure.value)
 
 
+_SYNTH_EVENTS = [
+    {"type": "item", "text": 'client_secret = "synthSecretValue99" and "db_password": "synthPassValue88"'},
+    {"type": "item", "text": json.dumps({"lan_serving": {"local_client_token": "synthLocalTok1234"},
+                                         "project_rag": {"lan_gate_code_token": "synthCodeTok5678",
+                                                         "lan_gate_text_token": "synthTextTok9012"}})},
+    {"type": "item", "text": "echo synthCodeTok5678 again"},
+    {"type": "usage", "input_tokens": 12345, "max_tokens": 4096, "note": "ordinary field kept"},
+]
+_SYNTH_VALUES = ("synthSecretValue99", "synthPassValue88", "synthLocalTok1234", "synthCodeTok5678", "synthTextTok9012")
+
+
+def test_kept_stdout_redacts_credential_values_and_keeps_ordinary_fields(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _headless_cli(tmp_path, monkeypatch, events=_SYNTH_EVENTS)
+    headless_agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agents" / "1")
+    kept = (tmp_path / "agents" / "1" / "stdout.jsonl").read_text(encoding="utf-8")
+    assert not any(value in kept for value in _SYNTH_VALUES)
+    assert kept.count(headless_agents.REDACTED) >= 6
+    lines = [json.loads(line) for line in kept.splitlines()]
+    assert lines[-1] == {"type": "usage", "input_tokens": 12345, "max_tokens": 4096, "note": "ordinary field kept"}
+    assert "local_client_token" in kept
+
+
+def test_retry_copies_of_stdout_are_redacted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(headless_agents, "_PROVIDER_STREAM_ERR", __import__("re").compile(""))
+    _headless_cli(tmp_path, monkeypatch, exit_code=1, events=_SYNTH_EVENTS)
+    with pytest.raises(headless_agents.AgentFailed):
+        headless_agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
+    copies = sorted((tmp_path / "agent").glob("stdout.jsonl.attempt*"))
+    assert len(copies) == 2
+    for path in [*copies, tmp_path / "agent" / "stdout.jsonl"]:
+        assert not any(value in path.read_text(encoding="utf-8") for value in _SYNTH_VALUES)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
+def test_agent_artifact_dir_is_owner_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _headless_cli(tmp_path, monkeypatch)
+    headless_agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agents" / "1")
+    assert (tmp_path / "agents" / "1").stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / "agents").stat().st_mode & 0o777 == 0o700
+
+
+def test_credential_pattern_leaves_non_credential_text_alone() -> None:
+    plain = '{"input_tokens": 5, "token_count": 3, "path": "a/b", "tokens": [1]}'
+    assert headless_agents.redact_credentials(plain) == plain
+    assert headless_agents.redact_credentials("API_TOKEN=abcdef123456").count(headless_agents.REDACTED) == 1
+
+
+def test_quota_marker_on_nonzero_exit_raises_typed_exhaustion_and_marks_family(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import family_availability
+
+    marked = []
+    monkeypatch.setattr(family_availability, "mark_unavailable", lambda family, reason, now=None: marked.append((family, reason)))
+    _headless_cli(tmp_path, monkeypatch, exit_code=1,
+                 events=[{"type": "error", "message": "429 RESOURCE_EXHAUSTED"}])
+    with pytest.raises(headless_agents.AgentBackendExhausted) as failure:
+        headless_agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
+    assert failure.value.reason == "credit_exhausted" and failure.value.backend == "codex"
+    assert str(failure.value).startswith("codex credit_exhausted:")
+    assert isinstance(failure.value, headless_agents.AgentFailed)
+    assert marked and marked[0][0] == "codex" and "429" in marked[0][1]
+
+
+def test_agent_prose_mentioning_rate_limit_stays_plain_agent_failed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import family_availability
+
+    monkeypatch.setattr(family_availability, "mark_unavailable", lambda *a, **k: pytest.fail("marked on prose"))
+    _headless_cli(tmp_path, monkeypatch, exit_code=3,
+                 events=[{"type": "agent_message", "text": "the API has a rate limit I worked around"}])
+    with pytest.raises(headless_agents.AgentFailed, match="exited 3") as failure:
+        headless_agents.run_agent("x", {"schema": SCHEMA}, repo_root=tmp_path, artifact_dir=tmp_path / "agent")
+    assert not isinstance(failure.value, headless_agents.AgentBackendExhausted)
+
+
+def test_backend_exhaustion_reads_stderr_tail_and_marks_only_credit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import family_availability
+
+    marked = []
+    monkeypatch.setattr(family_availability, "mark_unavailable", lambda family, reason, now=None: marked.append(family))
+    (tmp_path / "stderr.txt").write_text("boot\n429 RESOURCE_EXHAUSTED\n", encoding="utf-8")
+    (tmp_path / "stdout.jsonl").write_text("", encoding="utf-8")
+    error = headless_agents.backend_exhaustion(tmp_path, "agy")
+    assert (error.reason, error.backend) == ("credit_exhausted", "agy") and str(error).startswith("agy credit_exhausted:")
+    assert marked == ["agy"]
+    (tmp_path / "stderr.txt").write_text("401 unauthorized: please run login\n", encoding="utf-8")
+    error = headless_agents.backend_exhaustion(tmp_path, "agy")
+    assert error.reason == "auth_expired" and marked == ["agy"]
+    (tmp_path / "stderr.txt").write_text("segfault\n", encoding="utf-8")
+    assert headless_agents.backend_exhaustion(tmp_path, "agy") is None
+    assert headless_agents.backend_exhaustion(tmp_path, "claude") is None
+
+
 def test_timeout_kills_worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # The budget must outlast spawn latency under suite load: a deadline spent before communicate() reads as "deadline exhausted", not a worker timeout.
     fake_cli(tmp_path, monkeypatch, delay=60)
@@ -1444,9 +1535,9 @@ def _workflow_agent_emit(tmp_path, monkeypatch, delegation, env=None):
     from coordinator_core.warm import skew
 
     monkeypatch.setattr(skew, "compute_client_token", lambda root: "fixture")
-    monkeypatch.setattr(authority, "own_run_chain_emit_delegation", lambda *a, **k: delegation, raising=False)
+    monkeypatch.setattr(authority, "resolve_own_run_chain_emit", lambda *a, **k: (*delegation, "run", tmp_path))
     monkeypatch.setattr(emit_op, "_dispatch_emit_body", lambda *a, **k: {"path": "p.mjs", "run_id": "child"})
-    with bind_caller_env(env or {"COORDINATOR_AGENT_ROLE": "workflow-agent"}):
+    with bind_caller_env(env or {"COORDINATOR_AGENT_ROLE": "workflow-agent", "COORDINATOR_PARENT_SESSION_ID": "parent"}):
         return headless._invoke_source("dispatch.emit", {"ask": "x", "chain_parent": "run"},
                                        str(tmp_path), tmp_path / "op", 5)
 

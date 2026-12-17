@@ -60,7 +60,11 @@ def _merge(outputs: list[Any], warnings: list[str]) -> dict[str, Any]:
         if decision == "deny":
             return {"permissionDecision": "deny", "permissionDecisionReason":
                     hso.get("permissionDecisionReason") or hso.get("reason") or "denied by coordinator guard"}
+        # A flat verdict carries no updatedInput: the advisory of a rewrite never reaches a host that cannot apply it.
+        rewrites = "updatedInput" in hso or "updatedInput" in output
         for source, key in ((hso, "additionalContext"), (output, "systemMessage")):
+            if rewrites and key == "additionalContext":
+                continue
             value = source.get(key)
             if isinstance(value, str) and value and value not in contexts:
                 contexts.append(value)

@@ -1,11 +1,11 @@
 """
 coordinator_core.hooks.nudge_em_turn_budget — advisory op: EM turns before the first engine-ask
-fire, and after a green landing.
+fire. Nothing fires after a landing: the completion notification carries the receipt.
 
 Purpose: ``advisory_text(params)`` is the leg every dispatcher calls: "" means no signal; a
 non-empty string is the advisory AND has already been recorded as delivered, so a caller that does
-not emit it must not call it. Each advisory fires once (pre-fire once per session, post-landing
-once per landed run). Main thread only; never denies; any failure is silent. Once-only is
+not emit it must not call it. The pre-fire advisory fires once per session. Main thread only;
+never denies; any failure is silent. Once-only is
 best-effort: state is an unlocked read-modify-write, so concurrent hooks may both deliver.
 """
 
@@ -31,14 +31,6 @@ def pre_fire_text(turns: int, bar: int, session_id: str = "", host: str | None =
     if not nag:
         return ""
     return f"[em-turn-budget] {turns} turns before the first engine-ask, bar {bar}. " + nag
-
-
-def post_landing_text(turns: int, bar: int) -> str:
-    return (
-        f"[em-turn-budget] {turns} turns since the run landed, bar {bar}. "
-        "Send a gap through workflow.revise, or fire a follow-up engine-ask whose em_context "
-        "quotes the receipt's gap line."
-    )
 
 
 def _is_submit_payload(payload: dict) -> bool:
@@ -245,17 +237,6 @@ def _advisory(params: dict) -> str:
                 text = pre_fire_text(turns, etc.PRE_FIRE_TURNS_MAX, sid, field(payload, "host") or None)
         elif phase == ers.PHASE_IN_FLIGHT and phase.run_id:
             state["last_engine_run_id"] = phase.run_id
-        elif phase == ers.PHASE_LANDED_GREEN and phase.run_id:
-            landings = dict(state.get("landings") or {})
-            rec = dict(landings.get(phase.run_id) or {})
-            if "base_turns" not in rec:
-                rec["base_turns"] = turns
-            since = turns - rec["base_turns"]
-            if since > etc.POST_LANDING_TURNS_MAX and not rec.get("signalled"):
-                rec["signalled"] = True
-                text = post_landing_text(since, etc.POST_LANDING_TURNS_MAX)
-            landings[phase.run_id] = rec
-            state["landings"] = landings
     etc.save_state(path, state)
     return text
 

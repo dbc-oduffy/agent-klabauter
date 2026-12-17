@@ -21,6 +21,7 @@ WIDEN_ROW_FILE = "widen_row.jsonl"
 MAX_ENTRIES = 64
 REASON_CAP = 500
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_DRIVE = re.compile(r"^[A-Za-z]:")
 _HEADER = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _RECORD_PREFIX = Path(home_dir("", "warp")).as_posix() + "/"
 
@@ -45,19 +46,76 @@ def validate(entries: object, verb: str = "add_writes") -> list[dict]:
         chunk = chunk.strip() if isinstance(chunk, str) else ""
         if not chunk:
             raise ValueError(f"{verb}[{i}].chunk is empty")
-        path = _norm_rel(entry.get("path"))
-        if path is None:
-            raise ValueError(f"{verb}[{i}].path {entry.get('path')!r} is not a clean repo-relative path")
-        if path.startswith(_RECORD_PREFIX):
-            raise ValueError(f"{verb}[{i}].path {path!r} is under {_RECORD_PREFIX}; the record dir lands with the run")
+        raw_path = entry.get("path")
+        external = verb == "widen_row" and _is_absolute(raw_path)
+        if external:
+            path = _external_path(raw_path, verb, i)
+        else:
+            path = _norm_rel(raw_path)
+            if path is None:
+                raise ValueError(f"{verb}[{i}].path {raw_path!r} is not a clean repo-relative path")
+            if path.startswith(_RECORD_PREFIX):
+                raise ValueError(f"{verb}[{i}].path {path!r} is under {_RECORD_PREFIX}; the record dir lands with the run")
         reason = entry.get("reason")
         reason = reason.strip() if isinstance(reason, str) else ""
         if not reason:
             raise ValueError(f"{verb}[{i}].reason is empty")
         item = {"chunk": chunk, "path": path, "reason": reason[:REASON_CAP]}
+        if external:
+            item["scope"] = "external"
+            item["receipt"] = "ext-" + hashlib.sha256(f"{chunk}|{path}|{item['reason']}".encode("utf-8")).hexdigest()[:16]
+        _validate_author(entry, item, verb, i)
         _validate_scope(entry, item, verb, i)
         out.append(item)
     return out
+
+
+def _is_absolute(raw_path: object) -> bool:
+    if not isinstance(raw_path, str):
+        return False
+    text = raw_path.strip().replace("\\", "/")
+    return text.startswith("/") or bool(_DRIVE.match(text))
+
+
+def _external_path(raw_path: str, verb: str, i: int) -> str:
+    """The posix absolute path of ``raw_path`` when strictly under ``paths.scratch_root``; else raise ``ValueError`` naming the key.
+
+    Containment (``..`` refusal, symlink escape) is ``scratch_outputs.resolve`` on the root-relative remainder."""
+    from coordinator_core import machine_resolver
+    from coordinator_core.ops.dispatch_emit import scratch_outputs as so
+
+    label = f"{verb}[{i}].path {raw_path!r}"
+    try:
+        root_raw = machine_resolver.registry_get(so.SCRATCH_ROOT_KEY)
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"{label}: cannot read {so.SCRATCH_ROOT_KEY}: {exc}") from exc
+    if not isinstance(root_raw, str) or not root_raw.strip():
+        raise ValueError(f"{label}: {so.SCRATCH_ROOT_KEY} is unset; an absolute path needs it")
+    root = root_raw.strip().replace("\\", "/").rstrip("/")
+    text = raw_path.strip().replace("\\", "/")
+    drive = bool(_DRIVE.match(root))
+    probe, base = (text.casefold(), root.casefold()) if drive else (text, root)
+    if not probe.startswith(base + "/") or len(text) <= len(root) + 1:
+        raise ValueError(f"{label} is not strictly under {so.SCRATCH_ROOT_KEY} ({root})")
+    rel = text[len(root) + 1:]
+    try:
+        so.resolve(so.parse(f"{verb}[{i}]", [f"scratch_root:{rel}"])[0], run_dir=Path("."), get=lambda _k: root_raw.strip())
+    except (so.ScratchOutputError, OSError, RuntimeError) as exc:
+        raise ValueError(f"{label} escapes {so.SCRATCH_ROOT_KEY} ({root}): {exc}") from exc
+    return text
+
+
+def _validate_author(entry: dict, item: dict, verb: str, i: int) -> None:
+    """Copy a non-empty ``author`` agent type onto ``item``; only ``widen_row`` accepts one."""
+    if "author" not in entry:
+        return
+    if verb != "widen_row":
+        raise ValueError(f"{verb}[{i}] carries author; only widen_row binds an author")
+    author = entry["author"]
+    author = author.strip() if isinstance(author, str) else ""
+    if not author:
+        raise ValueError(f"{verb}[{i}].author must be a non-empty agent type string")
+    item["author"] = author
 
 
 def _validate_scope(entry: dict, item: dict, verb: str, i: int) -> None:
@@ -216,7 +274,7 @@ def _append_lines(dir_: Path, name: str, entries: list[dict], witness: str) -> P
     at = datetime.now(timezone.utc).isoformat()
     for e in entries:
         obj = {"chunk": e["chunk"], "path": e["path"], "reason": e["reason"], "witness": witness, "at": at}
-        for key in ("hunks", "patch_sha"):
+        for key in ("hunks", "patch_sha", "scope", "receipt", "author"):
             if e.get(key):
                 obj[key] = e[key]
         line = json.dumps(obj, ensure_ascii=False)

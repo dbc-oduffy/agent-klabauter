@@ -648,6 +648,12 @@ def _stamp_reconciled_record(record_path: Path, witness: TerminalWitness, reason
             notify_owner_released=True,
             _annotation_version=fire_mod._ANNOTATION_VERSION,
         )
+        try:
+            from coordinator_core.ops.workflow_fire.headless import _release_admission
+
+            _release_admission(updated)
+        except Exception:
+            pass
     try:
         from coordinator_core.ops.workflow_fire.headless import _save_record
 

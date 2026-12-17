@@ -9,7 +9,7 @@ one fire-record read plus one pid probe (a registry scan only when the marker ca
 Classification: a ``halted.json`` status of ``landed`` / ``superseded`` / ``closed`` is terminal and not resumable;
 ``halted`` is terminal once its owning fire driver is gone (the run returned; its refire starts a new run) and
 resumable only when the halt is a ``usage_limit`` one, the only halt a workflow resume can progress; a ``halted``
-marker whose fire driver is still live is neither (``halt pending``), and one whose liveness cannot be determined
+marker whose fire driver is still live is neither (``halt pending``), a ``parked`` one whose ``stop_after: plan`` park is live is resumable and not terminal, and one whose liveness cannot be determined
 stays terminal and says so; ``resumed`` and an unreadable marker are neither. With no marker, a recorded ``objective_loop.outcome`` in ``land_run._RECORDED_EXIT_OUTCOMES`` is
 terminal. Anything else, unknown statuses included, is neither terminal nor resumable: the caller keeps the dir.
 """
@@ -22,9 +22,6 @@ from typing import Optional
 from coordinator_core.ipc import register_op
 
 OP_NAME = "dispatch.run_terminality"
-
-# halt_refire.HALT_USAGE_LIMIT: the one halt kind whose resume (workflow.resume) can progress.
-_USAGE_LIMIT_HALT = "usage_limit"
 
 _WEDGED_REASON = "resumed with no live fire; recover via dispatch.resume_paused"
 
@@ -53,7 +50,25 @@ def _resolve_run_dir(root: Path, run_dir: str) -> tuple:
     return target, None
 
 
-def _classify_marker(repo_root: Path, run_id: str, marker: dict) -> dict:
+def _parked_after_plan(repo_root: Path, run_id: str, marker: dict) -> bool:
+    """True for an unreleased `parked` halt whose marker waits on `stop_after: plan` (or whose park file is live): owed work, resumable, never terminal."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        HALT_PARKED, HALT_WAITS_ON_FIELD, STOP_AFTER_KEY, STOP_AFTER_PLAN, record_dir, stop_after_plan_live,
+    )
+
+    if marker.get("halted") != HALT_PARKED or marker.get(halted_run.HALT_RELEASED_FIELD):
+        return False
+    waits_on = marker.get(HALT_WAITS_ON_FIELD)
+    if isinstance(waits_on, dict) and waits_on.get(STOP_AFTER_KEY) == STOP_AFTER_PLAN:
+        return True
+    return stop_after_plan_live(record_dir(repo_root, run_id))
+
+
+def _classify_marker(repo_root: Path, run_id: str, marker: dict, *, reconcile: bool = True) -> dict:
+    """The `{ok, run_id, terminal, resumable, reason}` verdict for one read `halted.json` payload: the one classifier
+    behind `dispatch.run_terminality` and `blocker_check._run_end`. `reconcile=False` skips the fire-stage stamp
+    write, for a read-only caller."""
     from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.halt_driver_liveness import LIVE, UNKNOWN, halt_driver_state
@@ -61,10 +76,12 @@ def _classify_marker(repo_root: Path, run_id: str, marker: dict) -> dict:
     status = marker.get("status")
     if status in (halted_run.STATUS_LANDED, halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
         return _reply(run_id, True, False, f"halt marker {status}")
-    if status in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED):
+    if reconcile and status in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED):
         halted_run.reconcile_terminal_fire_stage(record_dir(repo_root, run_id), repo_root)
     if status == halted_run.STATUS_HALTED:
-        resumable = marker.get("halted") == _USAGE_LIMIT_HALT
+        resumable = halted_run.halt_is_resumable(marker.get("halted"))
+        if _parked_after_plan(repo_root, run_id, marker):
+            return _reply(run_id, False, True, "parked after plan; resume via dispatch.resume_paused")
         if marker.get(halted_run.HALT_RELEASED_FIELD):
             return _reply(run_id, True, resumable, "halt released; refire starts a new run")
         driver = halt_driver_state(repo_root, run_id, marker)
@@ -86,6 +103,9 @@ def _classify_marker(repo_root: Path, run_id: str, marker: dict) -> dict:
             return _reply(run_id, False, True, _WEDGED_REASON)
         return _reply(run_id, False, False, "resumed by a successor run")
     return _reply(run_id, False, False, "unrecognised halt marker status")
+
+
+classify_marker = _classify_marker
 
 
 @register_op(OP_NAME)

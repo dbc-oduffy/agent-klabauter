@@ -14,7 +14,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Mapping, Optional
+from typing import Mapping, Optional, Sequence
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.bounded_io import run_bounded
@@ -36,6 +36,7 @@ _UNLINK_STALLED = object()
 RECEIPT_NAME = "stage-receipt.json"
 MANIFEST_NAME = "manifest.json"
 HALTED_NAME = "halted.json"
+ORDER_NAME = "order.jsonl"
 GATE_DIGEST = "ask-gate-resume"
 _DIGEST_EXCLUDED = ("session_id",)
 
@@ -54,12 +55,22 @@ def write(
     spine_sha: Optional[str] = None,
     family_report: Optional[Mapping] = None,
     gate_text_sha256: Optional[Mapping] = None,
+    slot_sha: str = "",
+    order_entries: Optional[Sequence[str]] = None,
 ) -> None:
     """Atomically write the receipt (ASCII JSON, trailing newline). Call it after manifest.json landed.
     `spine_sha` fingerprints the plan spine the manifest was staged from; `family_report`'s
     `family_routes` / `warnings`, when non-empty, record the family each row was routed to.
-    `gate_text_sha256`, when non-empty, maps row id to the sha256 of the row text the ruling gate judged."""
+    `gate_text_sha256`, when non-empty, maps row id to the sha256 of the row text the ruling gate judged.
+    `slot_sha`, when non-empty, fingerprints the slot grant state the manifest was staged under.
+    `order_entries`, when given, fingerprints the sizing-wide dependency order instead of this run's
+    `order.jsonl`."""
     body = {"digest": digest, "manifest_handle": dict(handle)}
+    if slot_sha:
+        body["slot_sha"] = slot_sha
+    order_sha = _order_fingerprint(record_dir, order_entries)
+    if order_sha:
+        body["order_sha"] = order_sha
     if spine_sha is not None:
         body["spine_sha"] = spine_sha
     if gate_text_sha256:
@@ -129,12 +140,44 @@ def _manifest_matches(record_dir: Path, handle: Mapping) -> bool:
     return hashlib.sha256(raw).hexdigest() == handle["sha256"] and len(raw) == handle["bytes"]
 
 
-def landed(record_dir: Path, digest: str, spine_sha: Optional[str] = None) -> Optional[dict]:
+def _order_sha(record_dir: Path) -> str:
+    """sha256 hex of the run's `order.jsonl` (the durable dependency order a `workflow.revise` records); "" when absent."""
+    try:
+        return hashlib.sha256((Path(record_dir) / ORDER_NAME).read_bytes()).hexdigest()
+    except OSError:
+        return ""
+
+
+def _order_fingerprint(record_dir: Path, order_entries: Optional[Sequence[str]]) -> str:
+    """sha256 hex of the canonical JSON of `order_entries` (order-sensitive); "" for an empty list, matching
+    an absent `order.jsonl`. `None` falls back to the run's own `order.jsonl`."""
+    if order_entries is None:
+        return _order_sha(record_dir)
+    entries = list(order_entries)
+    if not entries:
+        return ""
+    return hashlib.sha256(reply_sidecar.canonical_json(entries).encode("ascii")).hexdigest()
+
+
+def landed(
+    record_dir: Path,
+    digest: str,
+    spine_sha: Optional[str] = None,
+    slot_sha: str = "",
+    order_entries: Optional[Sequence[str]] = None,
+) -> Optional[dict]:
     """The recorded manifest handle when the receipt's digest equals `digest` and the manifest still
     hashes to it; None otherwise. With `spine_sha`, a receipt staged from a different spine (a re-plan
-    rewrote the rows) is a miss, so the re-run stages the new rows and briefs."""
+    rewrote the rows) is a miss, so the re-run stages the new rows and briefs. A receipt staged under
+    another `order.jsonl` than the run holds now (a revise changed the dependency set) is a miss too,
+    so the manifest is recomposed rather than reused stale. `order_entries` replaces the run-local
+    `order.jsonl` as the order compared; a differing `slot_sha` (the slot grant changed) is a miss."""
     data = _read_receipt(record_dir)
     if data is None or data["digest"] != digest:
+        return None
+    if data.get("order_sha", "") != _order_fingerprint(record_dir, order_entries):
+        return None
+    if data.get("slot_sha", "") != slot_sha:
         return None
     if spine_sha is not None and data.get("spine_sha") != spine_sha:
         return None

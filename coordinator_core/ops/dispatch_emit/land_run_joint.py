@@ -171,7 +171,7 @@ def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple
     optionally a fourth ``base pre-image sha | None`` used only when the baseline's delta overlaps) own delta
     applied in turn, or ``(None, reason)`` naming the run whose pre-image or hunk cannot apply, or whose own delta
     is too large to merge."""
-    from coordinator_core.git.own_delta_merge import MAX_MERGE_LINES, apply_own_delta, too_large
+    from coordinator_core.git.own_delta_merge import MAX_FOLD_LINES, apply_own_delta, too_large
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
 
     head_raw = head.head_bytes(path) if head.in_head(path) else b""
@@ -194,7 +194,7 @@ def compose_path(root: Path, head, common: Path, path: str, runs: list) -> tuple
                 nxt = post if base == tip else apply_own_delta(base, post, tip)
         if nxt is None and too_large(pre, post, tip):
             return None, _Why(
-                f"{path}: {run_id}'s own delta is too large to merge (over MAX_MERGE_LINES={MAX_MERGE_LINES} lines)",
+                f"{path}: {run_id}'s own delta is too large to merge (over MAX_FOLD_LINES={MAX_FOLD_LINES} lines)",
                 REFUSED_TOO_LARGE,
             )
         if nxt is None:

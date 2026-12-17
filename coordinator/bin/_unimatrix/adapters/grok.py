@@ -809,6 +809,56 @@ async def deliver(session_id, cwd, text, timeout=None, binary=None, runner=subpr
     return await asyncio.to_thread(post_agent_mail, home if home is not None else grok_home(), session_id, text)
 
 
+def _engine_claim() -> "object | None":
+    """`auto_claim.claim_if_seat_name`, putting the engine on sys.path; None when it cannot load."""
+    try:
+        import lib  # noqa: F401 - puts coordinator/bin/lib on sys.path
+        from cc_invoke import require_dispatch_engine_on_path
+
+        require_dispatch_engine_on_path()
+        from coordinator_core.group_em import auto_claim
+        return auto_claim.claim_if_seat_name
+    except Exception:  # noqa: BLE001 - an unloadable engine is "no claim", never a failed session
+        return None
+
+
+def session_start_claim(payload, home=None, claim=None, box_fn=None) -> dict:
+    """Claim the Group EM seat for the session a Grok SessionStart `payload` names, by its roster peer name.
+
+    The name tried is the live registry peer's bare alias (`grok-group-em`, then its full name); a
+    session not yet in active_sessions.json falls back to the name its cwd derives. Returns
+    `{claimed, reason}`; never raises."""
+    sid = payload.get("session_id") if isinstance(payload, dict) else None
+    cwd = payload.get("cwd") if isinstance(payload, dict) else None
+    if not isinstance(sid, str) or not sid or not isinstance(cwd, str) or not cwd:
+        return {"claimed": False, "reason": "no-session"}
+    try:
+        peer = next((p for p in discover_peers(home, box_fn=box_fn) if p["target"] == sid), None)
+        names = [*peer["aliases"][:1], peer["name"]] if peer else [bare_peer_name(sid, cwd)]
+    except Exception:  # noqa: BLE001
+        names = [bare_peer_name(sid, cwd)]
+    claim = claim or _engine_claim()
+    if claim is None:
+        return {"claimed": False, "reason": "engine-unavailable"}
+    result = {"claimed": False, "reason": "not-seat-name"}
+    for name in names:
+        result = claim(name, sid, cwd)
+        if result.get("claimed") or result.get("reason") != "not-seat-name":
+            break
+    return result
+
+
+def session_start_main(stdin=None, home=None, claim=None) -> int:
+    """Grok SessionStart hook body: read the hook payload from stdin and claim the seat; always 0."""
+    try:
+        text = (stdin if stdin is not None else sys.stdin).read()
+        payload = json.loads(text) if text and text.strip() else {}
+        session_start_claim(payload, home=home, claim=claim)
+    except Exception:  # noqa: BLE001 - a session-start hook never fails the session
+        pass
+    return 0
+
+
 class GrokAdapter:
     vendor = "grok"
 

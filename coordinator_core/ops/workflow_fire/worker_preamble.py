@@ -92,10 +92,11 @@ _NAMES_POWERSHELL = re.compile(r"\bPowerShell (?:call|tool|command)\b|\b(?:with|
 _NAMES_BASH = re.compile(r"\bBash (?:call|tool)\b|\b(?:with|via|through|using) Bash\b")
 
 
-def shell_for(text: str) -> str:
+def shell_for(text: str, backend: str | None = None) -> str:
     """The shell `text` tells its reader to run commands in: "powershell" only on a Windows host when `text`
-    names the PowerShell tool and not the Bash tool; "posix" otherwise."""
-    if os.name == "nt" and _NAMES_POWERSHELL.search(text) and not _NAMES_BASH.search(text):
+    does not name the Bash tool and either names the PowerShell tool or goes to a `WORKER_BACKENDS` backend
+    (no Bash tool, so its "native shell" is PowerShell); "posix" otherwise."""
+    if os.name == "nt" and not _NAMES_BASH.search(text) and (_NAMES_POWERSHELL.search(text) or backend in WORKER_BACKENDS):
         return "powershell"
     return "posix"
 
@@ -104,15 +105,17 @@ def _quoted(value: str, shell: str = "posix") -> str:
     return "& '" + value.replace("'", "''") + "'" if shell == "powershell" else shlex.quote(value)
 
 
-def bind_engine_commands(prompt: str, shell: str | None = None, pytest_command: str | None = None) -> str:
+def bind_engine_commands(
+    prompt: str, shell: str | None = None, pytest_command: str | None = None, backend: str | None = None
+) -> str:
     """Bind portable module commands at delivery, keeping committed scripts host-neutral. A bare interpreter
     argv0 absent from this host's PATH is bound to the same stamped interpreter. `shell` (one of SHELLS)
-    picks the call syntax; None takes `shell_for(prompt)`. `pytest_command` replaces the `<python> -m pytest`
+    picks the call syntax; None takes `shell_for(prompt, backend)`. `pytest_command` replaces the `<python> -m pytest`
     a bare `pytest` word is bound to."""
     if not needs_binding(prompt):
         return prompt
     if shell is None:
-        shell = shell_for(prompt)
+        shell = shell_for(prompt, backend)
     if shell not in SHELLS:
         raise ValueError(f"unknown shell {shell!r}; expected one of {SHELLS}")
     python, root = _engine_command_runtime()

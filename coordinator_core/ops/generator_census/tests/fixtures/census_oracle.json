@@ -802,6 +802,13 @@
     "verdict": null
   },
   {
+    "detail": "coordinator_core/hooks/ue_research_first.py declares GENERATES = [] (declared-empty, no artifacts)",
+    "generator": "coordinator_core/hooks/ue_research_first.py",
+    "mutates": [],
+    "pairs": [],
+    "verdict": null
+  },
+  {
     "detail": "coordinator_core/hooks/watchdog_undischarged_next_move.py declares runtime-ledger: MUTATES ['.coordinator-local/subagent-share/**/*.jsonl'] matches no tracked path (no staleness contract)",
     "generator": "coordinator_core/hooks/watchdog_undischarged_next_move.py",
     "mutates": [
@@ -1554,7 +1561,9 @@
   {
     "detail": "coordinator_core/ops/plan_readiness_verdict.py declares GENERATES = [] (declared-empty, no artifacts)",
     "generator": "coordinator_core/ops/plan_readiness_verdict.py",
-    "mutates": [],
+    "mutates": [
+      ".coordinator-local/plan-review-pins.jsonl"
+    ],
     "pairs": [],
     "verdict": null
   },
@@ -1564,6 +1573,13 @@
     "mutates": [
       "docs/plans/*.md"
     ],
+    "pairs": [],
+    "verdict": null
+  },
+  {
+    "detail": "coordinator_core/ops/plan_reapprove_reviewed_body.py declares GENERATES = [] (declared-empty, no artifacts); coordinator_core/ops/plan_reapprove_reviewed_body.py MUTATES pattern 'state/plan-approval-rebinds.jsonl' names a concrete path; a fixed artifact declares GENERATES",
+    "generator": "coordinator_core/ops/plan_reapprove_reviewed_body.py",
+    "mutates": [],
     "pairs": [],
     "verdict": null
   },

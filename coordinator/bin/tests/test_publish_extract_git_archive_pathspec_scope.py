@@ -32,6 +32,8 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
+
 pytestmark = [
     pytest.mark.cadence,
     pytest.mark.spawns_process,
@@ -194,22 +196,10 @@ def test_root_tracked_at_sha_but_absent_from_working_tree_is_still_covered(tmp_p
     # `_extract_git_archive` actually uses, without touching this repo's
     # real tree.
     root = tmp_path / "tracked-repo"
-    root.mkdir()
-    subprocess.run(["git", "init", "-q", "-b", "main", str(root)], check=True, creationflags=_NO_WINDOW)
-    subprocess.run(
-        ["git", "-C", str(root), "config", "user.email", "c5-test@agent-klabauter.test"],
-        check=True,
-        creationflags=_NO_WINDOW,
-    )
-    subprocess.run(
-        ["git", "-C", str(root), "config", "user.name", "C5 Test"],
-        check=True,
-        creationflags=_NO_WINDOW,
-    )
-    subprocess.run(
-        ["git", "-C", str(root), "config", "commit.gpgsign", "false"],
-        check=True,
-        creationflags=_NO_WINDOW,
+    init_repo_from_template(
+        root,
+        branch="main",
+        config={"user.email": "c5-test@agent-klabauter.test", "user.name": "C5 Test", "commit.gpgsign": "false"},
     )
     contributing = root / "src"
     contributing.mkdir()
@@ -367,10 +357,11 @@ def test_scoped_extraction_covers_fewer_files_than_full_tree():
 
 def test_root_on_disk_but_untracked_at_sha_is_left_out(tmp_path, monkeypatch):
     root = tmp_path / "tracked-repo"
-    root.mkdir()
-    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "c5-test@agent-klabauter.test"],
-                 ["config", "user.name", "C5 Test"], ["config", "commit.gpgsign", "false"]):
-        subprocess.run(["git", "-C", str(root), *args], check=True, creationflags=_NO_WINDOW)
+    init_repo_from_template(
+        root,
+        branch="main",
+        config={"user.email": "c5-test@agent-klabauter.test", "user.name": "C5 Test", "commit.gpgsign": "false"},
+    )
     committed = root / "src"
     committed.mkdir()
     (committed / "file.txt").write_bytes(b"hello\n")
@@ -395,10 +386,11 @@ def test_root_on_disk_but_untracked_at_sha_is_left_out(tmp_path, monkeypatch):
 
 
 def _init_repo(root, tracked_rel):
-    root.mkdir()
-    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "c1-test@agent-klabauter.test"],
-                 ["config", "user.name", "C1 Test"], ["config", "commit.gpgsign", "false"]):
-        subprocess.run(["git", "-C", str(root), *args], check=True, creationflags=_NO_WINDOW)
+    init_repo_from_template(
+        root,
+        branch="main",
+        config={"user.email": "c1-test@agent-klabauter.test", "user.name": "C1 Test", "commit.gpgsign": "false"},
+    )
     if tracked_rel:
         f = root / tracked_rel
         f.parent.mkdir(parents=True, exist_ok=True)

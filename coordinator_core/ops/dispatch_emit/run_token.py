@@ -630,14 +630,22 @@ def mint(
         _unlink_both(repo_root, run_id, **stale)
     # A params file left by the prior mint carries its token; a no-prompt-block land_run would
     # read it back and be refused as "spent, expired or not the one minted". A carry_prior record
-    # still admits that token, so its params file stays. Deferred: the channel module imports this one.
+    # still admits that token, so its params file stays. A re-mint over recorded product params
+    # rebinds them to the new token below instead of leaving the run with none for land to read.
+    # Deferred: the channel module imports this one.
+    rebind_from = None
     if not record.get(_PRIOR):
         from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as _chan
 
+        rebind_from = _chan.recorded_land_params(repo_root, run_id)
         for stale_params in (_chan.params_path(repo_root, run_id), _chan.land_params_path(repo_root, run_id)):
             if stale_params is not None:
                 stale_params.unlink(missing_ok=True)
     _publish_record(path, json.dumps(record, sort_keys=True), issued_deadline=effective_bound)
+    if rebind_from is not None:
+        target = _chan.params_path(repo_root, run_id)
+        if target is not None:
+            _chan.materialize(target, {**rebind_from, "run_token": token, "script_path": script_path})
     if effective_bound is not None:
         bind_issued_run(repo_root, run_id, script_path, effective_bound)
     _drop_legacy(repo_root, run_id)
@@ -758,11 +766,11 @@ def _prior_entries(record: dict, *, include_own: bool = False) -> list[tuple[str
 def _retired_chain(record: dict, earlier: Optional[dict]) -> list[dict]:
     """The `{sha256, script_path}` entries a retired receipt keeps admitting besides its own
     `sha256`, newest first and at most `MAX_PRIOR`: the record's `_PRIOR`, then the earlier receipt's
-    own pair and `_PRIOR`. An earlier receipt is folded in only while fresh; each entry keeps its own
-    script, so one overwrite never drops a token the run still holds."""
+    own pair and `_PRIOR`. An earlier receipt is folded in at any age (a launch outlives `TTL_SECONDS`);
+    each entry keeps its own script, so one overwrite never drops a token the run still holds."""
     own = record.get("sha256")
     chain = _prior_entries(record)
-    if earlier is not None and _fresh(earlier):
+    if earlier is not None:
         chain.extend(_prior_entries(earlier, include_own=True))
     seen: set[tuple[str, str]] = set()
     kept: list[dict] = []
@@ -842,14 +850,18 @@ def bind_resume_token(
     if held and admits(repo_root, run_id, held, script_rel):
         return held
     prior = _read_rec(repo_root, run_id) or {}
+    fields = {
+        "session_id": session_id or prior.get("session_id"),
+        "sizing_rel": sizing_rel or prior.get("sizing_rel"),
+        "carry_prior": True,
+    }
     try:
-        token = mint(
-            repo_root, run_id, script_rel,
-            session_id=session_id or prior.get("session_id"),
-            sizing_rel=sizing_rel or prior.get("sizing_rel"),
-            carry_prior=True,
-        )
-    except (OSError, ValueError):
+        try:
+            token = mint(repo_root, run_id, script_rel, **fields)
+        except RunInFlight as holder:
+            # The run's own recompose re-binding under its live launcher: the holder keeps the hold.
+            token = mint(repo_root, run_id, script_rel, launcher_pid=holder.holder_pid, **fields)
+    except (OSError, ValueError, RunInFlight):
         return None
     return token if escrow(repo_root, run_id, token) else None
 
@@ -963,13 +975,17 @@ def _matches(
     repo_root: Optional[Path] = None,
     *,
     any_age: bool = False,
+    engine_spellings: bool = False,
 ) -> bool:
-    """`any_age` skips the `TTL_SECONDS` test; only `halt_own_token` passes it."""
+    """`any_age` skips the `TTL_SECONDS` test; only `halt_own_token` passes it. `engine_spellings`
+    also accepts the run's other engine script (scratch script vs resume script); only `halt_own_token` passes it."""
     if record is None or record.get("run_id") != run_id or not (any_age or _fresh(record)):
         return False
     want = _digest(str(token))
     for digest, bound in _prior_entries(record, include_own=True):
-        if hmac.compare_digest(digest, want) and _same_script(repo_root, bound, script_path):
+        if hmac.compare_digest(digest, want) and _same_script(
+            repo_root, bound, script_path, run_id if engine_spellings else None
+        ):
             return True
     return False
 
@@ -1039,7 +1055,7 @@ def halt_own_token(repo_root: Path, run_id: object, token: object, script_path: 
     for kind in ({}, {"claimed": True}, {"retired": True}, {"spent": True}, {"halted": True}):
         record = _read_rec(repo_root, run_id, **kind)
         recorded = recorded or record is not None
-        if _matches(record, run_id, token, script_path, repo_root, any_age=True):
+        if _matches(record, run_id, token, script_path, repo_root, any_age=True, engine_spellings=True):
             return True
     if recorded:
         return False
@@ -1598,6 +1614,7 @@ def _wake_stage_waiters(repo_root: Path, ended_run_id: str) -> None:
         log.warning("stage wake after %s ended failed", ended_run_id, exc_info=True)
         return
     _resume_woken(repo_root, waiters, ended_run_id)
+    sweep_terminal_waiters(repo_root, terminal_only=True)
 
 
 def _resume_woken(repo_root: Path, waiters: list, ended_run_id: Optional[str]) -> None:
@@ -1617,7 +1634,7 @@ def _resume_woken(repo_root: Path, waiters: list, ended_run_id: Optional[str]) -
             log.warning("stage resume of %s after %s ended failed", waiter.get("run_id"), ended_run_id, exc_info=True)
 
 
-def sweep_terminal_waiters(repo_root: Path) -> list[dict]:
+def sweep_terminal_waiters(repo_root: Path, *, terminal_only: bool = False) -> list[dict]:
     """Start and resume every parked stage whose blockers already read terminal-cleared
     (`stage_wait.sweep_terminal`); returns the started waiters. Spool only, like `_wake_stage_waiters`;
     never raises: a failure is a logged advisory and an empty list."""
@@ -1626,7 +1643,7 @@ def sweep_terminal_waiters(repo_root: Path) -> list[dict]:
     try:
         from coordinator_core.ops.dispatch_emit import stage_wait
 
-        waiters = stage_wait.sweep_terminal(repo_root)
+        waiters = stage_wait.sweep_terminal(repo_root, terminal_only=terminal_only)
     except Exception:  # noqa: BLE001 -- a sweep must never fail its caller
         logging.getLogger(__name__).warning("stage-wait terminal sweep failed", exc_info=True)
         return []
@@ -1703,6 +1720,7 @@ def _resume_stage_waiter(repo_root: Path, waiter: dict, sha: Optional[str] = Non
             from coordinator_core.ops.dispatch_emit import stage_wait
 
             stage_wait.reopen_start(repo_root, waiter["run_id"])
+            _notify_retryable_refire(repo_root, waiter, outcome)
         elif outcome == REFIRE_NO_SIZING:
             _stamp_resume(repo_root, waiter["run_id"], {
                 "status": "attention",
@@ -1728,10 +1746,18 @@ def _notify_resume_owner(repo_root: Path, waiter: dict, action: str, now: float)
     """Tell the waiter's owning session that the engine resumed its run: one bridge message, walking the waiter's
     own `session_id` then `unlanded_ask._live_repo_ems`; an ended session passes to the next, a failed delivery
     stops the walk. Returns `em_notice` `{target, sent_at}`, both None when nobody was told. Never the Group EM."""
-    from coordinator_core.ops.dispatch_emit import unlanded_ask
-
     waited = max(0.0, now - float(waiter.get("parked_at") or now))
     entry = {"line": f"run {waiter['run_id']} resumed by the engine (action {action}) after {int(waited)}s", "call": "none"}
+    target = _wake_resume_owner(repo_root, waiter, entry)
+    return {"target": target, "sent_at": now if target else None}
+
+
+def _wake_resume_owner(repo_root: Path, waiter: dict, entry: dict) -> Optional[str]:
+    """Deliver `entry` through the owner walk (the waiter's `session_id`, then `unlanded_ask._live_repo_ems`): the
+    first target that takes it, None when nobody did. An ended session passes to the next; a failed delivery stops
+    the walk."""
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
     targets: list = []
     for candidate in [waiter.get("session_id"), *unlanded_ask._live_repo_ems(repo_root)]:
         if isinstance(candidate, str) and candidate and candidate not in targets:
@@ -1739,10 +1765,34 @@ def _notify_resume_owner(repo_root: Path, waiter: dict, action: str, now: float)
     for target in targets:
         sent = unlanded_ask._wake(target, entry)
         if sent:
-            return {"target": target, "sent_at": now}
+            return target
         if sent is None:
             break
-    return {"target": None, "sent_at": None}
+    return None
+
+
+def _notify_retryable_refire(repo_root: Path, waiter: dict, outcome: str) -> None:
+    """Tell the waiter's owner once per (run id, outcome) that its refire is retryable (`obstructed`, `held`): a held
+    waiter is reopened and re-picked every sweep, so the outcome is stamped `retry_notice` and a repeat is skipped.
+    The line names the run and the outcome; its call is the run's resume command. Never raises."""
+    import logging
+
+    try:
+        from coordinator_core.ops.dispatch_emit import halt_pauses, stage_wait
+
+        run_id = waiter["run_id"]
+        current = stage_wait.read(repo_root, run_id) or waiter
+        stamped = current.get("retry_notice")
+        if isinstance(stamped, dict) and stamped.get("outcome") == outcome:
+            return
+        entry = {
+            "line": f"stage-wait refire of run {run_id} is {outcome}; the engine retries on its next sweep",
+            "call": halt_pauses.resume_command_for(run_id),
+        }
+        target = _wake_resume_owner(repo_root, waiter, entry)
+        _stamp_resume(repo_root, run_id, {"retry_notice": {"outcome": outcome, "target": target, "sent_at": time.time()}})
+    except Exception:  # noqa: BLE001 -- an owner notice never fails the wake
+        logging.getLogger(__name__).warning("stage-wait retry notice failed", exc_info=True)
 
 
 REFIRE_SPOOLED = "spooled"
@@ -1751,6 +1801,7 @@ REFIRE_LANDED = "landed"
 REFIRE_NO_SIZING = "no_sizing"
 REFIRE_OBSTRUCTED = "obstructed"
 REFIRE_HELD = "held"
+REFIRE_TERMINAL = "terminal"
 
 
 def _run_held(repo_root: Path, run_id: str) -> bool:
@@ -1761,12 +1812,36 @@ def _run_held(repo_root: Path, run_id: str) -> bool:
     return run_hold.blocks_launch(repo_root, run_id)
 
 
+def _stranded_minted(repo_root: Path, run_id: str) -> bool:
+    """True when the run never left stage minted, has no live emit holder or fire, and is past the minted
+    launch grace: its escrow parks no launcher child, so the wake spools its refire. Never raises."""
+    try:
+        from coordinator_core import warp_live
+
+        return bool(warp_live.minted_only_stranded(Path(repo_root), run_id))
+    except Exception:  # noqa: BLE001 -- unknown keeps the escrow branch
+        return False
+
+
+def _ask_dir_sizing(repo_root: Path, run_id: str) -> Optional[str]:
+    """The `sizing_rel` the waiter's own record dir (`run.json`) names; an ask-id waiter carries it there
+    when its token record and wait record hold none. None when absent or unreadable. Never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object, record_dir
+
+        sizing = (_read_json_object(record_dir(Path(repo_root), run_id) / "run.json") or {}).get("sizing_rel")
+        return sizing if isinstance(sizing, str) and sizing.strip() else None
+    except Exception:  # noqa: BLE001 -- unknown stays no sizing
+        return None
+
+
 def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
     """Retire the waiter's token and spool its refire; one of the `REFIRE_*` outcomes.
 
-    `spooled` and `escrow` (the start notice woke the launcher child) are done; `landed` and `no_sizing`
-    are terminal with no entry; `obstructed` (the spool write failed) and `held` (the run has an active
-    `run.hold`; token and wait record untouched) are retryable.
+    `spooled` and `escrow` (the start notice woke the launcher child) are done; `landed`, `terminal` (the
+    run's halt marker is superseded, closed or an accepted abandon) and `no_sizing` are terminal with no
+    entry; `obstructed` (the spool write failed) and `held` (the run has an active `run.hold`; token and
+    wait record untouched) are retryable.
 
     A launcher child (a live escrow) is left untouched and spools nothing: its parked script holds in
     place and re-stages itself once woken, and the staged twin that script writes reads the token back
@@ -1780,9 +1855,11 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
     run_id = waiter["run_id"]
     if _run_held(repo_root, run_id):
         return REFIRE_HELD
-    if escrowed(repo_root, run_id) is not None:
+    if escrowed(repo_root, run_id) is not None and not _stranded_minted(repo_root, run_id):
         return REFIRE_ESCROW
-    sizing_rel = (_read_rec(repo_root, run_id) or {}).get("sizing_rel") or waiter.get("sizing_rel")
+    sizing_rel = (_read_rec(repo_root, run_id) or {}).get("sizing_rel") or waiter.get("sizing_rel") or _ask_dir_sizing(
+        repo_root, run_id
+    )
     discard(repo_root, run_id, wake=False)
     if not (isinstance(sizing_rel, str) and sizing_rel):
         logging.getLogger(__name__).warning("stage-wait %s has no sizing to refire; its token is retired", run_id)
@@ -1790,6 +1867,12 @@ def _refire_stage_waiter(repo_root: Path, waiter: dict) -> str:
     if _run_landed(repo_root, run_id):
         logging.getLogger(__name__).warning("stage-wait %s already landed; no refire spooled", run_id)
         return REFIRE_LANDED
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if halted_run.marker_is_terminal(record_dir(Path(repo_root), run_id)):
+        logging.getLogger(__name__).warning("stage-wait %s has a terminal halt marker; no refire spooled", run_id)
+        return REFIRE_TERMINAL
     # An absolute `repo` pins the drain to the run's own root; without it the drain launches
     # against the waiting session's anchor repo.
     payload = {

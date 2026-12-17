@@ -18,6 +18,7 @@ from coordinator_core.ops.dispatch_emit import rag_use
 
 OP_NAME = "dispatch.stage_rag_gate"
 _HEAD_BYTES = 65536
+_TAIL_BYTES = 262144
 _RELAY_AGENT_TYPE = "coordinator:op-relay"
 _CLOSE_LABEL = "research-close"
 HALT_UE_PHASE_RETRIEVAL_MISSING = rag_use.HALT_UE_PHASE_RETRIEVAL_MISSING
@@ -56,6 +57,33 @@ def _run_dirs(session_dir: Path, run_id: str) -> list[Path]:
     return hits
 
 
+def _has_closing_message(transcript: Any) -> bool:
+    """True when the transcript's last assistant message, read from its final `_TAIL_BYTES` bytes, holds non-blank text and no tool call."""
+    try:
+        size = os.path.getsize(transcript)
+        with open(transcript, "rb") as handle:
+            start = max(size - _TAIL_BYTES, 0)
+            handle.seek(start)
+            lines = handle.read().decode("utf-8", errors="replace").splitlines()
+            if start and lines:
+                lines = lines[1:]
+    except OSError:
+        return False
+    for line in reversed(lines):
+        try:
+            msg = json.loads(line).get("message")
+        except (ValueError, AttributeError):
+            continue
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        content = msg.get("content")
+        blocks = [{"type": "text", "text": content}] if isinstance(content, str) else content
+        if not isinstance(blocks, list) or any(isinstance(b, dict) and b.get("type") == "tool_use" for b in blocks):
+            return False
+        return any(isinstance(b, dict) and b.get("type") == "text" and str(b.get("text") or "").strip() for b in blocks)
+    return False
+
+
 def _worker_rows(wf: Path, labels: Optional[set]) -> list[dict]:
     """Usage rows of the run's worker agents: op-relay and research-close agents are excluded."""
     from coordinator_core.usage import agent_usage
@@ -70,7 +98,7 @@ def _worker_rows(wf: Path, labels: Optional[set]) -> list[dict]:
             continue
         if transcript is None or os.path.getsize(transcript) == 0:
             continue
-        rows.append(agent_usage._agent_row(str(wf), agent_id, label))
+        rows.append({**agent_usage._agent_row(str(wf), agent_id, label), "has_output": _has_closing_message(transcript)})
     return rows
 
 
@@ -542,6 +570,8 @@ def _judge(root: str, tier: str, rows: list[dict], plugin_root: Any, stamp: dict
         out[rag_use.SEARCH_DEGRADED_KEY] = True
     if halted_by:
         out["halted_by"] = _with_segments(halted_by, segment_of or {})
+    elif flag := rag_use.not_serving_flag(halt_rows, tier=tier, serving=serving):
+        out["not_serving_flag"] = flag
     return out
 
 

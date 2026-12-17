@@ -495,9 +495,13 @@ def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
 
 def _resume_stage_waits(root: Path, now: float) -> bool:
     """`stage_wait.resume_halted_holders` for `root`, then resume each waiter it started; True when it acted."""
+    from coordinator_core.git.call_io_scope import call_io_scope
     from coordinator_core.ops.dispatch_emit import run_token, stage_wait
 
-    actions = stage_wait.resume_halted_holders(root, now)
+    # invariant: the holder walk's registry, liveness and footprint memos hold only inside a scope; without one
+    # each waiter re-reads the session registry per live run (35s CPU per pass over 181 waits, 2026-12-15).
+    with call_io_scope():
+        actions = stage_wait.resume_halted_holders(root, now)
     for action in actions:
         woken = action.get("woken")
         if woken is not None:

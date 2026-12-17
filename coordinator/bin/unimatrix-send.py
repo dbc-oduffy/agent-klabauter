@@ -327,12 +327,39 @@ def _is_waiting(outcome) -> bool:
     return text == _WAITING_OUTCOME_EXACT or text.startswith(_WAITING_OUTCOME_PREFIXES)
 
 
-def held_line(to, resp) -> str:
-    """The sender's `held for` line, with the time the hold ages out when the router stated one; the peer has not read it."""
+_DELIVERY_EVIDENCE_TAGS = ("INJECTED", "HANDED-ON-SEND", "HARVESTED")  # router DELIVERY_EVIDENCE: log tags that prove the peer received the text
+_DELIVERED_AFTER_TIMEOUT = "delivered-after-timeout"  # router DELIVERED_LATE_OUTCOME
+
+
+def _outcomes_for(pending, callers=None) -> dict:
+    """The `outcomes` of a router `codex_pending` entry with each late or aged id that has delivery evidence read as delivered, and, when `callers` names the caller's session names, only the ids whose recorded sender is one of them (an id with no recorded sender stays).
+
+    invariant: an id with INJECTED, HANDED-ON-SEND or HARVESTED evidence is never reported late or waiting, whichever router version answered."""
+    every = pending.get("outcomes") if isinstance(pending.get("outcomes"), dict) else {}
+    evidence = pending.get("evidence") if isinstance(pending.get("evidence"), dict) else {}
+    senders = pending.get("senders") if isinstance(pending.get("senders"), dict) else {}
+    out = {}
+    for k, v in every.items():
+        if callers and isinstance(senders.get(k), str) and senders[k] not in callers:
+            continue
+        if evidence.get(k) in _DELIVERY_EVIDENCE_TAGS and str(v).startswith((_LATE_OUTCOME_PREFIX, *_WAITING_OUTCOME_PREFIXES)):
+            v = _DELIVERED_AFTER_TIMEOUT
+        out[k] = v
+    return out
+
+
+def _caller_names(req) -> "set[str]":
+    """The session names a send or resend request's caller answers to: its `as_session`, else its `as` when that is a name (not the generic `cli`)."""
+    names = {v for v in (req.get("as_session"),) if isinstance(v, str) and v}
+    return names or {v for v in (req.get("as"),) if isinstance(v, str) and v and v != "cli"}
+
+
+def held_line(to, resp, callers=None) -> str:
+    """The sender's `held for` line, with the time the hold ages out when the router stated one; the peer has not read it. `callers` (see `_outcomes_for`) narrows the earlier-id tail to the caller's own ids."""
     by = resp.get("deliver_by")
     when = (f", not yet read; hold ages out at {time.strftime('%H:%M:%S', time.localtime(by))}"
             if isinstance(by, (int, float)) else "")
-    every = resp.get("outcomes") or {}
+    every = _outcomes_for(resp, callers)
     outcomes = {k: v for k, v in every.items() if not str(v).startswith((_LATE_OUTCOME_PREFIX, _DELIVERED_OUTCOME_PREFIX))}
     waiting = {k: v for k, v in outcomes.items() if _is_waiting(v)}
     lost = {k: v for k, v in outcomes.items() if not _is_waiting(v)}
@@ -347,12 +374,27 @@ def held_line(to, resp) -> str:
     return f"held for {to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}{when}{failed}{late}"
 
 
+def _undelivered(pending) -> "tuple[int, float, int]":
+    """`(count, oldest age s, late count)` over every undelivered id of a router `codex_pending` entry: its pending messages plus each id whose outcome carries the late prefix (a late id's age is the router's `late_age_s`, else its `late_latency_s`)."""
+    n = pending["pending"]
+    oldest = float(pending.get("oldest_age_s") or 0) if n else 0.0
+    ages = pending.get("late_age_s") if isinstance(pending.get("late_age_s"), dict) else {}
+    latency = pending.get("late_latency_s") if isinstance(pending.get("late_latency_s"), dict) else {}
+    outcomes = _outcomes_for(pending)
+    late = [k for k, v in outcomes.items() if str(v).startswith(_LATE_OUTCOME_PREFIX)]
+    for k in late:
+        a = ages.get(k, latency.get(k))
+        if isinstance(a, (int, float)) and not isinstance(a, bool):
+            oldest = max(oldest, float(a))
+    return n + len(late), oldest, len(late)
+
+
 def _pending_cell(pending) -> str:
-    """`N, oldest <age>` from a router `codex_pending` entry; `-` when the peer is not Codex or the router sent none."""
+    """`N, oldest <age>` from a router `codex_pending` entry, counting late-queued ids; `-` when the peer is not Codex or the router sent none."""
     if not isinstance(pending, dict) or not isinstance(pending.get("pending"), int):
         return "-"
-    n = pending["pending"]
-    return f"{n}, oldest {_age(pending.get('oldest_age_s') or 0)}" if n else "0"
+    n, oldest, _ = _undelivered(pending)
+    return f"{n}, oldest {_age(oldest)}" if n else "0"
 
 
 _SHOW_ROLES = False
@@ -471,12 +513,13 @@ def _grok_queued_only(name, row, owner) -> bool:
 
 def _held_overdue_cell(pending) -> str:
     """`mid-turn/held, oldest <age>` for a router `codex_pending` entry with pending > 0 whose `deliver_by` has passed; empty otherwise."""
-    if not isinstance(pending, dict) or not isinstance(pending.get("pending"), int) or pending["pending"] <= 0:
+    if not isinstance(pending, dict) or not isinstance(pending.get("pending"), int):
         return ""
+    n, oldest, late = _undelivered(pending)
     by = pending.get("deliver_by")
-    if isinstance(by, bool) or not isinstance(by, (int, float)) or by >= time.time():
-        return ""
-    return f"mid-turn/held, oldest {_age(pending.get('oldest_age_s') or 0)}"
+    overdue = (pending["pending"] > 0 and isinstance(by, (int, float)) and not isinstance(by, bool)
+               and by < time.time())
+    return f"mid-turn/held, oldest {_age(oldest)}" if n > 0 and (late or overdue) else ""
 
 
 LEGEND = ("STATE ready: the router holds the peer's leg and queues the text to its spool or turn hook, read at "
@@ -1275,9 +1318,9 @@ def footer_lines(resp) -> list:
     return lines
 
 
-def _earlier_route_line(resp) -> str:
+def _earlier_route_line(resp, callers=None) -> str:
     """The `--resend` route for the ids a held reply counts under `earlier not handed off`; empty when none, or when the reply's `undelivered` entry already names them."""
-    every = resp.get("outcomes") or {}
+    every = _outcomes_for(resp, callers)
     reported = resp.get("undelivered") if isinstance(resp.get("undelivered"), dict) else {}
     ids = sorted(k for k, v in every.items() if not str(v).startswith((_LATE_OUTCOME_PREFIX, _DELIVERED_OUTCOME_PREFIX)) and not _is_waiting(v) and k not in reported)
     return f"earlier not handed off: {_resend_route(ids)}" if ids else ""
@@ -1311,7 +1354,7 @@ def _resend(r, ctl, msg_id) -> int:
         print(f"resend refused: {msg_id}: {resp.get('error', 'failed')}", file=sys.stderr)
         return 1
     to = resp.get("to") or resp.get("resolved_to") or "peer"
-    print(held_line(to, resp) if resp.get("held") is True else f"re-sent {msg_id} to {to}"
+    print(held_line(to, resp, _caller_names(req)) if resp.get("held") is True else f"re-sent {msg_id} to {to}"
           + (f": {resp['reply']}" if resp.get("reply") else ""))
     for line in footer_lines(resp):
         print(line)
@@ -1400,8 +1443,8 @@ def _send_one_reply(r, ctl, to, text, seen, sender_from="") -> int:
     elif resp.get("injected") is True:
         print(f"queued for {to}: {resp.get('msg_id')}")
     elif resp.get("held") is True:
-        print(held_line(to, resp))
-        if route := _earlier_route_line(resp):
+        print(held_line(to, resp, _caller_names(req)))
+        if route := _earlier_route_line(resp, _caller_names(req)):
             print(route)
     elif resp.get("user_message_chunk") is True:
         print(f"user_message_chunk {resp.get('session_id')}")

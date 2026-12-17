@@ -1,12 +1,11 @@
-"""baseline-export: check out a commit, run a runner argv inside it, remove the tree in a finally.
+"""baseline-export: refuses to build a second tree; shared helpers for removing and linking export trees.
 
-The CLI builds a shared-object git repository at the exact commit and owns the runner's process group
-(POSIX) or job object (Windows). Without `--link` the runner's tree is
-the shared read-only `baseline_cache` entry for the sha (built once, leased for the run,
-evicted on drift); with `--link` it is a per-pid root with the links, removed afterwards.
-Git spawns per run: one `rev-parse`, plus repository setup and `checkout` only on a cache miss (or any
-`--link` run). A cache miss holds the single box-wide build slot; a hit needs none.
-A tree without `.git` is refused (`require_git_root`) before the runner spawns.
+Verification and baseline attribution run in the current working directory on the current branch.
+`baseline-export --sha <sha> -- <runner argv...>` resolves `sha` and answers `refused` (exit 5): no
+tree is built, no runner spawns. Callers read that as "base not measured" and attribute a failure
+in a file the run did not touch to its live owner instead.
+What stays: argv grammar, result-line rendering, `remove`/`link` for trees other code still owns,
+`export_env`, and the reaper for `scratch/test-base-<sha8>-<pid>` leftovers of earlier builds.
 Runs as `python -m coordinator_core.testing.baseline_export`.
 """
 from __future__ import annotations
@@ -15,18 +14,11 @@ import contextlib
 import json
 import os
 import re
-import shutil
 import signal
-import subprocess
 import sys
 import tempfile
-import threading
-import time
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
-
-from coordinator_core.win_portability import no_console_passthrough_kwargs
 
 EXIT_OK = 0
 EXIT_USAGE = 2
@@ -35,18 +27,16 @@ EXIT_REMOVAL_FAILED = 4
 EXIT_REFUSED = 5
 
 ROOT_PREFIX = "test-base-"
-#: One extract box-wide (extraction is disk-bound); a cache hit needs no slot.
-EXPORT_SLOT_CAP = 1
-SLOTS_DIRNAME = "baseline-export-slots"
 _ROOT_RE = re.compile(re.escape(ROOT_PREFIX) + r"[0-9a-f]{8}-(\d+)")
 USAGE = "usage: baseline-export --sha <sha> [--link <repo-relative-path>]... -- <runner argv...>"
+NO_SECOND_TREE = (
+    "baseline-export builds no second tree: run the tests in the working tree on the current branch; "
+    "a failure in a file the run did not touch belongs to its live owner (co_tenant_owner)"
+)
 
 _SHA_RE = re.compile(r"[0-9a-fA-F]{4,40}")
 _IS_NT = os.name == "nt"
-_TERM_GRACE_S = 1.0
-#: Data trees (~60k files) linked from the live tree instead of extracted: extracting them per
-#: export saturated the disk for every peer. Trap: a baseline run reads these at the live
-#: tree's content, not at --sha's, and a test that writes into them writes the live tree.
+#: Data trees (~60k files) a cache entry links from the live tree instead of holding a copy.
 DATA_DIRS = ("state", "archive", "docs", "tasks")
 
 
@@ -55,15 +45,7 @@ class UsageError(Exception):
 
 
 class ExportError(Exception):
-    """The commit could not be resolved, extracted or linked."""
-
-
-class _Interrupted(BaseException):
-    """A handled termination signal; unwinds to the `finally` that removes the export."""
-
-    def __init__(self, signum: int) -> None:
-        super().__init__(signum)
-        self.signum = signum
+    """The commit could not be resolved or linked."""
 
 
 @dataclass(frozen=True)
@@ -118,7 +100,7 @@ def parse_argv(argv: list[str]) -> Invocation:
 
 
 def export_root(toplevel: PurePath | str, sha40: str, pid: int) -> Path:
-    """The directory this run owns: <toplevel>/scratch/test-base-<sha8>-<pid>."""
+    """The directory an earlier build owned: <toplevel>/scratch/test-base-<sha8>-<pid>."""
     return Path(toplevel) / "scratch" / f"{ROOT_PREFIX}{sha40[:8]}-{pid}"
 
 
@@ -129,36 +111,6 @@ def counterpart_cwd(toplevel: PurePath | str, cwd: PurePath | str, root: PurePat
     except ValueError:
         return Path(root)
     return Path(root) / rel
-
-
-_INTERPRETER_NAME = re.compile(r"^pythonw?[\d.]*(\.exe)?$", re.IGNORECASE)
-
-
-def resolve_runner(runner: tuple[str, ...], cwd: PurePath | str, run_cwd: PurePath | str,
-                   toplevel: PurePath | str) -> tuple[str, ...]:
-    """`runner` with argv[0] resolved to an existing executable: as given, a relative path under the invoking
-    cwd or the export cwd, a PATH hit, else for an interpreter name the export leg's pinned test python.
-    An unresolvable argv[0] is returned unchanged for the spawn to report. Raises `InterpreterPinDefect` for a
-    foreign toplevel whose pin does not resolve: no unpinned interpreter replaces it."""
-    head = runner[0]
-    if os.path.isfile(head) and os.path.isabs(head):
-        return runner
-    found: str | None = None
-    if os.sep in head or "/" in head:
-        found = next((str(p) for p in (Path(cwd) / head, Path(run_cwd) / head) if p.is_file()), None)
-    found = found or shutil.which(head)
-    if found is None and _INTERPRETER_NAME.fullmatch(Path(head).name):
-        from coordinator_core import pyresolve
-        from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
-
-        try:
-            pinned = pyresolve.pytest_python(Path(toplevel))
-            found = pinned if os.path.isfile(pinned) else shutil.which(pinned)
-        except InterpreterPinDefect:
-            raise
-        except Exception:
-            found = None
-    return (found, *runner[1:]) if found else runner
 
 
 def render_result_line(sha: str, export: str, why: str | None, runner_exit: int | None, removed: bool) -> str:
@@ -230,54 +182,8 @@ def _git_popen(args: list[str], cwd: str | os.PathLike[str], **kw) -> contextlib
 
 
 #: trap: a partial commit's git parent exports GIT_INDEX_FILE=.git/next-index-<pid>.lock; inherited, it
-#: points an export's checkout at the live repo's lock file.
+#: points a git spawn at the live repo's lock file.
 _GIT_REDIRECT_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR")
-
-_NEXT_INDEX_LOCK_RE = re.compile(r"Unable to create '([^']*next-index-(\d+)\.lock(?:\.lock)?)'")
-
-
-class _LockHeldError(ExportError):
-    """A next-index lock's owner is alive; no fetch or retry can help."""
-
-
-def _reclaim_dead_next_index_lock(message: str) -> bool:
-    """Remove the `next-index-<pid>.lock[.lock]` git's error `message` names when its pid is dead.
-
-    True when a lock was removed (retry is worthwhile); False when the message names none.
-    A live owner raises ExportError naming the holder pid; the lock is left in place.
-    """
-    m = _NEXT_INDEX_LOCK_RE.search(message)
-    if not m:
-        return False
-    named, pid = Path(m.group(1)), int(m.group(2))
-    import psutil
-
-    if psutil.pid_exists(pid):
-        raise _LockHeldError(f"{message}; next-index lock {named} is held by live pid {pid}")
-    victims = [named]
-    if named.name.endswith(".lock.lock"):
-        victims.append(named.with_name(named.name[: -len(".lock")]))
-    removed = False
-    for victim in victims:
-        try:
-            victim.unlink()
-            removed = True
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            raise ExportError(f"{message}; cannot remove dead-pid lock {victim}: {exc}") from exc
-    return removed
-
-
-def _checkout_detached(root: Path, sha40: str) -> None:
-    """`git checkout --detach sha40` in `root`; one retry after reclaiming a dead-pid next-index lock."""
-    what = f"checkout of {sha40}"
-    try:
-        _git_checked(["checkout", "-q", "--detach", sha40], root, what)
-    except ExportError as exc:
-        if not _reclaim_dead_next_index_lock(str(exc)):
-            raise
-        _git_checked(["checkout", "-q", "--detach", sha40], root, what)
 
 
 def resolve(sha: str, cwd: str | os.PathLike[str]) -> tuple[str, str]:
@@ -312,72 +218,9 @@ def _git_checked(args: list[str], cwd: str | os.PathLike[str], what: str) -> Non
 
 
 def require_git_root(root: PurePath | str) -> None:
-    """Raise ExportError when `<root>/.git` is absent: a gate tree without it lets git climb to an enclosing repo."""
+    """Raise ExportError when `<root>/.git` is absent: a tree without it lets git climb to an enclosing repo."""
     if not os.path.lexists(Path(root) / ".git"):
         raise ExportError(f"gate tree has no .git: {root}")
-
-
-def clone_tree(toplevel: str, sha40: str, root: Path) -> None:
-    """Build `root` as a real clone of `toplevel` checked out detached at `sha40`.
-
-    Spawns clone then checkout; a further fetch and a retried checkout run
-    only when the first checkout cannot read `sha40`; a failed fetch raises ExportError naming the sha.
-    `root` must be an existing empty directory. Objects stay in `toplevel` (alternates). DATA_DIRS
-    are excluded from the checkout by non-cone sparse patterns, leaving them skip-worktree. Trap:
-    sparseCheckout is switched back off after the checkout, because git clears skip-worktree for
-    any path present in the worktree (a linked data dir) whenever it is on, and the entries then
-    read as deleted. The links are excluded via `info/exclude` so they read as neither untracked nor
-    deleted. autocrlf is pinned off so bytes match the committed blobs.
-    """
-    from coordinator_core.git.git_dir import resolve_git_common_dir
-
-    source_git = resolve_git_common_dir(toplevel)
-    git_dir = Path(root) / ".git"
-    try:
-        if (source_git / "shallow").is_file():
-            _git_checked(["init", "-q"], root, f"initialize export of {sha40}")
-            shutil.copyfile(source_git / "shallow", git_dir / "shallow")
-            object_store = (source_git / "objects").resolve().as_posix()
-            (git_dir / "objects/info/alternates").write_text(f"{object_store}\n", encoding="utf-8")
-        else:
-            _git_checked(["clone", "-q", "--shared", "--no-checkout", toplevel, os.fspath(root)],
-                         toplevel, f"clone of {sha40}")
-        info = git_dir / "info"
-        info.mkdir(exist_ok=True)
-        patterns = ["/*", *(f"!/{d}/" for d in DATA_DIRS)]
-        (info / "sparse-checkout").write_text("\n".join(patterns) + "\n", encoding="utf-8", newline="\n")
-        (info / "exclude").write_text("".join(f"/{d}\n" for d in DATA_DIRS), encoding="utf-8", newline="\n")
-        with open(git_dir / "config", "a", encoding="utf-8", newline="\n") as cfg:
-            cfg.write("[core]\n\tsparseCheckout = true\n\tautocrlf = false\n")
-    except OSError as exc:
-        raise ExportError(f"cannot write sparse-checkout for {root}: {exc}") from exc
-    try:
-        _checkout_detached(root, sha40)
-    except _LockHeldError:
-        raise
-    except ExportError as first:
-        try:
-            _git_checked(
-                ["fetch", "-q", "--depth=1", "--no-tags", toplevel, sha40], root, f"fetch of {sha40} from {toplevel}",
-            )
-        except ExportError as fetch_failure:
-            raise ExportError(f"{first}; {fetch_failure}") from fetch_failure
-        _checkout_detached(root, sha40)
-    try:
-        with open(git_dir / "config", "a", encoding="utf-8", newline="\n") as cfg:
-            cfg.write("[core]\n\tsparseCheckout = false\n")
-    except OSError as exc:
-        raise ExportError(f"cannot finalize config for {root}: {exc}") from exc
-
-
-def _alternates_ok(entry: Path) -> bool:
-    """True when the entry's `.git` alternates name object stores that still exist."""
-    try:
-        lines = (entry / ".git" / "objects" / "info" / "alternates").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return False
-    stores = [ln for ln in lines if ln.strip()]
-    return bool(stores) and all(os.path.isdir(ln) for ln in stores)
 
 
 def _head_is(entry: Path, sha40: str) -> bool:
@@ -476,190 +319,9 @@ def remove(root: Path) -> bool:
     return not os.path.lexists(root)
 
 
-class _Group:
-    """The runner's process group (POSIX) or job object (Windows)."""
-
-    def __init__(self) -> None:
-        self.proc: subprocess.Popen | None = None
-        self._job = None
-
-    def spawn(self, argv: tuple[str, ...], cwd: Path, root: Path, shared: bool = False) -> subprocess.Popen:
-        if not _IS_NT:
-            self.proc = subprocess.Popen(
-                list(argv), cwd=cwd, start_new_session=True, env=export_env(root, shared=shared),
-                **no_console_passthrough_kwargs(),
-            )
-            return self.proc
-        from coordinator_core.diagnostics import contained_run as cr
-
-        self._job = cr._create_kill_on_close_job()
-        flags = (
-            subprocess.CREATE_NEW_PROCESS_GROUP
-            | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-            | cr.CREATE_SUSPENDED
-        )
-        try:
-            passthrough = no_console_passthrough_kwargs()
-            passthrough["creationflags"] = flags
-            self.proc = subprocess.Popen(list(argv), cwd=cwd, env=export_env(root, shared=shared), **passthrough)
-        except OSError:
-            self.close_job()
-            raise
-        try:
-            cr._assign_to_job(self._job, int(self.proc._handle))
-        finally:
-            cr._resume_suspended_process(self.proc.pid)
-        return self.proc
-
-    def close_job(self) -> None:
-        if self._job is not None:
-            from coordinator_core.diagnostics import contained_run as cr
-
-            cr._kernel32.CloseHandle(self._job)
-            self._job = None
-
-    def terminate(self) -> None:
-        """Take down every process the runner started; returns when the group is empty."""
-        proc = self.proc
-        if proc is None:
-            return
-        if _IS_NT:
-            self.close_job()
-            with contextlib.suppress(Exception):
-                proc.wait(timeout=5)
-            return
-        pgid = proc.pid
-        deadline = time.monotonic() + _TERM_GRACE_S
-        sig = signal.SIGTERM
-        while True:
-            proc.poll()
-            try:
-                os.killpg(pgid, sig)
-            except ProcessLookupError:
-                return
-            except PermissionError:
-                return
-            if sig == signal.SIGKILL:
-                if time.monotonic() >= deadline + 5.0:
-                    return
-                time.sleep(0.01)
-            elif time.monotonic() >= deadline:
-                sig = signal.SIGKILL
-            else:
-                time.sleep(0.02)
-
-
-@contextlib.contextmanager
-def _signals_blocked(sigs):
-    """Defer delivery of `sigs` across a spawn so a child is never orphaned unrecorded."""
-    if _IS_NT or not hasattr(signal, "pthread_sigmask"):
-        yield
-        return
-    old = signal.pthread_sigmask(signal.SIG_BLOCK, sigs)
-    try:
-        yield
-    finally:
-        signal.pthread_sigmask(signal.SIG_SETMASK, old)
-
-
 def _handled_signals() -> list[int]:
     names = ("SIGBREAK", "SIGINT") if _IS_NT else ("SIGTERM", "SIGHUP", "SIGINT")
     return [getattr(signal, n) for n in names if hasattr(signal, n)]
-
-
-def _slot_path(index: int) -> Path:
-    from coordinator_core._settings_home import settings_home
-
-    return settings_home() / SLOTS_DIRNAME / f"slot-{index}.lock"
-
-
-def _acquire_slot() -> tuple[int, str] | None:
-    """Take a free box-wide export slot (dead/stale holders reclaimed by suite_mutex); None when all are held."""
-    import uuid
-
-    from coordinator_core.testing import suite_mutex
-
-    for i in range(EXPORT_SLOT_CAP):
-        path = _slot_path(i)
-        token = f"baseline-export#{uuid.uuid4().hex}"
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if suite_mutex.holder(path=path) is None and suite_mutex.acquire(
-                token, "baseline-export", 0.0, path=path
-            ):
-                return i, token
-        except Exception as exc:
-            print(f"baseline-export: slot {i} unavailable: {exc}", file=sys.stderr)
-    return None
-
-
-def _release_slot(slot: tuple[int, str]) -> None:
-    from coordinator_core.testing import suite_mutex
-
-    with contextlib.suppress(Exception):
-        suite_mutex.release(slot[1], path=_slot_path(slot[0]))
-
-
-def _no_slot_why() -> str:
-    return f"no free export slot (cap {EXPORT_SLOT_CAP}); retry later"
-
-
-class _SlotRefused(ExportError):
-    """A cache miss found the box-wide extract slot held."""
-
-
-class _AlreadyBuilt(Exception):
-    """Another process published the entry while this one waited for the slot."""
-
-
-def _cache_extractor(toplevel: str, sha40: str, entry: Path) -> Callable[[Path], None]:
-    """The `ensure_entry` extractor: takes the slot only here (a miss), skips if a peer published meanwhile."""
-
-    def extract(partial: Path) -> None:
-        from coordinator_core.testing import baseline_cache as bc
-
-        slot = _acquire_slot()
-        if slot is None:
-            raise _SlotRefused(_no_slot_why())
-        try:
-            if entry.is_dir() and bc._manifest(entry).exists():
-                raise _AlreadyBuilt
-            clone_tree(toplevel, sha40, partial)
-            data = tuple(d for d in DATA_DIRS if os.path.isdir(os.path.join(toplevel, d)))
-            link(toplevel, partial, data)
-        finally:
-            _release_slot(slot)
-
-    return extract
-
-
-def _ensure_cached(toplevel: str, sha40: str, entry: Path) -> None:
-    """Publish or reuse the cache entry; a hit whose alternates no longer resolve is drift: evicted and rebuilt."""
-    from coordinator_core.testing import baseline_cache as bc
-
-    for attempt in range(3):
-        try:
-            _, built = bc.ensure_entry(toplevel, sha40, _cache_extractor(toplevel, sha40, entry))
-        except _AlreadyBuilt:
-            if attempt:
-                raise ExportError("cache entry kept vanishing between peers' publish and this run's lease")
-            continue
-        if built or (_alternates_ok(entry) and _head_is(entry, sha40)):
-            return
-        if not bc._evict_one(bc.cache_root(toplevel), sha40, ignore_pid=os.getpid()):
-            raise ExportError(f"cache entry {sha40[:8]} lost its objects and a peer holds a lease on it")
-    raise ExportError(f"cache entry {sha40[:8]} could not be rebuilt")
-
-
-def _evict_if_drifted(toplevel: str, sha40: str, entry: Path | None) -> None:
-    """Evict the shared entry when the run changed its directory tree; the next call re-extracts."""
-    if entry is None:
-        return
-    from coordinator_core.testing import baseline_cache as bc
-
-    with contextlib.suppress(Exception):
-        if bc.check_drift(entry) and bc._evict_one(bc.cache_root(toplevel), sha40):
-            print(f"baseline-export: cache entry {sha40[:8]} drifted during the run; evicted", file=sys.stderr)
 
 
 def reap_dead_exports(toplevel: str) -> list[str]:
@@ -691,6 +353,7 @@ def _finish(sha: str, export_state: str, why: str | None, runner_exit: int | Non
 
 
 def main(argv: list[str]) -> int:
+    """Resolve `--sha`, reap dead leftovers, answer `refused`: no tree is built and no runner spawns."""
     try:
         inv = parse_argv(list(argv))
     except UsageError as exc:
@@ -704,123 +367,9 @@ def main(argv: list[str]) -> int:
         print(f"baseline-export: {exc}", file=sys.stderr)
         return _finish(inv.sha, "failed", str(exc), None, True, EXIT_EXPORT_FAILED)
 
-    cached = not inv.links
-    slot = None
-    if not cached:
-        slot = _acquire_slot()
-        if slot is None:
-            why = _no_slot_why()
-            print(f"baseline-export: {why}", file=sys.stderr)
-            return _finish(sha40, "refused", why, None, True, EXIT_REFUSED)
-
-    root = export_root(toplevel, sha40, os.getpid())
-    sigs = _handled_signals()
-    previous: dict[int, object] = {}
-    if threading.current_thread() is threading.main_thread():
-        def _on_signal(signum, _frame):
-            for s in sigs:
-                signal.signal(s, signal.SIG_IGN)
-            raise _Interrupted(signum)
-
-        for s in sigs:
-            previous[s] = signal.signal(s, _on_signal)
-
-    owned = False
-    group = _Group()
-    export_state, why, runner_exit = "failed", None, None
-    interrupted: int | None = None
-    refused = False
-    slot_refused = False
-    entry: Path | None = None
-    lease_cm = None
-    try:
-        try:
-            reap_dead_exports(toplevel)
-            if cached:
-                from coordinator_core.testing import baseline_cache as bc
-
-                entry = bc.entry_path(toplevel, sha40)
-                lease_cm = bc.lease(entry)
-                lease_cm.__enter__()
-                _ensure_cached(toplevel, sha40, entry)
-                run_root = entry
-            else:
-                with _signals_blocked(sigs):
-                    root.parent.mkdir(parents=True, exist_ok=True)
-                    try:
-                        root.mkdir()
-                        owned = True
-                    except FileExistsError:
-                        refused = True
-                if refused:
-                    raise ExportError(f"export root already exists: {root}")
-                clone_tree(toplevel, sha40, root)
-                data = tuple(d for d in DATA_DIRS if os.path.isdir(os.path.join(toplevel, d)))
-                links = tuple(p for p in inv.links if p.split("/", 1)[0] not in data)
-                link(toplevel, root, data + links)
-                run_root = root
-            require_git_root(run_root)
-            export_state = "ok"
-            run_cwd = counterpart_cwd(toplevel, cwd, run_root)
-            from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
-
-            runner = None
-            try:
-                runner = resolve_runner(inv.runner, cwd, run_cwd, toplevel)
-            except InterpreterPinDefect as exc:
-                why = str(exc)
-                print(f"baseline-export: {why}", file=sys.stderr)
-            if runner is not None:
-                try:
-                    with _signals_blocked(sigs):
-                        proc = group.spawn(runner, run_cwd, run_root, shared=cached)
-                except OSError as exc:
-                    why = f"runner spawn failed: {runner[0]}: {exc}"
-                else:
-                    runner_exit = proc.wait()
-        except _SlotRefused as exc:
-            slot_refused = True
-            why = str(exc)
-            print(f"baseline-export: {why}", file=sys.stderr)
-        except ExportError as exc:
-            why = str(exc)
-            print(f"baseline-export: {why}", file=sys.stderr)
-        except _Interrupted as exc:
-            interrupted = exc.signum
-    finally:
-        for s in sigs:
-            with contextlib.suppress(ValueError, OSError):
-                signal.signal(s, signal.SIG_IGN)
-        group.terminate()
-        removed = remove(root) if owned else True
-        if slot is not None:
-            _release_slot(slot)
-        if lease_cm is not None:
-            with contextlib.suppress(Exception):
-                lease_cm.__exit__(None, None, None)
-            if group.proc is not None:
-                _evict_if_drifted(toplevel, sha40, entry)
-        if interrupted is None and group.proc is not None and runner_exit is None:
-            runner_exit = group.proc.poll()
-        for s, handler in previous.items():
-            with contextlib.suppress(ValueError, OSError, TypeError):
-                signal.signal(s, handler)
-
-    if slot_refused:
-        return _finish(sha40, "refused", why, None, True, EXIT_REFUSED)
-
-    if interrupted is not None:
-        why = f"interrupted: {signal.Signals(interrupted).name}"
-        if group.proc is not None:
-            runner_exit = group.proc.poll()
-    if not removed:
-        print(f"baseline-export: export root not removed: {root}", file=sys.stderr)
-        return _finish(sha40, export_state, why, runner_exit, False, EXIT_REMOVAL_FAILED)
-    if export_state == "failed" and interrupted is None:
-        return _finish(sha40, "failed", why, None, True, EXIT_EXPORT_FAILED)
-    if interrupted is not None:
-        return _finish(sha40, export_state, why, runner_exit, True, 128 + interrupted)
-    return _finish(sha40, export_state, why, runner_exit, True, EXIT_OK)
+    reap_dead_exports(toplevel)
+    print(f"baseline-export: {NO_SECOND_TREE}", file=sys.stderr)
+    return _finish(sha40, "refused", NO_SECOND_TREE, None, True, EXIT_REFUSED)
 
 
 if __name__ == "__main__":

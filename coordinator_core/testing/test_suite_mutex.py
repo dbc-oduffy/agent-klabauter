@@ -270,6 +270,7 @@ def _fake_kernel32(monkeypatch: pytest.MonkeyPatch, exit_code: int, created_file
             return 1
 
     monkeypatch.setattr(ctypes, "windll", type("W", (), {"kernel32": _Kernel32()})(), raising=False)
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_a, **_k: _Kernel32(), raising=False)
     monkeypatch.setattr(record, "pid_state", record.win_pid_state)
     monkeypatch.setattr(record, "pid_create_time", record.win_pid_create_time)
 
@@ -743,6 +744,65 @@ def test_fifo_adopt_grace_runs_from_handoff_not_ticket_creation() -> None:
     suite_mutex.drop_ticket(ticket)
     assert suite_mutex.acquire("session-b", "pytest") is False
     assert suite_mutex.acquire("session-w", "pytest") is True
+
+
+def _read_kind(ticket: str) -> str:
+    qdir = suite_mutex._queue_dir(suite_mutex.lock_path())
+    return suite_mutex._read_ticket(qdir, ticket)["kind"]
+
+
+def test_ticket_kind_reads_back_and_defaults_to_broad() -> None:
+    scoped = suite_mutex.take_ticket("s1", extra={"kind": "scoped"})
+    plain = suite_mutex.take_ticket("s2")
+    bogus = suite_mutex.take_ticket("s3", extra={"kind": "weird"})
+    assert _read_kind(scoped) == "scoped"
+    assert _read_kind(plain) == "broad"
+    assert _read_kind(bogus) == "broad"
+
+
+def test_ticket_extra_cannot_override_identity_and_survives_adoption() -> None:
+    held = suite_mutex.take_ticket(
+        "session-w", adoptable=True, pid=_dead_pid(), extra={"kind": "unmeasured", "owner": "evil"},
+    )
+    qdir = suite_mutex._queue_dir(suite_mutex.lock_path())
+    assert suite_mutex._read_ticket(qdir, held)["owner"] == "session-w"
+    live = suite_mutex._live_tickets(qdir)
+    assert suite_mutex._adopt_ticket(qdir, live, "session-w") == held
+    assert _read_kind(held) == "unmeasured"
+
+
+def test_admitted_since_returns_only_newer_records_oldest_first() -> None:
+    import time
+
+    path = suite_mutex.lock_path()
+    assert suite_mutex.admitted_since(path, 0) == []
+    suite_mutex.record_admission(path, owner="a", pid=1, kind="scoped")
+    mid = time.time()
+    time.sleep(0.01)
+    suite_mutex.record_admission(path, owner="b", pid=2, kind="broad", ticket="t")
+    suite_mutex.record_admission(path, owner="c", pid=3, kind="bogus")
+    assert [r["owner"] for r in suite_mutex.admitted_since(path, 0)] == ["a", "b", "c"]
+    newer = suite_mutex.admitted_since(path, mid)
+    assert [r["owner"] for r in newer] == ["b", "c"]
+    assert newer[0]["kind"] == "broad" and newer[0]["ticket"] == "t" and newer[0]["pid"] == 2
+    assert newer[1]["kind"] == "broad"
+
+
+def test_admitted_records_older_than_the_wait_are_pruned(monkeypatch: pytest.MonkeyPatch) -> None:
+    path = suite_mutex.lock_path()
+    suite_mutex.record_admission(path, owner="a", pid=1, kind="scoped")
+    adir = suite_mutex._admitted_dir(path)
+    assert len(os.listdir(adir)) == 1
+    monkeypatch.setattr(suite_mutex, "MUTEX_WAIT_SECS", -1.0)
+    assert suite_mutex.admitted_since(path, 0) == []
+    assert os.listdir(adir) == []
+
+
+def test_record_admission_never_raises_on_unwritable_dir(tmp_path: Path) -> None:
+    blocker = tmp_path / "file"
+    blocker.write_text("x")
+    suite_mutex.record_admission(blocker / "sub" / "x.lock", owner="a", pid=1, kind="scoped")
+    assert suite_mutex.admitted_since(blocker / "sub" / "x.lock", 0) == []
 
 
 def test_resource_lock_path_is_hashed_under_the_d_dir_and_legacy_is_unchanged() -> None:

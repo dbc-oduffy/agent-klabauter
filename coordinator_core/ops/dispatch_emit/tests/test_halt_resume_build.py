@@ -657,3 +657,19 @@ def test_a_lookup_that_answers_in_time_leaves_no_timeout_note(repo, monkeypatch:
     with ask_gate.orphan_lookup_notes() as note:
         assert ask_gate._bounded_orphan_lookup(repo, REL, None, lambda: "s") is None
     assert note == {}
+
+
+@pytest.mark.spawns_process
+def test_the_composed_resume_script_path_is_accepted_by_the_launcher_and_a_foreign_run_stays_refused(repo, tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The record-dir resume script a halted run composes passes the fan launcher's path predicate for its own run."""
+    from coordinator_core.ops.dispatch_emit.run_script import RESUME_SCRIPT_FILE
+    from coordinator_core.ops.dispatch_emit.tests.test_fan_launcher import _node_eval, _refusal, _write
+
+    _halt(repo, monkeypatch)
+    rel = hrb.build(repo, RUN)["composed_script_rel"]
+    assert rel == f"state/warp/{RUN}/{RESUME_SCRIPT_FILE}"
+    _, launcher = _write(tmp_path / "launcher")
+    assert _refusal(launcher, RUN, {"path": rel, "run_id": RUN, "fire_args": {}}) is None
+    assert _node_eval(launcher, f"_pathRunId({json.dumps(rel)})") == RUN
+    foreign = {"path": rel, "run_id": "warp-other-run", "fire_args": {}}
+    assert _refusal(launcher, "warp-other-run", foreign) is not None

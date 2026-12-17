@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from coordinator_core import machine_profile
 from coordinator_core.write_guards import _doctrine_edit_sentinel as sentinel
 from coordinator_core.write_guards import guard_doctrine_surface_edits as guard
 from pathlib import Path
@@ -33,6 +34,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
         guard, "compute_repo_identity_gate", lambda *a, **k: {"verdict": "MATCH", "message": ""}
     )
     monkeypatch.setattr(guard, "_write_repo_identity_advisory_log", lambda *a, **k: None)
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "strict")
     guard._content_root_memo.clear()
     yield repo, home
     guard._content_root_memo.clear()
@@ -72,6 +74,25 @@ def test_em_edit_without_sentinel_is_denied_naming_the_route(box, kind) -> None:
     assert out["permissionDecision"] == "deny"
     assert sentinel.DENY_REASON in out["permissionDecisionReason"]
     assert ".coordinator-doctrine-edit-approved" in out["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("kind", ["claude_md", "agents_md", "rules"])
+def test_em_edit_at_the_warn_default_is_allowed_with_an_advisory(box, monkeypatch, kind) -> None:
+    repo, home = box
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "warn")
+    target = _targets(repo, home)[kind]
+    target.write_text("# doctrine\n", encoding="utf-8")
+    out = guard.check(_edit(target, repo))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "allow"
+    assert out["additionalContext"].startswith("Advisory: ")
+
+
+@pytest.mark.parametrize("level", ["strict", "warn", "off"])
+def test_subagent_edit_is_denied_at_every_level(box, monkeypatch, level) -> None:
+    repo, _home = box
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: level)
+    out = guard.check(_edit(repo / "CLAUDE.md", repo, **_SUBAGENT))["hookSpecificOutput"]
+    assert out["permissionDecision"] == "deny"
 
 
 @pytest.mark.parametrize("kind", ["claude_md", "agents_md", "rules"])

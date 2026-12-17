@@ -550,6 +550,52 @@ def test_handler_surfaces_a_pending_spool_notice_to_the_submitting_session_only(
     assert "Your spooled ask sp1 minted run ask-run-1." in mine["hookSpecificOutput"]["additionalContext"]
 
 
+def test_handler_subagent_payload_leaves_the_parent_em_notice_file_intact(tmp_path):
+    from coordinator_core.ask_spool import notice
+
+    notice.append_notice(str(tmp_path), "sess-em", "sp1", "ask-run-1")
+    path = notice.notice_path(str(tmp_path), "sess-em")
+    before = Path(path).read_bytes()
+
+    sub = asyncio.run(
+        pad._handler(
+            {"session_id": "sess-em", "agent_id": "a" * 16, "tool_name": "Read"}, repo_root=tmp_path
+        )
+    )
+    assert "sp1" not in str(sub)
+    assert Path(path).read_bytes() == before
+
+    em = asyncio.run(pad._handler({"session_id": "sess-em", "tool_name": "Read"}, repo_root=tmp_path))
+    assert "Your spooled ask sp1 minted run ask-run-1." in em["hookSpecificOutput"]["additionalContext"]
+    assert not os.path.exists(path)
+
+
+def test_handler_subagent_payload_skips_the_em_only_thread_legs(tmp_path):
+    called = []
+    patches = {
+        "_check_group_em_watch_arm_sync": "ge",
+        "_check_workflow_stall_sync": "stall",
+        "_em_turn_budget_sync": "turn",
+        "_run_grind_bookkeep_on_completion_sync": "grind",
+        "_check_context_pressure_sync": "pressure",
+    }
+    with mock.patch.multiple(
+        pad,
+        **{n: (lambda *a, _l=l, **k: called.append(_l) or "") for n, l in patches.items()},
+    ):
+        for extra in ({"agent_id": "a" * 16}, {}):
+            asyncio.run(
+                pad._handler(
+                    {"session_id": "sess-em", "transcript_path": str(tmp_path / "t.jsonl"),
+                     "tool_name": "Read", **extra},
+                    repo_root=tmp_path,
+                )
+            )
+            if extra:
+                assert called == []
+    assert sorted(called) == ["ge", "grind", "pressure", "stall", "turn"]
+
+
 def _live_run(monkeypatch, run_id, session):
     from coordinator_core.ops.dispatch_emit import run_token
 

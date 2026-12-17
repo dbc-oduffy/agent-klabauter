@@ -127,3 +127,28 @@ def test_plan_outside_the_worktree_is_refused(tmp_path):
 def test_no_repo_root_raises(tmp_path):
     with pytest.raises(ValueError, match="repo_root"):
         mod._handler({"plan": "x.md"}, None)
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("discharged", [True, False])
+def test_register_claim_of_discharged_em_run_empty_writes_row(tmp_path, capsys, discharged):
+    from coordinator_core.ops.tests import test_plan_status_transition_register_coverage as cov
+    from coordinator_core.ops.tests.test_plan_status_transition_goal_refusal import _init_repo
+
+    _init_repo(tmp_path)
+    (tmp_path / "a.py").write_text("x = 1\n", encoding="utf-8")
+    spine = [
+        {"id": "C1", "writes": ["a.py"], "register_rows": ["R1"]},
+        {"id": "C2", "writes": [], "em_run": True, "register_rows": ["R2"]},
+    ]
+    plan = cov._plan(tmp_path, spine, cov._rows())
+    if discharged:
+        evidence_sidecar_path(plan).write_text(
+            yaml.safe_dump({EM_DISCHARGE_KEY: {"C2": _FULL}}), encoding="utf-8"
+        )
+    rc = cov._stamp(plan)
+    err = capsys.readouterr().err
+    if discharged:
+        assert "writes-absent" not in err
+    else:
+        assert rc != 0 and "register: R2 not_built (writes-absent)" in err

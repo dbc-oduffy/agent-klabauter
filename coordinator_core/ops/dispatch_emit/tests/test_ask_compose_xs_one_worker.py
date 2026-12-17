@@ -69,16 +69,16 @@ def test_the_xs_test_clause_rides_the_executor_row_prompt(monkeypatch: pytest.Mo
 
 def test_xs_review_legs_are_off_and_the_wave_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    assert "&& !_xsWaived;" in script
+    assert "_xsWaived" not in script
     assert "if (!_halted && !_codeReviewOwed && (_gate.arm === 'xs' || _xsTail)) { _reviewWave = []; }" in script
 
 
 _OK = dict(declared_xs=True, changed_lines=12, code_paths=["pkg/foo.py"], scoped_test_targets=True, falsifier_ran=True)
 
 
-def test_every_condition_holding_waives_the_review_agent() -> None:
-    assert xs_review_waived(**_OK) is True
-    assert xs_review_waived(**{**_OK, "changed_lines": MAX_XS_DIFF_LINES}) is True
+def test_every_condition_holding_still_keeps_the_review_agent() -> None:
+    assert xs_review_waived(**_OK) is False
+    assert xs_review_waived(**{**_OK, "changed_lines": MAX_XS_DIFF_LINES}) is False
 
 
 @pytest.mark.parametrize(

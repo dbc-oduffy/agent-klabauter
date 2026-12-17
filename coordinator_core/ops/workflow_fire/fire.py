@@ -114,6 +114,7 @@ from typing import Optional
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.ops.dispatch_emit import land_run_contract
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, stamp_fire_ownership
+from coordinator_core.session import record_homes
 from coordinator_core.session.core import sessions_dir
 from coordinator_core.warm import skew
 from coordinator_core.warm.engine_root import current_engine_clone
@@ -168,8 +169,8 @@ _SESSION_ALLOWED_TOOLS = ("Workflow", "Read", "Write", "Edit", "Bash", "PowerShe
 #: ``ceremony.commit_v2``). The digest's ``next_action.params`` is relayed
 #: VERBATIM plus ``script_path`` -- the driver never re-derives or edits it.
 _PROMPT_TEMPLATE = (
-    "First, Read tool: read {script_path!r} once (the Workflow tool rejects a script this "
-    "session has not read). Then call the Workflow tool exactly once, with scriptPath set "
+    "First, Read tool: read {script_path!r} with limit: 5 once (the Workflow tool rejects a script this "
+    "session has not read; never read the full script body). Then call the Workflow tool exactly once, with scriptPath set "
     "to {script_path!r}. "
     "The tool's return value is the workflow's wake digest. "
     "If that return is truncated and names an overflow file, Read that file once, and only "
@@ -800,9 +801,6 @@ def _pid_alive(pid: int) -> bool:
         return True
 
 
-_BIRTH_TOLERANCE_S = 0.000001
-
-
 def _pid_birth(pid: int) -> Optional[float]:
     """Creation time of ``pid`` without importing psutil on Windows, or None when unreadable."""
     from coordinator_core.ask_spool.record import pid_create_time
@@ -811,15 +809,29 @@ def _pid_birth(pid: int) -> Optional[float]:
 
 
 def _birth_matches(pid: int, birth: object) -> bool:
-    """True only when ``pid`` was provably born at ``birth``; a malformed or unreadable birth is some other process."""
+    """True only when ``pid`` was provably born at ``birth`` (within OWNER_BIRTH_TOLERANCE_S); a malformed or unreadable birth is some other process."""
+    from coordinator_core.warm.owner_liveness import OWNER_BIRTH_TOLERANCE_S
+
     if type(birth) not in (int, float) or not isinstance(birth, (int, float)):
         return False
     current = _pid_birth(pid)
-    return current is not None and abs(current - birth) <= _BIRTH_TOLERANCE_S
+    return current is not None and abs(current - birth) <= OWNER_BIRTH_TOLERANCE_S
 
 
 def _driver_live(record: dict) -> bool:
-    return _pid_alive(record["pid"]) and _birth_matches(record["pid"], record.get("pid_birth"))
+    """Whether the fire's driver still executes, judged by ``owner_alive``.
+
+    ``unknown`` holds the slot unless the record has no readable ``pid_birth`` and no non-pid signal
+    (the e9f00a rule: a recycled pid must not hold a ``count_live_fires`` slot).
+    """
+    from coordinator_core.warm.owner_liveness import owner_alive
+
+    verdict = owner_alive(
+        pid=record["pid"], pid_birth=record.get("pid_birth"), heartbeat_paths=(record.get("log_path"),)
+    )
+    if verdict.state != "unknown":
+        return verdict.state == "live"
+    return type(record.get("pid_birth")) in (int, float)
 
 
 def _log_size_bytes(log_path: str) -> Optional[int]:
@@ -879,7 +891,7 @@ _LOG_SCAN_WINDOW_BYTES = 64 * 1024
 #: and re-stamped -- which is how a record settled by an earlier version
 #: picks up a field that version never wrote, without a migration pass and
 #: without re-reading its log on every subsequent sweep.
-_ANNOTATION_VERSION = 9
+_ANNOTATION_VERSION = 10
 
 _STALENESS_NOTE = (
     "`state`, `exit_code` and `outcome` are only valid as of `status_checked_at` -- "
@@ -1121,6 +1133,66 @@ def _result_object(envelope: Optional[dict]) -> dict:
     return {}
 
 
+def _close_refusal_reason(result: dict) -> Optional[str]:
+    """The refusal text when the workflow's result records a research.close that ran and refused (``halted_by`` naming the ``research-close`` leg, or a ``closed`` record with a non-zero ``exit_code`` or ``committed`` not true), else None."""
+    halted_by = result.get("halted_by")
+    if isinstance(halted_by, dict) and halted_by.get("leg") == "research-close":
+        record = halted_by
+    else:
+        closed = result.get("closed")
+        if not (isinstance(closed, dict) and (
+                closed.get("committed") is not True
+                or (isinstance(closed.get("exit_code"), int) and closed["exit_code"] != 0))):
+            return None
+        record = closed
+    parts = [f"halted={record.get('halted') or 'close_refused'}", f"exit_code={record.get('exit_code')!r}"]
+    reply = record.get("reply") or record.get("threw")
+    if reply:
+        parts.append(f"reply={str(reply)[:400]!r}")
+    return ", ".join(parts)
+
+
+def _journal_close_refusal(record: dict) -> Optional[str]:
+    """The refusal text when this fire's journal holds a ``research-close`` leg whose agent-response carries a non-zero ``exit_code``, else None; an unreadable or absent journal, a missing close leg or a zero exit code yield None."""
+    candidates = []
+    if record.get("artifact_dir"):
+        candidates.append(Path(record["artifact_dir"]) / "journal.jsonl")
+    if record.get("log_path") and record.get("fire_id"):
+        candidates.append(Path(record["log_path"]).parent.parent / "headless" / str(record["fire_id"]) / "journal.jsonl")
+    for path in candidates:
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        close_ids, refusal, pending = set(), None, False
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            kind = event.get("type")
+            options = event.get("options")
+            label = event.get("label") or (options.get("label") if isinstance(options, dict) else None)
+            if kind == "event" and event.get("event") == "agent-start":
+                pending = label == "research-close"
+            elif kind in ("agent", "event") and label == "research-close" and event.get("id") is not None:
+                close_ids.add(event["id"])
+            elif kind == "agent" and pending and event.get("id") is not None:
+                close_ids.add(event["id"])
+                pending = False
+            elif kind == "agent-response" and event.get("id") in close_ids:
+                body = event["result"] if isinstance(event.get("result"), dict) else event
+                code = body.get("exit_code")
+                if isinstance(code, int) and not isinstance(code, bool) and code != 0:
+                    reply = body.get("reply") or body.get("stdout") or event.get("error")
+                    refusal = f"exit_code={code!r}" + (f", reply={str(reply)[:400]!r}" if reply else "")
+        if refusal:
+            return refusal
+    return None
+
+
 def _segment_halts(record: dict, envelope: Optional[dict]) -> tuple:
     """``(entries, next_action)``: the durable ``segment_halts`` of the run, from the fire record, else its run-stage, else the workflow's return value in the terminal envelope; ``([], None)`` when none."""
     sources = [record]
@@ -1209,6 +1281,22 @@ def _parked_basis(halts: list, record: dict, landed_basis: str) -> str:
     return f"{head}; same-lineage continuation: {json.dumps(action, sort_keys=True)}"
 
 
+def _write_args_handoff_prompt(script: Path, args: dict) -> str:
+    """Write ``args`` to ``<script>.start-args.json`` and return the driver prompt that reads the script, reads that file and
+    calls Workflow once with its object as args. The args never ride the argv or the fire record."""
+    args_path = script.with_name(script.name + ".start-args.json")
+    args_path.write_text(json.dumps(args), encoding="utf-8")
+    script_posix = str(script).replace("\\", "/")
+    return (
+        f"First, Read tool: read {script_posix!r} with limit: 5 once "
+        "(the Workflow tool rejects a script this session has not read; never read the full script body). "
+        f"Then Read tool: read {str(args_path).replace(chr(92), '/')!r} once; its content is a JSON object. "
+        f"Then call the Workflow tool exactly once, with scriptPath set to {script_posix!r} and args set to that "
+        "JSON object verbatim. Call no other tool. Never call Workflow more than once. "
+        "Your final answer is the Workflow tool's return value."
+    )
+
+
 def _start_chained_child(repo_root: Path, child: str, handoff: Optional[dict]) -> dict:
     """Start a minted-unfired chained child once through ``fire_workflow``: ``{started: True}`` (plus ``already_live`` when a
     live owner holds it, never fired twice), else ``{started: False, start_error: <class>}`` with the handoff left as the fallback.
@@ -1223,16 +1311,7 @@ def _start_chained_child(repo_root: Path, child: str, handoff: Optional[dict]) -
             return {"started": False, "start_error": "NoStartHandoff"}
         script = Path(handoff["script_path"])
         script = script if script.is_absolute() else repo_root / script
-        args_path = script.with_name(script.name + ".start-args.json")
-        args_path.write_text(json.dumps(handoff.get("fire_args") or {}), encoding="utf-8")
-        script_posix = str(script).replace("\\", "/")
-        prompt = (
-            f"First, Read tool: read {script_posix!r} once (the Workflow tool rejects a script this session has not read). "
-            f"Then Read tool: read {str(args_path).replace(chr(92), '/')!r} once; its content is a JSON object. "
-            f"Then call the Workflow tool exactly once, with scriptPath set to {script_posix!r} and args set to that "
-            "JSON object verbatim. Call no other tool. Never call Workflow more than once. "
-            "Your final answer is the Workflow tool's return value."
-        )
+        prompt = _write_args_handoff_prompt(script, handoff.get("fire_args") or {})
         result = fire_workflow(str(script), cwd=str(repo_root), prompt=prompt, run_id=child)
         out = {"started": True}
         if isinstance(result, dict) and result.get("fire_id"):
@@ -1447,6 +1526,14 @@ def _classify_outcome(record: dict) -> tuple:
             if errors:
                 basis += f", errors={errors!r}"
             return "failed", basis, session_id, subtype
+        result = _result_object(envelope)
+        if result.get("refused") or "refusal" in (result.get("halted"), result.get("kind")):
+            return "failed", f"the workflow refused at step 0: {result.get('reason') or result.get('refused')}", session_id, "step0_refusal"
+        close_refusal = _close_refusal_reason(result)
+        if close_refusal is None and result.get("closed") is None and not result.get("halted_by"):
+            close_refusal = _journal_close_refusal(record)
+        if close_refusal:
+            return "failed", f"the research pipeline's research.close refused: {close_refusal}", session_id, "research_close_refused"
         landed_basis = _not_landed_basis(record)
         halts, halt_next = _segment_halts(record, envelope)
         gate_halt = _tool_gate_halt(record, envelope)
@@ -1555,6 +1642,53 @@ def _annotate_record(record: dict) -> dict:
     return annotated
 
 
+_TERMINAL_RESULT_KEYS = (
+    "outcome", "outcome_basis", "failure_subtype", "driver_session_id", "driver_exit_code",
+    "exit_code_note", "_annotation_version", "chained",
+)
+
+
+def _terminal_contradiction(record: dict) -> Optional[str]:
+    """Basis on which a stored exited record with a null exit_code is contradicted by a live owner, else None.
+
+    The finality call is owner_liveness.terminal_status_is_final over the recorded pid's ``owner_alive``
+    verdict (pid+birth or a live descendant) and, for a running pid, its birth against the status stamp.
+    Heartbeat and transcript recency are never passed, so they never revive a terminal record.
+    """
+    pid = record.get("pid")
+    if (record.get("executor") == "headless" or record.get("state") != "exited" or record.get("exit_code") is not None
+            or not isinstance(pid, int) or isinstance(pid, bool) or pid <= 0):
+        return None
+    from coordinator_core.warm.owner_liveness import owner_alive, terminal_status_is_final
+
+    verdict = owner_alive(pid=pid, pid_birth=record.get("pid_birth"))
+    born = _pid_birth(pid) if _pid_alive(pid) else None
+    if terminal_status_is_final(
+        state=record.get("state"), exit_code=record.get("exit_code"), stamped_at=record.get("status_checked_at"),
+        verdict=verdict, owner_birth=born,
+    ):
+        return None
+    return verdict.basis if verdict.state == "live" else "stamped-before-owner-birth"
+
+
+def _supersede_false_terminal(record: dict) -> Optional[dict]:
+    """The record re-derived as running when its stored terminal status is contradicted by a live owner, else None."""
+    basis = _terminal_contradiction(record)
+    if basis is None:
+        return None
+    revived = {k: v for k, v in record.items() if k not in _TERMINAL_RESULT_KEYS}
+    revived["state"] = "running"
+    revived["exit_code"] = None
+    revived["superseded_terminal"] = {
+        "basis": basis, "was_checked_at": record.get("status_checked_at"), "was_outcome": record.get("outcome"),
+    }
+    if type(revived.get("pid_birth")) not in (int, float) and isinstance(record.get("pid"), int):
+        revived["pid_birth"] = _pid_birth(record["pid"])
+    revived["log_size_bytes"] = _log_size_bytes(record.get("log_path", ""))
+    revived["status_checked_at"] = time.time()
+    return _annotate_record(revived)
+
+
 def _refresh_record_state(record: dict) -> dict:
     """Reclaim stale state before counting/reporting it.
 
@@ -1576,6 +1710,9 @@ def _refresh_record_state(record: dict) -> dict:
             record["status_checked_at"] = time.time()
         annotated = _annotate_record(record)
         return annotated if annotated != record else record
+    superseded = _supersede_false_terminal(record)
+    if superseded is not None:
+        return superseded
     current_log_size = _log_size_bytes(record.get("log_path", ""))
     needs_update = current_log_size != record.get("log_size_bytes")
     died = record.get("state") == "running" and not _driver_live(record)
@@ -1711,7 +1848,7 @@ def reserve_fire(
 from coordinator_core.ops.dispatch_emit.failed_fire_halt import FIRE_INTAKE_FILE  # noqa: E402
 
 _INTAKE_BRIEF_BYTES = 400
-_SIZING_PATH_RE = re.compile(r"state/sizings/[A-Za-z0-9_./-]+\.ya?ml")
+_SIZING_PATH_RE = re.compile(re.escape(record_homes.home_rel("sizings")) + r"/[A-Za-z0-9_./-]+\.ya?ml")
 
 
 def _norm_sizing(root: Path, text: str) -> Optional[str]:
@@ -1810,8 +1947,12 @@ def fire_workflow(
     refire: bool = False,
     caller_session_id: Optional[str] = None,
     caller_host: Optional[str] = None,
+    args: Optional[dict] = None,
 ) -> dict:
     """Fire one detached ``claude -p`` child for ``script_path``.
+
+    A non-empty ``args`` with no explicit ``prompt`` is handed to Workflow through ``<script>.start-args.json``
+    (``_write_args_handoff_prompt``); it never rides the argv or the record.
 
     With ``run_id``, ``fire-intake.json`` lands in the run's record dir before the spawn
     (``write_fire_intake``); ``caller_session_id`` and ``caller_host`` name the claimer.
@@ -1903,6 +2044,11 @@ def fire_workflow(
 
     if max_turns is None:
         max_turns = _scaled_max_turns(script_bytes.decode("utf-8", errors="replace"))
+
+    if args and prompt is None:
+        if expected is not None:
+            raise ValueError("workflow.fire: a checked launch (expected) cannot carry args")
+        prompt = _write_args_handoff_prompt(script, args)
 
     if run_id and not notify_to:
         from coordinator_core.ops.dispatch_emit.failed_fire_halt import submitter_of

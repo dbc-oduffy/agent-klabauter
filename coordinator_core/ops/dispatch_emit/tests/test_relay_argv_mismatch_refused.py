@@ -164,6 +164,13 @@ def test_a_success_reply_without_a_matching_stamp_is_refused(tmp_path: Path, mod
     assert len(out["calls"]) == sends
 
 
+def test_a_refused_success_reply_names_the_child_it_tried_to_release(tmp_path: Path) -> None:
+    out, _ = _run_deferred(tmp_path, "bad-stamp")
+    assert out["result"]["status"] == "relay-argv-mismatch"
+    assert out["result"]["released_child"]["run_id"] == "fresh-run"
+    assert out["result"]["released_child"]["released"] is False
+
+
 def _chain_vector() -> dict:
     return {
         "ask_brief": "café “quoted” \U0001f600 del\x7f and 'tick'",

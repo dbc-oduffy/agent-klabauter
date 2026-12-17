@@ -208,6 +208,10 @@ def _new_descendant_resolves(root: Path, target: Path) -> bool:
         return False
 
 
+RUN_TIME_FOOTPRINT_PLACEHOLDER = "<footprint authored at run time>"
+"""The footprint `op._gate_sizing_at_emit` hands the gate when `--writes` is absent; it names no file, so it is never a build write."""
+
+
 def _halt(kind: str, reason: str, **extra: object) -> GateVerdict:
     return GateVerdict(arm=None, halt={"kind": kind, "reason": reason, **extra})
 
@@ -763,31 +767,72 @@ def _reverse_edge_plan(repo_root: Path, sizing: dict, sizing_rel: str) -> Option
     Reads the baton named by the sizing and globs `docs/plans` for that id in process: no git spawn, no plan-tree scan.
     A sizing without a readable `baton:` yields None.
     """
-    from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
     from coordinator_core.ops.dispatch_emit.extant_work import ACCEPTED_PLAN_STATUSES
 
-    def fold(p: object) -> str:
-        return str(p or "").strip().replace("\\", "/")
-
-    def fm(path: Path, key: str) -> Optional[str]:
-        try:
-            split = split_frontmatter(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        return read_fm_field_unquoted(split.fm_text, key) if split else None
-
     root = Path(repo_root)
-    baton = fold(sizing.get("baton"))
-    if not baton or baton.startswith("/") or ":" in baton or ".." in baton.split("/"):
-        return None
-    baton_id = fold(fm(root / baton, "id"))
-    if not baton_id or "/" in baton_id or any(c in baton_id for c in "*?[]"):
-        return None
-    plans = root / "docs" / "plans"
-    want = fold(sizing_rel)
-    for path in sorted({*plans.glob(f"*-{baton_id}.md"), *plans.glob(f"*/*-{baton_id}.md")}, reverse=True):
-        if fold(fm(path, "sizing_object")) == want and fold(fm(path, "status")) in ACCEPTED_PLAN_STATUSES:
+    want = _fold_rel(sizing_rel)
+    for path in _baton_plan_paths(root, sizing):
+        if _fold_rel(_plan_fm(path, "sizing_object")) == want and _fold_rel(_plan_fm(path, "status")) in ACCEPTED_PLAN_STATUSES:
             return path.relative_to(root).as_posix()
+    return None
+
+
+def _fold_rel(p: object) -> str:
+    return str(p or "").strip().replace("\\", "/")
+
+
+def _plan_fm(path: Path, key: str) -> Optional[str]:
+    """One unquoted frontmatter field of `path`, None when the file or field is unreadable."""
+    from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
+
+    try:
+        split = split_frontmatter(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return read_fm_field_unquoted(split.fm_text, key) if split else None
+
+
+def _baton_plan_paths(root: Path, sizing: Mapping) -> "list[Path]":
+    """Plan files under `docs/plans` named for the sizing's baton id (`id:` else `handoff_id:`), last in sorted order first.
+
+    Empty when the sizing has no readable `baton:` or the id is not a plain token.
+    """
+    baton = _fold_rel(sizing.get("baton"))
+    if not baton or baton.startswith("/") or ":" in baton or ".." in baton.split("/"):
+        return []
+    baton_id = _fold_rel(_plan_fm(root / baton, "id")) or _fold_rel(_plan_fm(root / baton, "handoff_id"))
+    if not baton_id or "/" in baton_id or any(c in baton_id for c in "*?[]"):
+        return []
+    plans = root / "docs" / "plans"
+    return sorted({*plans.glob(f"*-{baton_id}.md"), *plans.glob(f"*/*-{baton_id}.md")}, reverse=True)
+
+
+def _own_stamped_plan(repo_root: Path, sizing: Mapping, sizing_rel: str) -> "Optional[str] | GateVerdict":
+    """The live plan at this sizing's baton plan path that carries this sizing's own stamp, else None.
+
+    Own means `sizing_object` == the sizing path AND `deliverable_id` == the sizing's (both non-empty). A plan
+    at that path with a differing stamp is foreign and returns a `refusal` halt; an ended-status plan is
+    neither adopted nor refused.
+    """
+    root = Path(repo_root)
+    want = _fold_rel(sizing_rel)
+    deliverable = _fold_rel(sizing.get("deliverable_id"))
+    for path in _baton_plan_paths(root, sizing):
+        rel = path.relative_to(root).as_posix()
+        if _fold_rel(_plan_fm(path, "status")) in _PLAN_ENDED_STATUSES:
+            continue
+        obj = _fold_rel(_plan_fm(path, "sizing_object"))
+        stamp = _fold_rel(_plan_fm(path, "deliverable_id"))
+        if want and deliverable and obj == want and stamp == deliverable:
+            return rel
+        return _halt(
+            HALT_REFUSAL,
+            f"{rel} exists at this baton's plan path but is not this sizing's own (sizing_object/deliverable_id mismatch)",
+            plan=rel,
+            next_action=(
+                f"point the baton at a free plan path or restamp {rel} for {sizing_rel}; the run never adopts another sizing's plan"
+            ),
+        )
     return None
 
 
@@ -1299,10 +1344,15 @@ def _arm_verdict(
         isinstance(research, dict) and research and not research_declined
         and not research_is_bounded_single_write(sizing, writes)
     ):
-        from coordinator_core.ops.dispatch_emit.read_only_ask import sizing_rules_out_builds
+        from coordinator_core.ops.dispatch_emit.read_only_ask import sizing_requests_build, sizing_rules_out_builds
 
-        if (writes or research.get("then_build") is True) and not sizing_rules_out_builds(sizing):
-            return _research_build_split_verdict(repo_root, sizing, sizing_rel, writes)
+        build_writes = [w for w in writes if w != RUN_TIME_FOOTPRINT_PLACEHOLDER]
+        then_build = research.get("then_build") is True
+        if (
+            (sizing_requests_build(sizing) if then_build else bool(build_writes))
+            and not sizing_rules_out_builds(sizing)
+        ):
+            return _research_build_split_verdict(repo_root, sizing, sizing_rel, build_writes)
         return _halt(
             HALT_RESEARCH,
             f"research sizing {sizing_rel}: the run's `fire` entry is the one call",
@@ -1405,6 +1455,10 @@ def _arm_verdict(
             refusals.extend(f for f in exc.fields if f not in refusals)
     if resume is None and arm == ARM_M_PLUS and not refusals:
         accepted_plan = _accepted_plan_hit(repo_root, sizing, sizing_rel)
+        if not accepted_plan and not sizing.get("plan"):
+            accepted_plan = _own_stamped_plan(repo_root, sizing, sizing_rel)
+            if isinstance(accepted_plan, GateVerdict):
+                return accepted_plan
         if accepted_plan:
             bound = remedy_or_halt(
                 "accepted-plan-exists",
@@ -2263,7 +2317,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
 
 #: Sizing `delivery_route` values whose delivery is a peer message or handoff receipt, writing nothing to the branch.
-COORDINATION_ROUTES = frozenset({"coordination", "peer-handoff", "message"})
+COORDINATION_ROUTES = frozenset({"coordination", "peer-handoff", "message", "peer-review"})
+
+#: Coordination routes whose delivery waits for the recipient's reply; a message-only route never does.
+REVIEW_ROUTES = frozenset({"peer-review"})
+
+#: Per-recipient delivery receipt states a coordination delivery reports for each named recipient.
+RECIPIENT_STATES = ("delivered", "held", "refused", "unregistered")
 
 
 def _coordination_route(params: dict, sizing: dict) -> Optional[str]:
@@ -2518,13 +2578,16 @@ def _close_gate_leg(params: dict, out: dict, repo_root: Optional[Path]) -> dict:
             emit_params["stop_after"] = params["stop_after"]
         if params.get("cross_repo_approved"):
             emit_params["cross_repo_approved"] = True
-        from coordinator_core.ops.workflow_fire.authority import own_run_chain_emit_delegation
+        from coordinator_core.ops.workflow_fire.authority import resolve_own_run_chain_emit
         from coordinator_core.session.caller_env import effective_caller_env
 
         from coordinator_core.session.engine_fire_caller import engine_fire_refused_message, explicit_worker_marker_text
 
         caller_env = effective_caller_env()
-        own_run, own_run_reason = own_run_chain_emit_delegation(params.get("run_id"), repo_root, caller_env)
+        own_run, own_run_reason, derived_run, _derived_root = resolve_own_run_chain_emit(
+            params.get("run_id"), repo_root, caller_env)
+        if own_run and derived_run and not emit_params.get("chain_parent"):
+            emit_params["chain_parent"] = derived_run
         marker = None if own_run else explicit_worker_marker_text(caller_env)
         if marker is not None:
             reply = {"error": engine_fire_refused_message("dispatch.emit", marker)}
@@ -2637,7 +2700,7 @@ def _gate_body_core(params: dict, repo_root: Optional[Path] = None) -> dict:
         coordination_route = _coordination_route(params, sizing or {}) if record is None else None
         if coordination_route:
             return _coordination_gate(root, params, sizing, coordination_route)
-        behind = upstream_behind.check(root)
+        behind = upstream_behind.check(root, self_merge=False)
         if behind.state == upstream_behind.DIVERGED:
             _LAND_REF_FLAG.set({
                 "state": behind.state, "ahead": behind.ahead, "behind": behind.behind,
@@ -2776,6 +2839,7 @@ def _gate_body_core(params: dict, repo_root: Optional[Path] = None) -> dict:
         from coordinator_core.ops.dispatch_emit.refire_noop import unchanged_holder_reason
 
         held_run = halted_ask_run_for(root, sizing_rel)
+        _consume_recorded_plan_park(root, params["run_id"], held_run, verdict.resume_plan)
         held_reason = (
             unchanged_holder_reason(root, held_run, verdict.resume_plan) if held_run and held_run != params["run_id"] else None
         )
@@ -3067,6 +3131,63 @@ def _same_reason_owner_halt(root: Path, plan_rel: str, resume_out: dict, stage_e
     }
 
 
+def _consume_recorded_plan_park(root: Path, run_id: str, held_run: Optional[str], plan_rel: Optional[str]) -> list[str]:
+    """Unlink the live `stop_after=plan` marker of `run_id` and of a parked run it resumes, returning the run ids
+    unlinked, when a predecessor's own halt is a stop-after park with its plan recorded.
+
+    A resume of that run stages: the park it recorded is consumed, so the inherited marker is not re-applied.
+    A park waiting on external blockers (a stage-wait record's refs) is not a stop-after park and is left alone.
+    Never raises: a run that cannot be read consumes nothing."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import (
+        HALT_PARKED,
+        LINEAGE_KEYS,
+        STOP_AFTER_FILE,
+        STOP_AFTER_KEY,
+        STOP_AFTER_PLAN,
+        stop_after_plan_live,
+    )
+
+    def read(rid: str) -> "tuple[Optional[Path], dict]":
+        try:
+            rd = record_dir(root, rid)
+        except ValueError:
+            return None, {}
+        return rd, halted_run._read(rd) or {}
+
+    try:
+        own_dir, _ = read(run_id)
+        linked = []
+        if own_dir is not None:
+            try:
+                run_json = json.loads((own_dir / "run.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                run_json = {}
+            linked = [v for k, v in (run_json.items() if isinstance(run_json, dict) else ()) if k in LINEAGE_KEYS and isinstance(v, str)]
+        parked_dirs = []
+        for rid in dict.fromkeys([run_id, *linked, *([held_run] if held_run else [])]):
+            rd, marker = read(rid)
+            if rd is None or marker.get("halted") != HALT_PARKED or not (plan_rel or marker.get("plan_rel")):
+                continue
+            if halted_run._parked_waits_on(rd) != {STOP_AFTER_KEY: STOP_AFTER_PLAN}:
+                continue
+            parked_dirs.append((rid, rd))
+        if not parked_dirs:
+            return []
+        consumed = []
+        for rid, rd in [*parked_dirs, *([(run_id, own_dir)] if own_dir is not None else [])]:
+            if rid in consumed or not stop_after_plan_live(rd):
+                continue
+            try:
+                (rd / STOP_AFTER_FILE).unlink()
+                consumed.append(rid)
+            except OSError:
+                pass
+        return consumed
+    except Exception:  # noqa: BLE001 -- an unreadable record consumes nothing; the stage parks as before
+        return []
+
+
 def _stale_write_rows(root: Path, plan_rel: str, manifest: dict, open_rows: Sequence[str]) -> list[str]:
     """Open staged rows whose recorded writes omit a write the plan row lists now.
 
@@ -3159,6 +3280,7 @@ def _spine_resume_rows(root: Path, plan_rel: str, entries: Sequence[str], resume
     """
     from coordinator_core.frontmatter.body_blocks import LocateStatus
     from coordinator_core.ops.dispatch_emit import ledger_remaining_paths as lrp
+    from coordinator_core.ops.dispatch_emit.spine_read import drop_em_discharged
     from coordinator_core.ops.plan_tasks_render import load_rows
 
     items = {
@@ -3182,6 +3304,7 @@ def _spine_resume_rows(root: Path, plan_rel: str, entries: Sequence[str], resume
             owing = [
                 str(r.get("id")) for r in lrp.serving_rows(plan, [item]) if r.get("disposition", "open") == "open"
             ]
+            owing = drop_em_discharged(plan, plan.read_text(encoding="utf-8"), loaded.rows, owing)
             out.extend([r for r in owing if r in unlanded] or owing)
     except (OSError, ValueError, lrp.PlanRowsUnreadable) as exc:
         raise AskStageError(str(exc)) from exc
@@ -3258,8 +3381,7 @@ def _append_spine_row(root: Path, plan_rel: str, row: dict) -> Optional[str]:
         rows = ptm._parse_rows_or_abort(found.body, "add-task")
         if any(isinstance(r, dict) and r.get("id") == row["id"] for r in rows):
             raise MutateAbort(f"duplicate task id {row['id']!r}")
-        start, end = found.span
-        return old[:start] + ptm._dump_rows([*rows, row]) + old[end:]
+        return ptm._splice_body(old, found.span, ptm._dump_rows([*rows, row]))
 
     try:
         locked_rmw(root / plan_rel, mutate, repo_root=root, timeout=GATE_LOCK_WAIT_SECS)

@@ -521,7 +521,16 @@ def _land_resume_leg(response: Any) -> str:
 # Small relative to both `idle.ZERO_SERVED_DEADLINE_SECS` (90s) and
 # `idle.DEFAULT_IDLE_MINUTES` (15min) so a stranded, zero-invocation server
 # demotes close to its deadline rather than one extra poll interval late.
-_IDLE_WATCHDOG_POLL_SECS = 5.0
+# trap: every idle tick walks run records across served repos; 5s pinned a core on a 10k-run box.
+_IDLE_WATCHDOG_POLL_SECS = 15.0
+#: trap: the idle tick shares the ops' GIL; back-to-back long ticks starved every op that does I/O (each release
+#: waits a switch interval to reacquire), so 0.5s of reads became 30s timeouts (2026-12-16). Rest scales with the tick.
+_IDLE_TICK_REST_FACTOR = 4.0
+
+
+def _idle_watchdog_wait(tick_secs: float) -> float:
+    """Seconds to rest after an idle tick of ``tick_secs``: the poll, or long enough that ticks hold at most a fifth of the time."""
+    return max(_IDLE_WATCHDOG_POLL_SECS, _IDLE_TICK_REST_FACTOR * max(0.0, tick_secs))
 
 # Mirrors `_winapi.ERROR_PIPE_CONNECTED` (535) -- a client already connected
 # before this instance's own `ConnectNamedPipe` call was posted, which is a
@@ -1943,6 +1952,11 @@ def _record_pool_intent(
         digest = dispatch_ack.params_digest(msg.get("params")) if isinstance(msg, dict) else None
         request_id = msg.get("id") if isinstance(msg, dict) else None
         session_id = caller.session_id if caller is not None else None
+        subject: Optional[dict] = None
+        if method == "dispatch.test_leg":
+            _params = msg.get("params") if isinstance(msg, dict) else None
+            _params = _params if isinstance(_params, dict) else {}
+            subject = {"plan_path": _params.get("plan_path"), "run_base_sha": _params.get("run_base_sha")}
 
         def _write() -> bool:
             head = dispatch_ack.git_head_sha(repo_root) if repo_root is not None else None
@@ -1955,6 +1969,7 @@ def _record_pool_intent(
                 digest=digest,
                 request_id=request_id,
                 session_id=session_id,
+                subject=subject,
             )
 
         if run_bounded(f"journal-intent:{journal}", _write, default=_JOURNAL_DROPPED) is _JOURNAL_DROPPED:
@@ -3767,6 +3782,9 @@ def _pool_not_started_envelope(msg: dict, occupancy: Optional[dict] = None) -> d
 
 #: Upper bound on `_ctx_shutdown` waiting for cancelled-queue connections to write their reply.
 _CANCELLED_REPLY_SETTLE_SECS = 2.0
+
+#: The `failure_text` journaled for a request still running when a skew exit's drain ceiling passed.
+_SKEW_CUT_MESSAGE = "cut_by_skew"
 
 _POOL_SATURATED_MESSAGE = (
     "warm dispatch refused: {scope} past {secs:.0f}s, so this "
@@ -5867,8 +5885,13 @@ def _serve_line(
         response = {
             "jsonrpc": "2.0",
             "id": request_id,
-            "error": {"code": INTERNAL_ERROR, "message": f"internal error: {exc!r}"},
+            "error": {
+                "code": INTERNAL_ERROR,
+                "message": f"internal error: {exc!r}",
+                "data": _internal_error_data(exc, method),
+            },
         }
+        _log_internal_error(exc, request_id, method, engine_root)
     if (
         in_swap_window
         and isinstance(response, dict)
@@ -5902,6 +5925,59 @@ def _serve_line(
             rearm_spool_drain(origin_repo)
         except Exception:  # noqa: BLE001 -- see above
             pass
+
+
+_INTERNAL_ERROR_FRAME_LIMIT = 8
+_REPO_ROOT_FOR_FRAMES = Path(__file__).resolve().parents[2]
+
+
+def _frame_label(frame: Any) -> str:
+    """'repo-relative-file:function:line' for one traceback frame summary."""
+    name = frame.filename
+    try:
+        name = Path(name).resolve().relative_to(_REPO_ROOT_FOR_FRAMES).as_posix()
+    except Exception:  # noqa: BLE001 -- a path outside the repo keeps its own spelling
+        name = str(name).replace("\\", "/")
+    return f"{name}:{frame.name}:{frame.lineno}"
+
+
+def _internal_error_data(exc: BaseException, method: Any) -> dict:
+    """The INTERNAL_ERROR `error.data` payload: type, errno, filename, filename2, op and the
+    innermost frames of the traceback. Never raises."""
+    try:
+        import traceback as _traceback
+
+        frames = [_frame_label(f) for f in _traceback.extract_tb(exc.__traceback__)[-_INTERNAL_ERROR_FRAME_LIMIT:]]
+        filename = getattr(exc, "filename", None)
+        filename2 = getattr(exc, "filename2", None)
+        return {
+            "type": type(exc).__name__,
+            "errno": getattr(exc, "errno", None) if isinstance(getattr(exc, "errno", None), int) else None,
+            "filename": None if filename is None else os.fsdecode(filename) if isinstance(filename, (str, bytes, os.PathLike)) else repr(filename),
+            "filename2": None if filename2 is None else os.fsdecode(filename2) if isinstance(filename2, (str, bytes, os.PathLike)) else repr(filename2),
+            "op": method if isinstance(method, str) else None,
+            "frames": frames,
+        }
+    except Exception:  # noqa: BLE001 -- building diagnostics must never fail the caller
+        return {"type": type(exc).__name__, "frames": []}
+
+
+def _log_internal_error(exc: BaseException, request_id: Any, method: Any, engine_root: Optional[Path]) -> None:
+    """Append the full traceback, keyed by request id, to the warm internal-error log. Never raises."""
+    if engine_root is None:
+        return
+    try:
+        import traceback as _traceback
+
+        telemetry.record_internal_error(
+            engine_root=engine_root,
+            request_id=request_id,
+            op=method if isinstance(method, str) else None,
+            error_type=type(exc).__name__,
+            traceback_text="".join(_traceback.format_exception(type(exc), exc, exc.__traceback__)),
+        )
+    except Exception:  # noqa: BLE001 -- logging must never fail the caller
+        return
 
 
 def _swap_window_open(engine_root: Path) -> bool:
@@ -6358,6 +6434,7 @@ class _DrainTrigger:
         self._lock = threading.Lock()
         self._last_start: "dict[str, float]" = {}
         self._last_end: "dict[str, float]" = {}
+        self._last_forced_key: "dict[str, tuple]" = {}
         self._last_continuation_check: "dict[str, float]" = {}
         self._running: "set[str]" = set()
         self._owner_maintenance_running = False
@@ -6380,6 +6457,40 @@ class _DrainTrigger:
             return 0.0
         return newest
 
+    @staticmethod
+    def _forced_key(repo_root: Any, now: float) -> "Optional[tuple]":
+        """What a forced drain acts on: the spool dir's mtime, its newest pending mtime, the earliest owed-fire due time and
+        the queued entries whose retry time has passed. None when it cannot be read (the drain then runs). Stat and small reads, no spawn."""
+        try:
+            from coordinator_core.ask_spool import held, record
+
+            root = str(repo_root)
+            owed = _ask_spool_drain._owed_fires(root)
+            # invariant: due means what held_tick fires on (READY or legacy, retry time passed); a WAITING chained ask
+            # counted as due would pin the key, and its later turn to READY would never change it.
+            due_held = frozenset(
+                sid
+                for sid, header in held.held_entries(root)
+                if not _ask_spool_drain._foreign_header(root, header)
+                and float(header.get("next_attempt_at") or 0.0) <= now
+                and (
+                    _ask_spool_drain._legacy_held_entry(root, sid, header)
+                    or held.evaluate(root, {**header, "spool_id": sid}) == held.READY
+                )
+            )
+            try:
+                spool_mtime = os.stat(record.spool_dir(root)).st_mtime_ns
+            except FileNotFoundError:
+                spool_mtime = 0
+            return (
+                spool_mtime,
+                _DrainTrigger._newest_pending(repo_root),
+                min(owed.values()) if owed else None,
+                due_held,
+            )
+        except Exception:  # noqa: BLE001 -- an unreadable key never withholds a drain
+            return None
+
     def maybe_drain(
         self, repo_root: Any, *, spooled_after_last_drain: bool = False, force: bool = False
     ) -> None:
@@ -6397,6 +6508,7 @@ class _DrainTrigger:
             if not idle_eligible(Path(repo_root)):
                 return
         key = str(repo_root)
+        forced_key = self._forced_key(repo_root, self._clock()) if force else None
         with self._lock:
             now = self._clock()
             if key in self._running:
@@ -6405,7 +6517,12 @@ class _DrainTrigger:
                     return
                 if not force and self._newest_pending(repo_root) <= 0.0:
                     return
-            elif not force:
+            elif force:
+                if forced_key is not None and forced_key == self._last_forced_key.get(key):
+                    owed_at = forced_key[2]
+                    if owed_at is None or owed_at > now:
+                        return
+            else:
                 last = self._last_end.get(key) if spooled_after_last_drain else self._last_start.get(key)
                 if last is None and spooled_after_last_drain:
                     return
@@ -6419,6 +6536,42 @@ class _DrainTrigger:
             self._last_start[key] = now
             self._last_continuation_check[key] = now
         _spawn_background(self._drain, key, repo_root, now, force)
+
+    def kick_pending(self, repo_roots: Any) -> None:
+        """Warm-up kick: force a drain for each repo of `repo_roots` that holds a pending spool entry.
+        `maybe_drain(force=True)` still refuses a held or recovery-ineligible repo. Never raises."""
+        for repo in repo_roots:
+            try:
+                if self._newest_pending(repo) > 0.0:
+                    self.maybe_drain(repo, force=True)
+            except Exception:  # noqa: BLE001 -- one repo's failure leaves the others their kick
+                import logging
+
+                logging.getLogger(__name__).warning("warm-up spool drain kick failed", exc_info=True)
+
+    def pending_tick(self, repo_roots: Any) -> bool:
+        """Idle-tick arm: force a drain for each repo of `repo_roots` holding a pending spool entry newer than that
+        repo's last drain end and no running drain. Compares to the drain END, so an entry a drain failed and rewrote
+        never re-kicks. One scandir per repo, no spawn here. True when a drain started. Never raises."""
+        started = False
+        for repo in repo_roots:
+            try:
+                key = str(repo)
+                with self._lock:
+                    if key in self._running:
+                        continue
+                    last_end = self._last_end.get(key, 0.0)
+                    before = self._last_start.get(key)
+                if self._newest_pending(repo) <= last_end:
+                    continue
+                self.maybe_drain(repo, force=True)
+                with self._lock:
+                    started = started or self._last_start.get(key) != before
+            except Exception:  # noqa: BLE001 -- one repo's failure leaves the others their kick
+                import logging
+
+                logging.getLogger(__name__).warning("pending spool drain kick failed", exc_info=True)
+        return started
 
     def maintain_fire_owners(self, repo_roots: Any) -> None:
         with self._lock:
@@ -6457,6 +6610,13 @@ class _DrainTrigger:
                 if not idle_eligible(Path(repo_root)):
                     return
             _run_ask_spool_drain(repo_root)
+            if force:
+                after = self._forced_key(repo_root, self._clock())
+                with self._lock:
+                    if after is None:
+                        self._last_forced_key.pop(key, None)
+                    else:
+                        self._last_forced_key[key] = after
         finally:
             with self._lock:
                 if self._last_start.get(key) == started:
@@ -7027,6 +7187,28 @@ class _ServerContext:
             except Exception:  # noqa: BLE001 -- a failed pool rebuilds on its next request
                 continue
         concurrent.futures.wait(pending, timeout=_HEAL_PREWARM_WAIT_SECS)
+        self._kick_spool_drain_at_warm()
+
+    def _kick_spool_drain_at_warm(self) -> None:
+        """Once, when the worker pools finish warming: drain the ask spool of each recoverable repo, so an ask
+        spooled while the engine was cold fires now and not on an unrelated later request. Never raises."""
+        if self.__dict__.get("_warm_drain_kicked"):
+            return
+        self._warm_drain_kicked = True
+        try:
+            from coordinator_core.warm import recovery_roots
+
+            repos = list(self.served_repos())
+            if self.__dict__.get("engine_root") is not None and Path(self.engine_root) not in repos:
+                repos.append(Path(self.engine_root))
+            registered = recovery_roots.registered_roots()
+            self._drain_trigger.kick_pending(
+                [r for r in repos if recovery_roots.eligible(r, registered) and _idle_workable(r, exclusion_checked=True)]
+            )
+        except Exception:  # noqa: BLE001 -- warm-up never fails on the kick; the idle tick still drains
+            import logging
+
+            logging.getLogger(__name__).warning("warm-up spool drain kick failed", exc_info=True)
 
     def _admission_gate(self) -> "_AdmissionGate":
         """Per-context heavy slot gate, resized to `_dispatch_pool_size()` on every call."""
@@ -7213,16 +7395,25 @@ class _ServerContext:
         if len(held) < _dispatch_pool_size():
             return []
         claim_dir = getattr(self, "_claim_dir", None)
-        return [
-            {
-                "op": op,
-                "age_secs": round(max(0.0, now - started), 1),
-                "dispatch_key": key,
-                "worker_pid": _claim_worker_pid(_claim_path(claim_dir, key)) if key else None,
-            }
-            for _fut, (op, started, key, _root) in held
-            if _is_long_op(op)
-        ]
+        wall = time.time()
+        rows = []
+        for _fut, (op, started, key, _root) in held:
+            if not _is_long_op(op):
+                continue
+            pid = _claim_worker_pid(_claim_path(claim_dir, key)) if key else None
+            age = round(max(0.0, now - started), 1)
+            rows.append(
+                {
+                    "op": op,
+                    "key": key,
+                    "pid": pid,
+                    "since": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(wall - age)),
+                    "age_secs": age,
+                    "dispatch_key": key,
+                    "worker_pid": pid,
+                }
+            )
+        return rows
 
     def _on_live_pool(self, future: Any) -> bool:
         """False when `future` ran on a heavy pool that has since been swapped out (an overdue-worker
@@ -8117,6 +8308,7 @@ class _ServerContext:
                     msg.get("method"),
                     _hook_secs if _hook_secs is not None else _POOL_RESULT_DEADLINE_SECS,
                     msg.get("id"),
+                    dispatch_key=dispatch_key,
                 )
                 data = (envelope.get("error") or {}).get("data")
                 if isinstance(data, dict) and dispatch_ack.abandon_import_phase(
@@ -8335,6 +8527,48 @@ class _ServerContext:
             drain_ceiling_secs=max(lifecycle._drain_ceiling_secs(), self._admitted_bound_secs()),
         )
 
+    def _skew_journal_dir(self) -> Optional[str]:
+        """The outcome journal a skew-cut request is recorded in: the pool's own once it is built, else the one under this engine's svc dir."""
+        journal = _ack_store._journal_dir
+        if journal is None and self.engine_root is not None:
+            journal = dispatch_ack.journal_dir_under(breadcrumb.svc_dir(self.engine_root))
+        return journal
+
+    def _journal_cut_by_skew(self) -> int:
+        """Journal every pool task still admitted as `cut_by_skew` (an error outcome, readable by `warm.request_status` from a successor); returns how many tasks were still unfinished."""
+        journal = self._skew_journal_dir()
+        cut = 0
+        for fut, row in list(self.__dict__.get("_pool_tasks", {}).items()):
+            if fut.done():
+                continue
+            cut += 1
+            if row[2] is not None and journal is not None:
+                dispatch_ack.record_outcome(
+                    journal, row[2], dispatch_ack.OUTCOME_ERROR, error_message=_SKEW_CUT_MESSAGE
+                )
+        return cut
+
+    def _skew_drain(self) -> None:
+        """The skew exit's drain: `_drain`'s ceiling and wait, with the outcome recorded. Whatever is still
+        admitted at the ceiling is journaled `cut_by_skew` and counted before `_ctx_shutdown` flushes the exit line."""
+        started = time.monotonic()
+        entered = max(self.in_flight(), len(self.__dict__.get("_pool_tasks", {})))
+
+        def _record_then_shutdown() -> None:
+            try:
+                cut = self._journal_cut_by_skew()
+                cut = max(cut, self.in_flight())
+                self.telemetry.record_skew_drain(max(0, entered - cut), cut, time.monotonic() - started)
+            except Exception:  # noqa: BLE001 -- recording the drain never blocks the exit
+                pass
+            self._ctx_shutdown()
+
+        lifecycle.drain_and_exit(
+            in_flight_count=self.drain_outstanding,
+            ctx_shutdown=_record_then_shutdown,
+            drain_ceiling_secs=max(lifecycle._drain_ceiling_secs(), self._admitted_bound_secs()),
+        )
+
     def _token_is_stale(self) -> bool:
         """`warm.idle.TokenStaleFn`: has a newer engine generation
         superseded this one?
@@ -8403,7 +8637,9 @@ class _ServerContext:
             if recovery_roots.eligible(root, registered) and _idle_workable(root, exclusion_checked=True)
         ]
         idle_work_repos = _idle_work_repos(self.served_repos())
-        with host_session_registry.tick_scope():
+        from coordinator_core.git.call_io_scope import call_io_scope
+
+        with host_session_registry.tick_scope(), call_io_scope():
             self._drain_trigger.maintain_fire_owners(recoverable_repos)
             if completion.on_idle_tick(_idle_work_repos(push_cadence.registry_sweep_repos(self.served_repos()))):
                 # Completion delivery is engine work, even when no caller invokes an op.
@@ -8459,6 +8695,13 @@ class _ServerContext:
                 import logging
 
                 logging.getLogger(__name__).warning("held-ask tick failed", exc_info=True)
+            try:
+                if self._drain_trigger.pending_tick(recoverable_repos):
+                    idle.mark_invocation()
+            except Exception:  # noqa: BLE001 -- no pending-spool failure may escape the tick
+                import logging
+
+                logging.getLogger(__name__).warning("pending-spool tick failed", exc_info=True)
             try:
                 import importlib
 
@@ -8652,8 +8895,11 @@ class _ServerContext:
         )
 
     def _idle_watchdog_loop(self) -> None:
-        while not self._idle_watchdog_stop.wait(_IDLE_WATCHDOG_POLL_SECS):
+        wait = _IDLE_WATCHDOG_POLL_SECS
+        while not self._idle_watchdog_stop.wait(wait):
+            started = time.monotonic()
             self._idle_tick()
+            wait = _idle_watchdog_wait(time.monotonic() - started)
 
     def _record_accept_ready(self) -> None:
         _note_boot_served(self.engine_root)
@@ -8935,7 +9181,7 @@ class _ServerContext:
                 version_state=self.version_state,
                 server_sha=self.version_state.server_sha,
                 close_listener=self.close_listener,
-                drain=self._drain,
+                drain=self._skew_drain,
                 in_flight=self.in_flight,
                 dispatch=self._pool_dispatch,
                 record_invocation=self.record_invocation,

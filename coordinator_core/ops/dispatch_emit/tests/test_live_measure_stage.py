@@ -82,9 +82,111 @@ def test_slot_poll_reads_the_grant_once() -> None:
         calls.append((sid, run, peak_mb))
         return True, {}
 
-    assert lms.slot_poll("s", "r", 2049.0, check=check) == {"granted": True, "peak_mb": 2049.0}
+    out = lms.slot_poll("s", "r", 2049.0, check=check)
+    assert out == {"granted": True, "peak_mb": 2049.0, "test_grant": {"granted": False, "reason": "no-test-targets"}}
     assert calls == [("s", "r", 2049.0)]
-    assert lms.slot_poll("s", "r", 2049.0, check=lambda *a, **k: (False, None))["granted"] is False
+    assert lms.slot_poll("s", "r", 2049.0, check=lambda *a, **k: (False, None)) == {"granted": False, "peak_mb": 2049.0}
+
+
+def test_slot_poll_granted_carries_scoped_measured_test_grant() -> None:
+    seen = {}
+
+    def carry(scope, note, **kw):
+        seen.update(scope=scope, note=note, **kw)
+        return {"granted": True, "carried": False}
+
+    out = lms.slot_poll(
+        "sess-1", "run-9", 2049.0, ["coordinator_core/ops/x/tests/test_a.py"],
+        check=lambda *a, **k: (True, {}), carry=carry,
+    )
+    assert out["test_grant"] == {"granted": True, "carried": False}
+    assert seen["scope"] == ["coordinator_core/ops/x/tests/test_a.py"]
+    assert seen["session_id"] == "sess-1" and "run-9" in seen["note"]
+
+
+def test_slot_poll_ungranted_or_unscoped_mints_nothing() -> None:
+    never = lambda *a, **k: pytest.fail("minted")  # noqa: E731
+    out = lms.slot_poll("s", "r", 1.0, ["a/b.py"], check=lambda *a, **k: (False, None), carry=never)
+    assert "test_grant" not in out
+    out = lms.slot_poll("s", "r", 1.0, [], check=lambda *a, **k: (True, {}), carry=never)
+    assert out["test_grant"] == {"granted": False, "reason": "no-test-targets"}
+
+
+def test_slot_poll_carries_into_a_real_session_and_leaves_a_pm_grant(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session import core, grant as grant_mod, grant_scope
+
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    sid = "11111111-2222-3333-4444-555555555555"
+    sdir = repo / ".coordinator-local" / "coordinator-sessions" / sid
+    sdir.mkdir(parents=True)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(core, "resolve_session_id", lambda cwd=None: sid)
+    monkeypatch.setattr(core, "session_dir", lambda s, cwd=None: str(sdir))
+    monkeypatch.setattr(core, "ensure_session", lambda s, cwd=None: str(sdir))
+    monkeypatch.setattr(grant_mod.liveness, "session_live", lambda s, cwd=None: True)
+    out = lms.slot_poll(sid, "r", 1.0, ["coordinator_core/session"], check=lambda *a, **k: (True, {}))
+    assert out["test_grant"]["granted"] is True
+    assert (sdir / "tier-u-grant-scope.json").is_file()
+    assert grant_scope.check_tier_u_grant_scoped(["coordinator_core/session/tests"], str(repo), session_id=sid)[0] is True
+    assert grant_scope.check_tier_u_grant_scoped([], str(repo), session_id=sid)[0] is False
+
+
+def test_slot_post_posted_reply_carries_the_pytest_scope() -> None:
+    leg = LiveLeg("C10", "serve restart", "python -m pytest tests/a.py::t -k x -q", "acc", None)
+    reply = lms.slot_post(leg, "sess-1", "run-1", box_holder=lambda: {"live": True}, post=lambda *a, **k: {"posted": True})
+    assert reply["test_scope"] == ["tests/a.py::t"]
+    reply = lms.slot_post(_leg(), "sess-1", "run-1", box_holder=lambda: {"live": True}, post=lambda *a, **k: {"posted": True})
+    assert reply["test_scope"] == []
+
+
+def test_wait_for_slot_passes_the_posted_scope_to_the_poll() -> None:
+    seen = []
+    out = lms.wait_for_slot(
+        _leg(), "s", "r", sleep=_never_sleep,
+        post=lambda *a: {"admitted": False, "posted": True, "peak_mb": 2049, "test_scope": ["a/b.py"]},
+        poll=lambda sid, run, peak, scope: seen.append(scope) or {"granted": True},
+    )
+    assert out is None and seen == [["a/b.py"]]
+
+
+def test_run_stage_releases_the_minted_grant_on_every_ending(tmp_path: Path) -> None:
+    (tmp_path / "p.md").write_text(_PLAN, encoding="utf-8")
+    released = []
+    met = {"status": "met"}
+    assert lms.run_stage("p.md", "C5", "r", "s", tmp_path, wait=lambda *a, **k: None, run=lambda *a, **k: met, release=released.append) == met
+    halt = {"status": "slot_wait", "halted": lms.HALT_LIVE_LEG_SLOT_WAIT, "detail": "d"}
+    lms.run_stage("p.md", "C5", "r", "s", tmp_path, wait=lambda *a, **k: halt, release=released.append)
+
+    def boom(*a, **k):
+        raise RuntimeError("leg died")
+
+    with pytest.raises(RuntimeError):
+        lms.run_stage("p.md", "C5", "r", "s", tmp_path, wait=lambda *a, **k: None, run=boom, release=released.append)
+    assert released == ["s", "s", "s"]
+
+
+def test_release_failure_never_masks_the_stage_result(monkeypatch: pytest.MonkeyPatch) -> None:
+    import coordinator_core.session.measured_test_grant as mtg
+
+    monkeypatch.setattr(mtg, "release_measured_test_grant", lambda **k: 1 / 0, raising=False)
+    assert lms._release_test_grant("s") is False
+
+
+def test_release_revokes_the_scope_sidecar_only_with_a_released_grant(monkeypatch: pytest.MonkeyPatch) -> None:
+    import coordinator_core.session.grant_scope as gs
+    import coordinator_core.session.measured_test_grant as mtg
+
+    revoked = []
+    monkeypatch.setattr(gs, "revoke_tier_u_grant_scope", lambda *a, **k: revoked.append(k.get("session_id")) or True)
+    monkeypatch.setattr(mtg, "release_measured_test_grant", lambda **k: True)
+    assert lms._release_test_grant("s") is True and revoked == ["s"]
+    monkeypatch.setattr(mtg, "release_measured_test_grant", lambda **k: False)
+    assert lms._release_test_grant("s") is False and revoked == ["s"]
+
+
+def test_handler_slot_poll_accepts_a_scope_list() -> None:
+    assert lms._handler({"verb": "slot-poll", "session_id": "s", "run_id": "r", "peak_mb": 1, "scope": "x"})["exit_code"] == 1
 
 
 def _clock():

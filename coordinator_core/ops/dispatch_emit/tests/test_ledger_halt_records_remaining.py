@@ -94,6 +94,28 @@ def test_xs_ledger_halt_without_plan_records_spine_and_items(repo) -> None:
     assert marker[HALT_BLOCKING_ITEMS_FIELD] == [{"id": "R1", "remaining": ["pin it"], "evidence": "e"}]
 
 
+def _head_message(repo) -> str:
+    return subprocess.run(
+        ["git", "log", "-1", "--format=%B"], cwd=str(repo),
+        capture_output=True, text=True, check=True, **no_console_creationflags(),
+    ).stdout
+
+
+def test_xs_ledger_halt_commit_carries_halt_plan_trailer_for_spine(repo) -> None:
+    spine = _spine(repo, "x.spine.md")
+    _land(repo, {"halted": "ledger-check", "reason": "r", "items": [{"id": "R1", "remaining": ["pin it"]}]})
+    assert f"Halt-Plan: {spine}" in _head_message(repo)
+
+
+def test_xs_ledger_halt_commit_without_exactly_one_spine_has_no_halt_plan_trailer(repo) -> None:
+    _land(repo, {"halted": "ledger-check", "reason": "r", "items": [{"id": "R1"}]})
+    assert "Halt-Plan:" not in _head_message(repo)
+    _spine(repo, "a.spine.md")
+    _spine(repo, "b.spine.md")
+    _land(repo, {"halted": "ledger-check", "reason": "r", "items": [{"id": "R1"}]})
+    assert "Halt-Plan:" not in _head_message(repo)
+
+
 def test_xs_ledger_halt_keeps_old_behaviour_without_exactly_one_spine(repo) -> None:
     marker = _land(repo, {"halted": "ledger-check", "reason": "r", "items": [{"id": "R1"}]})
     assert HALT_PLAN_FIELD not in marker

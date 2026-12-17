@@ -144,6 +144,12 @@ def record_widen(run_dir: Union[str, Path], row_id: str, path: str) -> None:
     run.mkdir(parents=True, exist_ok=True)
     with (run / WIDEN_RECORD_NAME).open("a", encoding="utf-8") as handle:
         handle.write(json.dumps({"row": row_id, "path": path}, sort_keys=True) + "\n")
+    try:
+        from coordinator_core.ops.dispatch_emit import own_delta_index
+
+        own_delta_index.append(run, [own_delta_index.Entry(path=path, kind="widened", source="in_run_widen.record_widen")])
+    except Exception:  # noqa: BLE001 -- the index is advisory; the reader falls back
+        pass
 
 
 def well_formed_widens(items: object) -> "list[dict]":

@@ -885,17 +885,19 @@ def mirror_for(src, entries=None):
     return candidates[0] if len(candidates) == 1 else None
 
 
-def _name_routed(msg, src):
+def _name_routed(msg, src, entries=()) -> "dict | None":
     """`msg` with its content `from="uds:<src>"` replaced by the sender's `from-name`, else None.
 
-    The frame-level `from` stays: the local inbox checks it. A session name resolves on any box."""
+    The frame-level `from` stays: the local inbox checks it. A session name resolves on any box; a box label
+    differing only in case from the roster's spelling of that name is written as the roster spells it."""
     body = msg.get("message")
     if not isinstance(body, dict) or not isinstance(body.get("content"), str):
         return None
     found = re.search(r'from-name="([^"]+)"', body["content"])
     if not found:
         return None
-    body["content"] = body["content"].replace(f'from="uds:{src}"', f'from="{found.group(1)}"', 1)
+    spelled = _unimatrix_module("protocol").spell_address(found.group(1), [d.get("name") for d in entries])
+    body["content"] = body["content"].replace(f'from="uds:{src}"', f'from="{spelled}"', 1)
     return msg
 
 
@@ -922,7 +924,7 @@ def localize_from(data) -> tuple:
             m = {**m, "injectPort": None}  # served by the box's reply inbox, not a session bridge
     if not m:
         log.write(f"no mirror for sender {src}\n")
-        named = _name_routed(msg, src)
+        named = _name_routed(msg, src, entries)
         return (head + json.dumps(named).encode() + b"\n" if named else data), None
     local = m["messagingSocketPath"]
     msg["from"] = "uds:" + local

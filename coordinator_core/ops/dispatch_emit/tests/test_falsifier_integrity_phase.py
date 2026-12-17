@@ -471,6 +471,23 @@ def test_reviewer_return_with_no_tells_array_still_returns_a_verdict_line():
     assert result["out"].startswith('DONE: C1 verdict UNREVIEWABLE tells []\nSidecar: ')
 
 
+def test_python_dash_m_module_resolves_to_its_source_file(tmp_path):
+    (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "mod.py").write_text("x = 1\n", encoding="utf-8")
+    assert fip.resolve_instrument("python -m pkg.mod --flag", tmp_path) == ("pkg/mod.py", None)
+
+
+def test_python_dash_m_package_resolves_to_dunder_main(tmp_path):
+    (tmp_path / "pkg" / "mod").mkdir(parents=True)
+    (tmp_path / "pkg" / "mod" / "__main__.py").write_text("x = 1\n", encoding="utf-8")
+    assert fip.resolve_instrument("python3 -m pkg.mod", tmp_path) == ("pkg/mod/__main__.py", None)
+
+
+def test_python_dash_m_unresolvable_module_stays_uncheckable(tmp_path):
+    assert fip.resolve_instrument("python -m pkg.missing", tmp_path) == (None, None)
+    assert fip.resolve_instrument("python -m pytest", tmp_path) == (None, None)
+
+
 def test_consumed_fields_are_the_verdict_and_tells_only():
     assert fip.CALLER_CONSUMED_FIELDS == ("verdict", "tells")
 

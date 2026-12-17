@@ -93,6 +93,22 @@ def test_postuse_leg_surfaces_notice(tmp_path):
     assert pad._ask_spool_notice_sync("s1", None) == ""
 
 
+def test_missing_pending_start_file_is_not_opened(tmp_path, monkeypatch):
+    missing = str(tmp_path / "absent.pending-start.json")
+    opened = []
+    real_open = open
+
+    def spy(path, *a, **k):
+        opened.append(str(path))
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", spy)
+    assert notice._read_pending_start(missing) == []
+    assert opened == []
+    (tmp_path / "present.pending-start.json").write_text('["r1"]', encoding="utf-8")
+    assert notice._read_pending_start(str(tmp_path / "present.pending-start.json")) == ["r1"]
+
+
 def _pending(tmp_path, name, mtime):
     path = os.path.join(str(tmp_path), ".coordinator-local", "ask-spool", name + ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)

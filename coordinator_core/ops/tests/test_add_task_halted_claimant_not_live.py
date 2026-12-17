@@ -26,38 +26,36 @@ def _claim(root: Path, run_id: str, *, stage: str | None, marker: dict | None) -
         (rec / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
 
 
-def _check(root: Path) -> dict | None:
-    return _live_peer_claims(root, _run_id("me0000"), {"writes": [PATH]})
+def _check(root: Path) -> dict:
+    return _live_peer_claims(root, _run_id("me0000"), [PATH])
 
 
 def test_resumed_test_infra_failure_and_halted_dependents_unstarted_claimants_are_admitted(tmp_path: Path) -> None:
     _claim(tmp_path, _run_id("2dc7fe"), stage="resumed", marker={"status": "resumed", "halted": "test_infra_failure"})
     _claim(tmp_path, _run_id("1212c3"), stage="executing", marker={"status": "halted", "halted": "dependents_unstarted"})
     _claim(tmp_path, _run_id("aaaaaa"), stage="landed", marker=None)
-    assert _check(tmp_path) is None
+    assert _check(tmp_path) == {}
 
 
-def test_live_claimant_without_a_halt_marker_still_refuses(tmp_path: Path) -> None:
+def test_live_claimant_without_a_halt_marker_still_holds_the_path(tmp_path: Path) -> None:
     _claim(tmp_path, _run_id("2dc7fe"), stage="resumed", marker={"status": "resumed", "halted": "test_infra_failure"})
     live = _run_id("bbbbbb")
     _claim(tmp_path, live, stage="executing", marker=None)
-    refusal = _check(tmp_path)
-    assert refusal is not None
-    assert refusal["owners"][PATH][live] == "executing"
+    held = _check(tmp_path)
+    assert held[PATH][live] == "executing"
 
 
 def test_cleared_halt_marker_leaves_the_stage_to_decide(tmp_path: Path) -> None:
     run = _run_id("cccccc")
     _claim(tmp_path, run, stage="executing", marker={"status": "running"})
-    refusal = _check(tmp_path)
-    assert refusal is not None and refusal["owners"][PATH] == {run: "executing"}
+    assert _check(tmp_path) == {PATH: {run: "executing"}}
 
 
 def test_unreadable_halt_marker_leaves_the_stage_to_decide(tmp_path: Path) -> None:
     run = _run_id("dddddd")
     _claim(tmp_path, run, stage="executing", marker=None)
     (tmp_path / "state" / "warp" / run / "halted.json").write_text("{not json", encoding="utf-8")
-    assert _check(tmp_path) is not None
+    assert _check(tmp_path) != {}
 
 
 def test_claimant_runs_reports_halted_for_a_resumed_marker(tmp_path: Path) -> None:

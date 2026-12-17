@@ -128,3 +128,71 @@ def test_store_poll_dispatch_key_alias_matches_key():
 def test_missing_or_blank_key_is_value_error(params):
     with pytest.raises(ValueError):
         wrs._warm_request_status(params, repo_root=None)
+
+
+def _leg_fixture(tmp_path, monkeypatch, receipt, owner_alive=False):
+    import json
+
+    from coordinator_core.ops import test_leg_job as job
+    from coordinator_core.warm import breadcrumb, dispatch_ack
+
+    run = tmp_path / "scratch" / "warp" / "ask-20261214T100000-aaaaaa"
+    run.mkdir(parents=True)
+    plan = run / "manifest.json"
+    plan.write_text(json.dumps({"run_id": run.name}), encoding="utf-8")
+    if receipt is not None:
+        job.write_receipt(plan, tmp_path, receipt)
+    engine = tmp_path / "engine"
+    journal = dispatch_ack.journal_dir_under(breadcrumb.svc_dir(engine))
+    subject = {"plan_path": str(plan), "run_base_sha": "abc1234"}
+    assert dispatch_ack.record_pool_intent(
+        journal, "k-leg", "dispatch.test_leg", repo_root=tmp_path, subject=subject)
+    monkeypatch.setattr(dispatch_ack, "_intent_owner_alive", lambda intent: owner_alive)
+    monkeypatch.setattr(wrs, "_may_reach_shared_engine", lambda: True)
+    monkeypatch.setattr(wrs, "_candidate_roots", lambda: [engine])
+    return engine
+
+
+def _ended(**over):
+    base = {
+        "state": "done", "job_id": "j", "pid": 0, "started_at": "t0", "ended_at": "t1", "plan_path": "p",
+        "run_base_sha": "abc1234", "targets": ["t"], "result_path": "r", "verdict": "APPROVED",
+    }
+    return {**base, **over}
+
+
+def test_resident_unknowable_for_a_test_leg_key_answers_the_receipt_verdict(tmp_path, monkeypatch):
+    _leg_fixture(tmp_path, monkeypatch, _ended())
+    foreign = {"state": "unknowable", "reason": "foreign-engine", "engine_boot_ns": 1, "engine_pid": 2}
+    monkeypatch.setattr(wrs, "_dial_resident_engine", lambda root, key, expect: dict(foreign))
+    result = wrs._warm_request_status({"key": "k-leg"}, repo_root=None)
+    assert result["state"] == "finished"
+    assert result["test_leg"] == {"state": "done", "verdict": "APPROVED", "job_id": "j"}
+
+
+def test_resident_unknowable_for_a_key_without_a_test_leg_intent_stays_unknowable(tmp_path, monkeypatch):
+    _leg_fixture(tmp_path, monkeypatch, _ended())
+    foreign = {"state": "unknowable", "reason": "foreign-engine", "engine_boot_ns": 1, "engine_pid": 2}
+    monkeypatch.setattr(wrs, "_dial_resident_engine", lambda root, key, expect: dict(foreign))
+    assert wrs._warm_request_status({"key": "other-key"}, repo_root=None) == foreign
+
+
+def test_journal_answers_not_run_when_no_receipt_and_never_a_pass(tmp_path, monkeypatch):
+    _leg_fixture(tmp_path, monkeypatch, None)
+    monkeypatch.setattr(wrs, "_dial_resident_engine", lambda root, key, expect: None)
+    result = wrs._warm_request_status({"key": "k-leg"}, repo_root=None)
+    assert result["state"] == "not_received"
+    assert result["outcome"] == "not-dispatched"
+    assert result["test_leg"]["state"] == "not_run"
+
+
+def test_live_owner_or_live_receipt_leaves_the_journal_answer_unset(tmp_path, monkeypatch):
+    import os
+
+    engine = _leg_fixture(tmp_path, monkeypatch, _ended(state="running", ended_at=None, pid=os.getpid()))
+    from coordinator_core.warm import breadcrumb, dispatch_ack
+
+    journal = dispatch_ack.journal_dir_under(breadcrumb.svc_dir(engine))
+    assert wrs._test_leg_answer(journal, "k-leg") is None
+    monkeypatch.setattr(dispatch_ack, "_intent_owner_alive", lambda intent: True)
+    assert wrs._test_leg_answer(journal, "k-leg") is None

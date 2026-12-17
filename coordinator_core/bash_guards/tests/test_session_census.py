@@ -50,6 +50,50 @@ def test_pid_reuse_hop_fails_closed():
     assert resolve_anchor({"pid": 3}, _Prims(rows)) is None
 
 
+@pytest.fixture
+def linux_fallback(monkeypatch):
+    from coordinator_core.bash_guards import _session_census as census
+
+    monkeypatch.setattr(census, "_reparent_fallback_enabled", lambda: True)
+
+
+def _reparented(*extra):
+    # the background shell double-forked: the hook (4) hangs off init, not off claude (2)
+    return [R(1, 0, 1, "systemd"), R(2, 1, 10, "claude"), R(3, 2, 20, "bash"),
+            R(4, 1, 30, "python3"), *extra]
+
+
+def test_reparented_background_hook_reaches_its_claude_on_linux(linux_fallback):
+    assert resolve_anchor({"pid": 4}, _Prims(_reparented())).pid == 2
+
+
+def test_reparented_hook_is_not_anchored_off_linux(monkeypatch):
+    from coordinator_core.bash_guards import _session_census as census
+
+    monkeypatch.setattr(census, "_reparent_fallback_enabled", lambda: False)
+    assert resolve_anchor({"pid": 4}, _Prims(_reparented())) is None
+
+
+def test_reparented_hook_with_two_session_hosts_is_ambiguous(linux_fallback):
+    rows = _reparented(R(5, 1, 12, "claude"))
+    assert resolve_anchor({"pid": 4}, _Prims(rows)) is None
+
+
+def test_reparented_hook_with_no_session_host_has_no_anchor(linux_fallback):
+    rows = [R(1, 0, 1, "systemd"), R(4, 1, 30, "python3")]
+    assert resolve_anchor({"pid": 4}, _Prims(rows)) is None
+
+
+def test_session_host_younger_than_the_reparented_hook_is_not_its_anchor(linux_fallback):
+    rows = [R(1, 0, 1, "systemd"), R(4, 1, 30, "python3"), R(2, 1, 40, "claude")]
+    assert resolve_anchor({"pid": 4}, _Prims(rows)) is None
+
+
+def test_pid_reuse_stays_none_with_the_linux_fallback(linux_fallback):
+    rows = [R(1, 0, 10, "claude"), R(2, 1, 99, "bash"), R(3, 2, 30, "python")]
+    assert resolve_anchor({"pid": 3}, _Prims(rows)) is None
+
+
 def test_unresolvable_anchor_inputs():
     rows = [R(1, 0, 10, "systemd"), R(2, 1, 20, "python")]
     p = _Prims(rows)

@@ -153,7 +153,7 @@ def _notify_waiter_em(root: Path, path: Path, blocker: dict, payload: dict, now:
     `session_id`, then `unlanded_ask._live_repo_ems(root)`; an ended session passes to the next, a failed delivery
     stops the walk. Returns `em_notice`: `{target, sent_at}`, both None when nobody was told (retried next sweep).
     Never the Group EM."""
-    from coordinator_core.ops.dispatch_emit import halt_pauses, unlanded_ask
+    from coordinator_core.ops.dispatch_emit import halt_pauses
 
     kind, ref = blocker["kind"], blocker["ref"]
     waited = max(0.0, now - float(record.get("parked_at") or now))
@@ -165,8 +165,16 @@ def _notify_waiter_em(root: Path, path: Path, blocker: dict, payload: dict, now:
         clearing = f"resume the blocker with `{halt_pauses.resume_command_for(ref)}`, or {clearing}"
     line = f"stage wait of {path.stem} is held on {kind} {ref} ({why}) after {int(waited)}s."
     entry = {"line": line, "call": clearing}
+    return notify_waiter_owner(root, record.get("session_id"), entry, now)
+
+
+def notify_waiter_owner(root: Path, session_id: Optional[str], entry: dict, now: float) -> dict:
+    """Send `entry` to the waiter's `session_id`, then each `unlanded_ask._live_repo_ems(root)`; an ended session
+    passes to the next, a failed delivery stops the walk. Returns `{target, sent_at}`, both None when nobody was told."""
+    from coordinator_core.ops.dispatch_emit import unlanded_ask
+
     targets: list = []
-    for candidate in [record.get("session_id"), *unlanded_ask._live_repo_ems(root)]:
+    for candidate in [session_id, *unlanded_ask._live_repo_ems(root)]:
         if isinstance(candidate, str) and candidate and candidate not in targets:
             targets.append(candidate)
     for target in targets:

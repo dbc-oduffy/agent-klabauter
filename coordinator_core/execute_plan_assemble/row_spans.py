@@ -51,7 +51,6 @@ import yaml
 from coordinator_core.frontmatter.body_blocks import LocateStatus, locate_fenced_block
 from coordinator_core.frontmatter.primitives import (
     read_fm_field_unquoted,
-    serialize_yaml_scalar,
     split_frontmatter,
 )
 
@@ -318,7 +317,7 @@ def _stamp_rows_in_body(
     since a `coded` row it stamped was never `open` -- `cascade_baton_
     rows.py` (this function's current live caller) preserves that same
     pairing discipline. The value is written
-    through `serialize_yaml_scalar` -- a commit subject routinely carries
+    through `spine_dump.render_spine_scalar` -- a commit subject routinely carries
     `:`, `#`, or quote characters that are YAML-structural if emitted bare.
 
     Per row: if `disposition:` / `disposition_ref:` / `disposition_detail:`
@@ -350,6 +349,9 @@ def _stamp_rows_in_body(
     Returns `(new_body, error)`. `error` is set only when `updates` names
     a chunk-id this scan cannot locate a row for -- a caller/oracle
     mismatch that must fail loud rather than silently stamp nothing."""
+    # Deferred: `coordinator_core.ops` eagerly imports modules that import this leaf.
+    from coordinator_core.ops.spine_dump import render_spine_scalar
+
     details = details or {}
     body_ended_with_newline = body.endswith(("\n", "\r"))
     lines = body.splitlines(keepends=True)
@@ -375,10 +377,10 @@ def _stamp_rows_in_body(
         pad = " " * content_indent
         disposition_line = f"{pad}disposition: {_CODED}{newline}"
         disposition_ref_line = (
-            f"{pad}disposition_ref: {serialize_yaml_scalar(sha, numeric_quoting=True)}{newline}"
+            f"{pad}disposition_ref: {render_spine_scalar(sha)}{newline}"
         )
         disposition_detail_line = (
-            f"{pad}disposition_detail: {serialize_yaml_scalar(detail)}{newline}"
+            f"{pad}disposition_detail: {render_spine_scalar(detail)}{newline}"
             if detail is not None
             else None
         )

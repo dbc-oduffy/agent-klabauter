@@ -210,6 +210,127 @@ def test_dir_cap_bounds_one_pass(repo, monkeypatch) -> None:
     assert state_run_prune.prune(repo, now=NOW)["runs"] == 1
 
 
+THIN_AGE = NOW - state_run_prune.TERMINAL_THIN_SECONDS - 3600
+
+
+def test_terminal_run_past_thin_age_keeps_only_its_record(repo) -> None:
+    _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
+    kept = [
+        _put(repo, RUN, name, THIN_AGE)
+        for name in ("run.json", "requirements.md", "pm-intent.md", "ask.md", "relayed-ask.md", "run-outcome.json")
+    ]
+    gone = [
+        _put(repo, RUN, "prompts/p.md", THIN_AGE),
+        _put(repo, RUN, "agent.log", THIN_AGE),
+        _put(repo, RUN, "stages/s1/dirt", THIN_AGE),
+    ]
+    _harvest_log(repo, RUN)
+
+    out = state_run_prune.prune(repo, now=NOW)
+
+    assert out == {"files": 3, "runs": 1}
+    assert all(p.exists() for p in kept) and (repo / RECORD_DIR_ROOT / RUN / "halted.json").exists()
+    assert all(not p.exists() for p in gone)
+    assert not (repo / RECORD_DIR_ROOT / RUN / "prompts").exists()
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 0, "runs": 0}
+
+
+def test_thinning_keeps_every_record_the_state_warp_ignore_block_reincludes(repo) -> None:
+    from coordinator_core.install.runtime_ignore_apply import STATE_WARP_RECORD_FILES
+
+    _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
+    records = [
+        _put(repo, RUN, name.replace("*", "-x.json") if name.endswith("*") else name, THIN_AGE)
+        for name in STATE_WARP_RECORD_FILES
+        if name not in state_run_prune._KEEP_MARKERS
+    ]
+    scratch = _put(repo, RUN, "prompts/p.md", THIN_AGE)
+    _harvest_log(repo, RUN)
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 1, "runs": 1}
+    assert all(p.exists() for p in records)
+    assert not scratch.exists()
+
+
+def test_terminal_run_inside_thin_age_and_non_terminal_run_are_not_thinned(repo, monkeypatch) -> None:
+    young = "ask-20261101T000020-111111"
+    live = "ask-20261101T000021-222222"
+    _put(repo, young, "halted.json", FRESH, json.dumps({"status": "landed"}))
+    keep_young = _put(repo, young, "prompts/p.md", FRESH)
+    keep_live = _put(repo, live, "prompts/p.md", THIN_AGE)
+    monkeypatch.setattr(state_run_prune, "_live_starts", lambda r: {live: NOW - 10})
+
+    assert state_run_prune.prune(repo, now=NOW)["files"] == 0
+    assert keep_young.exists() and keep_live.exists()
+
+
+def test_thinning_still_honours_the_unharvested_guard(repo) -> None:
+    _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
+    _put(repo, RUN, "run-outcome.json", THIN_AGE, "{}")
+    scratch = _put(repo, RUN, "prompts/p.md", THIN_AGE)
+
+    assert state_run_prune.prune(repo, now=NOW)["files"] == 0
+    assert scratch.exists()
+
+
+def test_a_settled_run_does_not_spend_the_dir_cap(repo, monkeypatch) -> None:
+    monkeypatch.setattr(state_run_prune, "STATE_RUN_PRUNE_MAX_DIRS", 1)
+    settled = "ask-20261101T000030-333333"
+    _put(repo, settled, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
+    _put(repo, settled, "run.json", THIN_AGE)
+    _put(repo, RUN, "halted.json", THIN_AGE, json.dumps({"status": "landed"}))
+    gone = _put(repo, RUN, "prompts/p.md", THIN_AGE)
+    for run in (settled, RUN):
+        _put(repo, run, "run-outcome.json", THIN_AGE, "{}")
+    (repo / "state").mkdir(exist_ok=True)
+    (repo / "state" / "distillation-log.md").write_text(
+        "".join(f"## Run d{i}\n- state/warp/{r}/run-outcome.json -> DISTILLED, harvested (run: d{i})\n"
+                for i, r in enumerate((settled, RUN))),
+        encoding="utf-8",
+    )
+
+    assert state_run_prune.prune(repo, now=NOW) == {"files": 1, "runs": 1}
+    assert not gone.exists()
+
+
+def test_drain_bounds_are_the_large_ones() -> None:
+    assert state_run_prune.STATE_RUN_PRUNE_MAX_DIRS >= 2000 and state_run_prune.BUDGET_SECONDS >= 30.0
+
+
+def test_caller_bounds_bound_one_pass(repo) -> None:
+    _ended(repo, RUN)
+    target = _put(repo, RUN, "prompts/p.md", OLD)
+
+    out = state_run_prune.prune(repo, now=NOW, max_dirs=0, budget_seconds=0.4)
+
+    assert out == {"files": 0, "runs": 0} and target.exists()
+
+
+def test_census_counts_untracked_files_bytes_and_runs_and_skips_tracked(repo) -> None:
+    tracked = _put(repo, RUN, "run.json", OLD, "abc")
+    _git(repo, "add", "-f", str(tracked.relative_to(repo)))
+    _put(repo, RUN, "prompts/p.md", OLD, "12345")
+    _put(repo, "ask-20261101T000040-555555", "x.log", OLD, "123")
+
+    out = state_run_prune.census(repo)
+
+    assert out == {"repo_root": str(repo), "runs": 2, "untracked_files": 2, "untracked_bytes": 8}
+
+
+def test_census_of_a_missing_record_root_is_zero_and_never_raises(repo, tmp_path) -> None:
+    assert state_run_prune.census(repo)["untracked_files"] == 0
+    assert state_run_prune.census(tmp_path / "nope")["untracked_files"] == 0
+
+
+def test_census_reports_an_error_when_git_cannot_answer(repo, monkeypatch) -> None:
+    _put(repo, RUN, "a.log", OLD)
+    monkeypatch.setattr(state_run_prune, "_tracked", lambda root, prefix: None)
+
+    out = state_run_prune.census(repo)
+
+    assert out["untracked_files"] == 0 and "error" in out
+
+
 def test_file_cap_keeps_an_oversize_run_whole(repo, monkeypatch) -> None:
     monkeypatch.setattr(state_run_prune, "MAX_FILES_PER_RUN", 2)
     _ended(repo, RUN)

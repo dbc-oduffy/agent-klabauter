@@ -56,6 +56,7 @@ _BASH_CASES = {
     "check-test-suite-invocation": ("pytest", False),
     "runaway-find": ("find / -name x", False),
     "guard-doctrine-surface-bash-write": ("echo x >> ~/.claude/rules/x.md", False),
+    "block-doctrine-guard-lowering": ("doctrine-guard-break-glass --warn", False),
     "stale-temp-index-base": ("GIT_INDEX_FILE={index} git commit -m mine", False),
     "guard-subagent-heavy-ue-launch": ("UnrealEditor-Cmd.exe proj.uproject -run=Foo", True),
     "block-subagent-destructive-action": ("chmod -R 777 .", True),
@@ -361,6 +362,8 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             from coordinator_core.bash_guards import guard_disk_fill
 
             monkeypatch.setattr(guard_disk_fill, "_disk_usage", lambda path: SimpleNamespace(free=0))
+        if guard == "guard-doctrine-surface-bash-write":
+            monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "strict")
         if guard == "p4-verb-fence":
             (world["repo"] / "coordinator.local.md").write_text(
                 "---\nvcs_mirror: p4\n---\n", encoding="utf-8"

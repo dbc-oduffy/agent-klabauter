@@ -20,6 +20,7 @@ only more robust against reformatting.
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import List
 
 import pytest
@@ -123,6 +124,7 @@ ADVISORY_REWRITE_NAMES = [
     "offer-git-c",
     "git-no-optional-locks",
     "background-publish",
+    "background-suite-mutex",
     # Self-heal leg of the same fleet-wide `.git/index.lock` contention
     # campaign, registered immediately after `git-no-optional-locks` in
     # `dispatch.py` -- a stat-gated, side-effect-only reap that always
@@ -620,3 +622,39 @@ def test_crash_in_the_em_hand_write_guards_allows(em_repo, monkeypatch):
     out = dispatch.evaluate_payload_json(_em_write_payload(em_repo, "em-hand-crash", "echo x > mod.py"))
     hso = (out or {}).get("hookSpecificOutput") or {}
     assert hso.get("permissionDecision") != "deny"
+
+
+_REPO_ROOT = str(Path(dispatch.__file__).resolve().parents[2])
+
+
+def _background_rewrite(command: str):
+    import json
+
+    out = dispatch.evaluate_payload_json(
+        json.dumps({"tool_name": "Bash", "tool_input": {"command": command, "description": "d"}, "session_id": "bg-suite-probe", "cwd": _REPO_ROOT}),
+        host_is_windows=False,
+    )
+    hso = (out or {}).get("hookSpecificOutput") or {}
+    return hso.get("updatedInput")
+
+
+@pytest.mark.parametrize(
+    "command",
+    (
+        "coordinator/bin/with-suite-mutex -- python -m pytest coordinator/bin/tests/test_with_suite_mutex.py",
+        "coordinator/bin/with-suite-mutex --wait",
+    ),
+)
+def test_suite_and_heavy_runs_reach_the_background_rewrite_through_the_dispatcher(command):
+    updated = _background_rewrite(command)
+    assert updated == {"command": command, "description": "d", "run_in_background": True}
+
+
+@pytest.mark.parametrize("command", ("coordinator/bin/with-suite-mutex --help", "git status"))
+def test_help_and_plain_commands_get_no_background_rewrite_through_the_dispatcher(command):
+    assert "run_in_background" not in (_background_rewrite(command) or {})
+
+
+def test_background_suite_mutex_registers_after_the_test_suite_rewrite_leg():
+    names = [e.name for e in _dummy_chain()]
+    assert names.index("check-test-suite-invocation") < names.index("background-suite-mutex")

@@ -359,10 +359,10 @@ def test_an_own_delta_over_the_merge_cap_is_named_too_large_not_an_overlap(repo,
 
     _pair(repo, _edit(BASE, 1, "A-ONE"), _edit(BASE, 8, "B-EIGHT"), BASE)
     _advance(repo, SHARED, _edit(BASE, 4, "HEAD-FOUR"))
-    monkeypatch.setattr(own_delta_merge, "MAX_MERGE_LINES", 3)
+    monkeypatch.setattr(own_delta_merge, "MAX_FOLD_LINES", 3)
     reply = _land(repo, [A, B])
     assert reply["committed"] is False and reply["refused"] == joint.REFUSED_TOO_LARGE, reply
-    assert "too large to merge" in reply["error"] and "MAX_MERGE_LINES=3" in reply["error"]
+    assert "too large to merge" in reply["error"] and "MAX_FOLD_LINES=3" in reply["error"]
     assert "overlaps" not in reply["error"]
 
 

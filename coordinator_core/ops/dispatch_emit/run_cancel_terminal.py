@@ -7,7 +7,9 @@ terminal marker every closed-status reader already honours), the run-stage stamp
 retired, the run leaves the live-run index, the halt-withheld index and the live listings, and the run's sizing
 moves to ``superseded`` (``superseded_by`` given, which also writes the ``dispatch.supersede_slice`` fire-block
 marker) or ``declined``. A sizing already terminal stays as it is; one in another status is reported under
-``sizing.error`` and left unwritten. Repeating a cancel replies ``already_cancelled``.
+``sizing.error`` and left unwritten. A sizing a live run is also bound to (``live_co_bound_run``: a run holding
+a token, or a chained descendant not landed, closed or superseded) is left untouched and reported as
+``sizing: {rel, kept: "bound to live run <id>"}``. Repeating a cancel replies ``already_cancelled``.
 Refuses, writing nothing, when a headless fire is pending or running for the run, a path is withheld
 (``dispatch.close_halted_run_superseded`` / ``dispatch.close_halted_run_rejected`` own those), a terminal commit holds the run's
 claimed token, or the run already landed, closed or superseded. No git spawn and no closure commit.
@@ -66,6 +68,45 @@ def _retire_sizing(root: Path, run_id: str, sizing_rel: Optional[str], by: str, 
     return {"rel": sizing_rel, "status": status, "applied": result["applied"]}
 
 
+def live_co_bound_run(root: Path, run_id: str, sizing_rel: Optional[str]) -> Optional[str]:
+    """The id of another run bound to `sizing_rel` that is live, else None: one that holds a run token, or a
+    chained descendant of `run_id` (its `chain_parent` lineage reaches `run_id`) whose marker is not landed,
+    closed or superseded. Only runs minted after `run_id` are scanned for descent (run ids sort by mint
+    time). Never raises: an unreadable record is not live."""
+    if not sizing_rel:
+        return None
+    import os
+
+    from coordinator_core.ops import warp_run_deliverable
+    from coordinator_core.ops.dispatch_emit import halted_run, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, read_run_stage, record_dir
+
+    try:
+        for record in run_token.held_records(root):
+            other = record.get("run_id")
+            if isinstance(other, str) and other != run_id and halted_run.bound_sizing_rel(root, other) == sizing_rel:
+                return other
+        with os.scandir(root / RECORD_DIR_ROOT) as entries:
+            names = sorted(e.name for e in entries if e.is_dir() and e.name > run_id)
+    except (OSError, ValueError):
+        return None
+    ended = (halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED, halted_run.STATUS_SUPERSEDED)
+    for name in names:
+        try:
+            if halted_run.bound_sizing_rel(root, name) != sizing_rel:
+                continue
+            if run_id not in warp_run_deliverable.chain_ancestors(root, name):
+                continue
+            if (halted_run._read(record_dir(root, name)) or {}).get("status") in ended:
+                continue
+            if (read_run_stage(root, name) or {}).get("stage") == "landed":
+                continue
+        except (OSError, ValueError):
+            continue
+        return name
+    return None
+
+
 def _cancel(root: Path, record: Path, run_id: str, marker: Optional[dict], by: str, reason: str) -> dict:
     from coordinator_core.ops.dispatch_emit import halted_run, halted_withheld_index, live_run_writes, run_token
     from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_stage_at
@@ -85,7 +126,8 @@ def _cancel(root: Path, record: Path, run_id: str, marker: Optional[dict], by: s
     live_run_writes.index_remove(root, run_id)
     halted_run._live_index_drop(record)
     stamp_run_stage_at(record, "halted")
-    sizing = _retire_sizing(root, run_id, sizing_rel, by, reason)
+    live = live_co_bound_run(root, run_id, sizing_rel)
+    sizing = {"rel": sizing_rel, "kept": f"bound to live run {live}"} if live else _retire_sizing(root, run_id, sizing_rel, by, reason)
     if by:
         from coordinator_core.ops.dispatch_emit.sibling_hold import SupersedeRefused, mark_superseded
 

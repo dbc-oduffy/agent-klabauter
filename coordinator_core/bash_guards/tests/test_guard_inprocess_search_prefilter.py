@@ -31,3 +31,16 @@ def test_a_command_naming_no_search_verb_is_skipped_without_importing_search_ans
 def test_a_search_command_still_reaches_the_answer():
     payload = {"tool_name": "Bash", "tool_input": {"command": "grep -rn _SEARCH_VERBS coordinator_core/bash_guards/guard_inprocess_search.py"}, "cwd": str(__import__("pathlib").Path(gis.__file__).resolve().parents[2])}
     assert gis.check(payload) is not None
+
+
+@pytest.mark.parametrize("host", ["agy", "codex", "grok", "muse", "mistral"])
+def test_non_claude_host_skips_search_before_dialect_detection(host, monkeypatch):
+    def unexpected_dialect(_tool_name):
+        pytest.fail("non-Claude search entered dialect detection")
+
+    monkeypatch.setattr(gis, "dialect_from_tool_name", unexpected_dialect)
+    assert gis.check({
+        "host": host,
+        "tool_name": "Bash",
+        "tool_input": {"command": "grep -rn foo src"},
+    }) is None

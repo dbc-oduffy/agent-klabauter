@@ -405,6 +405,7 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/agent_pipe/bridge.py': ('outside-repo', 'bridge inbox and log O_APPEND lines, routes.json (tmp + os.replace) and inbox claim rename under <settings-home>/agent-pipe, never the repo: _append_line, _store_routes, _claim_inbox'),
     'coordinator_core/appcontainer_host/contract.py': ('outside-repo', 'record.json/receipt.json via atomic_write_bytes under <settings-home>/host-provider/appcontainer/<profile>, never the repo: write_json'),
     'coordinator_core/appcontainer_host/qualify.py': ('outside-repo', 'disposable probe scripts and marker files under the enrolled AppContainer root and <settings-home>/host-provider/appcontainer/<profile>/qualify-offroot, never the repo: qualify_profile, _write_script'),
+    'coordinator_core/agent_pipe/codex_held_spool.py': ('outside-repo', 'held-spool row tmp + os.replace under <settings-home>/<install>/<router>/held-spool, never the repo: append, claim'),
     'coordinator_core/agent_pipe/roster.py': ('outside-repo', 'roster.json via tmp + os.replace under <settings-home>/agent-pipe, never the repo: _store'),
     'coordinator_core/warm/dispatch_fence.py': ('outside-repo', 'empty <key>.killed fence files (os.open O_CREAT) and their stale sweep under the warm claim dir, breadcrumb.svc_dir(engine_root)/claims, a per-user runtime dir outside every clone: write, _sweep_stale'),
     'coordinator_core/group_em/gem_home_path_guard.py': ('git-internal', 'pre-commit hook written into <group-em home>/.git/hooks (the home is outside every checkout), never state/: install'),
@@ -505,6 +506,8 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/ops/dispatch_emit/pipeline_run.py': ('claims-explicitly', 'revisions.md appended under the run scratch dir, declared through declare_write: append_revision'),
     'coordinator_core/warm/paused_runs.py': ('ignored-target', 'paused-run records and pause/handover markers (tmp + os.replace, unlink) under the gitignored .coordinator-local/paused-runs/: _atomic_write, clear_pause_request, clear_handover_complete'),
     'coordinator_core/ops/fleet/scratch_hygiene.py': ('ignored-target', 'sweep cursor tmp + os.replace under the gitignored scratch/ dir: _write_cursor'),
+    'coordinator_core/usage/usage_census.py': ('in-repo-non-state', 'prints the census json to stdout through sys.stdout.write and a trailing newline; writes no file: main'),
+    'coordinator_core/ops/workflow_fire/worker_mcp_config.py': ('ignored-target', 'worker mcp.json (0600, O_TRUNC) in the per-agent artifact_dir inside the gitignored .coordinator-local/coordinator-sessions/workflow-fires, never state/: write_worker_mcp_config'),
     'coordinator_core/usage/session_cost.py': ('outside-repo', 'per-session cost cache tmp + os.replace under <settings-home>/state/session-cost: _write_cache'),
     'coordinator_core/git/sshsig.py': ('outside-repo', 'request frames written to the ssh-agent socket, never a file: _agent_requests'),
     'coordinator_core/hooks/submit_engine_ask.py': ('in-repo-non-state', 'engine-friction row appended to .coordinator-local/engine-friction.jsonl, never state/: _record_skipped_overlap_check; the refusal log line is appended under .coordinator-local likewise'),
@@ -836,7 +839,6 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/ops/queue_promote.py': ('claims-explicitly', "claim token in _queue_promote_handler [static-only: flagged by census row 2, not exercised in C2's one run — gap stays visible, per C3 body]"),
     'coordinator_core/ops/reap_orphaned_agent_dirs.py': ('to-fix', "raw-write site(s): _write_audit; runtime observed=no (n=0), sample=n/a [static-only: flagged by census row 2, not exercised in C2's one run — gap stays visible, per C3 body]"),
     'coordinator_core/ops/reap_stale_locks.py': ('claims-explicitly', 'claim token in _append_log'),
-    'coordinator_core/ops/register_coordinator_mirror.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: register'),
     'coordinator_core/ops/release_tagging.py': ('in-repo-non-state', 'raw-write site(s), no state/-component signal: _publish_release'),
     'coordinator_core/ops/render_posture_overlay.py': ('claims-explicitly', 'claim token in run'),
     'coordinator_core/ops/render_template.py': ('claims-explicitly', 'claim token in _render_and_write_in_place, main'),
@@ -987,6 +989,13 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/run_scratch.py': ('outside-repo', '.owner.json mark (tmp + os.replace) stamped into a claimed run-scratch dir under the box scratch or build root, never the repo: _write_mark'),
     'coordinator_core/temp_layout.py': ('outside-repo', 'os.replace renames surplus pytest run dirs into <root>/.reap under the coordinator temp root, no file content written, never the repo: retain_latest'),
     'coordinator_core/warm/boot_death.py': ('outside-repo', 'open "a" appends one boot-death or served row to server-boot-death.jsonl in the per-user warm runtime dir (svc_dir), never the repo; the over-cap trim goes through atomic_write_bytes but is not locked against a concurrent append, kept lock-free for the warm boot path: _append'),
+    'coordinator_core/hooks/em_submit_injection.py': ('git-internal', 'per-turn em-submit-injection.json marker (tmp + os.replace) beside em-turns.json under .coordinator-local/coordinator-sessions/<sid>/, never committed: _write_marker'),
+    'coordinator_core/hooks/postusefailure_path_fault_advisory.py': ('outside-repo', 'websearch failure rows appended (os.open O_APPEND) under <settings-home>/state/websearch-ledger.jsonl, never the repo: record_websearch_failure'),
+    'coordinator_core/invoke/__main__.py': ('in-repo-non-state', 'projected refusal reply json written to the run record dir or gitignored .coordinator-local/invoke-replies/, per-run diagnostics not a state ledger: _project_refusal_reply'),
+    'coordinator_core/ops/ceremony/push.py': ('in-repo-non-state', 'restores held local state/warp/ run-record bytes across a push-ladder merge, per-run records (state/warp is gitignored) not a state ledger: _write_back_held_records'),
+    'coordinator_core/ops/engine_children.py': ('outside-repo', 'per-owner child-process and handback ledgers under <settings-home>/engine-children, never the repo: _append_line, _write_entries'),
+    'coordinator_core/ops/workflow_fire/run_mcp_isolation.py': ('ignored-target', 'per-spawn mcp.json (os.open + json.dump) and mcp-isolation.json receipt written in the workflow stage agent scratch directory, never state/: claude_argv, write_receipt'),
+    'coordinator_core/write_guards/record_run_own_edit.py': ('in-repo-non-state', 'own-edit-misses.jsonl lines appended in the run record directory, a per-run journal not a state ledger: _log_miss'),
 }
 
 _TO_FIX_CEILING: FrozenSet[str] = frozenset({

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import time
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.ops.dispatch_emit.tests.test_ask_stage_kept_review_hunks import (
     HUNKS,
     KEPT_RUN,
+    PLAN_REL,
     _kept_review,
     _notes,
     _plan,
@@ -49,6 +51,54 @@ def test_a_journal_of_a_run_that_is_not_live_does_not_excuse_the_drift(tmp_path,
     reply = _stage(tmp_path)
     assert reply["error"].startswith("kept-hunks-drifted:")
     assert HUNKS[1] in reply["error"]
+
+
+def _record_with_plan(tmp_path: Path, *, plan_in_scope: bool) -> None:
+    from coordinator_core.ops.dispatch_emit import kept_work
+
+    _plan(tmp_path)
+    blobs = _record(tmp_path, KEPT_RUN)
+    blobs[PLAN_REL] = kept_work.fingerprint(tmp_path, PLAN_REL)
+    rdir = tmp_path / "state/warp" / KEPT_RUN
+    kept_work.write(rdir, {}, None, post_checkpoint=blobs)
+    if plan_in_scope:
+        scope = {p: b for p, b in blobs.items()}
+        (rdir / "manifest.json").write_text(json.dumps({"write_baseline": scope}), encoding="utf-8")
+
+
+def _peer_edits_plan(tmp_path: Path) -> str:
+    edited = (tmp_path / PLAN_REL).read_text(encoding="utf-8") + "\npeer plan edit\n"
+    (tmp_path / PLAN_REL).write_text(edited, encoding="utf-8", newline="\n")
+    return edited
+
+
+def test_a_plan_file_a_live_run_journaled_stages_untouched_and_is_noted_foreign(tmp_path, monkeypatch):
+    _record_with_plan(tmp_path, plan_in_scope=True)
+    _live_peer_journaling(tmp_path, monkeypatch, PLAN_REL)
+    edited = _peer_edits_plan(tmp_path)
+    reply = _stage(tmp_path)
+    assert "error" not in reply, reply
+    assert (tmp_path / PLAN_REL).read_text(encoding="utf-8") == edited
+    (note,) = [n for n in _notes(tmp_path) if n.get("kept_shared_drift")]
+    assert note["kept_shared_drift"] == PLAN_REL and note["owner_run"] == "peer"
+
+
+def test_a_plan_file_outside_the_checkpoint_write_scope_stages_untouched_as_foreign(tmp_path):
+    _record_with_plan(tmp_path, plan_in_scope=False)
+    edited = _peer_edits_plan(tmp_path)
+    reply = _stage(tmp_path)
+    assert "error" not in reply, reply
+    assert (tmp_path / PLAN_REL).read_text(encoding="utf-8") == edited
+    (note,) = [n for n in _notes(tmp_path) if n.get("kept_shared_drift")]
+    assert note["kept_shared_drift"] == PLAN_REL and note["owner_run"] == "unclaimed"
+
+
+def test_unclassified_plan_drift_inside_the_checkpoint_write_scope_still_refuses(tmp_path):
+    _record_with_plan(tmp_path, plan_in_scope=True)
+    _peer_edits_plan(tmp_path)
+    reply = _stage(tmp_path)
+    assert reply["error"].startswith("kept-hunks-drifted:")
+    assert PLAN_REL in reply["error"]
 
 
 def test_the_remedy_never_names_a_live_runs_path_and_still_names_an_own_one(tmp_path, monkeypatch):

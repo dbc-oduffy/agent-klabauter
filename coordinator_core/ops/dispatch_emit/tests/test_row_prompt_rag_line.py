@@ -92,6 +92,8 @@ def _ask_script(tmp_path, monkeypatch, served: bool) -> str:
 def test_served_ask_briefs_carry_the_line_and_the_fallback_rule(tmp_path, monkeypatch):
     script = _ask_script(tmp_path, monkeypatch, True)
     assert "retry it once, then fall back to scoped grep and report the fallback" in script
+    assert "rag_unavailable: {reason, tools_missing}" in script
+    assert "never return blocked for it" in script
     # invariant: shared brief text is hoisted into one `const _BB<n>` the briefs interpolate, so each use counts.
     held = re.findall(r"const (_BB\d+) = `" + re.escape(_MARK), script)
     uses = script.count(_MARK) - len(held) + sum(len(re.findall(rf"\b{name}\b", script)) - 1 for name in held)
@@ -102,6 +104,7 @@ def test_unserved_ask_briefs_carry_neither(tmp_path, monkeypatch):
     script = _ask_script(tmp_path, monkeypatch, False)
     assert _MARK not in script
     assert "fall back to scoped grep" not in script
+    assert "rag_unavailable" not in script
 
 
 def test_preamble_already_carrying_the_line_is_not_doubled(monkeypatch: pytest.MonkeyPatch) -> None:

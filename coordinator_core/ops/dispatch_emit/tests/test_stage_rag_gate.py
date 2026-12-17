@@ -77,7 +77,7 @@ def env(tmp_path, monkeypatch):
     agents: list[tuple[str, str]] = []
 
     def add(agent_id, label, rag_calls, agent_type="coordinator:scout", names_run=True, tools=None,
-            error_text=None):
+            error_text=None, closing=None):
         agents.append((agent_id, label))
         (wf / "journal.jsonl").write_text(
             "\n".join(json.dumps({"type": "started", "agentId": a, "label": l}) for a, l in agents) + "\n",
@@ -91,6 +91,9 @@ def env(tmp_path, monkeypatch):
                 lines.append(json.dumps({"type": "user", "message": {"role": "user", "content": [
                     {"type": "tool_result", "tool_use_id": f"t-{agent_id}-{i}", "is_error": True,
                      "content": error_text}]}}))
+        if closing is not None:
+            lines.append(json.dumps({"message": {"id": f"{agent_id}-end", "role": "assistant",
+                                                 "content": [{"type": "text", "text": closing}]}}))
         (wf / f"agent-{agent_id}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
         (wf / f"agent-{agent_id}.meta.json").write_text(json.dumps({"agentType": agent_type}), encoding="utf-8")
 
@@ -194,10 +197,26 @@ def test_unserved_repo_still_arms_tier_rag(env):
 
 
 def test_tier_ue_unserved_halts_not_serving(env):
-    env.add("a1", "scout-A", 3)
+    env.add("a1", "scout-A", 0)
     env.state.update(tier="ue", serving=False)
     out = env()
     assert out["tier"] == "ue" and out["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_NOT_SERVING
+
+
+def test_tier_ue_unserved_zero_call_stage_with_output_is_flagged_not_halted(env):
+    env.add("a1", "scout-A", 0, closing="sizing written")
+    env.state.update(tier="ue", serving=False)
+    out = env(stage="sizing")
+    assert "halted_by" not in out
+    assert out["not_serving_flag"] == {"flag": rag_use.HALT_PROJECT_RAG_NOT_SERVING, "layer": "project-rag"}
+    env.state["serving"] = True
+    assert "not_serving_flag" not in env(stage="sizing")
+
+
+def test_tier_ue_unserved_blank_closing_message_still_halts(env):
+    env.add("a1", "scout-A", 0, closing="   ")
+    env.state.update(tier="ue", serving=False)
+    assert env()["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_NOT_SERVING
 
 
 def test_tier_ue_serving_boundary_both_sides(env):
@@ -483,7 +502,8 @@ def _write_rollout(env, monkeypatch, text, session_id=CODEX_SESSION):
     _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
 
 
-RAG_EXEC = "const r = await tools.mcp__example_retrieval_repo__project_symbol({symbol_name:'X'});"
+# Split so the publish transform leaves the tool name the rollout reader matches unrewritten.
+RAG_EXEC = "const r = await tools.mcp__project" + "_rag__project_symbol({symbol_name:'X'});"
 
 
 def test_codex_rollout_with_example_retrieval_repo_calls_is_ok_without_a_fire(env, monkeypatch):
@@ -649,3 +669,27 @@ def test_a_content_verdict_is_not_marked_unverified(env):
     env.add("a1", "scout-A", 1)
 
     assert "gate_verdict" not in env()
+
+
+def _assistant(content) -> str:
+    return json.dumps({"message": {"role": "assistant", "content": content}})
+
+
+def test_has_closing_message_reads_the_last_assistant_turn(tmp_path):
+    done = tmp_path / "done.jsonl"
+    done.write_text(_assistant([{"type": "text", "text": "sized"}]) + "\n", encoding="utf-8")
+    assert gate._has_closing_message(done) is True
+    midcall = tmp_path / "midcall.jsonl"
+    midcall.write_text(_assistant([{"type": "text", "text": "x"}]) + "\n"
+                       + _assistant([{"type": "tool_use", "name": "t"}]) + "\n", encoding="utf-8")
+    assert gate._has_closing_message(midcall) is False
+    blank = tmp_path / "blank.jsonl"
+    blank.write_text(_assistant([{"type": "text", "text": "  "}]) + "\n", encoding="utf-8")
+    assert gate._has_closing_message(blank) is False
+
+
+def test_an_oversize_last_message_does_not_fall_back_to_an_earlier_one(tmp_path):
+    big = tmp_path / "big.jsonl"
+    big.write_text(_assistant("early closing text") + "\n"
+                   + _assistant([{"type": "text", "text": "y" * (gate._TAIL_BYTES + 10)}]) + "\n", encoding="utf-8")
+    assert gate._has_closing_message(big) is False

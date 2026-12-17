@@ -31,15 +31,14 @@ def repo(tmp_path: Path) -> Path:
 
 
 def _stub_body(monkeypatch: pytest.MonkeyPatch, run) -> None:
-    monkeypatch.setattr(cov, "_advance", lambda *a, **k: 0)
-    monkeypatch.setattr(cov, "_mirror_closure", lambda mroot: None)
     monkeypatch.setattr(cov, "_pytest_argv", lambda *a, **k: ["pytest"])
     monkeypatch.setattr(cov, "_pytest_env", lambda *a, **k: {})
-    monkeypatch.setattr(cov, "_run", run)
+    monkeypatch.setattr(cov, "_run_pytest_retrying", run)
 
 
-def _base_failing(repo: Path, tmp_path: Path) -> frozenset:
-    return cov._base_failing_body(tmp_path / "dest", tmp_path / "mroot", repo, "run-1", "a" * 40, ["t.py::x"], None)
+def _in_tree_run(repo: Path, tmp_path: Path):
+    """The in-tree verdict leg: pytest over the seeds in the working tree under a run holder claim."""
+    return cov._real_tree_verdict(repo, "run-1", ["t.py::x"], None, "src.py", [])
 
 
 def _kind_dir(scratch: Path) -> Path:
@@ -50,7 +49,7 @@ def test_run_holder_is_a_live_scratch_claim_during_the_run_and_gone_after(scratc
     seen: dict = {}
 
     def run(argv, dest, *a, **k):
-        holders = list(_kind_dir(scratch).iterdir())
+        holders = list(_kind_dir(scratch).iterdir())  # the in-tree verdict leg's claim
         seen["holders"] = holders
         mark = run_scratch._read_mark(holders[0])
         seen["owner"] = mark["pid"]
@@ -59,7 +58,7 @@ def test_run_holder_is_a_live_scratch_claim_during_the_run_and_gone_after(scratc
         return SimpleNamespace(stdout="", stderr="")
 
     _stub_body(monkeypatch, run)
-    _base_failing(repo, tmp_path)
+    assert _in_tree_run(repo, tmp_path) is None
     assert len(seen["holders"]) == 1 and seen["owner"] == os.getpid()
     assert not seen["swept_live"]
     assert not seen["holders"][0].exists()
@@ -71,7 +70,7 @@ def test_run_holder_is_gone_when_the_run_raises(scratch, repo, tmp_path, monkeyp
         raise OSError("launch failed")
 
     _stub_body(monkeypatch, run)
-    assert _base_failing(repo, tmp_path) == frozenset()
+    assert _in_tree_run(repo, tmp_path) is None
     assert list(_kind_dir(scratch).iterdir()) == []
 
 
@@ -160,7 +159,7 @@ def test_vanished_holder_is_recreated_and_pytest_launched(scratch, repo, tmp_pat
 
     _stub_body(monkeypatch, run)
     monkeypatch.setattr(cov, "_claim_run_dirs", claim_then_vanish)
-    _base_failing(repo, tmp_path)
+    assert _in_tree_run(repo, tmp_path) is None
     assert seen["launched"] == 1 and seen["bt"] is True
     assert list(_kind_dir(scratch).iterdir()) == []
 
@@ -179,6 +178,6 @@ def test_two_claims_shared_root_peer_cleanup_leaves_verify_running(scratch, repo
         return SimpleNamespace(stdout="", stderr="")
 
     _stub_body(monkeypatch, run)
-    _base_failing(repo, tmp_path)
+    assert _in_tree_run(repo, tmp_path) is None
     assert seen == {"kind_dir": True, "own": True, "peer_gone": True, "launched": 1}
     assert list(_kind_dir(scratch).iterdir()) == []

@@ -673,24 +673,55 @@ def _refresh_root(root: Path, blockers: list, now: Optional[float]) -> bool:
     return ran
 
 
+_WAIT_BLOCKER_RACY_NS = 2_000_000_000
+_WAIT_BLOCKER_CACHE_MAX = 512
+_WAIT_BLOCKER_CACHE: dict = {}
+
+
+def _wait_commit_blockers(path: Path) -> list[dict]:
+    """`commit_landed` blockers of the unstarted stage_wait record at `path`, parsed once per stat change.
+
+    A record stamped within `_WAIT_BLOCKER_RACY_NS` of the read is re-read next call, not kept."""
+    try:
+        stat = path.stat()
+    except OSError:
+        return []
+    sig = (stat.st_mtime_ns, stat.st_size)
+    key = str(path)
+    kept = _WAIT_BLOCKER_CACHE.get(key)
+    if kept is not None and kept[0] == sig:
+        return list(kept[1])
+    try:
+        wait = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    found: list[dict] = []
+    if isinstance(wait, dict) and not wait.get("started"):
+        found = [b for b in stage_wait.typed_blockers(wait) if b.get("kind") == "commit_landed"]
+    if time.time_ns() - stat.st_mtime_ns > _WAIT_BLOCKER_RACY_NS:
+        if len(_WAIT_BLOCKER_CACHE) >= _WAIT_BLOCKER_CACHE_MAX:
+            _WAIT_BLOCKER_CACHE.pop(next(iter(_WAIT_BLOCKER_CACHE)))
+        _WAIT_BLOCKER_CACHE[key] = (sig, found)
+    return list(found)
+
+
 def commit_blockers(root: str, entries: Optional[list] = None) -> list[dict]:
-    """Every `commit_landed` blocker of the held `entries` (read from `root` when None) or an unstarted stage_wait record under `root`."""
+    """Every `commit_landed` blocker of the held `entries` (read from `root` when None) or an unstarted stage_wait record under `root`.
+
+    An absent wait directory costs nothing; a wait record is parsed only when its (mtime_ns, size) moved."""
     entries = held_entries(root) if entries is None else entries
     out = [
         b for _, header in entries for b in stage_wait.typed_blockers(header) if b.get("kind") == "commit_landed"
     ]
     directory = stage_wait._wait_dir(Path(root))
+    if directory is None:
+        return out
     try:
-        names = sorted(n for n in os.listdir(directory) if n.endswith(".json")) if directory is not None else []
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
     except OSError:
-        names = []
+        return out
     for name in names:
-        try:
-            wait = json.loads((directory / name).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(wait, dict) and not wait.get("started"):
-            out.extend(b for b in stage_wait.typed_blockers(wait) if b.get("kind") == "commit_landed")
+        out.extend(_wait_commit_blockers(directory / name))
     return out
 
 

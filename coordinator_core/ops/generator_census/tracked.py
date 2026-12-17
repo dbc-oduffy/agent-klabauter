@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Mapping, NamedTuple, Tuple
+from typing import Callable, Mapping, NamedTuple, Optional, Tuple
 
 from coordinator_core.git import git_index, git_state
 from coordinator_core.git.git_dir import resolve_git_dir
@@ -72,17 +72,18 @@ def _stat(
     return listing.get(name)
 
 
-def read_tracked(repo_root: Path) -> TrackedScope:
+def read_tracked(repo_root: Path, skip: Optional[Callable[[str], bool]] = None) -> TrackedScope:
+    """`skip` names in-scope paths the caller discards: they are neither stat'd nor listed in scope/clean/dirty."""
     repo_root = Path(repo_root)
     try:
-        identities = git_index.parse_index_identity(repo_root)
+        names, identities = git_index.parse_index_names_and_scoped_identity(repo_root, SWEEP_DIRS, ".py")
     except git_index.IndexV4Unsupported:
         identities = None
 
     if identities is None:
         snapshot = git_state.read_index(repo_root, fresh=True)
         paths = tuple(sorted(snapshot))
-        present = [p for p in paths if _in_scope(p) and (repo_root / p).exists()]
+        present = [p for p in paths if _in_scope(p) and not (skip and skip(p)) and (repo_root / p).exists()]
         return TrackedScope(paths, tuple(present), {}, tuple(present), "fallback")
 
     try:
@@ -90,13 +91,13 @@ def read_tracked(repo_root: Path) -> TrackedScope:
     except OSError:
         index_ns = 0
 
-    paths = tuple(sorted(identities))
+    paths = tuple(sorted(names))
     scope = []
     clean = {}
     dirty = []
     listings: dict[str, dict[str, os.stat_result]] = {}
-    for path in paths:
-        if not _in_scope(path):
+    for path in sorted(identities):
+        if skip is not None and skip(path):
             continue
         st = _stat(repo_root, path, listings)
         if st is None:

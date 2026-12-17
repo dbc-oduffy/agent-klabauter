@@ -499,6 +499,7 @@ def _candidate_roots(repo_root: Path) -> tuple[tuple[Path, Optional[str], Path],
     return (
         (repo_root / "scratch", _WARP_DIRNAME, repo_root),
         (repo_root / "state" / "scratch", None, repo_root),
+        (repo_root / ".coordinator-local" / "coordinator-sessions", None, repo_root),
         (temp_root, _PYTEST_DIRNAME, temp_root.parent),
     )
 

@@ -19,7 +19,8 @@ a configure already inside one does not nest). The controller notes the test
 during which each top-level entry appeared; entries made by xdist workers or
 subprocesses outside a test report without a name. At session finish anything
 but ``coordinator`` left in it is reported and turns a passing exit status into
-1, except a tool first-run cache (``.dotnet``), which prints an advisory line and
+1, except a tool first-run cache (``.dotnet``) or pytest's own ``pytest-of-<user>``
+dir, which prints an advisory line and
 leaves the status alone; the root is then deleted.
 
 Attribution: a new watched-root entry is charged only when an audit hook saw this
@@ -83,6 +84,8 @@ _RUN_TEMP_DIRNAME = "run-temp"
 _TEMP_ENV = ("TMP", "TEMP", "TMPDIR")
 _LEFT_REPORT_CAP = 20
 _TOOL_CACHES = (".dotnet",)
+# pytest's own `pytest-of-<user>` basetemp dir: an advisory like a tool cache, reaped with the root.
+_PYTEST_BASETEMP_PREFIX = "pytest-of-"
 _CREATORS: "dict[str, str]" = {}
 
 
@@ -165,8 +168,8 @@ def _end_redirect(session: pytest.Session, exitstatus) -> None:
         left = []
     creators = dict(_CREATORS)
     _CREATORS.clear()
-    tool_caches = [n for n in left if n in _TOOL_CACHES]
-    left = [n for n in left if n not in _TOOL_CACHES]
+    tool_caches = [n for n in left if n in _TOOL_CACHES or n.startswith(_PYTEST_BASETEMP_PREFIX)]
+    left = [n for n in left if n not in tool_caches]
 
     def _by(name: str) -> str:
         return f" (created during {creators[name]})" if name in creators else ""
@@ -263,6 +266,19 @@ def _counted_make_counted_dir(self, prefix: str) -> Path:
     return _counted_numbered_dir(self.getbasetemp(), prefix)
 
 
+def _mark_suite_tier(base: Path) -> None:
+    """Stamp a `<pid>-<hex>` basetemp with the tier the suite runner exported (`SUITE_TIER_ENV`); never raises."""
+    try:
+        from coordinator_core.ops.fleet.pytest_basetemp_sweep import SUITE_TIER_ENV, write_tier_marker
+        from coordinator_core.temp_layout import parse_pytest_run_dir
+
+        tier = os.environ.get(SUITE_TIER_ENV, "").strip().lower()
+        if tier and parse_pytest_run_dir(Path(base).name) is not None:
+            write_tier_marker(Path(base), tier)
+    except Exception:
+        pass
+
+
 def _refusing_getbasetemp(original):
     def getbasetemp(self) -> Path:
         """`TempPathFactory.getbasetemp` that refuses an explicit in-repo basetemp before `rm_rf` and `mkdir`.
@@ -280,7 +296,11 @@ def _refusing_getbasetemp(original):
                     f"--basetemp {given} is inside the git working tree {repo}; "
                     f"omit it or use a dir under {_pytest_root(repo)}"
                 )
-        return original(self)
+        first = self._basetemp is None
+        base = original(self)
+        if first and not os.environ.get("PYTEST_XDIST_WORKER"):
+            _mark_suite_tier(base)
+        return base
 
     getbasetemp._refuses_in_repo = True  # type: ignore[attr-defined]
     return getbasetemp

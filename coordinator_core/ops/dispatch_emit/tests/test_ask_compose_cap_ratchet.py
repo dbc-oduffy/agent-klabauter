@@ -53,7 +53,12 @@ def test_ready_restage_shape_is_in_the_ratchet_table(table: dict) -> None:
 @pytest.mark.parametrize("shape", ALL_SHAPE_NAMES)
 def test_shape_stays_under_ninety_percent_of_the_runner_cap(table: dict, shape: str) -> None:
     n = table["shapes"][shape]
-    if n > ASK_SCRIPT_CEILING_BYTES:
+    # An unhoisted objective shape is the literal-text form only composer tests compose (production hoists); it keeps the runner cap, not the 90% headroom.
+    unhoisted = shape.startswith("objective_") and not shape.endswith("_hoisted")
+    if unhoisted:
+        cap = ask_compose._emit._WORKFLOW_SCRIPT_BYTE_CAP
+        assert n <= cap, f"{shape} is {n} bytes; ceiling is {cap}"
+    elif n > ASK_SCRIPT_CEILING_BYTES:
         pytest.fail(breach_message(shape, n))
 
 

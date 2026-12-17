@@ -631,3 +631,91 @@ def test_foreign_trailer_refuses_before_git_write(host, monkeypatch):
     with pytest.raises(F.FinalizerRefused, match='conflicts'):
         commit(host.repo, ['a.py'], 'Product\n\nSession-Id: ' + PARENT)
     assert calls == []
+
+
+def _replanned_run(tmp_path, *, replan_chunks, replan_review):
+    """A staged twin, then the run's in-run replan rewrites the shared marker and manifest."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER, StageManifest
+    from coordinator_core.ops.dispatch_emit.commit_request import ChunkCommit, CommitRequest, render_marker
+
+    marker = tmp_path / 'request.txt'
+    marker.write_text(render_marker(CommitRequest(chunks=(ChunkCommit('C1', 'row', paths=('a.py',)),))),
+                      encoding='utf-8')
+
+    def write_manifest(review):
+        manifest = StageManifest(run_dir='state/warp/run-1', rows=(), review_declared_paths=review,
+                                 marker_path=marker.name)
+        (tmp_path / 'manifest.json').write_text(F._json(manifest.to_json()), encoding='utf-8')
+
+    write_manifest(('a.py',))
+    root, twin = tmp_path / 'root.mjs', tmp_path / 'twin.mjs'
+    root.write_text(ASK_MANIFEST_MARKER + 'manifest.json\n', encoding='utf-8')
+    twin.write_bytes(root.read_bytes())
+    staged = F.snapshot_contract(tmp_path, twin)
+    issued = {'script_path': str(root), 'script_sha256': hashlib.sha256(root.read_bytes()).hexdigest(),
+              'run_id': 'run-1'}
+    chunks = (ChunkCommit('C1', 'row', paths=('a.py',)),) + tuple(
+        ChunkCommit(cid, 'row', paths=paths) for cid, paths in replan_chunks)
+    marker.write_text(render_marker(CommitRequest(chunks=chunks)), encoding='utf-8')
+    write_manifest(replan_review)
+    return staged, issued
+
+
+def test_staged_scope_plus_exactly_the_runs_own_replan_rows_is_no_drift(tmp_path):
+    staged, issued = _replanned_run(tmp_path, replan_chunks=[('C8', ('b.py',))], replan_review=('a.py', 'b.py'))
+    with pytest.raises(F.FinalizerRefused, match=r'landing scope: files:manifest\.json'):
+        F.verify_durable_scope(tmp_path, staged, issued)
+    own = F.own_replan_additions(tmp_path, 'run-1', ['C8'])
+    assert own == {'rows': ['C8'], 'paths': []}
+    assert F.verify_own_replan_scope(tmp_path, staged, issued, own) is True
+
+
+def test_scope_beyond_the_runs_own_replan_additions_stays_drift(tmp_path):
+    staged, issued = _replanned_run(
+        tmp_path, replan_chunks=[('C8', ('b.py',)), ('C9', ('foreign.py',))],
+        replan_review=('a.py', 'b.py', 'foreign.py'))
+    own = F.own_replan_additions(tmp_path, 'run-1', ['C8'])
+    assert F.verify_own_replan_scope(tmp_path, staged, issued, own) is False
+    assert F.verify_own_replan_scope(tmp_path, staged, issued, F.own_replan_additions(tmp_path, 'run-1', [])) is False
+
+
+def test_manifest_only_path_not_recorded_by_the_run_stays_drift(tmp_path):
+    staged, issued = _replanned_run(tmp_path, replan_chunks=[('C8', ('b.py',))],
+                                    replan_review=('a.py', 'b.py', 'foreign.py'))
+    assert F.verify_own_replan_scope(tmp_path, staged, issued,
+                                     F.own_replan_additions(tmp_path, 'run-1', ['C8'])) is False
+
+
+def test_recorded_widen_row_and_add_writes_paths_count_as_own_additions(tmp_path):
+    from coordinator_core.ops.dispatch_emit import run_add_writes
+    from coordinator_core.session.record_homes import home_dir
+
+    staged, issued = _replanned_run(tmp_path, replan_chunks=[('C8', ('b.py', 'w.py', 'x.py'))],
+                                    replan_review=('a.py', 'b.py', 'w.py', 'x.py'))
+    run_dir = Path(home_dir(str(tmp_path), 'warp')) / 'run-1'
+    run_add_writes.record_widen_row(run_dir, [{'chunk': 'C8', 'path': 'w.py', 'reason': 'r'}], 'sid')
+    run_add_writes.record(run_dir, [{'chunk': 'C8', 'path': 'x.py', 'reason': 'r'}], 'sid')
+    own = F.own_replan_additions(tmp_path, 'run-1', [])
+    assert own['rows'] == [] and set(own['paths']) == {'w.py', 'x.py'}
+    # Recorded paths alone do not bless the extra row's b.py: b.py was never recorded.
+    assert F.verify_own_replan_scope(tmp_path, staged, issued, own) is False
+    run_add_writes.record_widen_row(run_dir, [{'chunk': 'C8', 'path': 'b.py', 'reason': 'r'}], 'sid')
+    assert F.verify_own_replan_scope(tmp_path, staged, issued, F.own_replan_additions(tmp_path, 'run-1', [])) is True
+
+
+def test_halt_contract_has_no_drift_for_own_replan_and_flags_foreign_scope(tmp_path, monkeypatch):
+    from coordinator_core.ops.workflow_fire import headless
+
+    binding = {'depth': 1}
+    monkeypatch.setattr(headless, '_is_staged_commit_binding', lambda *args: True)
+    staged, issued = _replanned_run(tmp_path, replan_chunks=[('C8', ('b.py',))], replan_review=('a.py', 'b.py'))
+    # The twin still exists, so verify_contract sees the rewritten marker/manifest too.
+    with pytest.raises(F.FinalizerRefused):
+        F.verify_contract(tmp_path, staged, allow_retired=True)
+    args = ({'binding': binding}, tmp_path, issued, binding, staged, None, binding)
+    assert headless.verify_halt_contract(*args, own_added_rows=['C8']) == (None, None)
+    refused, drift = headless.verify_halt_contract(*args)
+    assert refused is None and drift['check'] == 'verify_contract'
+    assert drift['cause'].startswith('FinalizerRefused: ')
+    refused, drift = headless.verify_halt_contract(*args, own_added_rows=['C7'])
+    assert refused is None and drift['check'] == 'verify_contract'

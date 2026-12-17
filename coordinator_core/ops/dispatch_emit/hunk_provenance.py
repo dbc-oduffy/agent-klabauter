@@ -9,6 +9,8 @@ has no producing row. Zero spawn; unknown (unreadable baseline, coarse delta) ho
 
 from __future__ import annotations
 
+import json
+import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
@@ -317,6 +319,46 @@ def recorded_unlandable(root: Path, run_id: str) -> list:
         return []
 
 
+def carried_predecessors(root: Path, run_id: str) -> list:
+    """The `resumed_from` predecessors of `run_id` (nearest first; the `CARRIED_HOP_CAP` bound is enforced by `landing_integrity._resumed_chain`) whose halt marker
+    reads `halted` or `superseded` and that never landed: runs whose own writes may sit unlanded in the tree. A
+    predecessor with no marker, a landed one, or an unreadable one is skipped (the last with an advisory); never raises."""
+    try:
+        from coordinator_core.ops._path_guard import safe_id
+        from coordinator_core.ops.dispatch_emit import closure_recovery, halted_run
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+        out: list = []
+        for pred in _resumed_chain(Path(root), run_id):
+            if not safe_id(pred):
+                continue
+            try:
+                marker = halted_run.read_strict(record_dir(Path(root), pred))
+            except (OSError, ValueError) as exc:
+                print(f"[carried-delta] advisory: predecessor {pred} halt marker not read ({type(exc).__name__}: {exc}); skipped", file=sys.stderr)
+                continue
+            if not marker or marker.get("status") not in (halted_run.STATUS_HALTED, halted_run.STATUS_SUPERSEDED):
+                continue
+            if closure_recovery.run_landed_sha(Path(root), pred) is not None:
+                continue
+            out.append(pred)
+        return out
+    except Exception as exc:  # noqa: BLE001 -- an unreadable chain carries nothing
+        print(f"[carried-delta] advisory: predecessor chain not read ({type(exc).__name__}: {exc}); none carried", file=sys.stderr)
+        return []
+
+
+def chain_recorded_own_delta(root: Path, run_id: str) -> dict:
+    """`recorded_own_delta` of `run_id` over the delta of each carried predecessor (`carried_predecessors`); the
+    run's own record wins. The commit pathset's own-delta read; `recorded_own_delta` itself stays per-run. Never raises."""
+    out: dict = {}
+    for name in (run_id, *carried_predecessors(root, run_id)):
+        for rel, blob in recorded_own_delta(root, name).items():
+            out.setdefault(rel, blob)
+    return out
+
+
 def delta_attributed(root: Path, owner: str, path: str) -> Optional[tuple]:
     """`(blob, lines)` for `path` when `owner`'s recorded own delta names it and every block of that delta
     (HEAD against the delta blob) appears as a worktree hunk: `lines` the owner's worktree-side spans,
@@ -443,6 +485,13 @@ def _unproduced_hunks(
         try:
             bad, own, head_bytes = _unproduced(Path(root), run_id, path)
         except Exception as exc:  # noqa: BLE001 -- unknown holds
+            journaled = _journaled_attribution(Path(root), run_id, path) if settled is not None else None
+            if journaled is not None:
+                owner = _halted_holder(Path(root), run_id, own_plan, path) or (
+                    NO_BASELINE_OWNER if isinstance(exc, NoWriteBaseline) else UNKNOWN_OWNER
+                )
+                settled[path] = {"blob": journaled["blob"], "owner": owner, "lines": journaled["unattributable"]}
+                continue
             if isinstance(exc, NoWriteBaseline) and settled is not None and exc.head_sha:
                 settled[path] = {"blob": exc.head_sha, "owner": NO_BASELINE_OWNER, "lines": ""}
                 continue
@@ -466,8 +515,13 @@ def _unproduced_hunks(
                 out.append(Finding(path, FOREIGN_HUNK_UNPRODUCED, detail))
             continue
         if bad:
+            journaled = _journaled_attribution(Path(root), run_id, path)
+            if journaled is not None and not journaled["unattributable"]:
+                if settled is not None:
+                    settled[path] = {"blob": journaled["blob"], "owner": UNKNOWN_OWNER, "lines": ""}
+                continue
             owners = _owners(Path(root), run_id, path, own_plan)
-            holder = None if owners else _halted_holder(Path(root), run_id, own_plan, path)
+            holder = None if owners else _halted_holder(Path(root), run_id, own_plan, path) or _resumed_holder(Path(root), run_id, path)
             owner = owners[0] if owners else holder or UNKNOWN_OWNER
             if settled is not None and head_bytes is not None and (
                 all(_non_live(Path(root), o) for o in owners) if owners else True
@@ -485,6 +539,22 @@ def _unproduced_hunks(
                 f"committed lines {bad} were not produced by run {run_id}; probable owner {owner}",
             ))
     return out
+
+
+def _journaled_attribution(root: Path, run_id: str, path: str) -> Optional[dict]:
+    """`attribute_run_hunks` for `path` when the run's own-edits journal produced at least one of its hunks,
+    else None: a journaled own hunk is never foreign, whatever else shares the file. Never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import own_edit_journal
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        if path not in own_edit_journal.entries(record_dir(root, run_id)):
+            return None
+        got = attribute_run_hunks(root, run_id, path)
+        return got if got is not None and got["own"] else None
+    except Exception as exc:  # noqa: BLE001 -- unreadable journal attributes nothing
+        print(f"[own-hunks] advisory: own-edits journal of {run_id} not read for {path} ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
 
 
 def _owner_landed(root: Path, owner: str) -> bool:
@@ -1010,7 +1080,43 @@ def _own_measured_past_finished(root: Path, run_id: str, own_plan: Optional[str]
 def _peer_owner(root: Path, run_id: str, own_plan: Optional[str], path: str) -> Optional[str]:
     """First co-declaring peer run holding `path` against `run_id`, else the halted run withholding it, else None."""
     owners = _owners(root, run_id, path, own_plan)
-    return owners[0] if owners else _halted_holder(root, run_id, own_plan, path)
+    return owners[0] if owners else _halted_holder(root, run_id, own_plan, path) or _resumed_holder(root, run_id, path)
+
+
+def _resumed_holder(root: Path, run_id: str, path: str) -> Optional[str]:
+    """A peer re-armed after a halt and not landed whose declared writes name `path` and whose kept record
+    still carries it, else None (never `run_id`'s chain kin; never raises)."""
+    try:
+        from coordinator_core.ops.dispatch_emit import closure_recovery, co_tenant_kept, halted_run, live_run_writes
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        base = record_dir(root, "x").parent
+        for entry in sorted(base.iterdir()) if base.is_dir() else ():
+            rid = entry.name
+            if rid == run_id or path not in co_tenant_kept.kept_paths(root, rid):
+                continue
+            marker = halted_run.read_strict(record_dir(root, rid))
+            if not marker or marker.get("status") != halted_run.STATUS_RESUMED:
+                continue
+            manifest = json.loads((record_dir(root, rid) / "manifest.json").read_text(encoding="utf-8"))
+            footprint = live_run_writes.manifest_footprint(manifest) if isinstance(manifest, dict) else None
+            if footprint is None or path not in footprint or closure_recovery.run_landed_sha(root, rid) is not None:
+                continue
+            if not _own_chain(root, run_id, rid):
+                return rid
+        return None
+    except Exception as exc:  # noqa: BLE001 -- an unreadable record names no holder
+        print(f"[own-hunks] advisory: resumed-holder scan for {path} not read ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return None
+
+
+def _resumed_unlaunched(root: Path, owner: str) -> bool:
+    """`owner`'s marker reads `resumed` but no live token backs it: the re-arm has not launched, so it writes nothing."""
+    from coordinator_core.ops.dispatch_emit import halted_run, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    marker = halted_run.read_strict(record_dir(root, owner))
+    return bool(marker) and marker.get("status") == halted_run.STATUS_RESUMED and not run_token.is_live(root, owner)
 
 
 def _parked_holder(root: Path, run_id: str, own_plan: Optional[str], path: str) -> Optional[str]:
@@ -1072,6 +1178,8 @@ def _non_live(root: Path, owner: str) -> bool:
         from coordinator_core.session.liveness import session_live
 
         if warp_run_deliverable._halted(root, owner):
+            return True
+        if _resumed_unlaunched(root, owner):
             return True
         emitter = halted_run.recorded_emitter(root, owner)
         return emitter is not None and not session_live(emitter)

@@ -8,6 +8,7 @@ snapshot to both.
 from __future__ import annotations
 
 import re
+import sys
 from dataclasses import dataclass
 from typing import Any, Collection, Dict, List, Mapping, Optional, Sequence
 
@@ -94,8 +95,10 @@ def resolve_anchor(
 ) -> Optional[ProcRow]:
     """Nearest Claude, Codex, Grok, Muse, or Vibe ancestor of payload["pid"], or None (the guard then denies).
 
-    None on: no usable pid, unreadable snapshot, a missing hop, a hop whose parent is not older
-    than its child (pid reuse), a cycle, or no session host ancestor.
+    None on: no usable pid, unreadable snapshot, a hop whose parent is not older than its child
+    (pid reuse), a cycle, or no session host ancestor. A chain that ends at a missing parent
+    (a detached or reparented process) is None except on Linux, where the sole session host
+    older than the caller is its anchor (see _reparented_anchor).
     """
     pid = _payload_pid(payload)
     if pid is None:
@@ -104,17 +107,36 @@ def resolve_anchor(
     if rows is None:
         return None
     by_pid: Dict[int, ProcRow] = {r.pid: r for r in rows}
-    node = by_pid.get(pid)
+    start = node = by_pid.get(pid)
     for _ in range(_MAX_HOPS):
         if node is None:
             return None
         if _is_session_host(node.name):
             return node
         parent = by_pid.get(node.ppid)
-        if parent is None or parent.pid == node.pid or parent.ctime > node.ctime:
+        if parent is None:
+            if start is not None and _reparent_fallback_enabled():
+                return _reparented_anchor(start, rows)
+            return None
+        if parent.pid == node.pid or parent.ctime > node.ctime:
             return None
         node = parent
     return None
+
+
+def _reparent_fallback_enabled() -> bool:
+    return sys.platform.startswith("linux")
+
+
+def _reparented_anchor(start: ProcRow, rows: Sequence[ProcRow]) -> Optional[ProcRow]:
+    """The one session host older than start, for a caller whose ppid chain a detached or
+    reparented background shell broke on its way to init.
+
+    TRAP: two or more older hosts is ambiguous and yields None; attributing the caller to the
+    wrong session would charge its heavy launch to a stranger, so a busy box stays fail-closed.
+    """
+    hosts = [r for r in rows if r.pid != start.pid and r.ctime <= start.ctime and _is_session_host(r.name)]
+    return hosts[0] if len(hosts) == 1 else None
 
 
 def session_census(

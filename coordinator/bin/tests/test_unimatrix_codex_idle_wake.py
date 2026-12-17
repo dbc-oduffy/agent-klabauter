@@ -155,8 +155,10 @@ def test_the_held_line_says_held_not_yet_read_and_never_delivers():
     send = _load("unimatrix-send.py", "unimatrix_send_idle_wake")
     by = time.mktime(time.strptime("2026-12-03 21:30:15", "%Y-%m-%d %H:%M:%S"))
     line = send.held_line("codex-a", {"pending": 2, "oldest_age_s": 5, "deliver_by": by})
-    assert line == "held for codex-a: 2 pending, oldest 5s, not yet read; hold ages out at 21:30:15"
-    assert "deliver" not in line and "next turn start" not in line
+    assert line == ("held for codex-a: 2 pending, oldest 5s, not yet read; hold ages out at 21:30:15"
+                    "; stays tracked to the 900s inflight bound, a late echo reads delivered")
+    head = line.split("; stays tracked")[0]
+    assert "deliver" not in head and "next turn start" not in head
 
 
 def test_a_turn_start_that_times_out_names_that_the_turn_may_have_started(seam):

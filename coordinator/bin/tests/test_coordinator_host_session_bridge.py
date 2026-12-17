@@ -275,7 +275,7 @@ def test_matching_bridge_slow_handler_is_late_response(engine, tmp_path):
 
 def _hold(home, msg_id, text, thread_id="s-1"):
     from coordinator_core.agent_pipe import codex_held_spool as spool
-    spool.append(home, spool.HeldRecord(msg_id=msg_id, sender="peer-a", text=text, thread_id=thread_id))
+    spool.append(home, spool.HeldRecord(msg_id=msg_id, sender="peer-a", text=text, thread_id=thread_id, peer="codex-peer"))
 
 
 def _run_posttooluse(root, home, tmp_path, session_id="s-1"):

@@ -4,7 +4,9 @@ temp dirs under `<tempdir>/claude/<project>/<session>`.
 Run detached (`spawn_detached`) by the SessionStart async dispatcher; also runnable
 as `python prune_claude_temp.py [session_id] [repo_root] [--drain]`. A session dir is
 deleted only when nothing inside it (nor the dir itself) was modified within
-`RETENTION_DAYS`. A 24h stamp file throttles real runs. Never raises.
+`RETENTION_DAYS`. A stamp file throttles real runs (machine-local `temp_prune.throttle_hours`,
+default 15min); the coordinator Temp roots use idle age `temp_prune.coordinator_idle_hours` (default
+4h). Never raises.
 
 With a repo root, also prunes the repo's gitignored scratch spaces (`REPO_SPACES`) at
 unit depth 1: symlinks and junctions are never followed or deleted through, and any
@@ -39,7 +41,10 @@ from coordinator_core.temp_layout import (
 GENERATES = []
 
 RETENTION_DAYS = 7
-THROTTLE_SECONDS = 24 * 3600
+KEY_THROTTLE_HOURS = "temp_prune.throttle_hours"
+DEFAULT_THROTTLE_HOURS = 0.25
+KEY_COORDINATOR_IDLE_HOURS = "temp_prune.coordinator_idle_hours"
+DEFAULT_COORDINATOR_IDLE_HOURS = 4
 STAMP_NAME = ".prune-stamp"
 CURSOR_NAME = ".prune-cursor"
 _SHARE_SPACE = ".coordinator-local/subagent-share"
@@ -58,6 +63,7 @@ _EMPTY_TMP_RE = re.compile(r"^\.tmp[A-Za-z0-9]{6}$")
 _AUTONOMOUS_PREFIX = "autonomous-run-"
 _PYTEST_CHILD = "pytest"
 _TOP_LEVEL_BUDGET_SECONDS = 0.05
+_REAP_BYTES_BUDGET_SECONDS = 0.05
 KEY_SCRATCH_GIB = "scratch_budget.per_session_gib"
 DEFAULT_SCRATCH_GIB = 5
 GIB = 1024 ** 3
@@ -120,13 +126,29 @@ def _claude_retention_days() -> float:
     return transcript_max_age_seconds() / 86400
 
 
+def _hours_key(key: str, default: float, get=None) -> float:
+    from coordinator_core.ops import claude_home_census as census
+
+    return census._positive_number((get or census._registry_get)(key), default)
+
+
+def throttle_seconds(get=None) -> float:
+    """Pass throttle from machine-local `temp_prune.throttle_hours` (default 0.25)."""
+    return _hours_key(KEY_THROTTLE_HOURS, DEFAULT_THROTTLE_HOURS, get) * 3600
+
+
+def coordinator_retention_days(get=None) -> float:
+    """Idle age in days for the fleet and repo coordinator Temp roots: machine-local `temp_prune.coordinator_idle_hours` (default 4)."""
+    return _hours_key(KEY_COORDINATOR_IDLE_HOURS, DEFAULT_COORDINATOR_IDLE_HOURS, get) / 24
+
+
 def stamp_is_fresh(root: Path, now: Optional[float] = None) -> bool:
-    """True when the throttle stamp exists and is under 24h old."""
+    """True when the throttle stamp exists and is younger than `throttle_seconds()`."""
     try:
         age = (time.time() if now is None else now) - (root / STAMP_NAME).stat().st_mtime
     except OSError:
         return False
-    return age < THROTTLE_SECONDS
+    return age < throttle_seconds()
 
 
 def _is_link(path: str) -> bool:
@@ -581,7 +603,7 @@ def default_roots(repo_root: str = "") -> "list[tuple[Path, int, float]]":
     workflow-sidecars space holds its units two levels down."""
     roots = [
         (claude_temp_root(), 2, _claude_retention_days()),
-        (fleet_temp_root(), 1, RETENTION_DAYS),
+        (fleet_temp_root(), 1, coordinator_retention_days()),
     ]
     try:
         from coordinator_core.warm.breadcrumb import svc_dir
@@ -591,9 +613,18 @@ def default_roots(repo_root: str = "") -> "list[tuple[Path, int, float]]":
         pass
     if repo_root:
         try:
-            roots.append((coordinator_temp_root(repo_root), 1, RETENTION_DAYS))
+            roots.append((coordinator_temp_root(repo_root), 1, coordinator_retention_days()))
         except ValueError:
             pass
+    listed = {Path(r[0]) for r in roots}
+    try:
+        siblings = sorted(p for p in fleet_temp_root().parent.iterdir() if p.is_dir() and not _is_link(str(p)))
+    except OSError:
+        siblings = []
+    for sibling in siblings:  # every repo's coordinator root, not only the current repo's
+        if sibling not in listed:
+            roots.append((sibling, 1, coordinator_retention_days()))
+    if repo_root:
         for space in REPO_SPACES:
             p = Path(repo_root, *space.split("/"))
             if p.is_dir() and not _is_link(str(p)) and _gitignored(repo_root, space):
@@ -675,17 +706,56 @@ def _pytest_leg_roots() -> list:
     return kept
 
 
-def _pytest_backlog(now: Optional[float] = None) -> bool:
+def _pytest_backlog(roots: "Optional[Sequence[Path]]" = None, now: Optional[float] = None) -> bool:
+    """True while a dead run is untombstoned or `.reap` changed since the top-level stamp."""
     from coordinator_core.ops.fleet.pytest_basetemp_sweep import pytest_backlog
 
-    return pytest_backlog(roots=_pytest_leg_roots(), now=now)
+    try:
+        since: "Optional[float]" = (_top_level_stamp_root() / STAMP_NAME).stat().st_mtime
+    except OSError:
+        since = None
+    return pytest_backlog(roots=_pytest_leg_roots() if roots is None else roots, now=now, since=since, retain=True)
+
+
+def _run_pytest_leg(budget: "_Budget", roots: "Optional[Sequence[Path]]", now: float) -> int:
+    """Tombstone dead runs under half of `budget`, then drain `.reap` at least as many entries as moved in.
+
+    Counting the moved entries is itself budget-capped, so the floor is at most one unlink per entry
+    already scanned. Past the floor the drain stops on `budget`. Writes `pytest-reap: backlog over bar`
+    to stderr when the `.reap` size passes the bar; the caller then keeps the stamp unwritten."""
+    from coordinator_core.ops.fleet import pytest_basetemp_sweep as sweep
+
+    if budget.check():
+        return 0
+    leg_roots = _pytest_leg_roots() if roots is None else roots
+    tomb_budget = _Budget(None if budget.limit is None else budget.limit / 2)
+    moved = sweep.tombstone_dead_runs(roots=leg_roots, now=now, check=tomb_budget.check, retain=True)
+    if tomb_budget.stopped:
+        budget.stopped = True
+    entries = getattr(moved, "entries", int(moved))
+    drained = sweep.drain_tombstones(roots=leg_roots, check=budget.check, min_entries=entries)
+    return int(moved) + (drained or 0)
+
+
+def _surface_over_bar(roots: "Optional[Sequence[Path]]", slice_seconds: "Optional[float]") -> bool:
+    """Write the over-bar line to stderr when `.reap` is over the bar (own budget slice); True when it is."""
+    from coordinator_core.ops.fleet.pytest_basetemp_sweep import reap_backlog
+
+    report = reap_backlog(
+        roots=_pytest_leg_roots() if roots is None else roots, check=_Budget(slice_seconds).check
+    )
+    if not report["over"]:
+        return False
+    sys.stderr.write(f"pytest-reap: backlog over bar {report['bytes']} > {report['bar_bytes']}\n")
+    return True
 
 
 def roots_due(
     roots: "Optional[list[tuple[Path, int, float]]]" = None,
     repo_root: str = "",
+    pytest_roots: "Optional[Sequence[Path]]" = None,
 ) -> bool:
-    if roots is None and _pytest_backlog():
+    if roots is None and _pytest_backlog(pytest_roots):
         return True
     if roots is None and not stamp_is_fresh(_top_level_stamp_root()):
         return True
@@ -704,6 +774,7 @@ def prune(
     drain: bool = False,
     budget_seconds: "Optional[float]" = BUDGET_SECONDS,
     live_session_ids: "Optional[frozenset[str]]" = frozenset(),
+    pytest_roots: "Optional[Sequence[Path]]" = None,
 ) -> int:
     """Prune stale units under each due root; returns the number removed.
 
@@ -727,17 +798,22 @@ def prune(
     removed = 0
     pytest_pending = False
     if roots is None:
-        from coordinator_core.ops.fleet.pytest_basetemp_sweep import (
-            drain_tombstones,
-            tombstone_dead_runs,
-        )
+        try:
+            from coordinator_core.percolate import test_transform_parity as _parity
 
+            removed += _parity.reap_orphan_work_dirs(_parity.work_dir_parent())
+        except Exception:  # noqa: BLE001 -- housekeeping never fails loud
+            pass
         # Own slice: a full drain must not latch the age-pass budget or skip its stamp.
         pytest_budget = _Budget(None if drain else budget_seconds)
-        leg_roots = _pytest_leg_roots()
-        removed += tombstone_dead_runs(roots=leg_roots, now=now, check=pytest_budget.check)
-        removed += drain_tombstones(roots=leg_roots, check=pytest_budget.check)
-        pytest_pending = _pytest_backlog(now)
+        leg_roots = _pytest_leg_roots() if pytest_roots is None else pytest_roots
+        removed += _run_pytest_leg(pytest_budget, leg_roots, now)
+        pytest_pending = _pytest_backlog(leg_roots, now)
+        # Own slice again: the leg's budget is spent by now, so sharing it would sum nothing.
+        over_slice = (
+            None if drain or budget_seconds is None else min(_REAP_BYTES_BUDGET_SECONDS, budget_seconds)
+        )
+        pytest_pending = _surface_over_bar(leg_roots, over_slice) or pytest_pending
     index = None
     # The claude root is the costly pass (live-session scratch walks); it runs last so it cannot
     # exhaust the shared budget ahead of the cheap repo spaces, which then never got reached.
@@ -810,7 +886,7 @@ def prune(
             _sweep_clone_orphans(repo_root)
         except Exception:  # noqa: BLE001 -- housekeeping never fails loud
             pass
-    if roots is None and not budget.stopped and not pytest_pending:
+    if roots is None and not pytest_pending:
         stamp_root = _top_level_stamp_root()
         if drain or not stamp_is_fresh(stamp_root, now):
             top_budget = _Budget(

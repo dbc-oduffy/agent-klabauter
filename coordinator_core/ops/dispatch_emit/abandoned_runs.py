@@ -40,7 +40,7 @@ from coordinator_core.ops.dispatch_emit.worktree_snapshot import record_dir_chan
 from coordinator_core.ops.dispatch_emit.halted_run import _STAMP, HALTED_FILE, STATUS_CLOSED, STATUS_RESUMED
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
 from coordinator_core.session.record_homes import home_dir
-from coordinator_core.warm.live_runs import owner_live as _owner_live, run_owner_holds, run_stage_live
+from coordinator_core.warm.live_runs import owner_live as _owner_live, run_holds_paths, run_owner_basis, run_owner_holds, run_stage_live
 
 OP_NAME = "dispatch.reap_abandoned_runs"
 HALTED_KIND = "abandoned"
@@ -152,18 +152,40 @@ def _run_sizing(run_dir: Path) -> Optional[str]:
 _STDERR_DETAIL_MAX = 400
 
 
-def _status(root: Path, failure: Optional[list] = None) -> Optional[tuple]:
-    """One scoped status read over ``STATUS_ROOTS``: ``(snapshot, tracked)`` where ``tracked`` is
-    the changed paths git already knows (modified, added, unmerged), or ``None`` on failure.
+def _run_scope(root: Path, run_ids: list[str]) -> tuple[list[str], list[str]]:
+    """``(dirs, files)`` a reap of exactly *run_ids* can touch: each run's record dir, plus the
+    existing sizing, plan, handoff and sidecar files its record graph names. Zero spawns."""
+    dirs: list[str] = []
+    files: list[str] = []
+    for run_id in run_ids:
+        dirs.append(f"{RECORD_DIR_ROOT}/{run_id}")
+        artifacts = run_artifacts.candidate_paths(root, run_id)
+        for cls, rels in artifacts.by_class.items():
+            if cls != "record-dir":
+                files += [p for p in rels if p not in files]
+    return dirs, files
+
+
+def _status(root: Path, failure: Optional[list] = None, scope: Optional[tuple[list[str], list[str]]] = None) -> Optional[tuple]:
+    """One status read: ``(snapshot, tracked)`` where ``tracked`` is the changed paths git already
+    knows (modified, added, unmerged), or ``None`` on failure. Over ``STATUS_ROOTS``, or over *scope*
+    (``(dirs, files)`` from ``_run_scope``) when a reap names its runs.
 
     A failed read appends one line naming the git argv, exit status (or timeout) and stderr tail to *failure*."""
     from coordinator_core.ops.dispatch_emit.worktree_snapshot import Snapshot
 
-    roots = [r.rstrip("/") for r in STATUS_ROOTS]
+    literals: set = set()
+    if scope is None:
+        roots = [r.rstrip("/") for r in STATUS_ROOTS]
+        specs = [f":(literal){r}/" for r in roots]
+    else:
+        roots = [d.rstrip("/") for d in scope[0]]
+        literals = set(scope[1])
+        specs = [f":(literal){r}/" for r in roots] + [f":(literal){f}" for f in scope[1]]
     argv = [
         "-C", str(root), "--no-optional-locks", "status",
         "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all",
-        "--ignored=matching", "--", *[f":(literal){r}/" for r in roots],
+        "--ignored=matching", "--", *specs,
     ]
     result = run_git(argv, binary=True)
     if not result.ok:
@@ -189,20 +211,32 @@ def _status(root: Path, failure: Optional[list] = None) -> Optional[tuple]:
         changed.add(path)
         if kind != b"?":
             tracked.add(path)
-    return Snapshot(changed, ignored, set(), roots), tracked
+    return Snapshot(changed, ignored, literals, roots), tracked
 
 
 def _held_marker(root: Path, run_id: str) -> Path:
     return root / HELD_MARKER_ROOT / f"{run_id}.json"
 
 
+def _superseded(root: Path, run_id: str) -> bool:
+    """True when the run's halted marker records that its reap was superseded by a live owner."""
+    try:
+        data = json.loads((root / RECORD_DIR_ROOT / run_id / HALTED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("status") == STATUS_RESUMED and bool(data.get("superseded_basis"))
+
+
 def _already_reaped(root: Path, run_id: str, newest: Optional[float], changed: set[str]) -> bool:
     """True when this run was reaped before and nothing new has landed in it: its tracked
     ``outcome.json`` reads ``abandoned`` or ``closed`` and is itself committed (not in ``changed``), or a non-host
-    repo's held-back marker is at least as new as the run's newest file. Two stats and one read."""
+    repo's held-back marker is at least as new as the run's newest file. Two stats and one read.
+
+    A run whose ``abandoned`` reap was superseded (its halted marker carries ``superseded_basis``) is not
+    reaped already: its owner may die later and the run must be judged again."""
     outcome = run_artifacts.outcome_rel(run_id)
     if outcome not in changed and run_artifacts.read_tracked_outcome(root, run_id).get("state") in ("abandoned", STATUS_CLOSED):
-        return True
+        return not _superseded(root, run_id)
     try:
         held_at = _held_marker(root, run_id).stat().st_mtime
     except OSError:
@@ -400,15 +434,24 @@ def _halt_marked(root: Path, run_id: str) -> bool:
     return isinstance(data, dict) and data.get("status") in (STATUS_HALTED, STATUS_RESUMED)
 
 
+#: `run_holds_paths` bases a run may be settled on: a positively dead owner, or a run that never started.
+#: An `owner-unknown` verdict is doubt and never settles.
+_SETTLE_BASES = frozenset({"owner-dead", "never-started"})
+
+
 def mark_abandoned_if_stopped(root: Path, run_id: str, sizing_rel: Optional[str] = None) -> bool:
     """Write the ``abandoned`` halted marker and tracked outcome for a run with no ``halted.json`` and no
-    terminal state that nothing executes (no live owner session, live stage or live headless fire).
+    terminal state that nothing executes: `run_holds_paths` must read ``owner-dead`` or ``never-started``
+    (an unknown owner is left untouched), and no live owner session, live stage or live headless fire.
     Returns True when written; False leaves the run untouched. In-process reads and two small writes; no spawn."""
     from coordinator_core.ops.dispatch_emit import halted_run
 
     rec = root / RECORD_DIR_ROOT / run_id
     try:
         if not rec.is_dir() or (rec / HALTED_FILE).exists() or _terminal_state(root, run_id):
+            return False
+        _held, basis = run_holds_paths(root, run_id)
+        if basis not in _SETTLE_BASES:
             return False
         if run_owner_holds(root, run_id) or run_stage_live(root, run_id) or halted_run.fire_live(root, run_id):
             return False
@@ -421,6 +464,35 @@ def mark_abandoned_if_stopped(root: Path, run_id: str, sizing_rel: Optional[str]
         return False
     run_artifacts.write_tracked_outcome(root, run_id, "abandoned", halt_kind=HALTED_KIND)
     return True
+
+
+def _abandoned_marked(rec: Path) -> bool:
+    try:
+        data = json.loads((rec / HALTED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(data, dict) and data.get("status") == STATUS_HALTED and data.get("halted") == HALTED_KIND
+
+
+def _supersede_contradicted(root: Path, run_ids: set[str]) -> list[str]:
+    """Rewrite the local ``abandoned`` halted marker of each selected run whose owner now reads live (judged
+    by ``owner_alive`` through ``run_owner_basis``) as ``resumed`` carrying ``superseded_basis``; returns the
+    run ids rewritten. Only a run holding an ``abandoned`` marker is probed, so a call with none pays no
+    liveness read. ``unknown`` never rewrites and a failure on one run never stops the pass."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    done: list[str] = []
+    for run_id in sorted(run_ids):
+        rec = root / RECORD_DIR_ROOT / run_id
+        try:
+            if not _abandoned_marked(rec):
+                continue
+            basis = run_owner_basis(root, run_id)
+            if basis is not None and halted_run.supersede_abandoned_reap(rec, basis):
+                done.append(run_id)
+        except Exception:  # noqa: BLE001 -- supersede is best-effort; the reap stands when unprovable
+            continue
+    return done
 
 
 def _write_reap_halt_marker(root: Path, run_id: str, sizing_rel: Optional[str]) -> bool:
@@ -445,7 +517,15 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.reap_abandoned_runs": one status read, at most one commit.
 
     Lands every abandoned run's top-level record files plus the dirty sizing its ``run.json``
-    names (unless a live or claimed run token names it) as one ``ceremony.commit_v2`` call."""
+    names (unless a live or claimed run token names it) as one ``ceremony.commit_v2`` call.
+    Every owner judgement in the call shares one process enumeration."""
+    from coordinator_core.warm.owner_liveness import process_table_batch
+
+    with process_table_batch():
+        return _reap(params, repo_root)
+
+
+def _reap(params: dict, repo_root: Optional[Path] = None) -> dict:
     from coordinator_core.git.commit_trailers import _UUID_RE
     from coordinator_core.warm.entry_seam import OpUnavailableError, reentrant_dispatch
 
@@ -468,9 +548,15 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     base: dict = {"ok": True, "reaped": [], "sizings": [], "committed_sha": None, "skipped": []}
 
     failure: list = []
-    status = _status(root, failure)
+    status = _status(root, failure, _run_scope(root, list(wanted)) if wanted is not None else None)
     if status is None:
         detail = f": {failure[0]}" if failure else ""
+        if wanted is not None:
+            return {
+                **base, "status_deferred": True,
+                "note": f"reap deferred: git status over the named runs failed{detail}",
+                "skipped": [{"run_id": r, "reason": "status-unavailable"} for r in wanted],
+            }
         return {**base, "ok": False, "error": f"git status over the record and sizing roots failed{detail}"}
     snapshot, tracked = status
     base["artifacts"] = {}
@@ -488,6 +574,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     artifact_of = run_artifacts.runs_of_artifacts(root, snapshot.changed)
     artifact_runs = set(artifact_of.values())
     run_ids = record_runs | artifact_runs
+    selected = set(run_ids) | set(wanted or ())
     changed_of: dict[str, set[str]] = {}
     for rel in snapshot.changed:
         owner = _top_level_run(rel)
@@ -524,6 +611,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             run_ids.discard(run_id)
             artifact_runs.discard(run_id)
             newest.pop(run_id, None)
+    if params.get("dry_run") is not True:
+        superseded = _supersede_contradicted(root, selected)
+        if superseded:
+            base["superseded"] = superseded
     minted = {
         r: at for r, at in _minted_runs(root, set(wanted) if wanted else None, now).items()
         if not _already_reaped(root, r, at, snapshot.changed)

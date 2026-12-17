@@ -126,21 +126,52 @@ def classify_cause(
     return "no_witness", "no positive witness; checked: " + "; ".join(checked)
 
 
-def adopt_or_surface(root: Path, run_id: str, stage: dict, header: Optional[dict], now: float) -> str:
-    """`adopted` or `surfaced` for a run whose submitter session is dead.
+DEAD_SUBMITTER_ORPHAN = "dead-submitter-orphan"
 
-    Adopted: a never-started run with a spool entry and its workflow script gets an engine-owed fire (`minted_here` stamp
-    plus `_owe_fire`), which `_fire_minted` fires; idempotent, since the owed-fire file makes the next sweep skip it.
+
+def _submitter_dead_basis(root: Path, stage: dict) -> Optional[tuple]:
+    """`(session_id, basis)` when the run's submitter session reads positively dead; None for any indeterminate witness."""
+    sid = stage.get("session_id")
+    if not (isinstance(sid, str) and sid):
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit.blocker_check import _POSITIVE_DEAD_BASES
+        from coordinator_core.session import external_registry, liveness
+
+        if external_registry.host_gone(sid):
+            return sid, "host_gone"
+        if external_registry.terminal_receipt_dead(sid):
+            return sid, "terminal_receipt_dead"
+        live, basis = liveness.session_live_with_basis(sid, cwd=str(root))
+    except Exception:  # noqa: BLE001 - a witness that cannot be read is not a witness
+        return None
+    return (sid, basis) if live is False and basis in _POSITIVE_DEAD_BASES else None
+
+
+def _adoptable_script(root: Path, run_id: str, header: Optional[dict]) -> Path:
+    """The run's workflow script: the spool header's `script_path` when it names one, else the run-dir default."""
+    from coordinator_core.ask_spool import drain
+
+    return drain._minted_script(root, header or {}, run_id)
+
+
+def adopt_or_surface(root: Path, run_id: str, stage: dict, header: Optional[dict], now: float) -> str:
+    """`adopted`, `released` or `surfaced` for a run whose submitter session is dead.
+
+    Adopted: a never-started run with a spool entry and its workflow script (the header's `script_path`, else the run-dir
+    default) gets an engine-owed fire (`minted_here` stamp plus `_owe_fire`), which `_fire_minted` fires; idempotent, since
+    the owed-fire file makes the next sweep skip it.
+    Released: a never-started run that cannot be adopted (no spool entry or no script) whose submitter is positively dead is
+    halted with cause `DEAD_SUBMITTER_ORPHAN` and its minted entry and live token cleared.
     Surfaced: any other run, noticed to the live G-EM (never adopted: launcher children have no spool entry). Never raises."""
     from coordinator_core.ask_spool import drain, notice, record
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 
     root = Path(root)
     try:
         sid = header.get("spool_id") if header else None
         entry = (sid, header, record.entry_path(str(root), sid, record.MINTED_SUFFIX)) if isinstance(sid, str) else _spool_entry(root, run_id)
         never_started = stage.get("stage") == "minted" and not stage.get("plan_started_at") and "phase" not in stage
-        script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
+        script = _adoptable_script(root, run_id, entry[1] if entry is not None else header)
         if entry is not None and never_started and script.is_file():
             sid, hdr, path = entry
             if not (hdr.get("fired") or os.path.exists(drain._retry_path(str(root), sid))):
@@ -148,6 +179,16 @@ def adopt_or_surface(root: Path, run_id: str, stage: dict, header: Optional[dict
                 drain._rewrite(path, {**hdr, "minted_here": True, "adopted_at": now}, payload)
                 drain._owe_fire(str(root), sid, now)
             return "adopted"
+        dead = _submitter_dead_basis(root, stage) if never_started else None
+        if dead is not None:
+            age = max(0.0, now - (_stage_epoch(stage) or now))
+            reason = (
+                f"{DEAD_SUBMITTER_ORPHAN}: submitter session {dead[0]} is positively dead ({dead[1]}) and the run never "
+                "launched; it has no launchable spool entry or workflow script. Instead: re-fire the ask."
+            )
+            if drain._halt_minted_without_dispatch(root, run_id, dead[0], age, cause=reason):
+                _clear_minted(root, run_id)
+                return "released"
         gem = drain._gem_session()
         if gem:
             notice.append_never_launched_notice(str(root), gem, run_id, max(0.0, now - (_stage_epoch(stage) or now)), "surfaced")
@@ -261,12 +302,147 @@ def _one_listing_per_tick() -> Iterator[None]:
             wrd._recent_dir_names = real
 
 
+def _ended_blocker_waiter(root: Path, run_id: str, stage: dict) -> Optional[dict]:
+    """The wait record of a parked-halted run (stage `halted` or `minted`) whose blockers have all ended, else None.
+
+    invariant: a parked waiter is exempt from the minted bound only while a blocker is live (`stage_wait.blockers_ended`)."""
+    from coordinator_core.ops.dispatch_emit import halted_run, stage_wait
+    from coordinator_core.ops.dispatch_emit.ask_contract import HALT_PARKED, record_dir
+
+    if stage.get("stage") not in ("halted", "minted"):
+        return None
+    try:
+        marker = halted_run.read_strict(record_dir(root, run_id)) or {}
+    except (OSError, ValueError):
+        return None
+    if marker.get("status") != halted_run.STATUS_HALTED or marker.get("halted") != HALT_PARKED:
+        return None
+    return stage_wait.blockers_ended(root, run_id)
+
+
+def _sweep_ended_blocker_waiters(repo_root: str, now: float) -> None:
+    """Start each ended-blocker waiter, then halt `minted_without_dispatch` one still silent a full bound after its start.
+
+    A waiter the terminal sweep cannot start (held, or no sizing) is halted a full bound after this sweep first saw its
+    blockers ended (`stage_wait.note_ended_seen`)."""
+    from coordinator_core.ask_spool import drain
+    from coordinator_core.ops.dispatch_emit import run_token, stage_wait
+
+    root = Path(repo_root)
+    bound = drain.MINTED_DISPATCH_DEADLINE_SECONDS
+    rows = [r for r in _classify_tree(root, now, None) if r["action"] == "woken_or_surfaced"]
+    if not rows:
+        return
+    run_token.sweep_terminal_waiters(root)
+    for row in rows:
+        try:
+            record = stage_wait.read(root, row["run_id"]) or {}
+            started_at = record.get("started_at") if record.get("started") else None
+            seen_ended = stage_wait.note_ended_seen(root, row["run_id"], now)
+            if isinstance(started_at, (int, float)) and now - started_at < bound:
+                continue
+            if now - seen_ended < bound:
+                continue
+            reason = (
+                f"{drain.MINTED_WITHOUT_DISPATCH}: the blockers of this stage wait ended and nothing started the run within "
+                f"{int(bound)}s (idle {row['idle_s']}s). Instead: re-fire the ask, or start it with dispatch.minted_run start."
+            )
+            drain.halt_minted_without_dispatch(root, row["run_id"], _stage_session(root, row["run_id"]), float(row["idle_s"] or 0), cause=reason)
+        except Exception:  # noqa: BLE001 - one waiter never blocks the rest
+            continue
+
+
+def _stage_session(root: Path, run_id: str) -> Optional[str]:
+    """The `session_id` of the run's stage record, None when absent."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    sid = (read_run_stage(root, run_id) or {}).get("session_id")
+    return sid if isinstance(sid, str) and sid else None
+
+
+MINTED_BLOCKER_ACTION = "surfaced_minted_blocker"
+_MINTED_BLOCKER_MARK = ".minted-blocker-surfaced"
+
+
+def _minted_blocker_waiters(root: Path, now: float) -> list:
+    """`[{waiter, blocker, session, age_s}]` for each unstarted stage_wait with a `run_end` blocker that is a minted shell older than the bound.
+
+    invariant: one `minted_shells.shells` scan per call, indexed by run id, and stat+JSON reads of the wait dir only.
+    Never raises."""
+    try:
+        from coordinator_core.ask_spool import drain, minted_shells
+        from coordinator_core.ops.dispatch_emit import stage_wait
+
+        directory = stage_wait._wait_dir(root)
+        if directory is None or not directory.is_dir():
+            return []
+        bound = drain.MINTED_DISPATCH_DEADLINE_SECONDS
+        index: Optional[dict] = None
+        out: list = []
+        with os.scandir(directory) as it:
+            names = sorted(e.name for e in it if e.name.endswith(".json") and e.is_file())
+        for name in names:
+            try:
+                waiter = name[: -len(".json")]
+                record = json.loads((directory / name).read_text(encoding="utf-8"))
+                if not isinstance(record, dict) or record.get("started"):
+                    continue
+                refs = [b["ref"] for b in stage_wait.typed_blockers(record) if b.get("kind") == "run_end"]
+                if not refs:
+                    continue
+                if index is None:
+                    index = {s["run_id"]: s for s in minted_shells.shells(root, now=now)}
+                for ref in refs:
+                    shell = index.get(ref)
+                    if shell is None or shell["age_s"] <= bound:
+                        continue
+                    session = _stage_session(root, waiter) or record.get("session_id")
+                    if isinstance(session, str) and session:
+                        out.append({"waiter": waiter, "blocker": ref, "session": session, "age_s": shell["age_s"]})
+            except Exception:  # noqa: BLE001 - one bad record never blocks the rest
+                continue
+        return out
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _sweep_minted_blocker_waiters(repo_root: str, now: float) -> None:
+    """Append one `unstarted` notice for the minted blocker to each waiter's owner, at most once per waiter+blocker per bound period.
+
+    The throttle marker is a file beside the wait record whose mtime is the last surface. Never raises."""
+    try:
+        from coordinator_core.ask_spool import drain, notice
+        from coordinator_core.ops.dispatch_emit import stage_wait
+
+        root = Path(repo_root)
+        bound = drain.MINTED_DISPATCH_DEADLINE_SECONDS
+        directory = stage_wait._wait_dir(root)
+        if directory is None:
+            return
+        for row in _minted_blocker_waiters(root, now):
+            try:
+                mark = directory / f"{row['waiter']}.{row['blocker']}{_MINTED_BLOCKER_MARK}"
+                try:
+                    if 0 <= now - float(mark.read_text(encoding="utf-8")) < bound:
+                        continue
+                except (OSError, ValueError):
+                    pass
+                if notice.append_unstarted_notice(str(root), row["session"], row["blocker"]):
+                    mark.write_text(repr(now), encoding="utf-8")
+            except Exception:  # noqa: BLE001 - one waiter never blocks the rest
+                continue
+    except Exception:  # noqa: BLE001
+        return
+
+
 def _run_sweeps(repo_root: str, now: float) -> None:
     from coordinator_core.ask_spool import drain
 
     with _one_listing_per_tick():
         drain._sweep_minted_without_dispatch(repo_root, now)
         drain._sweep_stalled_launcher_children(repo_root, now)
+        _sweep_ended_blocker_waiters(repo_root, now)
+        _sweep_minted_blocker_waiters(repo_root, now)
 
 
 def on_idle_tick(repos: Iterable[Any], now: Optional[float] = None, engine_boot_epoch: Optional[float] = None) -> bool:
@@ -298,12 +474,12 @@ def on_idle_tick(repos: Iterable[Any], now: Optional[float] = None, engine_boot_
 
 
 def _planned_action(root: Path, run_id: str, stage: dict, cause: str, entry: Optional[tuple]) -> str:
-    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
-
     if cause == "session_dead":
         never_started = stage.get("stage") == "minted" and not stage.get("plan_started_at") and "phase" not in stage
-        script = root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
-        return "adopted" if entry is not None and never_started and script.is_file() else "surfaced"
+        script = _adoptable_script(root, run_id, entry[1] if entry is not None else None)
+        if entry is not None and never_started and script.is_file():
+            return "adopted"
+        return "released" if never_started and _submitter_dead_basis(root, stage) is not None else "surfaced"
     if entry is not None and entry[1].get("minted_here") and not entry[1].get("fired"):
         return "fired"
     return "halted"
@@ -312,7 +488,17 @@ def _planned_action(root: Path, run_id: str, stage: dict, cause: str, entry: Opt
 def classify_tree(root: Path, now: float, engine_boot_epoch: Optional[float] = None) -> list:
     """`[{run_id, stage, idle_s, cause, witness, action}]` for each over-bound minted or in-flight run; reads only."""
     with _one_listing_per_tick():
-        return _classify_tree(root, now, engine_boot_epoch)
+        rows = _classify_tree(root, now, engine_boot_epoch)
+    for w in _minted_blocker_waiters(Path(root), now):
+        rows.append({
+            "run_id": w["waiter"],
+            "stage": "minted",
+            "idle_s": w["age_s"],
+            "cause": "minted_blocker_unstarted",
+            "witness": w["blocker"],
+            "action": MINTED_BLOCKER_ACTION,
+        })
+    return rows
 
 
 def _classify_tree(root: Path, now: float, engine_boot_epoch: Optional[float]) -> list:
@@ -333,14 +519,18 @@ def _classify_tree(root: Path, now: float, engine_boot_epoch: Optional[float]) -
         return out
     for run_id in sorted(names):
         try:
-            stage = read_run_stage(root, run_id)
-            name = stage.get("stage") if stage else None
-            if name not in ("minted", "staged", "executing"):
-                continue
-            if wrd._halted(root, run_id) or wrd._landed(root, run_id):
-                continue
-            limit = wrd.STAGED_STALE_SECONDS if name == "staged" or "phase" in stage else bound
-            if not wrd._stale_at(root, run_id, name, limit, now):
+            stage = read_run_stage(root, run_id) or {}
+            name = stage.get("stage")
+            waiter = _ended_blocker_waiter(root, run_id, stage) if stage else None
+            if waiter is None:
+                if name not in ("minted", "staged", "executing"):
+                    continue
+                if wrd._halted(root, run_id) or wrd._landed(root, run_id):
+                    continue
+                limit = wrd.STAGED_STALE_SECONDS if name == "staged" or "phase" in stage else bound
+                if not wrd._stale_at(root, run_id, name, limit, now):
+                    continue
+            elif wrd._landed(root, run_id):
                 continue
             if spool is None:
                 spool = _spool_index(root)
@@ -355,7 +545,7 @@ def _classify_tree(root: Path, now: float, engine_boot_epoch: Optional[float]) -
                 "idle_s": int(now - seen) if seen is not None else None,
                 "cause": cause,
                 "witness": witness,
-                "action": _planned_action(root, run_id, stage, cause, entry),
+                "action": "woken_or_surfaced" if waiter is not None else _planned_action(root, run_id, stage, cause, entry),
             })
         except Exception:  # noqa: BLE001 - one unreadable run never blocks the rest
             continue

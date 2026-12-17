@@ -27,6 +27,7 @@ def native(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(fire, 'build_fire_env', lambda: {})
     monkeypatch.setattr(fire, 'write_fire_intake', lambda *a, **k: None)
     monkeypatch.setattr(fire.time, 'sleep', lambda *a: None)
+    monkeypatch.setattr(headless.backend_preflight, 'preflight', lambda _b: {'status': 'ok'})
     calls = []
     class Child:
         pid = 424242

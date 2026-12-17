@@ -301,6 +301,16 @@ def test_hook_deadline_stops_before_the_first_leg(indexed_repo, monkeypatch: pyt
     assert not called
 
 
+def test_subagent_read_skips_live_run_checks(indexed_repo, monkeypatch):
+    def unexpected_check(_params):
+        pytest.fail("subagent Read entered the live-run checks")
+
+    monkeypatch.setattr(m, "_prefire_deny", unexpected_check)
+    monkeypatch.setattr(m, "_turn_budget_text", unexpected_check)
+    payload = _payload(indexed_repo, tool="Read", agent_id="a1b2")
+    assert m._handler(payload) == m.no_advisory()
+
+
 def test_prefire_survey_and_turn_budget_scan_live_runs_once(indexed_repo, monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core import warp_live
 

@@ -6,13 +6,11 @@ Runs pytest once over every target; reruns the reds once together (the ids passi
 deadline covers the whole invocation. A bulk test run, outside the op budget by design.
 
 With `--touched <path>` (repeatable; the landing's changed files) the leg runs the touched tests, the targets
-and the direct importers of each touched module in the shared-clone mirror at `--head-sha` (default HEAD),
+and the direct importers of each touched module in the working tree on the current branch (no copy or clone),
 re-runs the reds at `--base-sha`, and reports `new_red`: red post-land, not red at base.
 
-Without `--touched` the targets run in the same mirror at HEAD plus the run-owned blobs, never in the live
-checkout, so another session's uncommitted edit cannot change the verdict (`own_tree`; `own_tree_skipped` when
-the mirror cannot be prepared and the leg runs in place). With --measured-tree, existing candidate files
-come from --head-sha; only explicit test targets absent from that tree may be added. A mirror failure is reported.
+Without `--touched` the targets run in the same working tree. A peer's uncommitted edit can therefore reach the
+verdict; a red in a file the run did not touch is attributed to its live owner, not charged to the run.
 
 Usage: python -m coordinator_core.ops.test_leg_run [--base-sha <sha>] [--head-sha <sha>]
        [--base-export-out <path>] [--budget-s N] [--touched <path>]... [--repo-root <path>] --out <path> -- <ids and test files...>
@@ -26,6 +24,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import contextvars
 import hashlib
 import json
 import os
@@ -34,13 +33,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Callable, Collection, Optional, Sequence
+from typing import Callable, Collection, Mapping, Optional, Sequence
 
 from coordinator_core.ops import js_test_runner as jtr
 from coordinator_core.ops import reverify_base_measure, reverify_scope
+from coordinator_core.ops import test_path_resolve as tpr
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
 from coordinator_core.ops.dispatch_emit import repo_gate_env
@@ -50,6 +51,7 @@ from coordinator_core.ops.dispatch_emit.ledger_test_freshness import TESTS_RAN_A
 from coordinator_core.ops.dispatch_emit.interpreter_pin import InterpreterPinDefect
 from coordinator_core.ops.review_reverify import _RED_LINE
 from coordinator_core import pyresolve, temp_layout
+from coordinator_core.git import call_io_scope
 from coordinator_core.testing import leg_batch, scoped_pytest
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -58,15 +60,36 @@ from coordinator_core.win_portability import no_console_creationflags
 TEST_LEG_MINUTES_BUDGET = 9
 #: Seconds held back from the cwd leg's deadline for the importer-tripwire phase.
 TRIPWIRE_BUDGET_S = 120.0
+#: Seconds of the leg budget the clean-mirror prep may spend before the pytest clock starts; the pytest phases then
+#: get `budget_s` minus this slice from the moment prep ends, so a slow prep never shortens them and the leg still
+#: ends by its start plus `budget_s`. Capped at a quarter of a smaller `--budget-s`.
+# invariant: measured 2026-12-14 at base through `python -m coordinator_core.ops.test_leg_run --touched
+# coordinator_core/ops/test_leg_run.py -- <one test file>`: leg start to the per_run_dirs call 28.4s of 38.1s total
+# (warm mirror, no run id); a quarter of the 540s leg budget is 135s, 4.7x that span.
+PREP_BUDGET_S = TEST_LEG_MINUTES_BUDGET * 60.0 / 4
+#: Seconds one test may run under pytest-timeout before the leg names it `timeout.hung_test`.
+# invariant: measured 2026-12-14 from the leg duration store (`leg_batch.load_durations`, 643 files): median file
+# 1.86s, slowest file 435.86s (a whole file, many tests); a third of the 540s leg budget is 180s, so a hung test is
+# named with two thirds of the leg still left for the rest.
+PER_TEST_TIMEOUT_S = int(TEST_LEG_MINUTES_BUDGET * 60 // 3)
+#: `timeout.cause` of a leg that named a hung test; `timeout.hung_test` holds its node id.
+TIMEOUT_CAUSE_PER_TEST = "per_test"
+HUNG_TEST_KEY = "hung_test"
+#: Result key recording whether the per-test timeout was enforced; `missing_plugin` names the plugin that was absent.
+PER_TEST_TIMEOUT_KEY = "per_test_timeout"
+_TIMEOUT_PLUGIN = "pytest-timeout"
 #: Findings of a test that failed before the leg's deadline; the deadline leaves the verdict inconclusive.
 FAILED_BEFORE_DEADLINE_KEY = "failed_before_deadline"
+#: Environment variable naming the engine checkout the leg's pytest imports from.
+ENGINE_ROOT_ENV = pyresolve.ENGINE_ROOT_ENV
 EXIT_OK = 0
 EXIT_USAGE = 2
 EXIT_TIMEOUT = 3
 ZERO_RUN_NO_REPO = "repo-root-unresolved"
-ZERO_RUN_MEASURED_REV_MISSING = "measured_rev_missing"
 ZERO_RUN_PIN_DEFECT = "interpreter-pin-defect"
 ZERO_RUN_ARGV_DEFECT = "engine-defect-rejected-argv"
+ZERO_RUN_SELECTOR_ERROR = "selector-error"
+SELECTOR_ERROR_TEXT = "pytest rejected the test selector (exit 4, zero tests run): a target was read as an option value"
 USAGE = ("usage: test_leg_run [--base-sha <sha>] [--head-sha <sha>] [--base-export-out <path>] "
          "[--budget-s N] [--touched <path>]... [--repo-root <path>] --out <path> -- <ids and test files...>")
 _PYTEST = ["-rA", "-p", "no:cacheprovider"]
@@ -79,7 +102,25 @@ _IDS_RUNNER = ("import sys, pytest, importlib.util\n"
                "rep = importlib.util.module_from_spec(spec)\n"
                "spec.loader.exec_module(rep)\n"
                "ids = [i for i in open(sys.argv[1], encoding='utf-8').read().split('\\n') if i]\n"
-               "sys.exit(pytest.main([*sys.argv[2:], *ids], plugins=[rep]))\n")
+               "sys.exit(pytest.main([*sys.argv[2:], '--', *ids], plugins=[rep]))\n")
+
+
+def selector_argv(flags: Sequence[str], targets: Sequence[str], marker: Optional[str] = None) -> list[str]:
+    """The argv `_IDS_RUNNER` hands `pytest.main`: `flags`, a non-empty `marker` only as `-m <expr>`, then `--` and
+    every file or node-id target positionally, so no target is ever read as an option value."""
+    return [*flags, *(["-m", marker] if marker else []), "--", *targets]
+
+
+def _drop_empty_marker(flags: Sequence[str]) -> list[str]:
+    """`flags` without a `-m` whose expression is empty: a bare `-m` would take the next token as its expression."""
+    out, at = [], 0
+    while at < len(flags):
+        if flags[at] == "-m" and (at + 1 >= len(flags) or not flags[at + 1].strip()):
+            at += 2
+            continue
+        out.append(flags[at])
+        at += 1
+    return out
 
 
 class _Parser(argparse.ArgumentParser):
@@ -104,16 +145,59 @@ def _parser() -> argparse.ArgumentParser:
 
 # (stderr, stdout) of each `_pytest` child since the last `_cwd_phase` start; the CLI runs one phase at a time.
 _RAW: list[tuple[str, str]] = []
-#: Mirror worktrees (as `str`) the current leg runs pytest in; `_pytest` resolves `coordinator_core` from them alone.
-_MIRRORS: set[str] = set()
-#: The run's repo root, set by `run`; the interpreter pin is read from it, never from a mirror.
+#: The run's repo root, set by `run`; the interpreter pin is read from it.
 _LEG_ROOT: list[Path] = []
 #: The interpreter the last pytest of this leg ran under; `_tally` records it as `interpreter`.
 _RAN_PY: list[str] = []
+#: Receipt key naming the last pytest process of a zero-test leg: `interpreter`, `cwd`, `argv`, `exit_code`.
+PYTEST_PROCESS_KEY = "pytest_process"
+#: The last `_pytest` child's facts since `run` began.
+_PROCESS: list[dict] = []
 
 
 #: The leg's monotonic deadline, set by `run`; bounds the gate script's timeout.
 _LEG_DEADLINE: list[float] = []
+#: `[(prep_by, pytest_s, prep_s)]` while `_run_once` runs: the monotonic instant mirror prep must end by, the seconds
+#: the pytest phases get from the moment it ends, and the prep slice. Empty outside `_run_once`.
+_LEG_SLICES: list[tuple[float, float, float]] = []
+
+#: Share of the leg budget the stages before pytest (foreign-untracked scan, closure, clean export, reuse key) may
+#: consume together; the rest is pytest's.
+PRE_PYTEST_SHARE = 0.5
+#: The monotonic deadline of those stages; empty once pytest starts (later exports are bounded by the leg alone).
+_PRE_PYTEST_DEADLINE: list[float] = []
+#: Phases the current leg cut short at `_PRE_PYTEST_DEADLINE`, stamped on the result as `pre_pytest_bounded`.
+_BOUNDED_PHASES: list[str] = []
+
+
+def _bounded_stage(phase: str, fn: Callable, *args, **kwargs):
+    """`fn(*args, **kwargs)` inside the pre-pytest deadline, else `cov.ExportError` naming `phase`: may this stage
+    consume the whole leg budget? No. Unbounded when no deadline is set. A cut stage's worker thread is abandoned
+    (daemon); the leg process exits with its verdict."""
+    if not _PRE_PYTEST_DEADLINE:
+        return fn(*args, **kwargs)
+    left = _PRE_PYTEST_DEADLINE[0] - time.monotonic()
+    if left <= 0:
+        _BOUNDED_PHASES.append(phase)
+        raise cov.ExportError(f"pre-pytest {phase} stage exhausted its share of the leg budget before it started")
+    box: dict = {}
+    ctx = contextvars.copy_context()
+
+    def work() -> None:
+        try:
+            box["value"] = ctx.run(fn, *args, **kwargs)
+        except BaseException as exc:  # noqa: BLE001 -- re-raised in the caller's thread
+            box["error"] = exc
+
+    worker = threading.Thread(target=work, name=f"test-leg-{phase}", daemon=True)
+    worker.start()
+    worker.join(left)
+    if worker.is_alive():
+        _BOUNDED_PHASES.append(phase)
+        raise cov.ExportError(f"pre-pytest {phase} stage timed out: exceeded its share of the leg budget")
+    if "error" in box:
+        raise box["error"]
+    return box["value"]
 
 
 def _gate_env(env: dict, fallback_root: Optional[Path] = None) -> dict:
@@ -186,6 +270,47 @@ def _declared_test_targets(root: Path, run_id: Optional[str]) -> list[str]:
     return [t for t in held if isinstance(t, str)] if isinstance(held, list) else []
 
 
+def _leg_declared_targets(cwd: Path, run_id: Optional[str]) -> list[str]:
+    """`_declared_test_targets` read from the checkout that holds the run's record (`measured_rev._run_owning_root`),
+    each target made relative to `cwd` when that checkout is an enclosing one and the target lies under `cwd`;
+    identical to `_declared_test_targets(cwd, run_id)` when `cwd` holds the record."""
+    if not run_id:
+        return []
+    try:
+        from coordinator_core.ops.dispatch_emit.measured_rev import _run_owning_root
+
+        owning = _run_owning_root(cwd, run_id)
+    except (OSError, ValueError):
+        return _declared_test_targets(cwd, run_id)
+    if owning == cwd:
+        held = _declared_test_targets(cwd, run_id)
+        return held or _subproject_declared_targets(cwd, run_id)
+    try:
+        prefix = cwd.resolve().relative_to(owning.resolve()).as_posix() + "/"
+    except ValueError:
+        return _declared_test_targets(owning, run_id)
+    mapped: list[str] = []
+    for t in _declared_test_targets(owning, run_id):
+        norm = t.replace("\\", "/")
+        mapped.append(norm[len(prefix):] if norm.startswith(prefix) else t)
+    return mapped
+
+
+def _subproject_declared_targets(cwd: Path, run_id: str) -> list[str]:
+    """`_declared_test_targets` of a sub-project checkout directly under `cwd` that holds the run's record dir,
+    each target prefixed with that sub-project's directory; empty when no immediate child holds the record."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
+
+    try:
+        children = sorted(c for c in cwd.iterdir() if c.is_dir() and not c.name.startswith("."))
+    except OSError:
+        return []
+    for child in children:
+        if (child / RECORD_DIR_ROOT / run_id).is_dir() or (child / RUN_DIR_ROOT / run_id).is_dir():
+            return [f"{child.name}/{t.replace(chr(92), '/')}" for t in _declared_test_targets(child, run_id)]
+    return []
+
+
 def _no_test_target(root: Path, run_id: Optional[str]) -> Optional[dict]:
     """The run manifest's `no_test_target` record (the locator found no runnable target for the run's writes);
     None with no `run_id`, an unreadable manifest or no such record."""
@@ -201,10 +326,33 @@ def _no_test_target(root: Path, run_id: Optional[str]) -> Optional[dict]:
     return held if isinstance(held, dict) and held else None
 
 
-def _stamp_selected_test_missing(result: dict, dropped: Sequence[dict]) -> None:
+UNDECLARED_RUN_WRITE_PREFIX = "undeclared run write: "
+
+
+def _undeclared_selected_paths(root: Path, run_id: Optional[str], dropped: Sequence[dict]) -> set[str]:
+    """Paths among `dropped` that the run's plan selected (`declared_test_targets`) and no row's writes declare:
+    a file the run needs but never declared writing. Empty with no `run_id` or no readable manifest."""
+    if not run_id:
+        return set()
+    selected = {_file_part(t).replace("\\", "/") for t in _declared_test_targets(root, run_id)}
+    written = {w.replace("\\", "/") for w in _declared_writes(root, run_id)}
+    return {
+        p for p in (str(d["path"]).replace("\\", "/") for d in dropped)
+        if _file_part(p) in selected and p not in written
+    }
+
+
+def _stamp_selected_test_missing(
+    result: dict, dropped: Sequence[dict], undeclared: frozenset[str] = frozenset(),
+) -> None:
     """Indeterminate verdict: a selected test is absent at the measured tree. One `selected-test-missing: <path>`
-    detail per path; never `pass`, never a test failure."""
-    lines = [f"selected-test-missing: {d['path']}" for d in dropped]
+    detail per path, or `undeclared run write: <path>` when the run selects that path and no row declares it;
+    never `pass`, never a test failure."""
+    lines = [
+        f"{UNDECLARED_RUN_WRITE_PREFIX}{d['path']}"
+        if str(d["path"]).replace("\\", "/") in undeclared else f"selected-test-missing: {d['path']}"
+        for d in dropped
+    ]
     result["status_after"] = "indeterminate"
     result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_SELECTED_TEST_MISSING
     result["summary"] = "; ".join(lines)
@@ -229,11 +377,17 @@ def _declared_overlay_detail(root: Path, run_id: Optional[str]) -> tuple[list[st
     verdict reports as `overlay_excluded`: a red on that path that passes on the live tree is overlay-only."""
     if not run_id:
         return [], {}, {}
-    try:
-        paths, overrides, excluded = cov.own_delta_detail(root, run_id, _declared_writes(root, run_id))
-    except Exception:  # noqa: BLE001 -- the overlay only widens the mirror; an unreadable delta leaves HEAD
-        return [], {}, {}
-    return list(dict.fromkeys(paths)), dict(overrides), dict(excluded)
+    from coordinator_core.git import call_io_scope
+
+    def split() -> tuple:
+        try:
+            paths, overrides, excluded = cov.own_delta_detail(root, run_id, _declared_writes(root, run_id))
+        except Exception:  # noqa: BLE001 -- the overlay only widens the mirror; an unreadable delta leaves HEAD
+            return [], {}, {}
+        return list(dict.fromkeys(paths)), dict(overrides), dict(excluded)
+
+    paths, overrides, excluded = call_io_scope.memo("declared-overlay", f"{root}\0{run_id}", split)
+    return list(paths), dict(overrides), {k: list(v) for k, v in excluded.items()}
 
 
 def _reviewed_scope(root: Path, run_id: Optional[str]) -> list[str]:
@@ -330,7 +484,7 @@ def _dirty_closure(root: Path, overlay: Sequence[str], depth: int = _CLOSURE_DEP
         return []
     modules = test_reach._module_map(outside)
     found: dict[str, None] = {}
-    frontier = seeds
+    frontier = list(seeds)
     for _ in range(max(depth, 0)):
         nxt: list[str] = []
         for rel in frontier:
@@ -381,7 +535,11 @@ def _foreign_untracked_found(root: Path, run_id: Optional[str], paths: Sequence[
         return {}
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
-    return co_tenant_owner.foreign_untracked(root, run_id, [p for p in paths if p and not p.startswith("-")], own=own)
+    try:
+        return _bounded_stage("foreign_untracked", co_tenant_owner.foreign_untracked, root, run_id,
+                              [p for p in paths if p and not p.startswith("-")], own=own)
+    except cov.ExportError:  # an unfinished scan excludes nothing, as an unreadable record does
+        return {}
 
 
 def _stamp_foreign_untracked(result: dict, found: dict) -> None:
@@ -408,7 +566,8 @@ def _prepare_live(root: Path, mroot: Path, sha: str, overlay: Sequence[str],
     bytes at `sha`, unless another run claims it and `run_id` never touched it (`foreign_untracked`, recorded in
     `foreign_found`)."""
     held = {p.replace("\\", "/") for p in hold}
-    extra = [p for p in _dirty_closure(root, overlay, own=own, partial=tuple(overrides or ())) if p not in held]
+    extra = [p for p in _bounded_stage("closure", _dirty_closure, root, overlay, own=own, partial=tuple(overrides or ()))
+             if p not in held]
     if run_id and extra:
         found = _foreign_untracked_found(root, run_id, extra, [*overlay, *(own or ())])
         if found:
@@ -424,26 +583,24 @@ def _prepare_live(root: Path, mroot: Path, sha: str, overlay: Sequence[str],
         overlay = [*overlay, *extra]
         if carried is not None:
             carried.extend(p for p in extra if p not in carried)
-    try:
-        return cov._prepare(root, mroot, sha, cov._no_leg, overlay, None, overrides or None)
-    except subprocess.TimeoutExpired as exc:
-        raise cov.ExportError(f"clean export timed out: {exc}") from exc
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise cov.ExportError(f"clean export did not complete: {type(exc).__name__}: {exc}") from exc
+    return root
 
 
-def _pytest(targets: list[str], cwd: str, remaining: float) -> tuple[int, list[str]]:
+def _pytest(targets: list[str], cwd: str, remaining: float,
+            env: Optional[Mapping[str, str]] = None) -> tuple[int, list[str]]:
     """Return pytest's exit code and output lines, including bounded stderr on abnormal exits.
+
+    `env` entries overlay the child's environment (a concurrent leg passes its own results path);
+    None keeps today's inherited environment.
 
     On ordinary exits retain only the session-Temp residue diagnostics from stderr. A timeout
     kills the child before raising subprocess.TimeoutExpired. The child's raw stderr and stdout go to
     `_RAW` for the receipt's `pytest_phases`.
     """
+    _PRE_PYTEST_DEADLINE.clear()
     if remaining <= 0:
         raise subprocess.TimeoutExpired("pytest", 0)
-    env = pyresolve.with_engine_root(dict(os.environ, PYTHONIOENCODING=_PYTEST_ENCODING))
-    if cwd in _MIRRORS:
-        env = _mirror_env(env, Path(cwd))
+    env = pyresolve.with_engine_root({**os.environ, "PYTHONIOENCODING": _PYTEST_ENCODING, **dict(env or {})})
     py = _RAN_PY[0] if _RAN_PY else _python(_LEG_ROOT[0] if _LEG_ROOT else Path(cwd))
     _RAN_PY[:] = [py]
     session, basetemp, tmp = scoped_pytest.per_run_dirs(Path(cwd), f"test-leg-{scoped_pytest.new_run_slug()}")
@@ -451,13 +608,17 @@ def _pytest(targets: list[str], cwd: str, remaining: float) -> tuple[int, list[s
     try:
         with tempfile.TemporaryDirectory(prefix="test-leg-ids-") as holder:
             id_file = _write_ids(Path(holder), targets)
-            proc = subprocess.run([py, "-c", _IDS_RUNNER, str(id_file), *_PYTEST, f"--basetemp={basetemp}"], cwd=cwd,
+            proc = subprocess.run([py, "-c", _IDS_RUNNER, str(id_file), *_PYTEST, *_timeout_flags(py),
+                                   f"--basetemp={basetemp}"], cwd=cwd,
                                   capture_output=True, encoding=_PYTEST_ENCODING, errors="replace", timeout=remaining,
                                   env=env,
                                   **no_console_creationflags())
     finally:
         shutil.rmtree(session, ignore_errors=True)
     _RAW.append((proc.stderr, proc.stdout))
+    _PROCESS[:] = [{"interpreter": py, "cwd": cwd, "exit_code": proc.returncode,
+                    "argv": " ".join([py, *_PYTEST, *targets, f"--basetemp={basetemp}"])}]
+    _note_hung(f"{proc.stdout}\n{proc.stderr}", env.get(leg_batch.RESULTS_ENV))
     stderr_lines = (
         proc.stderr[-2000:].splitlines()
         if proc.returncode not in (0, 1)
@@ -535,8 +696,6 @@ def _reds(lines: list[str]) -> dict[str, str]:
 
 _SECTION = re.compile(r"^_+ (.+?) _+$")
 _COLLECTING = "ERROR collecting "
-#: A fixture failure's section title carries this prefix: `ERROR at setup of test_x`, `ERROR at teardown of Cls.test_x`.
-_PHASE_ERROR = re.compile(r"^ERROR at (?:setup|teardown) of ")
 _PLAIN_ERR = re.compile(r"^\S+:\d+: \w")
 _EXCEPTION_LINE = re.compile(r"^(?:\w+\.)*\w*(?:Error|Exception|Unresolved)(?::|$)")
 
@@ -588,12 +747,16 @@ def _section_line(lines: Sequence[str], node: str) -> str:
     inside = False
     for raw in lines:
         hit = _SECTION.match(raw.strip())
-        if hit:
-            title = _PHASE_ERROR.sub("", hit.group(1))
+        if hit and not re.fullmatch(r"[_ ]+", hit.group(1)):
+            title = hit.group(1)
             inside = (title == leaf or title.endswith("." + leaf)
+                      or (title.startswith("ERROR at ") and title.endswith(" of " + leaf))
                       or (title.startswith(_COLLECTING) and _same_file(path, title[len(_COLLECTING):])))
             continue
-        if raw.startswith("====") or raw.startswith("----"):
+        if hit:
+            if inside:
+                body.append(raw)
+        elif raw.startswith("====") or raw.startswith("----"):
             inside = False
         elif inside:
             body.append(raw)
@@ -606,10 +769,29 @@ def _section_line(lines: Sequence[str], node: str) -> str:
     return next((r.strip() for r in body if _PLAIN_ERR.match(r.strip())), "")
 
 
+def _collection_error(text: str, path: str) -> str:
+    """The exception line (first `E ` line naming an exception, else the first `E ` line) inside pytest's
+    `ERROR collecting <path>` section of `text`, `path` matched by `_same_file`; "" when there is no such section."""
+    path = path.replace("\\", "/")
+    body: list[str] = []
+    inside = False
+    for raw in text.splitlines():
+        hit = _SECTION.match(raw.strip())
+        if hit:
+            title = hit.group(1)
+            inside = title.startswith(_COLLECTING) and _same_file(path, title[len(_COLLECTING):])
+            continue
+        if raw.startswith("====") or raw.startswith("----"):
+            inside = False
+        elif inside:
+            body.append(raw.strip())
+    errs = [line[1:].strip() for line in body if line.startswith("E ") and line[1:].strip()]
+    return next((e for e in errs if _EXCEPTION_LINE.match(e)), errs[0] if errs else "")
+
+
 def _detail(text: str, ids: Sequence[str], junit: Optional[dict[str, str]] = None) -> dict[str, str]:
     """Red id -> non-empty message: the summary line's text (the id's traceback line when pytest cut the summary
-    with "..."), else the id's traceback assertion line, else the run's JUnit message (`junit`, from
-    `junit_failures`), else a statement that pytest printed none. Summary keys are matched after stripping, as `failing_ids` strips ids."""
+    with "..."), else the id's traceback assertion line, else a statement that pytest printed none. Summary keys are matched after stripping, as `failing_ids` strips ids."""
     lines = text.splitlines()
     reds = {k.strip(): v for k, v in _reds(lines).items()}
     out: dict[str, str] = {}
@@ -617,11 +799,9 @@ def _detail(text: str, ids: Sequence[str], junit: Optional[dict[str, str]] = Non
         msg = reds.get(i.strip(), "").strip()
         if not msg or msg.endswith("..."):  # pytest cuts a summary line to the terminal width with "..."
             msg = _section_line(lines, i) or msg
-        if not msg and junit:
-            msg = junit.get(i.strip(), "").strip()
         if re.search(r"\bSettingsKeyUnresolved:", msg):
             msg = f"environment: machine-local settings key unreadable ({msg})"
-        out[i] = (msg or cov.collection_traceback(text)
+        out[i] = (msg or (junit or {}).get(i, "") or _collection_error(text, _file_part(i)) or cov.collection_traceback(text)
                   or "\n".join(p for p in ("FAILED; pytest printed no exception or assertion detail", _summary_tail(text)) if p))
     return out
 
@@ -656,6 +836,8 @@ _FRAME = re.compile(r"""^\s*(?:File ")?(\S+?\.py)(?:",\s*line |:)(\d+)\b""")
 _IMPORT_FAIL = re.compile(r"^(?:E\s+)?(?:ImportError|ModuleNotFoundError)\b")
 _ENGINE_PATH = re.compile(r"(?:^|/)(coordinator_core/.+\.py)$")
 IMPORT_ERROR_KEY = "import_error"
+#: pytest's line for a handed path it cannot find: the leg gave it a wrong path, so no test code ran.
+_PATH_NOT_FOUND = re.compile(r"\bfile or directory not found\b", re.IGNORECASE)
 _MISSING_IMPORT = re.compile(r"ImportError: cannot import name '([^']+)' from '([^']+)'")
 #: Scratch key `_tally` leaves for `_name_foreign_dependency`; never reaches the verdict.
 _MISSING_KEY = "_missing_import"
@@ -687,6 +869,42 @@ def _partition(targets: Sequence[str], root: Path) -> tuple[list[str], list[str]
         path = t.split("::", 1)[0]
         (present if t.startswith("-") or (root / path).exists() else absent).append(t)
     return present, absent
+
+
+def _untracked_files(root: Path) -> list[str]:
+    """Repo-relative POSIX paths of untracked, non-ignored files under `root` (one `git ls-files --others`);
+    empty when git cannot answer."""
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(root), "ls-files", "--others", "--exclude-standard"], capture_output=True, text=True,
+            timeout=tpr._LS_FILES_TIMEOUT_S, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError):
+        return []
+    if out.returncode != 0:
+        return []
+    return [line.replace("\\", "/") for line in out.stdout.splitlines() if line]
+
+
+def _listed_files(leg_root: Path) -> list[str]:
+    """Tracked files of `leg_root` plus its untracked non-ignored ones: a test the run just wrote under a
+    subproject is not yet tracked, yet is the one file a subproject-relative target names."""
+    return list(dict.fromkeys([*tpr.tracked_files(leg_root), *_untracked_files(leg_root)]))
+
+
+def _map_subproject_targets(targets: Sequence[str], tree: Path, leg_root: Path) -> tuple[list[str], dict[str, list[str]]]:
+    """(targets, ambiguous): each target absent under `tree` that names exactly one tracked or untracked file of
+    `leg_root` is replaced by that repo-relative path; a target matching several stays as handed and is listed in
+    `ambiguous` with its candidates. `git ls-files` is read only when a target is absent."""
+    mapped: list[str] = []
+    ambiguous: dict[str, list[str]] = {}
+    for target, hit in zip(targets, tpr.resolve_targets(tree, targets, lambda: _listed_files(leg_root))):
+        if hit.resolved:
+            mapped.append(hit.path)
+        else:
+            mapped.append(target)
+            if len(hit.candidates) > 1:
+                ambiguous[target] = list(hit.candidates)
+    return list(dict.fromkeys(mapped)), ambiguous
 
 
 def _stamp_all_missing(result: dict, absent: Sequence[str]) -> None:
@@ -726,10 +944,64 @@ def _progress_node(text: str) -> str:
     return lines[-1][-200:] if lines else "unrecorded"
 
 
-def _stamp_timeout(result: dict, cause: str, node: str, budget_s: Optional[float]) -> None:
-    """Record a deadline or kill as a `timeout` block on an inconclusive (`error`, `test_infra`) verdict; `tests_failed` stays the real count."""
+_HUNG: list[str] = []
+_THREAD_TIMEOUT = re.compile(r"^\++ Timeout \++\s*$", re.MULTILINE)
+_TIMEOUT_FAILURE = "from pytest-timeout"
+_FAILED_TIMEOUT_LINE = re.compile(r"^FAILED (\S+::\S.*?) - (?:Failed: )?Timeout \(>[\d.]+s\) from pytest-timeout",
+                                  re.MULTILINE)
+
+
+def _timeout_flags(py: str) -> list[str]:
+    """`--timeout=<PER_TEST_TIMEOUT_S>` when `py` imports pytest-timeout (retest_targeted's plugin probe), else []
+    with the plugin recorded in `_PLUGIN_GAP` for `_stamp_plugin_gap`; never a silent pass."""
+    from coordinator_core.ops.dispatch_emit import retest_targeted as rt
+
+    here = os.path.normcase(os.path.dirname(os.path.realpath(sys.executable)))
+    own = os.path.normcase(os.path.dirname(os.path.realpath(py))) == here
+    if rt._unimportable(sys.executable if own else py, [rt._PLUGIN_MODULES[_TIMEOUT_PLUGIN]]) == []:
+        return [f"--timeout={PER_TEST_TIMEOUT_S}"]
+    if _TIMEOUT_PLUGIN not in _PLUGIN_GAP:
+        _PLUGIN_GAP.append(_TIMEOUT_PLUGIN)
+    return []
+
+
+_PLUGIN_GAP: list[str] = []
+
+
+def _note_hung(text: str, events: Optional[str]) -> None:
+    """Record into `_HUNG` the node pytest-timeout ended: a test whose recorded failure is its timeout message
+    (`events`, the leg reporter's file, then the `-rA` FAILED lines), else, when the run was killed by the thread
+    method (`+++ Timeout +++` in the output), the last test the reporter started and never finished."""
+    found: list[str] = []
+    recorded = leg_batch.read_events(Path(events)) if events else []
+    found += [e["id"] for e in recorded
+              if e.get("k") == "done" and e.get("outcome") == "failed" and _TIMEOUT_FAILURE in str(e.get("msg") or "")]
+    if not found:
+        found += _FAILED_TIMEOUT_LINE.findall(text)
+    if not found and _THREAD_TIMEOUT.search(text):
+        finished = {e["id"] for e in recorded if e.get("k") == "done"}
+        started = [e["id"] for e in recorded if e.get("k") == "start" and e["id"] not in finished]
+        found += started[-1:]
+    _HUNG.extend(n for n in dict.fromkeys(found) if n not in _HUNG)
+
+
+def _stamp_plugin_gap(result: dict) -> None:
+    """Record whether the per-test timeout held for this leg: `per_test_timeout.enforced` False and `missing_plugin`
+    naming pytest-timeout when the leg interpreter lacked it."""
+    if _PLUGIN_GAP:
+        result[PER_TEST_TIMEOUT_KEY] = {"enforced": False, "missing_plugin": _PLUGIN_GAP[0]}
+    else:
+        result[PER_TEST_TIMEOUT_KEY] = {"enforced": True, "timeout_s": PER_TEST_TIMEOUT_S}
+
+
+def _stamp_timeout(result: dict, cause: str, node: str, budget_s: Optional[float],
+                   hung: Optional[str] = None) -> None:
+    """Record a deadline or kill as a `timeout` block on an inconclusive (`error`, `test_infra`) verdict; `tests_failed` stays the real count.
+    `hung`, the node pytest-timeout ended, is `timeout.hung_test` and replaces the `node` guess."""
     result[ltt.TIMEOUT_KEY] = {"cause": cause, "tests_completed": int(result.get("tests_run") or 0),
-                               "node_in_progress": node, "budget_s": budget_s}
+                               "node_in_progress": hung or node, "budget_s": budget_s}
+    if hung:
+        result[ltt.TIMEOUT_KEY][HUNG_TEST_KEY] = hung
     result["status"] = "error"
     result["leg_type"] = "test_infra"
 
@@ -782,6 +1054,12 @@ def _tally(result: dict, rc: Optional[int], lines: Sequence[str], stderr: Option
         cause = ltt.ZERO_RUN_KILLED
     elif rc == 0 or rc == 5:
         cause = ltt.ZERO_RUN_EMPTY
+    elif rc == 4 and cov.first_setup_error("\n".join(lines)):
+        cause = ltt.ZERO_RUN_COLLECTION
+    elif any(_PATH_NOT_FOUND.search(ln) for ln in lines):
+        cause = ltt.ZERO_RUN_ENGINE_PATH_FAULT
+    elif rc == 4:
+        cause = ZERO_RUN_SELECTOR_ERROR
     else:
         missing = next((m.groups() for m in map(_MISSING_IMPORT.search, lines) if m), None)
         if missing:
@@ -808,6 +1086,8 @@ def _tally(result: dict, rc: Optional[int], lines: Sequence[str], stderr: Option
     result["status_after"] = "fail"
     if not result.get("failing_detail"):
         message = f"ran zero tests ({cause})"
+        if cause == ZERO_RUN_SELECTOR_ERROR:
+            message = f"{message}: {SELECTOR_ERROR_TEXT}"
         found = cov.collection_traceback("\n".join(lines))
         result["failing_detail"] = [
             {"node_id": "test_leg_run", "message": f"{message}\n{found}" if found else message},
@@ -827,11 +1107,32 @@ def _next_junit(holder: Path) -> Path:
     return holder / f"junit-{len(list(holder.glob('junit-*.xml')))}.xml"
 
 
-def junit_failures(holder: Path, dest: Path) -> dict[str, str]:
-    """Failed or errored testcase -> its one-line JUnit message ("" when the report carries none), over the
-    `junit-*.xml` files under `holder`, ids as `path::Class::name` resolved against `dest`; {} when none parses.
-    Ids are first-seen order. A classname's longest dotted prefix naming a `.py` file under `dest` is the module;
-    the rest are classes."""
+def junit_failing_ids(holder: Path, dest: Path) -> list[str]:
+    """Node ids of every failed or errored testcase in the `junit-*.xml` files under `holder`, as
+    `path::Class::name` resolved against `dest`; `[]` when none parses. Ids are first-seen order, deduped.
+    A classname's longest dotted prefix naming a `.py` file under `dest` is the module; the rest are classes."""
+    import xml.etree.ElementTree as ET
+
+    found: dict[str, None] = {}
+    for xml_file in sorted(holder.glob("junit-*.xml")):
+        try:
+            tree = ET.parse(xml_file)
+        except (OSError, ET.ParseError):
+            continue
+        for case in tree.iter("testcase"):
+            if case.find("failure") is None and case.find("error") is None:
+                continue
+            parts = (case.get("classname") or "").split(".") if case.get("classname") else []
+            name = case.get("name") or ""
+            module = next((len(parts) - n for n in range(len(parts)) if (dest / "/".join(parts[:len(parts) - n])).with_suffix(".py").is_file()), None)
+            if module is not None and name:
+                found.setdefault("::".join(["/".join(parts[:module]) + ".py", *parts[module:], name]))
+    return list(found)
+
+
+def junit_failure_messages(holder: Path, dest: Path) -> dict[str, str]:
+    """`{node id: first non-empty line of its junit failure/error message or text}` for every failed or errored
+    testcase under `holder`, ids shaped as `junit_failing_ids` shapes them; `{}` when none parses."""
     import xml.etree.ElementTree as ET
 
     found: dict[str, str] = {}
@@ -841,21 +1142,20 @@ def junit_failures(holder: Path, dest: Path) -> dict[str, str]:
         except (OSError, ET.ParseError):
             continue
         for case in tree.iter("testcase"):
-            bad = case.find("failure") if case.find("failure") is not None else case.find("error")
-            if bad is None:
+            failure = case.find("failure")
+            node = failure if failure is not None else case.find("error")
+            if node is None:
                 continue
             parts = (case.get("classname") or "").split(".") if case.get("classname") else []
             name = case.get("name") or ""
             module = next((len(parts) - n for n in range(len(parts)) if (dest / "/".join(parts[:len(parts) - n])).with_suffix(".py").is_file()), None)
-            if module is not None and name:
-                text = (bad.get("message") or bad.text or "").strip()
-                found.setdefault("::".join(["/".join(parts[:module]) + ".py", *parts[module:], name]), text.splitlines()[0] if text else "")
+            if module is None or not name:
+                continue
+            text = node.get("message") or node.text or ""
+            line = next((ln.strip() for ln in text.splitlines() if ln.strip()), "")
+            if line:
+                found.setdefault("::".join(["/".join(parts[:module]) + ".py", *parts[module:], name]), line[:300])
     return found
-
-
-def junit_failing_ids(holder: Path, dest: Path) -> list[str]:
-    """Node ids of every failed or errored testcase under `holder` (see `junit_failures`), deduped."""
-    return list(junit_failures(holder, dest))
 
 
 def _with_junit(ids: Sequence[str], holder: Path, dest: Path) -> list[str]:
@@ -881,22 +1181,28 @@ def _argv(root: Path, dest: Path, basetemp: Path, targets: Sequence[str]) -> lis
     _RAN_PY[:] = [argv[0]]
     argv.insert(argv.index("--rootdir"), "--continue-on-collection-errors")
     argv.insert(argv.index("--rootdir"), "-rA")
+    for flag in reversed(_timeout_flags(argv[0])):
+        argv.insert(argv.index("--rootdir"), flag)
     argv.insert(argv.index("--rootdir"), f"--junitxml={_next_junit(basetemp.parent)}")
     flags = argv[3:len(argv) - len(targets)]
     id_file = _write_ids(basetemp.parent, targets)
-    return [argv[0], "-c", _IDS_RUNNER, str(id_file), *flags]
+    return [argv[0], "-c", _IDS_RUNNER, str(id_file), *_drop_empty_marker(flags)]
 
 
 def _run_phased(root: Path, dest: Path, basetemp: Path, picked: Sequence[str], importers: Sequence[str],
                 env: dict, left) -> tuple[subprocess.CompletedProcess, bool]:
-    """(result, importer_overrun). The diff-named and handed targets run first; the importer tripwires run second
-    under the remaining deadline, and an overrun there keeps the first phase's results instead of zeroing the leg."""
+    """(result, importer_overrun). The diff-named and handed targets run first, bounded to `left()` less a reserve of
+    `min(TRIPWIRE_BUDGET_S, left() / 4)` held back for the importer tripwires, which run second under the remaining
+    deadline; an overrun there keeps the first phase's results instead of zeroing the leg. A first-phase timeout
+    raises `subprocess.TimeoutExpired`."""
     imp = set(importers)
     first = [t for t in picked if t.split("::", 1)[0] not in imp]
     second = [t for t in picked if t.split("::", 1)[0] in imp]
     if not first or not second:
         return cov._tier_empty_as_green(cov._run_pytest_retrying(_argv(root, dest, basetemp, picked), dest, env)), False
-    one = cov._tier_empty_as_green(cov._run_pytest_retrying(_argv(root, dest, basetemp, first), dest, env))
+    reserve = min(TRIPWIRE_BUDGET_S, left() / 4)
+    # trap: `cov._run` ignores `timeout` whenever `stall_s` is set, so the bounded first phase runs without the stall watch.
+    one = cov._tier_empty_as_green(cov._run(_argv(root, dest, basetemp, first), dest, max(1, int(left() - reserve)), env=env))
     if left() <= 0:
         return one, True
     try:
@@ -927,35 +1233,37 @@ def _can_reconcile_reds(rc: int, lines: Sequence[str]) -> bool:
     return not (re.search(r"\b\d+ errors?\b", summary) and not _COUNT.search(summary))
 
 
-def _red_at_head(dest: Path, mroot: Path, root: Path, base: str, post: str, left_ids: Sequence[str]) -> frozenset:
-    """The `left_ids` red at current HEAD when HEAD is not base and does not carry `post`; empty when unmeasured."""
-    if not left_ids:
-        return frozenset()
-    try:
-        head = cov._commit_sha(root, "HEAD")
-        if head == base or not cov._head_apart_from(root, head, post):
-            return frozenset()
-        return cov._base_failing_body(dest, mroot, root, f"test-leg-{os.getpid()}-head", head, left_ids, None)
-    except cov.ExportError:
-        return frozenset()
+def _pytest_clock(left: Callable[[], float]) -> Callable[[], float]:
+    """The `left` the pytest phases read once mirror prep is done: seconds of the fixed pytest slice, counted from
+    now, and `_LEG_DEADLINE` (the gate script's bound) follows it. Prep that ran past its slice raises
+    `subprocess.TimeoutExpired`. `left` itself outside `_run_once` (no slices set)."""
+    if not _LEG_SLICES:
+        return left
+    prep_by, pytest_s, prep_s = _LEG_SLICES[0]
+    prep_done = time.monotonic()
+    if prep_done > prep_by:
+        raise subprocess.TimeoutExpired("mirror prep", prep_s)
+    deadline = prep_done + pytest_s
+    _LEG_DEADLINE[:] = [deadline]
+    return lambda: deadline - time.monotonic()
 
 
 def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], post_rev: str, root: Path,
                left, run_id: Optional[str] = None, hold: Collection[str] = (), drop: Collection[str] = ()) -> dict:
     """The new-red verdict: touched-file tests, `targets` and the direct importers of each touched module run in
-    the shared-clone mirror at `post_rev`; the red ids, normalized by `failing_ids`, are re-run at `base_sha` in
-    the same mirror. `new_red` is red post-land and not red at base; an unmeasured base excuses nothing.
+    the working tree (`cov.clean_export` yields the live worktree, no copy or clone); the red ids, normalized by
+    `failing_ids`, are attributed to base or owner by the verdict. `new_red` is red post-land and not red at base; an unmeasured base excuses nothing.
     A peer's dirty module travels only with its dirty pairs; `hold` paths stay at `post_rev` and `drop` files leave the selection.
     Raises ExportError when the mirror cannot be prepared, TimeoutExpired past the deadline."""
     run_holder = None
     dropped = {p.replace("\\", "/") for p in drop}
-    with cov._mirror_lock(root, "test-leg-run") as mroot:
+    with cov.clean_export(root, "test-leg-run", []) as mroot:
         post = cov._commit_sha(root, post_rev)
         owned, overrides, excluded = _declared_overlay_detail(root, run_id)
         mine = _own_whole_paths(root, run_id)
         foreign_found: dict = {}
         dest = _prepare_live(root, mroot, post, owned, overrides, own=mine, hold=hold, run_id=run_id, foreign_found=foreign_found)
-        live = _live_only(root, dest, targets, _reviewed_scope(root, run_id))
+        live = _live_only(root, dest, _map_subproject_targets(targets, root, root)[0], _reviewed_scope(root, run_id))
         if live:
             dest = _prepare_live(root, mroot, post, [*owned, *live], overrides, own=mine, hold=hold, run_id=run_id,
                                  foreign_found=foreign_found)
@@ -963,6 +1271,7 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
         foreign_found.update(_foreign_untracked_found(root, run_id, rels, [*owned, *mine]))
         rels = [t for t in rels if t not in foreign_found]
         own = [t for t in rels if cov._is_test_path(t) and (dest / t).is_file()]
+        targets, ambiguous = _map_subproject_targets(targets, dest, root)
         targets, not_a_test = _split_not_a_test(targets, dest)
         present, absent = _partition(targets, dest)
         seeds = tuple(dict.fromkeys([*present, *own]))
@@ -981,6 +1290,8 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
         _stamp_foreign_untracked(out, foreign_found)
         if absent:
             out["missing_targets"] = absent
+        if ambiguous:
+            out["ambiguous_targets"] = ambiguous
         if not picked:
             out.update(status_after="pass", failing=[], failing_detail=[], pre_existing=[])
             if absent and not present:
@@ -988,8 +1299,9 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
             else:
                 _tally(out, 5, ())
             return out
+        left = _pytest_clock(left)
         try:
-            run_holder, basetemp, tmp = scoped_pytest.per_run_dirs(root, f"test-leg-{scoped_pytest.new_run_slug()}")
+            run_holder, basetemp, tmp = scoped_pytest.per_run_dirs(root, f"test-leg-{os.getpid()}")
             env = _gate_env(_mirror_env(pyresolve.with_engine_root(scoped_pytest.tmp_env(os.environ, tmp)), dest), root)
             if left() <= 0:
                 raise subprocess.TimeoutExpired("pytest", 0)
@@ -998,14 +1310,12 @@ def _clone_leg(targets: list[str], touched: list[str], base_sha: Optional[str], 
             if overrun:
                 out["importer_overrun"] = True
             ids, red_non = _split_not_a_test(_with_junit(cov.failing_ids(text), basetemp.parent, dest))
+            junit_msgs = junit_failure_messages(basetemp.parent, dest)
             not_a_test.extend(n for n in red_non if n not in not_a_test)
-            detail = _detail(text, ids, junit_failures(basetemp.parent, dest))
-            at_base: frozenset = frozenset()
-            if ids and base_sha:
-                base = cov._commit_sha(root, base_sha)
-                if base != post:
-                    at_base = cov._base_failing(dest, mroot, root, f"test-leg-{os.getpid()}", base, ids)
-                    at_base = at_base | _red_at_head(dest, mroot, root, base, post, [i for i in ids if i not in at_base])
+            detail = _detail(text, ids, junit_msgs)
+            at_base: frozenset = (
+                cov._peer_attributed_reds(root, run_id or "", text, tmp) & frozenset(ids) if ids else frozenset()
+            )
         finally:
             if run_holder is not None:
                 shutil.rmtree(run_holder, ignore_errors=True)
@@ -1067,6 +1377,47 @@ def _cwd_phase(targets: list[str], cwd: str, left, all_reds: dict, shown: dict,
     all_reds.update({n: found[n] for n in kept})
     shown.update(_detail("\n".join(lines), kept))
     return rc, lines, kept, stderr, stdout
+
+
+def _rootdir_groups(targets: Sequence[str], tree: Path) -> dict[Path, list[str]]:
+    """`targets` grouped by pytest rootdir under `tree`; one `tree` group (the targets untouched) when an
+    option-shaped target is present, since an option has no rootdir of its own."""
+    if any(t.startswith("-") for t in targets):
+        return {tree: list(targets)}
+    return tpr.group_by_rootdir(tree, targets)
+
+
+def _rooted_phase(targets: list[str], run_cwd: str, left, all_reds: dict, shown: dict,
+                  red_non: list[str], batch: Optional[dict] = None,
+                  ran_in: Optional[list[str]] = None) -> tuple[int, list[str], list[str], str, str]:
+    """`_cwd_phase` per pytest rootdir: each group runs from its rootdir with targets relative to it, and its
+    red ids come back repo-relative. A single repo-root group is `_cwd_phase` itself. `ran_in` collects the
+    repo-relative rootdir of every subproject group that ran."""
+    tree = Path(run_cwd)
+    groups = _rootdir_groups(targets, tree)
+    if set(groups) <= {tree}:
+        return _cwd_phase(targets, run_cwd, left, all_reds, shown, red_non, batch)
+    merged: Optional[tuple[int, list[str]]] = None
+    reds: list[str] = []
+    errs: list[str] = []
+    outs: list[str] = []
+    for rootdir, rel_targets in groups.items():
+        prefix = "" if rootdir == tree else rootdir.relative_to(tree).as_posix() + "/"
+        if prefix and ran_in is not None:
+            ran_in.append(prefix.rstrip("/"))
+        g_reds: dict[str, str] = {}
+        g_shown: dict[str, str] = {}
+        g_non: list[str] = []
+        rc, lines, kept, stderr, stdout = _cwd_phase(rel_targets, str(rootdir), left, g_reds, g_shown, g_non, batch)
+        all_reds.update({prefix + n: v for n, v in g_reds.items()})
+        shown.update({prefix + n: v for n, v in g_shown.items()})
+        red_non.extend(prefix + n for n in g_non)
+        reds.extend(prefix + n for n in kept)
+        errs.append(stderr)
+        outs.append(stdout)
+        merged = (rc, lines) if merged is None else _merge_phases(merged[0], merged[1], rc, lines)
+    assert merged is not None
+    return merged[0], merged[1], reds, "\n".join(filter(None, errs)), "".join(outs)
 
 
 def _merge_phases(rc1: int, lines1: list[str], rc2: int, lines2: list[str]) -> tuple[int, list[str]]:
@@ -1229,56 +1580,66 @@ def _name_foreign_dependency(result: dict, root: Path, own: "Collection[str] | C
                                  f"'{module}' but defined only in uncommitted {source}"}]
 
 
-_MISSING_MODULE = re.compile(
-    r"ImportError: cannot import name '([^']+)' from '([^']+)'|ModuleNotFoundError: No module named '([^']+)'")
+_PEER_MODULE_NAMED = re.compile(r"No module named '([\w.]+)'|cannot import name \S+ from '([\w.]+)'")
+
+
+def _peer_module_hit(text: str, held: Collection[str]) -> tuple[str, str]:
+    """(path, line) of the first line of `text` naming a module whose `a/b.py` or `a/b/__init__.py` is in `held`; ("", "") when none."""
+    for line in text.splitlines():
+        for found in _PEER_MODULE_NAMED.finditer(line):
+            base = (found.group(1) or found.group(2)).replace(".", "/")
+            for cand in (base + ".py", base + "/__init__.py"):
+                if cand in held:
+                    return cand, line.strip()
+    return "", ""
 
 
 def _name_peer_untracked_dependency(result: dict) -> None:
-    """A red whose ImportError names a module a live peer holds untracked (`foreign_untracked`), raised from a file
-    the run overlaid (the innermost traceback frame in `_RAW`, else the red node's own file), is the run's own hunk
-    reaching a peer's uncommitted module, not a failure: stamps `peer_untracked_dependency` (`{path, module,
-    owner_run}`), clears the named reds and, when nothing else is red, `status_after` pass; a zero-run takes the
-    `uncommitted-foreign-dependency` cause. Any other red is left as tallied."""
-    foreign = [p.replace("\\", "/") for p in result.get("foreign_untracked") or []]
+    """A red whose import names a module a live peer holds untracked (`foreign_untracked`), raised by a test file
+    this run overlaid, is the peer's uncommitted module missing from the clean mirror, not a failure of the run: the
+    matched ids leave `failing`/`new_red`/`failing_detail` and are recorded in `peer_untracked_dependency`. When
+    every remaining red matched (tests run or not) the receipt carries `zero_run_cause` co-tenant-wait and
+    `co_tenant` {owner, owners, module, importer, collection_error}; an unmatched red leaves no cause, so it still
+    halts. A message with no module name falls back to the `ERROR collecting` section of the leg's raw output."""
+    held = {p.replace("\\", "/"): p for p in result.get("foreign_untracked") or ()}
+    owners = {k.replace("\\", "/"): v for k, v in (result.get("foreign_untracked_owners") or {}).items()}
     overlaid = {p.replace("\\", "/") for p in (result.get("own_tree") or {}).get("overlaid", [])}
-    if not foreign or not overlaid or not result.get("failing_detail"):
+    if not held or not overlaid:
         return
-    owners = result.get("foreign_untracked_owners") or {}
-    frame: Optional[str] = None
-    for _err, out in _RAW:
-        for raw in (out or "").splitlines():
-            hit = _FRAME.match(raw)
-            if hit:
-                frame = hit.group(1).replace("\\", "/")
-    named: list[dict] = []
-    cleared: set[str] = set()
-    for item in result["failing_detail"]:
-        found = _MISSING_MODULE.search(str(item.get("message") or ""))
-        if not found:
+    messages = {d.get("node_id"): d.get("message") or "" for d in result.get("failing_detail") or ()}
+    raw = "".join(out or "" for _, out in _RAW)
+    reds = list(result.get("new_red") if "new_red" in result else result.get("failing") or ())
+    matched: list[dict] = []
+    for node in reds:
+        importer = _file_part(node).replace("\\", "/")
+        if importer not in overlaid:
             continue
-        name = found.group(3) or f"{found.group(2)}.{found.group(1)}"
-        mod = name.replace(".", "/")
-        module = next((p for p in foreign if p in (mod + ".py", mod + "/__init__.py")), None)
-        node_file = _file_part(str(item.get("node_id") or ""))
-        importer = next((p for p in (frame, node_file) if p and p in overlaid), None)
-        if module is None or importer is None:
-            continue
-        cleared.add(item["node_id"])
-        entry = {"path": importer, "module": module, "owner_run": owners.get(module)}
-        if entry not in named:
-            named.append(entry)
-    if not named:
+        mod, line = _peer_module_hit(messages.get(node, ""), held)
+        if not mod:
+            err = _collection_error(raw, importer)
+            mod, line = _peer_module_hit(err, held)
+        owner = owners.get(mod)
+        if mod and owner:
+            matched.append({"node": node, "path": importer, "module": mod, "owner_run": owner, "error": line})
+    if not matched:
         return
-    result["peer_untracked_dependency"] = named
-    result["failing"] = [n for n in result.get("failing", []) if n not in cleared]
+    gone = {m["node"] for m in matched}
+    rows = [{k: m[k] for k in ("path", "module", "owner_run")} for m in matched]
+    result["peer_untracked_dependency"] = [*result.get("peer_untracked_dependency", ()), *rows]
+    result["failing"] = [i for i in result.get("failing") or () if i not in gone]
     if "new_red" in result:
-        result["new_red"] = [n for n in result["new_red"] if n not in cleared]
-    result["failing_detail"] = [d for d in result["failing_detail"] if d.get("node_id") not in cleared]
-    if not result["failing"] and not result["failing_detail"]:
-        if result.get("tests_run"):
-            result["status_after"] = "pass"
-        else:
-            result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_FOREIGN_DEPENDENCY
+        result["new_red"] = [i for i in result["new_red"] if i not in gone]
+    result["failing_detail"] = [d for d in result.get("failing_detail") or () if d.get("node_id") not in gone]
+    if [i for i in reds if i not in gone]:
+        return
+    first = min(matched, key=lambda m: (m["owner_run"], m["node"]))
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    result[ltt.ZERO_RUN_CAUSE_KEY] = co_tenant_owner.PARKED
+    result["co_tenant"] = {"owner": first["owner_run"], "owners": sorted({m["owner_run"] for m in matched}),
+                           "module": first["module"], "importer": first["path"], "collection_error": first["error"]}
+    result["status"] = "error"
+    result.pop(_MISSING_KEY, None)
 
 
 def _imports_from_overlaid_target(result: dict, targets: Sequence[str]) -> bool:
@@ -1343,14 +1704,14 @@ def _recorded_sources(root: Path, run_id: Optional[str],
     """`(paths, overrides)`: paths `run_id`'s own record lists as touched (`touched-blobs.json`, the run's blob
     differing from its base) or withheld (the halt index entry) whose worktree file exists, at their worktree
     bytes even when the path is tracked at HEAD and the record blob no longer matches. A path a live peer run
-    also declared stays in, at HEAD plus only the run's own hunks (`overrides`, `cov.own_hunk_overrides`), or
-    at its worktree bytes when the hunks cannot be split: it is the run's own write, never dropped to HEAD.
+    also declared stays in at its worktree bytes (`overrides`, from `own_from_prints.decide`'s own paths; a
+    withheld path carries no override): it is the run's own write, never dropped to HEAD.
     Spawn-free; empty with no `run_id`, and with an unreadable record, which it stamps on `result` as
     `own_tree_record_unread` (the leg still runs, at HEAD)."""
     if not run_id:
         return [], {}
     try:
-        from coordinator_core.ops.dispatch_emit import halted_withheld_index, review_edits, stranded_sibling
+        from coordinator_core.ops.dispatch_emit import halted_withheld_index, own_from_prints, review_edits, stranded_sibling
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
         listed = [p for p, e in stranded_sibling.read(record_dir(root, run_id)).items() if e.get("run") != e.get("base")]
@@ -1362,22 +1723,12 @@ def _recorded_sources(root: Path, run_id: Optional[str],
         paths = [p for p in dict.fromkeys(out)
                  if p and not p.startswith("-") and not review_edits.out_of_worktree(p) and (root / p).is_file()]
         shared = [p for p in paths if p in sibling]
-        return paths, (cov.own_hunk_overrides(root, run_id, shared) if shared else {})
+        owned = own_from_prints.decide(root, run_id, shared).own if shared else {}
+        return paths, {p: (root / p).read_bytes() for p, blob in owned.items() if blob is not None}
     except (OSError, ValueError, LookupError, TypeError, AttributeError, ImportError, subprocess.SubprocessError) as exc:
         if result is not None:
             result[OWN_TREE_RECORD_UNREAD_KEY] = f"{type(exc).__name__}: {exc}"[:300]
         return [], {}
-
-
-def _awaiting_mirror(call: Callable, left: Callable[[], float]):
-    """`call()`, re-entered while every mirror slot stays held and the leg budget `left()` lasts. Each pass
-    sleeps on the slot locks (`cov._mirror_lock`); the last busy answer is raised once the budget is spent."""
-    while True:
-        try:
-            return call()
-        except cov.MirrorBusy:
-            if left() <= 0:
-                raise
 
 
 def _foreign_aware_clone(result: dict, targets: list[str], touched: list[str], base_sha: Optional[str],
@@ -1391,8 +1742,8 @@ def _foreign_aware_clone(result: dict, targets: list[str], touched: list[str], b
     drop: list[str] = []
     for attempt in (0, 1):
         try:
-            out = _awaiting_mirror(lambda: _clone_leg(targets, touched, base_sha, post_rev, root, left, decl,
-                                                      hold=tuple(hold), drop=tuple(drop)), left)
+            out = _clone_leg(targets, touched, base_sha, post_rev, root, left, decl,
+                             hold=tuple(hold), drop=tuple(drop))
         except cov.ForeignSplitError as exc:
             importer, target = exc.importer.replace("\\", "/"), exc.target.replace("\\", "/")
             if target in own:
@@ -1415,27 +1766,13 @@ def _foreign_aware_clone(result: dict, targets: list[str], touched: list[str], b
         return
 
 
-def _stamp_mirror_busy(result: dict, exc: Exception) -> None:
-    """Stamp `result` as a leg that ran zero tests because every clean-mirror slot stayed held through the budget:
-    `zero_run_cause` `mirror_busy`, an infra wait to resume, never a collection failure."""
-    result["status_after"] = "fail"
-    result["over_budget"] = False
-    result["summary"] = f"clean mirror busy: {exc}"
-    result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
-    result["new_red"] = []
-    _tally(result, 2, ())
-    result[ltt.ZERO_RUN_CAUSE_KEY] = ltt.ZERO_RUN_MIRROR_BUSY
-
-
 def _own_tree(stack: contextlib.ExitStack, root: Path, head_sha: Optional[str], result: dict,
               run_id: Optional[str] = None, measured: bool = False,
               targets: Sequence[str] = (), declared_run: Optional[str] = None,
               left: Optional[Callable[[], float]] = None, in_place: bool = False) -> str:
-    """The directory the no-touched leg runs pytest in: the shared-clone mirror at `head_sha` (default HEAD) plus
-    the run-owned blobs, held under `stack`, so another session's uncommitted edit in `root` never reaches the
-    verdict. A non-git `root` has no foreign dirt to exclude and runs in place; a mirror that cannot be prepared
-    runs in place too, noted as `own_tree_skipped` (the leg never refuses over it). `own_tree` records the
-    commit and the overlaid paths."""
+    """The directory the no-touched leg runs pytest in: always `root`, the live worktree on the current branch (no
+    copy, clone or overlay). A non-git `root` is refused for a measured test. A peer's uncommitted edit in the
+    worktree is attributed to its owner by the verdict, never excluded by copying. `own_tree` records the commit."""
     if not (root / ".git").exists():
         if measured:
             raise OSError("measured test requires a Git repository")
@@ -1443,113 +1780,17 @@ def _own_tree(stack: contextlib.ExitStack, root: Path, head_sha: Optional[str], 
     if in_place and not measured:
         result["own_tree_skipped"] = "rerun in place"
         return str(root)
-    remeasured: list[str] = []
     try:
-        enter = lambda: stack.enter_context(cov._mirror_lock(root, "test-leg-run"))  # noqa: E731
-        mroot = enter() if left is None else _awaiting_mirror(enter, left)
         sha = cov._commit_sha(root, head_sha or "HEAD")
-        if measured:
-            overlay = []
-            dest = cov._prepare_guarded(root, mroot, sha, cov._no_leg, overlay)
-        else:
-            owned, overrides, excluded = _declared_overlay_detail(root, declared_run)
-            if excluded:
-                result["overlay_excluded"] = excluded
-            recorded, recorded_overrides = _recorded_sources(root, declared_run, result)
-            overrides = {**recorded_overrides, **overrides}
-            overlay = list(dict.fromkeys([*_run_blob_paths(root, "", run_id, remeasured), *owned, *recorded, *overrides]))
-            carried: list[str] = []
-            foreign_held: list[str] = []
-            attributed = bool(declared_run)
-            foreign_found: dict = {}
-            dest = _prepare_live(root, mroot, sha, overlay, overrides, carried,
-                                 own_only=attributed, foreign_held=foreign_held, run_id=declared_run,
-                                 foreign_found=foreign_found)
-            live = _live_only(root, dest, targets, _reviewed_scope(root, declared_run))
-            if live:
-                overlay = [*overlay, *live]
-                carried.clear()
-                dest = _prepare_live(root, mroot, sha, overlay, overrides, carried,
-                                     own_only=attributed, foreign_held=foreign_held, run_id=declared_run,
-                                     foreign_found=foreign_found)
-            overlay = [*overlay, *carried]
-            if foreign_held:
-                result["foreign_held_at_head"] = sorted(foreign_held)
-            _stamp_foreign_untracked(result, foreign_found)
-    except cov.MirrorBusy:
-        stack.close()
-        raise
+        if not measured:
+            _stamp_foreign_untracked(result, _foreign_untracked_found(root, declared_run, [*targets], []))
     except (cov.ExportError, OSError, ValueError, subprocess.SubprocessError) as exc:
-        stack.close()
         if measured:
-            raise OSError(f"measured test tree unavailable: {exc}") from exc
+            raise OSError(f"{MEASURED_TREE_UNAVAILABLE}: {exc}") from exc
         result["own_tree_skipped"] = f"{type(exc).__name__}: {exc}"[:300]
         return str(root)
-    _MIRRORS.add(str(dest))
-    stack.callback(_MIRRORS.discard, str(dest))
-    result["own_tree"] = {"at": sha, "overlaid": overlay} if measured else {
-        "at": sha, "overlaid": overlay, "remeasured": remeasured}
-    return str(dest)
-
-
-def _overlay_fallback(result: dict, targets: Sequence[str], base_sha: Optional[str], root: Path, left,
-                      run_id: Optional[str] = None, declared_run: Optional[str] = None) -> None:
-    """A zero-run caused by an import error in a file no run owns says nothing about the run's own change: re-run
-    `targets` on the `base_sha` export overlaid with the run-owned blobs (the foreign file at its base bytes) and
-    fold that verdict into `result`. Any failure to measure there keeps the cwd verdict, noted as
-    `overlay_rerun_skipped`."""
-    err = result.get(IMPORT_ERROR_KEY)
-    if (result.get("tests_run") or not base_sha or not isinstance(err, dict) or err.get("run_id") is not None
-            or not err.get("path")):
-        return
-    run_holder = None
-    rerun_junit: dict[str, str] = {}
-    try:
-        if left() <= 0:
-            raise subprocess.TimeoutExpired("pytest", 0)
-        owned, overrides = _declared_overlay(root, declared_run)
-        recorded, recorded_overrides = _recorded_sources(root, declared_run, result)
-        overrides = {k: v for k, v in {**recorded_overrides, **overrides}.items() if k != err["path"]}
-        remeasured: list[str] = []
-        overlay = list(dict.fromkeys([*_run_blob_paths(root, err["path"], run_id, remeasured),
-                                      *(p for p in [*owned, *recorded, *overrides] if p != err["path"])]))
-        with cov._mirror_lock(root, "test-leg-run") as mroot:
-            base_rev = cov._commit_sha(root, base_sha)
-            dest = _prepare_live(root, mroot, base_rev, overlay, overrides)
-            live = _live_only(root, dest, targets, [p for p in _reviewed_scope(root, declared_run) if p != err["path"]])
-            if live:
-                dest = _prepare_live(root, mroot, base_rev, [*overlay, *live], overrides)
-            present, _absent = _partition(targets, dest)
-            if not present:
-                return
-            run_holder, basetemp, tmp = scoped_pytest.per_run_dirs(root, f"test-leg-{scoped_pytest.new_run_slug()}")
-            env = _gate_env(_mirror_env(pyresolve.with_engine_root(scoped_pytest.tmp_env(os.environ, tmp)), dest), root)
-            ran = cov._tier_empty_as_green(cov._run_pytest_retrying(_argv(root, dest, basetemp, present), dest, env))
-            rerun_ids = _with_junit(cov.failing_ids(ran.stdout + ran.stderr), basetemp.parent, dest)
-            rerun_junit = junit_failures(basetemp.parent, dest)
-    except (cov.ExportError, subprocess.SubprocessError, OSError) as exc:
-        result["overlay_rerun_skipped"] = f"{type(exc).__name__}: {exc}"[:300]
-        return
-    finally:
-        if run_holder is not None:
-            shutil.rmtree(run_holder, ignore_errors=True)
-    text = ran.stdout + ran.stderr
-    ids, red_non = _split_not_a_test(rerun_ids)
-    detail = _detail(text, ids, rerun_junit)
-    result["failing"] = ids
-    result["failing_detail"] = [{"node_id": i, "message": detail[i]} for i in ids]
-    result["not_a_test"].extend(n for n in red_non if n not in result["not_a_test"])
-    leaks = _temp_leaks(text) if ran.returncode == 1 and not ids else []
-    if leaks:
-        _stamp_leaks(result, leaks)
-    elif ids or (ran.returncode not in (0, 5) and not red_non):
-        result["status_after"] = "fail"
-        if not ids:
-            result["failing_detail"] = [{"node_id": "pytest", "message": _no_id_message(ran.returncode, text)}]
-    else:
-        result["status_after"] = "pass"
-    result["overlay_rerun"] = {"from": err["path"], "overlaid": overlay, "remeasured": remeasured}
-    _tally(result, ran.returncode, text.splitlines(), ran.stderr)
+    result["own_tree"] = {"at": sha, "overlaid": []} if measured else {"at": sha, "overlaid": [], "remeasured": []}
+    return str(root)
 
 
 def _stamp_slow(result: dict, slow: list[dict]) -> None:
@@ -1627,9 +1868,20 @@ def _stamp_leg_infra(result: dict) -> None:
         result["status"] = "error"
 
 
-_RETRY_ZERO_CAUSES = (ltt.ZERO_RUN_EMPTY, ltt.ZERO_RUN_COLLECTION, ltt.ZERO_RUN_PROCESS_ERROR)
+_RETRY_ZERO_CAUSES = (ltt.ZERO_RUN_EMPTY, ltt.ZERO_RUN_COLLECTION, ltt.ZERO_RUN_PROCESS_ERROR, ZERO_RUN_SELECTOR_ERROR)
 _EXCLUDED_TIER_MARK = "every collected test is in an excluded tier ("
 LEG_RETRIED_KEY = "leg_retried"
+EXPORT_FAILED_KEY = "export_failed"
+MEASURED_TREE_UNAVAILABLE = "measured test tree unavailable"
+EXPORT_RETRY_CAUSE = "export-failed"
+
+
+def _export_retryable(result: dict) -> bool:
+    """True when the leg ended zero-tests because its clean export failed (stamped `export_failed`), so a
+    re-export inside the remaining budget could still answer. An export cut at the pre-pytest deadline left its worker
+    thread running on the mirror root, so it is never re-exported."""
+    return (bool(result.get(EXPORT_FAILED_KEY)) and not result.get("tests_run") and not result.get("over_budget")
+            and "export" not in _BOUNDED_PHASES)
 
 
 def _retry_in_place(result: dict, touched: Sequence[str], measured: bool) -> bool:
@@ -1646,10 +1898,56 @@ def _retry_in_place(result: dict, touched: Sequence[str], measured: bool) -> boo
     return not any(_EXCLUDED_TIER_MARK in (p.get("stdout") or "") for p in result["pytest_phases"])
 
 
+#: The `failing_detail` node id a leg-level failure (zero run, error path) carries; never a pytest target or red.
+SYNTHETIC_LEG_ID = "test_leg_run"
+#: Verdict key naming the manifest-declared test files a zero-selection leg reselected.
+RESELECTED_KEY = "reselected_from_manifest"
+
+
+def _scrub_synthetic(result: dict) -> dict:
+    """The leg-level failure id (`SYNTHETIC_LEG_ID`) names no pytest node: it stays in `failing_detail` as the
+    message carrier and leaves every red list."""
+    for key in ("failing", "new_red", "pre_existing"):
+        held = result.get(key)
+        if isinstance(held, list) and SYNTHETIC_LEG_ID in held:
+            result[key] = [n for n in held if n != SYNTHETIC_LEG_ID]
+    return result
+
+
 def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
         base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
         run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
         declared_run: Optional[str] = None, removed: Sequence[str] = ()) -> dict:
+    """The leg verdict: `_run_retrying` over `targets` minus the synthetic leg id. A selection that collected zero
+    tests reselects once from the run manifest's declared test files; the reselected verdict stands and carries
+    `reselected_from_manifest`. The synthetic id never reaches pytest or a red list."""
+    started = time.monotonic()
+    kwargs = dict(base_sha=base_sha, head_sha=head_sha, base_export_out=base_export_out, cwd=cwd, touched=touched,
+                  run_id=run_id, measured=measured, measured_tree=measured_tree, declared_run=declared_run,
+                  removed=removed)
+    handed = [t for t in targets if t != SYNTHETIC_LEG_ID]
+    declared = [t for t in _leg_declared_targets(Path(cwd), run_id) if t != SYNTHETIC_LEG_ID]
+    reselect = [t for t in declared if t not in handed]
+    if not handed and reselect:
+        result = _run_retrying(reselect, budget_s=budget_s, **kwargs)
+        result[RESELECTED_KEY] = reselect
+        return _scrub_synthetic(result)
+    result = _run_retrying(handed, budget_s=budget_s, **kwargs)
+    left = budget_s - (time.monotonic() - started)
+    if (reselect and left > 0 and not measured and not measured_tree and not result.get("over_budget")
+            and not result.get("tests_run") and not result.get("failing")):
+        second = _run_retrying(declared, budget_s=left, **kwargs)
+        second[RESELECTED_KEY] = reselect
+        second["elapsed_s"] = round(time.monotonic() - started, 3)
+        second["budget_s"] = budget_s
+        return _scrub_synthetic(second)
+    return _scrub_synthetic(result)
+
+
+def _run_retrying(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
+                  base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
+                  run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
+                  declared_run: Optional[str] = None, removed: Sequence[str] = ()) -> dict:
     """`_run_once`, plus one rerun in place (the live tree, no mirror) when the first pass collected zero tests
     on targets that exist; the rerun's verdict stands and carries `leg_retried`. A rerun that still collects
     nothing is the leg's red, never a halt cause here.
@@ -1668,6 +1966,13 @@ def run(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
                   declared_run=declared_run, removed=removed)
     result = _run_once(targets, budget_s=budget_s, **kwargs)
     again = budget_s - (time.monotonic() - started)
+    if again > 0 and _export_retryable(result):
+        second = _run_once(targets, budget_s=again, **kwargs)
+        second[LEG_RETRIED_KEY] = {"first_cause": EXPORT_RETRY_CAUSE, "export_retry": True,
+                                   "first_error": str(result.get(EXPORT_FAILED_KEY))[:300]}
+        second["elapsed_s"] = round(time.monotonic() - started, 3)
+        second["budget_s"] = budget_s
+        return second
     if again <= 0 or not _retry_in_place(result, touched, measured or measured_tree):
         return result
     second = _run_once(targets, budget_s=again, in_place=True, **kwargs)
@@ -1778,11 +2083,20 @@ def _collected_before_deadline(credit: Optional[dict]) -> bool:
     return any(int(n) > 0 for _, out in _RAW for n in _COLLECTED_LINE.findall(out or ""))
 
 
-def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
-              base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
-              run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
-              declared_run: Optional[str] = None, in_place: bool = False,
-              removed: Sequence[str] = ()) -> dict:
+def _run_once(targets: list[str], **kwargs) -> dict:
+    """`_run_leg` inside one `call_io_scope`, so the co-tenant claim index and each run's liveness are read once per leg."""
+    try:
+        with call_io_scope.call_io_scope():
+            return _run_leg(targets, **kwargs)
+    finally:
+        _LEG_SLICES.clear()
+
+
+def _run_leg(targets: list[str], *, base_sha: Optional[str], head_sha: Optional[str],
+             base_export_out: Optional[str], budget_s: float, cwd: str, touched: Sequence[str] = (),
+             run_id: Optional[str] = None, measured: bool = False, measured_tree: bool = False,
+             declared_run: Optional[str] = None, in_place: bool = False,
+             removed: Sequence[str] = ()) -> dict:
     """The `test`-shaped verdict for `targets`; `over_budget` true when the deadline expired. With a run id the
     selection is pruned: a derived target in `removed` or absent at the measured tree is dropped and recorded in
     `pruned_targets`; a plan-declared one is never dropped silently and makes the verdict indeterminate
@@ -1796,9 +2110,15 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
     started = time.monotonic()
     _LEG_ROOT[:] = [Path(cwd)]
     _RAN_PY.clear()
+    _PROCESS.clear()
     _RAW.clear()
+    _HUNG.clear()
+    _PLUGIN_GAP.clear()
     repo_gate_env.clear_cache()
     _LEG_DEADLINE[:] = [started + budget_s]
+    prep_s = min(PREP_BUDGET_S, budget_s / 4)
+    _LEG_SLICES[:] = [(started + prep_s, budget_s - prep_s, prep_s)]
+    _PRE_PYTEST_DEADLINE[:] = [started + budget_s * PRE_PYTEST_SHARE]
 
     def left() -> float:
         return budget_s - (time.monotonic() - started)
@@ -1819,14 +2139,15 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
         if mirror_leg:
             try:
                 _foreign_aware_clone(result, list(targets), list(touched), base_sha, head_sha or "HEAD", Path(cwd), left, decl)
-            except cov.MirrorBusy as exc:
-                _stamp_mirror_busy(result, exc)
             except cov.ExportError as exc:
                 result["summary"] = f"clone unavailable: {exc}"
+                if not isinstance(exc, cov.ForeignSplitError):
+                    result[EXPORT_FAILED_KEY] = result["summary"]
                 result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
                 result["new_red"] = []
                 _tally(result, 2, ())
             result["over_budget"] = False
+            _name_peer_untracked_dependency(result)
             _name_foreign_dependency(result, Path(cwd), lambda: _own_whole_paths(Path(cwd), decl))
             _own_import_error(result, Path(cwd))
             result["elapsed_s"] = round(time.monotonic() - started, 3)
@@ -1835,6 +2156,9 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
         run_cwd = _own_tree(
             stack, Path(cwd), head_sha, result, run_id,
             measured=measured, targets=targets, declared_run=decl, left=left, in_place=in_place)
+        targets, ambiguous = _map_subproject_targets(targets, Path(run_cwd), Path(cwd))
+        if ambiguous:
+            result["ambiguous_targets"] = ambiguous
         targets, result["not_a_test"] = _split_not_a_test(targets, Path(run_cwd))
         if not targets:
             _tally(result, 5, ())
@@ -1844,7 +2168,7 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
             return result
         if decl:
             tree = Path(run_cwd)
-            sel = prune_selection(targets, declared=_declared_test_targets(Path(cwd), decl), removed=removed,
+            sel = prune_selection(targets, declared=_leg_declared_targets(Path(cwd), decl), removed=removed,
                                   exists=lambda rel: (tree / rel).exists())
             if sel.pruned:
                 result["pruned_targets"] = list(sel.pruned)
@@ -1857,7 +2181,8 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
             selection_gone = [*sel.pruned, *sel.missing_explicit] if nothing_left else list(sel.missing_explicit)
             if nothing_left:
                 _tally(result, 5, (), missing_only=True)
-                _stamp_selected_test_missing(result, selection_gone)
+                _stamp_selected_test_missing(
+                    result, selection_gone, frozenset(_undeclared_selected_paths(Path(cwd), decl, selection_gone)))
                 result["over_budget"] = False
                 result["elapsed_s"] = round(time.monotonic() - started, 3)
                 result["budget_s"] = budget_s
@@ -1882,7 +2207,8 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
         red_non: list[str] = []
         exported: dict = {}
         batch: dict = {}
-        rc, lines, reds, stderr, stdout = _cwd_phase(first, run_cwd, left_first, all_reds, shown, red_non, batch)
+        ran_in: list[str] = []
+        rc, lines, reds, stderr, stdout = _rooted_phase(first, run_cwd, left_first, all_reds, shown, red_non, batch, ran_in)
         result["pytest_phases"] = [{"exit_code": rc, "stderr": stderr[-4096:],
                                     "stdout": stdout[-_PYTEST_STDOUT_LIMIT:], "encoding": _PYTEST_ENCODING}]
         phase_one = (rc, lines, stderr)
@@ -1891,7 +2217,7 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
             _settle(result, reds, cwd, base_sha, head_sha, base_export_out, left_first, exported, run_cwd)
         if second:
             try:
-                rc2, lines2, reds2, stderr2, stdout2 = _cwd_phase(second, run_cwd, left, all_reds, shown, red_non, batch)
+                rc2, lines2, reds2, stderr2, stdout2 = _rooted_phase(second, run_cwd, left, all_reds, shown, red_non, batch, ran_in)
             except subprocess.TimeoutExpired:
                 result[ltt.IMPORTER_OVERRUN_KEY] = True
                 result[ltt.TRIPWIRES_NOT_RUN_KEY] = _files(second)
@@ -1925,13 +2251,18 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
             _fault_messageless(result)
         result["over_budget"] = False
         _tally(result, rc, lines, stderr)
+        if _HUNG:
+            result.pop(ltt.ZERO_RUN_CAUSE_KEY, None)
+            _stamp_timeout(result, TIMEOUT_CAUSE_PER_TEST, _HUNG[0], float(PER_TEST_TIMEOUT_S), hung=_HUNG[0])
+        if ran_in:
+            # The rootdir pytest ran from, named in the live tree; the targets keep their subproject prefix.
+            result["cwd"] = str(Path(cwd) / ran_in[0])
+            result["targets_run"] = list(present)
         _stamp_leg_infra(result)
         if batch.get("slow"):
             _stamp_slow(result, batch["slow"])
         if result.get(IMPORT_ERROR_KEY):
             _own_import_error(result, Path(cwd))
-            if "own_tree" not in result:
-                _overlay_fallback(result, present, base_sha, Path(cwd), left, run_id, decl)
     except subprocess.TimeoutExpired as exc:
         result["status_after"] = "fail"
         credit = getattr(exc, "credit", None)
@@ -1963,14 +2294,13 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
                                  + (f": {', '.join(unrun)}" if unrun else ""))
         else:
             result["summary"] = f"timeout: {budget_s:g}s"
-            _stamp_timeout(result, ltt.TIMEOUT_CAUSE_DEADLINE, _progress_node(_exc_output(exc)), budget_s)
+            _stamp_timeout(result, ltt.TIMEOUT_CAUSE_DEADLINE, _progress_node(_exc_output(exc)), budget_s,
+                           hung=_HUNG[0] if _HUNG else None)
             result["failing_detail"] = [
                 d for d in result.get("failing_detail") or [] if d.get("node_id") != "test_leg_run"
             ]
         if ltt.TIMEOUT_KEY not in result:
             result["failing_detail"] = [{"node_id": "test_leg_run", "message": result["summary"]}]
-    except cov.MirrorBusy as exc:
-        _stamp_mirror_busy(result, exc)
     except InterpreterPinDefect as exc:
         _stamp_pin_defect(result, exc, touched)
     except repo_gate_env.RepoGateEnvRefused as exc:
@@ -1997,6 +2327,8 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
         result["status_after"] = "fail"
         result["over_budget"] = False
         result["summary"] = f"test leg spawn failed: {type(exc).__name__}: {exc}"
+        if str(exc).startswith(MEASURED_TREE_UNAVAILABLE):
+            result[EXPORT_FAILED_KEY] = result["summary"]
         result["failing_detail"] = [*result["failing_detail"], {"node_id": "test_leg_run", "message": result["summary"]}]
         if mirror_leg:
             result.setdefault("new_red", [])
@@ -2004,16 +2336,59 @@ def _run_once(targets: list[str], *, base_sha: Optional[str], head_sha: Optional
     finally:
         stack.close()
     if selection_gone and not (result.get("status_after") == "fail" and result.get("failing")):
-        _stamp_selected_test_missing(result, selection_gone)
+        _stamp_selected_test_missing(
+            result, selection_gone, frozenset(_undeclared_selected_paths(Path(cwd), decl, selection_gone)))
+    _name_peer_untracked_dependency(result)
     if "own_tree" in result and not _imports_from_overlaid_target(result, targets):
         result.pop(_MISSING_KEY, None)
     else:
         _name_foreign_dependency(result, Path(cwd), lambda: _own_whole_paths(Path(cwd), decl))
-    _name_peer_untracked_dependency(result)
     _own_import_error(result, Path(cwd))
     result["elapsed_s"] = round(time.monotonic() - started, 3)
     result["budget_s"] = budget_s
+    _stamp_plugin_gap(result)
+    _stamp_zero_run_process(result, targets)
+    _normalise_green(result)
     return result
+
+
+def _stamp_zero_run_process(result: dict, targets: Sequence[str]) -> None:
+    """A leg whose pytest exited non-zero with no test run names that process (`PYTEST_PROCESS_KEY`), the first
+    setup or collection error in its output (`first_setup_error`) and the test files it never ran
+    (`unrun_targets`), and leads its `summary` with them. A leg that ran a test carries none of these."""
+    if not _PROCESS or result.get("tests_run") or not result.get(ltt.ZERO_RUN_CAUSE_KEY):
+        return
+    proc = _PROCESS[-1]
+    if proc["exit_code"] in (None, 0):
+        return
+    result[PYTEST_PROCESS_KEY] = proc
+    text = "\n".join(f"{out}\n{err}" for err, out in _RAW)
+    setup = cov.first_setup_error(text)
+    if setup:
+        result["first_setup_error"] = setup
+    files = list(dict.fromkeys(t.split("::", 1)[0] for t in targets))
+    result.setdefault("unrun_targets", files)
+    result["summary"] = (f"ran zero tests ({result[ltt.ZERO_RUN_CAUSE_KEY]}): pytest exit={proc['exit_code']}"
+                         + (f"; unrun test files: {', '.join(files)}" if files else ""))
+
+
+def _normalise_green(result: dict) -> None:
+    """A leg whose tally is green (tests ran, none failed, nothing unrun, slow, red or unreached) reads `status: pass`
+    even when it ran past its budget; `over_budget`, `elapsed_s` and `budget_s` stay as recorded facts. Any unrun or
+    slow target, importer overrun, unreached tripwire, failure recorded before a deadline or a deadline that cut a
+    node mid-run (`timeout.node_in_progress`) keeps the verdict as set."""
+    if result.get("status") != "error":
+        return
+    if (result.get(ltt.TIMEOUT_KEY) or {}).get("node_in_progress"):
+        return
+    if not result.get("tests_run") or result.get("tests_failed"):
+        return
+    if result.get("failing") or result.get("new_red") or result.get("unrun_targets") or result.get("slow_targets"):
+        return
+    if (result.get(ltt.IMPORTER_OVERRUN_KEY) or result.get(ltt.TRIPWIRES_NOT_RUN_KEY)
+            or result.get(FAILED_BEFORE_DEADLINE_KEY) or result.get(ltt.ZERO_RUN_CAUSE_KEY)):
+        return
+    result["status"] = "pass"
 
 
 #: Result keys: `fixture_watch` maps a node id recorded failing to `{file, sha256, recorded_at}`; `flagged_fixture_edits`
@@ -2174,26 +2549,39 @@ def _not_applicable_leg(args) -> Optional[int]:
     return EXIT_OK
 
 
-def _read_or_produce_measured_rev(root: Path, run_id: str) -> Optional[bytes]:
-    """The run's `measured-rev.json` bytes. An absent record is produced by `measured_rev.measured_rev` and
-    re-read; None when it cannot be produced (the caller then measures HEAD). A malformed record is returned
-    as read, for the caller to refuse."""
+def _read_or_produce_measured_rev(root: Path, run_id: str) -> tuple[Optional[bytes], Optional[str]]:
+    """`(bytes, None)` of the run's `measured-rev.json`; an absent record is produced through the
+    `dispatch.measured_rev` handler over the manifest's declared paths and re-read. `(None, reason)` when it cannot
+    be produced (the caller then tests git HEAD). A malformed record is returned as read, for the caller to refuse."""
     from coordinator_core.ops.dispatch_emit import measured_rev
     from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
 
     path = measured_rev_record_path(root, run_id)
     try:
-        return path.read_bytes()
+        return path.read_bytes(), None
     except FileNotFoundError:
         pass
+    paths = cov._manifest_declared_paths(path.with_name("manifest.json"))
+    if paths is None:
+        return None, "manifest carries no review_declared_paths; the run's write set is undeclared"
+    reply = measured_rev._handler({"run_id": run_id, "paths": paths}, root)
+    if isinstance(reply, dict) and reply.get("refused"):
+        return None, str(reply.get("error") or reply["refused"])
     try:
-        measured_rev.measured_rev(run_id, [], root)
-        return path.read_bytes()
-    except (measured_rev.MeasuredRevRefused, measured_rev.MeasureUnavailable, OSError, ValueError):
-        return None
+        return path.read_bytes(), None
+    except OSError as exc:
+        return None, f"{type(exc).__name__}: {exc}"
 
 
 def main(argv: list[str]) -> int:
+    """Run the leg inside one `call_io_scope`, so the co-tenant claim index and each holder's liveness are read once per leg and never outlive it."""
+    from coordinator_core.git import call_io_scope
+
+    with call_io_scope.call_io_scope():
+        return _main(argv)
+
+
+def _main(argv: list[str]) -> int:
     argv = list(argv)
     if "--" not in argv:
         print(f"test_leg_run: bad arguments\n{USAGE}", file=sys.stderr)
@@ -2231,33 +2619,35 @@ def main(argv: list[str]) -> int:
         return EXIT_USAGE
     cwd = str(root)
     removed: list[str] = []
+    git_head_refusal: Optional[str] = None
     if args.measured:
         measured_at, head_at_start = datetime.now(timezone.utc).isoformat(), None
     else:
         measured_at, head_at_start = test_leg_freshness.started_stamp(root, args.head_sha)
     if args.measured:
         from coordinator_core.ops._path_guard import safe_id
+        from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
 
-        absent = False
         try:
             if not args.run_id or not safe_id(args.run_id) or args.touched or args.head_sha:
                 raise ValueError("expected --run-id with no conflicting revision or touched-path override")
-            raw = _read_or_produce_measured_rev(root, args.run_id)
+            raw, refusal = _read_or_produce_measured_rev(root, args.run_id)
             if raw is None:
-                absent = True
-                cov._commit_sha(root, "HEAD")
+                head_at_start = args.head_sha = cov._commit_sha(root, "HEAD")
+                removed, args.measured, git_head_refusal = [], False, refusal
+                print(f"test_leg_run: measured-rev refused ({refusal}); testing git-head {head_at_start}",
+                      file=sys.stderr)
             else:
                 record = json.loads(raw)
                 sha = record.get("sha") if isinstance(record, dict) else None
                 if not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{40}", sha):
                     raise ValueError("missing measured commit SHA")
-                args.head_sha = head_at_start = sha
+                head_at_start = args.head_sha = sha
                 held = record.get("removed")
                 removed = [r for r in held if isinstance(r, str)] if isinstance(held, list) else []
         except (OSError, ValueError, cov.ExportError) as exc:
             error = test_leg_freshness.stamp(
-                {"status": "error", "tests_run": 0, "tests_failed": 0, "summary": str(exc),
-                 **({ltt.ZERO_RUN_CAUSE_KEY: ZERO_RUN_MEASURED_REV_MISSING} if absent else {})},
+                {"status": "error", "tests_run": 0, "tests_failed": 0, "summary": str(exc)},
                 measured_at=measured_at, head_sha=None)
             dest = Path(args.out)
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -2279,12 +2669,36 @@ def main(argv: list[str]) -> int:
         print(json.dumps(refused))
         return EXIT_USAGE
     prior = _prior_record(Path(args.out))
+    from coordinator_core.ops.dispatch_emit import test_result_reuse
+
+    reuse_run = _declared_run(args) if not (args.touched or args.measured_tree) else None
+    _BOUNDED_PHASES.clear()
+    _PRE_PYTEST_DEADLINE[:] = [time.monotonic() + budget_s * PRE_PYTEST_SHARE]
+    try:
+        reuse_key = _bounded_stage(
+            "reuse_key", test_result_reuse.key_for,
+            root, reuse_run, targets, head_sha=head_at_start, extra=[f"removed:{r}" for r in removed])
+    except cov.ExportError:  # an unfinished key reads as an unreadable input: no reuse
+        reuse_key = None
+    held = test_result_reuse.lookup(root, reuse_run, reuse_key, base_sha=args.base_sha)
+    if held is not None:
+        result = {**held, "reused": True}
+        out = Path(args.out)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(result) + "\n", encoding="utf-8")
+        print(json.dumps(result))
+        return EXIT_OK
     result = run(targets, base_sha=args.base_sha, head_sha=args.head_sha,
                  base_export_out=args.base_export_out, budget_s=budget_s, cwd=cwd, touched=args.touched,
                  run_id=_run_id(args), measured=args.measured or args.measured_tree, declared_run=_declared_run(args),
                  removed=removed)
     if derived:
         result["derived_targets"] = targets
+    if git_head_refusal is not None:
+        result["measured_rev_source"] = "git-head"
+        result["measured_rev_refused"] = git_head_refusal
+    if _BOUNDED_PHASES:
+        result["pre_pytest_bounded"] = list(dict.fromkeys(_BOUNDED_PHASES))
     mirror_head = (result.get("own_tree") or {}).get("at") if isinstance(result.get("own_tree"), dict) else None
     try:
         if args.head_sha and not args.touched and not args.measured_tree:
@@ -2304,6 +2718,9 @@ def main(argv: list[str]) -> int:
         if not derived:
             result = stamp_green_leg(result, root, targets)
         result.setdefault(TESTS_RAN_AT_KEY, datetime.now(timezone.utc).isoformat())
+    own_tree_current = args.measured or mirror_at is None or mirror_at == head_at_start
+    if not result.get("over_budget") and not result.get(EXPORT_FAILED_KEY) and own_tree_current:
+        test_result_reuse.record(root, reuse_run, reuse_key, result, base_sha=args.base_sha)
     body = json.dumps(result)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)

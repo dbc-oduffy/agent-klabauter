@@ -8,6 +8,9 @@ from __future__ import annotations
 import json
 import os
 
+import pytest
+
+from coordinator_core import _engine_landing
 from coordinator_core.ask_spool import record
 from coordinator_core.warm import server
 
@@ -70,6 +73,12 @@ def _serve(repo, trigger, events: list, during_dispatch=lambda: None) -> None:
         drain=lambda: None, in_flight=server.InFlightCounter(), dispatch=dispatch,
         record_served_repo=request_start, rearm_spool_drain=request_end, engine_root=repo,
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_recorded_engine_tree(monkeypatch):
+    """`_serve` passes a tmp repo as `engine_root`; a recorded import identity of the real tree would read as a swap."""
+    monkeypatch.setattr(_engine_landing, "_import_identity", None)
 
 
 def _arm(monkeypatch, events: list) -> None:
@@ -268,3 +277,73 @@ def test_watchdog_owner_index_maintenance_retries_without_an_ask_spool_drain(tmp
     assert prepared == [repo]
     trigger.maintain_fire_owners([repo])
     assert len(queued) == 1
+
+
+def _warm_context(repo, monkeypatch, *, held: bool = False):
+    """A `_ServerContext` shell with a real `_DrainTrigger`, an eligible repo, drain launches run inline."""
+    import threading
+
+    from coordinator_core.ops.dispatch_emit import automatic_recovery_hold
+    from coordinator_core.warm import recovery_roots
+
+    drained: list = []
+    monkeypatch.setattr(server, "_run_ask_spool_drain", lambda root: drained.append(root))
+    monkeypatch.setattr(server, "_spawn_background", lambda fn, *a: fn(*a))
+    monkeypatch.setattr(server, "_idle_workable", lambda root, exclusion_checked=False: True)
+    monkeypatch.setattr(recovery_roots, "registered_roots", lambda: frozenset())
+    monkeypatch.setattr(recovery_roots, "eligible", lambda root, registered: True)
+    monkeypatch.setattr(recovery_roots, "idle_eligible", lambda root: True)
+    monkeypatch.setattr(automatic_recovery_hold, "automatic_recovery_held", lambda root: held)
+    ctx = server._ServerContext.__new__(server._ServerContext)
+    ctx._drain_trigger = server._DrainTrigger()
+    ctx._served_repos_lock = threading.Lock()
+    ctx._served_repos = {}
+    ctx.engine_root = repo
+    return ctx, drained
+
+
+def test_a_pending_entry_written_before_warm_up_drains_at_warm_up_with_no_request_served(tmp_path, monkeypatch):
+    ctx, drained = _warm_context(tmp_path, monkeypatch)
+    _spool(tmp_path, "cold-spooled", server.time.time())
+    ctx._kick_spool_drain_at_warm()
+    assert [str(r) for r in drained] == [str(tmp_path)]
+
+
+def test_warm_up_with_an_empty_spool_starts_no_drain(tmp_path, monkeypatch):
+    ctx, drained = _warm_context(tmp_path, monkeypatch)
+    ctx._kick_spool_drain_at_warm()
+    assert drained == []
+
+
+def test_a_held_repo_is_not_drained_by_the_warm_up_kick(tmp_path, monkeypatch):
+    ctx, drained = _warm_context(tmp_path, monkeypatch, held=True)
+    _spool(tmp_path, "held-spooled", server.time.time())
+    ctx._kick_spool_drain_at_warm()
+    assert drained == []
+
+
+def test_the_warm_up_kick_fires_once_per_context(tmp_path, monkeypatch):
+    ctx, drained = _warm_context(tmp_path, monkeypatch)
+    _spool(tmp_path, "cold-spooled", server.time.time())
+    ctx._kick_spool_drain_at_warm()
+    ctx._kick_spool_drain_at_warm()
+    assert len(drained) == 1
+
+
+def test_a_failing_kick_never_raises_out_of_warm_up(tmp_path, monkeypatch):
+    ctx, _ = _warm_context(tmp_path, monkeypatch)
+
+    def boom(repos):
+        raise RuntimeError("kick failed")
+
+    monkeypatch.setattr(ctx._drain_trigger, "kick_pending", boom)
+    ctx._kick_spool_drain_at_warm()
+
+
+def test_boot_prewarm_ends_with_the_drain_kick(tmp_path, monkeypatch):
+    ctx, _ = _warm_context(tmp_path, monkeypatch)
+    kicked: list = []
+    monkeypatch.setattr(ctx, "_prewarm_pool", lambda lane, workers=1: [])
+    monkeypatch.setattr(ctx, "_kick_spool_drain_at_warm", lambda: kicked.append(True))
+    ctx._boot_prewarm_run()
+    assert kicked == [True]

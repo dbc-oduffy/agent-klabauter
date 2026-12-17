@@ -76,10 +76,12 @@ _ERROR_ACCESS_DENIED = 5
 _FILETIME_UNIX_EPOCH = 116444736000000000
 
 
-def win_pid_state(pid: int) -> Optional[bool]:
-    """Windows proof of life via ctypes: True only when GetExitCodeProcess reads
-    STILL_ACTIVE, False when OpenProcess says no such pid, the exit code is set, or access is
-    denied to a pid absent from the system process list; None when the kernel could not be asked."""
+def win_pid_evidence(pid: int) -> tuple[Optional[bool], str]:
+    """The kernel's answer for pid and why: ``(state, reason)`` with state as ``win_pid_state`` returns it.
+
+    Reasons: ``invalid-pid`` and ``exit-code`` (False, a positive death witness), ``still-active`` (True),
+    ``access-denied-unlisted`` (False, a doubt a restricted caller also produces), ``access-denied`` and
+    ``unreadable`` (None)."""
     try:
         import ctypes
 
@@ -88,20 +90,31 @@ def win_pid_state(pid: int) -> Optional[bool]:
         if not handle:
             err = ctypes.get_last_error()
             if err == _ERROR_INVALID_PARAMETER:
-                return False
+                return False, "invalid-pid"
             # trap: an exited process whose object lingers answers OpenProcess with access denied.
-            if err == _ERROR_ACCESS_DENIED and _win_pid_listed(pid) is False:
-                return False
-            return None
+            if err == _ERROR_ACCESS_DENIED:
+                if _win_pid_listed(pid) is False:
+                    return False, "access-denied-unlisted"
+                return None, "access-denied"
+            return None, "unreadable"
         try:
             code = ctypes.c_ulong()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
-                return None
-            return code.value == _STILL_ACTIVE
+                return None, "unreadable"
+            if code.value == _STILL_ACTIVE:
+                return True, "still-active"
+            return False, "exit-code"
         finally:
             kernel32.CloseHandle(handle)
     except Exception:  # noqa: BLE001 - the caller applies its own doubt policy
-        return None
+        return None, "unreadable"
+
+
+def win_pid_state(pid: int) -> Optional[bool]:
+    """Windows proof of life via ctypes: True only when GetExitCodeProcess reads
+    STILL_ACTIVE, False when OpenProcess says no such pid, the exit code is set, or access is
+    denied to a pid absent from the system process list; None when the kernel could not be asked."""
+    return win_pid_evidence(pid)[0]
 
 
 def _win_pid_listed(pid: int) -> Optional[bool]:
@@ -239,6 +252,58 @@ def _tmp_fresh_peer(directory: str, spool_id: str) -> bool:
     return fresh
 
 
+def _live_remint(repo_root: str, derived: str) -> Optional[str]:
+    """The id of a live (pending, claimed or minted) entry whose header names `derived`
+    as its `remint_of`, else None; a repeated submit then dedupes onto it."""
+    try:
+        names = sorted(os.listdir(spool_dir(repo_root)))
+    except FileNotFoundError:
+        return None
+    for name in names:
+        for suffix in (PENDING_SUFFIX, CLAIMED_SUFFIX, MINTED_SUFFIX):
+            if not name.endswith(suffix):
+                continue
+            try:
+                header, _ = read_entry(os.path.join(spool_dir(repo_root), name))
+            except (OSError, ValueError):
+                break
+            if header.get("remint_of") == derived:
+                return name[: -len(suffix)]
+            break
+    return None
+
+
+def _submit_id(repo_root: str, derived: str) -> str:
+    """The id a fresh submission is written under: `derived`, unless only a withdrawn
+    marker holds it, in which case a fresh random id (never one a marker or entry holds)."""
+    withdrawn = (
+        os.path.exists(entry_path(repo_root, derived, WITHDRAWN_SUFFIX))
+        or os.path.exists(entry_path(repo_root, derived, LEGACY_WITHDRAWN_SUFFIX))
+    )
+    if not withdrawn:
+        return derived
+    if (
+        os.path.exists(entry_path(repo_root, derived))
+        or _live_claim(repo_root, derived)
+        or os.path.exists(entry_path(repo_root, derived, MINTED_SUFFIX))
+        or _tmp_fresh_peer(spool_dir(repo_root), derived)
+    ):
+        return derived
+    existing = _live_remint(repo_root, derived)
+    if existing:
+        return existing
+    while True:
+        fresh = secrets.token_hex(8)
+        if not any(
+            os.path.exists(entry_path(repo_root, fresh, suffix))
+            for suffix in (
+                PENDING_SUFFIX, CLAIMED_SUFFIX, MINTED_SUFFIX,
+                WITHDRAWN_SUFFIX, LEGACY_WITHDRAWN_SUFFIX,
+            )
+        ):
+            return fresh
+
+
 def spool_ask(
     repo_root: str,
     payload: bytes,
@@ -254,7 +319,8 @@ def spool_ask(
 
     `header_extra` keys join the header in the same atomic replace; a key the base header
     already carries is never overridden."""
-    spool_id = spool_id_for(session_id, tool_use_id, payload)
+    derived = spool_id_for(session_id, tool_use_id, payload)
+    spool_id = _submit_id(repo_root, derived)
     header = {
         "spool_id": spool_id,
         "op": op,
@@ -263,6 +329,8 @@ def spool_ask(
         "session_id": session_id,
         "repo_root": repo_root,
     }
+    if spool_id != derived:
+        header["remint_of"] = derived
     for key, value in (header_extra or {}).items():
         header.setdefault(key, value)
     body = json.dumps(header, separators=(",", ":")).encode("utf-8") + b"\n" + payload
@@ -496,19 +564,29 @@ def supersede_pending(repo_root: str, payload: dict, run_id: str, *, issued_dead
     return retired
 
 
-def _run_cannot_fire(repo_root: str, run_id: object) -> bool:
-    """True when `run_id` has a halt marker (any status) and no live owner: nothing will fire it. Never raises."""
+def _run_cannot_fire(repo_root: str, run_id: object, caller_session: Optional[str] = None) -> bool:
+    """True when `run_id` has a halt marker (any status), no live fire, and no live owner: nothing will fire it. Never raises.
+
+    When `caller_session` is the run stage's own owner, its liveness is not a live owner (it is the one asking
+    to retire); a live fire for the run still refuses."""
     if not isinstance(run_id, str) or not run_id:
         return False
     try:
         from pathlib import Path
 
         from coordinator_core.ops.dispatch_emit import halted_run
-        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
         from coordinator_core.warm.live_runs import run_owner_holds
 
         root = Path(repo_root)
-        return halted_run.read_strict(record_dir(root, run_id)) is not None and not run_owner_holds(root, run_id)
+        if halted_run.read_strict(record_dir(root, run_id)) is None:
+            return False
+        if halted_run.fire_live(root, run_id):
+            return False
+        stage_owner = (read_run_stage(root, run_id) or {}).get("session_id")
+        if caller_session and stage_owner == caller_session:
+            return True
+        return not run_owner_holds(root, run_id)
     except Exception:  # noqa: BLE001 - unknown means the run may still fire: the entry stays
         return False
 
@@ -543,7 +621,7 @@ def _retire_minted(repo_root: str, spool_id: str, reason: str, caller_session: O
         return False
     if header.get("fired") or not _is_run_owner(repo_root, header, caller_session):
         return False
-    if not _run_cannot_fire(repo_root, header.get("run_id")):
+    if not _run_cannot_fire(repo_root, header.get("run_id"), caller_session):
         return False
     dst = entry_path(repo_root, spool_id, WITHDRAWN_SUFFIX)
     try:
@@ -630,6 +708,37 @@ def withdraw(
             pass
         raise
     return result
+
+
+def minted_run_ids(repo_root: str, session_id: str, tool_use_id: Optional[str], payload: bytes) -> list[str]:
+    """The run ids a `.minted` entry of this submission names (header `run_id`, `run_ids`), sorted; [] when
+    the submission's entry is not minted or unreadable. Matches the entry id the submission derives, or a
+    remint of it. Never raises."""
+    try:
+        derived = spool_id_for(session_id, tool_use_id, payload)
+        names = [derived + MINTED_SUFFIX]
+        try:
+            names += sorted(n for n in os.listdir(spool_dir(repo_root)) if n.endswith(MINTED_SUFFIX) and n not in names)
+        except OSError:
+            pass
+        for name in names:
+            try:
+                header, _ = read_entry(os.path.join(spool_dir(repo_root), name))
+            except (OSError, ValueError):
+                continue
+            if header.get("spool_id") != derived and header.get("remint_of") != derived:
+                continue
+            found = set()
+            if isinstance(header.get("run_id"), str) and header["run_id"].strip():
+                found.add(header["run_id"].strip())
+            listed = header.get("run_ids")
+            if isinstance(listed, list):
+                found.update(i.strip() for i in listed if isinstance(i, str) and i.strip())
+            if found:
+                return sorted(found)
+        return []
+    except Exception:  # noqa: BLE001 - a diagnostic re-read never blocks the caller's reply
+        return []
 
 
 def mark_minted(repo_root: str, spool_id: str) -> str:

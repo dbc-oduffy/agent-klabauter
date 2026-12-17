@@ -98,6 +98,27 @@ def test_verify_clears_failing_when_all_failing_are_pre_existing(tmp_path, monke
     assert saved["pre_existing"] == ["tests/test_a.py::test_pre"]
 
 
+def test_reply_carries_reask_for_this_run_red_only(tmp_path, monkeypatch):
+    measured = {
+        "status": "fail", "tests_run": 5, "tests_failed": 2,
+        "failing": ["tests/test_a.py::test_pre", "tests/test_a.py::test_new"],
+        "failing_detail": [{"node_id": "tests/test_a.py::test_new", "message": "AssertionError: new"}],
+        "pre_existing": ["tests/test_a.py::test_pre"],
+    }
+    result, _saved = _run(tmp_path, monkeypatch, measured, exit_code=0)
+    assert result["reask"]["nodes"] == ["tests/test_a.py::test_new"]
+    assert result["reask"]["detail"][0]["message"] == "AssertionError: new"
+
+
+def test_reply_carries_no_reask_when_all_failing_are_pre_existing(tmp_path, monkeypatch):
+    measured = {"status": "fail", "tests_run": 5, "tests_failed": 1, "failing": ["tests/test_a.py::test_pre"],
+                "pre_existing": ["tests/test_a.py::test_pre"]}
+    result, _saved = _run(tmp_path, monkeypatch, measured, exit_code=0)
+    assert "reask" not in result
+    result, _saved = _run(tmp_path, monkeypatch, {"status": "pass", "tests_run": 2, "tests_failed": 0}, exit_code=0)
+    assert "reask" not in result
+
+
 def test_verify_retains_failing_when_new_red_accompanies_pre_existing(tmp_path, monkeypatch):
     measured = {
         "status": "fail",

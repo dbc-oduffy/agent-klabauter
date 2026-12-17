@@ -410,6 +410,22 @@ class GitResult(NamedTuple):
     def ok(self) -> bool:
         return self.returncode == 0
 
+    @property
+    def cause(self) -> str:
+        """Why this result is not ok: "timeout" (wall cap hit), "spawn" (127 with
+        no output: the process never ran or was not assigned its job), "killed"
+        (terminated by signal, or a Windows NTSTATUS exit), "exit" (git's own
+        non-zero status), or "ok"."""
+        if self.timed_out:
+            return "timeout"
+        if self.returncode == 0:
+            return "ok"
+        if self.returncode == 127 and not self.stderr.strip():
+            return "spawn"
+        if self.returncode < 0 or self.returncode >= 0xC0000000:
+            return "killed"
+        return "exit"
+
 
 def _as_bytes(raw) -> bytes:
     return raw if isinstance(raw, bytes) else b""

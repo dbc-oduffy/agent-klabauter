@@ -184,6 +184,9 @@ _REMEDY_CARRIED_IN_THE_RECORD = {
     ("outside_footprint", "ops/dispatch_emit/halt_refire.py", "replan_halt_kind"),
     ("outside_footprint", "ops/dispatch_emit/halt_refire.py", "_replan_js"),
     ("test_verdict_empty", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
+    ("engine_path_fault", "ops/dispatch_emit/ask_compose.py", "_zero_run_halt_js"),
+    ("test-leg-indeterminate", "ops/review_mint/execute_review.py", "_test_leg_indeterminate_halt_js"),
+    ("export_missing_imports", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
     ("tests_not_run", "ops/workflow_fire/headless.py", "_landed_verify_indeterminate"),
     ("overlay_incomplete", "ops/dispatch_emit/ask_compose.py", "_test_instruction_js"),
     ("overlay_incomplete", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
@@ -215,6 +218,8 @@ _PAUSE_THE_ENGINE_RESUMES = {
     ("uncommitted_foreign_dependency", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
 }
 _SAME_WORD_UNRELATED_VALUE = {
+    ("cancelled", "ops/dispatch_emit/land_run.py", "_dispatch"),
+    ("refusal", "ops/engine_ask_submit.py", "_own_start_route"),
     ("cancelled", "ops/dispatch_emit/unlanded_ask.py", "_fresh_stop"),
     ("refusal", "ops/dispatch_emit/land_run.py", "_land_inner"),
     ("refusal", "ops/dispatch_emit/terminal_commit.py", "_terminal_commit_inner"),

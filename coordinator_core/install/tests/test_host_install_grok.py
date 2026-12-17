@@ -578,3 +578,80 @@ def test_digest_ignores_the_local_settings_file(tmp_path: Path) -> None:
     assert hig.tree_digest(src) == before
     (src / ".claude" / "settings.json").write_text("{}")
     assert hig.tree_digest(src) != before
+
+
+def test_the_installed_copy_drops_the_raw_claude_tree_and_a_leftover_is_a_fault(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    (src / "tests").mkdir()
+    (src / "tests" / "test_x.py").write_text("x")
+    (src / "hooks").mkdir()
+    (src / "hooks" / "hooks.json").write_text("{}")
+    (src / "hooks" / "keep.py").write_text("k")
+    r = _reconcile(tmp_path, fake, src)
+    assert (r.status, r.ok) == (hig.PLUGIN_REGISTERED, True)
+    (entry,) = fake._repos().values()
+    installed = Path(entry["path"])
+    assert not (installed / "tests").exists() and not (installed / "hooks" / "hooks.json").exists()
+    assert (installed / "hooks" / "keep.py").is_file()
+    assert _reconcile(tmp_path, fake, src, check=True).status == hig.PLUGIN_CURRENT
+    (installed / "tests").mkdir()
+    assert _reconcile(tmp_path, fake, src, check=True).status == hig.PLUGIN_WOULD_CHANGE
+
+
+def _backups(fake: FakeGrok) -> list[Path]:
+    return sorted(p for p in (fake.dir / hig.BACKUP_DIR).glob("*-*") if p.is_dir())
+
+
+def test_a_verified_reconcile_keeps_only_registry_and_config_in_the_backups(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _personal(fake)
+    (src / "blob.bin").write_bytes(b"x" * (2 * 1024 * 1024))
+    _reconcile(tmp_path, fake, src)
+    (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nv2\n")
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_REGISTERED
+    backups = _backups(fake)
+    assert backups
+    for b in backups:
+        assert not (b / "repos").exists()
+        assert {p.name for p in b.iterdir()} <= {"registry.json", "config.toml"}
+    assert hig._tree_bytes(fake.dir / hig.BACKUP_DIR) < hig.BACKUP_MAX_BYTES
+
+
+def test_prune_strips_repo_trees_from_old_backups_and_bounds_the_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / hig.BACKUP_DIR
+    for stamp in (1, 2, 3, 4):
+        (root / f"plug-{stamp}" / "repos" / "k").mkdir(parents=True)
+        (root / f"plug-{stamp}" / "repos" / "k" / "f").write_bytes(b"x" * 1000)
+        (root / f"plug-{stamp}" / "registry.json").write_bytes(b"r" * 100)
+    monkeypatch.setattr(hig, "BACKUP_MAX_BYTES", 250)
+    hig._prune(root, "plug")
+    left = sorted(p.name for p in root.iterdir())
+    assert left == ["plug-3", "plug-4"]
+    assert all(not (root / n / "repos").exists() for n in left)
+    monkeypatch.setattr(hig, "BACKUP_MAX_BYTES", 1)
+    hig._prune(root, "plug")
+    assert [p.name for p in root.iterdir()] == ["plug-4"]
+
+
+def test_a_failed_verify_still_restores_from_the_full_snapshot(tmp_path: Path) -> None:
+    fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    _personal(fake)
+    _reconcile(tmp_path, fake, src)
+    (src / "skills" / "demo" / "SKILL.md").write_text("---\nname: demo\n---\nv2\n")
+    before = {k: v for k, v in _tree(fake.dir).items() if not k.startswith(hig.BACKUP_DIR)}
+    fake.untrusted = True
+    r = _reconcile(tmp_path, fake, src)
+    assert r.status == hig.PLUGIN_FAILED and "restored from" in r.notes[-1]
+    assert {k: v for k, v in _tree(fake.dir).items() if not k.startswith(hig.BACKUP_DIR)} == before
+    assert any((b / "repos").is_dir() for b in _backups(fake))
+
+
+def test_trash_is_a_raw_tree_dir_and_never_reaches_the_skill_walk(tmp_path: Path) -> None:
+    assert ".trash" in hig.RAW_TREE_DIRS
+    (tmp_path / ".trash" / "old").mkdir(parents=True)
+    (tmp_path / ".trash" / "old" / "SKILL.md").write_text("x")
+    assert hig.raw_leftovers(tmp_path) == [".trash"]
+    empty = tmp_path / "e"
+    empty.mkdir()
+    assert hig.tree_digest(tmp_path) == hig.tree_digest(empty)

@@ -63,6 +63,7 @@ from coordinator_core.ops.dispatch_emit.landing_targeted_tests import (  # noqa:
     REVIEW_REVERIFY_INDETERMINATE,
     TARGETED_TESTS_FAILED,
     TARGETED_TESTS_PARAM,
+    TEST_LEG_FILE,
     UNKNOWN_ONLY,
     UNRUN_OWED,
     ZERO_FAIL_CHECK,
@@ -778,6 +779,15 @@ def invariant_findings(
         return config
     fresh = fresh_targeted_verdict(worktree_root, run_id) if run_id else None
     ran = set(fresh.get("tests") or []) if fresh and fresh.get("status") == "pass" else set()
+    if run_id:
+        pending = [n for n in owed if n not in ran and n.split("::")[0] not in ran]
+        if pending:
+            from coordinator_core.ops.dispatch_emit import landing_verdict_reuse
+
+            try:
+                ran.update(landing_verdict_reuse.reused_nodes(worktree_root, run_id, pending, landed_paths)[0])
+            except Exception:
+                pass
     foreign: set[str] = set()
     if fresh and fresh.get("status") == "fail" and isinstance(fresh.get("baseline"), Mapping):
         from coordinator_core.completion_receipts.verdict import evidenced_clear_ids
@@ -1035,8 +1045,11 @@ def _landing_test_gate_body(
         findings, check = failed_targeted_tests(verdict, retest_remedy(params, files), measured=False, nodes=nodes)
         if any(f.reason == REVIEW_REVERIFY_INDETERMINATE for f in findings):
             return findings, check
-        if check == ZERO_FAIL_CHECK and not nodes and is_forced_rc_floor(verdict) and _test_leg_green(worktree_root, run_id):
-            # invariant: a recorded green test-leg outranks the forced-rc synthetic failure count; a verdict naming a node, or an absent/red leg, never reaches here.
+        if check == ZERO_FAIL_CHECK and not nodes and is_forced_rc_floor(verdict) and (
+            _test_leg_green(worktree_root, run_id)
+            or not _test_leg_red(worktree_root, run_id)
+        ):
+            # invariant: a forced-rc floor (count None, 0 or 1) naming no node is no failure unless a red test-leg record exists; a verdict naming a node, a baseline or a count above 1 never reaches here.
             cleared = GateFindings()
             cleared.forced_exit_cause = forced_exit_cause_read(verdict)
             return cleared, "pass-on-retest"
@@ -1212,7 +1225,7 @@ def _ran_zero_finding(params: Mapping, renamed: str = "", cause_note: str = "") 
                    f"is proven{renamed}{cause_note}; re-run: {retest_remedy(params)}")
 
 
-TEST_LEG_RECORD = "test-leg.json"
+TEST_LEG_RECORD = TEST_LEG_FILE
 
 
 def test_leg_record(worktree_root: Path, run_id: Optional[str]) -> Optional[dict]:
@@ -1240,6 +1253,14 @@ def _test_leg_green(worktree_root: Path, run_id: Optional[str]) -> bool:
     return isinstance(ran, int) and not isinstance(ran, bool) and ran > 0 and not record.get("failing")
 
 
+def _test_leg_red(worktree_root: Path, run_id: Optional[str]) -> bool:
+    """True when the run's ``test-leg.json`` exists and reads a status other than pass/pass-with-skips or names a failing node; False when absent."""
+    record = test_leg_record(worktree_root, run_id)
+    if record is None:
+        return False
+    return record.get("status_after", record.get("status")) not in ("pass", "pass-with-skips") or bool(record.get("failing"))
+
+
 def _zero_test_leg_record(worktree_root: Path, run_id: Optional[str]) -> Optional[dict]:
     """The run's ``test-leg.json`` when it observed no completed test: its ``tests_run`` is the integer 0 or is
     absent/null (a non-pytest leg whose counts were never read); None when the file is absent, unreadable, not an
@@ -1248,7 +1269,14 @@ def _zero_test_leg_record(worktree_root: Path, run_id: Optional[str]) -> Optiona
     if record is None:
         return None
     ran = record.get("tests_run")
-    return record if _ran_zero_int(ran) or ran is None else None
+    if not (_ran_zero_int(ran) or ran is None):
+        return None
+    from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    if run_id and ltt.leg_predates_measured_rev(record, measured_rev_record_path(worktree_root, run_id)):
+        return None
+    return record
 
 
 def with_leg_record(worktree_root: Path, params: Mapping, run_id: Optional[str]) -> Mapping:

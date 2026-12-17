@@ -36,7 +36,11 @@ def _hide_child_consoles() -> None:
     Invariant: a spawner that owns a console adds neither CREATE_NO_WINDOW nor SW_HIDE. Its
     child inherits that console and opens no window anyway, and CREATE_NO_WINDOW there moves
     the child onto a hidden console of its own: an interactive TUI (agy, grok) launched by a
-    coordinator python draws to nothing. Only the feedback cursor is suppressed."""
+    coordinator python draws to nothing. Only the feedback cursor is suppressed.
+
+    Leaf git: a windowless spawner's allowlisted plumbing call (`_is_leaf_git_spawn`) gets
+    DETACHED_PROCESS instead, because CREATE_NO_WINDOW still allocates a conhost per child. It
+    replaces a caller-supplied CREATE_NO_WINDOW too, and needs stdout and stderr captured."""
     import sys
 
     if sys.platform != "win32":
@@ -53,7 +57,10 @@ def _hide_child_consoles() -> None:
         if not flags & own_console:
             windowless = not _spawner_has_console()
             if windowless:
-                kwargs["creationflags"] = flags | subprocess.CREATE_NO_WINDOW
+                if _is_leaf_git_spawn(args, kwargs):
+                    kwargs["creationflags"] = (flags & ~subprocess.CREATE_NO_WINDOW) | subprocess.DETACHED_PROCESS
+                else:
+                    kwargs["creationflags"] = flags | subprocess.CREATE_NO_WINDOW
             if kwargs.get("startupinfo") is None:
                 info = subprocess.STARTUPINFO()
                 info.dwFlags |= 0x80  # STARTF_FORCEOFFFEEDBACK
@@ -65,6 +72,52 @@ def _hide_child_consoles() -> None:
 
     init._hides_consoles = True  # type: ignore[attr-defined]
     subprocess.Popen.__init__ = init  # type: ignore[method-assign]
+
+
+_LEAF_GIT_VERBS = frozenset(
+    {"rev-parse", "cat-file", "ls-files", "for-each-ref", "show-ref", "config", "merge-base",
+     "hash-object", "ls-tree", "rev-list"}
+)
+_LEAF_GIT_SAFE_OPTIONS = frozenset({"--no-pager", "--no-optional-locks", "--literal-pathspecs"})
+_LEAF_GIT_COMMAND_KEY_PARTS = ("fsmonitor", "textconv", "external", "pager", "editor", "command", "helper",
+                               "hookspath", "askpass", "alias.", "program", "exec", "driver", "filter")
+
+
+def _is_leaf_git_spawn(args, kwargs) -> bool:
+    """True when this Popen is a leaf git plumbing call that starts no console child, captures
+    stdout and stderr, and so needs no conhost at all (DETACHED_PROCESS). Anything uncertain is
+    False and keeps CREATE_NO_WINDOW: a DETACHED parent's console child opens a fresh visible one,
+    and an inherited std handle would have no console to write to."""
+    try:
+        argv = kwargs.get("args", args[0] if args else None)
+        if kwargs.get("shell") or not isinstance(argv, (list, tuple)) or not argv:
+            return False
+        if kwargs.get("stdout") is None or kwargs.get("stderr") is None:
+            return False
+        parts = [_os.fspath(a) for a in argv]
+        if _os.path.basename(parts[0]).lower() not in ("git", "git.exe"):
+            return False
+        i = 1
+        while i < len(parts):
+            tok = parts[i]
+            if tok == "-C":
+                i += 2
+            elif tok == "-c":
+                key = parts[i + 1].split("=", 1)[0].lower() if i + 1 < len(parts) else "?"
+                if any(p in key for p in _LEAF_GIT_COMMAND_KEY_PARTS):
+                    return False
+                i += 2
+            elif tok in _LEAF_GIT_SAFE_OPTIONS or tok.startswith(("--git-dir=", "--work-tree=")):
+                i += 1
+            else:
+                break
+        if i >= len(parts) or parts[i] not in _LEAF_GIT_VERBS:
+            return False
+        if parts[i] == "config":
+            return any(t.startswith("--get") for t in parts[i + 1:])
+        return True
+    except Exception:  # noqa: BLE001 - classification must never break a spawn
+        return False
 
 
 _get_console_window = None

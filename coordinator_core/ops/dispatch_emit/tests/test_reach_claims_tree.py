@@ -556,18 +556,42 @@ def test_a_judge_inside_its_share_is_untouched_by_the_outer_step(tmp_path, monke
     assert not reply.get(REACH_OWED)
 
 
-def test_the_judge_share_leaves_the_reverify_cap_and_is_zero_with_no_room(monkeypatch):
-    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import REVERIFY_STEP_SECS
-
+def test_the_judge_share_keeps_a_floor_after_the_pre_judge_legs_and_is_zero_with_no_room(monkeypatch):
     clock = _Clock()
     monkeypatch.setattr(land_deadline, "_now", clock)
+    assert rct.GREP_STEP in land_deadline.OWED_STEPS
     with land_deadline.scope(10.0):
         assert rct._judge_share_secs() == rct.JUDGE_SHARE_SECS
-        assert rct.JUDGE_SHARE_SECS + REVERIFY_STEP_SECS <= land_deadline.LAND_BUDGET_SECS
-        clock.t += 10.0 - REVERIFY_STEP_SECS - 0.5
+        assert rct.JUDGE_SHARE_SECS + land_deadline.REVERIFY_RESERVE_SECS <= (
+            land_deadline.LAND_BUDGET_SECS + land_deadline.RESERVE_SECS
+        )
+        clock.t += 2.0
+        assert rct._judge_share_secs() >= 1.0
+        clock.t += 10.0 + 3.0 - 2.0 - land_deadline.REVERIFY_RESERVE_SECS - 0.5
         assert rct._judge_share_secs() == pytest.approx(0.5)
         clock.t += 1.0
         assert rct._judge_share_secs() == 0.0
+
+
+def test_a_judge_that_runs_past_its_bound_between_polls_is_recorded_owed(tmp_path, monkeypatch):
+    repo = _landing_repo(tmp_path)
+    clock = _Clock()
+    monkeypatch.setattr(land_deadline, "_now", clock)
+    real = rct._judge_tree
+
+    def slow(*a, **k):
+        out = real(*a, **k)
+        clock.t += 3.0
+        return out
+
+    monkeypatch.setattr(rct, "_judge_tree", slow)
+    with land_deadline.scope(10.0):
+        clock.t += 2.0
+        refusal, reply = reach_gate(
+            repo, "`src_fn` reaches `dst_fn`", landing_paths=["pkg/a.py", "pkg/b.py"]
+        )
+        assert refusal is None
+        assert reply[REACH_OWED] == [rct.GREP_STEP]
 
 
 def test_an_unscoped_judge_opens_no_outer_step(tmp_path, monkeypatch):
@@ -623,3 +647,39 @@ def test_advisory_and_judged_claims_each_keep_their_verdict_in_claim_order(tmp_p
     )
     vs = judge_reach_claims(repo, claims)
     assert [(v.claim.anchor, v.verdict) for v in vs] == [("a1", "advisory"), ("a2", "reachable")]
+
+
+_PROD_TABLE = [
+    ("pkg/mod.py", True),
+    ("pkg/contest.py", True),
+    ("pkg/tests/a.py", False),
+    ("pkg/test_a.py", False),
+    ("pkg/a_test.py", False),
+    ("web/a.test.ts", False),
+    ("web/a.spec.js", False),
+    ("web/__tests__/a.ts", False),
+    ("web/node_modules/x/a.js", False),
+    ("pkg/fixtures/a.py", False),
+    ("pkg/fixture/a.py", False),
+    ("pkg/latest.py", True),
+    ("pkg/readme.md", False),
+    ("src/lib.rs", True),
+]
+
+
+@pytest.mark.parametrize("path,expected", _PROD_TABLE)
+def test_prod_hint_fast_path_agrees_with_the_test_regex(path, expected):
+    assert rct._prod(path) is expected
+    assert rct._prod(path) == (path.endswith(rct._CODE_EXT) and not rct._TEST_RE.search(path))
+
+
+def test_the_index_read_keeps_only_code_extensions_and_membership_is_unchanged(tmp_path):
+    repo = _repo(
+        tmp_path,
+        {"pkg/a.py": "x = 1\n", "pkg/b.py": "y = 2\n", "pkg/notes.md": "n\n", "pkg/tests/t.py": "z = 3\n"},
+        commit=True,
+    )
+    files = rct._TreeFiles(repo, set(), set(), set(), None)
+    assert files.indexed() == frozenset({"pkg/a.py", "pkg/b.py", "pkg/tests/t.py"})
+    assert "pkg/a.py" in files and "pkg/notes.md" not in files and "pkg/tests/t.py" not in files
+    assert files.all() == {"pkg/a.py", "pkg/b.py"}

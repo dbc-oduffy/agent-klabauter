@@ -127,32 +127,72 @@ def _sent_before_validation(record: dict, target: str) -> bool:
     return isinstance(entry, dict) and entry.get("state") == notice_ledger.DELIVERED
 
 
-def _headless_owner_live(record: dict) -> bool:
-    """Defer to an active writer; an explicit release transfers notification ownership."""
-    from coordinator_core.ops.workflow_fire import fire
+def _owner_gone_witnessed(pid: int) -> str:
+    """Verdict once the kernel positively reports pid gone: ``live`` on a live descendant, ``doubt`` when the process table is unreadable, else ``dead``."""
+    from coordinator_core.warm import owner_liveness
 
-    if record.get("notify_owner_released") is True:
-        return False
-    pid = record.get("notify_owner_pid", record.get("pid"))
-    birth = record.get("notify_owner_birth", record.get("pid_birth"))
-    if type(pid) is not int or pid <= 0:
-        return False
-    if sys.platform == "win32" and birth is not None and fire._driver_live({"pid": pid, "pid_birth": birth}):
-        return True
+    descendant = owner_liveness._live_descendant(pid)
+    if descendant:
+        return "live"
+    return "doubt" if descendant is None else "dead"
+
+
+def _headless_owner_verdict(record: dict) -> str:
+    """``live`` | ``dead`` | ``doubt`` for a headless record's notification owner.
+
+    ``dead`` only on a positive witness: released or no pid, a gone or zombie process, a readable birth that
+    mismatches, or (win32) the kernel's invalid-pid / exit-code with no live descendant. An unreadable
+    birth, psutil AccessDenied, or a win32 access-denied-unlisted read is ``doubt`` (a restricted caller
+    produces all three); a fresh heartbeat on the record's log upgrades ``doubt`` to ``live``.
+    An unrecorded birth reads dead unless ``pid_birth_denied``; a malformed one reads dead.
+    """
+    import time
 
     import psutil
 
+    from coordinator_core.ask_spool import record as pid_record
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.warm import owner_liveness
+
+    if record.get("notify_owner_released") is True:
+        return "dead"
+    pid = record.get("notify_owner_pid", record.get("pid"))
+    birth = record.get("notify_owner_birth", record.get("pid_birth"))
+    if type(pid) is not int or pid <= 0:
+        return "dead"
+    win32 = sys.platform == "win32"
+    kernel_gone = False
+    if win32:
+        state, reason = pid_record.win_pid_evidence(pid)
+        kernel_gone = state is False and reason in ("invalid-pid", "exit-code")
+    outcome = "doubt"
     try:
         owner = psutil.Process(pid)
         if not owner.is_running() or owner.status() == psutil.STATUS_ZOMBIE:
-            return False
+            return "dead"
         if birth is None:
-            return record.get("pid_birth_denied") is True
-        return fire._birth_matches(pid, birth)
+            return "doubt" if record.get("pid_birth_denied") is True else "dead"
+        if type(birth) not in (int, float):
+            return "dead"
+        if fire._pid_birth(pid) is not None:
+            return "live" if fire._birth_matches(pid, birth) else "dead"
+        if kernel_gone:
+            outcome = _owner_gone_witnessed(pid)
     except psutil.NoSuchProcess:
-        return False
+        if not win32:
+            return "dead"
+        if kernel_gone:
+            outcome = _owner_gone_witnessed(pid)
     except psutil.AccessDenied:
-        return True
+        pass
+    if outcome == "doubt" and owner_liveness._fresh_heartbeat((record.get("log_path"),), time.time()) is not None:
+        return "live"
+    return outcome
+
+
+def _headless_owner_live(record: dict) -> bool:
+    """Defer to an active writer: True unless the owner is proven dead; an explicit release transfers notification ownership."""
+    return _headless_owner_verdict(record) != "dead"
 
 
 DEAD_OWNER_BASIS = "headless owner exited before terminal checkpoint"
@@ -164,6 +204,48 @@ def _dead_owner_exit(record: dict) -> bool:
     """True for a headless record settled as an owner that died before its terminal checkpoint."""
     return (record.get("executor") == "headless" and record.get("state") == "exited"
             and record.get("outcome_basis") == DEAD_OWNER_BASIS)
+
+
+_DEAD_OWNER_FIELDS = ("exit_code", "outcome", "outcome_basis", "stderr_tail", "owner_death_cause", "exit_code_unrecoverable",
+                      "owner_death_settled_at")
+_OWNER_UNKNOWN_FIELDS = ("owner_state", "owner_unknown_at", "owner_unknown_reason")
+_PROGRESS_SLACK_S = 2.0
+OWNER_UNKNOWN_REASON = ("the owner read dead but the fire's journal or log advanced after that read, and no positive death "
+                        "witness holds; watching, no refire is offered until the two agree")
+
+
+def _retract_dead_owner(record: dict) -> dict:
+    """The record restored to running with the dead-owner settle's terminal fields dropped; halts and notices already sent stay."""
+    restored = {k: v for k, v in record.items() if k not in _DEAD_OWNER_FIELDS + _OWNER_UNKNOWN_FIELDS}
+    return {**restored, "state": "running", "owner_death_retracted_at": datetime.now(timezone.utc).isoformat()}
+
+
+def _progress_after_settle(path: Path, record: dict) -> bool:
+    """True when the journal or log was written after the stored dead-owner settle (the settle's stamp, else the record file's mtime)."""
+    settled = record.get("owner_death_settled_at")
+    if type(settled) not in (int, float):
+        try:
+            settled = path.stat().st_mtime
+        except OSError:
+            return False
+    for key in ("journal_path", "log_path"):
+        target = record.get(key)
+        if not isinstance(target, str) or not target:
+            continue
+        try:
+            if Path(target).stat().st_mtime > settled + _PROGRESS_SLACK_S:
+                return True
+        except OSError:
+            continue
+    return False
+
+
+def _owner_unknown(record: dict) -> dict:
+    """A stored dead-owner settle reopened as running with ``owner_state`` unknown; a running record dedupes a duplicate start and offers no refire."""
+    reopened = _retract_dead_owner(record)
+    reopened.pop("owner_death_retracted_at", None)
+    return {**reopened, "owner_state": "unknown", "owner_unknown_at": datetime.now(timezone.utc).isoformat(),
+            "owner_unknown_reason": OWNER_UNKNOWN_REASON}
 
 
 def _dead_owner_exit_code(record: dict) -> int | None:
@@ -232,10 +314,29 @@ def _iso_utc(epoch: float) -> str:
     return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def owner_death_cause(record: dict) -> dict:
-    """What a dead headless owner's halt names: `{text, pid, last_event_at?, warm_restart_at?}`.
+def _receipt_artifacts(record: dict) -> Path | None:
+    receipt = record.get("driver_receipt_path")
+    return Path(receipt).parent if isinstance(receipt, str) and receipt else None
 
-    `warm_restart_at` is set only when the warm breadcrumb's server start postdates the fire's last journal event."""
+
+def _read_json_dict(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _epoch(value: Any) -> float | None:
+    return float(value) if type(value) in (int, float) else None
+
+
+def owner_death_cause(record: dict) -> dict:
+    """What a dead headless owner's halt names: `{text, pid, last_event_at?, warm_restart_at?, exit_reason?}`.
+
+    `warm_restart_at` is set only when the restart is causally linked: the owner's `warm_route.json` still reads
+    `route: in-flight` with an op started before the current warm server's start, or the receipt's exit_reason
+    is a signal at or after that start. Otherwise the receipt's exit_reason, when recorded, is named instead."""
     pid = record.get("pid")
     parts = [f"owner pid {pid} gone"]
     cause: dict = {"pid": pid}
@@ -243,10 +344,23 @@ def owner_death_cause(record: dict) -> dict:
     if last is not None:
         cause["last_event_at"] = _iso_utc(last)
         parts.append(f"last journal event {_with_age(cause['last_event_at'])}")
-        started = _warm_start_epoch()
-        if started is not None and started > last:
-            cause["warm_restart_at"] = _iso_utc(started)
-            parts.append(f"warm server restarted at {_with_age(cause['warm_restart_at'])}")
+    artifacts = _receipt_artifacts(record)
+    route = _read_json_dict(artifacts / "warm_route.json") if artifacts else {}
+    receipt = _read_json_dict(artifacts / "process.json") if artifacts else {}
+    reason = receipt.get("exit_reason") if isinstance(receipt.get("exit_reason"), dict) else None
+    started = _warm_start_epoch()
+    op_started = _epoch(route.get("started_at"))
+    reason_at = _epoch(reason.get("at")) if reason else None
+    in_flight_on_retired = (route.get("route") == "in-flight" and op_started is not None
+                            and started is not None and op_started < started)
+    signalled_after_retire = (reason is not None and reason.get("kind") == "signal"
+                              and reason_at is not None and started is not None and reason_at >= started)
+    if in_flight_on_retired or signalled_after_retire:
+        cause["warm_restart_at"] = _iso_utc(started)
+        parts.append(f"warm server restarted at {_with_age(cause['warm_restart_at'])}")
+    elif reason is not None:
+        cause["exit_reason"] = reason
+        parts.append(f"exit reason {reason.get('kind')}: {str(reason.get('detail', '')).strip()[:200]}")
     cause["text"] = ", ".join(parts)
     return cause
 
@@ -260,8 +374,11 @@ def _refresh_headless(record: dict) -> dict:
         from coordinator_core.ops.workflow_fire import fire
         if time.time() - record.get("reserved_at", 0) <= fire._PENDING_RECLAIM_TIMEOUT_S:
             return record
+    import time
+
     code = _dead_owner_exit_code(record)
-    return {**record, "state": "exited", "exit_code": code, "outcome": "failed", "outcome_basis": DEAD_OWNER_BASIS,
+    record = {k: v for k, v in record.items() if k not in _OWNER_UNKNOWN_FIELDS}
+    return {**record, "state": "exited", "exit_code": code, "owner_death_settled_at": time.time(), "outcome": "failed", "outcome_basis": DEAD_OWNER_BASIS,
             "stderr_tail": _dead_owner_stderr_tail(record), "owner_death_cause": owner_death_cause(record),
             **({} if code is not None else {"exit_code_unrecoverable": _NO_EXIT_CODE_REASON})}
 
@@ -321,7 +438,7 @@ def _halt_commit_owed(record: dict, now: float | None = None) -> bool:
 
 
 def _halt_owed(record: dict) -> bool:
-    """True when a non-headless fire that ended without landing still owes its run a halt marker or a halt commit."""
+    """True when a fire that ended without landing (a headless one only as a dead owner) still owes its run a halt marker or a halt commit."""
     from coordinator_core.ops.dispatch_emit import failed_fire_halt
 
     if record.get("state") != "exited" or (record.get("executor") == "headless" and not _dead_owner_exit(record)):
@@ -536,7 +653,15 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
     def update(current: dict) -> dict:
         nonlocal terminal_checkpoint
         if current.get("executor") == "headless":
-            if _headless_owner_live(current):
+            verdict = _headless_owner_verdict(current)
+            if _dead_owner_exit(current):
+                if verdict == "live":
+                    return persist(_retract_dead_owner(current))
+                if verdict == "doubt" and _progress_after_settle(path, current):
+                    return persist(_owner_unknown(current))
+            if verdict == "live" and current.get("owner_state") == "unknown":
+                current = persist({k: v for k, v in current.items() if k not in _OWNER_UNKNOWN_FIELDS})
+            if verdict != "dead":
                 if observe_live and current.get("state") == "running":
                     return stamp_live(current)
                 return current
@@ -570,7 +695,7 @@ def refresh_record(path: Path, record: dict, *, notify: bool = True, observe_liv
 
     if observe_live and record.get("executor") == "headless" and record.get("state") == "running":
         record = fire._read_record(path) or record
-        if record.get("state") == "running" and _headless_owner_live(record):
+        if record.get("state") == "running" and record.get("owner_state") != "unknown" and _headless_owner_live(record):
             return stamp_live(record)
 
     # Settled unaddressed history needs no write or lock on a registry sweep.

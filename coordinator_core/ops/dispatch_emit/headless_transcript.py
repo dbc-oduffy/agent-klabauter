@@ -35,7 +35,7 @@ _CODEX_TOOL_ITEMS = frozenset({
     "command_execution", "file_change", "mcp_tool_call", "dynamic_tool_call", "web_search",
     "collab_tool_call", "image_view", "image_generation",
 })
-_CODEX_OTHER_ITEMS = frozenset({"agent_message", "reasoning", "todo_list", "error"})
+_CODEX_OTHER_ITEMS = frozenset({"agent_message", "reasoning", "todo_list", "error", "tool_call"})
 _STRUCTURAL_TOOLS = frozenset({
     "project_code_outline", "project_symbol", "project_referencers", "project_trace",
 })
@@ -365,8 +365,10 @@ def _usage(attempts: dict, rag: dict, evidence: list[dict], grep_calls: int, fin
 
 
 def _codex(events) -> dict:
+    """Usage for one Codex transcript; item types outside the known sets are counted in `skipped_item_types`, never counted as tool calls."""
     starts, terminals, attempts, rag = {}, {}, {}, {}
     evidence = []
+    skipped: Counter = Counter()
     last_type = final_text = None
     turn_started = False
     for event in events:
@@ -381,14 +383,17 @@ def _codex(events) -> dict:
         if not isinstance(item, dict):
             raise _Unreadable("malformed Codex item")
         kind, key = _text(item.get("type")), _text(item.get("id"))
+        if not kind:
+            raise _Unreadable("malformed Codex item")
+        if kind not in _CODEX_OTHER_ITEMS and kind not in _CODEX_TOOL_ITEMS:
+            skipped[kind] += 1
+            continue
         if not key:
             raise _Unreadable("Codex item is missing its ID")
         if kind == "agent_message" and last_type == "item.completed":
             final_text = _text(item.get("text")) or final_text
         if kind in _CODEX_OTHER_ITEMS:
             continue
-        if kind not in _CODEX_TOOL_ITEMS:
-            raise _Unreadable("unsupported Codex item type")
         if attempts.setdefault(key, kind) != kind:
             raise _Unreadable("conflicting Codex tool item types")
         if last_type == "item.started":
@@ -426,7 +431,10 @@ def _codex(events) -> dict:
         _is_grep_call("Bash", _text(item.get("command"))) for item in terminals.values()
         if item.get("type") == "command_execution"
     )
-    return _usage(attempts, rag, evidence, grep_calls, final_text)
+    usage = _usage(attempts, rag, evidence, grep_calls, final_text)
+    if skipped:
+        usage["skipped_item_types"] = dict(skipped)
+    return usage
 
 
 _ROLLOUT_BYTES = 64 * 1024**2

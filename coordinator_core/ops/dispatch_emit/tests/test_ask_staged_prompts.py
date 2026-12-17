@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.locked_write import LockTimeout
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_staged_prompts, cli, prompt_fragments
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import MIN_STAGE_BYTES, stage, stage_literal_runs
@@ -53,9 +54,11 @@ def test_stage_refuses_a_name_recorded_with_other_text_and_accepts_the_same_text
 
 def test_a_large_run_is_staged_and_a_small_one_stays() -> None:
     sink: dict[str, str] = {}
-    js = f"({_js_string_literal(_BIG)} + dyn + 'small') + {_js_string_literal(_BIG + 'tail')}"
+    big = _BIG + "\n"
+    head_big = _js_string_literal("head\n" + big)
+    js = f"({_js_string_literal(big)} + dyn + 'small') + {head_big}"
     out = stage_literal_runs(js, "p", _stager(sink))
-    assert sink == {"p": _BIG, "p-2": _BIG + "tail"}
+    assert sink == {"p": big, "p-2": big}
     assert "dyn + 'small'" in out and _BIG[:30] not in out
 
 
@@ -75,12 +78,71 @@ def test_staging_keeps_separator_between_dynamic_path_and_read_instruction(templ
     body = separator + _BIG
     source = "`${path}" + body + "`" if template else "path + " + _js_string_literal(body)
     result = stage_literal_runs(source, "row", _stager(sink))
+    if separator == " ":
+        assert result == source and sink == {}
+        return
     pointer = stage("row", _BIG, {}, record_dir="rec")
     if template:
         assert result == "`${path}" + separator + "${" + pointer + "}`"
     else:
         assert result == "path + " + _js_string_literal(separator) + " + " + pointer
     assert sink == {"row": _BIG}
+
+
+_LINE = "A large static sentence the agent must follow.\n"
+
+
+def _inline_before_pointer(out: str) -> str:
+    return out[: out.index("Read rec/prompts/")]
+
+
+def test_own_line_concat_prefix_command_stays_inline_whole() -> None:
+    sink: dict[str, str] = {}
+    text = "run this: cmd --x\n" + _LINE * 20
+    out = stage_literal_runs("cmd + " + _js_string_literal(text), "row", _stager(sink))
+    assert sink == {"row": _LINE * 20}
+    assert "run this: cmd --x\\n" in _inline_before_pointer(out)
+    assert _inline_before_pointer(out).endswith("\\n' + '")
+
+
+def test_own_line_concat_without_a_line_break_stays_inline() -> None:
+    sink: dict[str, str] = {}
+    js = "cmd + " + _js_string_literal("run this: cmd --x " + _BIG)
+    assert stage_literal_runs(js, "row", _stager(sink)) == js
+    assert sink == {}
+
+
+def test_own_line_template_prefix_command_stays_inline_whole() -> None:
+    sink: dict[str, str] = {}
+    source = "`${path} run this: cmd --x\n" + _LINE * 20 + "`"
+    out = stage_literal_runs(source, "row", _stager(sink))
+    assert sink == {"row": _LINE * 20}
+    assert out.startswith("`${path} run this: cmd --x\n${")
+
+
+def test_own_line_dynamic_operand_json_line_stays_inline_whole() -> None:
+    sink: dict[str, str] = {}
+    text = '","verdict":"x"}\n' + _LINE * 20
+    source = "'{\"reviewer\":\"' + agent + " + _js_string_literal(text)
+    out = stage_literal_runs(source, "row", _stager(sink))
+    assert sink == {"row": _LINE * 20}
+    assert '","verdict":"x"}' in out.split("Read rec/prompts/")[0]
+
+
+def test_own_line_prefix_ending_in_newline_gains_no_extra_newline() -> None:
+    sink: dict[str, str] = {}
+    text = "intro line\n" + _LINE * 20
+    out = stage_literal_runs("dyn + " + _js_string_literal(text), "row", _stager(sink))
+    assert sink == {"row": _LINE * 20}
+    assert "intro line\\n" in _inline_before_pointer(out)
+    assert "\\n\\n" not in _inline_before_pointer(out)
+
+
+def test_own_line_staged_body_ends_on_a_line_boundary() -> None:
+    sink: dict[str, str] = {}
+    text = _LINE * 20 + "partial sentence then"
+    stage_literal_runs("dyn + " + _js_string_literal("\n" + text) + " + dyn", "row", _stager(sink))
+    assert sink == {"row": _LINE * 20}
 
 
 def test_double_quoted_literals_and_runs_below_the_floor_are_never_staged() -> None:
@@ -109,13 +171,20 @@ def named_floor():
         ask_compose._STAGE_FLOOR.reset(token)
 
 
-def test_a_composed_bare_ask_names_every_staged_pointer(named_floor) -> None:
+def test_a_composed_bare_ask_names_every_staged_pointer(named_floor, one_minify_regime) -> None:
     sink: dict[str, str] = {}
     script = _compose(staged_out=sink)
     for name in _STAGED_NAMES:
         assert name in sink, name
         assert f"{RECORD_DIR_ROOT}/{_RUN}/prompts/{name}.md in full" in script, name
     assert len(_compose().encode()) > len(script.encode())
+
+
+def test_own_line_literal_tail_before_an_operand_without_a_newline_stays_inline() -> None:
+    sink: dict[str, str] = {}
+    text = "\n" + _LINE * 20 + "partial sentence then"
+    stage_literal_runs("dyn + " + _js_string_literal(text) + " + dyn", "row", _stager(sink))
+    assert sink == {"row": _LINE * 20}
 
 
 def test_the_pointer_and_the_ask_text_path_are_anchored_to_the_repo_root(named_floor) -> None:
@@ -125,7 +194,15 @@ def test_the_pointer_and_the_ask_text_path_are_anchored_to_the_repo_root(named_f
     assert f"Read {RECORD_DIR_ROOT}/{_RUN}/prompts/" not in script
 
 
-def test_the_default_compose_stages_through_one_compact_reader_at_the_default_floor() -> None:
+@pytest.fixture
+def one_minify_regime(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The staged and the inline compose both stay readable and uncapped, so a size or text comparison sees one shape."""
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 1 << 40)
+    monkeypatch.setattr(ask_compose._emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 1 << 40)
+    monkeypatch.setattr(ask_compose._compose_size, "ASK_SCRIPT_CEILING_BYTES", 1 << 40)
+
+
+def test_the_default_compose_stages_through_one_compact_reader_at_the_default_floor(one_minify_regime) -> None:
     assert ask_compose._DEFAULT_STAGE_FLOOR < MIN_STAGE_BYTES
     assert ask_compose._STAGE_FLOOR.get() == ask_compose._DEFAULT_STAGE_FLOOR
     sink: dict[str, str] = {}
@@ -189,10 +266,10 @@ def _unshare_precedence(script: str) -> str:
     return re.sub(rf"' \+ {fn}(?![A-Za-z0-9_])", lambda _m: tail + "'", body)
 
 
-def test_pointer_replaced_text_equals_the_inline_script(monkeypatch: pytest.MonkeyPatch, compact_floor) -> None:
+def test_pointer_replaced_text_equals_the_inline_script(monkeypatch: pytest.MonkeyPatch, compact_floor, one_minify_regime) -> None:
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
     # Binding rewrites staged text by design; this test pins only that staging moves text verbatim.
-    monkeypatch.setattr(ask_staged_prompts, "bind_engine_commands", lambda text: text)
+    monkeypatch.setattr(ask_staged_prompts, "bind_engine_commands", lambda text, **_: text)
     sink: dict[str, str] = {}
     staged = _compose(staged_out=sink)
     inline = _compose()
@@ -278,7 +355,7 @@ def test_a_static_template_literal_is_staged_and_spliced_back_as_a_pointer() -> 
 def test_a_template_splits_at_its_substitutions_and_each_large_static_run_is_staged() -> None:
     small = "tiny "
     sink: dict[str, str] = {}
-    js = "x = `" + _BIG + "${dyn}" + small + "${other}" + _BIG + "B`"
+    js = "x = `" + _BIG + "${dyn}" + small + "${other}\n" + _BIG + "B`"
     out = stage_literal_runs(js, "p", _stager(sink))
     assert sink == {"p": _BIG, "p-2": _BIG + "B"}
     assert "${dyn}" + small + "${other}" in out and _BIG[:30] not in out
@@ -295,7 +372,7 @@ def test_template_escapes_are_decoded_and_the_staged_text_is_the_runtime_text() 
 def test_a_substitution_holding_quotes_or_a_nested_template_does_not_end_the_run() -> None:
     sink: dict[str, str] = {}
     expr = "${f('}`' + `n${g({a: 1})}` + \"{\")}"
-    js = "`" + _BIG + expr + _BIG + "`"
+    js = "`" + _BIG + expr + "\n" + _BIG + "`"
     out = stage_literal_runs(js, "p", _stager(sink))
     assert sink == {"p": _BIG, "p-2": _BIG}
     assert expr in out
@@ -353,29 +430,30 @@ def test_the_default_floor_stages_every_static_body_of_200_bytes_or_more() -> No
 
 
 def test_a_long_line_ending_in_an_open_code_span_is_cut_at_a_sentence_not_the_line() -> None:
-    head = "First sentence of the long line stays staged. " * 8
+    head = "First sentence of the long line stays inline. " * 8
     line = head + "Then run `"
-    text = "intro\n" + line
+    text = _LINE * 20 + line
     sink: dict[str, str] = {}
     out = stage_literal_runs(_js_string_literal(text) + " + cmd + '`.'", "p", _stager(sink))
-    assert sink["p"] == "intro\n" + head
-    assert out.endswith(_js_string_literal("Then run `") + " + cmd + '`.'")
+    assert sink["p"] == _LINE * 20
+    assert out.endswith(_js_string_literal(line) + " + cmd + '`.'")
 
 
 def test_a_long_line_opening_on_a_closing_code_span_is_cut_after_its_sentence() -> None:
-    rest = "Later sentences stay staged and follow the dynamic operand. " * 8
-    text = "tail` closes the span. " + rest
+    rest = "Later sentences of the operand's line stay inline. " * 8
+    first = "tail` closes the span. " + rest + "\n"
+    text = first + _LINE * 20
     sink: dict[str, str] = {}
     out = stage_literal_runs("cmd + " + _js_string_literal(text), "p", _stager(sink))
-    assert sink["p"] == rest
-    assert out.startswith("cmd + " + _js_string_literal("tail` closes the span. "))
+    assert sink["p"] == _LINE * 20
+    assert out.startswith("cmd + " + _js_string_literal(first))
 
 
 @pytest.mark.parametrize("source", ["pm", "relayed"])
 def test_the_scout_prompt_names_the_ask_file_the_emit_wrote_for_its_source(source: str, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", False)
     script = _compose(staged_out={}, ask_source=source)
-    sentence = script[script.index("recorded ask files"):][:200]
+    sentence = script[script.index("recorded ask files"):][:200].replace("\\`", "`")
     wrote = "relayed-ask.md" if source == "relayed" else "ask.md"
     other = "ask.md" if source == "relayed" else "relayed-ask.md"
     assert f"(`state/warp/<run>/{wrote}`, `requirements.md`)" in sentence
@@ -453,5 +531,93 @@ def test_a_lone_pointer_after_an_arrow_or_before_a_closing_brace_needs_no_parent
     prose = "Read the ledger first. Then name every open row in the reply. " * 6
     arrow, _ = _residual(f"const f = (r) => '{prose}' + r.id;")
     assert "=> _readStagedPrompt(" in arrow
-    brace, _ = _residual(f"if (c) {{ s = x + '{prose}' }}")
+    lines = "Read the ledger first.\\nThen name every open row in the reply.\\n" * 6
+    brace, _ = _residual(f"if (c) {{ s = x + '{lines}' }}")
     assert "+ _readStagedPrompt(" in brace and "(_readStagedPrompt(" not in brace
+    mid, sink = _residual(f"if (c) {{ s = x + '{prose}' }}")
+    assert sink == {} and prose in mid, "a pointer never follows an operand mid-line"
+
+
+def _publish(prompts: Path, bodies: dict[str, str]) -> None:
+    prompts.mkdir(parents=True, exist_ok=True)
+    for name, text in bodies.items():
+        (prompts / f"{name}.md").write_bytes(text.encode("utf-8"))
+    ask_staged_prompts.write_manifest(prompts, ask_staged_prompts.manifest_of(bodies))
+
+
+def test_verify_passes_when_an_engine_republish_lands_between_its_two_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    prompts = tmp_path / "prompts"
+    _publish(prompts, {"review-reverify": "old body"})
+    (prompts / "review-reverify.md").write_bytes(b"new body")  # body rewritten, manifest not yet replaced
+
+    def finish_publication() -> None:
+        ask_staged_prompts.write_manifest(prompts, ask_staged_prompts.manifest_of({"review-reverify": "new body"}))
+
+    def lock_contended(_prompts):
+        raise LockTimeout("publisher holds the lock")
+
+    monkeypatch.setattr(ask_staged_prompts, "_publish_lock", lock_contended)
+    monkeypatch.setattr(ask_staged_prompts, "_settle", finish_publication)
+    ask_staged_prompts.verify(tmp_path)
+
+
+def test_verify_still_refuses_a_tampered_body_against_a_stable_manifest(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _publish(tmp_path / "prompts", {"verify": "body"})
+    (tmp_path / "prompts" / "verify.md").write_bytes(b"tampered")
+    monkeypatch.setattr(ask_staged_prompts, "_settle", lambda: None)
+    with pytest.raises(ask_staged_prompts.StagedBodyRefused) as exc:
+        ask_staged_prompts.verify(tmp_path)
+    assert (exc.value.name, exc.value.kind) == ("verify", "changed")
+
+
+def test_verify_still_refuses_a_missing_body_and_a_manifest_replaced_by_garbage(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ask_staged_prompts, "_settle", lambda: None)
+    _publish(tmp_path / "prompts", {"verify": "body"})
+    (tmp_path / "prompts" / "verify.md").unlink()
+    with pytest.raises(ask_staged_prompts.StagedBodyRefused) as exc:
+        ask_staged_prompts.verify(tmp_path)
+    assert (exc.value.name, exc.value.kind) == ("verify", "missing")
+    (tmp_path / "prompts" / ask_staged_prompts.MANIFEST_FILE).write_bytes(b"{half")
+    with pytest.raises(ask_staged_prompts.StagedBodyRefused) as exc:
+        ask_staged_prompts.verify(tmp_path)
+    assert exc.value.name == ask_staged_prompts.MANIFEST_FILE
+
+
+def test_write_manifest_is_never_observed_half_written_and_leaves_no_temp_file(tmp_path: Path) -> None:
+    import json
+    import threading
+
+    prompts = tmp_path / "prompts"
+    _publish(prompts, {"a": "one"})
+    big = {f"body-{n}": "f" * 64 for n in range(4000)}
+    stop = threading.Event()
+    bad: list[str] = []
+    good_reads = [0]
+
+    def reader() -> None:
+        while not stop.is_set():
+            try:
+                parsed = json.loads((prompts / ask_staged_prompts.MANIFEST_FILE).read_bytes())
+            except FileNotFoundError:
+                bad.append("absent")
+            except PermissionError:
+                continue  # a Windows sharing violation while the swap runs; the file is never partial
+            except ValueError:
+                bad.append("partial")
+            else:
+                good_reads[0] += 1
+                if len(parsed) not in (1, len(big)):
+                    bad.append("mixed")
+
+    t = threading.Thread(target=reader)
+    t.start()
+    try:
+        for _ in range(20):
+            ask_staged_prompts.write_manifest(prompts, big)
+            ask_staged_prompts.write_manifest(prompts, {"a": ask_staged_prompts.body_sha256("one")})
+    finally:
+        stop.set()
+        t.join()
+    assert bad == []
+    assert good_reads[0] > 0
+    assert sorted(p.name for p in prompts.iterdir()) == ["a.md", ask_staged_prompts.MANIFEST_FILE]

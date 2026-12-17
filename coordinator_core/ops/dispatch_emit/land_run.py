@@ -53,6 +53,7 @@ import json
 import os
 import re
 import shlex
+import time
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Callable, Collection, Iterable, Mapping, Optional, Sequence
 
@@ -89,8 +90,15 @@ from coordinator_core.ops.dispatch_emit.refire_inherited_scope import (
 from coordinator_core.ops.dispatch_emit import (
     land_byte_gate, land_deadline, land_leg_record, landing_halted_view, review_floor, row_returns,
 )
+from coordinator_core.ops.dispatch_emit import (
+    agent_route, credit_gate, edit_guarded, requirements_ledger, run_artifacts, run_token, upstream_behind,
+)
+from coordinator_core.ops.dispatch_emit.commit_request import MARKER_PREFIX
 from coordinator_core.ops.dispatch_emit.request_validation import Field, validate_params
 from coordinator_core.ops.dispatch_emit.row_returns import CONSUMED_RETURNS_PARAM
+from coordinator_core.ops import ceremony as _ceremony  # noqa: F401 -- loaded at engine load, not mid-land
+from coordinator_core.ops.review_mint.wave_bookkeeping import bookkeep_wave, landing_run_diff
+from coordinator_core.ops.workflow_fire.finalizer import review_owner as _review_owner
 
 _PARAM_FIELDS = (
     Field("script_path", "nonempty_str", required=True),
@@ -209,7 +217,8 @@ def _run_post_land_pytest(root: Path, tests: Sequence[str]) -> tuple:
     try:
         from coordinator_core.ops.dispatch_emit.clean_overlay_verify import tier_marker_expr
 
-        marker = ["-m", tier_marker_expr()]
+        expr = tier_marker_expr(root)
+        marker = ["-m", expr] if expr else []
     except Exception:  # noqa: BLE001 -- no tier expression: run unfiltered
         marker = []
     argv = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *marker, *tests]
@@ -506,12 +515,21 @@ def _dispatch(params: dict, repo_root: Optional[Path]) -> dict:
     from coordinator_core.lifecycle import main_worktree_root
 
     root = main_worktree_root(repo_root)
+    from coordinator_core.ops.dispatch_emit import run_cancel
+
+    cancel_run_id = _gate_holder_label(params)
+    if cancel_run_id:
+        stop = run_cancel.cancelled_stop(root, cancel_run_id)
+        if stop is not None:
+            return _error(stop["error"], refused="cancelled", cancelled=True)
     # A halt landing is the run leaving its record in the tree; the leg budget refusing it strands
     # run state uncommitted, so only the dispatcher and server-window clamps bound it.
     budget = float("inf") if mode == "halted" else None
     try:
         with land_byte_gate.admit(root, holder_label=_gate_holder_label(params)):
             return _dispatch_admitted(mode, root, repo_root, params, budget)
+    except land_byte_gate.LandGateParked as exc:
+        return _gate_parked_reply(mode, params, exc)
     except land_byte_gate.LandAdmissionTimeout as exc:
         return _error(
             f"landing queued: {exc}; nothing committed, retry the landing", refused="queued",
@@ -525,20 +543,74 @@ def _dispatch(params: dict, repo_root: Optional[Path]) -> dict:
             _GATE_DONE.pop(params["run_id"], None)
 
 
+def _gate_parked_reply(mode: str, params: dict, exc: land_byte_gate.LandGateParked) -> dict:
+    """The reply for a landing the byte gate's step parked behind a live foreign holder: nothing was
+    read or committed. A product landing with a run id is queued on `land_resume` after
+    `GATE_RESUME_DELAY_SECS` (`queued_for_resume`); a halted-mode landing keeps the `queued` retry
+    answer. No `land_leg_record` is written: waiting on another process is not a halt."""
+    waited = round(exc.waited_secs, 1)
+    if mode != "product":
+        return _error(
+            f"landing queued: {exc}; nothing committed, retry the landing", refused="queued",
+            waited_secs=waited,
+        )
+    holder = exc.holder if isinstance(exc.holder, dict) else {}
+    who = holder.get("holder") or holder.get("pid") or "unknown"
+    queued = _enqueue_gate_resume(params)
+    reply = _error(
+        f"land byte gate held by {who} past the {land_byte_gate.GATE_STEP} step; nothing committed; "
+        + (f"queued for resume behind holder {who}" if queued else f"re-send the landing once holder {who} releases"),
+        refused="gate-parked", status="not-started", parked=True, step=land_byte_gate.GATE_STEP,
+        holder=holder, waited_secs=waited,
+    )
+    if queued:
+        reply["queued_for_resume"] = True
+    return reply
+
+
+def _enqueue_gate_resume(params: dict) -> bool:
+    """Enqueue a gate-parked product landing for `GATE_RESUME_DELAY_SECS` later; True when a live,
+    unexpired entry now exists. Never raises."""
+    run_id = params.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        return False
+    try:
+        from coordinator_core.ops.dispatch_emit import land_resume
+
+        if not land_resume.enqueue(
+            None, run_id, params, land_byte_gate.GATE_STEP, land_byte_gate.GATE_RESUME_DELAY_SECS, None
+        ):
+            return False
+        entry = land_resume.load(None, run_id)
+        return entry is not None and not land_resume.expired(entry, time.time())
+    except Exception:  # noqa: BLE001 -- queueing never changes the parked reply
+        return False
+
+
 def _dispatch_admitted(mode: str, root: Path, repo_root: Path, params: dict, budget: Optional[float]) -> dict:
     """The landing body, run while this process holds the repo's byte gate: the land clock starts here."""
     retried = False
+    flagged: Optional[dict] = None
+    attempt_budget = budget
+    if mode == "product":
+        _warm_land_imports()
     while True:
         try:
-            with land_deadline.scope(budget_secs=budget):
+            with land_deadline.scope(budget_secs=attempt_budget):
                 if mode == "halted":
                     return _dispatch_halted_bounded(root, repo_root, params)
+                if mode == "product":
+                    land_deadline.check("land_run.dispatch")
                 reply = _dispatch_mode(mode, root, repo_root, params)
                 if mode == "product" and isinstance(reply, dict) and reply.get("committed") is True:
+                    if flagged is not None:
+                        reply["land_deadline_overrun"] = flagged
                     land_leg_record.write(
                         root, params.get("run_id"),
                         outcome=reply.get("land_outcome") or land_leg_record.OUTCOME_LANDED,
-                        leg=None, bound_by=None, legs=land_deadline.leg_costs(),
+                        leg=flagged["leg"] if flagged else None,
+                        bound_by=flagged["bound_by"] if flagged else None,
+                        legs=land_deadline.leg_costs(),
                         withheld_reasons=reply.get("withheld_reasons") or {},
                     )
                     _chain_landed_tranche(root, params, reply)
@@ -547,13 +619,36 @@ def _dispatch_admitted(mode: str, root: Path, repo_root: Path, params: dict, bud
                     _commit_owed_record(root, repo_root, params, reply)
                 return reply
         except land_deadline.LandDeadlineExceeded as exc:
-            if not retried and _script_read_stall_retryable(mode, exc):
+            if not retried and _gate_stall_retryable(mode, exc):
                 retried = True
+                attempt_budget = land_deadline.LAND_BUDGET_SECS + _gate_measured_secs(exc)
+                continue
+            if flagged is None and _reviewed_overrun_flaggable(mode, params, exc):
+                flagged = {"leg": exc.leg, "bound_by": exc.bound_by, "spent_by": exc.spent_by}
+                attempt_budget = float("inf")
                 continue
             return _halt_or_park(mode, root, params, exc)
 
 
-_RECORD_COMMIT_SKIPPED_CODES = frozenset({"queued", "halted-run", "mode-ambiguous", "run-id-unsafe"})
+#: Which land-deadline bounds are safe to commit through once review has passed: the op's own leg
+#: budget and a step's own cap. The dispatcher, server-window and wall-hang clamps mean the caller is gone.
+_FLAGGABLE_BOUNDS = (land_deadline.BOUND_STEP, land_deadline.BOUND_BUDGET)
+
+
+def _reviewed_overrun_flaggable(mode: str, params: dict, exc: land_deadline.LandDeadlineExceeded) -> bool:
+    """True when `exc` is a budget or step overrun of a product landing whose green gate receipt is
+    held and whose commit has not begun: the remaining landing re-runs without the leg budget (the
+    outer clamps stay) and its commit carries `land_deadline_overrun`. Integrity and the reach refusal
+    run again in that re-run, so a flagged commit never skips them."""
+    return (
+        mode == "product"
+        and exc.bound_by in _FLAGGABLE_BOUNDS
+        and _GATE_DONE.get(params.get("run_id")) is not None
+        and not _commit_started()
+    )
+
+
+_RECORD_COMMIT_SKIPPED_CODES = frozenset({"queued", "gate-parked", "halted-run", "mode-ambiguous", "run-id-unsafe"})
 
 
 def _commit_owed_record(root: Path, repo_root: Path, params: dict, reply: object) -> None:
@@ -578,6 +673,7 @@ def _commit_owed_record(root: Path, repo_root: Path, params: dict, reply: object
 
 if TYPE_CHECKING:
     from coordinator_core.bounded_io import IoIndeterminate
+    from coordinator_core.ops.dispatch_emit.refire_own_delta_union import Union
     from coordinator_core.ops.dispatch_emit.run_token import HaltWriteIndeterminate
 
 HALT_READ_REFUSED = "halt-read-indeterminate"
@@ -611,7 +707,9 @@ def _dispatch_halted_bounded(root: Path, repo_root: Path, params: dict) -> dict:
                 else:
                     return _halt_read_reply(root, params, exc, head_before, started)
             except HaltWriteIndeterminate as exc:
-                return _halt_write_reply(exc)
+                from coordinator_core.ops.dispatch_emit import land_run_halt
+
+                return land_run_halt.resend_reply(root, params, _halt_write_reply(exc))
         _warm_test_leg_checkin(root, params)
 
 
@@ -740,10 +838,10 @@ def _halt_commit_on_head(root: Path, params: dict, head: str) -> Optional[dict]:
         if not (isinstance(run_id, str) and run_id and token is not None and isinstance(halted, dict)
                 and subject == f"warp: record halted {run_id} run artifacts"):
             return None
-        return land_run_halt._reconcile_landing(
+        return land_run_halt.resend_reply(root, params, land_run_halt._reconcile_landing(
             root, run_id, token, params.get("script_path"), halted,
             {"committed": True, "sha": head, "error": None, "refused": None, "paths": []},
-        )
+        ))
     except Exception:  # noqa: BLE001 -- an unreconciled answer falls back to the retry-safe reply
         return None
 
@@ -887,6 +985,9 @@ def _reused_gate(run_id: object, key: Optional[str]) -> Optional[dict]:
     """The green gate record a parked land of `run_id` checkpointed under `key`, else None (run the gate)."""
     if key is None or not isinstance(run_id, str):
         return None
+    held = _GATE_DONE.get(run_id)
+    if isinstance(held, dict) and held.get("key") == key:
+        return held
     try:
         from coordinator_core.ops.dispatch_emit import land_resume
 
@@ -957,15 +1058,26 @@ def _queue_for_resume(mode: str, root: Path, params: dict, exc: land_deadline.La
         return False
 
 
-def _script_read_stall_retryable(mode: str, exc: land_deadline.LandDeadlineExceeded) -> bool:
-    """True for a product halt on the first leg (``land_run.script_read``: nothing started, nothing
-    committed) while the dispatcher window still holds a full leg budget plus the reply margin."""
-    if mode != "product" or exc.leg != SCRIPT_READ_LEG:
+def _gate_measured_secs(exc: land_deadline.LandDeadlineExceeded) -> float:
+    """Seconds the land gate that spent this halt's budget measured (0.0 when no gate did or none was timed)."""
+    defect = land_deadline.budget_defect(exc)
+    measured = None if defect is None else defect.get("measured_secs")
+    return float(measured) if measured else 0.0
+
+
+def _gate_stall_retryable(mode: str, exc: land_deadline.LandDeadlineExceeded) -> bool:
+    """True for a product halt before any commit began, on the first leg (``land_run.script_read``) or
+    spent by a land gate (`land_deadline.budget_defect`), while the dispatcher window still holds a
+    fresh leg budget widened by the gate's measured cost plus the reply margin."""
+    if mode != "product" or _commit_started():
+        return False
+    if exc.leg != SCRIPT_READ_LEG and land_deadline.budget_defect(exc) is None:
         return False
     from coordinator_core import dispatch_abandon
 
     left = dispatch_abandon.remaining()
-    return left is None or left >= land_deadline.LAND_BUDGET_SECS + dispatch_abandon.REPLY_MARGIN_SECS
+    need = land_deadline.LAND_BUDGET_SECS + _gate_measured_secs(exc) + dispatch_abandon.REPLY_MARGIN_SECS
+    return left is None or left >= need
 
 
 PARTIAL_COMMIT_REFUSED = "land-deadline-partial-commit"
@@ -1057,7 +1169,7 @@ def _not_landed_product(
 def _deadline_halt(root: Path, params: dict, exc: land_deadline.LandDeadlineExceeded) -> dict:
     from coordinator_core.ops.dispatch_emit import land_intent
 
-    reply = land_deadline.halt_reply(exc)
+    reply = land_deadline.halt_reply(exc, root, params.get("run_id"), _halt_landing_paths(root, params))
     verdict = _git_verdict_after_commit_began()
     held = land_intent._held
     unlanded = list((held[2].get("unlanded_product") if held is not None else None) or ())
@@ -1085,10 +1197,29 @@ def _deadline_halt(root: Path, params: dict, exc: land_deadline.LandDeadlineExce
     rel = land_leg_record.write(
         root, params.get("run_id"), outcome=land_leg_record.OUTCOME_HALT,
         leg=exc.leg, bound_by=exc.bound_by, legs=reply["leg_costs"],
+        budget_defect_gate=(reply.get("budget_defect") or {}).get("gate"),
     )
     if rel:
         reply["leg_record"] = rel
     return reply
+
+
+def _halt_landing_paths(root: Path, params: dict) -> list:
+    """The paths a hand-land of this run names: the held land record's commit-set blobs and unlanded
+    product, else the stage manifest's declared writes; `[]` when neither is readable."""
+    from coordinator_core.ops.dispatch_emit import land_intent
+
+    held = land_intent._held
+    body = held[2] if held is not None else {}
+    named = [*(body.get("expected_blobs") or {}), *(body.get("unlanded_product") or ())]
+    if not named:
+        try:
+            from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+            named = _manifest_declared(record_dir(root, params.get("run_id")) / "manifest.json")[0]
+        except (OSError, ValueError, TypeError):
+            named = []
+    return sorted({p for p in named if isinstance(p, str) and p})
 
 
 def _chain_landed_tranche(root: Path, params: dict, reply: dict) -> None:
@@ -1179,9 +1310,42 @@ def with_run_session(repo_root: Path, params: dict) -> dict:
     if params.get("session_id") or not isinstance(run_id, str) or not run_id or "/" in run_id or "\\" in run_id:
         return params
     from coordinator_core.ops.dispatch_emit.halted_run import recorded_emitter
+    from coordinator_core.ops.dispatch_emit.resume_gate import is_engine_placeholder
 
     session = recorded_emitter(repo_root, run_id)
+    if session and is_engine_placeholder(session):
+        session = _stage_owner_session(repo_root, run_id) or session
     return {**params, "session_id": session} if session else params
+
+
+def _stage_owner_session(repo_root: Path, run_id: str) -> Optional[str]:
+    """The canonical-UUID session the run's `run-stage.json` names as its owner (submitter, session, then
+    driver sessions), else None."""
+    from coordinator_core.git.commit_trailers import _UUID_RE
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, SUBMITTER_FIELD
+
+    try:
+        stage = json.loads((Path(repo_root) / RECORD_DIR_ROOT / run_id / "run-stage.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(stage, dict):
+        return None
+    drivers = stage.get("driver_session_ids")
+    for cand in (stage.get(SUBMITTER_FIELD), stage.get("session_id"), *(drivers if isinstance(drivers, list) else ())):
+        if isinstance(cand, str) and _UUID_RE.fullmatch(cand):
+            return cand
+    return None
+
+
+def bookkeeping_session(raw_session: object, canonical: Optional[str]) -> Optional[str]:
+    """The folder label ``bookkeep_wave`` places a record under: the canonical-UUID session, else the
+    engine placeholder the run's emitter recorded (its review sidecars sit under that label), else None
+    (a missing or garbage id keeps the refusal)."""
+    from coordinator_core.ops.dispatch_emit.resume_gate import is_engine_placeholder
+
+    if canonical:
+        return canonical
+    return raw_session if is_engine_placeholder(raw_session) else None
 
 
 def params_from_task_output(path_raw: str, repo_root: Optional[Path] = None, run_id: Optional[str] = None) -> dict:
@@ -1849,7 +2013,9 @@ def _chain_derived_image(root: Path, run_id: str, rel: str) -> Optional[str]:
     from coordinator_core.ops.dispatch_emit import own_delta_live
 
     try:
-        delta = own_delta_live.derive_own_delta(root, run_id, [rel]).get(rel.replace("\\", "/"))
+        delta = own_delta_live.derive_own_delta(
+            root, run_id, [rel], declared=own_delta_live.declared_paths(root, run_id)
+        ).get(rel.replace("\\", "/"))
     except Exception:  # noqa: BLE001 -- an underivable image falls back to the recorded blob
         return None
     return delta.image.decode("utf-8", "replace") if delta is not None and delta.image is not None else None
@@ -1947,10 +2113,12 @@ _OVERLAP_REMEDY = (
 
 
 def _redeem_or_answer(
-    root: Path, run_id: object, token: str, script_path: object, token_state: Optional[dict] = None
+    root: Path, run_id: object, token: str, script_path: object, token_state: Optional[dict] = None,
+    params: Optional[dict] = None,
 ) -> Optional[dict]:
     """None when this call holds the claim (its identity lands in ``token_state["identity"]``); else the
-    reply that ends it: ``already_landed`` from the spent receipt, ``run-token-in-flight`` for a claim a
+    reply that ends it: ``already_landed`` from the spent receipt (of a halted run, shaped by
+    ``land_run_halt.resend_reply`` against ``params``), ``run-token-in-flight`` for a claim a
     live, in-budget first call still holds (a dead or over-budget holder's claim is adopted by
     ``redeem_claim``), else ``run-token``."""
     from coordinator_core.ops.dispatch_emit import run_token
@@ -1980,6 +2148,12 @@ def _redeem_or_answer(
                 "Refire the run so its successor adopts that work.",
                 refused="chain-kept-off-head",
             )
+        from coordinator_core.ops.dispatch_emit.halted_run_route import _halted_marker
+
+        if params is not None and _halted_marker(root, run_id) is not None:
+            from coordinator_core.ops.dispatch_emit import land_run_halt
+
+            return land_run_halt.resend_reply(root, params, landed)
         return landed
     if run_token.claim_pending(root, run_id, token, script_path):
         if _own_ended_claim_released(root, run_id, token, script_path):
@@ -3264,8 +3438,8 @@ def _rerun_stale_then_rejudge(
 ) -> dict:
     """`result` when every failure is stale-tests: rerun the scoped tests once and re-judge on green; a red
     or unmeasured rerun returns the original failures with the cause appended. On the warm path the rerun is a
-    detached child (no pytest inside the op) the land waits on briefly; a rerun still running answers a refusal
-    naming the re-send, which re-judges against the child's finished result."""
+    detached child (no pytest inside the op) the land waits on briefly; a rerun still running answers the
+    original failures plus a `stale_rerun_pending` field the commit stage waits on, then re-sends to re-judge."""
     run_id = getattr(ledger, "run_id", None) or run_dir.name
     from coordinator_core.ops.dispatch_emit import ledger_stale_rerun
 
@@ -3280,13 +3454,46 @@ def _rerun_stale_then_rejudge(
             else ledger_stale_rerun.rerun_stale_tests(root, run_dir, run_id, writes)
         )
     if rerun.get("pending"):
-        note = f" (engine rerun of run {run_id} still running in the background; re-send `dispatch.land_run` and it re-judges)"
-        return {**result, "failures": [{**f, "reason": f"{f['reason']}{note}"} for f in result["failures"]]}
+        note = f" (engine rerun of run {run_id} still running; the commit stage waits on it and re-judges)"
+        return {
+            **result,
+            "failures": [{**f, "reason": f"{f['reason']}{note}"} for f in result["failures"]],
+            ledger_stale_rerun.PENDING_REPLY_KEY: {
+                "run_id": run_id, "writes": ledger_stale_rerun._python_writes(writes),
+                "retry_after_s": ledger_stale_rerun.WARM_WAIT_S,
+            },
+        }
     if not rerun.get("green"):
         ids = ", ".join(rerun.get("failing") or []) or "none named"
-        note = f" (engine rerun not green: {rerun.get('detail')}; failing: {ids})"
-        return {**result, "failures": [{**f, "reason": f"{f['reason']}{note}"} for f in result["failures"]]}
+        exit_code, stderr_tail = rerun.get("exit_code"), rerun.get("stderr_tail")
+        note = f" (engine rerun not green: {rerun.get('detail')}; failing: {ids}; exit {exit_code}; stderr: {stderr_tail})"
+        out = {**result, "failures": [{**f, "reason": f"{f['reason']}{note}"} for f in result["failures"]]}
+        if rerun.get("process_error"):
+            out[_STRANDED_GREEN_KEY] = {
+                "run_id": run_id, "writes": ledger_stale_rerun._python_writes(writes),
+                "cause": rerun.get("zero_run_cause"), "exit_code": exit_code, "stderr_tail": stderr_tail,
+                "failing": list(rerun.get("failing") or []),
+            }
+        return out
     return judged()
+
+
+_STRANDED_GREEN_KEY = "stranded_green"
+
+
+def _stranded_green_field(result: dict) -> dict:
+    """`{stranded_green: {run_id, writes, cause}}` when the stale rerun could not measure (a pytest process
+    error, not a red test), else `{}`; the leg had passed before it went stale."""
+    stranded = result.get(_STRANDED_GREEN_KEY)
+    return {_STRANDED_GREEN_KEY: stranded} if stranded else {}
+
+
+def _stale_rerun_pending_field(result: dict) -> dict:
+    """`{stale_rerun_pending: {...}}` when `result` carries a still-running rerun, else `{}`."""
+    from coordinator_core.ops.dispatch_emit import ledger_stale_rerun
+
+    pending = result.get(ledger_stale_rerun.PENDING_REPLY_KEY)
+    return {ledger_stale_rerun.PENDING_REPLY_KEY: pending} if pending else {}
 
 
 def _ledger_gate(
@@ -3331,7 +3538,9 @@ def _ledger_gate(
         manifest_data, routed = None, {}
     recovery_reasons = recovery_reasons or {}
     measured_ids, measurement_failures = _caller_measurements(root, run_dir, ledger)
-    from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import _land_em_blocked_rows
+    from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import _land_em_blocked_rows, _parked_row_ids
+
+    gated = [*gated, *_parked_row_ids(root, run_dir)]
 
     def judged() -> dict:
         out = requirements_ledger.judge(
@@ -3525,6 +3734,8 @@ def _ledger_gate(
         ],
         **({"since_halt": since_halt} if since_halt else {}),
         **refire_futile_fields(result["failures"]),
+        **_stale_rerun_pending_field(result),
+        **_stranded_green_field(result),
     ), ledger, []
 
 
@@ -3651,7 +3862,7 @@ def _grade(
     ``credited:`` (the EM's ``workflow.revise credit_chunks``; a hold still bars it) and
     ``reverify-covered`` (PARTIAL only because tests were not run, a passing re-verify, a clean review
     covering the chunk's files)."""
-    from coordinator_core.ops.dispatch_emit import credit_gate, gate_owed
+    from coordinator_core.ops.dispatch_emit import credit_gate, gate_owed, preexisting_blocker
 
     out: dict = {}
     reviewed = _reviewed_files(inline_review, need_pass=True)
@@ -3671,6 +3882,16 @@ def _grade(
             if blocker is not None and files and files <= reviewed:
                 out[chunk.id] = f"outside-footprint{blocker[1].rstrip()}"[:_UNDONE_CAP]
                 continue
+        if (
+            text is not None and prefix_files is not None and chunk.id not in held
+            and _PARTIAL_REPORT_RE.search(text) and not _BLOCKED_REPORT_RE.search(text)
+        ):
+            blocker = gate_owed.match(text, gate_owed.KIND_OUTSIDE_FOOTPRINT)
+            if blocker is not None:
+                red = preexisting_blocker.red_at_head(root, run_dir.name if run_dir is not None else None, blocker[1])
+                if red:
+                    out[chunk.id] = red[:_UNDONE_CAP]
+                    continue
         if (
             clean is not None and text is not None and prefix_files is not None and chunk.id not in held
             and _PARTIAL_REPORT_RE.search(text) and not _BLOCKED_REPORT_RE.search(text)
@@ -3733,6 +3954,15 @@ def _chunk_writes(request, cid: str) -> bool:
     return any(c.id == cid and (c.paths or c.prefixes) for c in request.chunks)
 
 
+def _emit_sidecar_dir(plan_path: Optional[str], label: str) -> str:
+    """The sidecar dir `emit` composes for row `label` of `plan_path` (workflow `emit`, run key the plan stem or
+    `no-plan`), derived without importing `emit`, whose import closure reaches this module."""
+    run_key = PurePosixPath(plan_path.replace("\\", "/")).stem if plan_path else "no-plan"
+    from coordinator_core.ops.dispatch_emit import agent_sidecar
+
+    return agent_sidecar.sidecar_dir("emit", run_key, label)
+
+
 def _artifact_delivered(
     root: Path, request, incomplete: set, held: set, plan_text: Optional[str], run_dir: Optional[Path],
     pending: Optional[dict] = None,
@@ -3747,7 +3977,7 @@ def _artifact_delivered(
     from types import SimpleNamespace
 
     from coordinator_core.frontmatter.body_blocks import LocateStatus
-    from coordinator_core.ops.dispatch_emit import artifact_delivery, emit as emit_mod
+    from coordinator_core.ops.dispatch_emit import artifact_delivery
     from coordinator_core.ops.dispatch_emit import artifact_outputs as artifact_outputs_mod
     from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo
 
@@ -3770,9 +4000,7 @@ def _artifact_delivered(
             continue
         if not entries:
             continue
-        produce_dir = emit_mod._sidecar_dir_memo(
-            emit_mod._SIDECAR_WORKFLOW, emit_mod._sidecar_run_key(getattr(request, "plan_path", None)), rid
-        )
+        produce_dir = _emit_sidecar_dir(getattr(request, "plan_path", None), rid)
         try:
             artifact_delivery.validate(
                 SimpleNamespace(id=rid, artifact_outputs=entries), run_dir, root, produce_dir=produce_dir,
@@ -4069,8 +4297,33 @@ def _submitter_session(root: Path, run_id: object) -> str:
     return sid if isinstance(sid, str) else ""
 
 
+def _fired_driver_sessions(root: Path, run_id: str) -> set:
+    """Sessions of the headless drivers the engine fired for `run_id`: a record's `driver_session_id`, else, for a
+    driver still alive, the session in the harness registry entry `<pid>.json` (the id is recorded only once the
+    outcome is classified). A pid whose birth no longer matches the record names nobody."""
+    from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
+    from coordinator_core.ops.workflow_fire import fire
+    from coordinator_core.session import harness_registry
+
+    out = set()
+    for _path, record in fire_records_for_run(root, run_id):
+        sid = record.get("driver_session_id")
+        if isinstance(sid, str) and sid:
+            out.add(sid)
+            continue
+        pid = record.get("pid")
+        if type(pid) is not int or pid <= 0 or record.get("state") not in ("running", "pending"):
+            continue
+        if record.get("pid_birth") is not None and not fire._birth_matches(pid, record["pid_birth"]):
+            continue
+        found = harness_registry.record_for_pid(pid)
+        if found and isinstance(found[0], str) and found[0]:
+            out.add(found[0])
+    return out
+
+
 def _firing_sessions(root: Path, run_id: object, session_id: Optional[str]) -> set:
-    """Sessions that are this landing's own hand: the landing caller, the run's submitting session, the session on the run's token and the run's recorded emitter."""
+    """Sessions that are this landing's own hand: the landing caller, the run's submitting session, the session on the run's token, the run's recorded emitter and every driver the engine fired for the run."""
     own = {session_id} if session_id else set()
     from coordinator_core.ops.workflow_fire.finalizer import observed_sizing_session
     scout = observed_sizing_session(root, run_id)
@@ -4087,6 +4340,10 @@ def _firing_sessions(root: Path, run_id: object, session_id: Optional[str]) -> s
             for key in ("adopted_from", "driver_session_ids"):
                 own.update(s for s in stage.get(key) or () if isinstance(s, str) and s)
         except Exception:  # noqa: BLE001 -- an unreadable stage record names no resuming session
+            pass
+        try:
+            own.update(_fired_driver_sessions(root, run_id))
+        except Exception:  # noqa: BLE001 -- an unreadable fire registry names no fired driver
             pass
         try:
             from coordinator_core.ops.dispatch_emit import run_token
@@ -4161,13 +4418,13 @@ def _spawn_parent(sid: str) -> str:
     import json
     import uuid
 
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     try:
         if str(uuid.UUID(sid)) != sid.lower():
             return ""
-        for provider in external_registry.PROVIDERS:
-            path = external_registry.registry_dir(provider=provider) / f"{sid.lower()}.json"
+        for provider in host_session_registry.PROVIDERS:
+            path = host_session_registry.registry_dir(provider=provider) / f"{sid.lower()}.json"
             if not path.is_file():
                 continue
             row = json.loads(path.read_text(encoding="utf-8"))
@@ -4204,10 +4461,10 @@ def _foreign_peers(peers, own_sid: str) -> list:
 
 def _live_pid_backed(liveness, root: Path, sid: str) -> bool:
     """True when ``sid`` reads live and not on Layer-2 recency alone: a host-session row with a verified pid is pid evidence too."""
-    from coordinator_core.session import external_registry
+    from coordinator_core.session import host_session_registry
 
     live, basis = liveness.session_live_with_basis(sid, str(root))
-    return live and (basis not in _RECENCY_ONLY_BASES or external_registry.lookup(sid) is not None)
+    return live and (basis not in _RECENCY_ONLY_BASES or host_session_registry.lookup(sid) is not None)
 
 
 def _bounded_claim_lookup(claim_index, paths: list, cwd: str) -> dict:
@@ -4904,7 +5161,7 @@ def _post_land_commit(
 ) -> str:
     """A dangling commit on `head` carrying the landing's bytes (`blobs` where supplied, else the worktree bytes
     of each `touched` path; `deleted` removed), built in a throwaway index so neither the real index nor any ref
-    moves. The shared-clone mirror reads it through the object alternates. Raises `ExportError` on a git failure."""
+    moves. Raises `ExportError` on a git failure."""
     import tempfile
 
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
@@ -4936,7 +5193,7 @@ def _post_land_commit(
 
 def _tests_could_run(root: Path, head: str, py: Sequence[str]) -> bool:
     """False only when no touched path is a test file and no tracked test file at `head` names a touched module:
-    the leg's target set is then empty, so no clone is built. A failed scan answers True."""
+    the leg's target set is then empty, so no test leg runs. A failed scan answers True."""
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
     if any(cov._is_test_path(p) for p in py):
@@ -4960,9 +5217,9 @@ def _new_red_gate(
     root: Path, touched: Sequence[str], deleted: Sequence[str], blobs: Mapping[str, str],
 ) -> dict:
     """The test leg over the landing's python paths: their tests plus each module's direct importers, run in the
-    shared-clone mirror at the post-land tree and re-run at the pre-land tip. `{}` when nothing could run;
+    in the working tree at the post-land tree and re-run at the pre-land tip. `{}` when nothing could run;
     otherwise `new_red` (node ids red post-land and green at the tip, normalized), `pre_existing`,
-    `importer_targets`, `targets_run`, and `advisory` when the leg could not measure (clone, timeout,
+    `importer_targets`, `targets_run`, and `advisory` when the leg could not measure (setup, timeout,
     interpreter): an unmeasured landing proceeds, never refuses. A bulk test, outside the op budget."""
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
@@ -4970,10 +5227,10 @@ def _new_red_gate(
     if not py:
         return {}
     if _on_warm_request_path():
-        # Trap: the stall-watched clone pytest has no wall clock, and the warm caller abandons the whole
+        # Trap: the stall-watched pytest has no wall clock, and the warm caller abandons the whole
         # land at its own op budget (30s), reconcile reads never-ran, and every run halts at commit
         # (3f7e31, 44259b, 2026-11-17). `land_deadline.excepted` moves only the land's own deadlines.
-        return {"new_red": [], "advisory": "new-red gate not run: a clone test leg does not fit the warm land budget", "base": ""}
+        return {"new_red": [], "advisory": "new-red gate not run: a test leg does not fit the warm land budget", "base": ""}
     try:
         with land_deadline.excepted():
             head = cov._commit_sha(root, "HEAD")
@@ -5370,6 +5627,51 @@ def _measured_own_blobs(record: Mapping, commit_set: Collection[str]) -> dict:
     return {p: b for p, b in raw.items() if p in wanted and isinstance(p, str) and isinstance(b, str) and b}
 
 
+REFIRE_UNION_REFUSED = "refire-own-delta-refused"
+
+
+def _refire_union(root: Path, run_id: Optional[str]) -> "Union":
+    """The run's recorded writes over every attempt, each imaged as HEAD plus only its change
+    (`refire_own_delta_union.own_delta_union`); empty with no run id. Never raises."""
+    from coordinator_core.ops.dispatch_emit.refire_own_delta_union import Union, own_delta_union
+
+    return own_delta_union(root, run_id) if run_id else Union()
+
+
+def _union_refused_reasons(union: "Union") -> dict:
+    """`{path: "refire-own-delta-refused: <reason>"}` for each path the union could not image: named in the land
+    reply's withheld list, never committed whole."""
+    return {p: f"{REFIRE_UNION_REFUSED}: {e.reason}" for p, e in sorted(union.refused.items())}
+
+
+def _union_split_blobs(root: Path, union: "Union", commit_set: Collection[str], settled: Mapping) -> dict:
+    """`{path: blob sha}` of the union image for each union path in *commit_set*, not already settled, whose worktree
+    check-in blob is not that image: a peer's hunks sit beside the run's own, and the commit carries HEAD plus
+    only the run's change. A path whose worktree already equals its image is left to the worktree. Never raises."""
+    if not union.paths:
+        return {}
+    try:
+        from coordinator_core.git.commit import checkin_blob_sha
+        from coordinator_core.git.git_dir import resolve_git_common_dir
+        from coordinator_core.git.git_objects import write_object
+        from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+        common = resolve_git_common_dir(root)
+        out: dict = {}
+        for p, entry in union.paths.items():
+            if p not in commit_set or p in settled or entry.image is None or not (root / p).is_file():
+                continue
+            sha = blob_sha(entry.image)
+            if checkin_blob_sha(root, p) != sha:
+                out[p] = write_object(common, b"blob", entry.image)
+        return out
+    except Exception as exc:  # noqa: BLE001 -- an unreadable image leaves the path to the worktree bytes
+        import sys
+
+        print(f"[land-run] advisory: refire own delta images not staged ({type(exc).__name__}: {exc})", file=sys.stderr)
+        return {}
+
+
 def _measured_rev_call(run_id: Optional[str]) -> str:
     """The invoke line that re-measures the run's landing set: `paths` is empty because the op unions
     in the run's own recorded writes."""
@@ -5622,7 +5924,73 @@ def _reap_measured_export(root: Path, run_id: Optional[str]) -> None:
         shutil.rmtree(root / "scratch" / "measured-rev" / run_id, ignore_errors=True)
 
 
+#: Spawn sites allowed before the product landing checks `land_run.dispatch`: site name -> reason.
+SCOPE_ENTRY_SPAWNS: dict[str, str] = {}
+
+#: Modules the product landing's legs import lazily; `_warm_land_imports` loads them before the land clock starts.
+_WARM_MODULES = (
+    "coordinator_core.git.commit_trailers", "coordinator_core.git.git_state",
+    "coordinator_core.ops.dispatch_emit.ask_contract", "coordinator_core.ops.dispatch_emit.commit_request",
+    "coordinator_core.ops.dispatch_emit.landing_remedy", "coordinator_core.ops.dispatch_emit.shipped_claims",
+    "coordinator_core.ops.dispatch_emit.halted_hold_release", "coordinator_core.git.commit",
+    "coordinator_core.ops.dispatch_emit.halted_record_commit", "coordinator_core.ops.dispatch_emit.halted_run_route",
+    "coordinator_core.ops.dispatch_emit.run_script", "coordinator_core.ops.dispatch_emit.run_token",
+    "coordinator_core.ops.dispatch_emit.land_intent", "coordinator_core.ops.dispatch_emit.credit_gate",
+    "coordinator_core.ops.dispatch_emit.requirements_ledger", "coordinator_core.ops.dispatch_emit.run_artifacts",
+    "coordinator_core.ops.dispatch_emit.terminal_commit_ledger", "coordinator_core.ops.dispatch_emit.upstream_behind",
+    "coordinator_core.ops.review_mint.wave_bookkeeping", "coordinator_core.ops.workflow_fire.finalizer",
+)
+
+
+def _warm_land_imports() -> None:
+    """Import the modules the product landing's legs import lazily, once per process, before `land_deadline.scope`
+    opens: a cold first landing otherwise spends its land budget on import work that no leg's own cost explains.
+    A module that fails to import is skipped; its leg raises the real error when it reaches that import."""
+    import importlib
+
+    for name in _WARM_MODULES:
+        try:
+            importlib.import_module(name)
+        except Exception:  # noqa: BLE001 -- the leg that needs the module reports its own failure
+            continue
+
+
+LANDING_MARKER_WINDOW = 65536
+
+
+def _landing_marker_text(script: Path) -> Optional[str]:
+    """The script's commit-request and ask-manifest marker lines, newline-joined, read from the first and last
+    ``LANDING_MARKER_WINDOW`` bytes (the manifest marker sits in the head, the inline request in the tail); the
+    whole file when it fits in one window. ``None`` when a larger script shows no marker in either window:
+    the caller then reads it whole. OSError propagates."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import ASK_MANIFEST_MARKER
+    prefixes = (MARKER_PREFIX.encode(), ASK_MANIFEST_MARKER.encode())
+    with script.open("rb") as fh:
+        head = fh.read(LANDING_MARKER_WINDOW + 1)
+        if len(head) <= LANDING_MARKER_WINDOW:
+            chunks, found_whole = [head], True
+        else:
+            head = head[: head.rfind(b"\n", 0, LANDING_MARKER_WINDOW) + 1]
+            size = fh.seek(0, os.SEEK_END)
+            tail_at = max(size - LANDING_MARKER_WINDOW, len(head))
+            fh.seek(tail_at - 1 if tail_at > len(head) else tail_at)
+            tail = fh.read()
+            if tail_at > len(head):
+                tail = tail[tail.find(b"\n") + 1 :]
+            chunks, found_whole = [head, tail], False
+    lines = [
+        ln.decode("utf-8", "replace")
+        for chunk in chunks
+        for ln in chunk.splitlines()
+        if ln.startswith(prefixes)
+    ]
+    if not lines and not found_whole:
+        return None
+    return "\n".join(lines)
+
+
 def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token_state: dict) -> dict:
+    land_deadline.mark("land_run.imports")
     from coordinator_core.git.commit_trailers import _UUID_RE
     from coordinator_core.git.git_state import head_branch
     from coordinator_core.ops.dispatch_emit.ask_contract import StageManifest, delivery_note_locate
@@ -5644,10 +6012,12 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     )
     from coordinator_core.ops.dispatch_emit.shipped_claims import SELF_APPLIED_WITHHOLDS
 
+    land_deadline.mark("land_run.reclose")
     task_output = params.get("task_output_path") if isinstance(params, dict) else None
     reclose = _reclose_params(root, params)
     if reclose is not None:
         return _reclose(root, reclose)
+    land_deadline.mark("land_run.params")
     if isinstance(params, dict) and isinstance(params.get("task_output_path"), str):
         try:
             params = {
@@ -5669,12 +6039,15 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         from coordinator_core.ops.dispatch_emit.halted_record_commit import commit_halted_record
         from coordinator_core.ops.dispatch_emit.halted_run_route import land_only_commit_route
 
+        land_deadline.mark("land_run.halted_route")
         payload = land_only_commit_route(root, params.get("run_id"))
         if payload is not None:
+            land_deadline.mark("land_run.halted_commit")
             return commit_halted_record(root, root, {**params, HALTED_RECORD_PARAM: payload})
         halted = halted_refusal(root, params.get("run_id"), "run outcome")
         if halted is not None:
             return _error(halted, refused="halted-run")
+    land_deadline.mark("land_run.validate")
     missing = _missing_run_outcome(params, task_output if isinstance(task_output, str) else None)
     if missing is not None:
         return missing
@@ -5697,7 +6070,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         session_id = None
 
     if params.get("run_token") is not None:
-        answered = _redeem_or_answer(root, params.get("run_id"), params["run_token"], script_path, token_state)
+        land_deadline.mark("land_run.token")
+        answered = _redeem_or_answer(
+            root, params.get("run_id"), params["run_token"], script_path, token_state, params
+        )
         if answered is not None:
             if answered.get(ALREADY_LANDED_KEY):
                 if not incomplete:
@@ -5711,6 +6087,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
 
         land_intent.record(root, params, script_path=script_path)
 
+    land_deadline.mark("land_run.script_locate")
     from coordinator_core.ops.dispatch_emit.run_script import recorded_script_path
 
     _recorded_rel = recorded_script_path(root, params.get("run_id"), script_path)
@@ -5719,7 +6096,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         return _error(f"params.script_path {script_path!r} does not resolve under the caller's own worktree")
     script_source = "script"
     try:
-        script_text = script.read_text(encoding="utf-8")
+        script_text = _landing_marker_text(script)
+        if script_text is None:
+            script_text = script.read_text(encoding="utf-8")
     except FileNotFoundError as exc:
         from coordinator_core.ops.dispatch_emit.emission_receipt import receipt_landing_text
 
@@ -5736,7 +6115,6 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         return _error(f"cannot read params.script_path {script_path!r}: {exc}")
 
     land_deadline.check("land_run.script_read")
-    from coordinator_core.ops.dispatch_emit.commit_request import MARKER_PREFIX
 
     manifest = manifest_abs = ask_run_dir = request = None
     try:
@@ -5792,9 +6170,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         if ask_run_dir is not None:
             persist_engine_record(ask_run_dir, recovery_ids, params.get(RECOVERY_RECORD_PARAM))
         recovery_chunks = _recovery_chunks(root, ask_run_dir)
-        from coordinator_core.ops.dispatch_emit import credit_gate as _cg, requirements_ledger
-
-        mended = set(_cg.recovery_blocks_superseded(
+        mended = set(credit_gate.recovery_blocks_superseded(
             recovery_ids, recovery_chunks, {c.id: set(c.paths) for c in request.chunks},
             _remnant_record(root, ask_run_dir),
         ))
@@ -5803,9 +6179,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     if recovery_ids:
         recovery_reasons, unbacked = _recovery_backing(recovery_chunks, recovery_ids)
         if unbacked:
-            from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import recovery_unbacked_error
-
-            return _error(recovery_unbacked_error(unbacked), refused="recovery-withheld-unbacked", unbacked=unbacked)
+            return _error(terminal_commit_ledger.recovery_unbacked_error(unbacked), refused="recovery-withheld-unbacked", unbacked=unbacked)
         withheld_by_gate.update(recovery_reasons)
     recovery_dependents: dict = {}
 
@@ -5815,7 +6189,6 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         else ask_run_dir.name if ask_run_dir is not None
         else PurePosixPath(script_path.replace("\\", "/")).stem
     )
-    from coordinator_core.ops.workflow_fire.finalizer import review_owner as _review_owner
     _prep = inline_review.get("prep") if isinstance(inline_review, dict) else None
     _slice = _prep.get("slice_files") if isinstance(_prep, dict) else None
     if isinstance(_slice, list):
@@ -5870,8 +6243,6 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         if gap_reason is not None:
             floor_notes.append(gap_reason)
 
-    from coordinator_core.ops.dispatch_emit import requirements_ledger
-
     ledger = None
     open_rows: list = []
     fence: dict = {}
@@ -5888,9 +6259,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             if not (unmet.get(ALREADY_LANDED_KEY) and unmet.get("committed")):
                 return unmet
             token_state["since_halt_close"] = unmet
-    from coordinator_core.ops.dispatch_emit import terminal_commit_ledger as _tcl_dep
-
-    ledger_departures = _tcl_dep._ledger_departures(open_rows)
+    ledger_departures = terminal_commit_ledger._ledger_departures(open_rows)
     ledger_met = None
     if ledger is not None and not open_rows:
         met_ids = _ledger_met_ids(params.get("ledger_verdict"))
@@ -5932,10 +6301,14 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             deliverable_id_marker=None, deliverable_id_plan=plan_id,
         )
 
-    from coordinator_core.ops.dispatch_emit import upstream_behind
-
-    behind = upstream_behind.check(root, sibling_run_id)
-    if behind.refusal is not None:
+    behind =upstream_behind.check(root, sibling_run_id, self_merge=False)
+    land_ref_flag: Optional[dict] = None
+    if behind.state == upstream_behind.DIVERGED:
+        land_ref_flag = {
+            "state": behind.state, "ahead": behind.ahead, "behind": behind.behind,
+            "upstream": behind.upstream, "verdict": behind.refusal, "remedy": behind.remedy,
+        }
+    elif behind.refusal is not None:
         return _error(
             behind.refusal, refused="land-ref-behind-upstream", ahead=behind.ahead, behind=behind.behind,
             upstream=behind.upstream, remedy=behind.remedy,
@@ -5962,14 +6335,13 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         inline_review.get("plan_id") and isinstance(inline_review.get("wave_sidecar_paths"), list)
         and (inline_review.get("prep_sidecar") or stage_returns)
     ):
-        if not session_id:
+        bk_session = bookkeeping_session(params.get("session_id"), session_id)
+        if not bk_session:
             return _error(
                 "params.inline_review names a bookkeeping stem (wave_sidecar_paths/plan_id present) but "
                 "params.session_id is missing or not canonical-UUID-shaped -- bookkeep_wave needs it to "
                 "place the record"
             )
-        from coordinator_core.ops.review_mint.wave_bookkeeping import bookkeep_wave, landing_run_diff
-
         # The record dir's own withholds only: the superseded predecessors' dirs are read once `artifacts` exists.
         try:
             bk_withheld = {
@@ -5982,7 +6354,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         try:
             record = bookkeep_wave(
                 [root / p for p in inline_review["wave_sidecar_paths"] if isinstance(p, str)],
-                repo_root=root, session_id=session_id, plan_id=inline_review["plan_id"],
+                repo_root=root, session_id=bk_session, plan_id=inline_review["plan_id"],
                 prep_sidecar=inline_review.get("prep_sidecar"),
                 record_stem=inline_review["integration_stem"], stage_returns=stage_returns,
                 run_diff=landing_run_diff(stage_returns, bk_withheld), withheld=bk_withheld,
@@ -6004,8 +6376,6 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     if ask_run_dir is not None and not anchor_only:
         # Trap: written before the refusal checks below; a refused landing leaves usage.json dirty.
         _stamp_usage(root, ask_run_dir.name)
-
-    from coordinator_core.ops.dispatch_emit import run_artifacts, run_token
 
     artifacts = None
     if not anchor_only and isinstance(art_run_id, str) and art_run_id:
@@ -6126,6 +6496,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         p for p in _measured_strs(measured, "paths") if p not in owner and p not in inherited and p not in recorded
     ]
     recorded += [p for p in _run_record_paths(root, ask_run_dir, anchor_only) if p not in owner and p not in inherited and p not in recorded]
+    refire_union = _refire_union(root, measured_run) if not anchor_only else _refire_union(root, None)
+    union_refused = _union_refused_reasons(refire_union)
+    recorded += [p for p in (*refire_union.paths, *refire_union.refused) if p not in owner and p not in inherited and p not in recorded]
     unmeasured: list = []
     recorded_pc = _recorded_post_checkpoint(
         root, [art_run_id, _resumed_review_source(root, inline_review, rid, session_id)[0]], ask_run_dir,
@@ -6246,6 +6619,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             recorded_reason[p] = "never-commit"
         elif sibling_write(p, root) is not None:
             recorded_reason[p] = "sibling-repo"
+        elif p in union_refused:
+            recorded_reason[p] = union_refused[p]
         elif p in em_withheld and em_withheld[p] not in SELF_APPLIED_WITHHOLDS:
             recorded_reason[p] = REVIEW_CARRIED_REASON if p in carried_paths else "withheld"
         elif p in footprint_breach and p not in measured_carries:
@@ -6465,6 +6840,16 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         for cid in evidence_rows:
             stranded.pop(cid, None)
 
+    if stranded:
+        from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import _configured_root_evidence_chunks
+
+        scratch_rows = _configured_root_evidence_chunks(
+            root, request, set(stranded), landing_now & {p for ps in stranded.values() for p in ps}, landing_now,
+        )
+        landed_ids |= scratch_rows
+        for cid in scratch_rows:
+            stranded.pop(cid, None)
+
     gate_stranded = {c: list(ps) for c, ps in stranded.items()}
     from coordinator_core.ops.dispatch_emit import shared_path_landing as _spl
 
@@ -6569,6 +6954,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             _exclude_withheld()
             return {
                 "committed": False, "nothing_to_commit": True,
+                **({ALREADY_LANDED_KEY: True} if declared else {}),
                 "run_artifacts": {"landed": [], "withheld": {**art_withheld, **art_dropped}},
                 "stranded": {c: sorted(ps) for c, ps in stranded.items()},
                 **_peer_held_left(peer_held),
@@ -7014,7 +7400,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
     if credited_ids:
         trailers.append("Lands-Chunks: " + ", ".join(credited_ids))
     trailers.extend(f"{contract.UNLANDED_ROW_TRAILER}: {row} {p} {reason}" for row, p, reason in unlanded)
-    trailers.extend(_tcl_dep._requirement_trailers(open_rows))
+    trailers.extend(terminal_commit_ledger._requirement_trailers(open_rows))
     trailers.extend(
         f"Verified-Only: {rid_} -- {' '.join(ev['command'].split())} -> {' '.join(ev['observed'].split())}"
         for rid_, ev in sorted(_verified_only(params.get(TERMINAL_RESUME_LEDGER_PARAM)).items())
@@ -7089,7 +7475,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         excluded_unmeasured = [p for p in commit_set if p not in carried and p not in recorded]
         if excluded_unmeasured:
             row_writes = {w for row in (manifest.rows if manifest is not None else ()) for w in row.writes}
-            excluded_unmeasured = [p for p in excluded_unmeasured if p not in row_writes]
+            excluded_unmeasured = [
+                p for p in excluded_unmeasured
+                if p not in row_writes or _peer_dirt_only(root, p, run_baseline)
+            ]
         if excluded_unmeasured:
             own_covers = _run_owned(root, art_run_id, sibling_run_id).covers
             excluded_unmeasured = [p for p in excluded_unmeasured if not own_covers(p)]
@@ -7177,6 +7566,14 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         ]
         for p, e in (_uds.touched_own_split(root, measured_run, touched) if touched else {}).items():
             settled_blobs[p] = e["blob"]
+        from coordinator_core.ops.dispatch_emit import own_delta_live as _odl
+
+        own_declared = {*_odl.declared_paths(root, measured_run), *declared}
+        settled_blobs.update(_odl.peer_trimmed_blobs(
+            root, measured_run,
+            [p for p in commit_set if p in own_declared and p not in settled_blobs and (root / p).is_file()],
+            own_declared,
+        ))
     if measured is not None and merge_plan is None and not measured.get("unreadable"):
         verified = measured.get("blobs") if isinstance(measured.get("blobs"), dict) else {}
         staged_own = dict(settled_blobs)
@@ -7193,6 +7590,9 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                     refused="own-hunk-stage-refused",
                 )
             settled_blobs[p] = b
+
+    if merge_plan is None and refire_union.paths:
+        settled_blobs = {**settled_blobs, **_union_split_blobs(root, refire_union, commit_set, settled_blobs)}
 
     if merge_plan is None:
         settled_blobs = {
@@ -7488,7 +7888,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 {k: v for k, v in expected.items() if k in merge_keep} if merge_plan is not None else expected,
             ),
             unlanded_product=_own_product_unlanded(
-                declared_writes or measured_carries, {*commit_set, *commit_deleted}, changed - ignored,
+                (declared_writes or measured_carries) | set(refire_union.paths), {*commit_set, *commit_deleted}, changed - ignored,
             ),
         )
         try:
@@ -7773,6 +8173,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             **(reply.get("withheld") or {}), **foreign_named, **tests_without_source, **declared_left,
         }
     reply[contract.REPLY_CREDITED_CHUNKS] = sorted(set(credited_ids) & (set(regraded) | {c.id for c in credited_absent}))
+    if union_refused:
+        reply["withheld"] = {**(reply.get("withheld") or {}), **{p: r for p, r in union_refused.items() if p not in set(paths)}}
     if recorded_changed:
         landed_now = set(paths)
         stale_reviewed = {p: r for p, r in recorded_reason.items() if r == CHANGED_AFTER_REVIEW}
@@ -7915,7 +8317,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                     met_ids = _ledger_met_ids(unmet_verdict)
                     ledger_met = ("ledger-met: " + ", ".join(met_ids))[:_UNDONE_CAP] if met_ids else None
 
-    own_writes = declared_writes or measured_carries
+    own_writes = (declared_writes or measured_carries) | set(refire_union.paths)
     if own_writes:
         dirty_own = gap_dirty if declared_writes else dirty_now
         no_product = _own_product_unlanded(
@@ -8004,6 +8406,8 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
                 close_siblings["blocked_rows"] = blocked_rows
                 reply["close"]["siblings"] = close_siblings
             with_validation(reply["close"], sizing_text, root, test_run_id=sibling_run_id)
+    if land_ref_flag is not None:
+        reply["land_ref"] = land_ref_flag
     return reply
 
 
@@ -8029,8 +8433,8 @@ def _land_coverage(
     HEAD: it counts as landed-at-base, listed in `landed_at_base`, never as left out. Every path left out
     carries its cause in `withheld_reasons`. `partial` maps a path the commit carries to its
     `split_landed_hunks` result: one with `left > 0` is left out too, reason naming the left hunks, and
-    is listed in `partial_hunks`; it still counts as carried, so it never makes the outcome
-    `landed_no_code`. Reads data the land already loaded; spawns nothing."""
+    is listed in `partial_hunks`; it counts as carried only when `landed > 0`, so a split landing zero
+    hunks counts as not carried and every such path yields `landed_no_code`. Reads data the land already loaded; spawns nothing."""
     plan = (plan_path or "").replace("\\", "/")
     code = sorted(
         p for p in set(measured)
@@ -8056,11 +8460,13 @@ def _land_coverage(
             )
         else:
             named[p] = str(withheld.get(p) or UNATTRIBUTED_LEFT_REASON)
-    none_landed = len(out_left) == len(code)
+    zero_landed = {p for p, h in hunks.items() if not (h.get("landed") or 0)}
+    carried_count = len(code) - len(out_left) - len(zero_landed)
+    none_landed = carried_count == 0
     outcome = land_leg_record.OUTCOME_LANDED_NO_CODE if none_landed else land_leg_record.OUTCOME_PARTIAL
     out = {
         "land_outcome": outcome, "withheld_code": named, "withheld_reasons": dict(named),
-        "error": f"{outcome}: commit carries {len(code) - len(out_left)} of {len(code)} measured code path(s); "
+        "error": f"{outcome}: commit carries {carried_count} of {len(code)} measured code path(s); "
                  f"withheld: {', '.join(f'{p} ({r})' for p, r in named.items())}"[:_UNDONE_CAP],
         "next_action": {
             "op": "dispatch.record_halted_run_landed", "params": {"run_id": run_id},
@@ -8581,7 +8987,7 @@ def _carry_withheld_symbol_targets(
     )
     stays_out = set(holders)
     dropped = {
-        imp: f"{TEST_WITHOUT_SOURCE if _is_test_importer(imp) else li.LOST_DEFINITION}: {tgt}"
+        imp: f"{TEST_WITHOUT_SOURCE if _is_test_importer(root, imp) else li.LOST_DEFINITION}: {tgt}"
         for imp, tgt in sorted(pairs.items())
         if tgt in stays_out
     }
@@ -8621,7 +9027,7 @@ def _tests_importing_dropped_modules(root: Path, paths: Sequence[str], dropped: 
 
     out: dict = {}
     for rel in paths:
-        if not _is_test_importer(rel):
+        if not _is_test_importer(root, rel):
             continue
         text = ic.read_text(root / rel)
         try:
@@ -8650,9 +9056,12 @@ def _tests_importing_dropped_modules(root: Path, paths: Sequence[str], dropped: 
 _OWNER_SUFFIX = re.compile(r"; owned by live run \S+$")
 
 
-def _is_test_importer(rel: str) -> bool:
-    """True for a file that runs as a test: ``_is_test_path`` or a ``test_*.py`` basename anywhere."""
-    return _is_test_path(rel) or (rel.endswith(".py") and rel.rsplit("/", 1)[-1].startswith("test_"))
+def _is_test_importer(root: Path, rel: str) -> bool:
+    """True for a file that runs as a test under the repo's collection rules
+    (``halt_landed_closure.is_test_module``): a ``test_*.py`` outside ``tests/`` with no collectable test is product."""
+    from coordinator_core.ops.dispatch_emit.halt_landed_closure import is_test_module
+
+    return is_test_module(root, rel)
 
 
 def _is_test_path(rel: str) -> bool:
@@ -8823,3 +9232,7 @@ def _integrity(
     if foreign_evidence is not None and tested.foreign_evidence:
         foreign_evidence.update(tested.foreign_evidence)
     return findings + tested
+
+
+# terminal_commit_ledger imports names from this module at its own top: bound last so those names exist first.
+from coordinator_core.ops.dispatch_emit import terminal_commit_ledger  # noqa: E402

@@ -338,21 +338,31 @@ def register_coverage_refusal(
     register_rows: Any,
     repo_root: Path,
     exclude: Any = (),
+    discharged: Any = (),
 ) -> Optional[str]:
     """One sentence naming each register row no live spine row claims (`unclaimed`) or whose claiming
     rows declare no write that exists under `repo_root` (`writes-absent`; a row with `writes: []`
-    claims nothing built), or None when every row is covered. Rows in `exclude` never refuse."""
+    claims nothing built unless it is `em_run: true` and its id is in `discharged`), or None when
+    every row is covered. Rows in `exclude` never refuse."""
     from coordinator_core.ops import requirement_register as rr
 
     spine = [r for r in spine_rows if isinstance(r, Mapping)] if isinstance(spine_rows, list) else []
     claimants = rr.spine_claimants(spine)
     by_id = {str(r.get("id", "")): r for r in spine}
     skip = {str(i) for i in exclude}
+    done = {str(i) for i in discharged}
     parts: list[str] = []
     for rid in rr.unclaimed_ids(register_rows, (), exclude=skip):
         owners = claimants.get(rid)
         if not owners:
             parts.append(f"register: {rid} not_built ({REASON_UNCLAIMED})")
+            continue
+        if any(
+            str(o) in done
+            and by_id.get(o, {}).get("em_run") is True
+            and by_id.get(o, {}).get("writes") == []
+            for o in owners
+        ):
             continue
         writes = [
             str(w).replace("\\", "/")

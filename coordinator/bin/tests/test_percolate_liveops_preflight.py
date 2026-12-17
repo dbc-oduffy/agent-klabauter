@@ -30,6 +30,7 @@ from __future__ import annotations
 import importlib.machinery
 import importlib.util
 import os
+import re
 import sys
 
 from pathlib import Path
@@ -52,6 +53,27 @@ def _load_cli_module() -> ModuleType:
     return mod
 
 
+def _bind_resolver_ladder() -> None:
+    """Bind the engine-root ladder under the bare module name the CLI imports, when no
+    `coordinator/lib/resolve-*/<name>.py` file carries that name. A tree whose ladder file or
+    directory is named differently from the CLI's import (a transform that renames text but not
+    every path) would otherwise resolve that name to `coordinator/bin/_resolve_*.py`, a wrapper."""
+    cli_text = (_BIN_DIR / "percolate-liveops-preflight.py").read_text(encoding="utf-8")
+    found = re.search(r"^\s+from (_resolve_\w+) import", cli_text, re.MULTILINE)
+    lib_dir = _BIN_DIR.parent / "lib"
+    ladders = sorted(lib_dir.glob("resolve-*/_resolve_*.py"))
+    if found is None or not ladders:
+        return
+    name = found.group(1)
+    if any(p.stem == name for p in ladders) or hasattr(sys.modules.get(name), "_ml_dir"):
+        return
+    spec = importlib.util.spec_from_file_location(name, ladders[0])
+    ladder = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    sys.modules[name] = ladder
+    spec.loader.exec_module(ladder)  # type: ignore[union-attr]
+
+
+_bind_resolver_ladder()
 _cli = _load_cli_module()
 
 

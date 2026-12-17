@@ -108,7 +108,7 @@ from coordinator_core.ops.gate_liveness.resolve import (
     _resolve_closure_key,
     _scan_discharge_records,
 )
-from coordinator_core.ops.plan_tasks_mutate import _dump_rows, _validate_all
+from coordinator_core.ops.plan_tasks_mutate import _dump_rows, _splice_body, _validate_all
 from coordinator_core.ops.plan_tasks_render import load_rows
 
 _OP_NAME = "gate_liveness.reconcile"
@@ -349,9 +349,7 @@ def reconcile_gate_liveness(
         except MutateAbort as exc:
             raise MutateAbort(f"{_OP_NAME}: {exc.args[0] if exc.args else exc}") from exc
 
-        body_yaml = _dump_rows(rows)
-        start, end = result.span
-        new_text = old_text[:start] + body_yaml + old_text[end:]
+        new_text = _splice_body(old_text, result.span, _dump_rows(rows))
         _state["applied"] = True
         _state["flipped"] = flipped_ids
         return new_text

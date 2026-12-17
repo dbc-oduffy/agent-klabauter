@@ -142,3 +142,17 @@ def test_a_failed_fetch_refuses_naming_the_count_and_leaves_head(world) -> None:
 
     assert verdict.state == upstream_behind.BEHIND and "1 behind and 0 ahead" in verdict.refusal
     assert git(root, "rev-parse", "HEAD") == head
+
+
+def test_the_tick_probe_reports_an_untracked_directory_as_one_entry_and_the_full_probe_lists_each_file(world) -> None:
+    root, _ = world
+    (root / "newdir").mkdir()
+    (root / "newdir" / "a.txt").write_text("a\n", encoding="utf-8", newline="\n")
+    (root / "newdir" / "b.txt").write_text("b\n", encoding="utf-8", newline="\n")
+
+    tick = upstream_behind._dirty_paths(root, untracked_all=False)
+    full = upstream_behind._dirty_paths(root)
+
+    assert tick == frozenset({"newdir/"})
+    assert full == frozenset({"newdir/a.txt", "newdir/b.txt"})
+    assert upstream_behind._covered("newdir/a.txt", tick) and not upstream_behind._covered("other/a.txt", tick)

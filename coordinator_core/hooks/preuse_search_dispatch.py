@@ -277,7 +277,11 @@ def _chain(params: dict) -> dict:
     params = payload_of(params)
     if os.environ.get(_KILL_SWITCH) == "1":
         return no_advisory()
-    if params.get("tool_name") not in _SEARCH_TOOLS:
+    tool_name = params.get("tool_name")
+    if tool_name not in _SEARCH_TOOLS:
+        return no_advisory()
+    agent_id = params.get("agent_id")
+    if tool_name == "Read" and isinstance(agent_id, str) and agent_id:
         return no_advisory()
     tool_input = params.get("tool_input")
     if not isinstance(tool_input, dict):
@@ -302,7 +306,7 @@ def _chain(params: dict) -> dict:
     def _only_turn_text() -> dict:
         return context_only("PreToolUse", turn_text) if turn_text else no_advisory()
 
-    if params.get("tool_name") == "Read":
+    if tool_name == "Read":
         return _only_turn_text()
 
     search_root = _search_root(params, tool_input)
@@ -318,7 +322,6 @@ def _chain(params: dict) -> dict:
         return _only_turn_text()
     session_dir = session_dir_for(Path(common_dir), session_id)
 
-    agent_id = params.get("agent_id")
     suffix = ""
     if isinstance(agent_id, str) and agent_id:
         suffix = "." + _AGENT_ID_SAFE_RE.sub("_", agent_id)

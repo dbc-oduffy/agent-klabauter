@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core import session_hub_path
 from coordinator_core.codex_runner import workflow as native_agents
 from coordinator_core.ops.dispatch_emit import ask_gate, minted_run, staged_stall
 from coordinator_core.ops.dispatch_emit import op as emit_op
@@ -42,8 +43,9 @@ def codex_fire(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     script = tmp_path / "run.mjs"
     script.write_text("export const meta={}; return {};")
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
-    registry = tmp_path / "registry"
-    registry.mkdir()
+    registry = tmp_path / "hub" / "workflow-fires"
+    registry.mkdir(parents=True)
+    monkeypatch.setattr(session_hub_path, "hub_for_common", lambda common: tmp_path / "hub")
     fire_id = "c" * 32
     script.with_name(script.name + ".emitted.json").write_text(
         json.dumps({"fire": {"fire_id": fire_id, "token_sha256": fire_token_digest(FIRE_TOKEN)}}))
@@ -105,6 +107,36 @@ def test_direct_dispatch_emit_for_the_codex_callers_own_run_is_not_refused(codex
     assert REFUSAL not in json.dumps(reply)
 
 
+def test_chain_emit_without_a_request_repo_resolves_it_from_the_caller_cwd_and_is_admitted(
+        codex_fire, monkeypatch) -> None:
+    (codex_fire["repo"] / ".git").mkdir(exist_ok=True)
+    monkeypatch.setattr(emit_op, "_dispatch_emit_body", lambda params, *a, **k: {"path": "p.mjs", "run_id": "child"})
+    params = {"ask": True, "chain_parent": RUN_ID, "launcher_child": True, "_caller_cwd": str(codex_fire["repo"])}
+    with bind_caller_env(_codex_shell_env()):
+        reply = emit_op._dispatch_emit(params, None)
+    assert REFUSAL not in json.dumps(reply)
+    assert "no run id or repository" not in json.dumps(reply)
+    forged = {**params, "chain_parent": "ask-20261213T000000-other0"}
+    with bind_caller_env(_codex_shell_env()):
+        error = emit_op._dispatch_emit(forged, None)["error"]
+    assert REFUSAL in error and "no run id or repository" not in error
+    stripped = codex_tool_shell_env(AGENT_ENV)
+    with bind_caller_env(stripped):
+        error = emit_op._dispatch_emit(params, None)["error"]
+    assert "caller holds no active assigned fire for this run" in error
+
+
+def test_an_admitted_chain_emit_carries_the_fire_owner_session_not_the_resolved_one(codex_fire, monkeypatch) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(emit_op, "_dispatch_emit_body", lambda params, *a, **k: seen.append(params) or {"run_id": "child"})
+    params = {"ask": True, "chain_parent": RUN_ID, "launcher_child": True}
+    with bind_caller_env(_codex_shell_env()):
+        emit_op._dispatch_emit(params, str(codex_fire["repo"]))
+        emit_op._dispatch_emit({**params, "session_id": "explicit-claim"}, str(codex_fire["repo"]))
+    assert seen[0]["session_id"] == OWNER
+    assert seen[1]["session_id"] == "explicit-claim"
+
+
 def test_direct_dispatch_emit_for_an_unrelated_chain_parent_stays_refused(codex_fire) -> None:
     params = {"ask": True, "chain_parent": "ask-20261213T000000-other0", "launcher_child": True}
     with bind_caller_env(_codex_shell_env()):
@@ -112,10 +144,31 @@ def test_direct_dispatch_emit_for_an_unrelated_chain_parent_stays_refused(codex_
     assert REFUSAL in error and re.search(r"\[own-run delegation: .+\]$", error)
 
 
-def test_direct_dispatch_emit_without_a_chain_parent_stays_refused(codex_fire) -> None:
+def test_direct_dispatch_emit_without_a_chain_parent_derives_the_callers_own_run(codex_fire, monkeypatch) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(emit_op, "_dispatch_emit_body", lambda params, *a, **k: seen.append(params) or {"run_id": "child"})
     with bind_caller_env(_codex_shell_env()):
+        reply = emit_op._dispatch_emit({"ask": True, "launcher_child": True}, codex_fire["repo"])
+    assert REFUSAL not in json.dumps(reply)
+    assert seen[0]["chain_parent"] == RUN_ID
+
+
+def test_direct_dispatch_emit_without_a_chain_parent_and_a_stripped_token_stays_refused(codex_fire) -> None:
+    with bind_caller_env(codex_tool_shell_env(AGENT_ENV)):
         error = emit_op._dispatch_emit({"ask": True, "launcher_child": True}, codex_fire["repo"])["error"]
     assert REFUSAL in error and re.search(r"\[own-run delegation: .+\]$", error)
+
+
+def test_chain_emit_without_a_run_id_derives_the_callers_own_run(codex_fire, monkeypatch) -> None:
+    seen: list[dict] = []
+    monkeypatch.setattr(emit_op, "_dispatch_emit_body", lambda params, *a, **k: seen.append(params) or {"path": "p.mjs", "run_id": "child"})
+    monkeypatch.setattr(ask_gate, "load_sizing", lambda root, rel: {"estimate": {"tshirt": "M"}})
+    monkeypatch.setattr(ask_gate, "main_worktree_root", lambda root: root)
+    params = {"sizing_path": "state/sizings/x.yaml", "chain_emit": True, "target_root": "REPO"}
+    with bind_caller_env(_codex_shell_env()):
+        out = ask_gate._close_gate_leg(params, {"arm": ask_gate.ARM_M_PLUS, "halt": None}, codex_fire["repo"])
+    assert out["chain_emit"] == {"path": "p.mjs", "run_id": "child"}
+    assert seen[0]["chain_parent"] == RUN_ID
 
 
 def test_codex_dispatch_emit_with_payload_agent_id_is_decided_by_the_own_run_chain(codex_fire, monkeypatch) -> None:
@@ -124,10 +177,12 @@ def test_codex_dispatch_emit_with_payload_agent_id_is_decided_by_the_own_run_cha
     with bind_caller_env(_codex_shell_env()):
         reply = emit_op._dispatch_emit(own, codex_fire["repo"])
     assert REFUSAL not in json.dumps(reply)
-    for chain_parent in ("ask-20261213T000000-other0", None):
-        with bind_caller_env(_codex_shell_env()):
-            error = emit_op._dispatch_emit({**own, "chain_parent": chain_parent}, codex_fire["repo"])["error"]
-        assert REFUSAL in error and re.search(r"\[own-run delegation: .+\]$", error)
+    with bind_caller_env(_codex_shell_env()):
+        error = emit_op._dispatch_emit({**own, "chain_parent": "ask-20261213T000000-other0"}, codex_fire["repo"])["error"]
+    assert REFUSAL in error and re.search(r"\[own-run delegation: .+\]$", error)
+    with bind_caller_env(_codex_shell_env()):
+        omitted = emit_op._dispatch_emit({**own, "chain_parent": None}, codex_fire["repo"])
+    assert REFUSAL not in json.dumps(omitted)
 
 
 def test_unrelated_run_id_stays_refused(codex_fire, monkeypatch) -> None:

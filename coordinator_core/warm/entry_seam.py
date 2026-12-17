@@ -184,6 +184,14 @@ _ENV_ALL_SESSION_NAMES = (_ENV_TOP_TIER_SESSION_NAME,) + _ENV_LOWER_TIER_SESSION
 _ENV_CLAUDE_PID_NAME = "CLAUDE_PID"
 _ENV_SETTINGS_HOME_NAME = "COORDINATOR_SETTINGS_HOME"
 
+#: The caller pid an isolated dispatch bound to `CLAUDE_PID`; None outside one. Plain global: an isolated dispatch owns the process.
+_ISOLATED_CALLER_PID: Optional[int] = None
+
+
+def isolated_caller_pid() -> Optional[int]:
+    """The calling process's pid carried by the isolated dispatch in flight, else None (never an inherited `CLAUDE_PID`)."""
+    return _ISOLATED_CALLER_PID
+
 # THE THREE MODE GROUPS (C4, env_forwarding.FORWARDING_SET's own SSOT) --
 # named tuples, not re-hand-written lists, so a name added to `FORWARDING_SET`
 # (env_forwarding.py, C1) reaches this seam's mode dispatch with no second
@@ -299,6 +307,8 @@ def _environ_identity_borrow(
 
     from coordinator_core.session.core import _UUID_RE
 
+    global _ISOLATED_CALLER_PID
+    prior_caller_pid = _ISOLATED_CALLER_PID
     env = env or {}
     saved = {name: os.environ.get(name) for name in _ENV_BORROWED_NAMES}
     saved.update({name: value for name, value in os.environ.items() if is_caller_prefixed(name)})
@@ -377,10 +387,13 @@ def _environ_identity_borrow(
 
         if caller_pid is not None and caller_pid.isdigit():
             os.environ[_ENV_CLAUDE_PID_NAME] = caller_pid
+            _ISOLATED_CALLER_PID = int(caller_pid)
         else:
             os.environ.pop(_ENV_CLAUDE_PID_NAME, None)
+            _ISOLATED_CALLER_PID = None
         yield
     finally:
+        _ISOLATED_CALLER_PID = prior_caller_pid
         for name in [n for n in os.environ if is_caller_prefixed(n) and n not in saved]:
             os.environ.pop(name, None)
         for name, value in saved.items():

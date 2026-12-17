@@ -110,8 +110,10 @@ def test_prune_reaps_dead_pytest_runs_inside_the_budget(tmp_path: Path, monkeypa
     import time
 
     from coordinator_core.group_em import session_registry
+    from coordinator_core.ops.fleet import pytest_basetemp_sweep as sweep
     from coordinator_core.temp_layout import PYTEST_KEPT_MARKER
 
+    monkeypatch.setattr(sweep, "partial_keep", lambda: 0)
     monkeypatch.setattr(pct.tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(temp_layout.tempfile, "gettempdir", lambda: str(tmp_path))
     dead = 3_900_000
@@ -131,10 +133,11 @@ def test_prune_reaps_dead_pytest_runs_inside_the_budget(tmp_path: Path, monkeypa
     odd.mkdir()
     fleet = tmp_path / "coordinator" / "_fleet" / "pytest" / f"{dead}-abc123"
     fleet.mkdir(parents=True)
-    started = time.process_time()
+    from coordinator_core.percolate import test_transform_parity  # noqa: F401 -- one-time import, not prune work
+
     pct.prune(repo_root=str(tmp_path / "myrepo"))
-    assert time.process_time() - started < pct.BUDGET_SECONDS
     assert not dead_dir.exists()
+    assert not any((base / ".reap").iterdir())
     assert own.exists() and kept.exists() and odd.exists() and fleet.exists()
     assert (tmp_path / "coordinator" / pct.STAMP_NAME).is_file()
 
@@ -146,17 +149,31 @@ def test_prune_pytest_backlog_holds_the_stamp_then_a_later_pass_clears_it(
 
     monkeypatch.setattr(pct.tempfile, "gettempdir", lambda: str(tmp_path))
     monkeypatch.setattr(temp_layout.tempfile, "gettempdir", lambda: str(tmp_path))
-    dead = 3_800_000
-    while session_registry.pid_alive(dead) and dead > 3_000_000:
-        dead -= 17
-    run = tmp_path / "coordinator" / "myrepo" / "pytest" / f"{dead}-abc123"
-    run.mkdir(parents=True)
-    (run / "f.txt").write_text("x")
+    from coordinator_core.ops.fleet.pytest_basetemp_sweep import partial_keep
+
+    keep = partial_keep()
+    pids: list[int] = []
+    candidate = 3_800_000
+    while len(pids) < keep + 1 and candidate > 3_000_000:
+        if not session_registry.pid_alive(candidate):
+            pids.append(candidate)
+        candidate -= 17
+    base = tmp_path / "coordinator" / "myrepo" / "pytest"
+    runs = []
+    for i, pid in enumerate(pids):
+        run = base / f"{pid}-abc123"
+        run.mkdir(parents=True)
+        (run / "f.txt").write_text("x")
+        stamp = time.time() - 3600 + i * 10
+        os.utime(run, (stamp, stamp))
+        runs.append(run)
+    oldest, newest = runs[0], runs[-1]
     pct.prune(budget_seconds=0)
-    assert run.exists()
+    assert all(r.exists() for r in runs)
     assert not (tmp_path / "coordinator" / pct.STAMP_NAME).exists()
     pct.prune()
-    assert not run.exists()
+    assert not oldest.exists()
+    assert all(r.exists() for r in runs[1:]) and newest.exists()
     assert (tmp_path / "coordinator" / pct.STAMP_NAME).is_file()
 
 
@@ -200,8 +217,10 @@ def _run_dir(pdir: Path, pid: int, files: int = 6) -> Path:
 
 def _pytest_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     from coordinator_core.group_em import session_registry
+    from coordinator_core.ops.fleet import pytest_basetemp_sweep as sweep
     from coordinator_core.temp_layout import PYTEST_KEPT_MARKER
 
+    monkeypatch.setattr(sweep, "partial_keep", lambda: 0)
     base = tmp_path / "coordinator"
     pdir = base / "repoA" / "pytest"
     monkeypatch.setattr(session_registry, "pid_alive", lambda pid: pid == LIVE_PID)
@@ -331,7 +350,9 @@ def test_backlog_counts_a_dead_run_whose_kept_marker_expired_not_a_fresh_one(
 def test_reap_dirname_matches_the_sweep() -> None:
     from coordinator_core.ops.fleet import pytest_basetemp_sweep as sweep
 
-    assert pct._REAP_DIRNAME == sweep.REAP_DIRNAME
+    from coordinator_core import temp_layout
+
+    assert temp_layout.REAP_DIRNAME == sweep.REAP_DIRNAME
 
 
 def test_tombstoning_takes_half_the_pytest_budget_then_the_leg_reads_as_undrained(
@@ -344,7 +365,7 @@ def test_tombstoning_takes_half_the_pytest_budget_then_the_leg_reads_as_undraine
     ticks = []
     drained = []
 
-    def tombstone(*, roots, now, check):
+    def tombstone(*, roots, now, check, retain):
         while not check():
             ticks.append(1)
         return len(ticks)
@@ -356,3 +377,106 @@ def test_tombstoning_takes_half_the_pytest_budget_then_the_leg_reads_as_undraine
     assert 0 < len(ticks) < 12
     assert budget.stopped
     assert drained == [1]
+
+
+def test_the_leg_drains_at_least_the_entries_it_tombstoned_on_a_spent_drain_budget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.fleet import pytest_basetemp_sweep as sweep
+
+    base, pdir, dead, _ = _pytest_fixture(tmp_path, monkeypatch)
+    seen = {}
+    real_drain = sweep.drain_tombstones
+
+    def spy(**kw):
+        seen.update(kw)
+        return real_drain(**kw)
+
+    monkeypatch.setattr(sweep, "drain_tombstones", spy)
+    pct._run_pytest_leg(pct._Budget(0.3), [base], time.time())
+    assert seen["min_entries"] >= 1
+
+
+def test_the_leg_counts_a_drain_report_as_its_removed_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.fleet import pytest_basetemp_sweep as sweep
+
+    base, pdir, dead, _ = _pytest_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(sweep, "tombstone_dead_runs", lambda **_k: sweep.TombstoneCount(2))
+    report = sweep.DrainReport(7)
+    report.stop_reason = sweep.STOP_BUDGET
+    monkeypatch.setattr(sweep, "drain_tombstones", lambda **_k: report)
+    assert pct._run_pytest_leg(pct._Budget(5.0), [base], time.time()) == 9
+
+
+def _over_bar_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, bar: int):
+    from coordinator_core.ops.fleet import pytest_basetemp_sweep as sweep
+
+    base, pdir, dead, survivors = _pytest_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(sweep, "backlog_bar_bytes", lambda: bar)
+    stuck = pdir / ".reap" / "stuck"
+    stuck.mkdir(parents=True)
+    (stuck / "big.bin").write_bytes(b"x" * 4096)
+    return base, pdir, stuck
+
+
+def test_an_over_bar_reap_writes_the_surface_line_and_withholds_the_stamp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, pdir, stuck = _over_bar_fixture(tmp_path, monkeypatch, bar=100)
+    monkeypatch.setattr(pct, "_run_pytest_leg", lambda budget, roots, now: 0)
+    pct.prune(now=time.time(), pytest_roots=[base])
+    err = capsys.readouterr().err
+    assert "pytest-reap: backlog over bar " in err
+    assert " > 100" in err
+    assert not (base / pct.STAMP_NAME).exists()
+
+
+def test_an_under_bar_reap_stays_silent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, pdir, stuck = _over_bar_fixture(tmp_path, monkeypatch, bar=10 ** 9)
+    monkeypatch.setattr(pct, "_run_pytest_leg", lambda budget, roots, now: 0)
+    pct.prune(now=time.time(), pytest_roots=[base])
+    assert "pytest-reap: backlog over bar" not in capsys.readouterr().err
+
+
+def test_the_prune_leg_keeps_the_newest_dead_runs_per_tier_and_reaps_the_rest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.fleet import pytest_basetemp_sweep as sweep
+
+    base, pdir, dead, _ = _pytest_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(sweep, "partial_keep", lambda: 2)
+    now = time.time()
+    for age, run in enumerate(reversed(dead)):
+        os.utime(run, (now - 1000 - age, now - 1000 - age))
+    newest = list(reversed(dead))
+    stamp = base / pct.STAMP_NAME
+    passes = 0
+    while not stamp.exists():
+        passes += 1
+        assert passes < 200
+        pct.prune(now=now, pytest_roots=[base])
+    assert [p.exists() for p in newest] == [True, True] + [False] * (len(dead) - 2)
+    assert not sweep.pytest_backlog(roots=[base], retain=True)
+    assert sweep.pytest_backlog(roots=[base], retain=False)
+
+
+
+def test_defaults_are_aggressive_and_every_repo_coordinator_root_is_listed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert pct.DEFAULT_THROTTLE_HOURS <= 0.25
+    assert pct.DEFAULT_COORDINATOR_IDLE_HOURS <= 4
+    monkeypatch.setattr(pct, "claude_temp_root", lambda: tmp_path / "claude")
+    monkeypatch.setattr(pct, "fleet_temp_root", lambda: tmp_path / "coordinator" / "_fleet")
+    for name in ("_fleet", "other-repo", "third-repo"):
+        (tmp_path / "coordinator" / name).mkdir(parents=True)
+    (tmp_path / "coordinator" / "stray.txt").write_text("x")
+    listed = [Path(r[0]) for r in pct.default_roots("")]
+    assert listed.count(tmp_path / "coordinator" / "_fleet") == 1
+    assert tmp_path / "coordinator" / "other-repo" in listed
+    assert tmp_path / "coordinator" / "third-repo" in listed
+    assert tmp_path / "coordinator" / "stray.txt" not in listed

@@ -140,6 +140,38 @@ def test_codex_attempts_dedup_and_match_successful_subjects(tmp_path):
     assert row["final_text"] == "Report"
 
 
+def _codex_with_items(*items):
+    return [{"type": "thread.started"}, {"type": "turn.started"}, *_codex_call("item_1"), *items,
+            {"type": "turn.completed"}]
+
+
+def test_codex_exec_tool_call_wrapper_is_classified_and_not_a_skipped_type(tmp_path):
+    wrapper = {"id": "item_w", "type": "tool_call", "tool": "exec"}
+    _make_fire(tmp_path, "codex", _codex_with_items(
+        {"type": "item.started", "item": wrapper}, {"type": "item.completed", "item": wrapper},
+        {"type": "item.completed", "item": {"id": "item_x", "type": "tool_call", "tool": "wait"}}))
+    row = _read(tmp_path)
+    assert row["rag_calls"] == 1 and row["tool_calls"] == 1
+    assert "skipped_item_types" not in row
+
+
+def test_codex_unknown_item_types_are_counted_and_never_counted_as_tool_calls(tmp_path):
+    future = {"id": "item_f", "type": "future_widget"}
+    no_id = {"type": "future_widget"}
+    _make_fire(tmp_path, "codex", _codex_with_items(
+        {"type": "item.started", "item": future}, {"type": "item.completed", "item": future},
+        {"type": "item.completed", "item": no_id}, {"type": "item.completed", "item": {"id": "i", "type": "other_x"}}))
+    row = _read(tmp_path)
+    assert row["rag_calls"] == 1 and row["tool_calls"] == 1
+    assert row["skipped_item_types"] == {"future_widget": 3, "other_x": 1}
+
+
+def test_codex_known_tool_items_still_fail_closed_when_unfinished(tmp_path):
+    started = {"id": "item_c", "type": "command_execution", "command": "ls"}
+    _make_fire(tmp_path, "codex", _codex_with_items({"type": "item.started", "item": started}))
+    assert "completion is unverified" in read_headless_evidence(tmp_path, "run").rows[0]["reason"]
+
+
 @pytest.mark.parametrize("status,failed", [("completed", 0), ("failed", 1), ("skipped", 1)])
 def test_vibe_installed_projection_shape(tmp_path, status, failed):
     event = _vibe_call(status)
@@ -255,7 +287,8 @@ def test_an_unrelated_oversized_record_never_blocks_a_matching_in_cap_one(tmp_pa
             return self._scan.__exit__(*exc)
 
     def _scandir(path="."):
-        if os.fspath(path) == os.fspath(registry):
+        # trap: on POSIX, tmp_path teardown (shutil._rmtree_safe_fd) calls os.scandir with an int fd.
+        if not isinstance(path, int) and os.fspath(path) == os.fspath(registry):
             return _Ordered(path)
         return real_scandir(path)
 

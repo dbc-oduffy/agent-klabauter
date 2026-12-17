@@ -88,7 +88,6 @@ def _compose_kwargs(
     """The `compose_ask_script` keyword arguments of a halted run's resume script; ``fragments`` is its staged-body sink."""
     from coordinator_core.ops.dispatch_emit.emission_receipt import _load_review_inputs
     from coordinator_core.ops.dispatch_emit.emit import resolve_agent_type_host
-    from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
     from coordinator_core.ops.dispatch_emit.halt_tree_evict import EVICTED_FILE
     from coordinator_core.ops.dispatch_emit.op import _installed_plugin_root
     from coordinator_core.ops.dispatch_emit.pending_oracle import REVIEW_ONLY_SCOPE, sizing_scope
@@ -121,7 +120,7 @@ def _compose_kwargs(
         stop_after=stop_after,
         # A row resume must select missing outputs before stage restores any of them.
         restore_evicted_run=(resume is None or not resume.incomplete)
-        and (rd / EVICTED_FILE).is_file() and (rd / WITHHELD_OWN_DELTA_FILE).is_file(),
+        and (rd / EVICTED_FILE).is_file(),
     )
 
 
@@ -155,11 +154,7 @@ def compose_only(root, run_id: str, out_dir) -> dict:
     delivered = deliver_script(ask_compose.compose_ask_script(**kwargs))
     out.mkdir(parents=True, exist_ok=True)
     atomic_write_bytes(out / COMPOSED_SCRIPT_FILE, delivered.encode("utf-8"))
-    staged_dir = out / PROMPTS_DIR
-    staged_dir.mkdir(parents=True, exist_ok=True)
-    for name, text in fragments.items():
-        atomic_write_bytes(staged_dir / f"{name}.md", text.encode("utf-8"))
-    asp.write_manifest(staged_dir, asp.manifest_of(fragments))
+    asp.publish_bodies(out / PROMPTS_DIR, fragments)
     return {
         "bytes": len(delivered.encode("utf-8")),
         "staged": len(fragments),
@@ -230,11 +225,7 @@ def build(root, run_id: str) -> Optional[dict]:
             session_id=session_id, run_base=run_base, stop_after=stop_after,
         ))
         if fragments:
-            staged_dir = rd / PROMPTS_DIR
-            staged_dir.mkdir(parents=True, exist_ok=True)
-            for name, text in fragments.items():
-                _write_staged_prompt(staged_dir / f"{name}.md", text.encode("utf-8"))
-            asp.write_manifest(staged_dir, asp.manifest_of(fragments))
+            asp.publish_bodies(rd / PROMPTS_DIR, fragments, _write_staged_prompt)
         target = rd / COMPOSED_SCRIPT_FILE
         atomic_write_bytes(target, deliver_script(script).encode("utf-8"))
         from coordinator_core.ops.dispatch_emit.ask_compose import script_carries_late_leg
@@ -355,9 +346,8 @@ def main(argv: list[str]) -> int:
     if len(argv) not in (2, 3):
         print("usage: halt_resume_build.py <root> <run_id> [<slot_file>]", file=sys.stderr)
         return 2
-    from coordinator_core.ops.dispatch_emit import halted_run
-
     from coordinator_core.ops import engine_children
+    from coordinator_core.ops.dispatch_emit import halted_run
 
     slot = Path(argv[2]) if len(argv) == 3 and halted_run.is_build_slot(argv[2]) else None
     rd = record_dir(Path(argv[0]), argv[1])

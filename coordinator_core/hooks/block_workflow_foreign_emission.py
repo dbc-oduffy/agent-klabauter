@@ -101,6 +101,7 @@ from typing import Mapping, Optional
 
 from coordinator_core._hook_envelope import deny, no_advisory, payload_of
 from coordinator_core._settings_home import settings_home
+from coordinator_core.hooks.allow_emitted_workflow_fire import resolve_script_path
 from coordinator_core.ipc import register_op
 from coordinator_core.machine_profile import apply_guard_level
 from coordinator_core.ops.workflow_fire.receipt import fire_token_matches
@@ -366,9 +367,7 @@ def _evaluate(params: dict, env: Mapping) -> dict:
             return no_advisory()
         return _resolved_deny(_no_receipt_deny_reason("this inline script"))
 
-    script = Path(script_path)
-    if not script.is_absolute():
-        script = Path(params.get("cwd") or ".") / script
+    script = resolve_script_path(script_path, params.get("cwd"))
     if not script.is_file():
         return no_advisory()
 

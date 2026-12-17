@@ -114,6 +114,7 @@ from coordinator_core.contract.grind_vocab import MAX_SPLIT_ITEMS
 from coordinator_core.contract import grind_vocab as vocab
 from coordinator_core.ops.dispatch_emit import grind_commit_contract as contract
 from coordinator_core.ops.dispatch_emit import grind_stages as stages
+from coordinator_core.ops.dispatch_emit.semantic_search_prevet import PREVET_SEARCH_RULE
 from coordinator_core.distill.prompt_tier import estimate_tokens, over_tier, split_to_tier
 from coordinator_core.ops.dispatch_emit import pm_adjudication, record_paths
 from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
@@ -1852,7 +1853,7 @@ PREVET_DECISION_RULES = (
     "artifact to change, and its whole content is historical detail (what happened, when, who) that a "
     "daily log or the plan it cites already carries. Witness: one line quoting what shows it.",
     "dedupe-candidate: the row's rule is already stated in an existing artifact. Witness: that "
-    "artifact's repo-relative path. Search at most once per row; no hit means keep.",
+    "artifact's repo-relative path. Search at most once per row; no hit means keep. " + PREVET_SEARCH_RULE,
     "keep: a concrete rule, mechanism, command, test, guard or file to change; an applied, resolved or "
     "closed status; a pm_ruling; any doubt. Never judge whether a claim is true: the refute stage does that.",
 )

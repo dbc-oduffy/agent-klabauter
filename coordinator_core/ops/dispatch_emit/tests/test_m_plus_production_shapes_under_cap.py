@@ -104,8 +104,8 @@ def test_a_three_touch_point_m_plus_chain_hop_child_with_the_real_plan_blitz_is_
     assert n <= _LIMIT, f"real-text m_plus chain child is {n} bound bytes; limit is {_LIMIT}"
 
 
-def test_residual_window_refuses_an_unmatched_backtick_and_a_short_run_and_cuts_on_sentence_ends():
-    sentence = "Run the scoped command `python -m pytest x` and report the result in full. "
+def test_residual_window_refuses_an_unmatched_backtick_and_a_short_run_and_cuts_on_line_ends():
+    sentence = "Run the scoped command `python -m pytest x` and report the result in full.\n"
     long_text = sentence * 8
     assert ask_compose._residual_window(long_text + "`", False, False) is None
     assert ask_compose._residual_window("Short one. Short two.", False, False) is None

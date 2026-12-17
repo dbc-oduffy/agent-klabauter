@@ -4,7 +4,8 @@ Params: ``{"run_id": str}``.
 Reply: ``{ok, run_id, released, token_removed, index_entry_removed, claim_markers_removed,
 record: {session_id, sizing_rel, minted_at} | None}``; ``released`` is true when the unclaimed
 token record, the live-run index entry or a footprint claim marker existed and is now gone, and
-``record`` is null only when no token record was held. The token's sha256 is never echoed. Removes the unclaimed record only
+``record`` is null only when no token record was held. A stopped run (nothing executes it) is marked
+``abandoned`` (``abandoned_marked``) even when nothing was left to release, so its paths stop being claimed. The token's sha256 is never echoed. Removes the unclaimed record only
 (``run_token.discard``), so a terminal commit holding the claim is unaffected. No spawn, no git call.
 """
 
@@ -34,12 +35,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     indexed = _indexed(root, run_id)
     markers = live_run_index.release(root, run_id)
     record = run_token.discard(root, run_id)
-    marked = False
-    if record is not None or indexed or markers > 0:
-        from coordinator_core.ops.dispatch_emit import abandoned_runs
+    from coordinator_core.ops.dispatch_emit import abandoned_runs, release_halted_path
 
-        sizing = record.get("sizing_rel") if record else None
-        marked = abandoned_runs.mark_abandoned_if_stopped(root, run_id, sizing if isinstance(sizing, str) else None)
+    sizing = record.get("sizing_rel") if record else None
+    marked = abandoned_runs.mark_abandoned_if_stopped(root, run_id, sizing if isinstance(sizing, str) else None)
+    if not marked:
+        marked = release_halted_path.settle_stopped(root, run_id)
     return {
         "ok": True,
         "run_id": run_id,

@@ -27,6 +27,11 @@ ROUTE_VERDICT_KEY = "route_verdict"
 VERDICT_PUSHBACK = "pushback"
 VERDICT_INDEPENDENT = "independent"
 SCOUT_BLOCK_HEADING = "## EM route preference (advisory, not the PM's words)"
+#: The scout-block line a plan preference adds: the XS lane runs no plan, so the sizing never settles on XS.
+PLAN_NOT_XS_LINE = (
+    "A plan preference rules out the XS lane, which runs no plan: size this S or larger, "
+    "and state in `route_override_reason` any finding that still makes it XS."
+)
 
 
 @dataclass(frozen=True)
@@ -220,6 +225,8 @@ def scout_block(pref: RoutePreference) -> str:
         f"paths is honoured over research unless you name a missing fact in "
         f"`{ROUTE_OVERRIDE_REASON_KEY}`."
     )
+    if pref.route_preference == "plan":
+        lines.append(PLAN_NOT_XS_LINE)
     return "\n".join(lines) + "\n"
 
 

@@ -669,6 +669,7 @@ def _coded_stamp(ctx: JobContext) -> LegResult:
                 coding.setdefault(plan, []).append((csha, fresh, {}))
 
     from coordinator_core.frontmatter.schema_validate import check_plan_tasks_source
+    from coordinator_core.ops.spine_dump import SpineWriteRefused
     from coordinator_core.session.claimed_write import replace_text
 
     coded = 0
@@ -677,9 +678,12 @@ def _coded_stamp(ctx: JobContext) -> LegResult:
         if original is None:
             continue
         updated, flipped_all = original, set()
-        for csha, ids, details in steps:
-            updated, flipped = prc.flip_rows_coded(updated, set(ids) - flipped_all, csha, details)
-            flipped_all.update(flipped)
+        try:
+            for csha, ids, details in steps:
+                updated, flipped = prc.flip_rows_coded(updated, set(ids) - flipped_all, csha, details)
+                flipped_all.update(flipped)
+        except SpineWriteRefused as exc:
+            return _leg("failed", f"{plan}: stamped spine refused: {exc}", ctx)
         if not flipped_all:
             continue
         updated = _land_if_withheld(updated)
@@ -1245,55 +1249,152 @@ def _usage_wf_dir(ctx: JobContext) -> tuple:
     session = run_locate.session_dir_for(sid)
     if session is None:
         return None, "session dir not found or ambiguous"
-    wf = run_locate.locate_run_dir(session, ctx.run_id) or _locate_land_wf_dir(session, ctx.run_id)
+    run_id = run_close.bare_run_id(ctx.run_id)
+    wf = run_locate.locate_run_dir(session, run_id) or _locate_land_wf_dir(session, run_id)
     return (wf, "") if wf is not None else (None, "wf dir not located for the run")
 
 
-def _record_usage(ctx: JobContext) -> None:
-    """Merge the run's ``scan_run`` shape into the warp ``usage.json`` (``as_of`` preserved: sibling_hold
-    reads it as the landed marker) and write the ceremony-keyed spend row. A dir not located records
-    ``usage_reason``. Never raises and never changes the leg's outcome."""
-    try:
-        from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
-        from coordinator_core.session.claimed_write import replace_text
-        from coordinator_core.usage import run_spend
+_RUN_STAMP = re.compile(r"(\d{8}T\d{6})")
 
-        rel = f"{RECORD_DIR_ROOT}/{ctx.run_id}/usage.json"
-        target = ctx.root / rel
+
+def _usage_window(run_id: str) -> Optional[tuple]:
+    """``(start, now)``: start is the UTC stamp a run id carries, end is the close time; None without a stamp.
+    Scopes the host ledger to this run; None leaves it unscoped, so every non-Claude record of the parent
+    session counts, including a sibling run's."""
+    from datetime import timezone
+
+    found = _RUN_STAMP.search(run_id)
+    if found is None:
+        return None
+    try:
+        start = datetime.strptime(found.group(1), "%Y%m%dT%H%M%S").replace(tzinfo=timezone.utc)
+        return start, datetime.now(timezone.utc)
+    except ValueError:
+        return None
+
+
+def _merge_scans(scan: Optional[dict], ledger: Optional[dict]) -> Optional[dict]:
+    """One ``scan_run``-shaped record from the Claude scan and the host ledger scan: agents concatenated,
+    ``by_model`` and ``run_total`` re-summed over the parts."""
+    parts = [part for part in (scan, ledger) if part]
+    if not parts:
+        return None
+    if len(parts) == 1:
+        return dict(parts[0])
+    from coordinator_core.usage.agent_usage import UNKNOWN, _add, _zero
+    from coordinator_core.usage.price_table import TOKEN_FIELDS
+
+    merged = {key: value for key, value in parts[0].items() if key not in ("agents", "by_model", "run_total")}
+    merged["agents"] = [agent for part in parts for agent in part.get("agents") or []]
+    by_model: dict = {}
+    total = {**_zero(), "unpriced_tokens": 0}
+    for agent in merged["agents"]:
+        tokens = {f: agent[f] for f in TOKEN_FIELDS}
+        bucket = by_model.setdefault(agent.get("model") or UNKNOWN, {**_zero(), "agents": 0})
+        bucket["agents"] += 1
+        _add(bucket, tokens, agent.get("usd"))
+        _add(total, tokens, agent.get("usd"))
+        total["unpriced_tokens"] += agent.get("unpriced_tokens") or 0
+    base = (scan or {}).get("run_total") or {}
+    for extra in ("grep_calls", "rag_calls", "rag_uptake"):
+        if extra in base:
+            total[extra] = base[extra]
+    merged["by_model"] = by_model
+    merged["run_total"] = total
+    return merged
+
+
+def _record_usage(ctx: JobContext) -> str:
+    """Merge the run's figures into the warp ``usage.json`` (``as_of`` preserved: sibling_hold reads it as
+    the landed marker) and write the ceremony-keyed spend row. Figures are the Claude ``scan_run`` plus the
+    host ledger's non-Claude workers; every path that leaves them unfilled records ``usage_reason``. Returns
+    a note for the leg's detail when no ``usage.json`` could carry a reason (record dir absent), else "".
+    Never raises and never changes the leg's outcome."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    run_id = run_close.bare_run_id(ctx.run_id)
+    rel = f"{RECORD_DIR_ROOT}/{run_id}/usage.json"
+    target = ctx.root / rel
+    try:
+        from coordinator_core.session.claimed_write import replace_text
+        from coordinator_core.usage import host_usage, run_spend, usage_record
+
         if not target.parent.is_dir():
-            return
+            return "usage not recorded: run record dir absent"
         try:
             body = json.loads(target.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             body = None
         body = dict(body) if isinstance(body, dict) else {"unsettled": []}
-        if "run_total" in body:
-            return
+        if "run_total" in body and not usage_record.defects(body):
+            return ""
         wf, reason = _usage_wf_dir(ctx)
-        if wf is None:
-            body["usage_reason"] = reason
-        else:
+        scan = None
+        if wf is not None:
             from coordinator_core.usage.agent_usage import scan_run
 
             scan = scan_run(str(wf))
-            body.update(scan)
+        sid = ctx.record.get("session_id")
+        ledger = None
+        if isinstance(sid, str) and sid:
+            ledger = host_usage.ledger_scan(
+                sid, run_id, _usage_window(run_id), exclude_providers=("claude",) if wf is not None else ())
+        merged = _merge_scans(scan, ledger)
+        if merged is None:
+            body["usage_reason"] = reason or "no agent usage found for the run"
+        else:
+            body.update(merged)
             body.pop("usage_reason", None)
-            spent = run_spend.record_run(str(wf), str(ctx.root), ctx.run_id, "emit", scan=scan)
+            missing = usage_record.defects(body)
+            if missing:
+                body["usage_reason"] = "usage empty: " + "; ".join(missing)
+            spent = run_spend.record_run(str(wf or ""), str(ctx.root), run_id, "emit", scan=merged)
             if spent.get("spend_row"):
                 _note_written(ctx, spent["spend_row"])
         replace_text(target, json.dumps(body, indent=2, sort_keys=True) + "\n")
         _note_written(ctx, rel)
-    except Exception:  # noqa: BLE001 - telemetry never fails the close
-        return
+        return ""
+    except Exception as exc:  # noqa: BLE001 - telemetry never fails the close
+        return _record_usage_failure(ctx, target, rel, exc)
+
+
+def _record_usage_failure(ctx: JobContext, target: Path, rel: str, exc: BaseException) -> str:
+    """Best effort: stamp ``usage_reason: "usage scan failed: <repr>"`` onto ``usage.json``; never raises.
+    Returns the leg-detail note when the reason could not be written to the file, else ""."""
+    note = f"usage scan failed: {type(exc).__name__}"
+    try:
+        from coordinator_core.session.claimed_write import replace_text
+
+        if not target.parent.is_dir():
+            return note + " (run record dir absent)"
+        try:
+            body = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            body = None
+        body = dict(body) if isinstance(body, dict) else {"unsettled": []}
+        body["usage_reason"] = run_close.scrub_detail(f"usage scan failed: {exc!r}")
+        replace_text(target, json.dumps(body, indent=2, sort_keys=True) + "\n")
+        _note_written(ctx, rel)
+        return ""
+    except Exception:  # noqa: BLE001 - the reason write is best effort too
+        return note + " (reason not written)"
 
 
 def _close_commit(ctx: JobContext) -> LegResult:
+    """Record usage, then land the legs' paths (``_land_close_commit``); a usage path that could write no
+    ``usage.json`` is named in the leg's detail."""
+    note = _record_usage(ctx)
+    result = _land_close_commit(ctx)
+    if not note:
+        return result
+    return _leg(result.status, "; ".join(part for part in (result.detail, note) if part), ctx)
+
+
+def _land_close_commit(ctx: JobContext) -> LegResult:
     """Land exactly the paths the legs wrote in one Form 4 commit, never a peer's dirty file. A lost
     compare-and-swap re-seeds from the new HEAD (``CLOSE_COMMIT_CAS_RETRIES`` times), then the leg fails
     naming the paths still dirty."""
     from coordinator_core.ops.dispatch_emit import process_artifact_policy
-
-    _record_usage(ctx)
 
     if not process_artifact_policy.hosts_coordinator_state(ctx.root):
         process_artifact_policy.exclude_locally(ctx.root, ctx.written)

@@ -1,8 +1,7 @@
-"""The XS review waiver: each APM condition on both sides, the measured inputs, and their wiring into the composed script."""
+"""The retired XS review waiver never waives; the measured inputs stay, and the composed XS script keeps its one code-reviewer."""
 
 from __future__ import annotations
 
-import json
 import subprocess
 from pathlib import Path
 
@@ -24,8 +23,10 @@ _OK = dict(declared_xs=True, changed_lines=12, code_paths=["pkg/foo.py"], scoped
 _PASS = {"status": "pass", "tests_run": 3}
 
 
-def test_all_conditions_waive() -> None:
-    assert xs_review_waived(**_OK) is True
+def test_a_green_small_diff_no_longer_waives_the_review() -> None:
+    assert xs_review_waived(**_OK) is False
+    assert xs_review_waived(**{**_OK, "changed_lines": MAX_XS_DIFF_LINES}) is False
+    assert xs_review_waived(**{**_OK, "changed_lines": 1}) is False
 
 
 @pytest.mark.parametrize(
@@ -37,16 +38,11 @@ def test_all_conditions_waive() -> None:
         {"scoped_test_targets": False},
         {"falsifier_ran": False},
         {"code_paths": ["coordinator_core/hooks/guard_x.py"]},
-        {"code_paths": ["pkg/foo.py", "coordinator/skills/x/SKILL.md"]},
         {"code_paths": ["CLAUDE.md"]},
     ],
 )
-def test_any_failed_condition_keeps_review_owed(override: dict) -> None:
+def test_no_condition_set_waives_the_review(override: dict) -> None:
     assert xs_review_waived(**{**_OK, **override}) is False
-
-
-def test_the_diff_bound_is_inclusive() -> None:
-    assert xs_review_waived(**{**_OK, "changed_lines": MAX_XS_DIFF_LINES}) is True
 
 
 @pytest.mark.parametrize(
@@ -129,36 +125,20 @@ def _script(monkeypatch: pytest.MonkeyPatch, arm: str = "xs") -> str:
     )
 
 
-def test_the_script_measures_both_inputs_before_the_waiver_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_script_no_longer_asks_for_a_waiver(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    measure = script.index("engineOp('verify.host_test_leg', { ...")
-    op = script.index("engineOp('dispatch.xs_verify_verdict', { mode: 'waiver'")
-    assert script.index("let _xsWaived = false;") < measure < op < script.index("const _codeReviewOwed")
-    assert "leg: _xw, declares_falsifier: typeof _falsifierSpec !== 'undefined' && !!_falsifierSpec" in script
-    assert ")?.waived === true;" in script
+    assert "_xsWaived" not in script
+    assert "mode: 'waiver'" not in script
+    assert "const _codeReviewOwed = (_manifest?.review_code_paths ?? []).length > 0;" in script
 
 
-def test_the_measurement_keeps_the_host_leg_binding_of_the_verify_tests_call(monkeypatch: pytest.MonkeyPatch) -> None:
-    script = _script(monkeypatch)
-    start = script.index("engineOp('verify.host_test_leg', { ...")
-    params = json.loads(script[start + len("engineOp('verify.host_test_leg', { ...") : script.index(", targets: _manifest.test_targets }", start)])
-    assert params["out_path"].endswith("/test-leg.json")
-    assert set(params) == {"base", "out_path", "judged"}
-
-
-def test_a_failed_measurement_leaves_the_waiver_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    script = _script(monkeypatch)
-    assert "catch (_xe) { log('xs review waiver inputs unmeasured: '" in script
-    assert "_xsWaived = false" in script and "?.waived === true" in script
-
-
-def test_the_waiver_costs_the_xs_script_no_reviewer_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_xs_script_carries_its_one_code_reviewer_beside_the_executor(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "xs")
     script = compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel="state/sizings/x.yaml", run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub", script_path="x.mjs",
         in_run_commit=True, **REVIEW_KW,
     )
-    assert len(AGENT_CALL_RE.findall(script)) == 1, "the waiver adds no reviewer agent() site"
-    assert "agentType: 'coordinator:code-reviewer'" not in script
+    assert len(AGENT_CALL_RE.findall(script)) == 2
+    assert script.count("agentType:'coordinator:code-reviewer'") + script.count("agentType: 'coordinator:code-reviewer'") == 1
     assert "engineOp('verify.host_test_leg', { ..." in script

@@ -1490,7 +1490,8 @@ def test_sweep_scratch_prunes_pushed_clean_clone_and_spares_unrecoverable(tmp_pa
     assert items == 1
     by_name = {Path(r["path"]).name: r for r in records if Path(r["path"]).name in clones}
     assert by_name["pushed"]["disposition"] == "auto-prune"
-    assert "recoverable scratch clone" in by_name["pushed"]["evidence"]
+    assert "leftover scratch clone" in by_name["pushed"]["evidence"]
+    assert "re-clone" not in by_name["pushed"]["evidence"]
     for name, needle in [
         ("unpushed", "unpushed local ref"),
         ("stashed", "stash present"),

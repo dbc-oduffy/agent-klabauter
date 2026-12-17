@@ -153,6 +153,92 @@ def test_the_empty_precondition_text_lists_withhold_paths(repo):
         rl.revise(repo, "run-one")
 
 
+OTHER = {"path": KEPT, "reason": "peer run hunks too"}
+RELEASE = {"path": ENTRY["path"], "reason": "blocker landed"}
+
+
+def test_release_withhold_lifts_one_exact_path_and_journals_it(repo):
+    _bound(repo, "run-one", ask="first ask")
+    rl.revise(repo, "run-one", withhold_paths=[ENTRY, OTHER])
+    dir_ = rl.run_dir(repo, "run-one")
+    outcome: dict = {}
+    before = _rows(repo)
+    rl.revise(repo, "run-one", release_withhold=[RELEASE], outcome=outcome)
+    assert run_withhold.read([dir_]) == {KEPT: OTHER["reason"]}
+    last = _lines(dir_)[-1]
+    assert (last["path"], last["reason"], last["released"]) == (ENTRY["path"], "blocker landed", True)
+    assert len(_lines(dir_)) == 3
+    assert outcome["release_withhold"] == [ENTRY["path"]]
+    assert _rows(repo) == before
+
+
+def test_release_withhold_replies_and_is_an_applied_key(repo):
+    _bound(repo, "run-one", ask="first ask")
+    rl.revise(repo, "run-one", withhold_paths=[ENTRY])
+    reply = rl._handler({"run_id": "run-one", "release_withhold": [RELEASE]}, repo_root=repo)
+    assert reply["ok"] is True and reply["release_withhold"] == [RELEASE]
+    assert "release_withhold" in reply["applied"]
+    assert run_withhold.read([rl.run_dir(repo, "run-one")]) == {}
+
+
+def test_release_of_an_unwithheld_path_refuses_and_writes_nothing(repo):
+    _bound(repo, "run-one", ask="first ask")
+    rl.revise(repo, "run-one", withhold_paths=[ENTRY])
+    dir_ = rl.run_dir(repo, "run-one")
+    before = (dir_ / run_withhold.WITHHOLD_FILE).read_bytes()
+    reply = rl._handler(
+        {"run_id": "run-one", "release_withhold": [RELEASE, {"path": "web/never.tsx", "reason": "r"}]}, repo_root=repo
+    )
+    assert "web/never.tsx" in reply["error"] and "not currently withheld" in reply["error"]
+    assert (dir_ / run_withhold.WITHHOLD_FILE).read_bytes() == before
+
+
+@pytest.mark.parametrize("bad", ["a.py", [{"path": "../x", "reason": "r"}], [{"path": "a.py", "reason": " "}]])
+def test_a_bad_release_is_refused(repo, bad):
+    _bound(repo, "run-one", ask="first ask")
+    assert "error" in rl._handler({"run_id": "run-one", "release_withhold": bad}, repo_root=repo)
+
+
+def test_release_on_a_held_run_refuses_and_creates_nothing(repo):
+    with pytest.raises(rl.LedgerRefused):
+        rl.revise(repo, "run-never", release_withhold=[RELEASE])
+    assert not rl.run_dir(repo, "run-never").exists()
+
+
+def test_release_and_withhold_of_the_same_path_refuses(repo):
+    _bound(repo, "run-one", ask="first ask")
+    rl.revise(repo, "run-one", withhold_paths=[ENTRY])
+    with pytest.raises(rl.LedgerRefused, match="same path"):
+        rl.revise(repo, "run-one", withhold_paths=[ENTRY], release_withhold=[RELEASE])
+
+
+def test_a_withhold_with_a_blocker_run_lifts_when_that_run_lands(repo):
+    _bound(repo, "run-one", ask="first ask")
+    rl.revise(repo, "run-one", withhold_paths=[{**ENTRY, "blocker_run": "run-blocker"}, OTHER])
+    dir_ = rl.run_dir(repo, "run-one")
+    blocker = dir_.parent / "run-blocker"
+    blocker.mkdir()
+    assert set(run_withhold.read([dir_])) == {ENTRY["path"], KEPT}
+    (blocker / "halted.json").write_text(json.dumps({"status": "landed"}), encoding="utf-8")
+    assert set(run_withhold.read([dir_])) == {KEPT}
+
+
+def test_release_of_a_landed_blocker_withhold_refuses_as_not_withheld(repo):
+    _bound(repo, "run-one", ask="first ask")
+    rl.revise(repo, "run-one", withhold_paths=[{**ENTRY, "blocker_run": "run-blocker"}])
+    dir_ = rl.run_dir(repo, "run-one")
+    (dir_.parent / "run-blocker").mkdir()
+    (dir_.parent / "run-blocker" / "halted.json").write_text(json.dumps({"status": "landed"}), encoding="utf-8")
+    with pytest.raises(rl.LedgerRefused, match="not currently withheld"):
+        rl.revise(repo, "run-one", release_withhold=[RELEASE])
+
+
+def test_the_empty_precondition_text_lists_release_withhold(repo):
+    _bound(repo, "run-one", ask="first ask")
+    with pytest.raises(rl.LedgerRefused, match="release_withhold"):
+        rl.revise(repo, "run-one")
+
+
 def test_stage_overlap_ignores_the_paths_a_blocker_withheld(repo):
     from coordinator_core.ops.dispatch_emit import ask_stage
 

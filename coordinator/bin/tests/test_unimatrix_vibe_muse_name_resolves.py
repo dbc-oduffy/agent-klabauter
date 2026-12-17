@@ -163,7 +163,10 @@ def test_a_muse_session_is_reachable_by_its_own_index_name_and_both_former_addre
     conn.commit()
     conn.close()
     asyncio.run(router.refresh_discovered())
-    assert router.peers["swift-auriga"]["target"] == TARGET
+    assert "swift-auriga" not in router.peers
+    assert router.peers["repo-muse-target"]["target"] == TARGET
+    assert "swift-auriga" in router.peers["repo-muse-target"]["aliases"]
+    assert muse.sid_for_name("swift-auriga") == TARGET
     accepted = asyncio.run(router._dispatch({"op": "send", "as": "cli", "as_session": ORIGIN,
                                              "to": address, "text": "by-name"}))
     assert accepted["ok"] and accepted["queued"]
@@ -216,8 +219,9 @@ def _native_row(vendor, name, aliases=None, target=TARGET, **extra):
 @pytest.mark.parametrize("vendor", ["mistral", "muse"])
 def test_a_native_row_projects_its_aliases_and_canonical_target(vendor):
     row = _native_row(vendor, "swift-auriga", ["muse-" + TARGET, "old-name"])
-    assert protocol.projected_addresses(row) == [TARGET, "muse-" + TARGET, "old-name"]
-    assert protocol.projected_addresses(_native_row(vendor, "swift-auriga")) == [TARGET]
+    short = ["muse-" + TARGET[:protocol.MUSE_ID_PREFIX_LEN]] if vendor == "muse" else []
+    assert protocol.projected_addresses(row) == [TARGET, "muse-" + TARGET, "old-name", *short]
+    assert protocol.projected_addresses(_native_row(vendor, "swift-auriga")) == [TARGET, *short]
 
 
 @pytest.mark.parametrize("vendor", ["mistral", "muse"])
@@ -240,7 +244,8 @@ def test_the_face_registration_publishes_target_and_safe_aliases(tmp_path, vendo
     peer = _native_row(vendor, "swift-auriga", ["muse-" + TARGET, "bad name", "swift-auriga"])
     reg = router_module.Registration(peer["name"], str(tmp_path / "ep.sock"), tmp_path, vendor=vendor, peer=peer)
     assert reg.data["target"] == TARGET and reg.data["aliases"] == ["muse-" + TARGET]
-    assert protocol.projected_addresses(reg.data) == [TARGET, "muse-" + TARGET]
+    short = ["muse-" + TARGET[:protocol.MUSE_ID_PREFIX_LEN]] if vendor == "muse" else []
+    assert protocol.projected_addresses(reg.data) == [TARGET, "muse-" + TARGET, *short]
 
 
 @pytest.fixture

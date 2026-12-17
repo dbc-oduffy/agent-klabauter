@@ -64,35 +64,50 @@ def prefixes(rel: str) -> Tuple[str, ...]:
     return tuple(out)
 
 
-_SCOPE_READS: ContextVar[Optional[Tuple[float, Dict[Path, Optional[str]]]]] = ContextVar("import_closure_scope_reads", default=None)
+_StatKey = Optional[Tuple[int, int]]
+
+_SCOPE_READS: ContextVar[Optional[Tuple[float, Dict[Path, Tuple[_StatKey, Optional[str]]]]]] = ContextVar(
+    "import_closure_scope_reads", default=None
+)
+
+
+def _check_pass(leg: str) -> None:
+    """Charge the land_deadline once for a whole detect/residue pass; a no-op outside a scope."""
+    from coordinator_core.ops.dispatch_emit import land_deadline
+
+    land_deadline.check(leg)
 
 
 def _read_text(path: Path) -> Optional[str]:
     """Text of `path`, None when unreadable. Under an active land_run deadline each path is read once per scope
-    (the memo is keyed by the deadline value, so a new scope starts empty); with no deadline it reads straight through.
-    Invariant: no caller rewrites a closure file inside a land_run scope and then reads it again; a memo hit would serve
-    the pre-write text. Staleness is bounded to one scope (the memo is dropped when the deadline value changes). Memo
-    hits still pass `land_deadline.check`."""
+    while its (st_mtime_ns, st_size) is unchanged and re-read after a change (the memo is keyed by the deadline value,
+    so a new scope starts empty); with no deadline it reads straight through. Trap: a rewrite that keeps both mtime_ns
+    and size is served stale. Never checks the deadline: the detect/residue entry checks charge the pass."""
     from coordinator_core.ops.dispatch_emit import land_deadline
 
     deadline = land_deadline._DEADLINE.get()
-    memo: Optional[Dict[Path, Optional[str]]] = None
+    memo: Optional[Dict[Path, Tuple[_StatKey, Optional[str]]]] = None
+    key: _StatKey = None
     if deadline is not None:
         held = _SCOPE_READS.get()
         if held is None or held[0] != deadline:
             held = (deadline, {})
             _SCOPE_READS.set(held)
         memo = held[1]
-        if path in memo:
-            land_deadline.check("authoring_leaks.import_closure._read_text")
-            return memo[path]
-    land_deadline.check("authoring_leaks.import_closure._read_text")
+        try:
+            st = path.stat()
+            key = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            key = None
+        hit = memo.get(path)
+        if hit is not None and hit[0] == key:
+            return hit[1]
     try:
         text: Optional[str] = path.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
         text = None
     if memo is not None:
-        memo[path] = text
+        memo[path] = (key, text)
     return text
 
 
@@ -456,6 +471,7 @@ def residue_findings(
     sets is not scanned. Zero spawns. Reads no residue file
     when the commit removes no module and no name; never reads a file outside the caller's sets.
     """
+    _check_pass("authoring_leaks.import_closure.residue_findings")
     root = Path(root)
     deleted_set = {normalize_path(p) for p in deleted}
     landing_py = sorted({normalize_path(p) for p in landing if p.endswith(".py")} - deleted_set)
@@ -593,6 +609,7 @@ def detect(
 
     `cache` carries work between calls of one caller over an unchanging tree (see `DetectCache`); the findings
     are those a cache-less call returns."""
+    _check_pass("authoring_leaks.import_closure.detect")
     root = Path(root)
     cache = cache if cache is not None else DetectCache()
     gate = set(gate_paths)

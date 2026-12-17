@@ -78,8 +78,10 @@ def test_default_compose_carries_the_basis_pointer_into_the_plan_author_with_no_
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     script = _compose_default(monkeypatch, [_plugin(tmp_path, "alpha-plug", end=False)])
-    for token in ("_beltGate", "_beltResearch", "dispatch.research_belt_gate", "research-belt-gate", "research-leg:"):
+    for token in ("_beltGate", "_beltResearch", "research-belt-gate", "research-leg:"):
         assert token not in script, token
+    gate_calls = re.findall(r"engineOp\('dispatch\.research_belt_gate',[^\n]*", script)
+    assert len(gate_calls) == 1 and "publish_staged: true" in gate_calls[0] and "alpha-plug" in gate_calls[0]
     assert re.search(r"const agent = \(p, o\) => _outerAgent\([^\n]*" + re.escape(ask_compose._BELT_PREFIX_JS) + r" \+ p, o\)", script), (
         "the plan-blitz agent scope does not prefix the belt basis onto its prompts"
     )
@@ -119,8 +121,9 @@ def test_a_missing_agent_is_kept_so_the_leg_halts(monkeypatch: pytest.MonkeyPatc
 
 def test_no_declaration_leaves_the_script_free_of_the_feature(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     script = _compose(monkeypatch, [_plugin(tmp_path, "inert-plug", pre=False, end=False)])
-    assert "_belt" not in script
-    assert "research_belt" not in script
+    assert not re.search(r"\b_belt", script)
+    assert "dispatch.research_belt_gate" not in script
+    assert "research_belt:" not in script
 
 
 def test_size_floor_is_run_time_and_a_declared_ue_repo_ignores_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

@@ -94,8 +94,8 @@ def test_review_blocked_on_failing_tests_pauses_on_retest_green_and_other_review
     assert not pause_resume.cause_cleared(repo, pause)
     _leg(rd, status="pass", tests_failed=0, tests_run=5, head_sha=BASE)
     assert pause_resume.cause_cleared(repo, pause)
-    other = _halt(repo, "review_blocked", run_id="run-other", blocking_items=[{"id": "slice:s1", "remaining": "1 unapplied"}])
-    odd = _pause(repo, "run-other")
+    other = _halt(repo, "review_blocked", run_id="warp-other-20260101T000000-bbbbbb", blocking_items=[{"id": "slice:s1", "remaining": "1 unapplied"}])
+    odd = _pause(repo, "warp-other-20260101T000000-bbbbbb")
     assert pause_resume.remedy_kind(odd, halted_run.read_strict(other)) == "review_blocked"
     _leg(other, status="pass", tests_failed=0, tests_run=5, head_sha=BASE)
     assert not pause_resume.cause_cleared(repo, odd)

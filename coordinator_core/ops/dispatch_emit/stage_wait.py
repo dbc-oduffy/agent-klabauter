@@ -457,8 +457,10 @@ def _admit_halted_waiter(root: Path, record: dict) -> Optional[bool]:
     )
 
 
-def sweep_terminal(root: Path) -> list[dict]:
-    """Start every un-started waiter whose blockers `blocker_check.evaluate` already reads `cleared`.
+def sweep_terminal(root: Path, *, terminal_only: bool = False) -> list[dict]:
+    """Start every un-started waiter whose blockers `blocker_check.evaluate` already reads `cleared`, or whose
+    `run_end` blocker's `halted.json` is terminal (`blocker_check.run_terminal`, whatever its token reads).
+    `terminal_only` clears only that terminal-run kind and leaves a tokenless blocker to its explicit end call.
 
     Covers a blocker that ended with no wake call (its record gone before the waiter parked, or removed by a
     path that never woke). Only a `cleared` verdict drops a blocker; `live`, `dead` and `pending` stay for
@@ -487,8 +489,13 @@ def sweep_terminal(root: Path) -> list[dict]:
             cleared = []
             for blocker in typed:
                 try:
-                    if blocker_check.evaluate(Path(root), blocker).cleared or (
-                        blocker["kind"] == "run_end" and _landed_cleared(root, blocker["ref"])
+                    is_run_end = blocker["kind"] == "run_end"
+                    if (is_run_end and blocker_check.run_terminal(Path(root), blocker["ref"])) or (
+                        not terminal_only
+                        and (
+                            blocker_check.evaluate(Path(root), blocker).cleared
+                            or (is_run_end and _landed_cleared(root, blocker["ref"]))
+                        )
                     ):
                         cleared.append(blocker)
                 except Exception:  # noqa: BLE001 -- an unreadable blocker stays parked
@@ -499,6 +506,53 @@ def sweep_terminal(root: Path) -> list[dict]:
         if started is not None:
             woken.append(started)
     return woken
+
+
+def blockers_ended(root: Path, run_id: str) -> Optional[dict]:
+    """The run's wait record when every blocker in its full wait predicate has ended (`cleared`, or `dead`), else None.
+
+    A `live` or `pending` blocker, no record, an empty predicate or an unreadable blocker keeps the wait held, so a
+    caller exempting a waiter from a bound exempts it only while a blocker is still live. Started and un-started
+    records both read. Never raises."""
+    try:
+        record = read(root, run_id)
+        if record is None:
+            return None
+        blockers = recovery_blockers(record)
+        if not blockers:
+            return None
+        from coordinator_core.ops.dispatch_emit import blocker_check
+
+        for blocker in blockers:
+            verdict = blocker_check.evaluate(Path(root), blocker)
+            if verdict.cleared or verdict.dead:
+                continue
+            if blocker.get("kind") == "run_end" and _landed_cleared(root, blocker["ref"]):
+                continue
+            return None
+        return record
+    except Exception:  # noqa: BLE001 -- an unreadable blocker keeps the wait held
+        return None
+
+
+def note_ended_seen(root: Path, run_id: str, now: float) -> float:
+    """Epoch a sweep first saw the run's blockers ended: the record's `ended_seen_at`, written as `now` when absent.
+
+    Returns `now` when the record cannot be read or written."""
+    path = _path(root, run_id)
+    if path is None:
+        return now
+    try:
+        with _lock, _record_lock(path):
+            record = json.loads(path.read_text(encoding="utf-8"))
+            seen = record.get("ended_seen_at")
+            if isinstance(seen, (int, float)):
+                return float(seen)
+            record["ended_seen_at"] = now
+            _write(path, record)
+            return now
+    except (OSError, ValueError, AttributeError):
+        return now
 
 
 def recovery_blockers(wait: Mapping) -> list[dict]:
@@ -604,10 +658,47 @@ def _spool_holder_recovery(
     )
 
 
+_SETTLED_MAX = 4096
+_SETTLED: dict = {}
+
+
+def _settled(path: Path) -> bool:
+    """True when the wait file at `path` holds a started or `attention` record. Remembered per file stat
+    signature, so an unchanged settled file is skipped with one stat and no read; any rewrite re-reads it."""
+    try:
+        st = os.stat(path)
+    except OSError:
+        return False
+    sig = (st.st_mtime_ns, st.st_size)
+    if _SETTLED.get(path) == sig:
+        return True
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if isinstance(record, dict) and (record.get("started") or record.get("status") == "attention"):
+        if len(_SETTLED) >= _SETTLED_MAX:
+            _SETTLED.clear()
+        _SETTLED[path] = sig
+        return True
+    _SETTLED.pop(path, None)
+    return False
+
+
 def resume_halted_holders(root: Path, now: Optional[float] = None) -> list[dict]:
     """Resume halted holders whose typed wait records prove clearance, or release an uncontended waiter.
 
+    One pass shares a single session-liveness snapshot (`liveness.session_snapshot_scope`) across every blocker
+    check and skips started or `attention` waits without a full record read.
+
     `now` is accepted for caller compatibility and unused."""
+    from coordinator_core.session import liveness
+
+    with liveness.session_snapshot_scope():
+        return _resume_halted_holders_pass(root)
+
+
+def _resume_halted_holders_pass(root: Path) -> list[dict]:
     from coordinator_core.ops.dispatch_emit import (
         blocker_check, halt_pauses, pause_resume,
     )
@@ -621,6 +712,8 @@ def resume_halted_holders(root: Path, now: Optional[float] = None) -> list[dict]
         return []
     waiting = []
     for name in names:
+        if _settled(directory / name):
+            continue
         record = read(root, name[: -len(".json")])
         if record is None or record.get("started") or record.get("status") == "attention":
             continue

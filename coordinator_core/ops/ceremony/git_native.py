@@ -5988,12 +5988,13 @@ def push_streamed(
             except subprocess.TimeoutExpired:
                 proc.kill()
         returncode = proc.wait()
-        try:
-            if proc.stderr is not None:
-                proc.stderr.close()
-        except (OSError, ValueError):
-            pass
-        reader.join(timeout=5.0)
+        reader.join(timeout=1.0)
+        if not reader.is_alive():
+            try:
+                if proc.stderr is not None:
+                    proc.stderr.close()
+            except (OSError, ValueError):
+                pass
 
     with lock:
         stderr_text = "".join(lines)

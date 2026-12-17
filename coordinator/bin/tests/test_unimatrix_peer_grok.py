@@ -188,7 +188,7 @@ KEYSTROKE_PRIMITIVES = ("osascript", "send-keys", "send_keys", "tmux", "keystrok
 def test_no_peer_adapter_or_router_types_into_a_tui() -> None:
     for path in sorted(BIN.glob("unimatrix-peer-*.py")):
         src = path.read_text(encoding="utf-8").lower()
-        hits = [p for p in KEYSTROKE_PRIMITIVES if p in src]
+        hits = [p for p in KEYSTROKE_PRIMITIVES if re.search(r"(?<![a-z0-9_])" + re.escape(p), src)]
         assert not hits, f"{path.name} carries keystroke injection: {hits}"
 
 

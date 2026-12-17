@@ -26,6 +26,9 @@ from coordinator_core.ops.fleet._common import main_worktree_root
 
 _LOG = logging.getLogger(__name__)
 
+#: Most ``records`` (and ``malformed`` rows) one reply carries; a longer list adds ``records_total`` (``malformed_total`` for the malformed rows).
+RECORDS_LIMIT = 200
+
 
 def _serve(
     op: str,
@@ -37,10 +40,15 @@ def _serve(
         return {"records": [], "malformed": []}
     ctx = resolvers.resolve_context(main_worktree_root(repo_root))
     records, malformed = collect(ctx)
-    return {
-        "records": records,
-        "malformed": [{"path": m["path"], "reason": m["reason"]} for m in malformed],
+    payload: dict = {
+        "records": records[:RECORDS_LIMIT],
+        "malformed": [{"path": m["path"], "reason": m["reason"]} for m in malformed[:RECORDS_LIMIT]],
     }
+    if len(records) > RECORDS_LIMIT:
+        payload["records_total"] = len(records)
+    if len(malformed) > RECORDS_LIMIT:
+        payload["malformed_total"] = len(malformed)
+    return payload
 
 
 @register_op("sizings.summary")

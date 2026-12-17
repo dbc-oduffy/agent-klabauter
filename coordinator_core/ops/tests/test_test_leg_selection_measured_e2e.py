@@ -3,14 +3,12 @@ plan-declared test: the derived one is pruned and recorded, the declared one is 
 (indeterminate), a selection reduced to nothing is indeterminate, and every record carries the measured head."""
 
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from coordinator_core.ops import test_leg_run
-from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -19,14 +17,6 @@ A = "tests/test_derived_a.py"
 B = "tests/test_declared_b.py"
 C = "tests/test_present_c.py"
 PASSING = "def test_ok():\n    assert True\n"
-
-
-@pytest.fixture(autouse=True)
-def _drop_mirror_pool(tmp_path: Path):
-    """invariant: the measured leg mirrors the temp repo into the persistent mirror pool, outside tmp_path."""
-    yield
-    for slot in range(cov.MIRROR_SLOTS):
-        shutil.rmtree(cov.mirror_root(tmp_path, slot), ignore_errors=True)
 
 
 def _git(root: Path, *args: str) -> str:
@@ -59,7 +49,7 @@ def _machine_a_repo(root: Path, declared: list[str]) -> str:
     (record_dir / "measured-rev.json").write_text(json.dumps(
         {"sha": sha, "base_sha": base, "paths": [], "removed": [A, B]}))
     (record_dir / "manifest.json").write_text(json.dumps(
-        {"run_id": RUN, "test_targets": [A, B, C], "declared_test_targets": declared}))
+        {"run_id": RUN, "test_targets": [A, B, C], "declared_test_targets": declared, "doc_writes": list(declared)}))
     return sha
 
 

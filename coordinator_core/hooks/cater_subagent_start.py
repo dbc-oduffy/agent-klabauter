@@ -402,11 +402,11 @@ def _compose_sidecar_miss_text(
 
 def _compose_blocks_pointer_text(blocks_rel_path: str) -> str:
     """The one pointer line that replaces the contract blocks, role framing and lookup lines."""
-    return "Read first: " + BLOCKS_COMPANION_MARKER_PREFIX + blocks_rel_path
+    return BLOCKS_COMPANION_MARKER_PREFIX + blocks_rel_path
 
 
 def _resolve_blocks_companion_path(
-    payload: Dict[str, Any], cwd: Optional[str], sidecar_path: str
+    payload: Dict[str, Any], cwd: Optional[str], sidecar_path: str, content: str = ""
 ) -> Optional[Tuple[Path, str]]:
     """Resolve the on-disk path (and its repo-relative string) for a
     spilled contract-blocks companion file. Anchored in the SAME per-session
@@ -420,8 +420,8 @@ def _resolve_blocks_companion_path(
     sidecar under the identical discriminator, without minting a second one.
     When no sidecar was provisioned this dispatch (ineligible type, or a
     provisioning miss), derive the same session-keyed directory `_provision`
-    uses and mint an independent nonce-suffixed name -- the 2026-08-15
-    concurrent-same-type incident is exactly what a nonce exists to prevent.
+    uses and name the file by a hash of `content`: the same blocks keep the
+    same path, and distinct blocks never share one.
     """
     # `repo_root.show_toplevel` walks and never spawns -- the same repoint C2
     # made on the main compose path, applied here too. This leg was MISSED by
@@ -448,7 +448,7 @@ def _resolve_blocks_companion_path(
         stem = sidecar_leaf[:-3] if sidecar_leaf.endswith(".md") else sidecar_leaf
         leaf_name = f"{stem}.blocks.md"
     else:
-        leaf_name = f"blocks-{secrets.token_hex(4)}.md"
+        leaf_name = f"blocks-{hashlib.sha256(content.encode('utf-8')).hexdigest()[:12]}.md"
 
     session_dir.mkdir(parents=True, exist_ok=True)
     companion_path = session_dir / leaf_name
@@ -471,14 +471,12 @@ def _spill_blocks_to_companion(
     resolution/write failure apart from "nothing to spill".
 
     `resolved` lets a caller that already resolved the companion path hand
-    it back in. That is not an optimisation: the no-sidecar branch of
-    `_resolve_blocks_companion_path` mints a fresh random nonce per call, so
-    a caller that needs the path BEFORE deciding what to write (the pointer
-    text is itself charged against the cap) must not resolve twice or it
-    names one file and writes another.
+    it back in. The no-sidecar branch of `_resolve_blocks_companion_path`
+    names the file by a hash of `injected_blocks`, so identical blocks land on
+    the identical path across spawns.
     """
     if resolved is None:
-        resolved = _resolve_blocks_companion_path(payload, cwd, sidecar_path)
+        resolved = _resolve_blocks_companion_path(payload, cwd, sidecar_path, injected_blocks)
     if resolved is None:
         return None
     companion_path, rel_path = resolved
@@ -1232,10 +1230,10 @@ def _run_phase_for_stage(stage: str) -> str:
 
 
 def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
-    """Stamp the agent-klabauter run's run-stage `phase` when this child is its plan-author or review stage.
+    """Stamp the agent-klabauter run's run-stage `phase` when this child is its plan-author or review stage, else heartbeat `last_activity_at`.
 
     Any agent type: the Workflow child resolves through `run_stage_lookup`, its stage label picks
-    the phase, and the run id comes from the spawn prompt's sidecar or `warp/<run>` path. In-process
+    the phase (empty for an unlabelled stage, which throttle-touches activity only), and the run id comes from the spawn prompt's sidecar or `warp/<run>` path. In-process
     reads and at most one atomic write; a miss or error is silent.
     """
     try:
@@ -1245,7 +1243,7 @@ def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
 
         found = run_stage_lookup.resolve(payload)
         phase = _run_phase_for_stage(found[1]["stage"]) if found else ""
-        if not phase:
+        if not found:
             return
         root = _show_toplevel_no_spawn(cwd or payload.get("cwd"))
         prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
@@ -1253,6 +1251,31 @@ def _advance_run_phase(payload: Dict[str, Any], cwd: Optional[str]) -> None:
         if not root or not match:
             return
         stamp_agent_dispatch_at(record_dir(Path(root), match.group(1)), phase)
+    except Exception:
+        return
+
+
+_WARP_RUN_IN_PROMPT_RE = re.compile(r"(?:state|scratch)/warp/([A-Za-z0-9][A-Za-z0-9._-]{0,200})/")
+
+
+def _bind_leg_to_run(payload: Dict[str, Any], cwd: Optional[str]) -> None:
+    """Bind this child's `agent_id` to the live run whose `warp/<run>` path its spawn prompt names, so its first
+    write resolves by binding rather than a footprint tie. Silent unless that run holds a live token record."""
+    try:
+        agent_id = payload.get("agent_id")
+        if not (isinstance(agent_id, str) and agent_id):
+            return
+        from coordinator_core.ops.dispatch_emit import run_token, run_write_prints
+        from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as chan
+
+        root = _show_toplevel_no_spawn(cwd or payload.get("cwd"))
+        prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
+        match = _WARP_RUN_IN_PROMPT_RE.search(prompt.replace("\\", "/")) if prompt else None
+        if not root or not match:
+            return
+        run_id = match.group(1)
+        if run_id in {r.get("run_id") for r in run_token.live_records(Path(root))}:
+            run_write_prints.bind_leg(Path(root), run_id, agent_id)
     except Exception:
         return
 
@@ -1384,6 +1407,7 @@ def compose_catering(payload: Dict[str, Any], *, cwd: Optional[str] = None) -> s
         ue_text = ""
 
     _advance_run_phase(payload, cwd)
+    _bind_leg_to_run(payload, cwd)
 
     parts: list[str] = []
     if sidecar_text:

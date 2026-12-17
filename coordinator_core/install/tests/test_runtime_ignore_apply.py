@@ -13,12 +13,13 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 TEMPLATE = "# managed\n.coordinator-local/\nstate/watch.json\nscratch/\n"
 WARP = "state/warp/*/prompts/"
-RECEIPTS = ENGINE_RUNTIME_IGNORE_RULES
+RECEIPTS = tuple(rule for rule in ENGINE_RUNTIME_IGNORE_RULES if rule != "state/warp/")
+BLOCK = "\n".join(mod._state_warp_block_lines())
 
 
-def _git(root: Path, *args: str) -> str:
+def _git(root: Path, *args: str, check: bool = True) -> str:
     return subprocess.run(
-        ["git", *args], cwd=root, check=True, capture_output=True, text=True,
+        ["git", *args], cwd=root, check=check, capture_output=True, text=True,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
     ).stdout
 
@@ -53,7 +54,7 @@ def _tracked(root: Path) -> set[str]:
 def test_appends_only_missing_and_second_run_is_noop(repo, template):
     _write(repo, ".gitignore", "scratch/\n")
     res = apply_runtime_ignore(repo, template)
-    assert res.appended == (".coordinator-local/", "state/watch.json", WARP, *RECEIPTS)
+    assert res.appended == (".coordinator-local/", "state/watch.json", *RECEIPTS)
     text = (repo / ".gitignore").read_text(encoding="utf-8")
     assert text.count(HEADER) == 1
     assert text.count("scratch/") == 1
@@ -65,7 +66,7 @@ def test_appends_only_missing_and_second_run_is_noop(repo, template):
 def test_creates_gitignore_when_absent(repo, template):
     apply_runtime_ignore(repo, template)
     text = (repo / ".gitignore").read_text(encoding="utf-8")
-    assert text.startswith(HEADER)
+    assert HEADER in text
     assert "state/watch.json" in text
 
 
@@ -101,7 +102,7 @@ UNREAL_TEMPLATE = TEMPLATE + "Intermediate/\n"
 def test_non_unreal_repo_gets_no_unreal_rule_and_gitignore_unchanged(repo, tmp_path):
     tmpl = tmp_path / "tmpl-unreal"
     tmpl.write_text(UNREAL_TEMPLATE, encoding="utf-8")
-    original = f".coordinator-local/\nstate/watch.json\nscratch/\n{WARP}\n" + "\n".join(RECEIPTS) + "\n"
+    original = ".coordinator-local/\nstate/watch.json\nscratch/\n" + "\n".join(RECEIPTS) + "\n" + BLOCK + "\n"
     (repo / ".gitignore").write_bytes(original.encode())
     res = apply_runtime_ignore(repo, tmpl)
     assert res.appended == ()
@@ -132,9 +133,9 @@ def test_template_none_still_applies_engine_rule(repo, monkeypatch):
     _git(repo, "add", "-f", "-A")
     res = apply_runtime_ignore(repo)
     assert res.skipped == "template not found"
-    assert res.appended == (WARP, *RECEIPTS)
+    assert res.appended == RECEIPTS
     assert res.untracked == ("state/warp/run1/prompts/a.md",)
-    assert WARP in (repo / ".gitignore").read_text(encoding="utf-8")
+    assert _git(repo, "check-ignore", "state/warp/run1/prompts/a.md").strip() == "state/warp/run1/prompts/a.md"
 
 
 def test_warp_prompts_ignored_and_untracked_keeping_other_state(repo, template):
@@ -143,7 +144,7 @@ def test_warp_prompts_ignored_and_untracked_keeping_other_state(repo, template):
     _write(repo, "state/plans/p.md")
     _git(repo, "add", "-f", "-A")
     res = apply_runtime_ignore(repo, template)
-    assert WARP in res.appended
+    assert WARP not in res.appended
     assert set(res.untracked) == {
         "state/warp/run1/prompts/reword.md",
         "state/warp/run1/prompts/sub/b.md",
@@ -156,8 +157,9 @@ def test_warp_prompts_ignored_and_untracked_keeping_other_state(repo, template):
 def test_warp_rule_not_duplicated_when_template_carries_it(repo, tmp_path):
     tmpl = tmp_path / "tmpl-warp"
     tmpl.write_text(TEMPLATE + WARP + "\n", encoding="utf-8")
-    apply_runtime_ignore(repo, tmpl)
-    assert (repo / ".gitignore").read_text(encoding="utf-8").count(WARP) == 1
+    res = apply_runtime_ignore(repo, tmpl)
+    assert WARP not in res.appended
+    assert (repo / ".gitignore").read_text(encoding="utf-8").count(WARP) == 0
 
 
 RECEIPT_PATHS = (
@@ -180,9 +182,8 @@ def test_test_run_receipts_untracked_but_committed_run_records_stay(repo, templa
         _write(repo, rel)
     _git(repo, "add", "-f", "-A")
     res = apply_runtime_ignore(repo, template)
-    assert set(res.untracked) == {"state/test-runs/r1/receipt.json"}
+    assert set(res.untracked) == {"state/test-runs/r1/receipt.json", "state/warp/clean-clone-proofs/p1.json"}
     assert _tracked(repo) == {
-        "state/warp/clean-clone-proofs/p1.json",
         "state/queue-grind/q1/evidence/e.md",
         "state/queue-grind/q1/summary.md",
     }
@@ -193,9 +194,10 @@ def test_warp_run_state_ignored_but_committed_records_and_other_state_kept(repo,
         _write(repo, rel)
     _git(repo, "add", "-f", "-A")
     res = apply_runtime_ignore(repo, template)
-    assert res.untracked == ()
-    assert _tracked(repo) == {"state/warp/run1/halted.json", "state/warp/run1/receipt.json", "state/plans/p.md"}
-    assert _git(repo, "check-ignore", "state/warp/run2/halted.json").strip() == "state/warp/run2/halted.json"
+    assert res.untracked == ("state/warp/run1/receipt.json",)
+    assert _tracked(repo) == {"state/warp/run1/halted.json", "state/plans/p.md"}
+    assert _git(repo, "check-ignore", "state/warp/run2/receipt.json").strip() == "state/warp/run2/receipt.json"
+    assert _git(repo, "check-ignore", "state/warp/run2/halted.json", check=False) == ""
 
 
 def test_receipt_rule_not_duplicated_when_template_carries_it(repo, tmp_path):
@@ -207,7 +209,7 @@ def test_receipt_rule_not_duplicated_when_template_carries_it(repo, tmp_path):
 
 def _precover(repo: Path) -> None:
     """A .gitignore covering every rule, so the one batched check-ignore does not run."""
-    _write(repo, ".gitignore", TEMPLATE + WARP + "\n" + "\n".join(RECEIPTS) + "\n")
+    _write(repo, ".gitignore", TEMPLATE + "\n".join(RECEIPTS) + "\n" + BLOCK + "\n")
 
 
 def _count_spawns(monkeypatch) -> list:
@@ -330,6 +332,52 @@ def test_dead_writer_lock_is_reclaimed_by_the_next_apply(repo, template):
     assert _lock_residue(repo) == []
 
 
+def _ignored(repo: Path, rel: str) -> bool:
+    return _git(repo, "check-ignore", rel, check=False).strip() == rel
+
+
+def test_state_warp_block_installed_with_records_reincluded_and_scratch_ignored(repo, template):
+    _write(repo, "state/warp/r1/run.json")
+    _write(repo, "state/warp/r1/prompts/x.md")
+    _git(repo, "add", "-f", "-A")
+    res = apply_runtime_ignore(repo, template)
+    assert res.state_warp_block == "appended"
+    text = (repo / ".gitignore").read_text(encoding="utf-8")
+    assert text.count(mod.STATE_WARP_BLOCK_BEGIN) == 1
+    for name in ("run.json", "requirements.md", "pm-intent.md", "ask.md", "relayed-ask.md", "kept.json",
+                 "withheld-own-delta.json", "halted.json", "landed.json"):
+        assert not _ignored(repo, f"state/warp/r9/{name}"), name
+    for rel in ("state/warp/r9/prompts/p.md", "state/warp/r9/stage.log", "state/warp/r9/sub/deep/f.txt",
+                "state/warp/stray.txt"):
+        assert _ignored(repo, rel), rel
+    tracked = _tracked(repo)
+    assert "state/warp/r1/run.json" in tracked
+    assert "state/warp/r1/prompts/x.md" not in tracked
+
+
+def test_state_warp_block_resyncs_in_place_and_replaces_bare_rule(repo, template):
+    stale = f"{mod.STATE_WARP_BLOCK_BEGIN}\nstate/warp/*\n{mod.STATE_WARP_BLOCK_END}\nbuild/\nstate/warp/\n"
+    _write(repo, ".gitignore", "a/\nstate/warp/\n" + stale)
+    res = apply_runtime_ignore(repo, template)
+    assert res.state_warp_block == "synced"
+    text = (repo / ".gitignore").read_text(encoding="utf-8")
+    assert text.count(mod.STATE_WARP_BLOCK_BEGIN) == 1
+    assert "state/warp/\n" not in text.replace("state/warp/*/\n", "")
+    assert "!state/warp/*/run.json" in text
+    assert "a/\n" in text and "build/\n" in text
+    again = apply_runtime_ignore(repo, template)
+    assert again.state_warp_block == ""
+    assert (repo / ".gitignore").read_text(encoding="utf-8") == text
+
+
+def test_state_warp_block_applies_without_a_template(repo, monkeypatch):
+    monkeypatch.setattr(mod, "resolve_template_path", lambda: None)
+    res = apply_runtime_ignore(repo)
+    assert res.skipped == "template not found"
+    assert res.state_warp_block == "appended"
+    assert not _ignored(repo, "state/warp/r1/run.json")
+
+
 def test_untrack_backoff_stays_under_the_500ms_bar():
     assert sum(mod.UNTRACK_BACKOFF_S) < 0.5
 
@@ -346,3 +394,17 @@ def test_foreign_held_lock_is_left_and_apply_raises(repo, template, monkeypatch)
             apply_runtime_ignore(repo, template)
         assert lock.read_bytes() == b"foreign"
     assert "state/watch.json" in _tracked(repo)
+
+
+def test_tracked_state_warp_scratch_is_untracked_and_kept_records_and_top_level_files_stay(repo, template):
+    scratch = ("state/warp/r1/stage-receipt.json", "state/warp/r1/sub/deep/f.txt", "state/warp/r2/usage.json")
+    kept = ("state/warp/r1/run.json", "state/warp/r1/halted.json", "state/warp/r2/landed.json",
+            "state/warp/fold-bar-bypass-ledger.jsonl")
+    for rel in (*scratch, *kept):
+        _write(repo, rel)
+    _git(repo, "add", "-f", "-A")
+    res = apply_runtime_ignore(repo, template)
+    assert set(res.untracked) == set(scratch)
+    assert _tracked(repo) == set(kept)
+    assert all((repo / rel).exists() for rel in scratch)
+    assert apply_runtime_ignore(repo, template).untracked == ()

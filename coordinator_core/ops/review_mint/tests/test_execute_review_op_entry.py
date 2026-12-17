@@ -35,10 +35,11 @@ def test_model_only_wave_still_composes():
 
 def test_op_entry_composes_no_op_relay_leg_and_rides_the_first_judgment_agent():
     script = "\n".join(js for _, js in _compose(_with_op(_ratio_review(), per="run")))
-    assert "coordinator:op-relay" not in script
+    assert script.count("agentType: 'coordinator:op-relay'") == 1
+    assert script.index("agentType: 'coordinator:op-relay'") > script.index("setTimeout")
     assert "coordinator-invoke dispatch.test_leg" in script
     assert "--bare" in script
-    assert script.count("coordinator-invoke dispatch.test_leg") == 1
+    assert script.count("coordinator-invoke dispatch.test_leg") == 2
     assert '"op_replies"' in script
 
 
@@ -98,7 +99,6 @@ def test_op_entry_is_verify_only_guarded_unless_prep_runs_in_wave():
     in_wave = _compose_js(review, prep_in_wave=True)
     assert "coordinator-invoke dispatch.test_leg" in in_wave
     assert "() => _verifyOnly ? (" not in in_wave
-    assert "coordinator:op-relay" not in in_wave
 
 
 def test_single_quote_in_plan_path_cannot_break_the_command():
@@ -109,7 +109,7 @@ def test_single_quote_in_plan_path_cannot_break_the_command():
 
 def test_op_entry_keeps_the_direct_engine_op_branch_and_reads_the_fold_otherwise():
     script = "\n".join(js for _, js in _compose(_with_op(_ratio_review(), per="run")))
-    direct = "engineOp.directRun) ? engineOp('dispatch.test_leg', { plan_path: 'docs/plans/example.md', run_base_sha: '" + "a" * 40 + "' })"
+    direct = "engineOp.directRun) ? (async () => { let _r = await (() => engineOp('dispatch.test_leg', { plan_path: 'docs/plans/example.md', run_base_sha: '" + "a" * 40 + "' }))();"
     assert direct in script
     assert "_opCarrierReplies.then(" in script
     assert "dispatch.test_leg folded reply unusable: " in script
@@ -130,7 +130,7 @@ def test_op_entry_splices_a_runtime_run_base_instead_of_its_escaped_marker():
     assert "_runBase" in script
 
 
-def _run_wave(direct_run, carrier_reply):
+def _run_wave(direct_run, carrier_reply, engine_js="async (op) => ({ verdict: 'direct:' + op })", relay_replies=None):
     """Run the emitted wave block under node with agent stubbed; returns prompts, wave slots and logs."""
     node = shutil.which("node")
     if node is None:
@@ -141,11 +141,14 @@ def _run_wave(direct_run, carrier_reply):
             "whole_diff_sidecars": {"personas": []}}
     script = (
         f"const _reviewPrep = {json.dumps(prep)}; const _verifyOnly = false; const _prompts = []; const _logs = [];\n"
-        f"const engineOp = Object.assign(async (op) => ({{ verdict: 'direct:' + op }}), {{ directRun: {json.dumps(direct_run)} }});\n"
+        "const _testLegPollMs = 1; let _engineCalls = 0; const _relayReplies = " + json.dumps(relay_replies or []) + ";\n"
+        f"const engineOp = Object.assign({engine_js}, {{ directRun: {json.dumps(direct_run)} }});\n"
         "const log = (m) => _logs.push(m);\n"
-        f"const agent = async (p, o) => {{ _prompts.push(p); return p.includes('coordinator-invoke dispatch.test_leg') ? {json.dumps(carrier_reply)} : {{ verdict: 'APPROVED' }}; }};\n"
+        "const agent = async (p, o) => { _prompts.push(p); "
+        "if (p.includes('Run this one engine command')) return _relayReplies.shift(); "
+        f"return p.includes('coordinator-invoke dispatch.test_leg') ? {json.dumps(carrier_reply)} : {{ verdict: 'APPROVED' }}; }};\n"
         "const parallel = (fns) => Promise.all(fns.map(f => f()));\n"
-        f"(async () => {{ {body}\n console.log(JSON.stringify({{ prompts: _prompts, wave: _reviewWave, logs: _logs }})); }})();"
+        f"(async () => {{ {body}\n console.log(JSON.stringify({{ prompts: _prompts, wave: _reviewWave, logs: _logs, engineCalls: _engineCalls }})); }})();"
     )
     out = subprocess.run(
         [node, "-"], input=script, capture_output=True, text=True, check=True,
@@ -166,6 +169,42 @@ def test_direct_run_calls_the_op_in_process_and_sends_no_op_command_to_any_agent
     result = _run_wave(True, {"verdict": "APPROVED"})
     assert not any("coordinator-invoke dispatch.test_leg" in p for p in result["prompts"])
     assert result["wave"][-1] == {"verdict": "direct:dispatch.test_leg"}
+
+
+_ENGINE_STARTED_THEN_VERDICT = (
+    "async (op, p) => { _engineCalls++; "
+    "if (p.wait !== undefined) throw new Error('wait passed'); "
+    "return _engineCalls < 3 ? { status: _engineCalls === 1 ? 'test-leg-started' : 'test-leg-running' } "
+    ": { verdict: 'PASS', status: 'done' }; }"
+)
+
+
+def test_direct_run_repolls_the_engine_op_until_a_reply_carries_a_verdict():
+    result = _run_wave(True, {"verdict": "APPROVED"}, engine_js=_ENGINE_STARTED_THEN_VERDICT)
+    assert result["engineCalls"] == 3
+    assert result["wave"][-1] == {"verdict": "PASS", "status": "done"}
+
+
+def test_direct_run_does_not_repoll_a_reply_that_already_has_a_verdict():
+    engine = "async () => { _engineCalls++; return { verdict: 'FAIL', status: 'test-leg-started' }; }"
+    result = _run_wave(True, {"verdict": "APPROVED"}, engine_js=engine)
+    assert result["engineCalls"] == 1
+    assert result["wave"][-1]["verdict"] == "FAIL"
+
+
+def test_folded_run_re_relays_the_same_command_while_the_leg_is_pending():
+    carrier = {"verdict": "APPROVED", "op_replies": {"dispatch.test_leg": {"status": "test-leg-started"}}}
+    relays = [{"status": "test-leg-running"}, {"verdict": "PASS"}]
+    result = _run_wave(False, carrier, relay_replies=relays)
+    relayed = [p for p in result["prompts"] if "Run this one engine command" in p]
+    assert len(relayed) == 2 and all("coordinator-invoke dispatch.test_leg" in p and "--wait" not in p for p in relayed)
+    assert result["wave"][-1] == {"verdict": "PASS"}
+
+
+def test_folded_run_with_a_verdict_never_re_relays():
+    carrier = {"verdict": "APPROVED", "op_replies": {"dispatch.test_leg": {"verdict": "PASS"}}}
+    result = _run_wave(False, carrier)
+    assert not any("Run this one engine command" in p for p in result["prompts"])
 
 
 def test_a_carrier_reply_missing_the_op_reply_logs_and_nulls_the_op_slot():

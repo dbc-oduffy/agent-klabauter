@@ -2388,7 +2388,7 @@ def sweep_scratch(
                 if failures:
                     if json_mode:
                         emit_jsonl("scratch", dir_str, dir_name, _dir_size_bytes(dir_path), mtime,
-                                   "skip", "scratch clone not recoverable: " + "; ".join(failures),
+                                   "skip", "scratch clone holds work that exists only here: " + "; ".join(failures),
                                    emit_fn=emit_fn)
                     continue
                 scratch_candidates.append(
@@ -2470,7 +2470,7 @@ def sweep_scratch(
     for cand_path, cand_name, cand_mtime, cand_age_sec, cand_size_bytes, cand_threshold in scratch_candidates:
         cand_str = str(cand_path)
         if cand_str in clone_candidates:
-            why = "recoverable scratch clone"
+            why = "leftover scratch clone (clean, every commit pushed)"
         elif cand_str in export_candidates:
             why = "stale export tree (own coordinator_core + pyproject.toml, no live owner)"
         else:

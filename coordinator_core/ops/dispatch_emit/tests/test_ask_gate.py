@@ -1,4 +1,4 @@
-"""ask_gate: one test per halt kind, XS/S skip null acceptance, M+ halts on it, accepted M mints a baton."""
+"""ask_gate: one test per halt kind (a conflicting diverged land ref included), XS/S skip null acceptance, M+ halts on it, accepted M mints a baton."""
 
 from __future__ import annotations
 
@@ -672,7 +672,7 @@ def _land_ref_refusal(out: dict) -> str:
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_fire_refuses_a_land_ref_behind_its_upstream_with_unique_commits_naming_the_counts(repo) -> None:
+def test_fire_accepts_local_work_on_a_diverged_land_ref(repo) -> None:
     ub, origin = _upstream_world(repo)
     (repo / "o1").write_text("local clash\n", encoding="utf-8", newline="\n")
     ub.git(repo, "add", "o1")
@@ -683,8 +683,9 @@ def test_fire_refuses_a_land_ref_behind_its_upstream_with_unique_commits_naming_
 
     out = _fire(repo)
 
-    assert out["halt"]["kind"] == "refusal", out
-    assert "1 ahead of and 2 behind" in _land_ref_refusal(out), out
+    assert out.get("halt") is None, out
+    assert (repo / "o1").read_text(encoding="utf-8") == "local clash\n"
+    assert not (repo / "o2").exists()
     assert ub.git(repo, "rev-parse", "HEAD") == head
 
 
@@ -718,3 +719,14 @@ def test_fire_with_an_up_to_date_or_untracked_land_ref_does_not_touch_head(repo,
 
     assert _land_ref_refusal(out) == "", out
     assert ub.git(repo, "rev-parse", "HEAD") == head
+
+
+def test_peer_review_is_a_coordination_route_that_waits_for_a_reply_and_message_does_not() -> None:
+    from coordinator_core.ops.dispatch_emit import ask_gate
+
+    assert ask_gate._coordination_route({}, {"delivery_route": "peer-review"}) == "peer-review"
+    assert "peer-review" in ask_gate.REVIEW_ROUTES
+    assert "message" not in ask_gate.REVIEW_ROUTES
+    assert ask_gate.REVIEW_ROUTES <= ask_gate.COORDINATION_ROUTES
+    assert ask_gate._coordination_route({}, {"delivery_route": "repo-write"}) is None
+    assert ask_gate.RECIPIENT_STATES == ("delivered", "held", "refused", "unregistered")

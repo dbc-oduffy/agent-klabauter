@@ -166,6 +166,41 @@ def test_scale_halted_runs_copies_only_in_window_halted_runs_inside_the_clone(tm
     assert sorted(p.name for p in tmp_path.iterdir()) == ["clone"]
 
 
+def test_script_locate_leg_is_listed_even_when_unreached() -> None:
+    row = {r.attribution["leg"]: r for r in prof.leg_rows(prof.Profiler(attribute=False), 0.0, 0)}[prof.LEG_SCRIPT_LOCATE]
+    assert row.axis == "leg:land_run.script_locate"
+    assert row.attribution["not_reached"] is True and row.attribution["in_census"] is False
+    assert row.attribution["bar_ms"] == prof.BAR_MS == 500.0 and row.attribution["over_bar"] is False
+
+
+def test_script_locate_leg_flags_a_span_over_the_bar() -> None:
+    p = prof.Profiler(attribute=False)
+    p.marks = [(prof.LEG_SCRIPT_LOCATE, 0.0, 0, 0), (prof.LEG_SCRIPT_READ, 750.0, 1, 4)]
+    by_leg = {r.attribution["leg"]: r for r in prof.leg_rows(p, 800.0, 1, 4)}
+    locate = by_leg[prof.LEG_SCRIPT_LOCATE]
+    assert (locate.process_time_ms, locate.spawns, locate.reads) == (750.0, 1, 4)
+    assert locate.attribution["over_bar"] is True and locate.attribution["measured"] is True
+    p.marks = [(prof.LEG_SCRIPT_LOCATE, 0.0, 0, 0), (prof.LEG_SCRIPT_READ, 499.0, 0, 0)]
+    assert {r.attribution["leg"]: r for r in prof.leg_rows(p, 500.0, 0)}[prof.LEG_SCRIPT_LOCATE].attribution["over_bar"] is False
+
+
+def test_attribute_adds_top_functions_to_the_script_locate_leg() -> None:
+    p = prof.Profiler(attribute=True, per_leg=True)
+    p.meter.start()
+    try:
+        p.mark(prof.LEG_SCRIPT_LOCATE)
+        sum(i * i for i in range(20000))
+        _ = json.dumps({"k": list(range(100))})
+        p.mark(prof.LEG_SCRIPT_READ)
+    finally:
+        p._profile_off()
+        p.meter.stop_ms()
+    assert prof.LEG_AXIS_PREFIX + prof.LEG_SCRIPT_LOCATE in p.profiles
+    locate = {r.attribution["leg"]: r for r in prof.leg_rows(p, p.tree_ms(), 0)}[prof.LEG_SCRIPT_LOCATE]
+    assert locate.attribution["measured"] is True
+    assert isinstance(locate.attribution["top_functions"], list)
+
+
 def test_scale_below_one_is_refused(tmp_path: Path) -> None:
     with pytest.raises(ValueError):
         prof.scale_halted_runs(tmp_path, 0)

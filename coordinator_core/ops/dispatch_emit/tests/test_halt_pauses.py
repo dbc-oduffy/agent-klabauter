@@ -55,7 +55,8 @@ def test_a_halted_run_is_listed_with_kind_sizing_and_command(repo: Path) -> None
     _halt(repo, kind="co_tenant_dependency")
     pause = _listed(repo)[RUN]
     assert (pause.halt_kind, pause.sizing_rel) == ("co_tenant_dependency", REL)
-    assert pause.resume_command == halt_pauses.resume_command_for(RUN) and pause.halted_at
+    assert pause.resume_command == halted_run.read_strict(record_dir(repo, RUN))["next_action"]["call"] and pause.halted_at
+    assert halt_pauses.RESUME_PAUSED_OP not in pause.resume_command
 
 
 def test_a_halt_with_no_withheld_paths_is_absent_from_the_withheld_index_yet_listed(repo: Path) -> None:
@@ -90,7 +91,8 @@ def test_a_stamped_resume_command_is_kept_and_a_bare_marker_gets_the_computed_on
     halted_run.mark_halted(rd, REL, {**marker, "resume_command": stamped})
     pauses = _listed(repo)
     assert pauses[RUN].resume_command == stamped
-    assert pauses[RUN_B].resume_command == halt_pauses.resume_command_for(RUN_B)
+    assert halt_pauses.RESUME_PAUSED_OP not in pauses[RUN_B].resume_command
+    assert pauses[RUN_B].resume_command == halt_pauses.recovery_command_for(repo, RUN_B, REL, halted="review_blocked")
 
 
 def test_an_unreadable_marker_still_surfaces(repo: Path) -> None:
@@ -103,11 +105,11 @@ def test_an_unreadable_marker_still_surfaces(repo: Path) -> None:
 
 
 def test_render_lists_one_line_per_run_under_the_header_and_nothing_when_empty(repo: Path) -> None:
-    _halt(repo, RUN, "review_blocked")
-    _halt(repo, RUN_B, "criterion_not_met")
+    _halt(repo, RUN, "usage_limit")
+    _halt(repo, RUN_B, "usage_limit")
     lines = halt_pauses.render_pauses(halt_pauses.open_pauses(repo)).splitlines()
     assert lines[0] == "PAUSED RUNS (resume each):"
-    assert lines[1:] == [f"{r} [{k}] {halt_pauses.resume_command_for(r)}" for r, k in ((RUN, "review_blocked"), (RUN_B, "criterion_not_met"))]
+    assert lines[1:] == [f"{r} [{k}] {halt_pauses.resume_command_for(r)}" for r, k in ((RUN, "usage_limit"), (RUN_B, "usage_limit"))]
     assert halt_pauses.render_pauses([]) == ""
 
 
@@ -633,7 +635,7 @@ def test_an_older_stamped_resume_paused_on_an_unsized_marker_is_rewritten_on_rea
 
 
 def test_a_sized_halt_still_lists_a_working_resume_paused(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _halt(repo)
+    _halt(repo, kind="usage_limit")
     _stub_compose(monkeypatch)
     assert _listed(repo)[RUN].resume_command == halt_pauses.resume_command_for(RUN)
     assert halt_pauses.resume_paused({"run_id": RUN}, repo)["exit_code"] == 0
@@ -644,6 +646,40 @@ def test_paused_runs_rows_name_the_exact_fire_and_worker(repo: Path) -> None:
     _stage(rd, stage="halted", fire_id="a" * 32, session_id="worker-1")
     (row,) = halt_pauses.paused_runs(repo)["pauses"]
     assert (row["fire_id"], row["worker"]) == ("a" * 32, "worker-1")
+
+
+def test_a_present_sizing_keeps_the_resume_line_byte_for_byte(repo: Path) -> None:
+    _halt(repo, kind="usage_limit")
+    expected = f"coordinator-invoke dispatch.resume_paused '{{\"run_id\":\"{RUN}\"}}'"
+    assert _listed(repo)[RUN].resume_command == expected
+    assert halt_pauses.recovery_command_for(repo, RUN, REL, halted="usage_limit") == expected
+    assert halt_pauses.recovery_command_for(repo, RUN, REL) == expected
+
+
+def test_a_missing_sizing_lists_the_new_linked_ask_route_and_never_resume_paused(repo: Path) -> None:
+    _halt(repo)
+    (repo / REL).unlink()
+    command = _listed(repo)[RUN].resume_command
+    assert command == halted_run.missing_sizing_route(repo, RUN, REL)
+    assert "is missing" in command and f'supersedes: "{RUN}"' in command
+    assert halt_pauses.RESUME_PAUSED_OP not in command
+    assert halt_pauses.recovery_command_for(repo, RUN, REL) == command
+
+
+def test_a_stamped_resume_command_does_not_hide_a_missing_sizing(repo: Path) -> None:
+    rd = _halt(repo)
+    marker = json.loads((rd / "halted.json").read_text(encoding="utf-8"))
+    halted_run.mark_halted(rd, REL, {**marker, "resume_command": halt_pauses.resume_command_for(RUN)})
+    (repo / REL).unlink()
+    assert halt_pauses.RESUME_PAUSED_OP not in _listed(repo)[RUN].resume_command
+
+
+def test_an_archived_sizing_is_not_missing(repo: Path) -> None:
+    _halt(repo, kind="usage_limit")
+    archived = repo / "archive" / "sizings" / "2026-10" / Path(REL).name
+    archived.parent.mkdir(parents=True)
+    (repo / REL).replace(archived)
+    assert _listed(repo)[RUN].resume_command == halt_pauses.resume_command_for(RUN)
 
 
 def test_a_fire_or_worker_that_does_not_match_the_halt_record_is_refused_by_name(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -659,6 +695,69 @@ def test_a_fire_or_worker_that_does_not_match_the_halt_record_is_refused_by_name
     assert matched["exit_code"] == 0, matched
 
 
+def _terminality(repo: Path, run_id: str = RUN) -> dict:
+    from coordinator_core.ops.dispatch_emit import run_terminality
+
+    return run_terminality._handler({"run_id": run_id}, repo)
+
+
+def test_a_fire_ended_halt_that_terminality_marks_non_resumable_emits_a_refire_never_resume_paused(
+    repo: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_refire
+    from coordinator_core.ops.dispatch_emit.halt_driver_liveness import GONE
+
+    rd = _halt(repo, kind="fire_ended")
+    monkeypatch.setattr(
+        "coordinator_core.ops.dispatch_emit.halt_driver_liveness.halt_driver_state",
+        lambda root, run_id, marker: {"state": GONE, "fire_id": None, "reason": ""},
+    )
+    verdict = _terminality(repo)
+    assert verdict["terminal"] is True and verdict["resumable"] is False
+    marker = halted_run.read_strict(rd)
+    assert halt_refire.is_refire_next_action(marker["next_action"])
+    assert REL in marker["next_action"]["call"] and RUN in marker["next_action"]["call"]
+    assert halt_pauses.RESUME_PAUSED_OP not in marker["resume_command"]
+    assert marker["resume_command"] == marker["next_action"]["call"]
+    assert halt_pauses.RESUME_PAUSED_OP not in _listed(repo)[RUN].resume_command
+
+
+@pytest.mark.parametrize("kind", ["judge_missing", "executor_error", "criterion_not_met", "review_blocked", "fire_ended"])
+def test_every_non_resumable_halt_kind_writes_the_refire_on_both_surfaces(repo: Path, kind: str) -> None:
+    rd = _halt(repo, kind=kind)
+    marker = halted_run.read_strict(rd)
+    assert not halted_run.halt_is_resumable(kind)
+    assert marker["next_action"]["call"] == marker["resume_command"]
+    assert halt_pauses.RESUME_PAUSED_OP not in marker["resume_command"]
+    assert _listed(repo)[RUN].resume_command == marker["resume_command"]
+
+
+def test_a_legacy_stamped_resume_paused_on_a_non_resumable_halt_is_recomputed_on_read(repo: Path) -> None:
+    rd = _halt(repo, kind="criterion_not_met")
+    marker = halted_run.read_strict(rd)
+    halted_run.mark_halted(rd, REL, {**marker, "resume_command": halt_pauses.resume_command_for(RUN)})
+    assert halt_pauses.RESUME_PAUSED_OP not in _listed(repo)[RUN].resume_command
+
+
+def test_a_usage_limit_halt_stays_resumable_and_names_resume_paused(repo: Path) -> None:
+    rd = _halt(repo, kind="usage_limit")
+    assert halted_run.halt_is_resumable("usage_limit") and not halted_run.halt_is_resumable("fire_ended")
+    assert halted_run.read_strict(rd)["resume_command"] == halt_pauses.resume_command_for(RUN)
+
+
+def test_a_rehalted_resumed_run_names_the_refire_not_the_earlier_resume_paused(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rd = _halt(repo, kind="usage_limit")
+    marker = halted_run.read_strict(rd)
+    assert marker["resume_command"] == halt_pauses.resume_command_for(RUN)
+    halted_run.mark_resumed(rd)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    assert halted_run.rehalt_if_resumer_dead(repo, RUN, "the fire ended") is True
+    rehalted = halted_run.read_strict(rd)
+    assert rehalted["halted"] == "fire_ended"
+    assert rehalted["next_action"]["kind"] == "refire"
+    assert halt_pauses.RESUME_PAUSED_OP not in rehalted["resume_command"]
+
+
 def test_changing_or_unavailable_evidence_reports_indeterminate_and_never_resumes(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     rd = _halt(repo)
     _stub_compose(monkeypatch)
@@ -668,3 +767,81 @@ def test_changing_or_unavailable_evidence_reports_indeterminate_and_never_resume
     changing = halt_pauses.resume_paused({"run_id": RUN, "fire_id": "a" * 32}, repo)
     assert changing["exit_code"] == 1 and "indeterminate" in changing["error"] and "changing" in changing["error"]
     assert "script_path" not in absent and "script_path" not in changing
+
+
+def test_the_gate_refuses_what_resume_paused_refuses_with_the_same_reason_and_writes_nothing(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rd = _halt(repo)
+    _non_executing(monkeypatch)
+    _rewrite_marker(rd, sizing_rel=None)
+    monkeypatch.setattr(halted_run, "repair_marker", lambda record_dir, root=None: None)
+    before = (rd / "halted.json").read_bytes()
+    reason = halt_pauses.resume_gate_refusal(repo, RUN)
+    assert reason and "names no sizing" in reason
+    assert (rd / "halted.json").read_bytes() == before
+    assert halt_pauses.resume_paused({"run_id": RUN}, repo)["error"] == reason
+    assert halt_pauses.resume_gate_refusal(repo, "../x") and halt_pauses.resume_gate_refusal(repo, "warp-absent")
+
+
+def test_the_gate_accepts_a_sized_halt_and_a_listed_resume_paused_row_is_always_accepted(repo: Path) -> None:
+    _halt(repo)
+    _halt(repo, RUN_B)
+    assert halt_pauses.resume_gate_refusal(repo, RUN) is None
+    for pause in halt_pauses.open_pauses(repo):
+        if halt_pauses.RESUME_PAUSED_OP in pause.resume_command:
+            assert halt_pauses.resume_gate_refusal(repo, pause.run_id) is None
+
+
+def test_a_halt_advertising_resume_paused_that_the_gate_refuses_is_not_listed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _halt(repo, kind="usage_limit")
+    _halt(repo, RUN_B, "usage_limit")
+    monkeypatch.setattr(halt_pauses, "resume_gate_refusal", lambda base, run_id, params=None: "refused" if run_id == RUN else None)
+    assert set(_listed(repo)) == {RUN_B}
+    assert {row["run_id"] for row in halt_pauses.paused_runs(repo)["pauses"]} == {RUN_B}
+
+
+def test_an_unsized_halt_advertises_another_route_so_it_stays_listed_though_resume_paused_refuses_it(repo: Path) -> None:
+    _unsized_halt(repo)
+    assert halt_pauses.resume_gate_refusal(repo, UNSIZED)
+    assert halt_pauses.RESUME_PAUSED_OP not in _listed(repo)[UNSIZED].resume_command
+
+
+def _park_launcher(repo: Path, run_id: str, age_s: float) -> None:
+    import time
+
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+    rd = record_dir(repo, run_id)
+    launched = time.time() - age_s
+    (rd / halt_resume_record.REFIRE_PENDING_FILE).write_text(
+        json.dumps({"script_path": f"scratch/warp/resume-{run_id}-abc123.workflow.mjs", "launched_at": launched, "kind": "launcher"}) + "\n",
+        encoding="utf-8",
+    )
+
+
+def test_a_launcher_that_never_fired_past_grace_is_listed_with_a_note_and_an_accepted_action(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core import warp_live
+
+    rd = _halt(repo)
+    halted_run.mark_resumed(rd)
+    _stage(rd, stage="staged")
+    _park_launcher(repo, RUN, warp_live.UNLAUNCHED_GRACE_SECONDS + 60)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    monkeypatch.setattr("coordinator_core.warm.live_runs.run_owner_holds", lambda root, run_id: False)
+    rows = {row["run_id"]: row for row in halt_pauses.paused_runs(repo)["pauses"]}
+    assert rows[RUN]["note"].startswith("launcher_never_fired resume-")
+    assert halt_pauses.resume_gate_refusal(repo, RUN) is None
+    assert halt_pauses.RESUME_PAUSED_OP in rows[RUN]["resume_command"]
+
+
+def test_a_launcher_inside_its_grace_or_with_a_live_fire_is_not_reported(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core import warp_live
+
+    rd = _halt(repo)
+    halted_run.mark_resumed(rd)
+    _stage(rd, stage="staged")
+    _park_launcher(repo, RUN, 5)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    assert halt_pauses._never_fired_launchers(repo) == {}
+    _park_launcher(repo, RUN, warp_live.UNLAUNCHED_GRACE_SECONDS + 60)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: True)
+    assert halt_pauses._never_fired_launchers(repo) == {}

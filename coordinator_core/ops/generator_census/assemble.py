@@ -250,8 +250,8 @@ def _blank_to_none(result: object) -> object | None:
 def assemble(repo_root: Path, *, cold: ColdFinder, cache_dir: str | os.PathLike) -> list[GeneratorRecord]:
     """Return one record per module that declares GENERATES/MUTATES provenance, in sweep order."""
     repo_root = Path(repo_root)
-    scope = tracked.read_tracked(repo_root)
-    swept = [p for p in scope.scope if not _is_test_scaffolding(p)]
+    scope = tracked.read_tracked(repo_root, skip=_is_test_scaffolding)
+    swept = list(scope.scope)
     clean = {p: scope.clean[p] for p in swept if p in scope.clean}
     dirty = [p for p in scope.dirty if not _is_test_scaffolding(p)]
 
@@ -307,7 +307,7 @@ def assemble(repo_root: Path, *, cold: ColdFinder, cache_dir: str | os.PathLike)
             if found is not None:
                 dirty_decls[rel] = found
 
-    matcher = globs.PathMatcher(scope.paths)
+    matcher = globs.PathMatcher(scope.paths, presorted=True)
     records = []
     for sweep_dir in tracked.SWEEP_DIRS:
         for rel in swept:

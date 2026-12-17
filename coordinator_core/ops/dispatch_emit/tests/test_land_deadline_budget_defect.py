@@ -109,3 +109,26 @@ def test_a_non_gate_step_breach_keeps_the_generic_parked_reply(clock) -> None:
 
 def test_a_halt_with_no_started_leg_has_no_defect() -> None:
     assert land_deadline.budget_defect(land_deadline.LandDeadlineExceeded("land_run.script_read")) is None
+
+
+def _reverify_park(clock: FakeClock) -> land_deadline.LandDeadlineExceeded:
+    """Small gates spend ~1.2s of the 10s budget, then the reverify step parks on its own cap."""
+    with pytest.raises(land_deadline.LandDeadlineExceeded) as raised:
+        with land_deadline.scope(budget_secs=10.0):
+            land_deadline.check("land_run.script_read")
+            clock.now += 0.40
+            with land_deadline.step(GATE, cap_secs=3.0):
+                clock.now += 0.78
+            with land_deadline.step(land_deadline.REVERIFY_LEG, cap_secs=0.5):
+                clock.now += 0.6
+                land_deadline.step_check()
+    return raised.value
+
+
+def test_a_reverify_step_park_after_small_gates_carries_no_budget_defect(clock) -> None:
+    exc = _reverify_park(clock)
+    assert exc.leg == land_deadline.REVERIFY_LEG and exc.step and exc.bound_by == land_deadline.BOUND_STEP
+    assert land_deadline.budget_defect(exc) is None
+    for reply in (land_deadline.halt_reply(exc), land_deadline.parked_fields(exc)):
+        assert "budget_defect" not in reply
+        assert not reply["error"].startswith("land-budget-defect")

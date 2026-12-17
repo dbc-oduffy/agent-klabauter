@@ -279,12 +279,34 @@ def unsized_recovery_for(root, run_id: str, plan_rel: Optional[str] = None) -> s
     return " ".join(parts)
 
 
-def recovery_command_for(root, run_id: str, sizing_rel: object, plan_rel: Optional[str] = None) -> str:
+def recovery_command_for(
+    root, run_id: str, sizing_rel: object, plan_rel: Optional[str] = None, halted: object = None,
+    next_action: object = None,
+) -> str:
     """The one sizing-aware recovery line shared by the halt writer and `_pause_of`: `resume_command_for` when the
-    run holds a sizing, else `unsized_recovery_for`; never `resume_paused` for an unsized run."""
+    run holds a sizing and its halt kind is resumable, else `unsized_recovery_for`; never `resume_paused` for an
+    unsized run, nor for a halt `halted_run.halt_recovery_is_refire` routes to a refire (the verdict
+    `dispatch.run_terminality` gives): that is the marker's own `next_action` call when it names one, else the
+    kind's refire."""
     if isinstance(sizing_rel, str) and sizing_rel:
+        if _sizing_missing(root, sizing_rel):
+            return halted_run.missing_sizing_route(Path(root), run_id, sizing_rel)
+        if halted_run.halt_recovery_is_refire(halted) and isinstance(next_action, dict):
+            call = next_action.get("call")
+            if next_action.get("kind") in ("refire", "replan", "exit") and isinstance(call, str) and call.strip():
+                return call
+        refire = halted_run.terminal_refire_next_action(halted, run_id, sizing_rel)
+        if refire is not None:
+            return refire["call"]
         return resume_command_for(run_id)
     return unsized_recovery_for(root, run_id, plan_rel)
+
+
+def _sizing_missing(root, sizing_rel: str) -> bool:
+    """True when the halt's bound sizing is on disk nowhere and in no archive (so no re-emit route can work)."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    return rl.sizing_is_missing(Path(root), sizing_rel)
 
 
 def repair_hint_for(run_id: str) -> str:
@@ -323,6 +345,11 @@ def _pause_of(root: Path, run_id: str, entry) -> Optional[Pause]:
     if not marker_sized and not custom:
         sizing = None
         command = unsized_recovery_for(root, run_id, plan if isinstance(plan, str) else None)
+    elif marker_sized and _sizing_missing(root, marker["sizing_rel"]):
+        command = halted_run.missing_sizing_route(root, run_id, marker["sizing_rel"])
+    elif halted_run.halt_recovery_is_refire(kind) and (not (isinstance(stamped, str) and stamped) or RESUME_PAUSED_OP in stamped):
+        command = recovery_command_for(root, run_id, marker["sizing_rel"], plan if isinstance(plan, str) else None,
+                                       halted=kind, next_action=marker.get("next_action"))
     else:
         command = stamped if isinstance(stamped, str) and stamped else resume_command_for(run_id)
     return Pause(
@@ -379,9 +406,44 @@ def open_pauses(root) -> list[Pause]:
         if not safe_id(run_id):
             continue
         pause = _pause_of(base, run_id, entry)
-        if pause is not None:
+        if pause is not None and _advertised_route_accepted(base, pause):
             found.append(pause)
     return sorted(found, key=lambda p: (p.halted_at, p.run_id))
+
+
+def _advertised_route_accepted(base: Path, pause: Pause) -> bool:
+    """True unless `pause` advertises `dispatch.resume_paused` and `resume_gate_refusal` refuses it. A row whose
+    advertised action is another route (the unsized, missing-sizing and unreadable-marker guidance) stays listed."""
+    if RESUME_PAUSED_OP not in pause.resume_command:
+        return True
+    return resume_gate_refusal(base, pause.run_id) is None
+
+
+def _never_fired_launchers(base: Path) -> dict:
+    """`{run_id: launcher_id}` for each run whose parked `refire-pending.json` launcher was launched more than
+    `warp_live.UNLAUNCHED_GRACE_SECONDS` ago, was not refused, and has no fire registered since. Read only."""
+    from coordinator_core import warp_live
+
+    now = time.time()
+    found: dict = {}
+    try:
+        names = [e.name for e in os.scandir(base / RECORD_DIR_ROOT) if e.is_dir()]
+    except OSError:
+        return found
+    for run_id in names:
+        rd = base / RECORD_DIR_ROOT / run_id
+        if not os.path.exists(rd / halt_resume_record.REFIRE_PENDING_FILE) or not safe_id(run_id):
+            continue
+        pending = halt_resume_record._read_pending(rd)
+        launcher = halt_resume_record.latest_launcher(rd)
+        if pending is None or pending.get("refused") is True or launcher is None:
+            continue
+        if now - launcher["launched_at"] <= warp_live.UNLAUNCHED_GRACE_SECONDS:
+            continue
+        if halted_run.fire_live(base, run_id, since=launcher["launched_at"]):
+            continue
+        found[run_id] = Path(launcher["script_path"]).name.split(".")[0] or Path(launcher["script_path"]).name
+    return found
 
 
 def render_pauses(rows) -> str:
@@ -544,6 +606,19 @@ def paused_runs(root) -> dict:
             "owner": "workflow-fire launcher" if pause.halt_kind == "usage_limit" else "dispatch",
             "evidence": (record_dir(base, run) / halted_run.HALTED_FILE).as_posix(),
         }
+    for run, launcher_id in _never_fired_launchers(base).items():
+        if run in queued or run in inactive or _never_woken(base, run, closed):
+            continue
+        note = f"launcher_never_fired {launcher_id}"
+        if run in rows:
+            rows[run]["note"] = note
+        elif resume_gate_refusal(base, run) is None:
+            marker = halted_run.read_strict(record_dir(base, run)) or {}
+            rows[run] = {
+                "run_id": run, "halt_kind": "launcher_never_fired", "sizing_rel": marker.get("sizing_rel"),
+                "resume_command": resume_command_for(run), "halted_at": "", "cause": "launcher_never_fired",
+                "note": note, "owner": "dispatch", "evidence": (record_dir(base, run) / halt_resume_record.REFIRE_PENDING_FILE).as_posix(),
+            }
     for run, details in waits.items():
         if run not in queued and run not in inactive and not _never_woken(base, run, closed):
             rows[run] = {
@@ -653,6 +728,40 @@ def _record_resumer_as_driver(base: Path, run_id: str, session_id: object) -> st
     return sid
 
 
+def resume_gate_refusal(base, run_id: object, params: Optional[dict] = None) -> Optional[str]:
+    """The refusal `resume_paused` returns before it composes anything, or None when it would go on: the run id is
+    a safe segment, the marker is readable and `halted` (a `resumed` marker `repair_marker` would rewrite counts as
+    halted), it names a sizing, a caller-named `fire_id`/`worker` in `params` matches, and the run is a `warp-*` or
+    `ask-*` run. Read-only: no repair, restore or rebind is written, so `open_pauses` and `paused_runs` ask it freely."""
+    base = Path(base)
+    if not isinstance(run_id, str) or not run_id or not safe_id(run_id):
+        return f"{RESUME_PAUSED_OP}: run_id {run_id!r} is not a single safe path segment"
+    rd = record_dir(base, run_id)
+    try:
+        marker = halted_run.read_strict(rd)
+    except ValueError as exc:
+        return f"{RESUME_PAUSED_OP}: {UNREADABLE_KIND}: {exc}"
+    if marker is not None and marker.get("status") == halted_run.STATUS_RESUMED and halted_run.resumed_marker_is_wedged(rd, base):
+        marker = {**marker, "status": STATUS_HALTED}
+    if marker is None or marker.get("status") != STATUS_HALTED:
+        return (
+            f"{RESUME_PAUSED_OP}: run {run_id} has no halted marker (already resumed, landed or superseded)"
+            f"{_working_call_tail(base, run_id)}"
+        )
+    sizing = marker.get("sizing_rel")
+    if not isinstance(sizing, str) or not sizing:
+        return (
+            f"{RESUME_PAUSED_OP}: run {run_id}'s halted marker names no sizing "
+            f"({halted_run.unrepaired_sizing_detail(rd)}){_working_call_tail(base, run_id)}"
+        )
+    refused = _identity_refusal(base, run_id, params or {})
+    if refused:
+        return refused
+    if not run_id.startswith(("warp-", "ask-")):
+        return f"{RESUME_PAUSED_OP}: run {run_id} is not halted"
+    return None
+
+
 def resume_paused(params: dict, root) -> dict:
     """Resolve the halted run `params["run_id"]` and return `{run_id, script_path, fire_args}` naming its composed
     `resume-script.workflow.mjs` and the launch args (`repoRoot`, and `runToken` once the run holds a live
@@ -671,21 +780,11 @@ def resume_paused(params: dict, root) -> dict:
         marker = _owner_lost_halt(base, run_id)
     if marker is not None and marker.get("status") != STATUS_HALTED:
         marker = _restored_to_halted(base, run_id, marker)
-    sizing = marker.get("sizing_rel") if marker else None
-    if marker is None or marker.get("status") != STATUS_HALTED:
-        return _err(
-            f"{RESUME_PAUSED_OP}: run {run_id} has no halted marker (already resumed, landed or superseded)"
-            f"{_working_call_tail(base, run_id)}"
-        )
-    if not isinstance(sizing, str) or not sizing:
-        return _err(
-            f"{RESUME_PAUSED_OP}: run {run_id}'s halted marker names no sizing "
-            f"({halted_run.unrepaired_sizing_detail(record_dir(base, run_id))}){_working_call_tail(base, run_id)}"
-        )
-    refused = _identity_refusal(base, run_id, params)
+    refused = resume_gate_refusal(base, run_id, params)
     if refused:
         return _err(refused)
-    if halted_run.halted_run_named(base, run_id, sizing) != run_id:
+    sizing = (halted_run.read_strict(record_dir(base, run_id)) or {}).get("sizing_rel")
+    if halted_run.halted_run_named(base, run_id, sizing) != run_id:  # rebinds a moved sizing; the gate read the same decision
         return _err(f"{RESUME_PAUSED_OP}: run {run_id} is not halted")
     reconciled = None
     checkout = params.get("reconcile_checkout")
@@ -700,6 +799,12 @@ def resume_paused(params: dict, root) -> dict:
         if not reconciled.get("reconciled"):
             return _err(f"{RESUME_PAUSED_OP}: run {run_id}: reconcile in {checkout} refused ({reconciled.get('refused')}): {reconciled.get('error')}")
         reconciled["records"] = halted_record_deferred.flush(base, base / ".git", run_id)
+    deferred_records = None
+    if not checkout:
+        from coordinator_core.ops.dispatch_emit import halted_record_deferred
+
+        if halted_record_deferred.pending(base, run_id) is not None:
+            deferred_records = halted_record_deferred.flush(base, base / ".git", run_id)
     before = _stage_identity(base, run_id)
     files_before = _snapshot_record_files(record_dir(base, run_id))
     journaled = _journaled_provider_hash(base, run_id)
@@ -723,9 +828,14 @@ def resume_paused(params: dict, root) -> dict:
         return _err(f"{RESUME_PAUSED_OP}: composed the script for {run_id} but {script.name} is not on disk")
     resumer = _record_resumer_as_driver(base, run_id, params.get("session_id"))
     fire_args = {"repoRoot": base.as_posix()}
-    token = _carried_token(base, run_id, sizing)
-    if token:
-        fire_args["runToken"] = token
+    token = _carried_token(base, run_id, sizing, resumer)
+    if not token:
+        _restore_record_files(record_dir(base, run_id), files_before)
+        return _err(
+            f"{RESUME_PAUSED_OP}: run {run_id}: no run token could be bound, so the resume script would "
+            f"refuse at step 0; nothing is resumed"
+        )
+    fire_args["runToken"] = token
     from coordinator_core.ops.dispatch_emit import run_write_prints
 
     run_write_prints.register_resumed(base, run_id, resumer)
@@ -733,6 +843,8 @@ def resume_paused(params: dict, root) -> dict:
     reply.update({key: value for key, value in (("fire_id", after["fire_id"]), ("worker", after["worker"])) if value})
     if reconciled is not None:
         reply["reconciled"] = reconciled
+    if deferred_records is not None:
+        reply["records"] = deferred_records
     route = _native_resume_fields(str(script), fire_args, run_id)
     if route.get("native") and journaled != halt_resume_record.provider_prompt_sha256():
         return _err(
@@ -742,6 +854,8 @@ def resume_paused(params: dict, root) -> dict:
             f"`Workflow(...)` call."
         )
     halted_run.stamp_resume_requested(record_dir(base, run_id))
+    if (halted_run.read_strict(record_dir(base, run_id)) or {}).get("halted") == "wall_timeout":
+        halted_run.mark_resumed(record_dir(base, run_id))  # a wall halt refuses the script's first stamp until resumed
     return {**reply, **route}
 
 
@@ -919,16 +1033,21 @@ def _native_resume_fields(script_path: str, fire_args: dict, run_id: str) -> dic
     return {"native": False, native_route.NO_NATIVE_PATH: route.host or native_route.UNRESOLVED_HOST}
 
 
-def _carried_token(base: Path, run_id: str, sizing_rel: str) -> Optional[str]:
+def _carried_token(base: Path, run_id: str, sizing_rel: str, resumer: str = "") -> Optional[str]:
     """The run's live escrowed token, else one minted (carrying the prior record's digests) and escrowed;
     None when no token can be written, which leaves the resumed run to refuse its commit stage.
 
     Trap: the composed script reads its token only from `args.runToken`, so the caller must launch it with
-    the returned `fire_args`; the escrow alone never reaches it."""
+    the returned `fire_args`; the escrow alone never reaches it. An escrow whose live record names a session
+    other than `resumer` is dropped so the re-mint binds `resumer`, never the prior session."""
     from coordinator_core.ops.dispatch_emit import run_token
 
     script_rel = (record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE).relative_to(base).as_posix()
-    return run_token.bind_resume_token(base, run_id, script_rel, sizing_rel=sizing_rel)
+    live = run_token._read_rec(base, run_id) or {}
+    bound = live.get("session_id")
+    if resumer and isinstance(bound, str) and bound and bound != resumer:
+        run_token._unlink_both(base, run_id, escrow=True)
+    return run_token.bind_resume_token(base, run_id, script_rel, session_id=resumer or None, sizing_rel=sizing_rel)
 
 
 @register_op(PAUSED_RUNS_OP)

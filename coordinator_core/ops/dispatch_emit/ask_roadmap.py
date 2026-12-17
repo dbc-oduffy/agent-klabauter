@@ -39,8 +39,8 @@ from coordinator_core.ops.dispatch_emit.ask_plan_blitz import (
     AskPlanBlitzRefused,
     _meta_span,
     _TITLE,
-    strip_comment_lines,
 )
+from coordinator_core.ops.dispatch_emit.script_text import strip_comment_lines
 
 STAGE_OP = "roadmap.blitz_stage"
 ROADMAP_STAGE_FN = "roadmapBlitz"

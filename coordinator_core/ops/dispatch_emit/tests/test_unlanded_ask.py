@@ -243,7 +243,7 @@ def test_a_live_owner_session_leaves_a_quiet_run_alone(repo, monkeypatch) -> Non
     now = _now()
     run = f"warp-thing-{_stamp(now - 7200)}"
     _run(repo, run, now=now, stage="minted", phase="executing")
-    monkeypatch.setattr(live_runs, "_owner_live", lambda session: True)
+    monkeypatch.setattr(live_runs, "_owner_live", lambda session, memo=None: True)
 
     assert unlanded_ask.tick(repo, now) == []
 
@@ -1945,3 +1945,39 @@ def test_a_reminder_stops_once_the_ask_warp_successor_has_started(repo, gem, liv
 
     assert not any("Reminder" in text for _, text in mail) and not any("Reminder" in text for text in gem)
     assert not any(e["run"] == ask and e.get("rem") for e in _state(repo).values())
+
+
+def _research_halt(root: Path, now: float) -> str:
+    run = f"ask-{_stamp(now - 7200, 'bbbbbb')}"
+    _run(root, run, now=now, stage="halted", marker={"status": "halted", "halted": "research", "reason": "research sizing"})
+    return run
+
+
+def test_a_research_handoff_halt_with_a_linked_continuation_yields_no_pause_prompt(repo, gem, live, monkeypatch) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = _research_halt(repo, now)
+    monkeypatch.setattr(unlanded_ask, "_research_run_of", lambda *a, **k: "pipeline-research-20261216T191706-aaaaaa")
+    unlanded_ask.tick(repo, now)
+    assert _read(repo, "sess-1") == []
+    assert gem == []
+    assert not any(e.get("run") == run for e in unlanded_ask._repos[str(repo)].notified.values())
+    assert unlanded_ask._repos[str(repo)].settled.get(run) == "research-continuation-linked"
+
+
+def test_a_research_handoff_halt_with_no_continuation_is_a_dispatch_wait_never_a_human_answer(repo, gem, live, monkeypatch) -> None:
+    now = _now()
+    live.add("sess-1")
+    run = _research_halt(repo, now)
+    monkeypatch.setattr(unlanded_ask, "_research_run_of", lambda *a, **k: None)
+    unlanded_ask.tick(repo, now)
+    notified = [e for e in unlanded_ask._repos[str(repo)].notified.values() if e.get("run") == run]
+    assert len(notified) == 1
+    assert notified[0]["status"]["cause"] == "research-continuation-fire"
+    assert notified[0]["status"]["owner"] == "dispatch"
+    assert "workflow.revise" not in notified[0]["line"]
+    assert not _refires(repo)
+
+
+def test_resume_call_for_research_names_no_revise_answer() -> None:
+    assert unlanded_ask._resume_call("state/sizings/s.yaml", "r1", "research").startswith("none needed")

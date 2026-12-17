@@ -1,10 +1,12 @@
-"""hooks.em_submit_injection: advisory door op that puts the literal engine-ask submit call first.
+"""hooks.em_submit_injection: door op that puts the literal engine-ask submit call first.
 
-UserPromptSubmit: for a main-thread EM session in unattended mode with no live run, the turn's
+UserPromptSubmit: for a main-thread EM session, attended or not, with no live run, the turn's
 first instruction is the ready-to-run `Workflow({name: 'coordinator:engine-ask', ...})` call
-carrying the prompt verbatim. PreToolUse: the turn's first Read/Grep/Bash before a submission
-repeats the literal once. State is one per-turn marker beside the session's `em-turns.json`.
-Advisory only: no path denies, and every error returns no advisory.
+carrying the prompt verbatim. PreToolUse: every Read/Grep/Glob/Bash before a submission is denied
+with that literal (deny_registry `em-submit-injection`, DISRUPTIVE, PM ruling: the EM puts the ask
+into the engine before it builds context). A submit Workflow call only stamps the marker and returns
+no advisory; submit_engine_ask carries the launch instruction. State is one per-turn marker beside
+the session's `em-turns.json`. Every error returns no advisory.
 """
 
 from __future__ import annotations
@@ -28,34 +30,29 @@ GENERATES: list = []
 #: The workflow skill an EM session submits an ask through.
 SUBMIT_SKILL = "coordinator:engine-ask"
 
-#: Per-turn marker file, stored beside `em_turn_count.state_path(root, sid)`; fields: turn_id, prompt, advised, submitted.
+#: Per-turn marker file, stored beside `em_turn_count.state_path(root, sid)`; fields: turn_id, prompt, submitted.
 MARKER_NAME = "em-submit-injection.json"
 
 _KILL_SWITCH = "COORDINATOR_HOOK_EM_SUBMIT_INJECTION_DISABLED"
-_JOB_MODE = "COORDINATOR_JOB_MODE"
 _ROLE = "COORDINATOR_AGENT_ROLE"
-_PROBE_TOOLS = frozenset({"Read", "Grep", "Bash"})
+_PROBE_TOOLS = frozenset({"Read", "Grep", "Glob", "Bash"})
 _CLI_SUBMIT_MARKS = ("engine_ask.submit", "workflow.fire")
 _INERT_WORDS = frozenset({"grep", "egrep", "fgrep", "rg", "cat", "echo", "printf", "head", "tail", "sed", "less", "ls", "man"})
-_FOLLOW_UP = "Clear ask: run this call first; read or edit only after it returns."
-_CLARITY_RULE = (
-    "Clear ask: submit it as-is, verbatim. Unclear ask: look around first (recorded PM words and "
-    "rulings), then submit the PM's wording verbatim with what you learn as context beside it; "
-    "if still unclear, ask the PM a focused question before submitting."
-)
-_AFTER_LAUNCH = (
-    "Run launched: end your turn now and wait for the completion notice, "
-    "then run one `git show --stat <sha>`."
-)
+_FOLLOW_UP = "Run this call first; read or edit only after it returns."
+_MAX_SUBMIT_LITERAL_BYTES = 300
+_VERBATIM_SUBMIT = "Call the engine-ask workflow with the current user prompt verbatim."
 
 
 def submit_call_literal(prompt: str) -> str:
-    """The ready-to-run Workflow call carrying `prompt` verbatim as a JSON string literal."""
-    return (
+    """Return a bounded submit instruction without truncating the ask."""
+    literal = (
         "Workflow({name: '" + SUBMIT_SKILL + "', args: {ask: "
         + json.dumps(prompt, ensure_ascii=False)
         + "}})"
     )
+    if len(literal.encode("utf-8")) > _MAX_SUBMIT_LITERAL_BYTES:
+        return _VERBATIM_SUBMIT
+    return literal
 
 
 def _env_value(payload: dict, key: str) -> str:
@@ -64,15 +61,6 @@ def _env_value(payload: dict, key: str) -> str:
     if isinstance(env, dict) and env.get(key):
         return str(env[key])
     return os.environ.get(key) or ""
-
-
-def _unattended(payload: dict) -> bool:
-    from coordinator_core.hooks.support.turn_intent import headless_session
-
-    mode = _env_value(payload, _JOB_MODE)
-    if mode and mode != "interactive":
-        return True
-    return bool(headless_session(payload))
 
 
 def _marker_path(root, sid: str) -> Path:
@@ -94,17 +82,6 @@ def _write_marker(path: Path, marker: dict) -> None:
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
     tmp.write_text(json.dumps(marker, ensure_ascii=False), encoding="utf-8")
     os.replace(tmp, path)
-
-
-def _claim_advisory(path: Path, turn_id: str) -> bool:
-    """True for exactly one caller per turn: an O_EXCL sidecar names the turn as advised."""
-    sidecar = path.with_name(f"{path.name}.{turn_id}.advised")
-    try:
-        fd = os.open(str(sidecar), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-    except OSError:
-        return False
-    os.close(fd)
-    return True
 
 
 def _cli_submit(command: str) -> bool:
@@ -135,26 +112,19 @@ def _on_prompt(payload: dict, root: str, sid: str) -> dict:
     from coordinator_core.session import engine_route_state as ers
 
     prompt = field(payload, "prompt")
-    if not prompt.strip() or prompt.lstrip().startswith("/") or "WORKER ROLE" in prompt:
+    if not prompt.strip() or prompt.lstrip().startswith(("/", "<")) or "WORKER ROLE" in prompt:
         return no_advisory()
     role = _env_value(payload, _ROLE)
     if role and role != "em":
         return no_advisory()
-    if not _unattended(payload):
-        return no_advisory()
     if ers.session_route_phase(root, sid) != ers.PHASE_UNFIRED:
         return no_advisory()
     path = _marker_path(root, sid)
-    for stale in path.parent.glob(f"{path.name}.*.advised"):
-        try:
-            stale.unlink()
-        except OSError:
-            pass
     _write_marker(
         path,
-        {"turn_id": uuid.uuid4().hex, "prompt": prompt, "advised": False, "submitted": False},
+        {"turn_id": uuid.uuid4().hex, "prompt": prompt, "submitted": False},
     )
-    return context_only("UserPromptSubmit", submit_call_literal(prompt) + "\n" + _FOLLOW_UP + "\n" + _CLARITY_RULE)
+    return context_only("UserPromptSubmit", submit_call_literal(prompt) + "\n" + _FOLLOW_UP)
 
 
 def _on_tool(payload: dict, root: str, sid: str) -> dict:
@@ -170,11 +140,8 @@ def _on_tool(payload: dict, root: str, sid: str) -> dict:
         if marker is not None and not marker.get("submitted"):
             marker["submitted"] = True
             _write_marker(path, marker)
-        role = _env_value(payload, _ROLE)
-        if (role and role != "em") or not _unattended(payload):
-            return no_advisory()
-        return context_only("PreToolUse", _AFTER_LAUNCH)
-    if marker is None or marker.get("submitted") or marker.get("advised"):
+        return no_advisory()
+    if marker is None or marker.get("submitted"):
         return no_advisory()
     if tool == "Bash":
         command = tool_input.get("command")
@@ -182,15 +149,13 @@ def _on_tool(payload: dict, root: str, sid: str) -> dict:
             marker["submitted"] = True
             _write_marker(path, marker)
             return no_advisory()
-    turn_id = str(marker.get("turn_id") or "")
-    if not turn_id or not _claim_advisory(path, turn_id):
-        return no_advisory()
-    marker["advised"] = True
-    _write_marker(path, marker)
-    return context_only(
-        "PreToolUse",
-        "Pre-submit probe: a clear ask submits first. An unclear ask looks around first, then submits the PM's words verbatim; if still unclear, it asks the PM before submitting. " + submit_call_literal(str(marker.get("prompt") or "")),
+    from coordinator_core.hooks import _em_post_fire as epf
+
+    text = "Pre-submit probe: submit first. " + submit_call_literal(str(marker.get("prompt") or ""))
+    envelope = epf.apply_guard_level(
+        epf.PREFIRE_GUARD_NAME, epf.deny("PreToolUse", text), session_id=sid, cwd=field(payload, "cwd") or None
     )
+    return envelope or no_advisory()
 
 
 def _evaluate(params: dict) -> dict:

@@ -374,6 +374,9 @@ def _bt_serve_find_census(
     tool_input = (payload or {}).get("tool_input") if payload else None
     if not isinstance(tool_input, dict) or not tool_input.get("command"):
         return None
+    host = payload.get("host")
+    if host and host != "claude":
+        return None
     try:
         from coordinator_core.search import census as _census
         from coordinator_core.search.engine import Unanswerable

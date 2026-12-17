@@ -86,7 +86,7 @@ UNREAL_ONLY_RULES = frozenset({"Intermediate/"})
 
 STATE_WARP_RECORD_FILES: tuple[str, ...] = (
     "run.json", "requirements.md", "pm-intent.md", "ask.md", "relayed-ask.md",
-    "kept.json", "withheld-own-delta.json", "returns.json", "run-outcome.json",
+    "kept.json", "withheld-own-delta.json", "returns.json", "run-outcome.json", "manifest.json",
     "halted*", "landed*",
 )
 """Top-level run-dir files a terminal run keeps; `state_run_prune.THIN_KEEP_FILES` plus the cross-box records."""

@@ -122,7 +122,9 @@ def _run(reads_by_served, restaged, brief_texts, tmp_path):
                  "return { late_rows: TABLE[m ? m[1] : 'none'] ?? [] }; }")
         .replace("S._adoptStageReply = async () => { S._stagedManifest = { rows: [{ id: 'C2', writes: ['pkg/C2.py'], deps: [] }] }; };",
                  "S._adoptStageReply = async () => { S._stagedManifest = " + json.dumps(restaged) + "; };")
-        .replace("S._rowPrompt = (r) => 'brief ' + r.id;", "S._rowPrompt = (r) => BRIEFS[r.id] ?? '';")
+        .replace("S._rowPrompt = (r) => 'brief ' + r.id;",
+                 "S._rowPrompt = (r) => BRIEFS[r.id] ?? '';\n"
+                 "S._execRetryNull = async (id, call) => call();\nS._placeLeg = async (leg, extra, call) => call('');")
         .replace("rows: S._manifest.rows.map((r) => r.id),", "rows: S._manifest.rows.map((r) => r.id), prompts: S.prompts,")
         .replace("stage_reply: {} }", "stage_reply: { manifest_handle: 'h' } }")
     )

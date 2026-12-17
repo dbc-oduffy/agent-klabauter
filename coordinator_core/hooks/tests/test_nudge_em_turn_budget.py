@@ -121,19 +121,17 @@ def test_fired_at_turn_three_never_prefire_signals(env, monkeypatch):
     assert nb.advisory_text(env.params()) == ""
 
 
-def test_sixth_post_landing_turn_signals_once(env):
+def test_landed_green_run_never_signals_past_the_post_landing_bar(env):
     env.turns(1, fire=True)
     env.phase = ers.RoutePhase(ers.PHASE_IN_FLIGHT, "run-1")
     assert nb.advisory_text(env.params()) == ""
     env.phase = ers.RoutePhase(ers.PHASE_LANDED_GREEN, "run-1")
     assert nb.advisory_text(env.params()) == ""
-    env.turns(5)
+    env.turns(etc.POST_LANDING_TURNS_MAX + 1)
     assert nb.advisory_text(env.params()) == ""
-    env.turns(1)
-    text = nb.advisory_text(env.params())
-    assert "6 turns since the run landed" in text
-    env.turns(1)
+    env.turns(10)
     assert nb.advisory_text(env.params()) == ""
+    assert not hasattr(nb, "post_landing_text")
 
 
 def test_submit_workflow_payload_is_the_fire_and_never_nags(env):
@@ -267,21 +265,14 @@ def test_carve_out_does_not_suppress_recording_a_fire(env, monkeypatch, tmp_path
     assert json.loads(env.state.read_text())["fire_turn"] == 11
 
 
-def test_post_landing_text_routes_gap_through_revise():
-    text = nb.post_landing_text(6, 5)
-    assert text.startswith("[em-turn-budget]")
-    assert "workflow.revise" in text
-    assert "Read the digest" not in text
-
-
-def test_second_landed_run_signals_again(env):
+def test_second_landed_run_stays_silent_and_records_no_landing(env):
     env.turns(1, fire=True)
     for run in ("run-1", "run-2"):
         env.phase = ers.RoutePhase(ers.PHASE_LANDED_GREEN, run)
         assert nb.advisory_text(env.params()) == ""
         env.turns(6)
-        assert "since the run landed" in nb.advisory_text(env.params())
-    assert json.loads(env.state.read_text())["landings"]["run-1"]["signalled"] is True
+        assert nb.advisory_text(env.params()) == ""
+    assert not json.loads(env.state.read_text()).get("landings")
 
 
 def test_halted_never_signals(env):

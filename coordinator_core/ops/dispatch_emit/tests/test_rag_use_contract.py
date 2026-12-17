@@ -372,8 +372,28 @@ def test_ue_zero_calls_is_a_flag_not_a_halt():
     assert len(rag_use.agent_rag_flags(rows, tier="ue", roles=ROLES)) == 1
 
 
+def test_ue_not_serving_verdict_yields_to_a_successful_call():
+    rows = [_arow("plan-author", 2, errors=1, positions=[0, 1])]
+    assert rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES, serving=False) is None
+    assert rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES, serving={"serving": False, "layer": "semantic"}) is None
+
+
+def test_ue_not_serving_with_stage_output_is_a_flag_not_a_halt():
+    row = {**_arow("plan-author", 0), "has_output": True}
+    for serving in (False, {"serving": False, "layer": "semantic"}):
+        assert rag_use.agent_rag_halt([row], tier="ue", roles=ROLES, serving=serving) is None
+    flag = rag_use.not_serving_flag([row], tier="ue", serving={"serving": False, "layer": "semantic"})
+    assert flag == {"flag": rag_use.HALT_PROJECT_RAG_NOT_SERVING, "layer": "semantic"}
+    bare = _arow("plan-author", 0)
+    assert rag_use.agent_rag_halt([bare], tier="ue", roles=ROLES, serving=False)["halted"] == "project_rag_not_serving"
+    assert rag_use.not_serving_flag([bare], tier="ue", serving=False) is None
+    assert rag_use.not_serving_flag([row], tier="ue", serving=True) is None
+    assert rag_use.not_serving_flag([row], tier="rag", serving=False) is None
+    assert rag_use.agent_rag_halt([{**bare, "final_text": "done"}], tier="ue", roles=ROLES, serving=False) is None
+
+
 def test_ue_not_serving_names_the_layer():
-    rows = [_arow("plan-author", 2, positions=[0, 1])]
+    rows = [_arow("plan-author", 2, errors=2, positions=[0, 1])]
     halt = rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES, serving={"serving": False, "layer": "semantic"})
     assert halt["halted"] == "project_rag_not_serving" and halt["layer"] == "semantic"
     assert rag_use.agent_rag_halt(rows, tier="ue", roles=ROLES, serving=False)["halted"] == "project_rag_not_serving"

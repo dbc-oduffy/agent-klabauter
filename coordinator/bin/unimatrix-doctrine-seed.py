@@ -36,11 +36,8 @@ CORE_SKILLS_LIST = "codex-core-skills.txt"
 PROJECT_STEER = "<!-- EXAMPLE-RETRIEVAL-REPO-STEER: wording owned by example-retrieval-repo; placeholder until its surface supplies it -->"
 PER_PROJECT_STEER = "Project-specific rules belong in that repo's own AGENTS.md, never in this global file."
 SEND_STATES = (
-    "Unimatrix send states. Report a send only as the furthest state you observed: `handed to` (the router or relay "
-    "accepted it), `queued, not seen` (it sits in the peer's inbox or spool), `seen at hook` (the receiver's own drain "
-    "wrote a receipt to its seen.jsonl), `replied` (a reply row cites the id). `seen at hook` needs that "
-    "receiver-written receipt; a router, relay, bridge or Codex event never proves it. Any other word for a send's "
-    "outcome claims more than was observed. Check with `unimatrix-send.py --status <msg_id>`."
+    "Send states, furthest observed: `handed to`, `queued, not seen`, `seen at hook` (needs a receiver-written receipt), "
+    "`replied`. Check: `unimatrix-send.py --status <id>`."
 )
 #: The host-neutral global doctrine file every host's rendered path is sourced from; never part of DOCTRINE_SOURCES.
 DOCTRINE_SOURCE = "global-doctrine/AGENTS.md"

@@ -134,6 +134,48 @@ def test_a_relative_params_path_from_below_the_root_writes_or_names_the_leg(repo
     _assert_written_or_named(repo, params)
 
 
+def test_a_refired_run_commit_prompt_naming_the_launcher_script_writes_the_params_file(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract, halt_resume_record
+
+    token = run_token.mint(repo, _RUN, _SCRIPT, carry_prior=True)
+    launched = "state/warp/ask-1/resume-script.workflow.mjs"
+    rd = ask_contract.record_dir(repo, _RUN)
+    rd.mkdir(parents=True, exist_ok=True)
+    halt_resume_record.write_refire_record(rd, repo / launched, "stored", None, 1.0)
+    params = {"script_path": launched, "run_id": _RUN, "run_token": token}
+    assert _call(_argv(repo), _transcript(repo, params)) is None
+    assert json.loads(chan.params_path(repo, _RUN).read_text(encoding="utf-8")) == params
+
+
+def test_a_refired_run_commit_prompt_with_a_forged_token_leaves_a_note_not_a_file(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract, halt_resume_record
+
+    run_token.mint(repo, _RUN, _SCRIPT, carry_prior=True)
+    launched = "state/warp/ask-1/resume-script.workflow.mjs"
+    rd = ask_contract.record_dir(repo, _RUN)
+    rd.mkdir(parents=True, exist_ok=True)
+    halt_resume_record.write_refire_record(rd, repo / launched, "stored", None, 1.0)
+    params = {"script_path": launched, "run_id": _RUN, "run_token": "f" * 32}
+    chan.params_path(repo, _RUN).parent.mkdir(parents=True, exist_ok=True)
+    _call(_argv(repo), _transcript(repo, params))
+    assert not chan.params_path(repo, _RUN).exists()
+    note = chan.params_path(repo, _RUN).with_name(chan.REFUSAL_FILE_NAME).read_text(encoding="utf-8")
+    assert _GUARD in note and "leg:run-token-params" in note
+
+
+def test_a_refired_run_commit_prompt_naming_a_non_launcher_script_with_the_run_token_leaves_a_note(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_contract, halt_resume_record
+
+    token = run_token.mint(repo, _RUN, _SCRIPT, carry_prior=True)
+    rd = ask_contract.record_dir(repo, _RUN)
+    rd.mkdir(parents=True, exist_ok=True)
+    halt_resume_record.write_refire_record(rd, repo / "state/warp/ask-1/resume-script.workflow.mjs", "stored", None, 1.0)
+    params = {"script_path": "scratch/warp/other.workflow.mjs", "run_id": _RUN, "run_token": token}
+    chan.params_path(repo, _RUN).parent.mkdir(parents=True, exist_ok=True)
+    _call(_argv(repo), _transcript(repo, params))
+    assert not chan.params_path(repo, _RUN).exists()
+
+
 def test_a_trailing_stderr_redirect_still_writes_or_names_the_leg(repo) -> None:
     params = _params(repo)
     assert _call(_argv(repo, " 2>&1"), _transcript(repo, params)) is not None

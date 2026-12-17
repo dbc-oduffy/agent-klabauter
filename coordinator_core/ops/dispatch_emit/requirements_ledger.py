@@ -78,6 +78,9 @@ CHAIN_PARENT_FIELD = "chain_parent"
 CONTINUED_BY_FIELD = "continued_by"
 #: run.json key naming the walled or halted run a fresh id was minted to replace.
 SUPERSEDES_FIELD = "supersedes"
+#: run.json key: the backend family the submitting EM authenticated (else its resolved worker backend); a chained or
+#: successor run reads it from the record, never from host env.
+EM_FAMILY_FIELD = "em_family"
 #: run.json key naming the halted run a minted successor inherited from (`halt_refire.PREDECESSOR_FIELD`).
 PREDECESSOR_FIELD = "predecessor"
 #: run.json key: UTC second of the last explicit set of `all_of_pm_ask` (revise or emit flag); the
@@ -149,6 +152,7 @@ _PARAMS = (
     Field("all_of_pm_ask", "bool"),
     Field("out_of_scope", "str_list"),
     Field("withhold_paths", "list"),
+    Field("release_withhold", "list"),
     Field("accept_partial", "list"),
     Field("park_rows", "list"),
     Field("add_paths", "list"),
@@ -188,7 +192,9 @@ _SIZING_SCHEMA = Path(__file__).resolve().parents[2] / "frontmatter" / "schemas"
 
 
 class LedgerRefused(ValueError):
-    """The run or the revision cannot be admitted; the message names the cause."""
+    """The run or the revision cannot be admitted; the message names the cause. `code` is the typed refusal code, when one is declared."""
+
+    code: Optional[str] = None
 
 
 HANDOVER_PENDING_STATUS = "handover_pending"
@@ -206,6 +212,9 @@ class HandoverPending(Exception):
         super().__init__(f"{HANDOVER_PENDING_STATUS}: retry after {self.retry_after}s")
 
 
+SANDBOX_DISCHARGE_REASON_PREFIX = "sandbox-discharge: "
+
+
 @dataclass(frozen=True)
 class Item:
     id: str
@@ -214,6 +223,7 @@ class Item:
     at: str
     anchor: str = ""
     sender: str = ""
+    sandbox_discharge: str = ""  # a `rr.SANDBOX_DISCHARGE_KINDS` member, or "" when unclassified
 
     def to_json(self) -> dict:
         out = {"id": self.id, "text": self.text, "origin": self.origin, "at": self.at}
@@ -819,6 +829,51 @@ def _refuse_additions(
             outcome["widened"] = outcome.get("widened", 0) + recorded
 
 
+def _judge_agent_types() -> frozenset[str]:
+    """Agent types that judge a row; a widened row's `author` is never one of them."""
+    from coordinator_core.ops.dispatch_emit.completion_gate import JUDGE_AGENT
+    from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import REVIEWER_AGENT_TYPE
+
+    return frozenset({JUDGE_AGENT, REVIEWER_AGENT_TYPE})
+
+
+_ROW_ID_TOKEN = re.compile(r"(?<![\w/.\\-])([A-Z]{1,3})(\d+)(?![\w])")
+
+
+def _refuse_unhonourable_note(root: Path, run: Mapping, note: str) -> None:
+    """Raises LedgerRefused `revise-note-unhonourable` when `note` names a row id the run's plan spine lacks
+    (a token of a letter-prefix the spine uses, so register ids and free prose never trip it) or an explicit
+    "widen to" path no widen_row can admit (absolute or escaping, not under `paths.scratch_root`). Writes nothing."""
+    from coordinator_core.ops.dispatch_emit import run_add_writes
+
+    sizing_rel = run.get("sizing_rel") if isinstance(run.get("sizing_rel"), str) else None
+    spine = {str(r.get("id")) for r in _plan_rows(root, sizing_rel) if isinstance(r, Mapping) and r.get("id")}
+    prefixes = {m.group(1) for sid in spine for m in [re.fullmatch(r"([A-Z]{1,3})(\d+)", sid)] if m}
+    absent = sorted(
+        {m.group(0) for m in _ROW_ID_TOKEN.finditer(note) if m.group(1) in prefixes and m.group(0) not in spine}
+    )
+    escaping: list[str] = []
+    for m in _WIDEN_TO.finditer(note.replace("\\", "/")):
+        for token in re.split(r"[\s,]+", m.group(1).strip()):
+            token = token.strip("`'\"()")
+            if not token or not (run_add_writes._is_absolute(token) or ".." in token.split("/")):
+                continue
+            try:
+                run_add_writes.validate([{"chunk": "x", "path": token, "reason": "x"}], verb="widen_row")
+            except ValueError:
+                escaping.append(token)
+    if not (absent or escaping):
+        return
+    parts = []
+    if absent:
+        parts.append(f"rows {', '.join(absent)} are not on the run's plan spine")
+    if escaping:
+        parts.append(f"paths {', '.join(escaping)} cannot be admitted by any row (see paths.scratch_root)")
+    refusal = LedgerRefused("revise-note-unhonourable: the note names " + "; ".join(parts) + "; nothing was written")
+    refusal.code = "revise-note-unhonourable"
+    raise refusal
+
+
 def _admit_add_writes(
     root: Path, run_id: str, run: Optional[Mapping], add_writes: Sequence, verb: str = "add_writes",
 ) -> tuple[list, str]:
@@ -837,7 +892,14 @@ def _admit_add_writes(
     witness = run_add_writes.witness(root)
     if witness is None:
         raise LedgerRefused(f"{verb} needs a witness: no resolvable EM session")
-    foreign = run_add_writes.foreign_owned(root, run_id, [e["path"] for e in entries])
+    external = [e for e in entries if e.get("scope") == "external"]
+    internal = [e for e in entries if e.get("scope") != "external"]
+    judged = sorted({e["chunk"] for e in external if e.get("author") in _judge_agent_types()})
+    if judged:
+        raise LedgerRefused(
+            f"{verb} refused: author of {', '.join(judged)} is a judge agent type; a widened row's author must be distinct from its judge"
+        )
+    foreign = run_add_writes.foreign_owned(root, run_id, [e["path"] for e in internal])
     if foreign:
         raise LedgerRefused(
             f"{verb} refused: " + "; ".join(f"{p} is owned by live run {r}" for p, r in foreign.items())
@@ -861,9 +923,9 @@ def _admit_add_writes(
                 "a closed row is never redispatched, so a prospective widen could never be made"
             )
     wanted: dict[str, list[str]] = {}
-    for e in entries:
+    for e in internal:
         wanted.setdefault(e["chunk"], []).append(e["path"])
-    stamp = _stamp_for_rows(root, run, wanted)
+    stamp = _stamp_for_rows(root, run, wanted) if wanted else ("", [], [])
     if stamp is None or stamp[2]:
         bad = sorted(wanted) if stamp is None else stamp[2]
         tail = "" if verb == "widen_row" else "; add_writes never dispatches new work, use add_paths for that"
@@ -935,7 +997,7 @@ _NEGATION = re.compile(r"\b(?:not|never|no|cannot|can't|doesn't|don't|isn't|neit
 
 
 def _note_uncovered_paths(root: Path, dir_: Path, run: Mapping, note: str) -> list[str]:
-    """Repo-relative paths a staged run's frozen footprint does not cover that `note` (a PM verbatim; a revise `note` never calls this) asks to change:
+    """Repo-relative paths a staged run's frozen footprint does not cover that `note` (a PM verbatim, or a revise `note` for its `note_uncovered` warning only; a note never widens) asks to change:
     existing repo files named in a clause an edit verb governs (`sizing_xs_mint._EDIT_VERB` over
     `_CLAUSE_SPLIT`), plus every path after an explicit "widen to" in the note, plus, when the note has
     an edit clause and the run is halted, the uncovered `self_correction.needs_paths` of its halt.
@@ -1276,7 +1338,36 @@ def _sizing_path(root: Path, sizing_rel: str) -> Path:
                     "remove the duplicate under archive/sizings before writing"
                 )
             return contained
-    raise LedgerRefused(f"sizing {sizing_rel!r} is not a file under the sizings home or the sizings archive")
+    raise LedgerRefused(f"sizing {sizing_rel!r} {_SIZING_ABSENT_TAIL}")
+
+
+_SIZING_ABSENT_TAIL = "is not a file under the sizings home or the sizings archive"
+
+
+def sizing_is_missing(root: Path, sizing_rel: str) -> bool:
+    """True when `sizing_rel` resolves neither under the sizings home nor in the sizings archive.
+    An ambiguous archive match is present, not missing."""
+    try:
+        _sizing_path(Path(root), sizing_rel)
+    except LedgerRefused as exc:
+        return _SIZING_ABSENT_TAIL in str(exc)
+    return False
+
+
+def _refuse_halted_missing_sizing(root: Path, dir_: Path, run_id: str, run: Optional[Mapping]) -> None:
+    """Refuse a revise on a live-halted run whose bound sizing is gone, naming the new-linked-ask route.
+    Runs before any write, so no note or inbox line lands on a run that cannot be re-emitted."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    try:
+        marker = halted_run.read_strict(dir_)
+    except ValueError:
+        return
+    if marker is None or marker.get("status") != halted_run.STATUS_HALTED:
+        return
+    rel = marker.get("sizing_rel") or (run or {}).get("sizing_rel")
+    if isinstance(rel, str) and rel and sizing_is_missing(root, rel):
+        raise LedgerRefused(halted_run.missing_sizing_route(root, run_id, rel))
 
 
 def _withheld_revision(row: Mapping) -> Optional[str]:
@@ -1357,9 +1448,11 @@ def _ledger_of(rows: Sequence[Mapping], all_of: bool, sizing_rel: Optional[str])
                 continue
         origin, at = _origin(row.get(rr.ROW_ANCHOR))
         anchor = row.get(rr.ROW_ANCHOR)
+        discharge = row.get(rr.ROW_SANDBOX_DISCHARGE)
         items.append(Item(
             str(row.get(rr.ROW_ID)), str(row.get(rr.ROW_TEXT) or ""), origin, at,
             anchor if isinstance(anchor, str) else "", _sender(anchor),
+            discharge if discharge in rr.SANDBOX_DISCHARGE_KINDS else "",
         ))
     all_of = all_of or any(i.origin == ORIGIN_PM_VERBATIMS for i in items)  # PM words are never optional
     return Ledger(tuple(items), all_of, sizing_rel, tuple(withheld), tuple(disputed))
@@ -2061,9 +2154,38 @@ def _write_view(
     return ledger
 
 
+def _valid_family(family: object) -> Optional[str]:
+    from coordinator_core.ops.workflow_fire.backends import BACKENDS
+
+    return family if isinstance(family, str) and family in BACKENDS else None
+
+
+def recorded_em_family(repo_root: Path, run_id: Optional[str]) -> Optional[str]:
+    """The `em_family` run `run_id`'s run.json records, else None (an unsafe id, a missing record or a family outside BACKENDS read as None)."""
+    if not run_id or not safe_id(run_id):
+        return None
+    return _valid_family((read_run(run_dir(repo_root, run_id)) or {}).get(EM_FAMILY_FIELD))
+
+
+def record_em_family(repo_root: Path, run_id: str, family: Optional[str]) -> bool:
+    """Record `family` as run `run_id`'s `em_family` unless it already records one; True when written.
+
+    Called only with the authenticated submit's resolution; `dispatch.emit` has no parameter that sets it."""
+    fam = _valid_family(family)
+    if fam is None or not safe_id(run_id):
+        return False
+    dir_ = run_dir(repo_root, run_id)
+    run = read_run(dir_)
+    if run is None or _valid_family(run.get(EM_FAMILY_FIELD)) is not None:
+        return False
+    _write_run(dir_, {**run, EM_FAMILY_FIELD: fam})
+    return True
+
+
 def start(
     repo_root: Path, run_id: str, *, all_of_pm_ask: bool = False, resumed_from: Optional[str] = None,
     session_id: Optional[str] = None, chain_parent: Optional[str] = None, supersedes: Optional[str] = None,
+    em_family: Optional[str] = None,
 ) -> Path:
     """Make the run ledger-bearing (emit time). Returns the run dir. `resumed_from` names the halted
     run this one resumes; omitted, a rebound run keeps the link its run.json already carries.
@@ -2104,6 +2226,9 @@ def start(
         data[SUPERSEDES_FIELD] = prior[SUPERSEDES_FIELD]
     if isinstance(prior.get(PREDECESSOR_FIELD), str):
         data[PREDECESSOR_FIELD] = prior[PREDECESSOR_FIELD]
+    kept_family = _valid_family(prior.get(EM_FAMILY_FIELD)) or _valid_family(em_family)
+    if kept_family is not None:
+        data[EM_FAMILY_FIELD] = kept_family
     own = {**data, "all_of_pm_ask": bool(prior.get("all_of_pm_ask"))}
     if all_of_pm_ask:
         own["all_of_pm_ask"], own[ALL_OF_AT_FIELD] = True, _all_of_stamp()
@@ -2150,6 +2275,88 @@ def fold_retractions(entries: Iterable[dict]) -> list[dict]:
         if held is None or (held["retracted"] is None and e["retracted"] is not None):
             kept[key] = e
     return list(kept.values())
+
+
+_NOTE_REF = re.compile(r"^(\S+?)[\s:]+(N[1-9][0-9]*)$")
+
+
+def _split_note_ref(raw: object) -> tuple[object, Optional[tuple[str, str]]]:
+    """`(retract_note with a plain `note_id`, (run, id) or None)`: a carried note is named `<run> N<k>` or
+    `<run>:N<k>`, as a refire's requirements view shows it."""
+    if isinstance(raw, dict) and isinstance(raw.get("note_id"), str):
+        m = _NOTE_REF.match(raw["note_id"].strip())
+        if m:
+            return {**raw, "note_id": m.group(2)}, (m.group(1), m.group(2))
+    return raw, None
+
+
+def _note_to_retract(repo_root: Path, run_id: str, note_id: str, ref: Optional[tuple[str, str]]) -> dict:
+    """The note entry `retract_note` names for `run_id`: the run's own `note_id`; else, for a plain id the
+    run does not hold or a `<run> N<k>` ref, the one a linked run holds. Raises `LedgerRefused` on a run
+    outside the note lineage, an absent note, or one already retracted."""
+    own = {e["id"]: e for e in _note_entries(run_dir(repo_root, run_id), run_id)}
+    if ref is None:
+        held = own.get(note_id)
+        if held is None:
+            held = next((e for e in reversed(carried_notes(repo_root, run_id)) if e["id"] == note_id), None)
+        owner = run_id
+    else:
+        owner = ref[0]
+        if owner != run_id:
+            linked = {pid for pid, _rec in _linked_runs(repo_root, run_id, read_run(run_dir(repo_root, run_id)) or {}, _NOTE_LINKS)}
+            if owner not in linked:
+                raise LedgerRefused(f"run {owner!r} is not in the note lineage of run {run_id!r}")
+        held = {e["id"]: e for e in _note_entries(run_dir(repo_root, owner), owner)}.get(note_id)
+    if held is None:
+        raise LedgerRefused(f"run {owner!r} holds no note {note_id}")
+    if held["retracted"] is not None:
+        raise LedgerRefused(f"note {note_id} of run {held['run']!r} was already retracted at {held['retracted']['at']}")
+    return held
+
+
+def _retract_everywhere(repo_root: Path, run_id: str, target: dict, reason: str, sender: str) -> None:
+    """Append a retraction of `target` to every run's `NOTES_FILE` that holds a live copy of it (same
+    note and `at`), then re-render the requirements view of each run whose chain carries it."""
+    from coordinator_core.atomic_append import append_line
+    from coordinator_core.ops.dispatch_emit import run_notes
+
+    key = (target["note"], target["at"])
+    base = run_dir(repo_root, run_id).parent
+    holders: dict[str, str] = {}
+    candidates = {run_id, target["run"]} | {
+        p.parent.name for p in base.glob(f"*/{NOTES_FILE}") if _file_mentions(p, target["at"])
+    }
+    for rid in sorted(candidates):
+        if not safe_id(rid):
+            continue
+        for e in _note_entries(run_dir(repo_root, rid), rid):
+            if (e["note"], e["at"]) == key and e["retracted"] is None:
+                holders[rid] = e["id"]
+                break
+    for rid, nid in holders.items():
+        dest = run_dir(repo_root, rid)
+        append_line(dest / NOTES_FILE, run_notes.retraction_line(nid, reason, _now(), sender))
+        declare_write(dest / NOTES_FILE)
+    views = set(holders)
+    for _ in range(CARRIED_HOP_CAP):
+        more = {
+            p.parent.name for p in base.glob("*/run.json")
+            if p.parent.name not in views and any(r in p.read_text(encoding="utf-8", errors="replace") for r in views)
+        }
+        views |= {r for r in more if safe_id(r)}
+        if not more:
+            break
+    for rid in sorted(views):
+        vdir = run_dir(repo_root, rid)
+        if rid != run_id and _write_view(repo_root, vdir, rid) is not None:
+            declare_write(vdir / LEDGER_VIEW_FILE)
+
+
+def _file_mentions(path: Path, needle: str) -> bool:
+    try:
+        return needle in path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
 
 
 _ANCHOR_TURN = re.compile(r"\bturn (\d+)\b")
@@ -2695,10 +2902,57 @@ def _park_reevaluation(root: Path, run_id: str) -> dict:
         return {"park_reevaluation": [], "park_reevaluation_error": f"{type(exc).__name__}: {exc}"}
 
 
+def _mint_parked_successor(
+    root: Path, run_id: str, run: Mapping, dir_: Path, sender: Optional[str],
+) -> str:
+    """The pre-stage successor of staged run `run_id` that parks after plan, minted once per staged run: an
+    existing one (same sizing's `warp-<stem>-` dirs, `resumed_from == run_id`, live marker, unstaged) is
+    returned, else a fresh run is started in the same lineage, bound to the staged run's sizing and ask text,
+    and given the `stop_after=plan` marker. The staged run is not written. Refuses a run with no bound sizing."""
+    from coordinator_core.ops.dispatch_emit import ask_contract as ac, op
+
+    sizing_rel = run.get("sizing_rel")
+    if not isinstance(sizing_rel, str) or not sizing_rel:
+        raise LedgerRefused(
+            f"the run has staged and is bound to no sizing: stop_after={STOP_AFTER_PLAN} has no sizing to mint a successor for"
+        )
+    head = f"warp-{op._unstamped_stem(sizing_rel)}-"
+    for cand in sorted(run_dir(root, run_id).parent.glob(f"{head}*")):
+        found = read_run(cand) if cand.is_dir() else None
+        if (
+            found is not None and found.get(RESUMED_FROM_FIELD) == run_id
+            and not (cand / "manifest.json").exists() and ac.stop_after_plan_live(cand)
+        ):
+            return cand.name
+    succ = op.mint_warp_run_id(sizing_rel)
+    succ_dir = start(root, succ, resumed_from=run_id, all_of_pm_ask=bool(run.get("all_of_pm_ask")))
+    carried = {"sizing_rel": sizing_rel}
+    for key in (SIZING_STAMP_FIELD, EARLIER_SIZINGS_FIELD, REGISTER_BASELINE_FIELD, EM_FAMILY_FIELD):
+        if key in run:
+            carried[key] = run[key]
+    _write_run(succ_dir, {**(read_run(succ_dir) or {}), **carried})
+    declare_write(succ_dir / RUN_FILE)
+    if _write_view(root, succ_dir, succ) is not None:
+        declare_write(succ_dir / LEDGER_VIEW_FILE)
+    declare_write(succ_dir / ac.RUN_STAGE_FILE)
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    for name in (ac.RELAYED_ASK_FILE, ac.ASK_TEXT_FILE):
+        try:
+            body = (dir_ / name).read_bytes()
+        except OSError:
+            continue
+        atomic_write_bytes(succ_dir / name, body, preserve_mode=False)
+        declare_write(succ_dir / name)
+    ac.write_stop_after_marker(succ_dir, STOP_AFTER_PLAN, sender)
+    declare_write(succ_dir / STOP_AFTER_FILE)
+    return succ
+
+
 def revise(
     repo_root: Path, run_id: str, *, verbatim: Optional[str] = None, all_of_pm_ask: Optional[bool] = None,
     out_of_scope: Sequence[str] = (), note: Optional[str] = None, sender: Optional[str] = None,
-    withhold_paths: Sequence = (), credit_chunks: Sequence = (), build_only: bool = False,
+    withhold_paths: Sequence = (), release_withhold: Sequence = (), credit_chunks: Sequence = (), build_only: bool = False,
     outcome: Optional[dict] = None, stop_after: Optional[str] = None, retract_note: Optional[dict] = None,
     claim: bool = False, owned_red: Sequence = (), pre_existing: Sequence = (), add_paths: Sequence = (), retract_row: Optional[dict] = None,
     widened: Sequence = (), accept_partial: Sequence = (), ledger_verdict: Optional[dict] = None,
@@ -2728,7 +2982,9 @@ def revise(
     (`outcome["footprint_widened"] = [{row, paths}]`); with no readable plan it refuses, naming the
     routes (a new ask, or resize the sizing), and nothing is written. `withhold_paths` outside the
     footprint widen the same way. A `note` never widens: it is stored as written, whatever paths it names
-    ("do not edit X" included); only `add_paths` or a PM verbatim does. A `verbatim` is read by the same
+    ("do not edit X" included); only `add_paths` or a PM verbatim does. With an `outcome`, a note whose
+    edit clauses name paths outside the footprint also sets `outcome["note_uncovered"] = {paths, reason}`,
+    the reason naming the `add_paths` resend; a warning only, never a refusal or a row. A `verbatim` is read by the same
     extraction: uncovered paths widen through `_widen_footprint`; with no plan to take the row the verbatim
     is not stored and `outcome["verbatim_refused"] = {paths, reason}` carries the follow-up route (no
     `outcome`: LedgerRefused).
@@ -2798,7 +3054,7 @@ def revise(
         if len({e["row"] for e in unwiden_entries}) != len(unwiden_entries):
             raise LedgerRefused("unwiden names a row twice")
         if (
-            text or out_of_scope or all_of_pm_ask is not None or withhold_paths or credit_chunks or build_only
+            text or out_of_scope or all_of_pm_ask is not None or withhold_paths or release_withhold or credit_chunks or build_only
             or stop_after or retract_note is not None or claim or owned_red or pre_existing or add_paths
             or retract_row is not None or widened or accept_partial or ledger_verdict or base_ref
             or order_rows is not None or origin is not None or exit_criterion is not None or add_writes or park_rows or widen_row
@@ -2814,6 +3070,18 @@ def revise(
             withheld_entries = run_withhold.validate(withhold_paths)
         except ValueError as exc:
             raise LedgerRefused(str(exc)) from exc
+    release_entries: list[dict] = []
+    if release_withhold:
+        from coordinator_core.ops.dispatch_emit import run_withhold
+
+        try:
+            release_entries = run_withhold.validate(release_withhold)
+        except ValueError as exc:
+            raise LedgerRefused(f"release_withhold: {exc}") from exc
+        if len({e["path"] for e in release_entries}) != len(release_entries):
+            raise LedgerRefused("release_withhold names a path twice")
+        if {e["path"] for e in release_entries} & {e["path"] for e in withheld_entries}:
+            raise LedgerRefused("release_withhold and withhold_paths name the same path")
     accept_entries: list[dict] = []
     if accept_partial:
         from coordinator_core.ops.dispatch_emit import run_accept_partial
@@ -2859,9 +3127,11 @@ def revise(
         except ValueError as exc:
             raise LedgerRefused(str(exc)) from exc
     retraction: Optional[dict] = None
+    retract_ref: Optional[tuple[str, str]] = None
     if retract_note is not None:
         from coordinator_core.ops.dispatch_emit import run_notes
 
+        retract_note, retract_ref = _split_note_ref(retract_note)
         try:
             retraction = run_notes.validate_retract(retract_note)
         except ValueError as exc:
@@ -2901,9 +3171,10 @@ def revise(
         and not accept_entries and not red_entries and not pre_entries and not build_only and stop_after is None and retraction is None and not add_paths
         and not widened and row_retraction is None and not ledger_verdict and base_ref is None and order_entries is None
         and not unwiden_entries and ec_text is None and not add_writes and not park_entries and not widen_row
+        and not release_entries
     ):
         raise LedgerRefused(
-            "workflow.revise needs a non-empty verbatim, note, all_of_pm_ask, withhold_paths, add_writes, widen_row, "
+            "workflow.revise needs a non-empty verbatim, note, all_of_pm_ask, withhold_paths, release_withhold, add_writes, widen_row, "
             "accept_partial, park_rows, credit_chunks, order_rows, retract_note, retract_row, unwiden, build_only, stop_after, base_ref, exit_criterion, ledger_verdict, or a combination"
         )
     if named and not text:
@@ -2927,11 +3198,12 @@ def revise(
     root = Path(repo_root)
     dir_ = run_dir(root, run_id)
     run = read_run(dir_)
+    _refuse_halted_missing_sizing(root, dir_, run_id, run)
     verbatim_only = not (
         named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
         or stop_after or retraction is not None or row_retraction is not None or claim or accept_entries
         or add_paths or widened or ledger_verdict or base_ref or order_entries is not None or unwiden_entries
-        or ec_text is not None or add_writes or park_entries or widen_row
+        or ec_text is not None or add_writes or park_entries or widen_row or release_entries
     )
     if (
         (text or has_note) and str(run_id).startswith("ask-")
@@ -2960,6 +3232,8 @@ def revise(
             if outcome is not None:
                 outcome["executing_run"] = executing
             return revise(root, executing, verbatim=verbatim, note=note, sender=sender, outcome=outcome, origin=origin, turn=turn)
+    if has_note and run is not None:
+        _refuse_unhonourable_note(root, run, str(note))
     if unwiden_entries:
         _unwiden_rows(root, run_id, run, unwiden_entries, outcome)
     admitted, admitted_by = (), None
@@ -2971,7 +3245,7 @@ def revise(
     pipeline_sizing = _live_pipeline_sizing(root, run_id) if add_paths and run is None else None
     _refuse_additions(
         root, dir_, run_id, run if pipeline_sizing is None else {"sizing_rel": pipeline_sizing},
-        [*add_paths, *({"row": e["chunk"], "path": e["path"]} for e in (*admitted, *row_widened))], outcome,
+        [*add_paths, *({"row": e["chunk"], "path": e["path"]} for e in (*admitted, *row_widened) if e.get("scope") != "external")], outcome,
         plan_covers_unstaged=pipeline_sizing is not None,
     )
     if admitted:
@@ -3015,7 +3289,7 @@ def revise(
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
-                or ec_text is not None or park_entries
+                or ec_text is not None or park_entries or release_entries
             ):
                 raise LedgerRefused(
                     f"{run_id!r} is a research pipeline run: it takes only a verbatim or note revision, "
@@ -3048,6 +3322,9 @@ def revise(
                 pipeline_run.append_revision(root, run_id, body, who, kind)
                 if outcome is not None:
                     outcome["pipeline_revision_appended"] = True
+                    gaps = _record_revision_gap(root, run_id, body)
+                    if gaps is not None:
+                        outcome["unassigned_requirements"] = gaps
                 if pipeline_state == "halted":
                     continue
                 got, missed = pipeline_run.mail_revision(root, run_id, body, who, kind)
@@ -3065,7 +3342,7 @@ def revise(
             if (
                 named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
                 or stop_after or retraction is not None or claim or accept_entries or base_ref or order_entries is not None
-                or ec_text is not None or park_entries
+                or ec_text is not None or park_entries or release_entries
             ):
                 raise LedgerRefused(
                     f"{run_id!r} is a bug-blitz run: it takes only a verbatim or note revision, "
@@ -3101,7 +3378,7 @@ def revise(
         if (
             named or all_of_pm_ask is not None or withheld_entries or credit_entries or red_entries or pre_entries or build_only
             or stop_after or retraction is not None or row_retraction is not None or accept_entries or base_ref
-            or order_entries is not None or ec_text is not None or park_entries
+            or order_entries is not None or ec_text is not None or park_entries or release_entries
         ):
             raise LedgerRefused(
                 f"no ledger-bearing run {run_id!r} under {RECORD_DIR_ROOT}: emit it first "
@@ -3144,13 +3421,7 @@ def revise(
     if retraction is not None:
         from coordinator_core.ops.dispatch_emit import run_notes
 
-        held = {e["id"]: e for e in _note_entries(dir_, run_id)}.get(retraction["note_id"])
-        if held is None:
-            raise LedgerRefused(f"run {run_id!r} holds no note {retraction['note_id']}")
-        if held["retracted"] is not None:
-            raise LedgerRefused(
-                f"note {retraction['note_id']} of run {run_id!r} was already retracted at {held['retracted']['at']}"
-            )
+        retract_target = _note_to_retract(root, run_id, retraction["note_id"], retract_ref)
     if order_entries:
         spine = {str(r.get("id")) for r in _plan_rows(root, run.get("sizing_rel")) if isinstance(r, Mapping)}
         absent = [c for c in order_entries if c not in spine]
@@ -3163,8 +3434,22 @@ def revise(
             order_entries = [c for c in order_entries if c in spine]
             if outcome is not None:
                 outcome["order_refused"] = absent
+    release_dirs: list[Path] = []
+    if release_entries:
+        from coordinator_core.ops.dispatch_emit import run_withhold
+
+        release_dirs = [run_dir(root, pid) for pid, _ in reversed(_predecessors(root, run_id, run))] + [dir_]
+        live = run_withhold.read(release_dirs)
+        missing = [e["path"] for e in release_entries if e["path"] not in live]
+        if missing:
+            raise LedgerRefused(
+                f"release_withhold names {', '.join(missing)}: not currently withheld by {run_id!r} or its predecessors; nothing written"
+            )
+    successor_id: Optional[str] = None
     if stop_after and (dir_ / "manifest.json").exists():
-        raise LedgerRefused(f"the run has staged; stop_after={STOP_AFTER_PLAN} can no longer park it")
+        successor_id = _mint_parked_successor(root, run_id, run, dir_, sender)
+        if outcome is not None:
+            outcome["parked_successor"] = successor_id
     if withheld_entries:
         outside = paths_outside_footprint(root, dir_, run.get("sizing_rel"), [e["path"] for e in withheld_entries])
         refused_outside = _widen_or_record(
@@ -3231,7 +3516,7 @@ def revise(
             if prior.get("all_of_pm_ask") != run["all_of_pm_ask"] and _write_view(root, pdir, pid) is not None:
                 declare_write(pdir / LEDGER_VIEW_FILE)
     added: Optional[str] = None
-    if stop_after:
+    if stop_after and successor_id is None:
         from coordinator_core.ops.dispatch_emit.ask_contract import write_stop_after_marker
 
         write_stop_after_marker(dir_, stop_after, sender)
@@ -3253,18 +3538,23 @@ def revise(
         declare_write(dir_ / NOTES_FILE)
         if conflicts and outcome is not None:
             outcome["canvas_conflicts"] = conflicts
+        if outcome is not None:
+            note_uncovered = _note_uncovered_paths(root, dir_, run, str(note))
+            if note_uncovered:
+                outcome["note_uncovered"] = {
+                    "paths": note_uncovered,
+                    "reason": f"note does not widen; resend with add_paths: {json.dumps(note_uncovered)}",
+                }
     if retraction is not None:
-        from coordinator_core.atomic_append import append_line
-
-        append_line(
-            dir_ / NOTES_FILE,
-            run_notes.retraction_line(retraction["note_id"], retraction["reason"], _now(), _clean_sender(sender)),
-        )
-        declare_write(dir_ / NOTES_FILE)
+        _retract_everywhere(root, run_id, retract_target, retraction["reason"], _clean_sender(sender))
     if withheld_entries:
         run_withhold.record(dir_, withheld_entries, _now())
         if outcome is not None:
             outcome.update(_park_reevaluation(root, run_id))
+    if release_entries:
+        run_withhold.release(dir_, release_entries, _now(), release_dirs)
+        if outcome is not None:
+            outcome["release_withhold"] = [e["path"] for e in release_entries]
     if accept_entries:
         run_accept_partial.record(dir_, accept_entries, _now())
     if park_entries:
@@ -3908,6 +4198,16 @@ def judge(
             if row is None or row.get("status") != "met":
                 open_rows.append({"id": item.id, "reason": "em-context"})
             continue
+        if item.sandbox_discharge and not rr.pm_obligation(item.anchor):
+            if row is None or row.get("status") != "met":
+                entry = {
+                    "id": item.id, "reason": f"{SANDBOX_DISCHARGE_REASON_PREFIX}{item.sandbox_discharge}",
+                    "em_followup": item.sandbox_discharge,
+                }
+                if item.sandbox_discharge == "needs_pm":
+                    entry["surface"] = "pm"
+                open_rows.append(entry)
+                continue
         if row is None and criterion is not None and item.id in credited:
             row = {**criterion, "id": item.id}
         if row is None:
@@ -4055,6 +4355,7 @@ def judge(
     failures.extend(
         {"id": row["id"], "reason": row["reason"]} for row in open_rows
         if row["id"] in required and row["reason"] != "em-context" and not row.get("departed")
+        and not row["reason"].startswith(SANDBOX_DISCHARGE_REASON_PREFIX)
         and not (row["id"] not in obligated and row["reason"].startswith("withheld_by "))
     )
     withheld_ids = {w["id"] for w in ledger.withheld}
@@ -4111,8 +4412,32 @@ def advisory_text(result: Mapping) -> Optional[str]:
 WIRED_RERUN_BUDGET_S = 0.3
 
 
+#: Item key carrying the row's register `source_text` into `_rerun_wired_commands`.
+_REQUIREMENT_TEXT_KEY = "requirement_text"
+
+
+def _rerun_key(command: str, requirement_text: Optional[str]) -> str:
+    """The `_rerun_wired_commands` result key: the command, plus the row's requirement text for a doc readback,
+    so one grep cited by two rows cannot credit the row whose text it lacks."""
+    from coordinator_core.ops.dispatch_emit import wired_check
+
+    if requirement_text is None or not wired_check.is_doc_readback(command):
+        return command
+    return f"{command}\0{requirement_text}"
+
+
+def _register_texts(repo_root: Path, sizing_rel: str) -> dict[str, str]:
+    """`{row id: source_text}` of the sizing's register; `{}` when it cannot be read (the writer then refuses on its own)."""
+    try:
+        register = rr.read_register(_sizing_path(repo_root, sizing_rel).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {str(r.get(rr.ROW_ID)): str(r.get(rr.ROW_TEXT) or "") for r in register.rows} if register else {}
+
+
 def _rerun_wired_commands(repo_root: Path, items: Iterable[Mapping]) -> dict[str, dict]:
-    """`{command: rerun_wired_check result}` for each distinct command a `wired: true` item cites.
+    """`{_rerun_key(command, requirement_text): rerun_wired_check result}` for each distinct command a `wired: true`
+    item cites; an item's `requirement_text` scopes a doc readback to its row.
     The runs share `WIRED_RERUN_BUDGET_S`: each gets the time remaining, and once it is spent every
     further command is demoted unspawned. Runs before the register lock is taken."""
     from coordinator_core.ops.dispatch_emit import wired_check
@@ -4121,13 +4446,20 @@ def _rerun_wired_commands(repo_root: Path, items: Iterable[Mapping]) -> dict[str
     deadline = time.perf_counter() + WIRED_RERUN_BUDGET_S
     for item in items:
         evidence = rr.wired_evidence(item) if item.get("wired") is True else None
-        if evidence is None or evidence["command"] in results:
+        if evidence is None:
+            continue
+        text = item.get(_REQUIREMENT_TEXT_KEY)
+        text = text if isinstance(text, str) else None
+        key = _rerun_key(evidence["command"], text)
+        if key in results:
             continue
         remaining = deadline - time.perf_counter()
-        results[evidence["command"]] = (
-            wired_check.rerun_wired_check(repo_root, evidence["command"], remaining)
-            if remaining > 0 else {"passed": False, "reason": wired_check.NOT_RERUNNABLE, "output": ""}
-        )
+        if remaining <= 0:
+            results[key] = {"passed": False, "reason": wired_check.NOT_RERUNNABLE, "output": ""}
+        elif key == evidence["command"]:
+            results[key] = wired_check.rerun_wired_check(repo_root, evidence["command"], remaining)
+        else:
+            results[key] = wired_check.rerun_wired_check(repo_root, evidence["command"], remaining, requirement_text=text)
     return results
 
 
@@ -4152,7 +4484,11 @@ def apply_verdict(
     verdict = normalize_verdict(verdict)
     judged = {str(r.get("id")): r for r in verdict.get("items") or [] if isinstance(r, Mapping)}
     stamp = _now()
-    reruns = _rerun_wired_commands(Path(repo_root), judged.values())
+    texts = _register_texts(Path(repo_root), sizing_rel)
+    reruns = _rerun_wired_commands(
+        Path(repo_root),
+        [{**r, _REQUIREMENT_TEXT_KEY: texts[rid]} if rid in texts else r for rid, r in judged.items()],
+    )
     demoted: list[dict] = []
 
     def edit(rows: list[dict]) -> list[dict]:
@@ -4165,11 +4501,12 @@ def apply_verdict(
             status = got.get("status")
             evidence = rr.wired_evidence(got)
             wired = got.get("wired") is True and evidence is not None
-            if wired and status in ("met", "post_commit") and not reruns[evidence["command"]]["passed"]:
+            rerun = reruns[_rerun_key(evidence["command"], texts.get(str(row.get(rr.ROW_ID))))] if wired and evidence else {}
+            if wired and status in ("met", "post_commit") and not rerun["passed"]:
                 wired = False
                 demoted.append({
                     "id": str(row.get(rr.ROW_ID)), "command": evidence["command"],
-                    "reason": reruns[evidence["command"]]["reason"],
+                    "reason": rerun["reason"],
                 })
             memo_owed = status == "post_commit" and "sha_memo" in (got.get("post_commit_acts") or [])
             if status == "post_commit" and not memo_owed:
@@ -4281,6 +4618,62 @@ def _pipeline_add_paths_fields(outcome: Mapping) -> tuple[tuple, tuple]:
 
 
 _ADD_PATHS_COVERED_REASON = "already covered by the run's write footprint: nothing to widen"
+
+
+def _record_revision_gap(root: Path, run_id: str, body: str) -> Optional[list[str]]:
+    """Add the revision just appended to `run_id`'s revisions file to the `## Requirement coverage` section of the
+    brief its members read, as a row with `gap: no question`; return the ids of every row of that section still
+    carrying that gap, the new one included. None when the run's scratch dir holds no `ask.md` or `brief.md`.
+
+    The row id is `<run_id>:revision-<n>`, n the revision's place in the revisions file. A revision answers no
+    emitted question until the run is re-fired with one, so its row is always unassigned."""
+    from coordinator_core.ops.dispatch_emit import pipeline_run
+    from coordinator_core.ops.dispatch_emit import research_requirement_map as rmap
+    from coordinator_core.ops.dispatch_emit.research_emit import ASK_FILE, BRIEF_FILE
+
+    scratch = (Path(root) / pipeline_run.revisions_rel(run_id)).parent
+    brief = next((p for p in (scratch / ASK_FILE, scratch / BRIEF_FILE) if p.is_file()), None)
+    if brief is None:
+        return None
+    try:
+        count = len(
+            re.findall(
+                r"(?m)^## (?:.+?: )?\S+ from .+ \(.+\)$",
+                (Path(root) / pipeline_run.revisions_rel(run_id)).read_text(encoding="utf-8"),
+            )
+        )
+        text = brief.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    rid = f"{run_id}:revision-{count}"
+    row = {"id": rid, "origin": rmap.ORIGIN_REVISE, "revision_id": rid, "text": body}
+    block = rmap.coverage_block([row], {rid: {"question": None, "owner": None}})
+    if f"- {rid} | " not in text:
+        lines = text.rstrip("\n").split("\n")
+        at = next((i for i, ln in enumerate(lines) if ln.strip() == rmap.COVERAGE_HEADING), None)
+        if at is None:
+            lines += ["", *block.rstrip("\n").split("\n")]
+        else:
+            end = next((i for i in range(at + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+            while end > at + 1 and not lines[end - 1].strip():
+                end -= 1
+            lines[end:end] = [block.splitlines()[2]]
+        text = "\n".join(lines) + "\n"
+        try:
+            brief.write_text(text, encoding="utf-8", newline="\n")
+        except OSError:
+            return None
+        declare_write(brief)
+    section: list[str] = []
+    inside = False
+    for ln in text.splitlines():
+        if ln.startswith("## "):
+            inside = ln.strip() == rmap.COVERAGE_HEADING
+        elif inside:
+            section.append(ln)
+    return [
+        ln[2:].split(" | ", 1)[0] for ln in section if ln.startswith("- ") and ln.rstrip().endswith(rmap.NO_QUESTION_GAP)
+    ]
 
 
 def _run_of_sizing(params: dict, root: Path) -> tuple[dict, Optional[dict]]:
@@ -4460,8 +4853,11 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     `verbatim`: each is deferred with the verbatim as
     its ruling, carried open on the commit, and replied as `withheld`), `withhold_paths` (list of
     `{path, reason}`: product paths the run's terminal commit leaves out, recorded to the run's
-    `withhold.jsonl`; needs an emitted run, no sizing, adds no row; replied as `withhold_paths`),
-    `accept_partial` (list of `{chunk, reason}`: PARTIAL chunks whose dependents the refire starts,
+    `withhold.jsonl`; needs an emitted run, no sizing, adds no row; replied as `withhold_paths`;
+    an entry may carry `blocker_run`, a run id whose landing lifts that withhold), `release_withhold`
+    (list of `{path, reason}`: lifts each exact path currently withheld on the run or its predecessors,
+    appended to the run's `withhold.jsonl`; a path not currently withheld refuses with nothing written;
+    replied as `release_withhold`), `accept_partial` (list of `{chunk, reason}`: PARTIAL chunks whose dependents the refire starts,
     recorded to the run's `accept_partial.jsonl`; needs an emitted run, no sizing, adds no row; replied
     as `accept_partial`), `park_rows` (list of `{row, reason}`: rows the next emit and a refire hold out of
     dispatch with their dependents, recorded to the run's `parked_rows.jsonl`; same preconditions; replied
@@ -4479,7 +4875,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     replied as `retracted_row`), `build_only` (bool: removes the bound sizing's
     `research` block; needs an emitted run bound to a sizing; adds no row; replied as `research_dropped`),
     `stop_after` (str, only "plan": records the park marker so `dispatch.ask_stage` parks the run after
-    planning; needs an emitted run that has not staged; adds no row; replied as `stop_after`),
+    planning; needs an emitted run; adds no row; replied as `stop_after`; a run that has staged is left
+    untouched and a same-lineage successor that parks after plan is minted (once), replied as `successor`,
+    `park_source` and `next`, the call that emits it),
     `base_ref` (str, a git ref without whitespace: the ref every premise check of the run's plan reads,
     recorded to the run's `base_ref.json` and found again on a refire through the sizing; needs an
     emitted run, adds no row; replied as `base_ref`),
@@ -4591,6 +4989,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             root, params["run_id"], build_only=bool(params.get("build_only")), outcome=outcome, verbatim=params.get("verbatim"), all_of_pm_ask=params.get("all_of_pm_ask"),
             out_of_scope=params.get("out_of_scope") or (), note=params.get("note"),
             sender=params.get("from"), withhold_paths=params.get("withhold_paths") or (),
+            release_withhold=params.get("release_withhold") or (),
             credit_chunks=params.get("credit_chunks") or (), stop_after=params.get("stop_after"),
             base_ref=params.get("base_ref"), retract_note=params.get("retract_note"), claim=bool(params.get(CLAIM_PARAM)),
             owned_red=params.get("owned_red") or (), pre_existing=params.get("pre_existing") or (), add_paths=params.get("add_paths") or (),
@@ -4602,8 +5001,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             add_writes=params.get("add_writes") or (), widen_row=params.get("widen_row") or (),
         )
     except LedgerRefused as exc:
-        return {"error": str(exc)}
+        return {"error": str(exc), **({"code": exc.code} if exc.code else {})}
     _record_pm_revision(root, params)
+    if outcome.get("parked_successor"):
+        return _parked_successor_reply(root, params, outcome["parked_successor"], ledger, dir_, added)
     if outcome.get("pipeline_finished") or outcome.get("pipeline_kept_for_refire"):
         kept = bool(outcome.get("pipeline_kept_for_refire"))
         refire = (
@@ -4624,6 +5025,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             **({"revisions": outcome["pipeline_revisions"], "pipeline_kept_for_refire": True} if kept else {}),
             **({"next": refire["next"]} if "next" in refire else {}),
             **({"footprint_widened": outcome["footprint_widened"]} if kept and add_applied else {}),
+            **({"unassigned_requirements": outcome["unassigned_requirements"]} if kept and "unassigned_requirements" in outcome else {}),
             **_unapplied_fields(params),
             note=(
                 "run halted: the note is kept in the run's revisions file and no stage reads it until the refire "
@@ -4643,6 +5045,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             run_id=executing or params["run_id"], delivered=True, revisions=outcome["pipeline_revisions"],
             run_live=True if executing else None, item=None,
             mailed_stages=outcome.get("mailed_stages", []), **_unapplied_fields(params),
+            **({"unassigned_requirements": outcome["unassigned_requirements"]} if "unassigned_requirements" in outcome else {}),
             **({"footprint_widened": outcome["footprint_widened"]} if add_applied else {}),
             **({"requested_run_id": params["run_id"]} if executing else {}),
             **({"warning": "revision not mailed to: " + ", ".join(outcome["unreached_stages"])}
@@ -4677,6 +5080,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         landed_sha, verdict_refused = _land_on_verdict(root, params["run_id"], dir_, ledger, params["ledger_verdict"])
         if verdict_refused:
             widen_refused.append({"input": "ledger_verdict", "reason": verdict_refused})
+    halted_run.reconcile_phantom_resumed(dir_, root)  # a phantom `resumed` marker is halted again, so the re-emit below finds a sizing
     halted_run.mark_revised(dir_, _now())
     resumed_live = _resumer_driving(root, params["run_id"], dir_, halted_run)
     halted = halted_run.revised_halt(dir_) is not None and not resumed_live
@@ -4699,6 +5103,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["resume_script_reemit_failed"] = reemit_failed
     if outcome.get("canvas_conflicts"):
         out["canvas_conflicts"] = outcome["canvas_conflicts"]
+    if "note_uncovered" in outcome:
+        out["note_uncovered"] = outcome["note_uncovered"]
     if "research_dropped" in outcome:
         out["research_dropped"] = outcome["research_dropped"]
     for key in ("park_reevaluation", "park_reevaluation_error"):
@@ -4740,6 +5146,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         from coordinator_core.ops.dispatch_emit import run_withhold
 
         out["withhold_paths"] = run_withhold.validate(params["withhold_paths"])
+    if params.get("release_withhold"):
+        from coordinator_core.ops.dispatch_emit import run_withhold
+
+        out["release_withhold"] = run_withhold.validate(params["release_withhold"])
     if params.get("accept_partial"):
         from coordinator_core.ops.dispatch_emit import run_accept_partial
 
@@ -4864,6 +5274,12 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             + "the pre-verify late-row leg re-plans it once and runs one bounded executor leg briefed with only "
             "that row, then verify and the ledger-fix leg judge it in this run, with no halt and no second fire."
         )
+    if added and live and _staged_ledger_lacks(dir_, added):
+        out["not_in_staged_ledger"] = [added]
+        out["note"] = (
+            f"{out.get('note', '')} Row {added} is on the register and in requirements.md but not in the staged "
+            "served by any staged manifest row: only the late-row leg or a refire carries it into work."
+        ).strip()
     if unclaimed and live and "next" not in out:
         out["next"] = _add_task_next(unclaimed_plan, unclaimed)
     if params.get("note") and _REQUIREMENT_MODAL.search(params["note"]):
@@ -4940,7 +5356,7 @@ def _land_on_verdict(
     return full, None
 
 
-_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "add_writes", "widen_row", "research_dropped", "claimed", "stop_after", "base_ref", "exit_criterion", "withhold_paths", "accept_partial", "park_rows", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
+_APPLIED_KEYS = ("widened", "footprint_widened", "unwidened", "add_writes", "widen_row", "research_dropped", "claimed", "stop_after", "base_ref", "exit_criterion", "withhold_paths", "release_withhold", "accept_partial", "park_rows", "credit_chunks", "order_rows", "owned_red", "pre_existing", "retracted_note", "retracted_row", "withheld")
 _ORDERING_WORDS = re.compile(r"order|ahead of|before|first|priorit", re.IGNORECASE)
 _CHUNK_ID_TOKEN = re.compile(r"\b[A-Za-z]{1,3}\d{1,3}(?:-?[A-Za-z]{1,2})?\b")
 
@@ -4971,14 +5387,33 @@ def _mutation_reply(applied: tuple, refused: tuple, target: str, **fields) -> di
     return out
 
 
+def _manifest_served_ids(manifest: object) -> Optional[list]:
+    """Register ids the staged manifest's `rows` and `engine_rows` serve through `register_rows`. When no
+    row names a register id (an older or register-less manifest) the manifest's `ledger_item_ids`
+    instead, as the composed script's `_lateServedParam` falls back; None when neither is a list."""
+    if not isinstance(manifest, Mapping):
+        return None
+    ids: list = []
+    for key in ("rows", "engine_rows"):
+        for row in manifest.get(key) or ():
+            regs = row.get("register_rows") if isinstance(row, Mapping) else None
+            if isinstance(regs, list):
+                ids.extend(str(r) for r in regs)
+    if ids:
+        return ids
+    staged = manifest.get("ledger_item_ids")
+    return staged if isinstance(staged, list) else None
+
+
 def late_rows(
     repo_root: Path, run_id: str, served: Optional[Sequence[str]] = None,
     judged: Optional[Sequence[str]] = None, rework: Optional[Sequence[str]] = None,
 ) -> list[str]:
     """Ids of the run's live ledger items no work is held for, in arrival order. With `served` (the
     register ids of the rows the script dispatched) an item is late unless a dispatched row serves it
-    or it is withheld; the manifest is not read. Without it, an item absent from `manifest.json`
-    `ledger_item_ids` and not withheld; [] with no readable manifest.
+    or it is withheld; the manifest is not read. Without it, an item no `manifest.json` row (`rows`,
+    `engine_rows`) serves through `register_rows` and not withheld; a manifest whose rows name no
+    register id falls back to its `ledger_item_ids`; [] with no readable manifest.
     `rework` (register ids whose serving rows produced no change) are subtracted from the served or
     staged set, so they read as late. `judged` (the ids the verify verdict holds) replaces that test:
     an item is late when live, not withheld and not judged; the manifest and `served` are not read.
@@ -4988,11 +5423,11 @@ def late_rows(
         staged = judged
     elif served is None:
         try:
-            staged = json.loads((dir_ / "manifest.json").read_text(encoding="utf-8")).get("ledger_item_ids")
+            staged = _manifest_served_ids(json.loads((dir_ / "manifest.json").read_text(encoding="utf-8")))
         except (OSError, ValueError, AttributeError):
             return []
     else:
-        staged = served
+        staged = [*served, *_engine_row_register_ids(repo_root, dir_)]
     ledger = read_ledger(repo_root, dir_)
     if ledger is None:
         return []
@@ -5051,6 +5486,30 @@ def proof_rows(plan_text: str) -> list[dict]:
             "recheck": recheck,
         })
     return out
+
+
+def _engine_row_register_ids(root: Path, dir_: Path) -> list[str]:
+    """Register ids the run's plan assigns to the staged manifest's `engine_rows` (the script's `served` list
+    omits them); empty when the manifest or plan is unreadable."""
+    try:
+        manifest = json.loads((dir_ / "manifest.json").read_text(encoding="utf-8"))
+        engine = {str(r.get("id")) for r in manifest.get("engine_rows") or () if isinstance(r, Mapping)}
+    except (OSError, ValueError, AttributeError):
+        return []
+    sizing_rel = (read_run(dir_) or {}).get("sizing_rel")
+    if not (engine and isinstance(sizing_rel, str) and sizing_rel):
+        return []
+    try:
+        plan = _sizing_plan(Path(root), sizing_rel)[1]
+        if plan is None:
+            return []
+        rows = _spine_rows(plan.read_text(encoding="utf-8", errors="replace")) or ()
+    except (LedgerRefused, OSError):
+        return []
+    return [
+        str(r) for row in rows if isinstance(row, Mapping) and str(row.get("id")) in engine
+        for r in (row.get("register_rows") if isinstance(row.get("register_rows"), list) else ())
+    ]
 
 
 def _proof_register_ids(root: Path, dir_: Path) -> set[str]:
@@ -5263,6 +5722,16 @@ def _rows_briefed(dir_: Path) -> bool:
     except (OSError, ValueError, AttributeError):
         return False
     return any(isinstance(r, dict) and r.get("brief_path") for r in rows or ())
+
+
+def _staged_ledger_lacks(dir_: Path, item: str) -> bool:
+    """True when the run's staged `manifest.json` has no row serving `item` through `register_rows`
+    (`_manifest_served_ids`); False when no manifest is staged or it is unreadable."""
+    try:
+        staged = _manifest_served_ids(json.loads((dir_ / "manifest.json").read_text(encoding="utf-8")))
+    except (OSError, ValueError, AttributeError):
+        return False
+    return staged is not None and item not in staged
 
 
 #: Plan statuses `bind_plan` accepts: approved, or past it with work still to run.
@@ -5547,7 +6016,7 @@ def _run_driven(root: Path, run_id: str, sizing_rel: Optional[str], halted: bool
         return False
     from coordinator_core import warp_live
 
-    if warp_live._fire_hosts_run(root, run_id):
+    if warp_live._fire_hosts_run(root, run_id) or _exited_fire_owner_live(root, run_id):
         return True
     if not _run_never_started(root, run_id):
         if live_runs.run_is_live(root, run_id):
@@ -5598,7 +6067,19 @@ def _resumer_driving(root: Path, run_id: str, dir_: Path, halted_run) -> bool:
     marker = halted_run._read(dir_)
     if bool(marker) and marker.get("status") == halted_run.STATUS_HALTED:
         return halted_run.supersede_if_resume_fire_live(root, run_id)
-    return bool(marker) and marker.get("status") == halted_run.STATUS_RESUMED and halted_run.fire_live(root, run_id)
+    return bool(marker) and marker.get("status") == halted_run.STATUS_RESUMED and (
+        halted_run.fire_live(root, run_id) or _exited_fire_owner_live(root, run_id)
+    )
+
+
+def _exited_fire_owner_live(root: Path, run_id: str) -> bool:
+    """True when a fire record stored `exited` for `run_id` has an owner `owner_alive` reads live; a failed read answers False."""
+    try:
+        from coordinator_core.ops.dispatch_emit import run_cancel
+
+        return run_cancel.run_has_exited_record_with_live_owner(root, run_id)
+    except Exception:  # noqa: BLE001 -- unknown leaves the stored verdict standing
+        return False
 
 
 def _token_owner_witnessed(root: Path, run_id: str) -> bool:
@@ -5623,18 +6104,12 @@ def _token_not_a_runner(root: Path, run_id: str) -> bool:
     marker, an ended marker newer than its token, a fully exited fire registry, or `warp_live.runner_unproven`. A read failure answers False (unknown is not dead)."""
     try:
         from coordinator_core import warp_live
-        from coordinator_core.ops.dispatch_emit import halted_run
-        from coordinator_core.ops.warp_run_deliverable import ABANDONED_AT_MINTED
-
-        marker = halted_run._read(record_dir(root, run_id))
-        if marker and ABANDONED_AT_MINTED in (marker.get("halted"), marker.get(halted_run.HALT_REASON_FIELD)):
-            return True
         from coordinator_core.ops.dispatch_emit import run_token
 
         record = run_token._read_rec(root, run_id)
         if record is not None and run_token._predates_halt(root, record):
             return True  # minted before the run ended (halted, superseded, landed, closed): its driver is gone
-        return _fire_worker_exited(root, run_id) or bool(warp_live.runner_unproven(root, run_id))
+        return _fire_worker_exited(root, run_id) or warp_live.run_has_no_runner(root, run_id)
     except Exception:  # noqa: BLE001 -- unknown never reports a run dead
         return False
 
@@ -5663,9 +6138,11 @@ def _fire_worker_exited(root: Path, run_id: str) -> bool:
         )
     ]
     intake_ids = {record["run_id"] for record in matched if record.get("run_id")}
+    from coordinator_core.ops.dispatch_emit.run_cancel import exited_owner_live
+
     return (
         bool(matched)
-        and all(record.get("state") == "exited" for record in matched)
+        and all(record.get("state") == "exited" and not exited_owner_live(record) for record in matched)
         and not any(
             record.get("run_id") in intake_ids and record.get("state") != "exited"
             for record in records
@@ -5750,6 +6227,34 @@ def _recheck_unproven(run_id: str) -> dict:
             f"no refire is offered (the run may still be live). Re-check in {RECHECK_AFTER_SECONDS}s."
         ),
     }
+
+
+def _parked_successor_reply(
+    root: Path, params: dict, successor: str, ledger: Ledger, dir_: Path, added: Optional[str],
+) -> dict:
+    """Reply of a `stop_after` revise on a staged run: the parked successor, its park source, and `next`, the
+    engine-ask call that emits the successor under its reserved id (never `_named_refire_call`, whose
+    `resume_in_place` replays a stored script the successor lacks). The staged run is not touched."""
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import stop_after_source
+    from coordinator_core.warp_fire import SUBMIT_WORKFLOW_NAME
+
+    args = {"sizing": ledger.sizing_rel, "stop_after": STOP_AFTER_PLAN, "preminted_run_id": successor}
+    call = f"Workflow({{name: {json.dumps(SUBMIT_WORKFLOW_NAME)}, args: {json.dumps(args)}}})"
+    refire = _refire(ledger.sizing_rel, root, named=call)
+    applied = ([f"row {added}"] if added else []) + ["stop_after"]
+    return _mutation_reply(
+        tuple(applied), (), params["run_id"],
+        run_id=params["run_id"], item=added, items=len(ledger.items), sizing=ledger.sizing_rel,
+        all_of_pm_ask=ledger.all_of_pm_ask, run_live=None, stop_after=STOP_AFTER_PLAN, successor=successor,
+        park_source=stop_after_source(root, successor),
+        ledger=(dir_ / LEDGER_VIEW_FILE).relative_to(root.resolve()).as_posix(), next=refire["next"],
+        note=(
+            f"run {params['run_id']} has staged and is untouched: successor {successor} parks after plan; "
+            "fire next.call to emit it."
+        ),
+    )
 
 
 def _named_refire_call(dir_: Path, run_id: str, stop_after: Optional[str]) -> Optional[str]:
@@ -5848,14 +6353,3 @@ def _refire(
             if halted else "run finished: nothing reads this revision until a refire."
         ),
     }
-
-def fold_retractions(entries: "Iterable[dict]") -> list[dict]:
-    """`entries` oldest first, one per (note, at); the entry kept for a key is the first seen, or the
-    first retracted copy when any copy is retracted, so a live origin never shadows a retraction."""
-    kept: dict[tuple[str, str], dict] = {}
-    for e in sorted(entries, key=lambda e: e["at"]):
-        key = (e["note"], e["at"])
-        held = kept.get(key)
-        if held is None or (held["retracted"] is None and e["retracted"] is not None):
-            kept[key] = e
-    return list(kept.values())

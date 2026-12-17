@@ -154,6 +154,10 @@ def _fire_record(repo, run_id, *, state, pid=0, log_age_s=None, fire_id="f1") ->
     registry = hub_for_common(repo / ".git") / "workflow-fires"
     registry.mkdir(parents=True, exist_ok=True)
     record = {"fire_id": fire_id, "run_id": run_id, "state": state, "pid": pid}
+    if pid:
+        from coordinator_core.ops.workflow_fire import fire as fire_mod
+
+        record["pid_birth"] = fire_mod._pid_birth(pid)
     if log_age_s is not None:
         log = registry / f"{fire_id}.log"
         log.write_text("child stdout", encoding="utf-8")
@@ -259,7 +263,7 @@ def test_cleared_stall_is_live_not_terminal_or_halted(ctx, repo, seams) -> None:
     os.utime(home / "journal.jsonl", (marker_at + 5, marker_at + 5))
     ctx._idle_tick()
     assert not warp_run_deliverable._halted(repo, "run-live")
-    reply = run_terminality._classify_marker("run-live", _marker(rdir))
+    reply = run_terminality._classify_marker(repo, "run-live", _marker(rdir))
     assert reply["terminal"] is False and reply["resumable"] is False
     assert halted_run.mark_landed(rdir, "a" * 40)
 

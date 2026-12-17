@@ -1045,6 +1045,10 @@ def test_resume_mint_uses_existing_authority_and_exact_fire(case, tmp_path, monk
         return json.dumps({"result": record}), "", 0
     monkeypatch.setattr(invoke, "_dispatch_argv", dispatch)
     monkeypatch.setattr(g, "write_headless_em_grant", lambda *a: pytest.fail("unexpected grant creation"))
+    from coordinator_core.ops.dispatch_emit import minted_run
+    binds = []
+    monkeypatch.setattr(minted_run, "_start_token",
+                        lambda repo, run_id, rel: binds.append((repo, run_id, rel)) or "bound-token")
     monkeypatch.chdir(root)
     resolve = Path.resolve
     def restricted_resolve(path, *args, **kwargs):
@@ -1069,9 +1073,11 @@ def test_resume_mint_uses_existing_authority_and_exact_fire(case, tmp_path, monk
     assert (code == 0) == (case in ("registered", "pinned"))
     if case in ("registered", "pinned", "missing_handle", "wrong_reply_run", "wrong_reply_digest", "unbound_reply"):
         assert calls == [("workflow.fire", dict(run_id=rid, script_path=str(script), expected=digest,
-                         args=args, backend="codex", executor="headless", caller_session_id="registered",
+                         args={**args, "runToken": "bound-token"}, backend="codex", executor="headless",
+                         caller_session_id="registered",
                          **({"notify_to": "original-recipient", "private_engine": {"fixture": "selected"}}
                             if case == "pinned" else {})), str(root))]
+        assert binds == [(root, rid, f"scratch/warp/{rid}.workflow.mjs")]
     else:
         assert not calls
     if case == "registered":
@@ -1119,14 +1125,53 @@ def test_resume_mint_on_a_muse_mint_fires_the_muse_route(tmp_path, monkeypatch, 
         return json.dumps({"result": {"fire_id": fid, "run_id": rid, "script_sha256": digest}}), "", 0
 
     monkeypatch.setattr(invoke, "_dispatch_argv", dispatch)
+    from coordinator_core.ops.dispatch_emit import minted_run
+    monkeypatch.setattr(minted_run, "_start_token", lambda *a: "bound-token")
     monkeypatch.chdir(root)
     code = hel.main(["--resume-mint", str(receipt), "--expected", digest,
                      "--receipt-sha256", hashlib.sha256(receipt.read_bytes()).hexdigest(),
                      "--expected-session", "registered", "--cwd", str(root)])
     assert code == 0
     assert calls == [("workflow.fire", dict(run_id=rid, script_path=str(script), expected=digest,
-                                             args=args, backend="muse", executor="headless",
-                                             caller_session_id="registered"), str(root))]
+                                             args={**args, "runToken": "bound-token"}, backend="muse",
+                                             executor="headless", caller_session_id="registered"), str(root))]
+
+
+@pytest.mark.parametrize("case", ["token_kept", "token_unbindable"])
+def test_resume_mint_run_token_binding_edges(case, tmp_path, monkeypatch, capsys):
+    import hashlib
+    from types import SimpleNamespace
+    from coordinator_core.invoke import __main__ as invoke
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    root = tmp_path.resolve() / "issued-token"
+    rid = "ask-token-fixture"
+    script = root / "scratch/warp" / (rid + ".workflow.mjs")
+    script.parent.mkdir(parents=True)
+    script.write_text("// fixture")
+    digest = hashlib.sha256(script.read_bytes()).hexdigest()
+    stage = root / "state/warp" / rid / "run-stage.json"
+    stage.parent.mkdir(parents=True)
+    stage.write_text(json.dumps({"stage": "minted"}))
+    args = {"repoRoot": str(root), **({"runToken": "carried"} if case == "token_kept" else {})}
+    mint = dict(run_id=rid, script_path=str(script), sha256=digest, fire_args=args)
+    receipt = root / "submit.json"
+    receipt.write_text(json.dumps({"jsonrpc": "2.0", "result": mint}))
+    monkeypatch.setattr(authority, "require_fire_authority",
+                        lambda *a, **kw: SimpleNamespace(role="em", session_id="registered"))
+    calls = []
+    monkeypatch.setattr(invoke, "_dispatch_argv", lambda argv, cwd: (
+        calls.append(json.loads(argv[1])) or json.dumps({"result": {"fire_id": "d" * 32, "run_id": rid,
+                                                                    "script_sha256": digest}}), "", 0))
+    monkeypatch.setattr(minted_run, "_start_token",
+                        lambda *a: pytest.fail("a carried token is never re-minted") if case == "token_kept" else None)
+    monkeypatch.chdir(root)
+    code = hel.resume_mint(receipt, digest, root)
+    if case == "token_kept":
+        assert code == 0 and calls[0]["args"] == args
+    else:
+        assert code != 0 and not calls
+        assert "refresh" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="darwin-only endpoint")

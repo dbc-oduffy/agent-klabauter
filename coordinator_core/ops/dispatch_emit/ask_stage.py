@@ -9,6 +9,7 @@ gitignore-filtered, because that filter spawns git.
 
 from __future__ import annotations
 
+import contextvars
 import hashlib
 import json
 import logging
@@ -20,7 +21,7 @@ import time
 from functools import lru_cache, wraps
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
-from typing import Callable, Iterable, Mapping, Optional, Sequence
+from typing import Callable, Collection, Iterable, Mapping, Optional, Sequence
 
 from coordinator_core.bash_guards import leg_attribution
 from coordinator_core.bash_guards.leg_attribution import leg
@@ -95,6 +96,7 @@ from coordinator_core.ops.dispatch_emit.halted_run import halted_run_base
 from coordinator_core.ops.dispatch_emit.fanout_cost import ASK_BRIEF_BASE_BYTES, ASK_UNITS_PER_AGENT, FanoutCost, Unit, propose_groups
 from coordinator_core.ops.dispatch_emit.engine_owned_rows import engine_owner_rows
 import coordinator_core.ops.dispatch_emit.emit  # noqa: F401  # must precede falsifier_integrity_phase: import cycle via land_run
+from coordinator_core.ops.dispatch_emit.small_ask_lane import one_module_footprint
 from coordinator_core.ops.dispatch_emit.falsifier_integrity_phase import (
     REVIEWER_AGENT_TYPE,
     review_inputs,
@@ -113,6 +115,8 @@ from coordinator_core.ops.dispatch_emit.emit import (
     _AGENT_MODELS,
     _model_opt,
     _plan_id,
+    _is_verification_row,
+    _prompt_head,
     _row_agent_type,
     _row_prompt,
     _widen_with_test_candidates,
@@ -920,6 +924,7 @@ def _sibling_owner_rows(plan_rows: Sequence[Mapping], sibling_roots: Mapping[str
 def _only_rows(
     rows: list, exclusions: list, keep: frozenset, snap: Optional[resume_snapshot.Snapshot] = None,
     revise_ids: frozenset = frozenset(), pivot_resume: bool = False, kept: Optional[frozenset] = None,
+    exact: bool = False,
 ) -> tuple[list, list, tuple[str, ...], list]:
     """The resume subset of a spine read, the resume rows a re-plan retired, and the dispatchable
     rows dropped as landed: `keep` rows plus the transitive closure of their open edge targets
@@ -934,7 +939,8 @@ def _only_rows(
     knowable, so a missing id refuses. Any other missing id refuses. With `kept` also given (a
     pivot leg's kept_rows, `frozenset()` when it kept none), every open unlanded id in
     `snap.resume_rows` outside `kept` retires even while the spine still holds it; a closed
-    exclusion never does."""
+    exclusion never does. With `exact`, the closure adds nothing: an open edge target outside
+    `keep` refuses, naming it."""
     known = {r.id for r in rows} | {e.get("id") for e in exclusions}
     missing = keep - known
     retired: tuple[str, ...] = tuple(sorted(missing & revise_ids))
@@ -976,6 +982,10 @@ def _only_rows(
                 raise AskStageError(
                     f"kept row {row.id}: depends_on {target!r} is neither kept nor evidenced done"
                     f" (not in the plan's spine or exclusions)"
+                )
+            if exact:
+                raise AskStageError(
+                    f"exact_rows: kept row {row.id} depends_on open row {target!r} outside the selection"
                 )
             closure.add(target)
             if target in by_id:
@@ -1424,6 +1434,41 @@ def _staged_dependencies(raw: Mapping, staged: Sequence[ManifestRow]) -> tuple[t
     return tuple(ids), (max(waves[i] for i in ids) + 1 if ids else 0)
 
 
+def _one_module_group(rows: Sequence[ManifestRow], raw_by_id: Mapping[str, Mapping]) -> tuple[str, ...]:
+    """Ids of the executor rows one agent takes when their writes jointly are one module and its tests, else ().
+
+    Reviewer, family, kept and `needs_slot` rows stay out. Empty too when the members differ in
+    agent_type, model or effort, fewer than two qualify, or a row outside the group sits between two
+    members in the dependency chain (the shared agent would run a member before its dependency)."""
+    members = [
+        r
+        for r in rows
+        if not (
+            r.agent_type == REVIEWER_AGENT_TYPE
+            or r.family
+            or r.kept_from
+            or (raw_by_id.get(r.id) or {}).get("needs_slot") is True
+        )
+    ]
+    if len(members) < 2 or len({(r.agent_type, r.model, r.effort or "") for r in members}) != 1:
+        return ()
+    if not one_module_footprint([w for r in members for w in r.writes]):
+        return ()
+    ids = {r.id for r in members}
+    deps_of = {r.id: set(r.deps) for r in rows}
+    for r in members:
+        stack, seen = [d for d in deps_of[r.id] if d not in ids], set()
+        while stack:
+            d = stack.pop()
+            if d in seen:
+                continue
+            seen.add(d)
+            if deps_of.get(d, set()) & ids:
+                return ()
+            stack.extend(x for x in deps_of.get(d, ()) if x not in ids)
+    return tuple(r.id for r in members)
+
+
 def _group_rows(
     rows: Sequence[ManifestRow], sizes: Mapping[str, int], raw_by_id: Mapping[str, Mapping]
 ) -> tuple[list[ManifestRow], tuple[tuple[str, ...], ...]]:
@@ -1433,6 +1478,12 @@ def _group_rows(
 
     Every ask brief carries the same fixed prompt, so a row's size is its distance past the smallest
     brief plus `ASK_BRIEF_BASE_BYTES`; the raw size (~15.9k) would put every row past the group caps."""
+    one_agent = _one_module_group(rows, raw_by_id)
+    if one_agent:
+        rest = tuple((r.id,) for r in rows if r.id not in one_agent)
+        wave_of = {r.id: r.wave for r in rows}
+        gid = f"g{wave_of[one_agent[0]]}-{one_agent[0]}"
+        return [replace(r, group=gid if r.id in one_agent else "") for r in rows], (one_agent, *rest)
     floor = min(sizes.values(), default=0)
     sizes = {k: v - floor + ASK_BRIEF_BASE_BYTES for k, v in sizes.items()}
     units = []
@@ -1872,8 +1923,64 @@ def _without_blocker_withholds(root: Path, hits: Mapping[str, Sequence[str]]) ->
     return out
 
 
+_RECLAIM_SINK: "contextvars.ContextVar[Optional[list]]" = contextvars.ContextVar("stage_reclaim_sink", default=None)
+STAGE_RECLAIM = "stage-reclaim"
+
+
+def _reclaim_dead_producer_hits(root: Path, run_id: str, hits: Mapping[str, Sequence[str]]) -> dict[str, Sequence[str]]:
+    """Retire each blocker in `hits` whose every producer is provably dead (`co_tenant_owner.producers_dead`):
+    consume its token, append a `stage_reclaim` line to this run's `notes.jsonl`, and add
+    `{run_id, paths, last_activity}` to the active `_RECLAIM_SINK` list. Returns the hits that remain.
+    A read error keeps the hold (fail closed)."""
+    from datetime import datetime, timezone
+
+    from coordinator_core.atomic_append import append_line
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, run_token, stage_wait
+    from coordinator_core.session.declared_writes import declare_write
+
+    remaining = dict(hits)
+    reclaimed: list[str] = []
+    for rid in sorted(hits):
+        try:
+            dead = co_tenant_owner.producers_dead(root, rid)
+        except Exception:  # noqa: BLE001 - an unreadable verdict keeps the hold
+            dead = False
+        if dead:
+            reclaimed.append(rid)
+    if not reclaimed:
+        return remaining
+    activity = _blockers_last_activity(root, reclaimed)
+    sink = _RECLAIM_SINK.get()
+    notes = record_dir(root, run_id) / NOTES_FILE
+    at = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    wrote = False
+    for rid in reclaimed:
+        paths = list(hits[rid])
+        seen = stage_wait.iso_utc(activity[rid]) if rid in activity else None
+        try:
+            run_token.consume(root, rid, retired_cause={"reason": STAGE_RECLAIM, "by_run_id": run_id})
+        except Exception:  # noqa: BLE001 - a failed consume keeps the hold for this blocker
+            logging.getLogger(__name__).warning("stage-reclaim consume for %s failed; hold kept", rid)
+            continue
+        del remaining[rid]
+        if sink is not None:
+            sink.append({"run_id": rid, "paths": paths, "last_activity": seen})
+        try:
+            notes.parent.mkdir(parents=True, exist_ok=True)
+            line = {"stage_reclaim": rid, "paths": paths, "last_activity": seen, "at": at, "run": run_id}
+            append_line(notes, (json.dumps(line, ensure_ascii=False) + "\n").encode("utf-8"))
+            wrote = True
+        except OSError:
+            logging.getLogger(__name__).warning("stage-reclaim note for %s not written", rid)
+    if wrote:
+        declare_write(notes)
+    return remaining
+
+
 def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -> Optional[dict]:
-    """Return None when no other live run's staged footprint intersects `writes`. When every
+    """Return None when no other live run's staged footprint intersects `writes`. A run whose every
+    producer is provably dead (`co_tenant_owner.producers_dead`) is reclaimed first (its token consumed,
+    a `stage_reclaim` note and a `_RECLAIM_SINK` entry recorded) and no longer counts as a hit. When every
     intersecting run is a live run of this engine (`run_token.is_live`), park instead: keep the token
     and return the `stage_wait` record naming them, renewing a past-deadline wait. Otherwise raise
     AskStageError `live-run-write-overlap` naming each such run, and release this run's token so the
@@ -1924,10 +2031,16 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
     if hits:
         hits = _without_blocker_withholds(root, hits)
     if hits:
+        from coordinator_core.ops.dispatch_emit import blocker_check
+
+        hits = {rid: paths for rid, paths in hits.items() if not blocker_check.run_terminal(root, rid)}
+    if hits:
         held = _held_token_records(root)
         hits = _recorded_run_ids(root, hits, held)
         kin = _chain_kin(root, run_id, hits, held)
         hits = {rid: paths for rid, paths in hits.items() if rid not in kin}
+    if hits:
+        hits = _reclaim_dead_producer_hits(root, run_id, hits)
     if not hits:
         stage_wait.clear(root, run_id)
         return None
@@ -1995,10 +2108,12 @@ def _kept_review_paths(
         for path in moved:
             drifted.setdefault(path, []).append((rdir, recorded.get(path, "")))
     holding -= owned
-    plan_drift = drifted.pop(plan, [])
+    plan_drift = drifted.get(plan, [])
     repinned = len(plan_drift) == 1 and kept_work.audited_register_repin(root, plan, *plan_drift[0])
     if repinned and plan not in owned:
         holding.add(plan)
+    if repinned:
+        drifted.pop(plan, None)
     for p in owned:
         drifted.pop(p, None)
     if drifted:
@@ -2047,8 +2162,6 @@ def _kept_review_paths(
             for p in shared:
                 drifted.pop(p)
                 holding.discard(p)
-    if plan_drift and not repinned and plan not in owned:
-        drifted[plan] = plan_drift
     if drifted:
         named = "; ".join(
             f"{p} (recorded {', '.join(blob for _, blob in sources)})"
@@ -2273,6 +2386,55 @@ def _in_sizing_memo(fn):
     return run
 
 
+def _JUDGE_ROW_TYPES() -> frozenset[str]:
+    """Agent types that judge a row; a row on one keeps it, and none binds as an author."""
+    from coordinator_core.ops.dispatch_emit import completion_gate
+
+    return frozenset({completion_gate.JUDGE_AGENT, REVIEWER_AGENT_TYPE})
+
+
+def widen_row_bindings(dirs: Sequence[Path]) -> tuple[dict[str, str], dict[str, list[dict]]]:
+    """``({row: author}, {row: [{path, receipt}]})`` from ``widen_row.jsonl`` across the record ``dirs``.
+
+    The last author recorded for a row wins; the external-scope list holds each ``scope: external`` path once, in
+    first-seen order. A judge agent type never binds as an author (the ledger refuses it; compose re-checks). Never raises."""
+    from coordinator_core.ops.dispatch_emit import run_add_writes
+
+    judges = _JUDGE_ROW_TYPES()
+    authors: dict[str, str] = {}
+    external: dict[str, list[dict]] = {}
+    for d in dirs:
+        try:
+            text = (Path(d) / run_add_writes.WIDEN_ROW_FILE).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        for line in text.splitlines():
+            try:
+                obj = json.loads(line)
+            except ValueError:
+                continue
+            chunk = obj.get("chunk") if isinstance(obj, dict) else None
+            if not isinstance(chunk, str) or not chunk:
+                continue
+            author = obj.get("author")
+            if isinstance(author, str) and author.strip() and author.strip() not in judges:
+                authors[chunk] = author.strip()
+            path, receipt = obj.get("path"), obj.get("receipt")
+            if obj.get("scope") == "external" and isinstance(path, str) and path and isinstance(receipt, str):
+                held = external.setdefault(chunk, [])
+                if not any(e["path"] == path for e in held):
+                    held.append({"path": path, "receipt": receipt})
+    return authors, external
+
+
+def external_scope_clause(entries: Sequence[Mapping]) -> str:
+    """The brief paragraph naming a row's recorded external-scope writes, each absolute with its receipt; "" for none."""
+    if not entries:
+        return ""
+    lines = "\n".join(f"- {e['path']} (receipt {e['receipt']})" for e in entries)
+    return "External write scope (recorded outside the repo, never committed):\n" + lines
+
+
 @_in_sizing_memo
 def stage(
     repo_root: Path,
@@ -2296,8 +2458,13 @@ def stage(
     plan_parse: Optional["_PlanParse"] = None,
     family_report: Optional[dict] = None,
     gate_hashes: Optional[dict] = None,
+    exact_rows: bool = False,
+    slot_granted: Optional[Collection[str]] = None,
 ) -> StageManifest:
     """Stage the run for `plan_rel`, or for the XS sizing `sizing_rel` (minted to X1 over `writes`).
+
+    `slot_granted`, when given, is the set of `needs_slot` row ids the current slot grant admits (the caller
+    already read the grant for the receipt); `None` reads it here. A granted row is not in `slot_withheld`.
 
     `gate_hashes`, when given, is filled with `{row_id: sha256}` of each row text the ruling gate judged.
     `family_report`, when given, is filled with `_family_routing_report`'s `family_routes` / `warnings`.
@@ -2319,6 +2486,8 @@ def stage(
     naming this run) before the plan is read, never staged even when `only_rows` names them, and reported in
     `retired_resume_rows`; a landed, coded or closed id refuses before any write. `prime_review` is recorded
     in the manifest payload.
+    `exact_rows=True` stages exactly `only_rows`: no resume-snapshot widening, no pivot additions, no
+    open-edge closure; an open edge target outside `only_rows` refuses.
     `plan_parse` is the handler's one parse of an unmodified full plan; it is ignored under
     `claim_register_rows` or a void, which rewrite the plan first.
     """
@@ -2333,6 +2502,7 @@ def stage(
         planned = _sizing_plan_edge(root, sizing_rel)
         if planned:
             plan_rel, commit_sizing_rel, sizing_rel = planned, sizing_rel, None
+    xs_mint_stage = bool(sizing_rel)
 
     run_dir = contained_path(root / RUN_DIR_ROOT / run_id, [root / RUN_DIR_ROOT])
     if run_dir is None:
@@ -2439,7 +2609,7 @@ def stage(
     exclusions = list(parse.exclusions)
     retired_resume: tuple[str, ...] = ()
     resume_snap = resume_snapshot.read(root, run_id, plan_posix) if only_rows is not None else None
-    if pivot_kept and resume_snap is not None:
+    if pivot_kept and resume_snap is not None and not exact_rows:
         only_rows = [*only_rows, *sorted(resume_snap.resume_rows - set(only_rows))]
     if not ledger_resume and resume_snap is None and only_rows is not None and not len(only_rows):
         # An empty resume set with no snapshot names no landed row; the parse already excluded landed and closed rows.
@@ -2454,8 +2624,8 @@ def stage(
             if ledger_resume else frozenset()
         )
         rows, exclusions, retired_resume, dropped_landed = _only_rows(
-            rows, exclusions, frozenset(only_rows), resume_snap, revise_ids, pivot_resume,
-            frozenset(kept_rows) if pivot_kept else None,
+            rows, exclusions, frozenset(only_rows), None if exact_rows else resume_snap, revise_ids,
+            pivot_resume, frozenset(kept_rows) if pivot_kept else None, exact_rows,
         )
         if not ledger_resume and not rows and _draft_resume_without_evidence(
             plan_text, dropped_landed, resume_snap
@@ -2638,7 +2808,7 @@ def stage(
         )
         wave_test_targets = _wave_test_scopes(waves, root, widen_probes)
 
-    after = {node.row.id: tuple(node.after) for node in dag_from_waves(waves).nodes}
+    after = {node.row.id: tuple(node.after) for node in dag_from_waves(waves, order=order).nodes}
     premise_ids = _premise_row_ids(raw_by_id)
     manifest_rows: list[ManifestRow] = []
     chunks: list[ChunkCommit] = []
@@ -2727,9 +2897,18 @@ def stage(
     live_held_by_path = live_run_writes.live_held(
         root, session_id, (w for wave in waves for r in wave if _filters_held(r) for w in _declared_writes(r))
     )
+    widen_dirs = [record]
+    if refire_prior and refire_prior != run_id:
+        try:
+            widen_dirs.insert(0, record_dir(root, refire_prior))
+        except ValueError:
+            pass
+    widen_authors, widen_external = widen_row_bindings(widen_dirs)
     with leg("briefs"):
         for wave_no, wave in enumerate(waves):
             for row in wave:
+                if row.id in widen_authors and row.agent_type not in _JUDGE_ROW_TYPES():
+                    row = row._replace(agent_type=widen_authors[row.id])
                 if _filters_held(row):
                     kept_writes, peer_held = live_run_writes.without_held(row.writes, live_held_by_path)
                     if peer_held:
@@ -2795,6 +2974,10 @@ def stage(
                     text = _reviewer_brief(root, run_dir, row.id, raw_by_id.get(row.id) or {})
                 else:
                     text = _row_prompt(row, plan_posix, context)
+                    if xs_mint_stage:
+                        row_head = _prompt_head(None, _is_verification_row(row)) + "\n\n"
+                        if text.startswith(row_head):
+                            text = text[len(row_head):]
                     text = text.replace(
                         _REPO_ANCHOR_LINE.format(root=_runtime_root_marker()),
                         _REPO_ANCHOR_LINE.format(root=shlex.quote(root.as_posix())),
@@ -2815,6 +2998,9 @@ def stage(
                     scratch_clause = scratch_delete.brief_clause(run_id, row.id, row.writes)
                     if scratch_clause:
                         text = text.rstrip() + "\n\n" + scratch_clause + "\n"
+                    external_clause = external_scope_clause(widen_external.get(row.id, ()))
+                    if external_clause:
+                        text = text.rstrip() + "\n\n" + external_clause + "\n"
                     delete_clause = _declared_delete_brief_clause(run_id, row.id, _declared_writes(row))
                     if delete_clause:
                         text = text.rstrip() + "\n\n" + delete_clause + "\n"
@@ -2956,6 +3142,7 @@ def stage(
             [r.id for r in manifest_rows],
             tuple(resume_snap.not_to_run) if resume_snap else (),
         )
+    granted_slots = frozenset(slot_granted) if slot_granted is not None else _slot_granted_ids(run_id, session_id, raw_by_id)
     dropped_rows: tuple[dict[str, str], ...] = ()
     if only_rows is not None:
         dropped_rows = _unstaged_row_reasons(
@@ -2968,7 +3155,7 @@ def stage(
                 *(o.id for o in owed),
                 *(g.id for g in gated),
                 *retired_resume,
-                *(str(s.get("id")) for s in slot_withheld_rows(raw_by_id)),
+                *(str(s.get("id")) for s in slot_withheld_rows(raw_by_id, granted_slots)),
                 *(str(c.get("id")) for c in memo_close),
                 *held_ids,
                 *(h[0] for h in (resume_snap.held if resume_snap else ())),
@@ -2977,6 +3164,7 @@ def stage(
             plan_posix=plan_posix,
             record=record,
             run_id=run_id,
+            exact_rows=exact_rows,
         )
 
     closed_ids = {str(e.get("id")) for e in parse.exclusions if _is_closed_exclusion(e)}
@@ -2989,7 +3177,7 @@ def stage(
         parse_exclusions=parse.exclusions,
         gated=gated,
         owed=owed,
-        slot_withheld=slot_withheld_rows(raw_by_id),
+        slot_withheld=slot_withheld_rows(raw_by_id, granted_slots),
         memo_close=memo_close,
         retired=retired_resume,
         held_ids=held_ids,
@@ -3011,14 +3199,21 @@ def stage(
         from coordinator_core.ops.dispatch_emit import live_run_writes, run_withhold
 
         withheld = run_withhold.read([record, *([record_dir(root, refire_prior)] if refire_prior else [])])
-        waiting = _refuse_live_write_overlap(
-            root,
-            run_id,
-            live_run_writes.without_withheld(
-                live_run_writes.file_claims(root, [*declared, *docs, *(w for r in draft_rows for w in _declared_writes(r))]),
-                withheld,
-            ),
-        )
+        reclaimed: list = []
+        sink_token = _RECLAIM_SINK.set(reclaimed)
+        try:
+            waiting = _refuse_live_write_overlap(
+                root,
+                run_id,
+                live_run_writes.without_withheld(
+                    live_run_writes.file_claims(root, [*declared, *docs, *(w for r in draft_rows for w in _declared_writes(r))]),
+                    withheld,
+                ),
+            )
+        finally:
+            _RECLAIM_SINK.reset(sink_token)
+        if reclaimed and family_report is not None:
+            family_report["reclaimed"] = reclaimed
     if waiting is not None:
         raise StageWaiting(
             f"{STAGE_WAIT_PARKED}: writes overlap live run {', '.join(waiting['blockers'])}"
@@ -3146,7 +3341,7 @@ def stage(
         write_baseline=write_baseline,
         foreign_at_baseline=foreign_at_baseline,
         session_adopted=tuple(session_adopted),
-        slot_withheld=tuple(slot_withheld_rows(raw_by_id)),
+        slot_withheld=tuple(slot_withheld_rows(raw_by_id, granted_slots)),
         memo_close=memo_close if not manifest_rows else (),
         held_ids=held_ids,
         dropped_rows=dropped_rows,
@@ -3435,11 +3630,12 @@ def _unstaged_row_reasons(
     plan_posix: str,
     record: Optional[Path] = None,
     run_id: str = "",
+    exact_rows: bool = False,
 ) -> tuple[dict[str, str], ...]:
     """`{id, reason}` for each unfinished spine row a refire neither staged nor reports under a
     manifest category. Refuses ROWS-DROPPED-WITHOUT-REASON, naming the rows, when one has no reason:
     the snapshot's, the exclusion's, a PARTIAL return red only on ruled pre_existing tests (needs
-    `record` and `run_id`), or (no snapshot) the caller's exact `only_rows`."""
+    `record` and `run_id`), or (no snapshot, or `exact_rows`) the caller's exact `only_rows`."""
     excl = {str(e.get("id")): e for e in parse_exclusions}
     dropped: list[dict[str, str]] = []
     unreasoned: list[str] = []
@@ -3455,7 +3651,7 @@ def _unstaged_row_reasons(
             reason = f"premise already ran in a prior leg ({ran_premises[rid]}); not re-run"
         if not reason:
             reason = _held_behind_reason(raw, raw_by_id, resume_snap)
-        if not reason and resume_snap is None:
+        if not reason and (resume_snap is None or exact_rows):
             reason = "outside the caller's only_rows"
         if not reason and record is not None:
             reason = _accepted_partial_reason(root, run_id, rid)
@@ -4352,6 +4548,70 @@ def _escaping_write_refusal(
     return None
 
 
+def _slot_granted_ids(run_id: str, session_id: Optional[str], raw_by_id: Mapping[str, Mapping]) -> frozenset[str]:
+    """Ids of the open `needs_slot` rows the run's current slot grant admits; empty when no row needs a slot.
+    One `check_slot_grant` read (the grantee's first read writes the START-window receipt, so this stage
+    read counts as that first read); each row's declared peak is judged against the record's
+    `declared_peak_mb` in memory. An unreadable or non-covering grant admits nothing. Never raises."""
+    try:
+        rows = slot_withheld_rows(raw_by_id)
+        if not rows:
+            return frozenset()
+        from coordinator_core.group_em import slot_grant
+        from coordinator_core.ops.dispatch_emit.live_leg import _declared_peak_mb
+
+        granted, record = slot_grant.check_slot_grant(session_id or "", run_id, peak_mb=None)
+        if not granted or not isinstance(record, Mapping):
+            return frozenset()
+        cap = record.get("declared_peak_mb")
+        covers = isinstance(cap, (int, float)) and not isinstance(cap, bool)
+        admitted = set()
+        for row in rows:
+            peak = _declared_peak_mb(raw_by_id[row["id"]])
+            if peak is None or (covers and peak <= cap):
+                admitted.add(row["id"])
+        return frozenset(admitted)
+    except Exception:  # noqa: BLE001 -- fail closed: the row stays withheld
+        return frozenset()
+
+
+def _slot_sha(granted: Collection[str]) -> str:
+    """sha256 of the sorted granted ids; "" when none is granted (the receipt's no-grant state)."""
+    if not granted:
+        return ""
+    return hashlib.sha256("\n".join(sorted(granted)).encode("utf-8")).hexdigest()
+
+
+def _slot_order_inputs(
+    root: Path, params: Mapping, run_id: str, session_id: Optional[str]
+) -> tuple[Optional[frozenset[str]], str, Optional[list[str]]]:
+    """`(granted ids, slot_sha, order_entries)` the reuse check and the receipt fingerprint, read before the
+    stage. `(None, "", None)` when the plan cannot be read (the stage then computes its own). The grant read is
+    skipped when the spine holds no open `needs_slot` row."""
+    plan_rel = params.get("plan_path") or None
+    sizing_rel = params.get("sizing_path") or None
+    if not plan_rel:
+        return None, "", None
+    try:
+        plan_path = contained_path(root / plan_rel, [root])
+        if plan_path is None or not plan_path.is_file():
+            return None, "", None
+        from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo
+
+        plan_text = plan_path.read_text(encoding="utf-8")
+        raw_by_id = {
+            raw["id"]: raw
+            for raw in (load_rows_memo(plan_text).rows or ())
+            if isinstance(raw, dict) and isinstance(raw.get("id"), str)
+        }
+        run_sizing_rel = sizing_rel or _run_sizing_rel(params.get("commit_sizing_path") or None, plan_text)
+    except (OSError, ValueError, TypeError):
+        return None, "", None
+    granted = _slot_granted_ids(run_id, session_id, raw_by_id)
+    order = run_order.read_for_sizing(root, run_id, run_sizing_rel) if run_sizing_rel else []
+    return granted, _slot_sha(granted), order
+
+
 def _spine_sha(root: Path, plan_rel: Optional[str]) -> Optional[str]:
     """sha256 over the plan's parsed task spine (rows, briefs included), or None when there is no readable plan.
     The plan's status stamp is outside the spine, so staging never moves it."""
@@ -4527,9 +4787,17 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
         prior_dir = record_dir(root, run_id)
     except ValueError:
         prior_dir = None
+    slot_granted: Optional[frozenset[str]] = None
+    slot_sha = ""
+    order_entries: Optional[list[str]] = None
     if prior_dir is not None:
         with leg("preflight"):
-            recorded = ask_stage_receipt.landed(prior_dir, digest, spine_sha)
+            slot_granted, slot_sha, order_entries = _slot_order_inputs(
+                root, params, run_id, params.get("session_id") or None
+            )
+            recorded = ask_stage_receipt.landed(
+                prior_dir, digest, spine_sha, slot_sha=slot_sha, order_entries=order_entries
+            )
             if recorded is not None and not _recorded_misses_resume_rows(prior_dir, params.get("only_rows")):
                 _publish_run_basis(prior_dir, root, run_id)
                 again = {"manifest_handle": recorded, ask_stage_receipt.ALREADY_STAGED_KEY: True}
@@ -4606,6 +4874,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             prime_review=params.get("prime_review") if ledger_retired else None,
             ledger_resume=bool(ledger_retired),
             plan_parse=plan_parse,
+            slot_granted=slot_granted,
         )
         if ledger_retired:
             spine_sha = _spine_sha(root, params.get("plan_path") or None)
@@ -4617,7 +4886,10 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             handle, twin_rel = reply_sidecar.handle_and_twin(
                 root, record_dir(root, run_id) / "manifest.json", source_receipt=source_receipt
             )
-            ask_stage_receipt.write(record_dir(root, run_id), digest, handle, spine_sha, gate_text_sha256=gate_hashes)
+            ask_stage_receipt.write(
+                record_dir(root, run_id), digest, handle, spine_sha, gate_text_sha256=gate_hashes,
+                slot_sha=slot_sha, order_entries=order_entries,
+            )
         engine_identity.append_stage_start_receipt(root, run_id, "ask_stage")
         if prior_dir is not None:
             _publish_run_basis(prior_dir, root, run_id)

@@ -366,11 +366,17 @@ def test_pre_close_baton_with_disposition_is_clean(repo: Path) -> None:
     assert payload["verdict"] == "clean"
 
 
-@pytest.mark.parametrize("state", ["awaiting_gate", "ready_to_fire", "in_flight"])
+@pytest.mark.parametrize("state", ["ready_to_fire", "in_flight"])
 def test_post_close_baton_in_an_open_state_is_open(repo: Path, state: str) -> None:
     _hold_baton(repo, "b1.md", state=state)
     payload = cr.unstamped_run_batons_payload(repo, cr.snapshot(repo, SID))
     assert payload["verdict"] == "open" and payload["items"] == ["b1.md"]
+
+
+def test_post_close_gated_baton_is_reported_not_open(repo: Path) -> None:
+    _hold_baton(repo, "b1.md", state="awaiting_gate")
+    payload = cr.unstamped_run_batons_payload(repo, cr.snapshot(repo, SID))
+    assert payload["verdict"] == "clean" and payload["gated_uncleared"] == ["b1.md"]
 
 
 def test_post_close_baton_stamped_or_archived_is_clean(repo: Path) -> None:

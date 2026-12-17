@@ -23,6 +23,14 @@ def test_installed_plugin_persona_loads(mod, tmp_path: Path, monkeypatch: pytest
     assert mod._persona("game-dev:staff-game-dev") == "You are the Game Dev Reviewer."
 
 
+def test_headless_persona_uses_body_without_frontmatter(tmp_path, monkeypatch):
+    found = tmp_path / "staff-game-dev.md"
+    found.write_text("---\nname: staff-game-dev\nmodel: sonnet\n---\nYou are the Game Dev Reviewer.\n---\nBody continues.\n",
+                     encoding="utf-8")
+    monkeypatch.setattr(roster, "plugin_agent_model", lambda _: ("sonnet", found))
+    assert headless_agents._persona("game-dev:staff-game-dev") == "You are the Game Dev Reviewer.\n---\nBody continues.\n"
+
+
 @pytest.mark.parametrize("mod", RUNNERS)
 def test_absent_plugin_persona_is_missing_not_unsupported(mod, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(roster, "plugin_agent_model", lambda t: (None, tmp_path / "absent.md"))

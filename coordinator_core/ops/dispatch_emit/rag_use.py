@@ -508,6 +508,27 @@ def _agent_entry(row: dict) -> dict:
             "label": str(row.get("label") or ""), "rag_calls": _as_int(row.get("rag_calls"))}
 
 
+def _not_serving(live: list[dict], serving: Any) -> bool:
+    """True when `serving` reads not-serving and no row holds a successful example-retrieval-repo call (a successful call outranks the cached verdict)."""
+    down = serving is False or (isinstance(serving, dict) and serving.get("serving") is False)
+    return down and not any(_as_int(r.get("rag_calls")) > _as_int(r.get("rag_errors")) for r in live)
+
+
+def stage_output_present(rows: Optional[list[dict]]) -> bool:
+    """True when some worker row carries `has_output` (the stage's agent finished with a closing message) or a non-blank `final_text`."""
+    return any(isinstance(r, dict) and (r.get("has_output") is True or str(r.get("final_text") or "").strip())
+               for r in rows or [])
+
+
+def not_serving_flag(rows: Optional[list[dict]], *, tier: str, serving: Any = None) -> Optional[dict]:
+    """The flag `{flag, layer}` for a tier-ue not-serving verdict that `agent_rag_halt` withholds because the stage's output exists, else None."""
+    live = [r for r in rows or [] if isinstance(r, dict)]
+    if tier != TIER_UE or not _not_serving(live, serving) or not stage_output_present(live):
+        return None
+    layer = str(serving.get("layer") or "project-rag") if isinstance(serving, dict) else "project-rag"
+    return {"flag": HALT_PROJECT_RAG_NOT_SERVING, "layer": layer}
+
+
 def agent_rag_halt(
     rows: Optional[list[dict]],
     *,
@@ -521,8 +542,8 @@ def agent_rag_halt(
     `rag_positions`, optional `tool_calls`, `rag_empty`); a row whose `rag_calls` is None is unknown
     and never halts. Tier none and tier rag never halt: a gated agent with zero attempts, or below
     `roles["ue_cadence"]` at tier ue, is a flag (verdict rag_not_used, `agent_rag_flags`), never a
-    halt. Tier ue checks, in order, `serving` (False or `{serving: False, layer}`) ->
-    example_retrieval_repo_not_serving `{halted, layer, queries, agents}`; every successful call an empty ue-addon
+    halt. Tier ue checks, in order, `serving` (False or `{serving: False, layer}`) with no row holding a
+    successful call and no stage output (`stage_output_present`; else `not_serving_flag`) -> example_retrieval_repo_not_serving `{halted, layer, queries, agents}`; every successful call an empty ue-addon
     answer (`rag_empty` an int or a list of queries, fleet-wide) -> ue_corpus_gap
     `{halted, layer, queries, agents}`.
     """
@@ -530,8 +551,9 @@ def agent_rag_halt(
         return None
     live = [r for r in rows or [] if isinstance(r, dict)]
     if tier == TIER_UE:
-        down = serving is False or (isinstance(serving, dict) and serving.get("serving") is False)
-        if down:
+        # invariant: a not-serving verdict is a flag (`not_serving_flag`), not a halt, once the stage's
+        # output exists; with none it halts (example-game-repo 5366d8 sized with 0 calls under a load-driven verdict).
+        if _not_serving(live, serving) and not stage_output_present(live):
             layer = str(serving.get("layer") or "project-rag") if isinstance(serving, dict) else "project-rag"
             return {"halted": HALT_PROJECT_RAG_NOT_SERVING, "layer": layer, "queries": [], "agents": []}
         queries: list[str] = []

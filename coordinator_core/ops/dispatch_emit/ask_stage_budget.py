@@ -25,10 +25,10 @@ STAGE_BUDGETS: dict[str, dict[str, int]] = {
 
 
 def _strip_variants(text: str) -> list[str]:
-    from coordinator_core.ops.dispatch_emit import agent_body_dedupe, ask_compose, ask_plan_blitz
+    from coordinator_core.ops.dispatch_emit import agent_body_dedupe, ask_compose
+    from coordinator_core.ops.dispatch_emit.script_text import strip_comment_lines
 
-    strip = getattr(ask_plan_blitz, "strip_comment_lines", None) or ask_compose._strip_comment_lines
-    stripped = strip(text)
+    stripped = strip_comment_lines(text)
     base = [text, stripped, ask_compose._strip_docblocks(stripped)]
     return base + [agent_body_dedupe.strip_code_indentation(v) for v in base]
 

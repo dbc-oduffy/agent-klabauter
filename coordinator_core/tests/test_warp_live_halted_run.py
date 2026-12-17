@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 
 import pytest
 
@@ -57,9 +58,58 @@ def test_halted_or_landed_marker_overrides_a_stale_live_token(repo, status) -> N
     assert _live(repo) == (None, None)
 
 
-def test_resumed_marker_still_reads_live(repo) -> None:
+def _age_marker(root, offset: float) -> None:
+    sub = warp_live._submission_path(root, RUN).stat().st_mtime
+    marker = root / "state" / "warp" / RUN / halted_run.HALTED_FILE
+    os.utime(marker, (sub + offset, sub + offset))
+
+
+def test_resumed_marker_with_a_newer_submission_reads_live(repo) -> None:
     _mark(repo, "resumed")
+    _age_marker(repo, -10)
+    assert warp_live.run_has_no_runner(repo, RUN) is False
     assert _live(repo) == (RUN, RUN)
+
+
+def test_resumed_marker_with_no_fire_and_no_newer_submission_is_not_live(repo) -> None:
+    _mark(repo, "resumed")
+    _age_marker(repo, 10)
+    assert warp_live.run_has_no_runner(repo, RUN) is True
+    assert _live(repo) == (None, None)
+
+
+def test_resumed_marker_with_a_live_fire_reads_live(repo, monkeypatch) -> None:
+    _mark(repo, "resumed")
+    _age_marker(repo, 10)
+    monkeypatch.setattr(warp_live, "_fire_hosts_run", lambda _r, _id: True)
+    assert warp_live.run_has_no_runner(repo, RUN) is False
+    assert _live(repo) == (RUN, RUN)
+
+
+def test_resumed_marker_past_minted_stage_reads_live(repo) -> None:
+    _mark(repo, "resumed")
+    _age_marker(repo, 10)
+    (repo / "state" / "warp" / RUN / "run-stage.json").write_text(json.dumps({"stage": "staged"}), encoding="utf-8")
+    assert warp_live.run_has_no_runner(repo, RUN) is False
+    assert _live(repo) == (RUN, RUN)
+
+
+@pytest.mark.parametrize("cause", ["minted_without_dispatch", "abandoned_at_minted"])
+def test_halted_no_fire_cause_has_no_runner_but_a_fire_overrides(repo, monkeypatch, cause) -> None:
+    d = repo / "state" / "warp" / RUN
+    d.mkdir(parents=True, exist_ok=True)
+    (d / halted_run.HALTED_FILE).write_text(json.dumps({"status": "halted", "halted": cause}), encoding="utf-8")
+    assert warp_live.run_has_no_runner(repo, RUN) is True
+    assert _live(repo) == (None, None)
+    monkeypatch.setattr(warp_live, "_fire_hosts_run", lambda _r, _id: True)
+    assert warp_live.run_has_no_runner(repo, RUN) is False
+
+
+def test_halted_with_an_ordinary_cause_is_not_a_no_runner_run(repo) -> None:
+    d = repo / "state" / "warp" / RUN
+    d.mkdir(parents=True, exist_ok=True)
+    (d / halted_run.HALTED_FILE).write_text(json.dumps({"status": "halted", "halted": "stalled"}), encoding="utf-8")
+    assert warp_live.run_has_no_runner(repo, RUN) is False
 
 
 def test_halted_agrees_with_revise_run_live(repo) -> None:

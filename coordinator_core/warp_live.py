@@ -526,15 +526,22 @@ def _stage_minted(root: Path, run_id: str) -> bool:
 
 @_scoped
 def runner_unproven(
-    repo_root: Path, run_id: str, *, now: Optional[float] = None, tmpdir: Optional[str] = None
+    repo_root: Path,
+    run_id: str,
+    *,
+    now: Optional[float] = None,
+    tmpdir: Optional[str] = None,
+    record: Optional[dict] = None,
 ) -> bool:
     """True only when `run_id` has a live token record, its stage is minted or absent, no launch
     record joins it, its submission names neither a call nor a transcript, and it was minted more
     than `MINTED_RUNNER_GRACE_SECONDS` before `now`. Reads records only, never a transcript; every
-    read failure answers False. Never spends the token. No spawn."""
+    read failure answers False. Never spends the token. No spawn. A caller already holding the live
+    token record of `run_id` passes it as `record`, which skips the token listing."""
     try:
         root = Path(repo_root)
-        record = next((r for r in _token_records(root) if r.get("run_id") == run_id), None)
+        if record is None or record.get("run_id") != run_id:
+            record = next((r for r in _token_records(root) if r.get("run_id") == run_id), None)
         if record is None or not _stage_minted(root, run_id) or _holds_ended_marker(root, run_id):
             return False
         if _fire_hosts_run(root, run_id):
@@ -552,6 +559,33 @@ def runner_unproven(
             return False
         # A submitted call or transcript is a runner this record-only check cannot disprove.
         return not (tool_use_id or submission.get("transcript_path"))
+    except Exception:
+        return False
+
+
+@_scoped
+def minted_only_stranded(
+    repo_root: Path, run_id: str, *, now: Optional[float] = None, record: Optional[dict] = None
+) -> bool:
+    """True when `run_id` has a live token record, never left stage `minted` (no work past the mint), has no
+    live emit holder and no live headless fire, and was minted more than `MINTED_RUNNER_GRACE_SECONDS` before
+    `now`: whatever launch it recorded never advanced it, so it is stranded, never live. Records only; every
+    read failure answers False. Never spends the token. No spawn. A caller already holding the live
+    token record of `run_id` passes it as `record`, which skips the token listing."""
+    try:
+        from coordinator_core.ops.dispatch_emit import minted_run
+
+        root = Path(repo_root)
+        if record is None or record.get("run_id") != run_id:
+            record = next((r for r in _token_records(root) if r.get("run_id") == run_id), None)
+        if record is None or _holds_ended_marker(root, run_id):
+            return False
+        run_dir = _ask_record_dir(root, run_id)
+        if not (minted_run.is_minted_only(run_dir) and minted_run._never_staged(run_dir)):
+            return False
+        if (time.time() if now is None else now) - float(record["minted_at"]) <= MINTED_RUNNER_GRACE_SECONDS:
+            return False
+        return not (minted_run.emit_live(root, run_id) or _fire_hosts_run(root, run_id))
     except Exception:
         return False
 
@@ -872,6 +906,58 @@ def size_stage_run(
     return None
 
 
+def _launched_after(root: Path, run_id: str, since: float, record: Optional[dict], dirs: list[str]) -> bool:
+    """True when the run's submission record or a non-pending launch record is newer than `since`."""
+    try:
+        if _submission_path(root, run_id).stat().st_mtime > since:
+            return True
+    except OSError:
+        pass
+    if record is None:
+        record = next((r for r in _token_records(root) if r.get("run_id") == run_id), None)
+    session_id = (record or {}).get("session_id")
+    script = (record or {}).get("script_path")
+    if not (isinstance(session_id, str) and session_id and isinstance(script, str) and script):
+        return False
+    for _task_id, launch in _launch_records(session_id, script, dirs):
+        fired = launch.get("fired_at")
+        if not launch.get("pending") and isinstance(fired, (int, float)) and fired > since:
+            return True
+    return False
+
+
+def run_has_no_runner(
+    repo_root: Path, run_id: str, *, record: Optional[dict] = None, tmpdir: Optional[str] = None
+) -> bool:
+    """True when no fire hosts `run_id` and its records prove no runner: a `halted` marker whose cause
+    is `minted_without_dispatch` or `abandoned_at_minted`; a `resumed` marker with the stage still
+    `minted` and no submission or launch newer than the marker; or `runner_unproven`. The one
+    predicate `_record_live`, `workflow.revise` and the resume gate share. Read-only; every read
+    failure answers False (unknown is not dead)."""
+    try:
+        from coordinator_core.ops.dispatch_emit import halted_run
+        from coordinator_core.ops.warp_run_deliverable import ABANDONED_AT_MINTED
+
+        root = Path(repo_root)
+        if _fire_hosts_run(root, run_id):
+            return False
+        marker_path = _ask_record_dir(root, run_id) / _HALTED_FILE
+        marker = _read_json(marker_path)
+        if marker:
+            status = marker.get("status")
+            if status == _STATUS_HALTED:
+                causes = ("minted_without_dispatch", ABANDONED_AT_MINTED)
+                return any(marker.get(k) in causes for k in ("halted", halted_run.HALT_REASON_FIELD))
+            if status == _STATUS_RESUMED:
+                return _stage_minted(root, run_id) and not _launched_after(
+                    root, run_id, marker_path.stat().st_mtime, record, _launch_dirs(tmpdir)
+                )
+        extra = {k: v for k, v in (("tmpdir", tmpdir), ("record", record)) if v is not None}
+        return bool(runner_unproven(root, run_id, **extra))
+    except Exception:
+        return False
+
+
 def _holds_ended_marker(root: Path, run_id: str) -> bool:
     """True when the run's record dir holds a `halted`, `landed`, `superseded` or `closed` marker:
     such a run is never working, whatever an unconsumed token says. A `resumed` marker is live
@@ -924,6 +1010,8 @@ def _record_live(
     run_id = record["run_id"]
     records_only = records_only and not ended_on_evidence
     if not ended_on_evidence and _holds_ended_marker(root, run_id):
+        return False
+    if not ended_on_evidence and run_has_no_runner(root, run_id, record=record):
         return False
     submission = _read_json(_submission_path(root, run_id)) or {}
     run_session = submission.get("session_id") or record.get("session_id")

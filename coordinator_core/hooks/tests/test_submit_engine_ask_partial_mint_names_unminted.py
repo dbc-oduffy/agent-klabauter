@@ -77,8 +77,9 @@ def test_unminted_tail_deny_fallback_text():
     tail = mod._unminted_tail(call, ["r0"])
     assert 'asks[1] (b) was NOT minted; re-submit args: {"asks": [{"ask": "y"}]}' in tail
     denied = mod._minted_start_envelope(None, ["r0"], 0.0, call)
-    assert denied["hookSpecificOutput"]["permissionDecision"] == "deny"
-    assert "asks[1] (b) was NOT minted" in _reason(denied)
+    assert denied["hookSpecificOutput"]["permissionDecision"] == "allow"
+    assert denied["hookSpecificOutput"]["updatedInput"]["scriptPath"]
+    assert "asks[1] (b) was NOT minted" in _reason(denied) and "r0" in _reason(denied)
     assert mod._unminted_tail(call, ["r0", "r1"]) == "" and mod._unminted_tail(call, []) == ""
 
 

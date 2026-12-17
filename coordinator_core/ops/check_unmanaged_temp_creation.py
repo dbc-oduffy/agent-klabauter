@@ -120,7 +120,6 @@ SELF_CLEANING_CREATORS = frozenset(
         # Torn down in its finally (reap + rmtree_or_raise); the short Temp path keeps the repo under Windows MAX_PATH.
         ("coordinator_core/benchmarks/isolated_clone.py", "record_fixture_repo"),
         # Operator measurement scripts: each mkdtemp is rmtree'd in the finally of its own function.
-        ("scripts/c6b39c_union_verify/isolated_retest.py", "main"),
         ("scripts/measure_preuse_bash_legs.py", "run_arm"),
         ("scripts/measure_preuse_bash_legs.py", "main"),
     }

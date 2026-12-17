@@ -64,6 +64,8 @@ def test_no_arm_gate_halt_yields_refire_envelope(tmp_path: Path) -> None:
         "let _runId='run-1', _sizingRel='state/sizings/x.yaml', _halted=null;\n"
         + footprint
         + "\n"
+        + hr._replan_js()
+        + "\n"
         + fn
         + "\n_halted={halted:'refusal',reason:'the gate returned no arm and no halt',sizing:_sizingRel,run_id:_runId};"
         "\n_refireNextAction(); console.log(JSON.stringify(_halted.next_action));"

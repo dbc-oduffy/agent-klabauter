@@ -1513,8 +1513,8 @@ def test_router_with_no_peers_json_registers_locks_and_retires_them_when_release
             await r.refresh_discovered()  # idempotent
             assert sorted(r.faces) == [pr.readable_peer_name("agy", "conv-7"), cxn]
             post_frame(r.endpoint_of(cxn), frame_to(box, s.path, "em", "hello"))
-            await until(lambda: len(log) == 1)
-            assert log[0][0] == cxn
+            await until(lambda: r.outbox.get(cxn, {}).get("held"))  # a TUI thread's message is held for its hook
+            assert log == []
             assert r.peers[cxn]["tui"] is True and "tui" not in r.peers[pr.readable_peer_name("agy", "conv-7")]
             ep, entry = r.endpoint_of(cxn), r.faces[cxn].reg.entry
             os.close(fds.pop("codex"))
@@ -1548,6 +1548,12 @@ def grok_root_env(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 
+def _grok_box_suffix() -> str:
+    """The `.<box>` a grok peer name carries on this machine."""
+    from _unimatrix.adapters import grok as grok_adapter
+    return grok_adapter._box_suffix()
+
+
 def _grok_root_rows(home, rows):
     """Write grok's registry plus, per live row, the summary.json an interactive root writes (no `session_kind`)."""
     from _unimatrix.adapters import grok as grok_adapter
@@ -1572,7 +1578,7 @@ def test_grok_registry_lists_live_entry_as_peer_and_none_for_dead_pid(box, grok_
                       endpoint_dir=box / "eps", adapters=echo_adapters(), grok_home=home)
         await r.start()
         try:
-            want = "grok-myrepo"
+            want = "grok-myrepo" + _grok_box_suffix()
             assert list(r.peers) == [want]
             assert r.peers[want]["vendor"] == "grok" and r.peers[want]["target"] == sid
             assert r.peers[want]["cwd"] == str(repo) and want in r.faces
@@ -1598,7 +1604,7 @@ def test_live_discovered_scans_grok_registry(tmp_path, grok_root_env):
                          endpoint_dir=tmp_path / "e", grok_home=home)._live_discovered()
 
     live = run(go())
-    assert list(live) == ["grok-proj"]
+    assert list(live) == ["grok-proj" + _grok_box_suffix()]
     peer = next(iter(live.values()))
     assert peer["vendor"] == "grok" and peer["target"] == sid and peer["cwd"] == str(tmp_path / "proj")
 
@@ -1710,30 +1716,32 @@ def test_footer_snapshot_matches_routes_before_and_after_sibling_exit(box, grok_
         r = router()
         await r.start()
         try:
-            assert read() == ("grok-proj", "grok-proj-2")
+            sfx = _grok_box_suffix()
+            assert read() == ("grok-proj" + sfx, "grok-proj-2" + sfx)
             listing = await cli("--list")
-            assert "grok-proj\t" in listing and "grok-proj-2\t" in listing
-            for address in ("grok-proj-2", r.peers["grok-proj-2"]["aliases"][0]):
+            assert f"grok-proj{sfx}\t" in listing and f"grok-proj-2{sfx}\t" in listing
+            for address in ("grok-proj-2", r.peers[f"grok-proj-2{sfx}"]["aliases"][0]):
                 assert "received" in await cli("--to", address, "proof-nonce")
             assert len(received) == 2 and all(sid == survivor and "proof-nonce" in body for sid, body in received)
             del live_pids[900001]
             await r.refresh_discovered()
-            assert read() == (None, "grok-proj-2")
+            assert read() == (None, f"grok-proj-2{sfx}")
         finally:
             await r.stop()
 
         replacement = router()
         await replacement.start()
         try:
-            assert read() == (None, "grok-proj-2")
+            assert read() == (None, f"grok-proj-2{sfx}")
             listing = await replacement._dispatch({"op": "list"})
-            assert "grok-proj-2" in listing["reachable"]
-            assert "grok-proj" not in listing["reachable"]
+            assert f"grok-proj-2{sfx}" in listing["reachable"]
+            assert f"grok-proj{sfx}" not in listing["reachable"]
         finally:
             await replacement.stop()
 
     run(go())
-    assert previous == [(None, None), ("grok-proj", "grok-proj-2"), (None, "grok-proj-2")]
+    sfx = _grok_box_suffix()
+    assert previous == [(None, None), (f"grok-proj{sfx}", f"grok-proj-2{sfx}"), (None, f"grok-proj-2{sfx}")]
 
 
 def test_grok_send_keeps_the_pre_change_receipt_shape(box):
@@ -1981,7 +1989,7 @@ def test_peer_send_frame_is_stamped_with_sender_name_and_box(box):
     run(go())
 
 
-def _frames_sent_to(dirs, monkeypatch, row, sender):
+def _frames_sent_to(dirs, monkeypatch, row, sender, expect_ok=True):
     """The frames a send from `sender` to the session `em` writes, delivery captured (no sockets)."""
     sent = []
     (dirs / "sessions" / "em.json").write_text(json.dumps(
@@ -1995,8 +2003,8 @@ def _frames_sent_to(dirs, monkeypatch, row, sender):
     monkeypatch.setattr(r, "_deliver_as_peer", capture)
     monkeypatch.setattr(r, "_transport_face", lambda source, destination: asyncio.sleep(0, "transport-x"))
     resp = run(r._dispatch({"op": "send", "as": sender, "to": "em", "text": "hello"}))
-    assert resp["ok"] is True
-    return r, sent
+    assert resp["ok"] is expect_ok, resp
+    return (r, sent, resp) if not expect_ok else (r, sent)
 
 
 FAR_ROW = {"unimatrixRemote": "user@far-box", "unimatrixFarName": "em"}
@@ -2045,10 +2053,10 @@ def test_peer_send_to_a_local_session_from_a_codex_peer_carries_the_registered_n
 
 
 @portable
-def test_transport_send_from_an_unregistered_cli_carries_the_transport_face_as_the_reply_address(dirs, monkeypatch):
-    # `cli.<box>` names no row, so a receiver's reply could never route back.
-    r, sent = _frames_sent_to(dirs, monkeypatch, FAR_ROW, "cli")
-    assert sent[0]["message"]["content"].startswith('<cross-session-message from="transport-x" ')
+def test_transport_send_from_an_unregistered_cli_is_refused_not_stamped_with_an_unreplyable_face(dirs, monkeypatch):
+    # `cli.<box>` names no row, so a receiver's reply could never route back: nothing is delivered.
+    r, sent, resp = _frames_sent_to(dirs, monkeypatch, FAR_ROW, "cli", expect_ok=False)
+    assert sent == [] and "not a registered session" in resp["error"]
 
 
 def _transport_router(dirs, monkeypatch):
@@ -2158,7 +2166,9 @@ def test_send_receipt_names_the_session_reached_and_its_box(dirs, monkeypatch):
         return None
     monkeypatch.setattr(r, "_deliver_as_peer", capture)
     monkeypatch.setattr(r, "_transport_face", lambda source, destination: asyncio.sleep(0, "transport-x"))
-    resp = run(r._dispatch({"op": "send", "as": "cli", "to": "em", "text": "hello"}))
+    (dirs / "sessions" / "me.json").write_text(json.dumps(
+        {"name": "me", "pid": os.getpid(), "messagingSocketPath": str(dirs / "me.sock"), "startedAt": 1}))
+    resp = run(r._dispatch({"op": "send", "as": "me", "to": "em", "text": "hello"}))
     assert resp["ok"] is True and resp["reached"] == "em" and resp["reached_box"]
 
 
@@ -2188,6 +2198,84 @@ def test_a_transport_face_whose_origin_has_no_registered_session_is_refused_nami
     r.transport_sources["u"], r.transport_origins["u"] = None, "cli"
     resp = run(r._dispatch({"op": "send", "as": "other", "to": "u", "text": "reply"}))
     assert resp["ok"] is False and "cli" in resp["error"] and "transport face" in resp["error"] and sent == []
+
+
+@portable
+def test_reply_name_aliases_a_transport_face_to_its_owning_session_and_refuses_a_sourceless_one(dirs, monkeypatch):
+    r, _, _ = _transport_router(dirs, monkeypatch)
+    r.transport_sources["u"], r.transport_origins["u"] = None, "cli"
+    rows = r._session_rows()
+    assert r._reply_name("t", None, rows) == "em"
+    assert r._reply_name("u", None, rows) == ""
+    assert r._reply_name("nobody", None, rows) == ""
+    assert r._reply_name("nobody", "no-such-target", rows) == ""
+
+
+@portable
+def test_reply_name_send_as_a_transport_face_is_stamped_with_the_owning_session_and_replies_back(dirs, monkeypatch):
+    r, sent, em_sock = _transport_router(dirs, monkeypatch)
+    monkeypatch.setattr(r, "_transport_face", lambda source, destination: asyncio.sleep(0, "transport-x"))
+    resp = run(r._dispatch({"op": "send", "as": "t", "to": "other", "text": "question"}))
+    assert resp["ok"] is True, resp
+    stamped = sent[0][1]["message"]["content"].split('from="', 1)[1].split('"', 1)[0]
+    name = stamped.split(".")[0]
+    assert name == "em" and r.resolve_sender(name)
+    back = run(r._dispatch({"op": "send", "as": "other", "to": name, "text": "answer"}))
+    assert back["ok"] is True, back
+
+
+@portable
+def test_reply_name_cli_bound_by_as_target_to_a_live_row_is_stamped_with_that_rows_name(dirs, monkeypatch):
+    r, sent, _ = _transport_router(dirs, monkeypatch)
+    (dirs / "sessions" / "em.json").write_text(json.dumps(
+        {"name": "em", "pid": os.getpid(), "messagingSocketPath": str(dirs / "em.sock"), "startedAt": 1,
+         "sessionId": "sid-em"}))
+    assert r._reply_name("cli", "sid-em", r._session_rows()) == "em"
+    assert r._reply_name("cli", "sid-other", r._session_rows()) == ""
+
+
+@portable
+def test_reply_name_codex_subagent_is_stamped_with_its_root_parents_registered_name(dirs, monkeypatch):
+    async def go():
+        log = []
+        r = v2_router(dirs, monkeypatch, log)
+        resp = await r._dispatch({"op": "send", "as_target": THR_V2, "as": "cli", "to": "agy-a", "text": "status?"})
+        assert resp["ok"] is True
+        assert log[0][1].startswith("[codex-root] status?") and f"codex-{THR_V2}" not in log[0][1]
+        assert r.peers["codex-root"]["target"] == THR_ROOT
+        r.peer_stale = lambda name: False
+        back = await r._dispatch({"op": "send", "as": "agy-a", "to": "codex-root", "text": "answer"})
+        assert back["ok"] is True, back
+    run(go())
+
+
+@portable
+def test_reply_name_codex_subagent_whose_root_is_not_a_registered_session_is_refused(dirs, monkeypatch):
+    async def go():
+        log = []
+        r = v2_router(dirs, monkeypatch, log)
+        del r.peers["codex-root"]
+        resp = await r._dispatch({"op": "send", "as_target": THR_V2, "as": "cli", "to": "agy-a", "text": "status?"})
+        assert resp["ok"] is False and "not a registered session" in resp["error"] and log == []
+    run(go())
+
+
+@portable
+def test_dead_face_source_with_no_live_process_does_not_send_and_opens_no_face(dirs, monkeypatch):
+    r, sent, _ = _transport_router(dirs, monkeypatch)
+    (dirs / "sessions" / "ghost.json").write_text(json.dumps(
+        {"name": "ghost", "pid": DEAD_AGY_PID, "messagingSocketPath": str(dirs / "ghost.sock"), "startedAt": 1}))
+    opened = []
+
+    async def face(source, destination):
+        opened.append(source)
+        return "transport-x"
+    monkeypatch.setattr(r, "_transport_face", face)
+    resp = run(r._dispatch({"op": "send", "as": "ghost", "to": "other", "text": "hello"}))
+    assert resp["ok"] is False and "ghost has no live process; not sent" in resp["error"]
+    assert sent == [] and opened == []
+    live = run(r._dispatch({"op": "send", "as": "em", "to": "other", "text": "hello"}))
+    assert live["ok"] is True and len(sent) == 1 and opened == ["em"]
 
 
 @pytest.mark.parametrize("limit", [1, 64])
@@ -2399,7 +2487,7 @@ def test_peer_send_to_unknown_session_fails_and_other_senders_turn_still_replies
 
 
 def test_peers_json_codex_thread_held_by_a_tui_routes_to_the_queue_not_the_daemon(box):
-    """Daemon socket up (not consulted) + a held writer lock: the adapter sees tui=True; a free lock leaves it unset."""
+    """Daemon socket up (not consulted) + a held writer lock: a TUI thread's message is held for the hook with tui=True; a free lock leaves it unset."""
     async def go(second_pid):
         seen = []
 
@@ -2410,16 +2498,22 @@ def test_peers_json_codex_thread_held_by_a_tui_routes_to_the_queue_not_the_daemo
         fd = hold(locks / f"{THR_1}.lock")
         (locks / f"{THR_2}.lock").write_text("")
         peers = PEERS + [{"name": "codex-b", "vendor": "codex", "target": THR_2, "codexPid": second_pid}]
+        sender = FakeSender(str(box / "s.sock"))
+        register_session(box, "em", sender.path)
         r = pr.Router(peers, sessions_dir=box / "sessions", state_dir=box / "state", endpoint_dir=box / "eps",
                       adapters={"codex": codex, "agy": codex}, codex_locks_dir=locks)
         await r.start()
         try:
-            await r.turn("codex-a", "hi")
-            await r.turn("codex-b", "hi")
+            for peer in ("codex-a", "codex-b"):
+                await r._dispatch({"op": "send", "as": "em", "to": peer, "text": "hi"})
+            await until(lambda: r.outbox.get("codex-a", {}).get("held") and seen)
+            held_peer = r.outbox["codex-a"]["p"]
         finally:
+            sender.close()
             os.close(fd)
             await r.stop()
-        assert seen == [(THR_1, True), (THR_2, None)]
+        assert held_peer["target"] == THR_1 and held_peer.get("tui") is True
+        assert seen == [(THR_2, None)]
         assert "tui" not in r.peers["codex-a"]
     with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as holder:
         try:
@@ -2796,6 +2890,7 @@ def test_cli_send_to_a_session_name_writes_the_frame_and_reports_written(box):
     async def go():
         s = ReplyServer(str(box / "s.sock"))
         register_session(box, "em", str(box / "s.sock"))
+        register_session(box, "cli", str(box / "cli.sock"))
         r = make_router(box, echo_adapters(), peers=[])
         try:
             await r.start()
@@ -2814,6 +2909,7 @@ def test_cli_send_to_a_session_name_writes_the_frame_and_reports_written(box):
 def test_send_to_a_session_that_refuses_or_resets_or_is_gone_fails_naming_the_reason(box):
     async def go():
         register_session(box, "em", str(box / "s.sock"))
+        register_session(box, "cli", str(box / "cli.sock"))
         r = make_router(box, echo_adapters(), peers=[])
         send = {"op": "send", "as": "cli", "to": "em", "text": "hello"}
         await r.start()
@@ -2927,7 +3023,7 @@ def test_grok_explicit_send_is_stamped_with_its_roster_name_and_replies_route_ba
                       adapters={**echo_adapters(), "grok": grok}, grok_home=home)
         await r.start()
         try:
-            want = "grok-myrepo"
+            want = "grok-myrepo" + _grok_box_suffix()
             resp = await r._dispatch({"op": "send", "as_target": sid, "as": "cli", "to": "em", "text": "answer"})
             assert resp["ok"] is True and resp["written"] is True
             await until(lambda: len(s.frames) == 1)
@@ -2945,6 +3041,7 @@ def test_transport_send_reports_written_when_delivered(box):
     async def go():
         s = FakeSender(str(box / "s.sock"))
         register_session(box, "em", s.path)
+        register_session(box, "cli", str(box / "cli.sock"))
         r = make_router(box, echo_adapters())
         await r.start()
         try:
@@ -3141,6 +3238,50 @@ def test_unbound_cli_does_not_advertise_a_reply_address(dirs):
     result = run(r._dispatch({"op": "send", "as": "cli", "to": "codex-a", "text": "nonce"}))
     assert result["ok"]
     assert "--to cli" not in seen[0][1]
+    assert "No verified reply address" in seen[0][1]
+
+
+def _bound_session(dirs, name="claude-em", sid="native-session"):
+    row = {"name": name, "sessionId": sid, "pid": os.getpid(), "messagingSocketPath": "/s/em.sock", "vendor": "claude"}
+    (dirs / "sessions" / f"{name}.json").write_text(json.dumps(row))
+
+
+@portable
+def test_explicit_from_bound_to_the_caller_stamps_a_replyable_sender_and_the_name_resolves(dirs):
+    _bound_session(dirs)
+    seen = []
+    r = make_router(dirs, echo_adapters(seen))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": "native-session", "as_session": "claude-em",
+                              "as_session_explicit": True, "to": "codex-a", "text": "probe"}))
+    assert result["ok"], result
+    assert "[claude-em] probe" in seen[0][1] and "--to claude-em" in seen[0][1]
+    assert "No verified reply address" not in seen[0][1]
+    assert r.resolve_send_target("claude-em").get("endpoint")
+
+
+@portable
+@pytest.mark.parametrize("as_target", ["someone-else", "", None])
+def test_explicit_from_not_bound_to_the_caller_is_refused_never_impersonated(dirs, as_target):
+    _bound_session(dirs)
+    seen = []
+    r = make_router(dirs, echo_adapters(seen))
+    req = {"op": "send", "as": "cli", "as_session": "claude-em", "as_session_explicit": True,
+           "to": "codex-a", "text": "probe"}
+    if as_target is not None:
+        req["as_target"] = as_target
+    result = run(r._dispatch(req))
+    assert result["ok"] is False and "claude-em" in result["error"]
+    assert seen == []
+
+
+@portable
+def test_implicit_unbound_as_session_keeps_the_unreplyable_cli_sender(dirs):
+    _bound_session(dirs)
+    seen = []
+    r = make_router(dirs, echo_adapters(seen))
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_session": "ghost-session",
+                              "to": "codex-a", "text": "probe"}))
+    assert result["ok"], result
     assert "No verified reply address" in seen[0][1]
 
 
@@ -3590,10 +3731,14 @@ def test_fixed_codex_holder_refresh_recovers_default_send(tmp_path, monkeypatch,
         assert spawned == ["codex-a", "codex-a"]
         assert registry.read_text(encoding="utf-8") == json.dumps([fresh])
 
+        seen_stamps = []
         for row in ({**fresh, "target": THR_OTHER},
                     {k: v for k, v in fresh.items() if not k.startswith("codex")},
                     {**fresh, "codexPid": 99999999}):
             registry.write_text(json.dumps([row]), encoding="utf-8")
+            stamp_ns = registry.stat().st_mtime_ns + 1_000_000_000 * (1 + len(seen_stamps))
+            os.utime(registry, ns=(stamp_ns, stamp_ns))
+            seen_stamps.append(stamp_ns)
             await r.refresh_discovered()
             assert r.peer_stale("codex-a")
             assert not (await r._dispatch({"op": "send", "to": "codex-a", "text": "collaborate"}))["ok"]
@@ -3667,7 +3812,7 @@ def test_v2_subagent_sender_trailer_replies_to_its_root_parent(dirs, monkeypatch
         trailer = log[0][1].split("\n\n")[1]
         assert re.search(REPLY_TO_ROOT, trailer)
         assert THR_V2 not in trailer.split("Reply to them with:")[1]
-        assert log[0][1].startswith(f"[codex-{THR_V2}] status?")
+        assert log[0][1].startswith("[codex-root] status?")
         plain = await r._dispatch({"op": "send", "as_target": THR_ROOT, "to": "agy-a", "text": "root asks"})
         assert plain["ok"] is True and re.search(REPLY_TO_ROOT, log[1][1])
     run(go())
@@ -3858,6 +4003,17 @@ def test_ambiguous_near_miss_send_and_relay_give_no_single_suggestion(tmp_path):
 
 
 @portable
+def test_folded_send_miss_keeps_did_you_mean_alongside_an_unrelated_roster_failure(tmp_path):
+    r, _ = _relay_router(tmp_path, ("claude-unreal-holo-codex-machine-a-193", "/s/h.sock"))
+    r._roster_failures = lambda: [{"box": "mac-mini", "verb": "roster", "rc": 255}]
+    out = run(r._dispatch_folded({"op": "send", "to": "example-game-workbench-repo-codex-machine-a-193", "as": "cli",
+                                    "text": "please review the near-miss routing change"}))
+    assert out["ok"] is False and "endpoint" not in out
+    assert "did you mean claude-unreal-holo-codex-machine-a-193" in out["error"]
+    assert "; roster failed for mac-mini (verb=roster rc=255)" in out["error"]
+
+
+@portable
 def test_relay_target_ambiguous_name_is_refused(tmp_path):
     sessions = tmp_path / "sessions"
     sessions.mkdir()
@@ -4008,14 +4164,14 @@ def test_name_dot_box_id_resolves_a_mirror_labelled_by_address_and_stays_ambiguo
 
 
 @portable
-def test_name_dot_box_name_resolves_an_ip_keyed_row_exactly_and_leaves_a_cased_spelling_to_the_fold(dirs):
+def test_name_dot_box_name_resolves_an_ip_keyed_row_and_its_cased_spellings_exactly(dirs):
     row = {"name": "agent-a.192-168-0-144", "unimatrixBox": "gipsy", "unimatrixRemote": "192.168.0.144",
            "pid": os.getpid(), "messagingSocketPath": "/s/gipsy.sock", "sessionId": "first"}
     (dirs / "sessions" / "far.json").write_text(json.dumps(row))
     router = pr.Router([], sessions_dir=dirs / "sessions", state_dir=dirs / "state", endpoint_dir=dirs / "eps", adapters={})
     assert router.resolve_sender("agent-a.gipsy") == "/s/gipsy.sock"
     for spelled in ("agent-a.Gipsy", "agent-a.GIPSY"):
-        assert router.resolve_sender(spelled) == ""
+        assert router.resolve_sender(spelled) == "/s/gipsy.sock"
     assert router.resolve_sender("agent-a.machine-a") == ""
 
 
@@ -4208,7 +4364,7 @@ def test_a_lock_discovered_codex_peer_is_not_stale_while_its_lock_is_held(tmp_pa
         r._live_discovered = lambda: {"codex-lock": {"name": "codex-lock", "vendor": "codex", "target": THR_HELD}}
         await r.refresh_discovered()
         assert r.discovered == {"codex-lock"} and not r.peer_stale("codex-lock")
-        assert await r.turn("codex-lock", "hi") == "codex saw: hi"
+        assert await r.turn("codex-lock", "hi") == pr.HELD_REPLY
         held["on"] = False
         assert r.peer_stale("codex-lock")
         assert (await r.turn("codex-lock", "hi")).startswith("not handed off")
@@ -4264,6 +4420,7 @@ def test_shutdown_drains_an_in_flight_send_before_the_router_stops(box):
         return "late reply"
 
     async def go():
+        register_session(box, "cli", str(box / "cli.sock"))
         r = make_router(box, {"codex": slow_codex, "agy": echo_adapters()["agy"]})
         served = asyncio.create_task(pr.serve(r))
         await until(lambda: r.server is not None and (box / "state" / "router.pid.json").exists())
@@ -4522,7 +4679,8 @@ def test_cli_uses_bound_codex_name_for_both_legs_after_registration(box, legacy_
         r.peers_file = str(box / "peers.json")
         await r.start()
         try:
-            registered = dict(bound, session_id=THR_1, provider="codex", box="box", schema_version=1, address_version=1)
+            registered = dict(bound, session_id=THR_1, provider="codex", box="box", schema_version=1, address_version=1,
+                              role="em")
             rows = [registered if row is bound else row for row in rows]
             _write_peers(box, *rows, other)
             await r.refresh_discovered()
@@ -5091,6 +5249,176 @@ def test_attributed_worker_with_unfilled_thread_binds_on_run_row_and_live_pid(di
     assert result["ok"] and "[worker-runabcde-C1]" in seen[0][1]
 
 
+def _roster_worker_router(dirs, monkeypatch, *, parent_registered, mock_transport=True):
+    """A router whose worker send targets the roster session `em` (not a listed peer); shell binding of the parent never resolves."""
+    rows = [{"name": "em", "sessionId": "em-native", "pid": os.getpid(), "messagingSocketPath": "/s/em.sock", "vendor": "claude"}]
+    if parent_registered:
+        rows.append({"name": "claude-em", "sessionId": "parent-native", "pid": os.getpid(),
+                     "messagingSocketPath": "/s/parent.sock", "vendor": "claude"})
+    for row in rows:
+        (dirs / "sessions" / f"{row['name']}.json").write_text(json.dumps(row))
+    r = make_router(dirs, echo_adapters([]))
+    monkeypatch.setattr(r, "shell_sender_binding", lambda session_id: ("", "no unique live sender binding"))
+    routed = []
+
+    async def via_transport(sender, to, text, **kw):
+        routed.append((sender, to, text))
+        return {"ok": True, "written": True, "msg_id": f"m{len(routed)}"}
+    if mock_transport:
+        monkeypatch.setattr(r, "_transport_send_to_session", via_transport)
+    return r, routed
+
+
+def _roster_worker_send(r, **extra):
+    return run(r._dispatch({"op": "send", "as": "cli", "as_target": WORKER_THREAD, "to": "em",
+                            "text": "nonce-worker", "run": "runabcdef12", "row": "C1", **extra}))
+
+
+@portable
+def test_attributed_worker_sends_through_the_registered_originating_em_once_per_message(dirs, attributed, monkeypatch):
+    attributed()
+    r, routed = _roster_worker_router(dirs, monkeypatch, parent_registered=True)
+    first, second = _roster_worker_send(r), _roster_worker_send(r)
+    assert first["ok"] and "deduplicated" not in first
+    assert second["ok"] and second["deduplicated"] is True and second["msg_id"] == first["msg_id"]
+    assert routed == [("claude-em", "em", "[worker-runabcde-C1] nonce-worker")]
+    assert run(r._dispatch({"op": "send", "as": "cli", "as_target": WORKER_THREAD, "to": "em",
+                            "text": "other", "run": "runabcdef12", "row": "C1"}))["ok"]
+    assert len(routed) == 2
+
+
+@portable
+def test_concurrent_identical_worker_sends_deliver_once(dirs, attributed, monkeypatch):
+    attributed()
+    r, routed = _roster_worker_router(dirs, monkeypatch, parent_registered=True, mock_transport=False)
+
+    async def slow_transport(sender, to, text, **kw):
+        routed.append((sender, to, text))
+        await asyncio.sleep(0.05)
+        return {"ok": True, "written": True, "msg_id": "m1"}
+    monkeypatch.setattr(r, "_transport_send_to_session", slow_transport)
+
+    async def both():
+        req = {"op": "send", "as": "cli", "as_target": WORKER_THREAD, "to": "em",
+               "text": "nonce-worker", "run": "runabcdef12", "row": "C1"}
+        return await asyncio.gather(r._dispatch(dict(req)), r._dispatch(dict(req)))
+    first, second = run(both())
+    assert len(routed) == 1
+    assert first["ok"] and second["ok"]
+    assert [bool(first.get("deduplicated")), bool(second.get("deduplicated"))].count(True) == 1
+    assert not r.worker_sends_inflight
+
+
+@portable
+def test_attributed_worker_with_no_registered_em_returns_an_em_send_action_instead_of_failing(dirs, attributed, monkeypatch):
+    attributed()
+    r, routed = _roster_worker_router(dirs, monkeypatch, parent_registered=False)
+    result = _roster_worker_send(r)
+    assert result["ok"] and result["delivered"] is False and routed == []
+    assert result["em_send_action"] == {"to": "em", "text": "[worker-runabcde-C1] nonce-worker"}
+
+
+@portable
+def test_an_unattributed_unregistered_sender_is_still_refused_on_the_roster_path(dirs, monkeypatch):
+    r, _ = _roster_worker_router(dirs, monkeypatch, parent_registered=False, mock_transport=False)
+    result = run(r._dispatch({"op": "send", "as": "ghost-worker", "to": "em", "text": "x"}))
+    assert not result["ok"] and "em_send_action" not in result
+
+
+@pytest.mark.parametrize("runs, names", [
+    (("ask-20261216T160114-6e3a8d", "ask-20261216T170000-aaaaaa"), ("worker-6e3a8d-C1", "worker-aaaaaa-C1")),
+    (("runabcdef12",), ("worker-runabcde-C1",)),
+])
+@portable
+def test_worker_names_carry_a_unique_run_suffix(dirs, attributed, runs, names):
+    r = make_router(dirs, echo_adapters([]))
+    for run_id, name in zip(runs, names):
+        attributed(run=run_id)
+        assert r.attributed_worker_binding({"run": run_id, "row": "C1"}, WORKER_THREAD)[0] == name
+
+
+PIPELINE_RUN = "pipeline-run"
+PIPELINE_ROW = "N"
+
+
+def _pipeline_worker_router(dirs, monkeypatch, parent_rows):
+    """A router with a live attribution record for worker-pipeline-N whose parent native id `parent-native` is carried only by `parent_rows` (real shell binding, no name match)."""
+    records = pr._core_module("worker_records")
+    records.write_attribution(None, PIPELINE_RUN, PIPELINE_ROW, "parent-native", pid=os.getpid())
+    rows = [{"name": "em", "sessionId": "em-native", "pid": os.getpid(), "messagingSocketPath": "/s/em.sock", "vendor": "claude"}]
+    rows += parent_rows
+    for n, row in enumerate(rows):
+        (dirs / "sessions" / f"{n}-{row['name']}.json").write_text(json.dumps(row))
+    r = make_router(dirs, echo_adapters(routed := []))
+
+    async def via_transport(sender, to, text, **kw):
+        routed.append((to, text))
+        return {"ok": True, "written": True, "msg_id": f"m{len(routed)}"}
+    monkeypatch.setattr(r, "_transport_send_to_session", via_transport)
+    return r, routed
+
+
+def _pipeline_worker_send(r, to):
+    return run(r._dispatch({"op": "send", "as": "cli", "as_target": WORKER_THREAD, "to": to, "text": "blocked: need input",
+                            "run": PIPELINE_RUN, "row": PIPELINE_ROW}))
+
+
+def _parent_row(**extra):
+    return {"name": "claude-em", "sessionId": "parent-native", "pid": os.getpid(),
+            "messagingSocketPath": "/s/parent.sock", "vendor": "claude", **extra}
+
+
+def _never_the_unregistered_refusal(result):
+    assert "is not a registered session" not in str(result.get("error", ""))
+    assert result.get("ok") is True, result
+
+
+@portable
+@pytest.mark.parametrize("to", ["codex-a", "em"])
+def test_pipeline_worker_send_with_a_parent_matched_only_by_session_id_is_never_refused(dirs, attributed, monkeypatch, to):
+    r, routed = _pipeline_worker_router(dirs, monkeypatch, [_parent_row()])
+    result = _pipeline_worker_send(r, to)
+    _never_the_unregistered_refusal(result)
+    sent = [t for _, t in routed] or [result.get("em_send_action", {}).get("text", "")]
+    assert any("[worker-pipeline-N] blocked: need input" in t for t in sent)
+
+
+@portable
+@pytest.mark.parametrize("to", ["codex-a", "em"])
+def test_pipeline_worker_send_with_a_parent_carried_by_two_roster_rows_is_never_refused(dirs, attributed, monkeypatch, to):
+    r, routed = _pipeline_worker_router(dirs, monkeypatch, [_parent_row(), _parent_row(name="claude-em-2", messagingSocketPath="/s/parent2.sock")])
+    _never_the_unregistered_refusal(_pipeline_worker_send(r, to))
+
+
+@portable
+@pytest.mark.parametrize("to", ["codex-a", "em"])
+def test_pipeline_worker_send_under_a_pipeline_run_id_is_named_by_its_hex_tail_and_never_refused(dirs, attributed, monkeypatch, to):
+    run_id = "pipeline-research-20261216T192615-d43260"
+    records = pr._core_module("worker_records")
+    records.write_attribution(None, run_id, "10", "parent-native", pid=os.getpid())
+    (dirs / "sessions" / "parent.json").write_text(json.dumps(_parent_row()))
+    r = make_router(dirs, echo_adapters(seen := []))
+
+    async def via_transport(sender, to_, text, **kw):
+        seen.append((to_, text))
+        return {"ok": True, "written": True, "msg_id": "m1"}
+    monkeypatch.setattr(r, "_transport_send_to_session", via_transport)
+    result = run(r._dispatch({"op": "send", "as": "cli", "as_target": WORKER_THREAD, "to": to, "text": "blocked",
+                              "run": run_id, "row": "10"}))
+    _never_the_unregistered_refusal(result)
+    assert any("[worker-d43260-10] blocked" in t for _, t in seen)
+    assert not any("worker-pipeline-10" in t for _, t in seen)
+
+
+@portable
+@pytest.mark.parametrize("to", ["codex-a", "em"])
+def test_pipeline_worker_send_with_an_unresolvable_parent_is_relayed_not_refused(dirs, attributed, monkeypatch, to):
+    r, routed = _pipeline_worker_router(dirs, monkeypatch, [])
+    result = _pipeline_worker_send(r, to)
+    _never_the_unregistered_refusal(result)
+    assert routed == [] or result.get("delivered") is not False
+
+
 @pytest.mark.parametrize("reply", [
     "[unimatrix-peer-agy] not delivered: x", "[unimatrix-peer-agy] delivery failed: x", "delivery failed: x",
     "[unimatrix-peer-agy] not handed off: x", "not handed off: x",
@@ -5160,6 +5488,94 @@ def test_queue_full_thread_is_not_advertised_ready_but_carries_depth(tmp_path, m
         assert seen == [{} if full else {"codex-a": THR_HELD}]
         row = r._queue_full_pending("codex-a", {"pending": 0})
         assert row == ({"pending": 100, "state": "queue-full"} if full else {"pending": 0})
+
+    run(go())
+
+
+def _reconcile_router(tmp_path, monkeypatch, remaining, replies, reconcile_error=None):
+    fake, _ = _queue_full_codex(monkeypatch, {})
+    fake.QueueFull.cap = 100
+    fake.QUEUE_FULL_TTL_S = 60
+    fake.socket_path = lambda: "adapter.sock"
+    fake.reconciled = []
+    sends = []
+
+    async def reconcile(endpoint, thread):
+        fake.reconciled.append((endpoint, thread))
+        if reconcile_error:
+            raise reconcile_error
+        return {"thread_id": thread, "queued": 100, "removed": [], "failed": [], "remaining": remaining}
+
+    fake.reconcile_native = reconcile
+    r = _daemon_peer_router(tmp_path, monkeypatch)
+
+    async def turn(peer, text, **kwargs):
+        sends.append(text)
+        return replies[min(len(sends), len(replies)) - 1]
+
+    r.turn = turn
+    return r, fake, sends
+
+
+FULL = {"queue_full": True, "depth": 100}
+
+
+@portable
+def test_queue_full_reconcile_that_leaves_it_full_returns_named_refusal_after_one_reconcile(tmp_path, monkeypatch):
+    async def go():
+        r, fake, sends = _reconcile_router(tmp_path, monkeypatch, 100, [FULL])
+        reply = await r._reconcile_queue_full("codex-a", FULL, lambda: r.turn("codex-a", "t"), r._daemon_endpoint)
+        assert reply == FULL and fake.reconciled == [(r._daemon_endpoint(fake), THR_HELD)]
+        assert sends == []
+        again = await r._reconcile_queue_full("codex-a", FULL, lambda: r.turn("codex-a", "t"), r._daemon_endpoint)
+        assert again == FULL and len(fake.reconciled) == 1
+        assert pr._native_receipt("codex-a", again) == {
+            "ok": False, "error": "not handed off: queue-full (100)", "state": "queue-full", "depth": 100,
+            "fallback": "unimatrix-inbox memo to codex-a"}
+
+    run(go())
+
+
+@portable
+def test_queue_full_reconcile_that_frees_room_resends_exactly_once(tmp_path, monkeypatch):
+    async def go():
+        r, fake, sends = _reconcile_router(tmp_path, monkeypatch, 99, [{"queued": True, "msg_id": "m1"}])
+        reply = await r._reconcile_queue_full("codex-a", FULL, lambda: r.turn("codex-a", "t"), r._daemon_endpoint)
+        assert reply == {"queued": True, "msg_id": "m1"} and sends == ["t"] and len(fake.reconciled) == 1
+
+    run(go())
+
+
+@portable
+def test_queue_full_again_after_resend_is_the_refusal_and_does_not_loop(tmp_path, monkeypatch):
+    async def go():
+        r, fake, sends = _reconcile_router(tmp_path, monkeypatch, 99, [FULL])
+        reply = await r._reconcile_queue_full("codex-a", FULL, lambda: r.turn("codex-a", "t"), r._daemon_endpoint)
+        assert reply == FULL and sends == ["t"] and len(fake.reconciled) == 1
+
+    run(go())
+
+
+@portable
+def test_queue_full_reconcile_error_keeps_the_refusal_without_resend(tmp_path, monkeypatch):
+    async def go():
+        r, fake, sends = _reconcile_router(tmp_path, monkeypatch, 0, [FULL], reconcile_error=OSError("no socket"))
+        reply = await r._reconcile_queue_full("codex-a", FULL, lambda: r.turn("codex-a", "t"), r._daemon_endpoint)
+        assert reply == FULL and sends == []
+
+    run(go())
+
+
+@portable
+def test_send_to_full_codex_peer_reconciles_with_adapter_socket_then_refuses(tmp_path, monkeypatch):
+    async def go():
+        r, fake, sends = _reconcile_router(tmp_path, monkeypatch, 100, [FULL])
+        r.peers["codex-a"].pop("address_version")
+        r.peer_stale = lambda peer: False
+        r.peers["codex-b"] = dict(name="codex-b", vendor="agy", target="x")
+        reply = await r._dispatch_once({"op": "send", "to": "codex-a", "from": "codex-b", "text": "hello"})
+        assert reply["state"] == "queue-full" and reply["fallback"] == "unimatrix-inbox memo to codex-a"
+        assert fake.reconciled == [("adapter.sock", THR_HELD)] and len(sends) == 1
 
     run(go())
 
@@ -5248,9 +5664,13 @@ def _hook_events(msg_id):
 
 
 async def _hook_busy(r, fake):
-    """A first send that stays inflight, so the next send for the peer meets a turn in progress."""
+    """A first send that stays inflight, so the next send for the peer meets a turn in progress.
+
+    A TUI peer with nothing inflight holds its first message for the hook, so the hook's unclaimed hold is flushed to the queue."""
     first = asyncio.create_task(_hook_send(r, "one"))
     for _ in range(200):
+        if r.outbox.get("codex-hook", {}).get("held"):
+            r._flush_held("codex-hook")
         if fake.queued:
             break
         await asyncio.sleep(0.01)

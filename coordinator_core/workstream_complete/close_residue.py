@@ -317,8 +317,11 @@ def unstamped_run_batons_payload(
         return _payload("indeterminate", reason="session claim read degraded")
     if not snap.held_batons:
         return _payload("not-applicable")
+    gated = [b for b in snap.held_batons if baton_deployment_state(worktree_root, b) == GATED_BATON_STATE]
     if dispositions is not None:
-        return _payload_from_items([b for b in snap.held_batons if b not in dispositions])
+        return _with_gated(
+            _payload_from_items([b for b in snap.held_batons if b not in dispositions and b not in gated]), gated
+        )
     items: list[str] = []
     for baton in snap.held_batons:
         path = Path(record_homes.home_dir(str(worktree_root), "handoffs")) / baton
@@ -330,9 +333,38 @@ def unstamped_run_batons_payload(
             frontmatter = None
         if not isinstance(frontmatter, dict):
             return _payload("indeterminate", reason=f"baton {baton!r} frontmatter unreadable")
-        if frontmatter.get("deployment_state") in _OPEN_BATON_STATES:
+        if frontmatter.get("deployment_state") in _OPEN_BATON_STATES and baton not in gated:
             items.append(baton)
-    return _payload_from_items(items)
+    return _with_gated(_payload_from_items(items), gated)
+
+
+#: A held baton parked at its gate was claimed, not consumed: the close neither ships it nor counts it open.
+GATED_BATON_STATE = "awaiting_gate"
+
+
+def baton_deployment_state(worktree_root: Union[Path, str], baton: str) -> Optional[str]:
+    """The `deployment_state` of a handoffs-home baton (basename or repo-relative path); None when unreadable."""
+    path = Path(baton)
+    if not path.is_absolute():
+        if "/" in baton.replace("\\", "/"):
+            path = Path(worktree_root) / path
+        else:
+            home = Path(record_homes.home_dir(str(worktree_root), "handoffs"))
+            path = home / baton
+            if not path.is_file():
+                path = next(iter(sorted(home.glob(f"*/{baton}"), reverse=True)), path)
+    try:
+        frontmatter = parse_frontmatter(path.read_text(encoding="utf-8")).get("frontmatter")
+    except (OSError, UnicodeDecodeError):
+        return None
+    state = frontmatter.get("deployment_state") if isinstance(frontmatter, dict) else None
+    return state if isinstance(state, str) else None
+
+
+def _with_gated(payload: dict[str, Any], gated: list[str]) -> dict[str, Any]:
+    if gated:
+        payload["gated_uncleared"] = gated
+    return payload
 
 
 def _payload_from_items(items: list[str]) -> dict[str, Any]:

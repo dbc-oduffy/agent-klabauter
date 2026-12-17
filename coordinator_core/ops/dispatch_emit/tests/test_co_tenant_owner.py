@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,10 +15,15 @@ pytestmark = pytest.mark.complete
 
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_run, live_run_index, run_token, stage_wait
 
+def _day(days_ago: int) -> str:
+    """A run-id date stamp `days_ago` days back: a halted run's index entry goes stale past `halted_withheld_index.stale_after_days`."""
+    return (datetime.now(timezone.utc) - timedelta(days=days_ago)).strftime("%Y%m%d")
+
+
 PEER = "coordinator_core/ops/dispatch_emit/run_order.py"
-WAITER = "ask-20261121T100000-aaaaaa"
-OWNER = "ask-20261121T101000-bbbbbb"
-KIN = "ask-20261121T102000-cccccc"
+WAITER = f"ask-{_day(4)}T100000-aaaaaa"
+OWNER = f"ask-{_day(4)}T101000-bbbbbb"
+KIN = f"ask-{_day(4)}T102000-cccccc"
 SIZING = "state/sizings/2026-11/x-aaaaaa.yaml"
 
 
@@ -183,7 +189,7 @@ def test_resolve_halted_co_tenant_holder_is_typed_not_a_halted_owner_cause(repo)
 
 
 OWNER_SIZING = "state/sizings/2026-11/x-bbbbbb.yaml"
-SUCCESSOR = "warp-x-bbbbbb-20261121T110000-abcdef"
+SUCCESSOR = f"warp-x-bbbbbb-{_day(4)}T110000-abcdef"
 
 
 def _halt_bound(repo: Path, run_id: str, sizing: str = OWNER_SIZING) -> None:
@@ -210,14 +216,14 @@ def test_superseded_halted_record_with_landed_successor_is_no_owner_and_no_halt(
 
 def test_landed_ask_record_of_the_same_sizing_hex_releases_the_halted_owner(repo) -> None:
     _halt_bound(repo, OWNER)
-    _stage(repo, "ask-20261121T110000-bbbbbb", "landed")
+    _stage(repo, f"ask-{_day(4)}T110000-bbbbbb", "landed")
     assert co_tenant_owner.owner_of(repo, PEER, exclude_run_id=WAITER) == {"run_id": None, "state": None}
 
 
 def test_halted_record_with_unlanded_or_older_successor_is_still_no_owner_but_stays_attributed(repo) -> None:
     _halt_bound(repo, OWNER)
     _stage(repo, SUCCESSOR, "halted")
-    _stage(repo, "warp-x-bbbbbb-20261121T090000-123456", "landed")
+    _stage(repo, f"warp-x-bbbbbb-{_day(4)}T090000-123456", "landed")
     assert co_tenant_owner.owner_of(repo, PEER, exclude_run_id=WAITER) == {"run_id": None, "state": None}
     assert co_tenant_owner.peer_hunk_runs(repo, PEER, exclude_run_id=WAITER) == (OWNER,)
 
@@ -279,7 +285,7 @@ def test_refire_supersede_keeps_the_attribution_and_the_owner_stays_none(repo) -
 
 def test_superseded_marker_with_landed_successor_is_still_no_owner(repo) -> None:
     _halt_as(repo, OWNER, "superseded")
-    successor = "ask-20261121T110000-aaaaaa"
+    successor = f"ask-{_day(4)}T110000-aaaaaa"
     _stage(repo, successor, "landed")
     assert co_tenant_owner.owner_of(repo, PEER, exclude_run_id=WAITER)["state"] is None
 
@@ -308,7 +314,7 @@ def test_proceeded_without_run_is_not_returned_as_owner(repo) -> None:
     assert co_tenant_owner.owner_of(repo, PEER, exclude_run_id=WAITER) == {"run_id": None, "state": None}
 
 
-STRANDED = "warp-x-bbbbbb-20261123T063338-a99119"
+STRANDED = f"warp-x-bbbbbb-{_day(2)}T063338-a99119"
 
 
 def _declare(repo: Path, run_id: str, declared, sizing: str = OWNER_SIZING, at_ns: int | None = None, paths=()) -> None:
@@ -403,7 +409,7 @@ def test_absent_proceeded_without_changes_nothing(repo) -> None:
     assert co_tenant_owner.owner_of(repo, PEER, exclude_run_id=WAITER, include_waiting=True)["run_id"] == OWNER
 
 
-LATER_SUCCESSOR = "warp-x-bbbbbb-20261124T110000-abcdef"
+LATER_SUCCESSOR = f"warp-x-bbbbbb-{_day(1)}T110000-abcdef"
 
 
 def _git(root: Path, *args: str) -> str:
@@ -479,7 +485,7 @@ def test_a_path_in_the_runs_own_evicted_set_is_own_even_beside_a_live_peer_holde
 
 def test_a_path_in_a_refire_predecessors_evicted_set_is_own(repo) -> None:
     _own_record(repo, WAITER, "evicted.json", {})
-    pred = "ask-20261121T090000-aaaaaa"
+    pred = f"ask-{_day(4)}T090000-aaaaaa"
     _own_record(repo, pred, "evicted.json", {PEER: {"blob": "b" * 40, "head": None}})
     out = co_tenant_owner.resolve(repo, WAITER, _exc())
     assert out["cause"] == co_tenant_owner.CAUSE_OWN_DELTA and out["own_run"] == pred
@@ -623,3 +629,73 @@ def test_park_behind_refuses_any_halted_owner_and_parks_a_live_one(repo, monkeyp
     assert stage_wait.read(repo, WAITER) is None
     (repo / "state" / "warp" / OWNER / "halted.json").unlink()
     assert co_tenant_owner._park_behind(repo, WAITER, OWNER, _exc()) is True
+
+
+DEAD_PID = 2147480000
+
+
+def _held(repo: Path, run_id: str, *, pid=None, session=None) -> None:
+    """A token-held run with no halt marker: a full mint when `pid` is given, else a marker mint (no launcher_pid)."""
+    if pid is not None:
+        run_token.mint(repo, run_id, "s.mjs", session_id=session, launcher_pid=pid)
+    else:
+        run_token.mint(repo, run_id, "s.mjs", marker=True, session_id=session)
+
+
+def _pid_alive(monkeypatch: pytest.MonkeyPatch, alive: bool) -> None:
+    from coordinator_core.session import core
+
+    monkeypatch.setattr(core, "pid_alive", lambda _pid: alive)
+
+
+def test_producers_dead_true_for_held_token_with_gone_launcher_and_no_marker(repo, monkeypatch) -> None:
+    _pid_alive(monkeypatch, False)
+    _held(repo, OWNER, pid=DEAD_PID, session="s-1")
+    assert co_tenant_owner.holder_liveness(repo, OWNER, fresh=True) == co_tenant_owner.LIVE
+    assert co_tenant_owner.producers_dead(repo, OWNER) is True
+
+
+def test_producers_dead_false_for_a_live_launcher_pid(repo, monkeypatch) -> None:
+    _pid_alive(monkeypatch, True)
+    _held(repo, OWNER, pid=DEAD_PID, session="s-1")
+    assert co_tenant_owner.producers_dead(repo, OWNER) is False
+
+
+def test_producers_dead_false_when_a_workflow_is_executing(repo, monkeypatch) -> None:
+    _pid_alive(monkeypatch, False)
+    _held(repo, OWNER, pid=DEAD_PID, session="s-1")
+    monkeypatch.setattr(co_tenant_owner, "_workflow_executing", lambda *_a: True)
+    assert co_tenant_owner.producers_dead(repo, OWNER) is False
+
+
+def test_producers_dead_false_on_a_recent_heartbeat(repo, monkeypatch) -> None:
+    _pid_alive(monkeypatch, False)
+    _held(repo, OWNER, pid=DEAD_PID, session="s-1")
+    monkeypatch.setattr(co_tenant_owner, "_recent_heartbeat", lambda *_a: True)
+    assert co_tenant_owner.producers_dead(repo, OWNER) is False
+
+
+def test_producers_dead_false_with_no_recorded_pid_and_no_session(repo) -> None:
+    _held(repo, OWNER)
+    assert co_tenant_owner.producers_dead(repo, OWNER) is False
+
+
+def test_producers_dead_uses_the_owner_session_when_no_launcher_pid(repo, monkeypatch) -> None:
+    from coordinator_core import warp_live
+
+    _held(repo, OWNER, session="s-1")
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda *_a: True)
+    assert co_tenant_owner.producers_dead(repo, OWNER) is True
+    monkeypatch.setattr(warp_live, "_owner_exited", lambda *_a: False)
+    assert co_tenant_owner.producers_dead(repo, OWNER) is False
+
+
+def test_producers_dead_false_for_an_absent_or_unreadable_record(repo, monkeypatch) -> None:
+    assert co_tenant_owner.producers_dead(repo, OWNER) is False
+    _held(repo, OWNER, session="s-1")
+
+    def boom(*_a, **_k):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(run_token, "_read_rec", boom)
+    assert co_tenant_owner.producers_dead(repo, OWNER) is False

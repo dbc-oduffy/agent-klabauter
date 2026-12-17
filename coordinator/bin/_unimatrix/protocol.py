@@ -15,7 +15,7 @@ from _unimatrix.addressing import box_slug
 from _unimatrix.paths import box_id, is_ip_literal, local_box, safe_alias, settings_home
 
 VENDORS = ("codex", "agy", "grok", "mistral", "muse")
-NATIVE_ALIAS_VENDORS = ("mistral", "muse")
+NATIVE_ALIAS_VENDORS = ("mistral", "muse", "agy")
 MUSE_ID_PREFIX_LEN = 8
 VENDOR_FIELD = "unimatrixVendor"
 BOX_FIELD = "unimatrixBox"
@@ -234,10 +234,32 @@ def mirror_addresses(row) -> list:
     return addresses
 
 
+def address_matches(wanted, address) -> bool:
+    """True when `wanted` is `address`, or differs from it only in the case of the box label after the first dot.
+
+    The stem never case-folds: two session names differing in case stay two sessions."""
+    if wanted == address:
+        return True
+    if not (isinstance(wanted, str) and isinstance(address, str)):
+        return False
+    stem, dot, box = wanted.partition(".")
+    other_stem, other_dot, other_box = address.partition(".")
+    return bool(dot and other_dot and box) and stem == other_stem and box.casefold() == other_box.casefold()
+
+
+def spell_address(name, listed) -> str:
+    """`name` spelled as the one name in `listed` it matches by `address_matches`; unchanged when `listed` holds it
+    verbatim, matches none, or matches several spellings."""
+    if not isinstance(name, str) or name in listed:
+        return name
+    spellings = {n for n in listed if isinstance(n, str) and address_matches(name, n)}
+    return next(iter(spellings)) if len(spellings) == 1 else name
+
+
 def projected_addresses(row) -> list:
     """Extra pickable addresses only from a validated owned projection, including mirrors.
 
-    Muse and Vibe rows project their safe aliases plus the canonical session UUID target; a bad shape projects nothing."""
+    Muse, Vibe and Agy rows project their safe aliases plus the canonical session UUID target; a bad shape projects nothing."""
     auto = auto_title_address(row)
     if auto:
         return [auto]
@@ -485,8 +507,8 @@ def origin_unverified(entry, now=None) -> bool:
 
 __all__ = [
     "BOX_FIELD", "FAR_LIVE_AT_FIELD", "FAR_LIVE_TTL_S", "ORIGIN_STAMPED_VENDORS", "PROVENANCE_FIELDS", "PeerConfigError", "VENDOR_FIELD", "VENDORS",
-    "agent_row", "box_id", "build_frame", "far_liveness_fresh", "holds_receiver", "inbound_box", "intended_receiver",
+    "address_matches", "agent_row", "box_id", "build_frame", "far_liveness_fresh", "holds_receiver", "inbound_box", "intended_receiver",
     "is_ip_literal", "label", "listed_name", "load_peers", "local_box", "minted_name", "mirror_addresses", "origin_unverified", "owned_codex_address",
     "parse_inbound", "projected_addresses", "read_codex_address", "read_minted_memo", "record_minted", "role_of", "router_state_dir",
-    "safe_alias", "self_row", "split_by_box", "stamp", "wrapper_re",
+    "safe_alias", "self_row", "spell_address", "split_by_box", "stamp", "wrapper_re",
 ]

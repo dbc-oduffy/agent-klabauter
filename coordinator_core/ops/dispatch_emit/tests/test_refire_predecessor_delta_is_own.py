@@ -15,6 +15,7 @@ import yaml
 
 from coordinator_core.ops.dispatch_emit import ask_stage
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.ops.dispatch_emit import own_delta_index as odi
 from coordinator_core.ops.dispatch_emit import peer_hunk_gate, review_edits, run_write_prints
 from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import _git, seed_repo
@@ -122,7 +123,9 @@ def _mirror(root: Path, probe: list, overrides_for=WRITES) -> "object":
 
 @pytest.fixture
 def no_peer(monkeypatch):
-    monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {})
+    monkeypatch.setattr(odi, "live_named", lambda *_a, **_k: {})
+    monkeypatch.setattr(odi, "peers", lambda *_a, **_k: {})
+    monkeypatch.setattr(odi, "live_holders", lambda *_a, **_k: {})
     monkeypatch.setattr(cov, "_own_written", lambda *_a, **_k: [])
 
 
@@ -142,6 +145,8 @@ def test_a_path_a_live_peer_also_declares_reaches_the_mirror_at_head_plus_the_ch
     _put(chain, MOD, PEER_MOD)
     monkeypatch.setattr(peer_hunk_gate, "co_declared_peer_holds", lambda *a, **k: [])
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {MOD: "warp-peer-run"})
+    monkeypatch.setattr(odi, "live_named", lambda _r, _id, paths: {p: ["warp-peer-run"] for p in paths if p == MOD})
+    monkeypatch.setattr(odi, "live_holders", lambda *_a, **_k: {})
     monkeypatch.setattr(cov, "_own_written", lambda *_a, **_k: [])
     probe = (
         "t = open('pkg/mod.py', encoding='utf-8').read();"

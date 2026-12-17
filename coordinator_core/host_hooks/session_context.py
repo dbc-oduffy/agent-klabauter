@@ -2,12 +2,19 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 from pathlib import Path
 from types import ModuleType
 from typing import Mapping
 
 from coordinator_core.session.agent_role import classify, native_launch
 from coordinator_core.warp_fire import fire_step
+
+
+_ADAPTER_UNAVAILABLE_SENTENCE = re.compile(r"Report the unavailable route[^;.\n]*[;.]\s*")
+_UNVERIFIED_ROUTE_LINE = (
+    "example-retrieval-repo route readiness could not be checked in this launch's time budget (the route was not refused): "
+    "call the example-retrieval-repo tools directly and trust their result; do not substitute training recall.")
 
 
 def load_adapter(plugin_root=None) -> ModuleType:
@@ -127,6 +134,8 @@ def context(payload, env, *, plugin_root=None, observed=None, probe=None, family
             probe = probe_example_retrieval_repo
         route = probe()
     text = adapter.render_context(payload, role, route)
+    if isinstance(route, dict) and route.get("verdict") == "unverified":
+        text = _ADAPTER_UNAVAILABLE_SENTENCE.sub("", text).rstrip() + "\n\n" + _UNVERIFIED_ROUTE_LINE
     event = payload.get("hook_event_name")
     if event not in ("SessionStart", "SubagentStart"):
         return {}

@@ -103,7 +103,7 @@ def _incident_shape(root, *, withheld_delta=True, undelivered_row=None):
     halted = {"status": "halted", "halted": "refusal", "reason": "no folded stage manifest", "sizing_rel": REL}
     halted["run_artifacts"] = {"withheld": {rel: "held for the terminal commit" for rel in deltas}}
     (record / "halted.json").write_text(json.dumps(halted), encoding="utf-8")
-    manifest = {"rows": [{"id": "C1"}], "owed": [], "gated": [], "rulable_ids": list(_RULABLE)}
+    manifest = {"rows": [{"id": i} for i in _IDS], "owed": [], "gated": [], "rulable_ids": list(_RULABLE)}
     (record / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
     evicted = {_C1_UNCHANGED: {"blob": head_blob, "head": head_blob}}
     (record / EVICTED_FILE).write_text(json.dumps(evicted), encoding="utf-8")

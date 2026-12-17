@@ -31,6 +31,11 @@ class FakeClock:
 def clock(monkeypatch: pytest.MonkeyPatch) -> FakeClock:
     fake = FakeClock(1000.0)
     monkeypatch.setattr(land_deadline, "_now", fake)
+
+    def fake_sleep(secs: float) -> None:
+        fake.now += secs
+
+    monkeypatch.setattr(land_deadline, "_sleep", fake_sleep)
     return fake
 
 

@@ -344,6 +344,9 @@ def _answer_record(noop_command: str, payload: Dict[str, Any], context: str) -> 
 def check(
     payload: Dict[str, Any], host_is_windows: Optional[bool] = None
 ) -> Any:
+    host = payload.get("host")
+    if host and host != "claude":
+        return None
     tool_name = payload.get("tool_name") or ""
     dialect = dialect_from_tool_name(tool_name)
     if dialect is Dialect.POWERSHELL:

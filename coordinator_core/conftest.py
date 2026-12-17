@@ -562,7 +562,8 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
     # fixtures must supply their own values rather than inherit the Codex/agy/grok
     # session running pytest (which can otherwise claim test writes as live work).
     for name in ("CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID", "GROK_SESSION_ID",
-                 "MUSE_SESSION_ID", "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_MODEL", "COORDINATOR_AGENT_SESSION"):
+                 "MUSE_SESSION_ID", "COORDINATOR_AGENT_VENDOR", "COORDINATOR_AGENT_MODEL", "COORDINATOR_AGENT_SESSION",
+                 "ANTIGRAVITY_APP_DATA_DIR", "AGY_BRAIN_DIR"):
         monkeypatch.delenv(name, raising=False)
 
     if _REAL_SETTINGS_HOME:
@@ -626,7 +627,9 @@ def _quarantine_real_home(request: pytest.FixtureRequest, tmp_path_factory: pyte
         "[web]\n\tbrowser = noop\n"
         "[browser \"noop\"]\n\tcmd = echo not-opening-browser-for:\n"
         "[commit]\n\tgpgsign = false\n"
-        "[tag]\n\tgpgsign = false\n",
+        "[tag]\n\tgpgsign = false\n"
+        "[gc]\n\tauto = 0\n"
+        "[maintenance]\n\tauto = false\n",
         encoding="utf-8",
     )
 
@@ -2003,7 +2006,16 @@ def _worker_home_plugin_root_unresolvable(request: pytest.FixtureRequest, monkey
 _LITERAL_TEXT_MODULES = frozenset({
     "test_ask_compose.py", "test_ask_compose_end_to_end.py", "test_ask_compose_prompt_fragments.py", "test_ask_compose_anchor_premises.py",
     "test_ask_compose_bound_sizing_path.py", "test_ledger_clause_narrowing_keeps_tree.py",
-    "test_ask_compose_xs_fast_path.py", "test_ask_compose_run_end_validation.py", "test_ask_compose_gate_in_process.py", "test_ask_gate.py",
+    "test_ask_compose_empty_diff_incomplete_prep_closes_spawns.py", "test_ask_compose_already_at_head_no_sha_closes.py",
+    "test_ask_compose_already_at_head_no_sha_closes_spawns.py", "test_ask_compose_already_delivered_closes_landed.py",
+    "test_ask_compose_already_delivered_closes_landed_spawns.py", "test_ask_compose_cross_repo_footprint_route.py",
+    "test_ask_compose_run_end_validation.py", "test_ask_compose_gate_in_process.py", "test_ask_gate.py",
+    "test_ask_compose_xs_fast_path.py", "test_ask_compose_ledger_recovery_loop.py", "test_ask_compose_m_spine_direct.py",
+    "test_ask_compose_pin_drift_halt.py", "test_ask_compose_scout_transcript_unreadable.py",
+    "test_ask_compose_sizing_assemble_failed_detail.py", "test_ask_compose_engine_assemble.py",
+    "test_ask_bundle_split_e2e.py", "test_reply_sidecar.py",
+    "test_refire_replans_register_and_token.py", "test_revise_row_replans_in_run_any_arm.py",
+    "test_ask_compose_size_then_plan.py", "test_ask_compose_research_belts.py",
 })
 
 
@@ -2245,7 +2257,9 @@ def managed_temp_session_finish(session: pytest.Session, exitstatus) -> None:
     """Restore ``tempfile.tempdir``; any entry left in the session dir fails a passing session.
 
     Empty dirs under ``coordinator/`` are the helper's own skeleton (a managed dir created while
-    the session dir was the Temp root), pruned before the listing.
+    the session dir was the Temp root), pruned before the listing. A ``coordinator/*/clean-mirror`` holder is the
+    overlay verify's persistent cache, and its ``overlay-run.identity.jsonl`` its log: neither is a leak, both are
+    removed before the listing.
     """
     _reap_default_basetemp(session, exitstatus)
     state = getattr(session.config, _SESSION_TEMP_ATTR, None)
@@ -2256,6 +2270,10 @@ def managed_temp_session_finish(session: pytest.Session, exitstatus) -> None:
     setattr(session.config, _SESSION_TEMP_SEEN_ATTR, None)
     path, saved = state
     tempfile.tempdir = saved
+    for mirror in (path / "coordinator").glob("*/clean-mirror"):
+        shutil.rmtree(mirror, ignore_errors=True)
+    for log in (path / "coordinator").glob("*/overlay-run.identity.jsonl"):
+        log.unlink(missing_ok=True)
     for dirpath, _dirs, _files in os.walk(path / "coordinator", topdown=False):
         try:
             os.rmdir(dirpath)

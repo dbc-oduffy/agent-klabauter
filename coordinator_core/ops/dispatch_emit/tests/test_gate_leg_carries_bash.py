@@ -173,7 +173,7 @@ def test_the_chain_emit_runs_in_process_on_an_m_plus_or_roadmap_arm_with_a_null_
     from coordinator_core.ops.dispatch_emit import op
 
     calls: list = []
-    monkeypatch.setattr(op, "_dispatch_emit", lambda p, r=None: calls.append(p) or {"path": "x.mjs", "run_id": "c1", "extra": 1})
+    monkeypatch.setattr(op, "_dispatch_emit", lambda p, r=None, **_kw: calls.append(p) or {"path": "x.mjs", "run_id": "c1", "extra": 1})
     chain = {"chain_emit": True, "target_root": "/r", "run_id": "r1", "session_id": "s1", "stop_after": "plan"}
     for arm in ("m_plus", "roadmap"):
         out = _closing(repo, chain, {"arm": arm, "halt": None})
@@ -186,10 +186,10 @@ def test_the_chain_emit_runs_in_process_on_an_m_plus_or_roadmap_arm_with_a_null_
         assert "chain_emit" not in _closing(repo, chain, refused)
     assert "chain_emit" not in _closing(repo, {}, {"arm": "m_plus", "halt": None})
     assert not calls
-    monkeypatch.setattr(op, "_dispatch_emit", lambda p, r=None: {"error": "bad"})
+    monkeypatch.setattr(op, "_dispatch_emit", lambda p, r=None, **_kw: {"error": "bad"})
     assert _closing(repo, chain, {"arm": "m_plus", "halt": None})["chain_emit"] == {"error": "bad"}
 
-    def boom(p, r=None):
+    def boom(p, r=None, **_kw):
         raise RuntimeError("down")
 
     monkeypatch.setattr(op, "_dispatch_emit", boom)

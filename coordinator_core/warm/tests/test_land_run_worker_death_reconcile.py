@@ -301,6 +301,8 @@ def test_an_overdue_worker_kill_leaves_an_in_flight_mutating_neighbour_its_real_
     ctx._stall_dir = tmp_path / "stall"
     monkeypatch.setattr(server, "_pool_dispatch_worker", _stuck_or_gated)
     monkeypatch.setattr(server, "_POOL_RESULT_DEADLINE_SECS", 3.0)
+    # Pin the kill rung: a free peer worker would otherwise park the overdue worker instead.
+    monkeypatch.setattr(server._ServerContext, "_park_overdue_worker", lambda *a, **k: False)
     try:
         neighbour = pool.submit(
             _stuck_or_gated,

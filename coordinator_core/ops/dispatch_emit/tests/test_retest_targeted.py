@@ -1744,7 +1744,7 @@ def _infra_record(repo, tmp_path: Path, run) -> dict:
 
 @pytest.mark.parametrize("code", [4, 120])
 def test_infra_exit_without_junit_is_typed_test_infra_failure_with_argv_and_cwd(repo, tmp_path: Path, code: int) -> None:
-    record = _infra_record(repo, tmp_path, _exit_with(code, "ERROR: file or directory not found: caae30\n"))
+    record = _infra_record(repo, tmp_path, _exit_with(code, "ERROR: usage: pytest [options]\n" if code == 4 else "ERROR: file or directory not found: caae30\n"))
     assert record["status"] == "error" and record["zero_run_cause"] == "test_infra_failure"
     session = record["infra_session"]
     assert session["rc"] == code and session["cwd"] == str(repo) and session["argv"].endswith("test_a.py")

@@ -18,13 +18,18 @@ thread, not a job queue. `PUSH_CADENCE_INTERVAL_SECS` (600) is strictly
 under `warm.idle.DEFAULT_IDLE_MINUTES` (15 * 60 = 900s) so the cadence
 always gets at least one shot before the server would otherwise demote.
 
-SYNCHRONOUS, ON PURPOSE (DR-329, docs/decisions/DR-329-push-runs-on-a-
-cadence-not-on-every-commit.md). No detached child, no child interpreter:
-a detach costs +130ms CPU and +7 procs fleet-wide to save ~64ms of one
-session's wall, a net loss under DR-344 (process time, never wall clock) at
-the 50-70-session load norm. The sweep runs inline on the watchdog thread;
-its per-repo pushes run on worker threads that `sweep_repos` itself starts
-and joins before it returns, so nothing outlives the call.
+THE PUSH RUNS DETACHED (DR-329, docs/decisions/DR-329-push-runs-on-a-
+cadence-not-on-every-commit.md). The sweep runs inline on the watchdog
+thread but only reads and launches: `_sweep_one` reads the repo's job file
+(`push_background.read_push_job`) and starts at most one detached
+`push_background` child per repo, whose attempts run for at least
+`CADENCE_PUSH_ATTEMPT_BUDGET_SECS` with retry and backoff. A job record maps
+to a result: pushed and failed are consumed once, queued (a timeout, last
+stderr logged as `sweep-queued`) relaunches next sweep, and a live job is
+`in_flight`. Only a definitive reject ("failed") feeds the PUSH FAILING
+streak; queued and in_flight never do. A record bound to another HEAD sha is
+stale and read as absent. The per-repo sweep lock guards the read-and-launch
+step only.
 
 THE REPO SET is derived from what THIS server has actually served -- never
 a disk scan, never a hardcoded path. `warm.server._ServerContext` records
@@ -133,7 +138,11 @@ from coordinator_core.git.git_objects import cas_ref
 from coordinator_core.git.git_objects import read_ref_loose_or_packed as _ref_sha
 from coordinator_core.hooks.auto_push import branch_gate, log_failure
 from coordinator_core.ops.ceremony.git_native import push_refspec
-from coordinator_core.ops.ceremony.push import CADENCE_PUSH_RETRY_BUDGET_SECS, config_text_blocks_push
+from coordinator_core.ops.ceremony.push import (
+    CADENCE_PUSH_RETRY_BUDGET_SECS,
+    PUSH_JOB_LAUNCH_GRACE_SECS,
+    config_text_blocks_push,
+)
 from coordinator_core.ops.ceremony.push_ceiling import (
     PUSH_CEILING_MAX_SECS,
     resolve_push_ceiling,
@@ -147,6 +156,17 @@ from coordinator_core.ops.push_outstanding import (
 from coordinator_core.push_hold import read_compile_hold, read_hold
 from coordinator_core.session.day_branch_cut_lock import record_is_stale
 from coordinator_core.warm import engine_converge, telemetry
+from coordinator_core.warm.push_background import (
+    JOB_FILE,
+    LAUNCH_FAILED,
+    STATE_FAILED,
+    STATE_LAUNCHING,
+    STATE_PUSHED,
+    STATE_RUNNING,
+    job_pid_alive,
+    launch_push_job,
+    read_push_job,
+)
 from coordinator_core.warm.push_sweep_order import (
     is_ahead,
     no_upstream_and_no_new_commits,
@@ -421,7 +441,7 @@ def _release_sweep_lock(repo_root: Union[str, Path], *, pid: Optional[int] = Non
 # ---------------------------------------------------------------------------
 
 
-def _feed_failure_detector(repo_root: Union[str, Path], outcome) -> None:
+def _feed_failure_detector(repo_root: Union[str, Path], outcome, *, err_class: Optional[str] = None) -> None:
     branch = head_branch(Path(repo_root)) or "<unknown>"
     # `is_unconfirmed` and `err_class` are the SAME decision, so they are
     # taken together here rather than re-derived downstream from the
@@ -434,7 +454,7 @@ def _feed_failure_detector(repo_root: Union[str, Path], outcome) -> None:
         is_unconfirmed = False
     else:
         first_err = "; ".join(outcome.unconfirmed)
-        err_class = "sweep-unconfirmed"
+        err_class = err_class or "sweep-unconfirmed"
         is_unconfirmed = True
     # `outcome.attempts`, never a literal: this feed passed `1` for three
     # months, and `log_failure` writes that number into `.git/push-failures.log`
@@ -554,7 +574,8 @@ def _declined_as_held_clone(root: Path) -> bool:
 # No `drain_pending_push` call in this module; see its docstring's DOES NOT
 # DRAIN section for why.
 def _sweep_one(repo_root: Union[str, Path], scope_gate: bool = False) -> str:
-    """Returns "pushed", "skipped" or "failed" for the sweep telemetry row.
+    """Returns "pushed", "skipped", "failed", "queued" or "in_flight" for the sweep telemetry row
+    (the last two are non-failures the telemetry folds into skipped).
 
     `scope_gate` (the due arm only) skips anything but an owned work/* branch
     on an owned remote; the 600s full sweep keeps its wider scope.
@@ -592,27 +613,65 @@ def _sweep_one(repo_root: Union[str, Path], scope_gate: bool = False) -> str:
     if not _acquire_sweep_lock(root):
         return "skipped"
     try:
-        def _push():
-            return push_outstanding(
-                root,
-                budget_secs=resolve_push_ceiling(
-                    root, default_secs=CADENCE_PUSH_RETRY_BUDGET_SECS
-                ),
-                use_streamed_push=True,
-            )
-
         try:
-            outcome = _push()
-            if outcome.failed and _reap_named_ref_lock(root, outcome.failed):
-                outcome = _push()
+            return _read_and_launch(root, sha)
         except Exception:  # noqa: BLE001 -- a sweep push must never raise
             return "failed"
-        if outcome.failed or outcome.unconfirmed:
-            _feed_failure_detector(root, outcome)
-            return "failed"
-        return "pushed" if "push" in outcome.acted else "skipped"
     finally:
         _release_sweep_lock(root)
+
+
+class _JobOutcome:
+    """A job record's last attempt shaped like a push outcome, for `_feed_failure_detector`."""
+
+    def __init__(self, job: dict, *, failed: bool) -> None:
+        text = str(job.get("last_stderr") or "") or "push job reported no stderr"
+        self.failed = [text] if failed else []
+        self.unconfirmed = [] if failed else [text]
+        self.acted: list = []
+        self.attempts = job.get("attempt")
+
+
+def _consume_job(root: Path, job: dict) -> None:
+    """Delete the job file only while it still holds the record that was read; never raises."""
+    try:
+        current = read_push_job(root)
+        if current is not None and current.get("updated_at") == job.get("updated_at"):
+            (resolve_git_common_dir(root) / JOB_FILE).unlink()
+    except OSError:
+        pass
+
+
+def _read_and_launch(root: Path, sha: Optional[str]) -> str:
+    """Map the repo's push-job record to a sweep result, launching the detached job when none is live.
+
+    A record whose sha differs from `sha` is stale and read as absent. pushed/failed records are
+    consumed once; queued (and running with a dead pid) logs its last stderr as `sweep-queued`,
+    relaunches, and never counts toward the failure streak."""
+    job = read_push_job(root)
+    if job is not None and job.get("sha") != sha:
+        job = None
+    state = job.get("state") if job else None
+    if job is not None and state == STATE_PUSHED:
+        _consume_job(root, job)
+        return "pushed"
+    if job is not None and state == STATE_FAILED:
+        _consume_job(root, job)
+        _feed_failure_detector(root, _JobOutcome(job, failed=True))
+        return "failed"
+    if job is not None and state == STATE_RUNNING and job_pid_alive(job):
+        return "in_flight"
+    if job is not None and state == STATE_LAUNCHING:
+        launched = job.get("launched_at") or 0
+        if time.time() - float(launched) < PUSH_JOB_LAUNCH_GRACE_SECS:
+            return "in_flight"
+    if job is not None:
+        # queued, running with a dead pid, or a launching record past its grace: all retry next.
+        _feed_failure_detector(root, _JobOutcome(job, failed=False), err_class="sweep-queued")
+        launched_state = launch_push_job(root)
+        return "failed" if launched_state == LAUNCH_FAILED else "queued"
+    launched_state = launch_push_job(root)
+    return "failed" if launched_state == LAUNCH_FAILED else "in_flight"
 
 
 def note_commit(repo_root: Union[str, Path]) -> None:
@@ -842,7 +901,9 @@ def _alert_persistent_failure(root: Path, streak: int) -> None:
 def _note_sweep_result(root: Path, result: Optional[str]) -> None:
     alert_streak = 0
     with _cadence_lock:
-        if result == "failed":
+        if result in ("queued", "in_flight"):
+            _due_repos.add(root)
+        elif result == "failed":
             entry = _backoff.setdefault(root, [0, 0])
             entry[0] += 1
             entry[1] = min(2 ** (entry[0] - 1), BACKOFF_MAX_SKIP_SWEEPS)

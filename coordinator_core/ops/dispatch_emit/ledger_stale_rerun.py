@@ -88,6 +88,26 @@ def _unmeasured_cause(result: Mapping) -> Optional[str]:
     return None
 
 
+def _excuse_red_at_base(result: Mapping) -> dict:
+    """`result` with its failing nodes that were measured red at base dropped, passing when none remain.
+
+    A node counts only when measured red at base and not run-caused or unverified at base; a revision
+    mismatch, over-budget or zero-run result is returned unchanged."""
+    out = dict(result)
+    failing = [str(n) for n in result.get("failing") or ()]
+    if not failing or result.get("incomplete_evidence") or result.get("over_budget"):
+        return out
+    red_at_base = {str(n) for n in result.get("pre_existing") or ()}
+    red_at_base -= {str(n) for n in result.get("run_caused") or ()}
+    red_at_base -= {str(n) for n in result.get("unverified_at_base") or ()}
+    own = [n for n in failing if n not in red_at_base]
+    ran = result.get("tests_run")
+    if own or not isinstance(ran, int) or isinstance(ran, bool) or ran <= 0:
+        return out
+    out.update(status_after="pass", failing=[], failing_detail=[], excused_red_at_base=failing)
+    return out
+
+
 def _foreign_dependency(result: Mapping) -> Optional[dict]:
     """`{"peer_path": ...}` when `result` is a zero-run caused only by a peer's dirty file, else None."""
     from coordinator_core.ops.dispatch_emit.landing_targeted_tests import ZERO_RUN_FOREIGN_DEPENDENCY
@@ -109,7 +129,7 @@ def _test_writes(py: Sequence[str]) -> list[str]:
 
 
 def _collected_nothing(result: Mapping) -> bool:
-    """True when `result` is a clean leg that ran no test and failed none (the touched-mirror leg deselects tiers)."""
+    """True when `result` is a clean leg that ran no test and failed none (the touched leg deselects tiers)."""
     ran = result.get("tests_run")
     return (
         not result.get("over_budget") and not result.get("failing")
@@ -133,8 +153,7 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     """Run the tests scoped to `writes` and, when green, stamp a `test-leg.json` for `run_id`.
 
     Returns `{"green": bool, "failing": [node ids], "detail": str}`. Contract: only `.py` writes are tested
-    (the touched tests and the direct importers of each touched module, in the shared-clone mirror with the
-    run's own blobs overlaid). An empty touched leg falls back to named test files within the remaining
+    (the touched tests and the direct importers of each touched module, run in the working tree). An empty touched leg falls back to named test files within the remaining
     budget. A row with no python write has nothing to run and is not green. The leg record
     lands at `measured_rev_record_path(root, run_id).parent`; `run_dir` names the run's working directory
     and is read only for the report. Never raises: any failure to measure is a not-green result.
@@ -166,7 +185,7 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
         if tests and _collected_nothing(result):
             remaining = RERUN_BUDGET_S - (time.monotonic() - began)
             if remaining > 0:
-                # The public runner retries a zero-test mirror verdict in the shared checkout.
+                # The public runner retries a zero-test verdict over the named test files.
                 result = test_leg_run._run_once(
                     tests, base_sha=None, head_sha=None, base_export_out=None, budget_s=remaining,
                     cwd=str(root), run_id=run_id, declared_run=run_id,
@@ -175,6 +194,7 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
                     return _refusal(f"the named rerun could not use the run-owned mirror: {result['own_tree_skipped']}")
     except Exception as exc:  # noqa: BLE001 -- an unmeasurable rerun is a refusal, never a crash
         return _refusal(f"the rerun could not run: {type(exc).__name__}: {exc}"[:300])
+    result = _excuse_red_at_base(result)
     failing = [str(i) for i in result.get("failing") or []]
     counts = {"tests_run": result.get("tests_run"), "tests_failed": len(failing)}
     foreign = _foreign_dependency(result)

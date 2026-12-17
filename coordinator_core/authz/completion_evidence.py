@@ -31,12 +31,18 @@ class EvidenceClass(enum.Enum):
     FIRE_AND_FORGET -- the effect lands off-box or after the handler returns.
                       The result is telemetry: it may report an unobserved
                       outcome, never an instruction to reconcile or re-run.
+    JOURNALED_LATE_OUTCOME -- the handler keeps running past the op budget and the
+                      engine journals its outcome under the request key; the
+                      indeterminate reply names the key and the
+                      `warm.request_status` poll that reads it. Never re-run
+                      before the poll answers.
     UNDECLARED    -- fail-closed. No declaration exists for this op (or the
                       lookup itself failed). The stamp asserts nothing beyond
                       the box; do not re-run.
     """
 
     FIRE_AND_FORGET = "fire_and_forget"
+    JOURNALED_LATE_OUTCOME = "journaled_late_outcome"
     UNDECLARED = "undeclared"
 
 
@@ -61,6 +67,10 @@ OP_COMPLETION_EVIDENCE: "types.MappingProxyType[str, EvidenceClass]" = types.Map
         # validate returns once the detached runner is spawned; the sweep
         # outcome lands later in result.json, so the op cannot observe it.
         "app_session.validate": EvidenceClass.FIRE_AND_FORGET,
+        # Both handlers outlive the op budget; warm/server._journal_landed journals
+        # the outcome that warm.request_status reads back.
+        "dispatch.land_run": EvidenceClass.JOURNALED_LATE_OUTCOME,
+        "research.close": EvidenceClass.JOURNALED_LATE_OUTCOME,
     }
 )
 

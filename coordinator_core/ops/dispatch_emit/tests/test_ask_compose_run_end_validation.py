@@ -16,9 +16,11 @@ from coordinator_core.ops.dispatch_emit.ask_gate import _handler
 from coordinator_core.ops.dispatch_emit.run_end_validation import (
     EM_DUTY,
     KEYS,
+    ITEM_CAP,
     NOT_HELD,
     NOTHING_RAN,
     NOTHING_UNCHECKED,
+    landed_line,
 )
 from coordinator_core.ops.dispatch_emit.tests._node_support import payload_file
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW, write_run_scripts
@@ -78,6 +80,14 @@ def _run_composed(root, verify, commit, monkeypatch) -> dict:
     return json.loads(proc.stdout.strip().splitlines()[-1])["result"]
 
 
+_LANDED_FORMS = ("commit landed ", "landed ")
+
+
+def _landed_items(block: dict, sha_prefix: str = "") -> list[str]:
+    """The ran items naming a landed commit, in either the clipped-sha form or the landed-line form."""
+    return [i for i in block["ran"] if any(i.startswith(form + sha_prefix) for form in _LANDED_FORMS)]
+
+
 def _assert_block(block: dict) -> None:
     assert list(block) == list(KEYS)
     assert block["em_duty"] == EM_DUTY
@@ -92,7 +102,7 @@ def test_a_landed_run_returns_validation_with_the_stated_task_and_what_ran(repo,
     _assert_block(block)
     assert block["stated_task"] == "exercise the gate"
     assert block["exit_criterion"] == "done"
-    assert "commit landed abc1234" in block["ran"]
+    assert len(_landed_items(block, "abc1234")) == 1
     assert "ledger: 2 of 2 rows met" in block["ran"]
     assert not any(item.startswith("halted") for item in block["not_checked"])
     assert result["halted_by"] is None and result["commit"]["committed"] is True
@@ -106,7 +116,7 @@ def test_a_halted_run_names_the_halt_and_claims_no_commit(repo, m_plus_known_arm
     assert result["halted_by"]["halted"] == "ledger-check"
     assert block["not_checked"][0].startswith("halted: ledger-check")
     assert "ledger T2: not_met" in block["not_checked"]
-    assert not any(item.startswith("commit landed") for item in block["ran"])
+    assert _landed_items(block) == []
     assert block["stated_task"] == "exercise the gate"
 
 
@@ -147,7 +157,7 @@ def test_a_partially_landed_run_lists_what_landed_and_what_did_not(monkeypatch) 
         "_manifest = { gated: [{ id: 'G1' }], owed: [{ id: 'O1' }] }; "
         "_testResult = { status: 'degraded', summary: 'no terminal test run' };",
     )
-    assert "commit landed abcdef0123" in block["ran"]
+    assert len(_landed_items(block, "abcdef0123")) == 1
     assert "incomplete: C2" in block["not_checked"]
     assert "withheld: G1" in block["not_checked"]
     assert "owed: O1" in block["not_checked"]
@@ -194,3 +204,39 @@ def test_a_throwing_input_still_returns_a_block_that_names_it(monkeypatch) -> No
     assert list(block) == list(KEYS)
     assert block["ran"] == [NOTHING_RAN]
     assert block["not_checked"] == ["validation evidence unreadable: boom"]
+
+
+_FULL_SHA = "0123456789abcdef0123456789abcdef01234567"
+_TARGETS = ["tests/test_a.py", "tests/test_b.py::test_x"]
+
+
+def test_a_committed_run_carries_one_landed_line_with_the_full_sha_and_the_test_targets(monkeypatch) -> None:
+    block = _validation(
+        monkeypatch,
+        f"_commit = {{ committed: true, sha: {json.dumps(_FULL_SHA)}, "
+        f"landed: {json.dumps(landed_line(_FULL_SHA, _TARGETS, 'pass', 7))} }}; "
+        "_testResult = { status: 'pass', tests_run: 7, tests_failed: 0 };",
+    )
+    assert _landed_items(block) == [landed_line(_FULL_SHA, _TARGETS, "pass", 7)]
+    assert not any(i.startswith("commit landed") for i in block["ran"])
+
+
+def test_a_committed_run_whose_reply_names_no_landed_string_reads_the_full_sha(monkeypatch) -> None:
+    block = _validation(monkeypatch, f"_commit = {{ committed: true, sha: {json.dumps(_FULL_SHA)} }};")
+    assert _landed_items(block) == [f"landed {_FULL_SHA}"]
+
+
+def test_a_landed_string_at_the_landed_cap_is_not_clipped_to_the_item_cap(monkeypatch) -> None:
+    long_targets = [f"coordinator_core/ops/dispatch_emit/tests/test_case_{n}.py" for n in range(30)]
+    line = landed_line(_FULL_SHA, long_targets, "pass", 90)
+    assert len(line) > ITEM_CAP
+    block = _validation(
+        monkeypatch, f"_commit = {{ committed: true, sha: {json.dumps(_FULL_SHA)}, landed: {json.dumps(line)} }};"
+    )
+    assert _landed_items(block) == [line]
+
+
+def test_the_composed_list_clip_hardcodes_the_landed_prefix_and_cap_the_python_side_names() -> None:
+    from coordinator_core.ops.dispatch_emit import run_end_validation as rev
+
+    assert f"startsWith('{rev.LANDED_PREFIX}') ? {rev.LANDED_LINE_CAP} :" in ask_compose._RUN_END_VALIDATION_JS

@@ -2692,13 +2692,10 @@ def _remote_target_in_scratch(seg: str) -> bool:
     return bool(operand) and _operand_is_in_repo_scratch(operand.replace("\\", "/"))
 
 
-#: SCRATCH-CLONE MERGE ROUTE. With the worktree ban and peers' files staged in the main tree,
-#: a clone under `<repo>/scratch/` is a subagent's only place to merge a branch. While a
-#: `check()` call runs, this holds `(cwd, main_root, in_scratch_clone)` for the payload's cwd
-#: (None when the command re-points git with `cd`/`-C`/`--git-dir`/`--work-tree`, or names
-#: neither verb). `git clone` is allowed only into `<main_root>/scratch/`, and a
-#: non-ff `git merge` only when the cwd's own repo IS such a clone. The main checkout never
-#: gains any of them.
+#: MERGE CONTEXT. While a `check()` call runs, this holds `(cwd, main_root, in_separate_repo)` for
+#: the payload's cwd (None when the command re-points git with `cd`/`-C`/`--git-dir`/`--work-tree`,
+#: or names neither verb). A non-ff `git merge` is admitted only in a repo other than the session's
+#: own; a repo under `<main_root>/scratch/` never counts, and a clone of a local repo is denied.
 _SCRATCH_CTX: "contextvars.ContextVar[Optional[tuple]]" = contextvars.ContextVar(
     "_subagent_scratch_clone_ctx", default=None
 )
@@ -2794,6 +2791,8 @@ def _separate_repo_root(dest: Path, here: Path) -> Optional[Path]:
     root = _repo_root_of(dest)
     if root is None or root == session_root or (session_root is not None and root in session_root.parents):
         return None
+    if any(a.name == "scratch" and (a.parent / ".git").exists() for a in root.parents):
+        return None
     return session_root or root
 
 
@@ -2839,9 +2838,6 @@ def _scratch_ctx_for(cmd: str, cwd: Optional[str]) -> Optional[tuple]:
         here = _same_repo_repoint(cmd, here, root)
         if here is None:
             return None
-    for ancestor in root.parents:
-        if ancestor.name == "scratch" and (ancestor.parent / ".git").exists():
-            return (here, ancestor.parent, True)
     return (here, root, False)
 
 
@@ -2953,6 +2949,38 @@ def _clone_operands(remaining: List[str]) -> Optional[Tuple[str, bool]]:
 
 
 _DRIVE_ABS_RE = re.compile(r"^[A-Za-z]:[/\\]")
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+_SCP_SOURCE_RE = re.compile(r"^(?:[^/\\\s@]+@)?[^/\\\s:@]{2,}:")
+_GIT_CLONE_LOCAL_DENY_KIND = "git clone (of a local repository)"
+
+
+def _clone_source_is_local(remaining: List[str]) -> bool:
+    """True when a clone argv copies a repository on this machine: `--local`/`--shared`, a `file://`
+    url, or a source that is a filesystem path. A network url or scp-style source is False."""
+    toks = _strip_redirections(_with_backslashes_restored(remaining))
+    positionals: List[str] = []
+    skip = False
+    for tok in toks:
+        if skip:
+            skip = False
+            continue
+        if tok in ("--local", "--shared", "-l", "-s"):
+            return True
+        if tok in _CLONE_OPTS_WITH_ARG:
+            skip = True
+            continue
+        if not tok.startswith("-"):
+            positionals.append(tok)
+    if not positionals:
+        return False
+    source = positionals[0]
+    if source.lower().startswith("file://"):
+        return True
+    if _URL_SCHEME_RE.match(source):
+        return False
+    if _DRIVE_ABS_RE.match(source):
+        return True
+    return not _SCP_SOURCE_RE.match(source)
 
 
 def _checkout_index_into_scratch(remaining: List[str]) -> bool:
@@ -3596,6 +3624,8 @@ def _evaluate_git_segment_anchored(
         operands = _clone_operands(list(remaining or ()))
         if operands is not None and operands[1]:
             return "git clone (--template/--separate-git-dir/-u/--upload-pack/-c are refused)"
+        if _clone_source_is_local(list(remaining or ())):
+            return _GIT_CLONE_LOCAL_DENY_KIND
         return None
     if subcmd == "init":
         # Creates or re-initialises a repo and never rewrites history or objects: recoverable, so
@@ -4819,6 +4849,18 @@ def _build_reason(
             f"  Denied:   {deny_kind}\n"
             f"  Command:  {cmd_safe}\n\n"
             "Have the engine stage it, then resolve conflicts in the worktree:\n"
+            f"    {_MERGE_STAGE_TEMPLATE}"
+        )
+    if deny_kind == _GIT_CLONE_LOCAL_DENY_KIND:
+        return (
+            "BLOCKED: a subagent may not clone a local repository (a scratch clone).\n\n"
+            f"  Subagent: {agent_id} ({effective_type})\n"
+            f"  Denied:   {deny_kind}\n"
+            f"  Command:  {cmd_safe}\n\n"
+            "Work in the current directory on the current branch: run the tests there,\n"
+            "read one file's baseline with `git show <ref>:<path>`, and preview a merge\n"
+            "with `git merge-tree --write-tree`. A merge into the shared tree goes\n"
+            "through the engine stage op:\n"
             f"    {_MERGE_STAGE_TEMPLATE}"
         )
     if deny_kind == _MERGE_FILE_DENY_KIND:

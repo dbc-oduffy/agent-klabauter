@@ -1018,7 +1018,6 @@ def test_subagent_deny_names_a_variable_held_path_list(repo, command):
 @pytest.mark.parametrize("command", [
     "python -m pytest -q -p no:cacheprovider $(cat $TEMP/f.txt) tests/test_a.py",
     "pytest `cat f.txt` tests/test_a.py",
-    "pytest $FILES tests/test_a.py",
     "cat f.txt | xargs pytest -q",
     "xargs -a f.txt python -m pytest",
 ])

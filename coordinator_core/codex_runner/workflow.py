@@ -66,7 +66,7 @@ from coordinator_core.ops.workflow_fire.headless_agents import (AgentPolicyDenie
                                                                _persona_source, _routed_agent_type, _claude_envelope,
                                                                _CLAUDE_STREAM)
 from coordinator_core.ops.workflow_fire.worker_preamble import with_worker_preamble
-from coordinator_core._settings_home import settings_home, settings_home_basename
+from coordinator_core._settings_home import settings_home, settings_home_basename, settings_home_child_env
 from coordinator_core.locked_write import LockTimeout, held_lock
 
 DEFAULT_AGENT_PEAK_GIB = 1.0
@@ -212,6 +212,10 @@ def _environment() -> dict[str, str]:
                 *USER_PROFILE_ENV, *CREDENTIAL_CONTEXT_ENV, *CREDENTIAL_CONTEXT_ENV_WINDOWS):
         if source.get(key):
             env[key] = source[key]
+    raw_home = source.get("COORDINATOR_SETTINGS_HOME") or env.get("COORDINATOR_SETTINGS_HOME")
+    if raw_home:
+        env["COORDINATOR_SETTINGS_HOME"] = settings_home_child_env(
+            {"COORDINATOR_SETTINGS_HOME": raw_home})["COORDINATOR_SETTINGS_HOME"]
     return env
 
 
@@ -1132,6 +1136,40 @@ def _agy_transcript_usage(
     return usages, observations, last_model, last_effort
 
 
+def _vibe_export_usage(
+    export: Path, fallback_model: str, fallback_effort: str, service_tier: str | None,
+) -> tuple[list[dict], list[dict], str | None]:
+    """Usage of one vibe stage from its `--output-dir` export.json; counter keys mirror vibe-status-companion `model_usages`.
+
+    input_tokens is the total prompt (cached_input_tokens is its read subset); a counter the export omits is
+    never invented, so an export without input/output tokens maps nothing. The export's outcome and error are
+    not consulted: a failed run's zero counters map as zero usage, not as unknown.
+    """
+    try:
+        doc = json.loads(export.read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return [], [], None
+    block = doc.get("usage") if isinstance(doc, dict) else None
+    if not isinstance(block, dict):
+        return [], [], None
+    config = doc.get("config")
+    active = config.get("active_model") if isinstance(config, dict) else None
+    model = active.strip() if isinstance(active, str) and active.strip() else None
+    usage = {
+        "input_tokens": block.get("input_tokens"),
+        "output_tokens": block.get("output_tokens"),
+        "cache_read_input_tokens": block.get("cached_input_tokens", 0),
+        "cache_creation_input_tokens": block.get("cache_write_tokens", 0),
+    }
+    if any(isinstance(v, bool) or not isinstance(v, int) or v < 0 for v in usage.values()):
+        return [], [], model
+    observation = {
+        "usage": usage, "model": model or fallback_model, "effort": fallback_effort,
+        "service_tier": service_tier, "native_turn_id": None, "native_total_usage": None,
+    }
+    return [usage], [observation], model
+
+
 def _event_provenance(path: Path, backend: str) -> dict:
     """Observe actual CLI output only; requested models and parent IDs are not evidence."""
     result: dict = {
@@ -1156,10 +1194,13 @@ def _event_provenance(path: Path, backend: str) -> dict:
             result["effort"] = _agy_model_effort(result["model"]) or "unknown"
     elif backend == "muse":
         result["model"] = _muse_event_model(lines) or "unknown"
-    return _observe_provenance(lines, backend, result)
+    vibe_export = path.with_name(_VIBE_EXPORT_DIR) / _VIBE_EXPORT_FILE if backend == "mistral" else None
+    return _observe_provenance(lines, backend, result, vibe_export=vibe_export)
 
 
-def _observe_provenance(lines: Iterable[str], backend: str, result: dict) -> dict:
+def _observe_provenance(
+    lines: Iterable[str], backend: str, result: dict, vibe_export: Path | None = None,
+) -> dict:
     usages = []
     for line in lines:
         try:
@@ -1238,6 +1279,15 @@ def _observe_provenance(lines: Iterable[str], backend: str, result: dict) -> dic
             result["model"] = t_model
         if result["effort"] == "unknown" and t_effort:
             result["effort"] = t_effort
+    if backend == "mistral" and vibe_export is not None and not usages:
+        v_usages, v_obs, v_model = _vibe_export_usage(
+            vibe_export, result["model"], result["effort"], result["service_tier"],
+        )
+        if v_usages:
+            usages.extend(v_usages)
+            result.setdefault("usage_observations", []).extend(v_obs)
+        if result["model"] == "unknown" and v_model:
+            result["model"] = v_model
     if usages:
         # Preserve the event shapes (including cache counters) and sum numeric
         # token counters across completed turns without inventing missing fields.
@@ -1456,6 +1506,8 @@ def _record_execution(parent, fire, request, phase, *, receipt=None) -> None:
 
 _FAMILY_BACKENDS = ("grok", "agy", "muse", "mistral")
 _AGY_LOG_NAME = "agy.log"
+_VIBE_EXPORT_DIR = "vibe-export"
+_VIBE_EXPORT_FILE = "export.json"
 _AGY_OK = frozenset({"success", "ok", "completed", "done"})
 _FENCE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
 
@@ -1583,6 +1635,7 @@ def _codex_reply_value(text: str) -> tuple[object, str]:
 _OP_RELAY_AGENT_TYPE = "coordinator:op-relay"
 _SIZING_SCOUT_AGENT_TYPE = "coordinator:sizing-scout"
 _COMMIT_AGENT_TYPE = "coordinator:git-commit-agent"
+_PLANNER_AGENT_TYPE = "coordinator:plan-author"
 # Children that run coordinator-invoke and nothing else get only these allow rules. The rule grammar is
 # grok's (Bash(<prefix>:*) is a prefix match; measured in the 2026-12-12-headless-allow-grammar synthesis
 # under docs/research/grok-permission-matching/); a rejected pattern surfaces as the named cancel error.
@@ -1911,6 +1964,7 @@ def _family_argv(backend: str, artifact_dir: Path, agent_type: str | None = None
         if backend == "mistral":
             argv = [*_resolve_family_cli("mistral"), "--prompt-file", str(artifact_dir / "prompt.txt"),
                     "--output", "streaming", "--auto-approve", "--trust",
+                    "--output-dir", str(artifact_dir / _VIBE_EXPORT_DIR),
                     *reduction("mistral", profile_for(agent_type)),
                     *depth_reduction("mistral", profile_for(agent_type), tier)]
             if model:
@@ -2496,12 +2550,17 @@ def run_agent(
             "The working directory is already the repo. Never run cd or pushd, even where the task text says to.\n\n"
         ) + full_prompt
     full_prompt = with_worker_preamble(backend, full_prompt)
+    from coordinator_core.ops.dispatch_emit import scout_gate
+
+    _scout_line = scout_gate.gate_line(agent_type, prompt, Path(artifact_dir).resolve())
+    if _scout_line:
+        full_prompt += "\n\n" + _scout_line
     if run_id:
         from coordinator_core.ops.dispatch_emit import engine_identity
 
-        full_prompt += "\n\n" + engine_identity.PROMPT_LINE.format(run_id=run_id)
-        on_spawn = engine_identity.spawn_recorder(
-            repo_root, run_id, str(options.get("label") or Path(artifact_dir).name), on_spawn)
+        stage_label = str(options.get("label") or Path(artifact_dir).name)
+        full_prompt += "\n\n" + engine_identity.PROMPT_LINE.format(run_id=run_id, stage_id=stage_label)
+        on_spawn = engine_identity.spawn_recorder(repo_root, run_id, stage_label, on_spawn)
     native_schema = _codex_schema(schema) if schema is not None else None
     if schema is not None and (backend in _FAMILY_BACKENDS or (backend == "codex" and native_schema is None)):
         full_prompt += (
@@ -2650,6 +2709,12 @@ def run_agent(
                 isolation_tail = isolation_tail[:2]
             else:
                 argv += isolation_tail
+        elif options.get("agentType") == _PLANNER_AGENT_TYPE and (
+                _gate_reask or read_only or "COORDINATOR_CODEX_WORKER_POLICY_FILE" in os.environ):
+            from coordinator_core.install.host_install_codex import expected_url
+            from coordinator_core.install.host_targets import MCP_SERVER_NAME
+
+            argv += ["-c", f"mcp_servers.{MCP_SERVER_NAME}.url=" + json.dumps(expected_url({**os.environ, **env}))]
         model = _codex_model(options)
         if model is not None:
             argv += ["--model", model]
@@ -2790,6 +2855,8 @@ def run_agent(
             envelope = _claude_envelope((artifact_dir / "stdout.jsonl").read_text(encoding="utf-8"))
             if envelope.get("is_error"):
                 raise AgentFailed(f"claude reported an error: {envelope.get('result', '')}")
+            if isinstance(envelope.get("result"), str):
+                text = envelope["result"]
             value = envelope.get("structured_output") if schema is not None else envelope.get("result")
             if schema is not None and value is None:
                 value = json.loads(envelope["result"])
@@ -3020,5 +3087,8 @@ def run_agent(
                 f"structured reply could not be repaired: {diagnostic}{next_action}"
             ) from exc
         jsonschema.validate(value, schema)
+    _zero = scout_gate.zero_research_reason(agent_type, text if text is not None else value)
+    if _zero:
+        raise AgentFailed(_zero)
     (artifact_dir / "result.json").write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
     return value

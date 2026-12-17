@@ -332,19 +332,6 @@ _LEGS = (
 )
 
 
-def _leg_pm_rulings(payload: dict) -> "Optional[str]":
-    """One count-plus-op line when accepted PM rulings bear on this repo; None (0 bytes) otherwise.
-
-    Runs from `_handler` outside `_LEGS` (that tuple is pinned) on start, clear and compact only.
-    """
-    if payload.get("source") not in _START_CLEAR_COMPACT:
-        return None
-    from coordinator_core.hooks.session_start_pm_rulings import pm_rulings_line
-
-    cwd = payload.get("cwd")
-    return pm_rulings_line(_repo_root_of(cwd if isinstance(cwd, str) else None))
-
-
 def _leg_peer_identity(payload):
     from coordinator_core.hooks.peer_identity import identity_text
 
@@ -430,12 +417,6 @@ async def _handler(params: dict, repo_root=None) -> dict:
         paused_text = None
     if paused_text:
         texts.append(paused_text)
-    try:
-        rulings_text = _leg_pm_rulings(payload)
-    except Exception:
-        rulings_text = None
-    if rulings_text:
-        texts.append(rulings_text)
     if not texts:
         return no_advisory()
     return context_only("SessionStart", "\n".join(texts))

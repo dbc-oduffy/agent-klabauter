@@ -118,6 +118,7 @@ LEG_BAR_MS = 200.0
 DEFAULT_SIBLINGS = 8
 WHOLE_OP = "dispatch.land_run"
 LEG_SCRIPT_READ = "land_run.script_read"
+LEG_SCRIPT_LOCATE = "land_run.script_locate"  # a `land_deadline.mark`: runs to the script_read check
 LEG_INTEGRITY = "land_run.integrity"
 LEG_COMMIT = "land_run.commit"
 LEG_DIRTY_SCAN = "land_run.dirty_scan"  # the mark that closes the script_read span
@@ -147,6 +148,7 @@ LEG_AXIS_PREFIX = "leg:"
 RESULT_MARK = "LEG-PROFILE-RESULT "
 WORKER_WAIT_SECS = 180.0
 CENSUS_FILES = ("land_run.py", "peer_hunk_gate.py", "co_declared_settle.py", "hunk_provenance.py", "landing_integrity.py")
+MARK_LEGS = (LEG_SCRIPT_LOCATE,)  # `land_deadline.mark` legs the census (checks only) cannot see, always listed
 EXCEPTED_LEGS = frozenset({"land_run._integrity.landing_test_gate"})  # the bulk retest: outside the 500ms bar
 _CHECK_RE = re.compile(r"land_deadline\.check\(\s*[\"']([a-z_.]+)[\"']\s*\)")
 
@@ -522,15 +524,20 @@ def census_legs() -> list:
 
 
 def leg_rows(prof: Profiler, end_ms: float, end_spawns: int, end_reads: int = 0) -> list:
-    """One `leg:<name>` row per census leg and per reached leg outside it; a census leg the op never
-    started is `not_reached` (0 ms, 0 spawns, 0 reads)."""
+    """One `leg:<name>` row per census leg, per `MARK_LEGS` leg and per reached leg outside them; a
+    census or mark leg the op never started is `not_reached` (0 ms, 0 spawns, 0 reads). The
+    `land_run.script_locate` row carries `bar_ms` (`BAR_MS`) and `over_bar`."""
     costs = prof.leg_costs(end_ms, end_spawns, end_reads)
     census = census_legs()
+    listed = census + [leg for leg in MARK_LEGS if leg not in census]
     rows = []
-    for leg in census + [leg for leg in costs if leg not in census]:
+    for leg in listed + [leg for leg in costs if leg not in listed]:
         c = costs.get(leg)
         attribution = {"leg": leg, "in_census": leg in census, "excepted": leg in EXCEPTED_LEGS, "measured": c is not None, "not_reached": c is None,
                        "calls": c["calls"] if c else 0, "top_functions": prof.top_functions(LEG_AXIS_PREFIX + leg)}
+        if leg == LEG_SCRIPT_LOCATE:
+            attribution["bar_ms"] = BAR_MS
+            attribution["over_bar"] = bool(c) and c["process_time_ms"] > BAR_MS
         rows.append(AxisRow(LEG_AXIS_PREFIX + leg, c["process_time_ms"] if c else 0.0, c["spawns"] if c else 0, 0, attribution, c["reads"] if c else 0))
     return rows
 

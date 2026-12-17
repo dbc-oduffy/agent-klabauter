@@ -25,7 +25,6 @@ from typing import Any, Iterable
 
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.fleet.checkout_inventory_contract import (
-    MIRROR_CALLER,
     REUSE_SLOT_RELPATH,
     CheckoutRecord,
     caller_for_dirname,
@@ -294,19 +293,8 @@ class _Target:
 
 
 def _collect_mirrors(repo_root: Path) -> list[_Target]:
-    """Persistent clean_overlay_verify mirror worktrees (outside repo_root), via its own ``mirror_root``."""
-    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
-
-    found: list[_Target] = []
-    for slot in range(cov.MIRROR_SLOTS):
-        worktree = cov.mirror_root(repo_root, slot) / repo_root.name
-        gitdir = _gitdir_of(worktree)
-        if gitdir is None:
-            continue
-        found.append(
-            _Target(worktree, "engine_snapshot", MIRROR_CALLER, _head_sha(gitdir), [f"clean-mirror pool slot {slot}"])
-        )
-    return found
+    """No clean_overlay_verify mirror worktree exists: verification runs in the working tree."""
+    return []
 
 
 def _child_dirs(parent: Path) -> list[Path]:

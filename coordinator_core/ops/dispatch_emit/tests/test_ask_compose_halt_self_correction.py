@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -22,17 +23,17 @@ _FOREIGN = "other/tests/test_peer.py::test_b"
 
 
 def test_review_recovery_sits_between_the_review_wave_and_the_blocked_halt():
-    script = _compose(**_JUDGE_KW)
-    # The composer's sharing passes rewrite the halt's body, so locate it by its declaration.
-    assert ask_compose._review_blocked_halt_js(None).startswith("  const _reviewBlockedHalt = () => {")
-    halt = "const _reviewBlockedHalt = () => {"
+    # The composed script is minified, so compare with whitespace removed.
+    script = re.sub(r"\s+", "", _compose(**_JUDGE_KW))
+    assert ask_compose._review_blocked_halt_js(None).startswith("  const _reviewBlockedHalt = async () => {")
+    halt = "const_reviewBlockedHalt=async()=>{"
 
-    recover_at = script.index("const _reviewRecover = async")
-    assert script.index("phase('Review wave')") < recover_at < script.index(halt)
-    assert script.index("await _reviewRecover();") < script.index(halt)
-    assert f"label: '{HALT_FIX_LABEL}'" in script and f"label: '{HALT_REVERIFY_LABEL}'" in script
-    assert "for (let attempt = 1; !_halted; attempt++)" in script
-    assert "attempt <= __CAP__" not in script
+    recover_at = script.index("const_reviewRecover=async")
+    assert script.index("phase('Reviewwave')") < recover_at < script.index(halt)
+    assert script.index("await_reviewRecover();") < script.index(halt)
+    assert f"label:'{HALT_FIX_LABEL}'" in script and f"label:'{HALT_REVERIFY_LABEL}'" in script
+    assert "for(letattempt=1;!_halted;attempt++)" in script
+    assert "attempt<=__CAP__" not in script
 
 
 def _recover(**kw) -> str:
@@ -58,7 +59,7 @@ def test_halt_reverify_carries_the_test_runner_clause_and_keeps_its_type_on_a_ba
     from coordinator_core.ops.dispatch_emit import emit
 
     clause = emit._test_runner_clause("REPO")
-    assert clause in _recover(repo_root="REPO")
+    assert clause.replace("'", "\\'") in _recover(repo_root="REPO")
     bare = _opts(_recover(agent_type_host=emit._AGENT_TYPE_HOST_DEGRADED), HALT_REVERIFY_LABEL)
     assert "agentType: 'coordinator:test-runner'" in bare and "general-purpose" not in bare
     assert "model: 'haiku'" in bare
@@ -143,6 +144,7 @@ def _red(*ids, **kw) -> dict:
         "failing_detail": [{"node_id": i, "message": f"AssertionError in {i}\nsecond"} for i in ids],
         "pre_existing": [],
         "reverted": [],
+        "tests_run": 3,
     }
     rec.update(kw)
     return rec
@@ -207,8 +209,8 @@ def test_unchanged_gaps_after_one_leg_stop_as_no_progress():
 def test_foreign_only_reds_run_one_foreign_fix_leg_and_no_halt_and_are_recorded():
     out = _drive(reverify=_red(_FOREIGN), replies={})
 
-    assert [c["label"] for c in out["calls"]] == [HALT_FIX_LABEL]
-    assert "foreign red" in out["calls"][0]["prompt"]
+    assert [c["label"] for c in out["calls"]] == [HALT_REVERIFY_LABEL, HALT_FIX_LABEL]
+    assert "foreign red" in out["calls"][1]["prompt"]
     assert out["halted"] is None
     assert out["foreign"] == [_FOREIGN]
     assert out["reverify"]["foreign"] == [_FOREIGN]

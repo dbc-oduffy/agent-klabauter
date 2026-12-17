@@ -45,9 +45,32 @@ def test_new_scope_starts_empty(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     f.write_text("a\n", encoding="utf-8")
     with land_deadline.scope(60):
         assert import_closure._read_text(f) == "a\n"
-    f.write_text("b\n", encoding="utf-8")
+    f.write_text("bb\n", encoding="utf-8")
     with land_deadline.scope(60):
-        assert import_closure._read_text(f) == "b\n"
+        assert import_closure._read_text(f) == "bb\n"
+
+
+def test_changed_stat_in_scope_rereads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    f = tmp_path / "m.py"
+    f.write_text("a\n", encoding="utf-8")
+    reads = _count_reads(monkeypatch)
+    with land_deadline.scope(60):
+        assert import_closure._read_text(f) == "a\n"
+        assert import_closure._read_text(f) == "a\n"
+        f.write_text("bb\n", encoding="utf-8")
+        assert import_closure._read_text(f) == "bb\n"
+        assert import_closure._read_text(f) == "bb\n"
+    assert reads == ["m.py", "m.py"]
+
+
+def test_memo_hit_opens_no_leg_row(tmp_path: Path) -> None:
+    f = tmp_path / "m.py"
+    f.write_text("a\n", encoding="utf-8")
+    with land_deadline.scope(60):
+        before = len(land_deadline.leg_receipt())
+        import_closure._read_text(f)
+        import_closure._read_text(f)
+        assert len(land_deadline.leg_receipt()) == before
 
 
 def test_no_scope_reads_through(tmp_path: Path) -> None:

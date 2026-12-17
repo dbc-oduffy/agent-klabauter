@@ -1,6 +1,6 @@
 """Engine-owned launcher for a workflow test-runner's pytest: allow-listed, admitted, contained.
 
-    python -m coordinator_core.testing.scoped_pytest --allow <target> [--allow <target> ...] -- <pytest args and targets>
+    python -m coordinator_core.testing.scoped_pytest --allow <target> [--allow <target> ...] [--tier fast|full] -- <pytest args and targets>
 
 Exit codes: pytest's own; 75 admission refused (nothing spawned); 64 target outside --allow or none
 named, nesting depth exceeded, or selection includes the calling test (nothing spawned); 137 an ancestor of the launcher died and the tree was killed.
@@ -264,6 +264,7 @@ def main(argv: Optional[Sequence[str]] = None, host: Any = None) -> int:
         head, pytest_args = args, []
     parser = argparse.ArgumentParser(prog="scoped_pytest", add_help=False)
     parser.add_argument("--allow", action="append", default=[])
+    parser.add_argument("--tier", choices=("fast", "full"), default=None)
     opts, _ = parser.parse_known_args(head)
 
     refusal = (
@@ -289,6 +290,10 @@ def main(argv: Optional[Sequence[str]] = None, host: Any = None) -> int:
     chain = ancestor_chain()
     run_args = with_per_run_basetemp(pytest_args)
     minted = None if has_basetemp(pytest_args) else minted_basetemp(run_args)
+    if opts.tier:
+        from coordinator_core.ops.fleet.pytest_basetemp_sweep import SUITE_TIER_ENV
+
+        os.environ[SUITE_TIER_ENV] = opts.tier
     proc, kill = _spawn([sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *run_args])
 
     gone = threading.Event()

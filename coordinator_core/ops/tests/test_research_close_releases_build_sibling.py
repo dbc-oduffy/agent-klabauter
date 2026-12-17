@@ -262,6 +262,10 @@ def test_fresh_close_credits_reserved_child_and_keeps_build_obligation(repo, tmp
                       "surface": "cli", "status": "open", "claimed_by": []}],
         },
     }
+    (repo / "docs").mkdir()
+    (repo / "docs" / "index.md").write_text("index\n", encoding="utf-8")
+    _git(repo, "add", "docs/index.md")
+    _git(repo, "commit", "-qm", "docs dir the declared write lands in")
     (repo / parent_sizing).write_text(yaml.safe_dump(parent), encoding="utf-8")
     parent_before = (repo / parent_sizing).read_bytes()
     reply = ask_gate({"sizing_path": parent_sizing, "writes": ["docs/a.md"]}, repo)
@@ -634,3 +638,45 @@ def test_concurrent_retry_recovers_credit_after_release_interruption(repo, monke
     assert recovered["exit_code"] == 0 and recovered["released_runs"] == [_BUILD], recovered
     assert json.loads(status_path.read_text())[contract.CLOSED_BY_KEY] == trail
     assert credit_path.stat().st_mtime_ns == saved_credit
+
+
+def _nested_scratch(tmp_path, cited, nested_name="fit-inputs.md"):
+    scratch = tmp_path / f"scratch-{_ASK}"
+    (scratch / "outputs").mkdir(parents=True, exist_ok=True)
+    (scratch / "outputs" / nested_name).write_text("Fit inputs\n", encoding="utf-8")
+    (scratch / "synthesis.md").write_text(
+        "## How does admission select the route?\n\nThe route is local.\n\n"
+        f"Evidence: {cited}\n", encoding="utf-8",
+    )
+    return scratch
+
+
+def _close_default(repo, scratch):
+    return asyncio.run(_handler({
+        "scratch_dir": str(scratch), "tier": "corpus", "run_id": _ASK,
+        "topic_slug": f"topic-{_ASK}", "sizing": _SIZING,
+    }, repo / ".git"))
+
+
+def test_default_close_archives_and_resolves_citation_to_scratch_outputs_file(repo, tmp_path):
+    _reserved_split(repo)
+    scratch = _nested_scratch(tmp_path, "outputs/fit-inputs.md")
+    closed = _close_default(repo, scratch)
+    assert closed["exit_code"] == 0 and closed["released_runs"] == [_BUILD], closed
+    assert (repo / closed["run_dir"] / "outputs" / "fit-inputs.md").is_file()
+
+
+def test_default_close_still_refuses_citation_absent_from_root_and_outputs(repo, tmp_path):
+    _reserved_split(repo)
+    scratch = _nested_scratch(tmp_path, "outputs/absent.md")
+    refused = _close_default(repo, scratch)
+    assert refused["exit_code"] == 1 and not refused["committed"], refused
+    assert refused["evidence_reason"] == "missing_citation", refused
+
+
+def test_explicit_outputs_path_escaping_scratch_is_still_refused(repo, tmp_path):
+    _reserved_split(repo)
+    scratch = _nested_scratch(tmp_path, "outputs/fit-inputs.md")
+    (tmp_path / "outside.md").write_text("x\n", encoding="utf-8")
+    refused = _close(repo, tmp_path, _ASK, outputs=["synthesis.md", "../outside.md"])
+    assert refused["exit_code"] == 1 and not refused["committed"], refused

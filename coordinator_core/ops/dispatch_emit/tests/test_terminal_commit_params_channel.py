@@ -13,6 +13,7 @@ from pathlib import Path
 pytestmark = pytest.mark.complete
 
 from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as ch
+from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
 
 PARAMS = {
@@ -590,6 +591,73 @@ def test_prewrite_for_spawn_writes_from_the_line_carrier(tmp_path: Path) -> None
     assert json.loads(written.read_text(encoding="utf-8")) == params
     forged = {**params, "run_token": "f" * 32}
     assert ch.prewrite_for_spawn(tmp_path, ch.render_params_line(forged))[1] == "params-token"
+
+
+_REFIRE_RUN = "warp-2026-12-10-01215d-3-host-parity-20261210T110758-ed6035"
+_RESUME_SCRIPT = f"state/warp/{_REFIRE_RUN}/resume-script.workflow.mjs"
+
+
+def _refired_run(repo: Path, run_id: str = _REFIRE_RUN, launcher_script: str = _RESUME_SCRIPT) -> str:
+    """A halted run's refire: the token is minted against the run's scratch script (as `_resume_fire_args` does)
+    and `refire-launches.jsonl` names the resume script the refire launched. Returns the token."""
+    from coordinator_core.ops.dispatch_emit import ask_contract, halt_resume_record, run_token
+
+    (repo / ".git").mkdir(exist_ok=True)
+    token = run_token.mint(repo, run_id, f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs", carry_prior=True)
+    rd = ask_contract.record_dir(repo, run_id)
+    rd.mkdir(parents=True, exist_ok=True)
+    halt_resume_record.write_refire_record(rd, repo / launcher_script, "stored", None, 1.0)
+    return token
+
+
+def _refire_prompt(token: str, script: str, run_id: str = _REFIRE_RUN) -> str:
+    return "Commit.\n" + ch.render_params_block({"run_id": run_id, "run_token": token, "script_path": script})
+
+
+def test_a_refire_prompt_naming_the_current_launcher_script_writes_the_params_file(tmp_path: Path) -> None:
+    token = _refired_run(tmp_path)
+    prompt = _refire_prompt(token, _RESUME_SCRIPT)
+    target = ch.params_path(tmp_path, _REFIRE_RUN)
+    assert ch.prewrite_for_spawn(tmp_path, prompt) == (target, None)
+    assert json.loads(target.read_text(encoding="utf-8")) == ch.prompt_params(prompt)
+
+
+def test_a_refire_prompt_naming_the_launcher_by_absolute_path_writes_the_params_file(tmp_path: Path) -> None:
+    token = _refired_run(tmp_path)
+    prompt = _refire_prompt(token, (tmp_path / _RESUME_SCRIPT).as_posix())
+    assert ch.prewrite_for_spawn(tmp_path, prompt)[1] is None
+
+
+def test_a_refire_prompt_refuses_a_forged_token(tmp_path: Path) -> None:
+    _refired_run(tmp_path)
+    canonical, leg = ch.prewrite_for_spawn(tmp_path, _refire_prompt("f" * 32, _RESUME_SCRIPT))
+    assert leg == "params-token"
+    assert not canonical.exists()
+
+
+def test_a_refire_prompt_refuses_a_script_that_is_not_the_runs_launcher(tmp_path: Path) -> None:
+    token = _refired_run(tmp_path)
+    canonical, leg = ch.prewrite_for_spawn(tmp_path, _refire_prompt(token, "scratch/warp/other.workflow.mjs"))
+    assert leg == "params-token"
+    assert not canonical.exists()
+
+
+def test_a_refire_prompt_refuses_another_runs_token(tmp_path: Path) -> None:
+    other = "warp-2026-12-10-other-20261210T110758-aaaaaa"
+    other_token = _refired_run(tmp_path, other, f"state/warp/{other}/resume-script.workflow.mjs")
+    token = _refired_run(tmp_path)
+    assert other_token != token
+    canonical, leg = ch.prewrite_for_spawn(tmp_path, _refire_prompt(other_token, _RESUME_SCRIPT))
+    assert leg == "params-token"
+    assert not canonical.exists()
+
+
+def test_a_run_with_no_launcher_record_still_refuses_the_resume_script_spelling(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    (tmp_path / ".git").mkdir()
+    token = run_token.mint(tmp_path, _REFIRE_RUN, f"{RUN_DIR_ROOT}/{_REFIRE_RUN}.workflow.mjs")
+    assert ch.prewrite_for_spawn(tmp_path, _refire_prompt(token, _RESUME_SCRIPT))[1] == "params-token"
 
 
 @pytest.mark.spawns_process

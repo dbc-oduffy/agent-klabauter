@@ -160,6 +160,52 @@ def test_silent_override_negation_without_citing_the_id(tmp_path):
     assert _run("In plan.prep_gate the queue is a valid state.", tmp_path, NEG)["verdict"] == "pass"
 
 
+USE_MODEL = Ruling(
+    id="use-the-model",
+    pm_turn="state/sizings/x.yaml R3",
+    scope=("likeness",),
+    text="Use the MetaHuman model for likeness work, don't rebuild it.",
+    recorded="2026-11-21",
+)
+
+
+def test_silent_override_negation_needs_the_line_to_restate_what_the_ruling_negates(tmp_path):
+    audit = "Likeness scope: audit every MetaHuman model step we use for likeness work."
+    assert _run(audit, tmp_path, USE_MODEL)["verdict"] == "pass"
+    rebuild = "Likeness work will rebuild the MetaHuman model for likeness work."
+    assert _run(rebuild, tmp_path, USE_MODEL)["contradicted"] == ["use-the-model"]
+    positive = Ruling(id="pos", pm_turn="state/sizings/x.yaml R4", scope=("likeness",),
+                      text="The likeness model keeps every original asset.", recorded="2026-11-21")
+    negated = "Likeness: the likeness model never keeps every original asset."
+    assert _run(negated, tmp_path, positive)["reasons"]["pos"] == ["silent_override_negation"]
+
+
+NO_DROP = Ruling(
+    id="no-drop-workarounds",
+    pm_turn="state/sizings/x.yaml R9",
+    scope=("likeness",),
+    text="Workaround assets are never deleted.\nThe fill pass keeps every original asset in place.",
+    recorded="2026-11-21",
+)
+
+
+def test_verbatim_quote_with_never_passes(tmp_path):
+    line = 'Per no-drop-workarounds: "Workaround assets are never deleted." We follow it.'
+    assert _run(line, tmp_path, NO_DROP)["verdict"] == "pass"
+    ticked = "Applying `no-drop-workarounds`, the rule reads `Workaround assets are never deleted.`"
+    assert _run(ticked, tmp_path, NO_DROP)["verdict"] == "pass"
+
+
+def test_relaxing_prose_still_trips(tmp_path):
+    out = _run("The no-drop-workarounds ruling no longer applies.", tmp_path, NO_DROP)
+    assert out["verdict"] == "refuse"
+    assert out["contradicted"] == ["no-drop-workarounds"]
+    short = 'The no-drop-workarounds ruling "never deleted" no longer applies.'
+    assert _run(short, tmp_path, NO_DROP)["verdict"] == "refuse"
+    mixed = 'The no-drop-workarounds ruling ("Workaround assets are never deleted.") no longer applies.'
+    assert _run(mixed, tmp_path, NO_DROP)["verdict"] == "refuse"
+
+
 def test_silent_override_is_cleared_by_a_newer_pm_turn(tmp_path):
     (tmp_path / "turn.md").write_text("PM: this supersedes the probe budget; use 2 s per op.", encoding="utf-8")
     body = "The probe budget is 2 s per op.\npm_turn: turn.md 2026-11-22 op-budget\n"

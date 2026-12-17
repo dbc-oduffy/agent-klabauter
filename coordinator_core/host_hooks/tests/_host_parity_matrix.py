@@ -188,7 +188,11 @@ def usage_stream(family: str, tmp: Path) -> tuple:
     if family == "muse":
         return fixtures / "muse-exec.jsonl", "muse"
     if family == "mistral":
-        return fixtures / "vibe-streaming.jsonl", "mistral"
+        export = tmp / "vibe-export"
+        export.mkdir()
+        (export / "export.json").write_bytes((fixtures / "vibe-export.json").read_bytes())
+        path.write_bytes((fixtures / "vibe-streaming.jsonl").read_bytes())
+        return path, "mistral"
     if family == "codex":
         return fixtures / "execute_run.jsonl", "codex"
     usage = {"input_tokens": 1000, "output_tokens": 50}

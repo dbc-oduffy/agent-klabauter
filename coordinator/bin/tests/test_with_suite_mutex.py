@@ -455,6 +455,97 @@ def test_non_interrupt_exception_before_resume_reaps_child(tmp_path):
             real_process.wait()
 
 
+def _write_grant_file(settings_home: Path, sid: str, run: str, issuer: str = "holder-sid") -> None:
+    path = settings_home / "state" / "group-em" / "slot-grants" / issuer / f"{sid}.{run}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{}", encoding="utf-8")
+
+
+def _grant_env(monkeypatch, tmp_path, sid="sess-1"):
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    for var in ("CLAUDE_SESSION_ID", "COORDINATOR_SESSION_ID"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", sid)
+
+
+def test_slot_grant_declared_maps_a_live_grant_to_ram_and_vram(tmp_path, monkeypatch):
+    from coordinator_core.group_em import slot_grant
+
+    module = _load_wrapper_module()
+    _grant_env(monkeypatch, tmp_path)
+    _write_grant_file(tmp_path, "sess-1", "run-a")
+    record = {"declared_peak_mb": 22528, "declared_vram_mb": 3072}
+    seen = []
+
+    def _check(sid, run, *a, **kw):
+        seen.append((sid, run))
+        return True, record
+
+    monkeypatch.setattr(slot_grant, "check_slot_grant", _check)
+    assert module._slot_grant_declared() == {"ram_mb": 22528.0, "vram_mib": 3072.0}
+    assert seen == [("sess-1", "run-a")]
+
+
+def test_slot_grant_declared_omits_vram_when_the_grant_declares_none(tmp_path, monkeypatch):
+    from coordinator_core.group_em import slot_grant
+
+    module = _load_wrapper_module()
+    _grant_env(monkeypatch, tmp_path)
+    _write_grant_file(tmp_path, "sess-1", "run-a")
+    monkeypatch.setattr(slot_grant, "check_slot_grant", lambda *a, **k: (True, {"declared_peak_mb": 4096}))
+    assert module._slot_grant_declared() == {"ram_mb": 4096.0}
+
+
+def test_slot_grant_declared_is_none_without_a_live_grant(tmp_path, monkeypatch):
+    from coordinator_core.group_em import slot_grant
+
+    module = _load_wrapper_module()
+    _grant_env(monkeypatch, tmp_path)
+    assert module._slot_grant_declared() is None  # no grant files at all
+    _write_grant_file(tmp_path, "sess-1", "run-a")
+    _write_grant_file(tmp_path, "other-sess", "run-b")
+    monkeypatch.setattr(slot_grant, "check_slot_grant", lambda *a, **k: (False, {"declared_peak_mb": 4096}))
+    assert module._slot_grant_declared() is None  # a refused grant is no grant
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    assert module._slot_grant_declared() is None  # no session id
+
+
+def test_slot_grant_declared_never_raises(tmp_path, monkeypatch):
+    from coordinator_core.group_em import slot_grant
+
+    module = _load_wrapper_module()
+    _grant_env(monkeypatch, tmp_path)
+    _write_grant_file(tmp_path, "sess-1", "run-a")
+
+    def _boom(*a, **k):
+        raise RuntimeError("store unreadable")
+
+    monkeypatch.setattr(slot_grant, "check_slot_grant", _boom)
+    assert module._slot_grant_declared() is None
+
+
+@pytest.mark.parametrize("declared", [{"ram_mb": 22528.0, "vram_mib": 3072.0}, None])
+def test_main_passes_the_slot_grant_declared_peak_to_held(monkeypatch, declared):
+    module = _load_wrapper_module()
+    captured = {}
+
+    class _FakeHeld:
+        def __enter__(self_inner):
+            return module.suite_admission.Admission(admitted=False)
+
+        def __exit__(self_inner, *exc_info):
+            return False
+
+    def _held(*args, **kwargs):
+        captured.update(kwargs)
+        return _FakeHeld()
+
+    monkeypatch.setattr(module, "_slot_grant_declared", lambda: declared)
+    monkeypatch.setattr(module.suite_admission, "held", _held)
+    assert module.main(["--", sys.executable, "-c", "print(1)"]) == module._MUTEX_HELD_EXIT_CODE
+    assert captured["declared"] == declared
+
+
 def test_owner_label_forwarded(tmp_path):
     env = _base_env(tmp_path)
     marker = tmp_path / "owner_snapshot.json"
@@ -674,11 +765,31 @@ def test_wait_times_out_naming_the_holder(tmp_path):
     assert "time.sleep(4.0)" in result.stderr
 
 
+def _admission_queue(settings_home: Path) -> Path:
+    """The worktree admission queue path a wrapper started in the settings home queues on."""
+    from coordinator_core.testing import suite_admission
+
+    with mock.patch.dict(os.environ, {"COORDINATOR_SETTINGS_HOME": str(settings_home)}):
+        return suite_admission.admission_queue_path(suite_admission.resource_key(Path(settings_home))[0])
+
+
 def _queue_names(settings_home: Path) -> list:
     from coordinator_core.testing import suite_mutex
 
-    qdir = suite_mutex._queue_dir(_lock_dir(settings_home))
+    qdir = suite_mutex._queue_dir(_admission_queue(settings_home))
     return sorted(os.listdir(qdir)) if qdir.is_dir() else []
+
+
+def _peer_admission(settings_home: Path, monkeypatch, owner: str):
+    """One non-blocking admission attempt of ``owner`` on the settings home worktree."""
+    from coordinator_core.testing import suite_admission
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings_home))
+    key = suite_admission.resource_key(Path(settings_home))
+    return suite_admission.held(
+        owner, "peer-suite", resources=key, job_type=suite_admission.job_type(key, "t"),
+        pid=os.getpid(), timeout=0,
+    )
 
 
 def _wait_then_release(tmp_path, monkeypatch):
@@ -713,28 +824,35 @@ def test_wait_then_run_keeps_its_place_ahead_of_a_releasers_retry(tmp_path, monk
     suite_mutex = _wait_then_release(tmp_path, monkeypatch)
 
     # --wait has exited, so only the adoptable ticket stands between the peer and the worktree's lock.
-    lock = _lock_dir(tmp_path)
     assert len(_queue_names(tmp_path)) == 1
-    assert suite_mutex.acquire("sess-peer", "peer-suite", path=lock) is False
-    assert suite_mutex.acquire("sess-peer", "peer-suite", timeout=0.2, path=lock) is False
+    with _peer_admission(tmp_path, monkeypatch, "sess-peer") as refused:
+        assert refused.admitted is False
+    assert len(_queue_names(tmp_path)) == 1
 
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "sess-w")
-    assert suite_mutex.acquire("sess-w", "run", timeout=0, path=lock) is True
-    assert suite_mutex.holder(path=lock)["owner"] == "sess-w"
-    assert _queue_names(tmp_path) == []
-    suite_mutex.release("sess-w", path=lock)
+    with _peer_admission(tmp_path, monkeypatch, "sess-w") as adopted:
+        assert adopted.admitted is True
+        assert _queue_names(tmp_path) == []
+    assert suite_mutex.holder(path=_lock_dir(tmp_path)) is None
 
 
 def test_unadopted_wait_ticket_expires_after_the_grace(tmp_path, monkeypatch):
     suite_mutex = _wait_then_release(tmp_path, monkeypatch)
-    lock = _lock_dir(tmp_path)
-    assert suite_mutex.acquire("sess-peer", "peer-suite", path=lock) is False
+    with _peer_admission(tmp_path, monkeypatch, "sess-peer") as refused:
+        assert refused.admitted is False
 
     monkeypatch.setattr(suite_mutex, "_TICKET_ADOPT_GRACE_SECS", 0.0)
     time.sleep(0.05)
-    assert suite_mutex.acquire("sess-peer", "peer-suite", path=lock) is True
+    with _peer_admission(tmp_path, monkeypatch, "sess-peer") as admitted:
+        assert admitted.admitted is True
     assert _queue_names(tmp_path) == []
-    suite_mutex.release("sess-peer", path=lock)
+
+
+def test_wait_ticket_is_a_broad_ticket_in_the_admission_queue(tmp_path, monkeypatch):
+    suite_mutex = _wait_then_release(tmp_path, monkeypatch)
+    qdir = suite_mutex._queue_dir(_admission_queue(tmp_path))
+    ((_, meta),) = suite_mutex._live_tickets(qdir)
+    assert meta["owner"] == "sess-w" and meta["adoptable"] is True and meta["kind"] == "broad"
+    assert _queue_names(tmp_path) != [] and not suite_mutex._queue_dir(_lock_dir(tmp_path)).exists()
 
 
 def test_timed_out_wait_drops_its_ticket(tmp_path):
@@ -1051,6 +1169,58 @@ def test_contended_acquire_timeout_refuses_exit_75_and_never_runs_child(
     assert "proceeding unserialized" not in err
     time.sleep(0.6)
     assert counter.read_text() == ""
+
+
+def test_queue_timeout_refusal_reports_position_and_the_newer_admit_ahead(
+    tmp_path, monkeypatch, capfd
+):
+    from coordinator_core.testing import suite_admission, suite_mutex
+
+    repo, cmd, counter = _counter_setup(tmp_path)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    module = _load_wrapper_module()
+    key = suite_admission.resource_key(repo)
+    assert suite_mutex.acquire("peer-x", "peer-suite", path=suite_mutex.lock_path(key[0])) is True
+    queue = suite_admission.admission_queue_path(key[0])
+    newer = threading.Timer(
+        0.1, lambda: suite_mutex.record_admission(queue, owner="newer-scoped", pid=4242, kind="scoped")
+    )
+    monkeypatch.setattr(module.suite_mutex, "MUTEX_WAIT_SECS", 0.6)
+    newer.start()
+    try:
+        assert _in_process_main(module, monkeypatch, repo, ["--", *cmd]) == 75
+    finally:
+        newer.join()
+        suite_mutex.release("peer-x", path=suite_mutex.lock_path(key[0]))
+    err = capfd.readouterr().err
+    assert "queue position" in err and "admitted ahead" in err
+    assert "newer-scoped pid 4242 scoped" in err
+    assert counter.read_text() == ""
+
+
+def test_wait_timeout_prints_queue_position_and_admitted_ahead(tmp_path, monkeypatch, capfd):
+    from coordinator_core.testing import suite_admission, suite_mutex
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    module = _load_wrapper_module()
+    monkeypatch.chdir(tmp_path)
+    key = suite_admission.resource_key(Path.cwd())
+    lock = suite_mutex.lock_path(key[0])
+    assert suite_mutex.acquire("peer-x", "peer-suite", path=lock) is True
+    queue = suite_admission.admission_queue_path(key[0])
+    newer = threading.Timer(
+        0.1, lambda: suite_mutex.record_admission(queue, owner="newer-scoped", pid=4242, kind="scoped")
+    )
+    newer.start()
+    try:
+        assert module._wait_for_free(0.5, "sess-w") == 1
+    finally:
+        newer.join()
+        suite_mutex.release("peer-x", path=lock)
+    err = capfd.readouterr().err
+    assert "queue position 1 of 1" in err
+    assert "admitted ahead since queued: newer-scoped pid 4242 scoped" in err
+    assert not suite_mutex._queue_dir(queue).exists() or suite_mutex._live_tickets(suite_mutex._queue_dir(queue)) == []
 
 
 def test_reuse_fresh_lost_acquire_race_kills_the_unrun_child_and_exits_75(
@@ -2020,3 +2190,204 @@ def test_wrapper_takes_the_worktree_resource_lock_not_the_legacy_lock(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert json.loads(seen.read_text()) == {"resource": True, "legacy": False}
+
+
+_THREE_TESTS = "def test_a():\n    pass\n\nasync def test_b():\n    pass\n\ndef test_c():\n    pass\n\ndef helper():\n    pass\n"
+
+
+def test_named_files_test_count_reads_defs_nodeids_and_ignores_the_rest(tmp_path):
+    module = _load_wrapper_module()
+    (tmp_path / "t_three.py").write_text(_THREE_TESTS)
+    (tmp_path / "t_none.py").write_text("def helper():\n    pass\n")
+    (tmp_path / "pkg").mkdir()
+    count = module._named_files_test_count
+    assert count(["python", "t_three.py"], str(tmp_path)) == 3
+    assert count(["python", "-m", "pytest", str(tmp_path / "t_three.py")], str(tmp_path)) == 3
+    assert count(["pytest", "t_three.py::test_a"], str(tmp_path)) == 1
+    assert count(["pytest", "t_three.py", "t_three.py::test_c"], str(tmp_path)) == 4
+    assert count(["pytest"], str(tmp_path)) is None
+    assert count(["pytest", "pkg"], str(tmp_path)) is None
+    assert count(["pytest", "missing.py"], str(tmp_path)) is None
+    assert count(["python", "t_none.py"], str(tmp_path)) is None
+
+
+def test_named_files_state_a_derived_ceiling_and_skip_the_record(tmp_path):
+    repo = _make_repo(tmp_path)
+    env = _base_env(tmp_path / "home")
+    (repo / "t_three.py").write_text(_THREE_TESTS)
+    _write_record(repo, "named", "current", "pass", 3420.0)
+    result = _run_in(repo, ["--collection", "named", "--", sys.executable, "t_three.py"], env=env)
+    err = result.stderr.decode()
+    assert result.returncode == 0, err
+    assert "max-runtime ceiling 900s (derived from 3 tests in the named files)" in err
+    assert "last recorded" not in err
+
+
+def test_explicit_max_runtime_and_repo_declaration_still_beat_named_files(tmp_path):
+    repo = _make_repo(tmp_path)
+    env = _base_env(tmp_path / "home")
+    (repo / "t_three.py").write_text(_THREE_TESTS)
+    explicit = _run_in(
+        repo, ["--collection", "n1", "--max-runtime", "123", "--", sys.executable, "t_three.py"], env=env)
+    err = explicit.stderr.decode()
+    assert "max-runtime ceiling 123s;" in err and "derived from" not in err
+    _declare_ceiling(repo, '{"max_runtime_secs": 1111}')
+    declared = _run_in(repo, ["--collection", "n2", "--", sys.executable, "t_three.py"], env=env)
+    err = declared.stderr.decode()
+    assert "max-runtime ceiling 1111s;" in err and "derived from" not in err
+
+
+@pytest.mark.parametrize("code,outcome", [(0, "pass"), (3, "fail")])
+def test_every_spawned_run_ends_with_a_receipt_line(tmp_path, code, outcome):
+    repo = _make_repo(tmp_path)
+    env = _base_env(tmp_path / "home")
+    result = _run_in(
+        repo, ["--collection", "rc", "--", sys.executable, "-c", f"import sys; print('out'); sys.exit({code})"],
+        env=env)
+    lines = result.stderr.decode().strip().splitlines()
+    assert result.returncode == code
+    assert lines[-1].startswith("suite-run: receipt collection=rc ")
+    assert f"outcome={outcome} exit={code} wall=" in lines[-1]
+    assert "s log=" in lines[-1] and not lines[-1].endswith("log=-")
+
+
+def test_receipt_is_printed_outside_a_git_repo_and_after_the_reuse_ran_line(tmp_path):
+    env = _base_env(tmp_path / "home")
+    outside = _run(["--collection", "rc2", "--", sys.executable, "-c", "pass"], env=env)
+    last = outside.stderr.strip().splitlines()[-1]
+    assert last.startswith("suite-run: receipt collection=rc2 outcome=pass exit=0 wall=") and last.endswith("log=-")
+    repo, cmd, _counter = _counter_setup(tmp_path)
+    reuse = _run_in(repo, _reuse_args(cmd, "rc3"), env=env)
+    assert reuse.returncode == 0, reuse.stderr
+    lines = reuse.stderr.decode().strip().splitlines()
+    ran = [i for i, line in enumerate(lines) if line.startswith("suite-run: ran rc3@")]
+    assert ran and ran[0] < len(lines) - 1
+    assert lines[-1].startswith("suite-run: receipt collection=rc3 outcome=pass")
+
+
+def _scoped_argv(*tail):
+    return [sys.executable, "-m", "pytest", "-p", "no:cacheprovider", *tail]
+
+
+def test_is_scoped_requires_pytest_naming_only_existing_py_files(tmp_path):
+    module = _load_wrapper_module()
+    (tmp_path / "test_a.py").write_text("def test_a():\n    pass\n")
+    (tmp_path / "pkg").mkdir()
+    cwd = str(tmp_path)
+    py = sys.executable
+    assert module._is_scoped([py, "-m", "pytest", "test_a.py"], cwd)
+    assert module._is_scoped(["pytest", "test_a.py::test_a", "-x"], cwd)
+    assert module._is_scoped(["pytest", "-k", "pkg", "-m", "slow", "test_a.py"], cwd)
+    assert module._is_scoped(["pytest", "-p", "no:cacheprovider", "--rootdir", "pkg", "test_a.py"], cwd)
+    assert not module._is_scoped(["pytest"], cwd)
+    assert not module._is_scoped(["pytest", "pkg"], cwd)
+    assert not module._is_scoped(["pytest", "test_a.py", "pkg"], cwd)
+    assert not module._is_scoped(["pytest", "missing.py"], cwd)
+    assert not module._is_scoped(["pytest", "-k", "test_a.py"], cwd)
+    assert not module._is_scoped([py, "test_a.py"], cwd)
+    assert not module._is_scoped([py, "-c", "pass"], cwd)
+    assert not module._is_scoped([], cwd)
+
+
+@pytest.fixture
+def _foreign_subject():
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        yield proc.pid
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+def _scoped_tree(tmp_path: Path) -> Path:
+    tree = _worktree(tmp_path, "tree")
+    (tree / "test_ok.py").write_text("def test_ok():\n    pass\n")
+    return tree
+
+
+def test_two_scoped_wrapper_runs_in_one_worktree_are_both_admitted(
+    tmp_path, monkeypatch, capfd, _foreign_subject
+):
+    from coordinator_core.testing import suite_admission as sa
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(sa, "scoped_slot_count", lambda: 2)
+    tree = _scoped_tree(tmp_path)
+    _stamp_fresh_box([sa.job_type(sa.resource_key(tree), "c")])
+    with sa.held(
+        "peer-holder", "pytest test_ok.py", resources=sa.resource_key(tree),
+        job_type=sa.job_type(sa.resource_key(tree), "c"), pid=_foreign_subject, timeout=5.0,
+        declared={"ram_mb": 1.0}, scoped=True,
+    ) as peer:
+        assert peer.admitted and peer.slot == 0
+        capfd.readouterr()
+        code = _reuse_fresh_in_process_with(
+            tmp_path, monkeypatch, tree, ["--collection", "c"], _scoped_argv("test_ok.py")
+        )
+    assert code == 0
+    assert "suite-admission: scoped slot 1/2" in capfd.readouterr().err
+
+
+def test_a_broad_run_is_refused_while_a_scoped_run_holds_a_slot(
+    tmp_path, monkeypatch, capfd, _foreign_subject
+):
+    from coordinator_core.testing import suite_admission as sa
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(sa, "scoped_slot_count", lambda: 2)
+    tree = _scoped_tree(tmp_path)
+    _stamp_fresh_box([sa.job_type(sa.resource_key(tree), "c")])
+    with sa.held(
+        "peer-holder", "pytest test_ok.py", resources=sa.resource_key(tree),
+        job_type=sa.job_type(sa.resource_key(tree), "c"), pid=_foreign_subject, timeout=5.0,
+        declared={"ram_mb": 1.0}, scoped=True,
+    ) as peer:
+        assert peer.admitted
+        code = _reuse_fresh_in_process_with(
+            tmp_path, monkeypatch, tree, ["--collection", "c"], [sys.executable, "-c", "pass"]
+        )
+    assert code == 75
+    assert "--wait" in capfd.readouterr().err
+
+
+def test_a_scoped_run_is_refused_while_a_broad_run_holds_the_worktree(tmp_path, monkeypatch, capfd):
+    from coordinator_core.testing import suite_admission as sa
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(sa, "scoped_slot_count", lambda: 2)
+    tree = _scoped_tree(tmp_path)
+    _stamp_fresh_box([sa.job_type(sa.resource_key(tree), "c")])
+    with _hold_resources(sa.resource_key(tree), sa.job_type(sa.resource_key(tree), "c")) as got:
+        assert got.admitted
+        code = _reuse_fresh_in_process_with(
+            tmp_path, monkeypatch, tree, ["--collection", "c"], _scoped_argv("test_ok.py")
+        )
+    assert code == 75
+    assert "--wait" in capfd.readouterr().err
+
+
+def test_a_broad_wrapper_run_reports_exclusive_admission(tmp_path, monkeypatch, capfd):
+    from coordinator_core.testing import suite_admission as sa
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    tree = _scoped_tree(tmp_path)
+    _stamp_fresh_box([sa.job_type(sa.resource_key(tree), "c")])
+    code = _reuse_fresh_in_process_with(
+        tmp_path, monkeypatch, tree, ["--collection", "c"], [sys.executable, "-c", "pass"]
+    )
+    assert code == 0
+    assert "suite-admission: exclusive" in capfd.readouterr().err
+
+
+def _reuse_fresh_in_process_with(tmp_path, monkeypatch, cwd: Path, flags, command):
+    """Run main() in ``cwd`` with --reuse-fresh, the tier-U gate waved through and an explicit child command."""
+    from coordinator_core.session.tier_u_gate import TierUGateResult
+
+    module = _load_wrapper_module()
+    monkeypatch.setattr(
+        module, "enforce_tier_u_gate", lambda *a, **k: TierUGateResult(proceed=True)
+    )
+    return _in_process_main(module, monkeypatch, cwd, ["--reuse-fresh", *flags, "--", *command])

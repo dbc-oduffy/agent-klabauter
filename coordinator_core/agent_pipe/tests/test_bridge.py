@@ -305,6 +305,26 @@ def test_serve_drains_inbox_and_stops() -> None:
     assert _mail("sess-b")[0]["content"].endswith("via serve")
 
 
+def test_bridge_log_rotates_at_max_bytes_and_keeps_the_new_row() -> None:
+    log = bridge.log_path()
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("x" * bridge.MAX_BYTES, encoding="utf-8")
+    roster.bind("a", "claude", "sess-a")
+    bridge.route(bridge.make_message("a", "nobody", "hi"))
+    assert log.with_name(log.name + ".1").stat().st_size == bridge.MAX_BYTES
+    assert json.loads(log.read_text().splitlines()[-1])["event"] == "unroutable"
+    assert log.stat().st_size < bridge.MAX_BYTES
+
+
+def test_bridge_log_below_max_bytes_is_not_rotated() -> None:
+    log = bridge.log_path()
+    log.parent.mkdir(parents=True, exist_ok=True)
+    log.write_text("x\n", encoding="utf-8")
+    roster.bind("a", "claude", "sess-a")
+    bridge.route(bridge.make_message("a", "nobody", "hi"))
+    assert not log.with_name(log.name + ".1").exists()
+
+
 def test_malformed_inbox_line_is_skipped() -> None:
     bridge.inbox_path().parent.mkdir(parents=True, exist_ok=True)
     bridge.inbox_path().write_text("not json\n", encoding="utf-8")
@@ -399,6 +419,7 @@ def test_busy_thread_notice_is_held_in_the_spool_and_not_enqueued(monkeypatch: p
     assert calls == []
     [row] = _spool_rows()
     assert row["thread_id"] == THREAD and row["text"].endswith("run done") and row["sender"] == "bridge"
+    assert row["peer"] == "cx"  # a peerless row is never claimed by the drain
 
 
 def test_two_busy_notices_coalesce_into_one_digest_row(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -259,3 +259,16 @@ def test_review_only_range_mode_never_narrows(repo: Path) -> None:
     )
 
     assert reply["shared_hunks"] == []
+
+
+def test_a_hunk_of_the_run_own_resume_lineage_is_frozen_as_its_own(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rp, "run_lineage", lambda root, rid: frozenset({rid, PEER}))
+    _print(repo, PEER, _body(x_110=PEER_LINE), 100.0, 99.0)
+    _tree(repo, _body(x_110=PEER_LINE))
+
+    reply = _prep(repo)
+
+    assert reply["error"] is None, reply
+    assert [f for s in reply["slices"] for f in s["files"]] == [SHARED]
+    assert f"+{PEER_LINE}" in _frozen(reply)
+    assert _shared(reply) == []

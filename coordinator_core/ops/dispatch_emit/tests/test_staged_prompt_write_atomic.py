@@ -80,7 +80,7 @@ def test_staged_prompt_is_absent_until_whole_and_never_partial(repo, monkeypatch
         assert not existed, "a staged prompt was visible before its complete bytes were swapped in"
     for path in staged:
         assert path.read_bytes() in {body for _, body in at_swap}
-    assert not [p for p in _prompts_dir(result, repo).iterdir() if p.suffix != ".md"]
+    assert not [p for p in _prompts_dir(result, repo).iterdir() if p.suffix != ".md" and p.name != "manifest.json"]
 
 
 def test_staged_write_runs_inline_on_the_caller_thread_with_no_worker_hop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -522,6 +522,8 @@ def _release_stage_waiters(root: Path, run_id: str) -> dict:
     try:
         waiters = _blocked_waiters(root, run_id)
         if not waiters and not run_token.is_live(root, run_id):
+            # A waiter may name this run through a spool blocker `_blocked_waiters` does not read.
+            run_token._wake_stage_waiters(root, run_id)
             return {}
         try:
             record_names = sorted(os.listdir(root / RECORD_DIR_ROOT)) if waiters else []
@@ -2513,6 +2515,7 @@ def _record_solo_run(
         "landed_without_verdict": without_verdict,
         **({"retired_successors": _retire_successors(root, run_id, retired, marker)} if retired else {}),
         **_commit_records(root, run_id, record_dir, sha, True, claims=echo),
+        **_release_stage_waiters(root, run_id),
         **_queue_close(root, run_id, sha, marker, session_id),
     }
 

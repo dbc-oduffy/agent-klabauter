@@ -1,4 +1,4 @@
-"""test_leg_run at the review leg's own flags (--repo-root, --run-id, --out, no --base-sha) measures every run-owned path at its current blob as one set, records pytest's -rA tail on a body-less red, and reports a red that passes in place as passed with a `mirror_disagreed` note."""
+"""test_leg_run at the review leg's own flags (--repo-root, --run-id, --out, no --base-sha) measures every run-owned path at its current blob as one set, records pytest's -rA tail on a body-less red, all in the working tree."""
 from __future__ import annotations
 
 import json
@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import test_leg_run as tlr
-from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import kept_work, stranded_sibling
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -86,27 +85,8 @@ def _leg(root, out, target=OWNED):
     return json.loads(out.read_text(encoding="utf-8"))
 
 
-@pytest.fixture
-def mirror_bytes(monkeypatch):
-    """Per overlaid path, whether the mirror file's bytes equalled the worktree file's at the moment the leg
-    prepared it: `{rel: bool}` of the last `cov._prepare` call."""
-    seen: dict[str, bool] = {}
-    real = cov._prepare
-
-    def spy(root, mroot, sha, leg, overlay=(), closure=None, overrides=None):
-        dest = real(root, mroot, sha, leg, overlay, closure, overrides)
-        seen.clear()
-        for rel in overlay:
-            mirror, live = Path(dest) / rel, Path(root) / rel
-            seen[rel] = mirror.is_file() and live.is_file() and mirror.read_bytes() == live.read_bytes()
-        return dest
-
-    monkeypatch.setattr(cov, "_prepare", spy)
-    return seen
-
-
 def test_a_tracked_source_edited_after_recording_is_exported_at_its_current_bytes_with_the_untracked_test(
-        run_repo, tmp_path, mirror_bytes):
+        run_repo, tmp_path):
     root = run_repo
     _put(root, MOD, "VALUE = 2\n")
     _record(root, **{MOD: ("VALUE = 1\n", "VALUE = 2\n")})
@@ -116,9 +96,7 @@ def test_a_tracked_source_edited_after_recording_is_exported_at_its_current_byte
     receipt = _leg(root, tmp_path / "o.json")
 
     assert receipt["status"] == "pass" and not receipt["failing"], receipt
-    assert MOD in receipt["own_tree"]["overlaid"], receipt["own_tree"]
-    assert receipt["own_tree"]["remeasured"] == [MOD], receipt["own_tree"]
-    assert mirror_bytes.get(MOD) is True, mirror_bytes
+    assert receipt["own_tree"]["overlaid"] == [], receipt["own_tree"]
 
 
 def test_a_recorded_path_still_at_its_recorded_blob_is_overlaid_and_not_remeasured(run_repo, tmp_path):
@@ -130,12 +108,11 @@ def test_a_recorded_path_still_at_its_recorded_blob_is_overlaid_and_not_remeasur
     receipt = _leg(root, tmp_path / "o.json")
 
     assert receipt["status"] == "pass", receipt
-    assert MOD in receipt["own_tree"]["overlaid"], receipt["own_tree"]
-    assert receipt["own_tree"]["remeasured"] == [], receipt["own_tree"]
+    assert receipt["own_tree"]["overlaid"] == [], receipt["own_tree"]
 
 
 def test_an_untracked_test_recorded_then_changed_and_the_widened_module_are_both_exported_at_worktree_bytes(
-        run_repo, tmp_path, mirror_bytes):
+        run_repo, tmp_path):
     root = run_repo
     _put(root, OWNED, "def test_owned():\n    assert False, 'recorded draft'\n")
     _put(root, WIDE, "WIDTH = 2\n")
@@ -149,9 +126,7 @@ def test_an_untracked_test_recorded_then_changed_and_the_widened_module_are_both
     receipt = _leg(root, tmp_path / "o.json")
 
     assert receipt["status"] == "pass" and not receipt["failing"], receipt
-    assert {OWNED, WIDE} <= set(receipt["own_tree"]["overlaid"]), receipt["own_tree"]
-    assert set(receipt["own_tree"]["remeasured"]) == {OWNED, WIDE}, receipt["own_tree"]
-    assert mirror_bytes.get(OWNED) is True and mirror_bytes.get(WIDE) is True, mirror_bytes
+    assert receipt["own_tree"]["overlaid"] == [], receipt["own_tree"]
 
 
 def test_a_body_less_red_records_pytests_rA_summary_in_the_failing_detail(run_repo, tmp_path):
@@ -172,38 +147,7 @@ def _reads_data_test():
             "    assert (Path(__file__).parent / 'data.txt').read_text() == 'x'\n")
 
 
-def _drop_from_mirror(monkeypatch, rel):
-    """`cov._prepare` that leaves `rel` out of the mirror it returns: a red caused only by the export."""
-    real = cov._prepare
-
-    def prepare(root, mroot, sha, leg, overlay=(), closure=None, overrides=None):
-        dest = real(root, mroot, sha, leg, overlay, closure, overrides)
-        (Path(dest) / rel).unlink(missing_ok=True)
-        return dest
-
-    monkeypatch.setattr(cov, "_prepare", prepare)
-
-
-def test_a_red_caused_only_by_the_mirror_that_passes_in_place_is_reported_passed_with_a_mirror_disagreed_note(
-        run_repo, tmp_path, monkeypatch):
-    root = run_repo
-    _put(root, DATA, "x")
-    _put(root, OWNED, _reads_data_test())
-    _declare(root, OWNED, DATA)
-    _drop_from_mirror(monkeypatch, DATA)
-    node = f"{OWNED}::test_reads_data"
-
-    receipt = _leg(root, tmp_path / "o.json")
-
-    assert node in receipt["mirror_disagreed"], receipt
-    assert node not in receipt["failing"], receipt
-    assert all(d["node_id"] != node for d in receipt["failing_detail"]), receipt["failing_detail"]
-    assert not receipt.get("leg_infra_fault"), receipt
-    assert receipt.get("leg_type") != "test_infra", receipt
-    assert receipt["status"] == "pass" and receipt["status_after"] == "pass", receipt
-
-
-def test_the_same_test_with_a_faithful_mirror_passes_with_no_leg_infra_fault(run_repo, tmp_path):
+def test_a_run_written_data_file_beside_the_test_passes_with_no_leg_infra_fault(run_repo, tmp_path):
     root = run_repo
     _put(root, DATA, "x")
     _put(root, OWNED, _reads_data_test())

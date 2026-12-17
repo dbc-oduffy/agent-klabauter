@@ -920,6 +920,7 @@ def _coded_stamp(root: Path, params: dict, request, by_chunk: dict, changed: set
     changed path closes `coded` with the no-change detail."""
     from coordinator_core.frontmatter.schema_validate import check_plan_tasks_source
     from coordinator_core.ops.dispatch_emit.plan_row_coding import NOOP_DETAIL, flip_rows_coded, source_rows_by_plan
+    from coordinator_core.ops.spine_dump import SpineWriteRefused
     from coordinator_core.ops.dispatch_emit.worktree_snapshot import read_rel
     from coordinator_core.session.claimed_write import replace_text
 
@@ -940,8 +941,12 @@ def _coded_stamp(root: Path, params: dict, request, by_chunk: dict, changed: set
             if original is None:
                 continue
             noop_ids = set(idle.get(rel, ())) - set(hit.get(rel, ()))
-            updated, flipped = flip_rows_coded(original, set(hit.get(rel, ())) | noop_ids, sha,
-                                               {rid: NOOP_DETAIL for rid in noop_ids})
+            try:
+                updated, flipped = flip_rows_coded(original, set(hit.get(rel, ())) | noop_ids, sha,
+                                                   {rid: NOOP_DETAIL for rid in noop_ids})
+            except SpineWriteRefused as exc:
+                restore()
+                return {"coded_stamp_error": f"{rel}: stamped spine refused: {exc}"}
             if not flipped:
                 continue
             invalid = check_plan_tasks_source(updated)

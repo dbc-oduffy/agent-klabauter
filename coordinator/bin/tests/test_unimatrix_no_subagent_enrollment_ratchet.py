@@ -61,6 +61,18 @@ def test_agy_sessionstart_refuses_a_child_conversation_and_an_unproven_one(home)
     assert not (home / "settings" / "unimatrix").exists()
 
 
+@pytest.mark.parametrize("lineage", [
+    {"rootConversationId": EM_CONV},
+    {"parentConversationId": EM_CONV},
+])
+def test_agy_native_child_sharing_the_root_pid_cannot_enroll_without_store_metadata(home, monkeypatch, lineage):
+    sess = _load("unimatrix-agy-hook-sessionstart.py")
+    monkeypatch.setattr(sess, "write_rag_markers", lambda *args: pytest.fail("child passed the role gate"))
+    fresh_child = "99999999-2222-4333-8444-555555555555"
+    assert sess.register({"conversationId": fresh_child, "cwd": str(home), **lineage}, 77) is False
+    assert not (home / "settings" / "unimatrix").exists()
+
+
 def test_agy_em_conversation_is_not_refused_by_the_role_gate(home):
     sess = _load("unimatrix-agy-hook-sessionstart.py")
     assert sess._child_session({"conversationId": EM_CONV}) is False

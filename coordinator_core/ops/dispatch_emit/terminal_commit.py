@@ -156,7 +156,7 @@ import os
 import re
 import stat as _stat
 from pathlib import Path, PurePosixPath
-from typing import Optional, Sequence
+from typing import Any, Optional, Sequence
 
 from coordinator_core.git.git_objects import PackReadStalled
 from coordinator_core.git.git_state import head_branch
@@ -426,6 +426,7 @@ from coordinator_core.ops.dispatch_emit.terminal_commit_ledger import (  # noqa:
     _credit_regrades,
     _is_closeout_path,
     _xs_closeout_regrades,
+    _configured_root_evidence_regrades,
     _own_evidence_append_chunks,
     _changed_paths,
     _changed,
@@ -2209,6 +2210,40 @@ def _redeem_or_answer(worktree_root: Path, run_id: object, token: str, script_pa
     )
 
 
+def landed_reply_line(sha: str, manifest: Any, targeted_tests: Any, deliverables: Sequence[str] = ()) -> str:
+    """The ready ``landed`` line of a committed reply: *sha* and the manifest's ``test_targets`` with the test leg's verdict.
+
+    No manifest or no targets reads ``verified by: no test ids recorded``; a missing verdict reads status ``unknown``.
+    *deliverables* (see ``landed_deliverables``) close the line when any.
+    """
+    from coordinator_core.ops.dispatch_emit.run_end_validation import landed_line
+
+    targets = tuple(getattr(manifest, "test_targets", ()) or ())
+    verdict = targeted_tests if isinstance(targeted_tests, dict) else {}
+    return landed_line(sha, targets, verdict.get("status"), verdict.get("tests_run"), deliverables)
+
+
+def landed_deliverables(worktree_root: Path, ledger: Any, run_id: object, commit_paths: Sequence[str]) -> list[str]:
+    """The ask-named deliverables the commit wrote: the bound sizing's ``ask_stage.doc_writes`` paths (the run's own
+    delivery note aside) that are among *commit_paths*. No ledger, unreadable sizing or no match reads ``[]``."""
+    sizing_rel = getattr(ledger, "sizing_rel", None)
+    raw = _read_rel(worktree_root, sizing_rel) if sizing_rel else None
+    if not raw or not run_id:
+        return []
+    from coordinator_core.ops.dispatch_emit.ask_contract import delivery_note_rel
+    from coordinator_core.ops.dispatch_emit.ask_stage import doc_writes
+
+    try:
+        doc = _yaml_load(raw)
+    except Exception:  # noqa: BLE001 -- a sizing the reader cannot parse names no deliverables; the landed line stands
+        return []
+    if not isinstance(doc, dict):
+        return []
+    own = delivery_note_rel(str(run_id))
+    written = {str(p).replace("\\", "/") for p in commit_paths}
+    return [p for p in doc_writes(str(run_id), doc) if p != own and p in written]
+
+
 def _settle_token(token_state: dict, *, landed: bool, receipt: Optional[dict] = None) -> None:
     claim = token_state.get("claim")
     if claim is None:
@@ -2720,7 +2755,10 @@ def _terminal_commit_inner(
         and isinstance(inline_review.get("wave_sidecar_paths"), list)
         and (inline_review.get("prep_sidecar") or stage_returns)
     ):
-        if not session_id:
+        from coordinator_core.ops.dispatch_emit.land_run import bookkeeping_session
+
+        bk_session = bookkeeping_session(params.get("session_id"), session_id)
+        if not bk_session:
             return _error(
                 "params.inline_review names a bookkeeping stem (wave_sidecar_paths/"
                 "plan_id present) but params.session_id is missing or "
@@ -2745,7 +2783,7 @@ def _terminal_commit_inner(
             record = bookkeep_wave(
                 wave_sidecar_paths,
                 repo_root=worktree_root,
-                session_id=session_id,
+                session_id=bk_session,
                 plan_id=inline_review["plan_id"],
                 prep_sidecar=inline_review.get("prep_sidecar"),
                 record_stem=inline_review["integration_stem"],
@@ -3001,6 +3039,9 @@ def _terminal_commit_inner(
             worktree_root, request, incomplete_chunks - set(more_regraded) - _held_ids(params),
             snapshot, report_cache,
         ))
+    more_regraded.update(_configured_root_evidence_regrades(
+        worktree_root, request, incomplete_chunks - set(more_regraded) - _held_ids(params), snapshot,
+    ))
     if more_regraded:
         incomplete_chunks = incomplete_chunks - set(more_regraded)
         if regraded is not None:
@@ -4616,6 +4657,12 @@ def _terminal_commit_inner(
         from coordinator_core.ops.dispatch_emit import land_intent
 
         land_intent.mark(land_intent.PHASE_COMMITTED, str(reply["sha"]))
+        reply["landed"] = landed_reply_line(
+            str(reply["sha"]), manifest if ask_run_dir is not None else None, params.get("targeted_tests"),
+            landed_deliverables(
+                worktree_root, ledger, _run_id_of(params, ask_run_dir, script_path_raw), all_paths,
+            ) if ask_run_dir is not None else (),
+        )
         token_state["landed"] = True
         # Spend at landing, before any post-commit step, so a repeat call finds the receipt.
         _settle_token(token_state, landed=True, receipt={

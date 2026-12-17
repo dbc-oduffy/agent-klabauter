@@ -223,29 +223,13 @@ def _sidecar_path(session_id: str) -> Path:
     return _settings_home() / "state" / "context-window" / f"{_safe_stem(session_id)}.json"
 
 
-def _effort_path(session_id: str) -> Path:
-    return _settings_home() / "state" / "session-effort" / _safe_stem(session_id)
-
-
-def _record_effort(payload: dict, session_id: str) -> str | None:
-    """The session's live effort level; persisted so `subagent-statusline.py` can show the
-    inherited effort on rows whose own `effort` field the harness omits."""
+def _effort_level(payload: dict) -> str | None:
+    """The session's live effort level from the payload, or None when absent."""
     block = payload.get("effort")
     level = block.get("level") if isinstance(block, dict) else None
     if not isinstance(level, str) or not level.strip():
         return None
-    level = level.strip()
-    if session_id:
-        target = _effort_path(session_id)
-        try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            handle, tmp = tempfile.mkstemp(dir=str(target.parent), suffix=".tmp")
-            with os.fdopen(handle, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(level)
-            os.replace(tmp, target)
-        except OSError:
-            pass
-    return level
+    return level.strip()
 
 
 def _peer_memo_path(session_id: str) -> Path:
@@ -1003,7 +987,7 @@ def main(argv: list[str] | None = None) -> int:
 
     model = _model_block(payload).get("display_name")
     pct = _gauge_value(payload.get("context_window"), _model_block(payload).get("id"))
-    effort = _record_effort(payload, session_id)
+    effort = _effort_level(payload)
 
     if not model and pct is None:
         return 0

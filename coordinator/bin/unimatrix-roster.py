@@ -283,6 +283,10 @@ def far_session_verdict(d) -> bool | None:
     if not isinstance(box, str) or not box:
         return None
     try:
+        import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+        from cc_invoke import require_colocated_engine_on_path
+
+        require_colocated_engine_on_path(__file__)
         from coordinator_core.group_em import box_registry, remote_roster
         snap = remote_roster.read_snapshot(box_registry._group_em_dir()).get(box)
     except Exception:

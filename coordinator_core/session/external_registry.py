@@ -112,6 +112,7 @@ def _sid(value) -> str:
 
 _ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-codex-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
 _AGY_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-agy-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
+_AGY_FLEET_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-agy-([0-9]{2,19})-[a-z0-9][a-z0-9-]{0,11}")
 _AGY_ROUTER_NAME = re.compile(r"agy-[A-Za-z0-9._-]{1,60}")
 _GROK_ADDRESS = re.compile(r"[a-z0-9][a-z0-9-]{0,19}-grok-[a-z0-9][a-z0-9-]{0,11}-([1-9][0-9]{0,18})")
 _GROK_ROUTER_NAME = re.compile(r"grok-[A-Za-z0-9._-]{1,60}")
@@ -133,7 +134,8 @@ def _valid_address_name(name: object, provider: str) -> bool:
     if provider == "codex":
         return _ADDRESS.fullmatch(name) is not None
     if provider == "agy":
-        return _AGY_ADDRESS.fullmatch(name) is not None or _AGY_ROUTER_NAME.fullmatch(name) is not None
+        return (_AGY_FLEET_ADDRESS.fullmatch(name) is not None or _AGY_ADDRESS.fullmatch(name) is not None
+                or _AGY_ROUTER_NAME.fullmatch(name) is not None)
     if provider == "grok":
         return _GROK_ADDRESS.fullmatch(name) is not None or _GROK_ROUTER_NAME.fullmatch(name) is not None
     if provider == "mistral":
@@ -144,12 +146,22 @@ def _valid_address_name(name: object, provider: str) -> bool:
     return False
 
 
-def _muse_sequence(name: object) -> int | None:
-    """Sequence of a Muse address: the fleet shape wins where the legacy shape also matches."""
+def _fleet_sequence(name: object, fleet_re: re.Pattern[str], legacy_re: re.Pattern[str]) -> int | None:
+    """Sequence of a fleet-shaped address: the fleet shape wins where the legacy shape also matches."""
     if not isinstance(name, str):
         return None
-    match = _MUSE_FLEET_ADDRESS.fullmatch(name) or _MUSE_ADDRESS.fullmatch(name)
+    match = fleet_re.fullmatch(name) or legacy_re.fullmatch(name)
     return int(match[1]) if match else None
+
+
+def _muse_sequence(name: object) -> int | None:
+    """Sequence of a Muse address: the fleet shape wins where the legacy shape also matches."""
+    return _fleet_sequence(name, _MUSE_FLEET_ADDRESS, _MUSE_ADDRESS)
+
+
+def _agy_sequence(name: object) -> int | None:
+    """Sequence of an Agy address: the fleet shape wins where the legacy shape also matches."""
+    return _fleet_sequence(name, _AGY_FLEET_ADDRESS, _AGY_ADDRESS)
 
 
 def _retained_address(row, sid, provider: str = "codex"):
@@ -165,8 +177,11 @@ def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", pre
     if provider == "muse":
         honored = isinstance(preferred_name, str) and len(preferred_name) <= 64 \
             and _MUSE_FLEET_ADDRESS.fullmatch(preferred_name) is not None
+    elif provider == "agy":
+        honored = isinstance(preferred_name, str) and len(preferred_name) <= 64 \
+            and _AGY_FLEET_ADDRESS.fullmatch(preferred_name) is not None
     else:
-        honored = provider in ("agy", "grok", "mistral") and _valid_address_name(preferred_name, provider)
+        honored = provider in ("grok", "mistral") and _valid_address_name(preferred_name, provider)
     if honored:
         return {"address_version": 1, "name": preferred_name, "box": box}
     pattern = (_AGY_ADDRESS if provider == "agy"
@@ -188,6 +203,11 @@ def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", pre
                     if found is not None:
                         sequence = max(sequence, found)
                     continue
+                if provider == "agy":
+                    found = _agy_sequence(name)
+                    if found is not None:
+                        sequence = max(sequence, found)
+                    continue
                 match = pattern.fullmatch(name) if isinstance(name, str) else None
                 if match:
                     sequence = max(sequence, int(match[1]))
@@ -196,9 +216,15 @@ def _allocate_address(directory: Path, cwd: str, *, provider: str = "codex", pre
         if sequence >= _MAX_SEQUENCE:
             raise ValueError("external session alias sequence exhausted")
         sequence += 1
-        repo = _slug(Path(cwd).name, 20, 'repo')
-        if provider == "muse":
-            name = f"{repo}-muse-{sequence:02d}-{_slug(box.split('.')[0], 12, 'box')}"
+        repo_path = Path(cwd)
+        if repo_path.is_absolute():
+            try:
+                repo_path = next((p for p in (repo_path, *repo_path.parents) if (p / ".git").exists()), repo_path)
+            except OSError:
+                pass
+        repo = _slug(repo_path.name, 20, 'repo')
+        if provider in ("muse", "agy"):
+            name = f"{repo}-{provider}-{sequence:02d}-{_slug(box.split('.')[0], 12, 'box')}"
         else:
             name = f"{repo}-{provider}-{_slug(box, 12, 'box')}-{sequence}"
         atomic_write_bytes(counter, f"{sequence}\n".encode("ascii"))
@@ -756,13 +782,13 @@ def is_ended(session_id: str, directory: Path | None = None) -> bool:
     """Explicit thread terminal evidence overrides a surviving shared host PID."""
     try:
         sid = _sid(session_id)
-        for folder in _search_dirs(directory):
+        for folder, providers in _liveness_dirs(directory):
             path = folder / f"{sid}.json"
             if not path.is_file():
                 continue
             row = json.loads(_read_row_text(path))
             stamp = row.get("ended_at")
-            if (row.get("schema_version") == 1 and row.get("provider") in PROVIDERS and
+            if (row.get("schema_version") == 1 and row.get("provider") in providers and
                     row.get("session_id") == sid and isinstance(stamp, (int, float)) and
                     not isinstance(stamp, bool) and math.isfinite(stamp) and stamp > 0):
                 return True
@@ -970,18 +996,28 @@ def _row_shape_ok(row, sid: str, allowed: tuple[str, ...]) -> bool:
     return True
 
 
+def _liveness_dirs(directory: Path | None):
+    for folder in _search_dirs(directory):
+        yield folder, (*PROVIDERS, "claude") if directory is not None else PROVIDERS
+    if directory is None:
+        yield claude_registry_dir(), ("claude",)
+
+
 def host_gone(session_id: str, directory: Path | None = None) -> bool:
     """invariant: True only when a well-formed un-ended binding exists and none for the sid has a live pid+start_epoch; every other case is False."""
     try:
-        from coordinator_core.session import core
         sid = _sid(session_id)
+    except ValueError:
+        return False
+    try:
+        from coordinator_core.session import core
         dead = False
-        for folder in _search_dirs(directory):
+        for folder, providers in _liveness_dirs(directory):
             path = folder / f"{sid}.json"
             if not path.is_file():
                 continue
             row = json.loads(_read_row_text(path))
-            if not _row_shape_ok(row, sid, tuple(PROVIDERS)):
+            if not _row_shape_ok(row, sid, providers):
                 continue
             if core.stable_pid_alive(row["pid"], stored_start_epoch=str(int(row["start_epoch"]))):
                 return False
@@ -1025,8 +1061,11 @@ def terminal_receipt_dead(session_id: str, directory: Path | None = None, *,
                           host_directory: Path | None = None) -> bool:
     """invariant: True only when this sid's receipt records an int exit for a pid+birth that is gone and no un-ended host row for the sid has a live pid+birth; every other case, errors included, is False."""
     try:
-        from coordinator_core.session import core
         sid = _sid(session_id)
+    except ValueError:
+        return False
+    try:
+        from coordinator_core.session import core
         path = terminal_receipt_dir(directory) / f"{sid}.json"
         if not path.is_file():
             return False
@@ -1038,12 +1077,12 @@ def terminal_receipt_dead(session_id: str, directory: Path | None = None, *,
             return False
         if core.stable_pid_alive(pid, stored_start_epoch=str(int(epoch))):
             return False
-        for folder in _search_dirs(host_directory):
+        for folder, providers in _liveness_dirs(host_directory):
             host_path = folder / f"{sid}.json"
             if not host_path.is_file():
                 continue
             host_row = json.loads(_read_row_text(host_path))
-            if not _row_shape_ok(host_row, sid, tuple(PROVIDERS)):
+            if not _row_shape_ok(host_row, sid, providers):
                 continue
             if core.stable_pid_alive(host_row["pid"], stored_start_epoch=str(int(host_row["start_epoch"]))):
                 return False

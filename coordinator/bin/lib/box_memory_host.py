@@ -704,8 +704,8 @@ def _grant_holdings(
     An exception or undecidable lookup keeps the grant counted. Otherwise a grant counts until it
     expires, is revoked, or its job writes an END; a receipted grant whose grantee is positively live
     outlives ``expires_at`` and the TTL ceiling (the ``check_slot_grant`` rule), and a START or END for
-    a run its ``run_prefix`` / ``run_set`` admits covers it. The full declared peak counts: a grant
-    names no pid to take an RSS from.
+    a run its ``run_prefix`` / ``run_set`` admits covers it. Each row carries the grant's full declared
+    peak; ``_holdings`` nets it by the RSS of the pids a START naming the grant's ``slot_id`` holds.
     """
     import json
 
@@ -751,7 +751,7 @@ def _grant_holdings(
         out.append({
             "session_id": key[0], "run": key[1], "pid": None, "image": None,
             "grant_issuer_session_id": file.parent.name, "issued_at": issued,
-            "bytes": int(peak * 1024 * 1024),
+            "slot_id": rec.get("slot_id"), "bytes": int(peak * 1024 * 1024),
         })
     return out
 
@@ -895,8 +895,13 @@ def _holdings(
     ``cgroup_pids_fn`` (or are measured whole by ``cgroup_rss_fn``) and a pid or cgroup credited to one
     row is never credited to another.
 
-    A pid-less slot grant is netted the same way by the RSS of its own job's process trees, resolved by
-    ``job_pids_fn(keys)`` (one enumeration for every grant; default ``resolve_job_pids``) to
+    A START carrying the ``slot_id`` of a live slot grant of the same session is bound to that grant:
+    its holding pids (and cgroup) are credited to the grant row (declared peak minus their RSS, floored
+    at 0, each pid once; the row then counts toward admission like a ``job_pids`` row) and its own
+    rows carry only the declared peak in excess of the grant's, so the grant's budget is not charged twice.
+
+    A pid-less slot grant with no bound START is netted the same way by the RSS of its own job's
+    process trees, resolved by ``job_pids_fn(keys)`` (one enumeration for every grant; default ``resolve_job_pids``) to
     ``{(session_id, run): [pid]}``; a lookup that raises or finds nothing credits nothing (the full
     declared peak stays reserved). ``grant_fns`` are the ``_grant_holdings`` liveness seams.
     """
@@ -931,6 +936,8 @@ def _holdings(
             pooled.update(key for key, _ in children)
     grants = _grant_holdings(slot_grants_dir(path), covered, now_fn(), **grant_fns)
     out: list = []
+    by_slot = {(row["session_id"], row["slot_id"]): row for row in grants
+               if isinstance(row.get("slot_id"), str) and row["slot_id"]}
     for key, line in starts.items():
         if key in pooled:
             continue
@@ -969,22 +976,37 @@ def _holdings(
                         claimed_pids.add(member)
             except Exception:
                 pass
+        slot_id = line.get("slot_id")
+        bound = by_slot.get((line.get("session_id"), slot_id)) if isinstance(slot_id, str) and slot_id else None
+        if bound is not None:
+            bound.setdefault("_grant_mb", bound["bytes"] / (1024 * 1024))
+            bound["_used_mb"] = bound.get("_used_mb", 0.0) + used
+            bound.setdefault("job_pids", []).extend(holding)
         for index, pid in enumerate(holding):
             try:
                 image = image_fn(pid) if image_fn else None
             except Exception:
                 image = None
-            held = max(0.0, peak - used) if index == 0 else 0.0
+            if index != 0:
+                held = 0.0
+            elif bound is None:
+                held = max(0.0, peak - used)
+            else:
+                held = max(0.0, peak - bound["_grant_mb"])
             out.append({
                 "session_id": line.get("session_id"), "run": line.get("run"), "pid": pid,
                 "image": image, "bytes": int(held * 1024 * 1024), "ts": line.get("ts"),
             })
-    if grants:
+    for row in grants:
+        if "_used_mb" in row:
+            row["bytes"] = max(0, row["bytes"] - int(row.pop("_used_mb") * 1024 * 1024))
+    unbound = [row for row in grants if not row.get("job_pids")]
+    if unbound:
         try:
-            found = job_pids_fn([(row["session_id"], row["run"]) for row in grants]) or {}
+            found = job_pids_fn([(row["session_id"], row["run"]) for row in unbound]) or {}
         except Exception:
             found = {}
-        for row in grants:
+        for row in unbound:
             used, job = 0.0, []
             for pid in found.get((row["session_id"], row["run"]), []):
                 if pid in claimed_pids:

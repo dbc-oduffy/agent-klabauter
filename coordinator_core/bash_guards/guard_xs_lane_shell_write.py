@@ -745,6 +745,14 @@ def _body_string_literals(cmd: str) -> List[str]:
 
 # A `coordinator-invoke <dotted.op>` steering op name; blanked from the scanned text so the op name is not read as a repo path.
 _STEERING_OP_RE = re.compile(r"((?:^|[\s;&|(`])coordinator-invoke(?:\.py)?)[ \t]+[a-z_][a-z0-9_]*(?:\.[a-z0-9_]+)+")
+
+
+def _unresolved(path: str) -> bool:
+    """True when `path` carries a shell expansion (`$VAR`, `${VAR}`, `$(..)`, a backtick): its target is
+    unknowable here, so it is never judged an in-repo write."""
+    return "$" in path or "`" in path
+
+
 # The interpreter's own positional arguments before a `<<` heredoc; stripped from the scanned text when the body only reads them (no argv-derived mutating call).
 _PY_STDIN_ARGS_RE = re.compile(r"((?:^|[\s;&|(`])(?:[^\s;&|()]*/)?(?:python[0-9.]*|py)[ \t]+-)[ \t]+[^;&|<>\n]*?[ \t]*<<")
 
@@ -780,7 +788,7 @@ def _unprojectable_extras(cmd: str, cwd: str, root: str, found: List[Any]) -> Li
     out: List[Any] = []
     for raw in tokens:
         tok = raw.strip("'\"").lstrip("<>&|")
-        if not tok or tok.startswith("-") or ("/" not in tok and "." not in tok) or _NOT_A_PATH_CHAR_RE.search(tok):
+        if not tok or tok.startswith("-") or _unresolved(tok) or ("/" not in tok and "." not in tok) or _NOT_A_PATH_CHAR_RE.search(tok):
             continue
         if "/" not in tok and f"{tok}(" in cmd:
             continue  # a dotted call such as `sys.stdout.write(`, not a file name
@@ -949,6 +957,7 @@ def _check(
     redirected = {
         os.path.normpath(r if os.path.isabs(r) else os.path.join(base, r))
         for r in redirect_targets(cmd)
+        if not _unresolved(r)
     }
     body_writes = _interpreter_body_write(cmd)
     in_repo_writes = [p for p in real | redirected if _rel_if_inside(p, root) is not None]

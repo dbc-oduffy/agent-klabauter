@@ -3,15 +3,13 @@
 ``derive_own_delta`` answers "what bytes are this run's own change to this path now" for the paths a caller
 names from the run's own records. Rules, first match decides: (1) a path absent from the run's base tree
 (its record dir's base sha, resumed chain included) and present in the worktree is a new file whose whole LF
-worktree image is the run's own, whichever leg wrote it; (1b) for a path the caller also names in ``declared``,
-the earliest chain base's bytes diffed to the worktree and merged onto HEAD, less the hunks that were dirty
-when the chain's first stage began (``foreign_at_baseline``) and the hunks a peer claims, whichever leg wrote
-it; (2) journaled edits replay onto HEAD, the worktree's
-bytes winning for the blocks those edits touched (and for the whole file when the journal opens with a
-whole-file write); (3) the write baseline's pre->post merge onto HEAD; (4) the recorded
-``withheld-own-delta.json`` blob, only while its added lines are still in the worktree. Rules (1b), (3) and (4)
-first subtract the hunks other live or paused runs claim (``own_delta_peer_claims``) and refuse when a peer's
-claim is unreadable or overlaps the run's own hunk.
+worktree image is the run's own, whichever leg wrote it; (2) journaled edits replay onto HEAD, the worktree's
+bytes winning for the blocks those edits touched (for a path the caller declares, also for every block outside
+them that no peer claims; and for the whole file when the journal opens with a whole-file write); (3) the write
+baseline's pre->post merge onto HEAD; (4) the recorded
+``withheld-own-delta.json`` blob, only while its added lines are still in the worktree. Rules (3) and (4) first
+subtract the hunks other live or paused runs claim (``own_delta_peer_claims``) and refuse when a peer's claim
+is unreadable or overlaps the run's own hunk.
 
 Invariants: a path the caller does not name is never read; the tree is never scanned for untracked files, so a
 peer's new file stays out; one batched HEAD read per call and no process spawn; never raises, every failure is
@@ -23,13 +21,14 @@ import difflib
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Tuple
+from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
 SOURCE_NEW_FILE = "new-file"
 SOURCE_JOURNAL = "journal"
 SOURCE_BASELINE = "baseline"
 SOURCE_RECORDED = "recorded"
-SOURCE_BASE_DIFF = "base-diff"
+SOURCE_FLOOR = "declared-floor"
+_BASELINE_EQUALS_HEAD = "the baseline equals HEAD"
 
 
 @dataclass(frozen=True)
@@ -58,7 +57,7 @@ def _lf(text: str) -> bytes:
 class _Run:
     """Per-call reads shared by every path: HEAD, baseline, journal, base-absence and the recorded blob map."""
 
-    def __init__(self, root: Path, run_id: str, paths: List[str], declared: frozenset = frozenset()) -> None:
+    def __init__(self, root: Path, run_id: str, paths: List[str]) -> None:
         from coordinator_core.authoring_leaks import HeadView
         from coordinator_core.git.git_dir import resolve_git_common_dir
         from coordinator_core.ops.dispatch_emit import halted_hunk_attribution, own_edit_journal
@@ -74,38 +73,25 @@ class _Run:
         except ValueError:
             self.rdir = None
         self.journal = own_edit_journal.entries(self.rdir) if self.rdir is not None else {}
-        self.declared = declared
-        self.chain: List[Tuple[str, str]] = []
-        self.bases = self._chain_bases()
         self.base_absent = self._base_absent(paths)
         self._recorded: Optional[Dict[str, str]] = None
         self.claim_cache: dict = {}
 
-    def _chain_bases(self) -> List[str]:
-        """The distinct base shas of the run chain, nearest run first; ``self.chain`` keeps every resolved ``(run id, base)``
-        pair, so ``chain[-1]`` is the earliest attempt."""
-        from coordinator_core.ops.dispatch_emit import land_run
-        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    def _base_absent(self, paths: List[str]) -> set:
+        """The ``paths`` present in none of the chain's base trees; empty when no base resolves or one is unreadable."""
+        from coordinator_core.ops.dispatch_emit import landing_halted_view, land_run
 
         ids = land_run._chain_run_ids(self.root, self.run_id) or [self.run_id]
-        bases: List[str] = []
+        bases = []
         for rid in ids:
             try:
+                from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
                 base = land_run._chain_run_base(record_dir(self.root, rid))
             except ValueError:
                 continue
-            if base is None:
-                continue
-            self.chain.append((rid, base))
-            if base not in bases:
+            if base is not None and base not in bases:
                 bases.append(base)
-        return bases
-
-    def _base_absent(self, paths: List[str]) -> set:
-        """The ``paths`` present in none of the chain's base trees; empty when no base resolves or one is unreadable."""
-        from coordinator_core.ops.dispatch_emit import landing_halted_view
-
-        bases = self.bases
         if not bases:
             return set()
         present: set = set()
@@ -159,26 +145,52 @@ def _block_spans(image: bytes, entries: List[dict]) -> List[Tuple[int, int]]:
     return spans
 
 
-def _worktree_wins_in_blocks(journal_image: bytes, worktree: bytes, entries: List[dict]) -> bytes:
-    """``journal_image`` with the worktree's lines swapped in wherever they differ inside a journaled block."""
+def _worktree_wins_in_blocks(
+    journal_image: bytes, worktree: bytes, entries: List[dict], peer_spans: Optional[Callable] = None
+) -> Tuple[Optional[bytes], str]:
+    """``journal_image`` with the worktree's lines swapped in wherever they differ inside a journaled block.
+
+    ``peer_spans`` None keeps HEAD-side lines for every worktree change outside a journaled block. A callable
+    returning ``(spans, refusal)`` (the peer claims over ``worktree``) makes a change outside the journaled blocks
+    the run's own too, minus the blocks wholly inside a peer span; ``(None, reason)`` when a claim is unreadable or a
+    change is only partly inside a peer span."""
     if journal_image == worktree:
-        return journal_image
+        return journal_image, ""
     spans = _block_spans(journal_image, entries)
     old_lines = journal_image.splitlines(keepends=True)
     new_lines = worktree.splitlines(keepends=True)
     out: List[bytes] = []
+    claims = None
     for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False).get_opcodes():
         if tag == "equal":
             out.extend(old_lines[i1:i2])
         elif any((i1 < end and i2 > start) or (i1 == i2 and start <= i1 <= end) for start, end in spans):
             out.extend(new_lines[j1:j2])
-        else:
+        elif peer_spans is None:
             out.extend(old_lines[i1:i2])
-    return b"".join(out)
+        else:
+            if claims is None:
+                claims = peer_spans()
+                if claims[0] is None:
+                    return None, claims[1]
+            hit = _peer_hits(claims[0], j1, j2)
+            if not hit:
+                out.extend(new_lines[j1:j2])
+            elif j2 > j1 and any(s[0] <= j1 and j2 <= s[1] for s in hit):
+                out.extend(old_lines[i1:i2])
+            else:
+                return None, f"peer hunk of {', '.join(sorted({s[2] for s in hit}))} overlaps the run's own"
+    return b"".join(out), ""
+
+
+def _peer_hits(spans: tuple, j1: int, j2: int) -> list:
+    if j2 > j1:
+        return [s for s in spans if s[0] < j2 and s[1] > j1]
+    return [s for s in spans if s[0] < j1 < s[1]]
 
 
 def _journal_image(
-    root: Path, path: str, head_raw: Optional[bytes], entries: List[dict], worktree: bytes
+    root: Path, path: str, head_raw: Optional[bytes], entries: List[dict], worktree: bytes, peer_spans: Optional[Callable] = None
 ) -> Tuple[Optional[bytes], str]:
     from coordinator_core.ops.dispatch_emit import own_edit_journal
 
@@ -193,7 +205,27 @@ def _journal_image(
         # invariant: a whole-file write makes every line one journaled block, so the worktree would win everywhere and
         # carry a peer's later hunks in the shared file; the replayed journal is the run's own image.
         return image, ""
-    return _worktree_wins_in_blocks(image, worktree, used), ""
+    return _worktree_wins_in_blocks(image, worktree, used, peer_spans)
+
+
+def _peer_spans_reader(
+    run: _Run, path: str, head_raw: Optional[bytes], worktree: bytes
+) -> Callable[[], Tuple[Optional[tuple], str]]:
+    """A reader of the peer spans over ``worktree``: ``(spans, "")``, or ``(None, reason)`` when a claim is unreadable or deleted."""
+
+    def read() -> Tuple[Optional[tuple], str]:
+        from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+        from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import peer_claims
+
+        tip = _image_form(run.root, path, head_raw, head_raw) if head_raw is not None else b""
+        if tip is None:
+            return None, "HEAD has no LF form"
+        claims = peer_claims(run.root, run.run_id, path, tip, worktree, cache=run.claim_cache)
+        if claims.unreadable or claims.deleted:
+            return None, _unreadable_reason(claims)
+        return claims.spans, ""
+
+    return read
 
 
 def _recorded_blocks_held(head_image: bytes, recorded: bytes, worktree: bytes) -> bool:
@@ -263,7 +295,7 @@ def _baseline_image(
     if pre == tip:
         if head_raw is None:
             return post, ""
-        return None, "the baseline equals HEAD, so the worktree's hunks are not provably the run's"
+        return None, _BASELINE_EQUALS_HEAD + ", so the worktree's hunks are not provably the run's"
     from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import peer_claims
 
     claims = peer_claims(run.root, run.run_id, path, tip, post, cache=run.claim_cache)
@@ -277,74 +309,24 @@ def _baseline_image(
     return (merged, "") if merged is not None else (None, "a peer hunk collides with the run's")
 
 
-def _foreign_at_chain_start(run: _Run, rid: str, path: str, head_raw: Optional[bytes]) -> Tuple[Optional[bytes], str]:
-    """``(LF image of the path as it was dirty when the chain's first stage began, "")``; ``(None, "")`` when the
-    path was clean then; ``(None, reason)`` when that stage's record cannot say."""
-    from coordinator_core.git.git_objects import read_object
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+def _declared_floor(run: _Run, path: str, head_raw: Optional[bytes], worktree: bytes) -> Tuple[Optional[bytes], str]:
+    """A declared path's worktree image with each change wholly inside a peer's claimed span reverted to HEAD;
+    ``(None, reason)`` when the worktree holds no change, a peer claim is unreadable, or a peer span cuts a change."""
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+    from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import peer_claims
 
-    try:
-        doc = json.loads((record_dir(run.root, rid) / "manifest.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None, "the chain's first stage record is unreadable"
-    if not isinstance(doc, dict):
-        return None, "the chain's first stage record is unreadable"
-    marker = doc.get("foreign_at_baseline")
-    sha = marker.get(path) if isinstance(marker, dict) else None
-    if sha is None:
-        return None, ""
-    got = read_object(run.common, sha) if isinstance(sha, str) else None
-    image = _image_form(run.root, path, got[1], head_raw) if got is not None and got[0] == "blob" else None
-    if image is None:
-        return None, "the dirt the path carried when the chain began is unreadable"
-    return image, ""
-
-
-def _base_diff_image(run: _Run, path: str, head_raw: Optional[bytes], worktree: bytes) -> Tuple[Optional[bytes], str]:
-    """HEAD's LF bytes plus the change from the earliest chain base to the worktree, less the hunks that were dirty
-    when the chain began and the hunks a peer claims; ``(None, reason)`` when no such image is provable."""
-    from coordinator_core.git.git_objects import read_object
-    from coordinator_core.git.own_delta_merge import apply_own_delta
-    from coordinator_core.ops.dispatch_emit import landing_halted_view
-    from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
-    from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import _added_blocks, occurrence_spans, peer_claims
-
-    if not run.chain:
-        return None, "no run base resolves"
-    if head_raw is None:
-        return None, "the path is absent from HEAD"
-    rid, base = run.chain[-1]
-    found = landing_halted_view.tree_entries(run.root, base, [path])
-    entry = found.get(path) if found is not None else None
-    if entry is None:
-        return None, "the run base tree is unreadable or lacks the path"
-    got = read_object(run.common, entry[1])
-    if got is None or got[0] != "blob":
-        return None, "the run base blob is unreadable"
-    pre, post, tip = (_image_form(run.root, path, raw, head_raw) for raw in (got[1], worktree, head_raw))
-    if pre is None or post is None or tip is None:
+    tip = _image_form(run.root, path, head_raw, head_raw) if head_raw is not None else b""
+    post = _image_form(run.root, path, worktree, head_raw)
+    if tip is None or post is None:
         return None, "an image has no LF form"
-    if pre == post:
-        return None, "the worktree equals the run base"
+    if post == tip:
+        return None, "the worktree equals HEAD"
     claims = peer_claims(run.root, run.run_id, path, tip, post, cache=run.claim_cache)
     if claims.unreadable or claims.deleted:
         return None, _unreadable_reason(claims)
-    spans = list(claims.spans)
-    foreign, why = _foreign_at_chain_start(run, rid, path, head_raw)
-    if why:
-        return None, why
-    if foreign is not None:
-        for block in _added_blocks(pre, foreign):
-            spans.extend((start, end, "the chain-start dirt") for start, end in occurrence_spans(post, block))
-    if spans:
-        post, why = _subtract_peer_spans(pre, post, spans)
-        if post is None:
-            return None, why
-        if post == pre:
-            return None, "the worktree's changes over the run base are all peer or chain-start hunks"
-    merged = apply_own_delta(pre, post, tip)
-    return (merged, "") if merged is not None else (None, "a peer hunk collides with the run's")
+    if claims.spans:
+        return _subtract_peer_spans(tip, post, claims.spans)
+    return post, ""
 
 
 def _recorded_peer_refusal(run: _Run, path: str, head_image: bytes, recorded: bytes, worktree: bytes) -> str:
@@ -369,7 +351,7 @@ def _recorded_peer_refusal(run: _Run, path: str, head_image: bytes, recorded: by
     return ""
 
 
-def _derive_one(run: _Run, path: str) -> OwnDelta:
+def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
     from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
 
     in_head = run.head.entry(path) is not None
@@ -389,18 +371,16 @@ def _derive_one(run: _Run, path: str) -> OwnDelta:
             if image is not None:
                 return OwnDelta(path, image, SOURCE_NEW_FILE)
             reasons.append("the new file has no LF form")
-        if path in run.declared:
-            image, why = _base_diff_image(run, path, head_raw, worktree)
-            if image is not None:
-                return OwnDelta(path, image, SOURCE_BASE_DIFF)
-            reasons.append(why)
         journaled = run.journal.get(path)
         if journaled:
             wt_image = _image_form(run.root, path, worktree, head_raw)
             if wt_image is None:
                 reasons.append("the worktree has no LF form")
             else:
-                image, why = _journal_image(run.root, path, head_raw, journaled, wt_image)
+                image, why = _journal_image(
+                    run.root, path, head_raw, journaled, wt_image,
+                    _peer_spans_reader(run, path, head_raw, wt_image) if declared else None,
+                )
                 if image is not None:
                     return OwnDelta(path, image, SOURCE_JOURNAL)
                 reasons.append(why)
@@ -408,6 +388,16 @@ def _derive_one(run: _Run, path: str) -> OwnDelta:
             image, why = _baseline_image(run, path, run.baseline[path], head_raw, worktree)
             if image is not None:
                 return OwnDelta(path, image, SOURCE_BASELINE)
+            reasons.append(why)
+            if declared and why.startswith(_BASELINE_EQUALS_HEAD):
+                image, why = _declared_floor(run, path, head_raw, worktree)
+                if image is not None:
+                    return OwnDelta(path, image, SOURCE_FLOOR)
+                reasons.append(why)
+        elif declared:
+            image, why = _declared_floor(run, path, head_raw, worktree)
+            if image is not None:
+                return OwnDelta(path, image, SOURCE_FLOOR)
             reasons.append(why)
         else:
             reasons.append("the path is neither new in the run, journaled, nor in its write baseline")
@@ -425,36 +415,118 @@ def _derive_one(run: _Run, path: str) -> OwnDelta:
     return OwnDelta(path, None, SOURCE_RECORDED, "; ".join(dict.fromkeys(r for r in reasons if r)))
 
 
-def derive_own_delta(root: Path, run_id: str, paths: Iterable[str], declared: Iterable[str] = ()) -> Dict[str, OwnDelta]:
+def own_write_paths(root: Path, run_id: str) -> frozenset:
+    """The paths the run wrote by the one notion every consumer shares (``own_writes.paths``): its own-edit
+    journal, last measurement and recorded session touches. A caller names candidates for
+    ``derive_own_delta`` from it. Never raises; empty when no source is readable."""
+    try:
+        from coordinator_core.ops.dispatch_emit import own_writes
+
+        return own_writes.paths(Path(root), run_id)
+    except Exception:  # noqa: BLE001 -- an unreadable source names no path
+        return frozenset()
+
+
+def derive_own_delta(
+    root: Path, run_id: str, paths: Iterable[str], declared: Iterable[str] = ()
+) -> Dict[str, OwnDelta]:
     """``{path: OwnDelta}`` for each named path, keyed by its repo-relative posix form.
 
     Only the named paths are read; a base-absent path is the run's own new file only because the caller named
-    it from the run's own records. ``declared`` names the paths the run declared it writes: only those get the
-    ``base-diff`` rule. Never raises: a failed read is an ``OwnDelta`` with ``image=None``."""
+    it from the run's own records. ``declared`` names the paths the run declared it writes: a journaled one keeps
+    its unjournaled worktree hunks too, minus the hunks a peer claims. Never raises: a failed read is an
+    ``OwnDelta`` with ``image=None``."""
+    declared_set = {_norm(p) for p in declared if isinstance(p, str) and p}
     wanted = list(dict.fromkeys(_norm(p) for p in paths if isinstance(p, str) and p))
     if not wanted:
         return {}
     root = Path(root)
-    declared_set = frozenset(_norm(p) for p in declared if isinstance(p, str) and p)
     try:
-        run = _Run(root, run_id, wanted, declared_set)
+        run = _Run(root, run_id, wanted)
     except Exception as exc:  # noqa: BLE001 -- an unreadable HEAD or record names no own delta
         return {p: OwnDelta(p, None, SOURCE_RECORDED, f"own delta unavailable: {type(exc).__name__}: {exc}") for p in wanted}
     out: Dict[str, OwnDelta] = {}
     for path in wanted:
         try:
-            out[path] = _derive_one(run, path)
+            out[path] = _derive_one(run, path, path in declared_set)
         except Exception as exc:  # noqa: BLE001
             out[path] = OwnDelta(path, None, SOURCE_RECORDED, f"own delta unavailable: {type(exc).__name__}: {exc}")
     return out
 
 
-def own_blob(root: Path, run_id: str, path: str) -> Optional[str]:
-    """The blob sha of ``write_object`` over the derived own image of ``path``; None when no image derives."""
+def declared_paths(root: Path, run_id: str) -> frozenset:
+    """The run's whole declared write set, peer-held paths included (``run_write_set.run_write_set_full``), in the
+    form ``derive_own_delta``'s ``declared`` takes. Never raises; empty when the record is unreadable."""
+    try:
+        from coordinator_core.ops.dispatch_emit import run_write_set
+
+        ordered = run_write_set.run_write_set_full(Path(root), run_id, "", peer_held=False)[0]
+        return frozenset(_norm(p) for p in ordered)
+    except Exception:  # noqa: BLE001 -- an unreadable record declares nothing
+        return frozenset()
+
+
+def peer_trimmed_splits(root: Path, run_id: str, paths: Iterable[str], declared: Iterable[str]) -> Dict[str, Dict[str, str]]:
+    """``{path: {"blob", "owner", "lines"}}`` of the derived own image (``derive_own_delta`` with ``declared``) for
+    each of ``paths`` whose image differs from its LF worktree bytes, i.e. a path where a peer's hunk rides the
+    worktree beside the run's own: ``blob`` is the image's sha, ``owner`` the first peer whose claim sits in the
+    worktree (``unknown`` when none is named) and ``lines`` the claimed 1-based spans. A path with no image, or
+    whose image is its worktree, is absent. Never raises."""
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import write_object
 
-    delta = derive_own_delta(root, run_id, [path]).get(_norm(path))
+    root = Path(root)
+    out: Dict[str, Dict[str, str]] = {}
+    try:
+        common = resolve_git_common_dir(root)
+        for path, delta in derive_own_delta(root, run_id, paths, declared=declared).items():
+            if delta.image is None:
+                continue
+            try:
+                worktree = (root / path).read_bytes().replace(b"\r\n", b"\n")
+            except OSError:
+                continue
+            if delta.image != worktree:
+                owner, lines = _claim_owner(root, run_id, path, worktree)
+                out[path] = {"blob": write_object(common, b"blob", delta.image), "owner": owner, "lines": lines}
+    except Exception:  # noqa: BLE001 -- an unreadable input names no trimmed blob
+        return {}
+    return out
+
+
+def _claim_owner(root: Path, run_id: str, path: str, worktree: bytes) -> Tuple[str, str]:
+    """``(first peer run claiming a span of ``worktree``, its spans as ``a-b`` lines)``; ``("unknown", "unattributed")``
+    when no claim is read."""
+    unknown = ("unknown", "unattributed")
+    try:
+        from coordinator_core.authoring_leaks import HeadView
+        from coordinator_core.ops.dispatch_emit.grind_landing_select import _image_form
+        from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import peer_claims
+
+        head_raw = HeadView(root, [path]).head_bytes(path)
+        tip = _image_form(root, path, head_raw, head_raw) if head_raw is not None else b""
+        claims = peer_claims(root, run_id, path, tip, worktree)
+        if not claims.spans:
+            return unknown
+        owner = claims.spans[0][2]
+        return owner, ", ".join(f"{s[0] + 1}-{s[1]}" for s in claims.spans if s[2] == owner)
+    except Exception:  # noqa: BLE001 -- an unreadable claim names no owner
+        return unknown
+
+
+def peer_trimmed_blobs(root: Path, run_id: str, paths: Iterable[str], declared: Iterable[str]) -> Dict[str, str]:
+    """``{path: blob sha}`` of ``peer_trimmed_splits``. Never raises."""
+    return {p: e["blob"] for p, e in peer_trimmed_splits(root, run_id, paths, declared).items()}
+
+
+def own_blob(root: Path, run_id: str, path: str, declared: Optional[Iterable[str]] = None) -> Optional[str]:
+    """The blob sha of ``write_object`` over the derived own image of ``path``; None when no image derives.
+    ``declared`` None reads the run's declared write set (``declared_paths``)."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.git.git_objects import write_object
+
+    declared = declared_paths(root, run_id) if declared is None else declared
+    delta = derive_own_delta(root, run_id, [path], declared=declared).get(_norm(path))
     if delta is None or delta.image is None:
         return None
     try:

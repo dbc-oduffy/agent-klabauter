@@ -73,6 +73,9 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.subagent_fabrication_check":      "common_dir",
     "hooks.subagent_sidecar_fill_check":     "common_dir",
     "hooks.claude_host_session_registry":    "none",
+    "hooks.claude_external_registry":        "none",
+    "hooks.postuse_declaration_gate":        "none",
+    "hooks.subagent_start_unreal_training_notice": "none",
     "hooks.guard_family_stage_prompt_preamble": "none",
     "hooks.example_retrieval_repo_detect":              "common_dir",
     "hooks.session_start_group_em_autoenter": "common_dir",
@@ -520,6 +523,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "sizing.decline":                           "common_dir",
     "sizing.supersede":                         "common_dir",
     "sizing.ship":                               "common_dir",
+    "provenance.verify":                         "show_top",
     "sizing.intake_mint":                        "common_dir",
     "sizing.mark_routed":                        "common_dir",
     "review.reachability":                       "show_top",
@@ -931,6 +935,8 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.land_credited":                   "common_dir",
     # dispatch.land_verified_remainder — MUTATING: commits a halted run's verified remainder under its run id.
     "dispatch.land_verified_remainder":         "common_dir",
+    # dispatch.land_halted_run — MUTATING: lands a halted run whose scoped tests pass and records it landed.
+    "dispatch.land_halted_run":                 "common_dir",
     # dispatch.write_receipt — MUTATING: one atomic stage receipt under state/warp/<run_id>/receipts.
     "dispatch.write_receipt":                   "show_top",
     # dispatch.research_belt_gate — MUTATING: the run dir state/warp/<run_id> under the CALLING repo's root.
@@ -958,8 +964,12 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.stage_preview":                   "common_dir",
     # dispatch.stage_selected_rows — keyed like dispatch.ask_stage: stages under the caller's own worktree.
     "dispatch.stage_selected_rows":             "common_dir",
+    # dispatch.restore_stage_ancestry — keyed like dispatch.stage_selected_rows: rewrites the caller's own worktree run record.
+    "dispatch.restore_stage_ancestry":          "common_dir",
     # dispatch.measured_rev — keyed like dispatch.terminal_commit: writes objects and a run record under the caller's own worktree.
     "dispatch.measured_rev":                    "common_dir",
+    # dispatch.acceptance_em_receipts — reads a plan's evidence sidecar and the run's declared writes under the caller's own worktree.
+    "dispatch.acceptance_em_receipts":          "common_dir",
     # review.reverify.sample / changed_since — read the run record and own paths under the caller's own worktree.
     "review.reverify.sample":                   "common_dir",
     "review.reverify.changed_since":            "common_dir",
@@ -974,6 +984,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     # dispatch.fire_next_sibling — reads the same parent record and fires a slice under the caller's own worktree.
     "dispatch.fire_next_sibling":               "common_dir",
     "dispatch.stage_wait_status":               "common_dir",
+    "dispatch.test_result_reuse":               "common_dir",
     "dispatch.xs_verify_verdict":               "common_dir",
     "dispatch.reap_abandoned_runs":             "common_dir",
     # dispatch.minted_run — starts or abandons one minted-only run under the caller's own worktree's state/warp/.

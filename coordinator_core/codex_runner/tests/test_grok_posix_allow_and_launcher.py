@@ -81,8 +81,9 @@ def test_posix_op_relay_child_argv_carries_no_powershell_allow(posix_home: Path,
 def test_grok_prompt_launcher_matches_the_invoke_only_allow(posix_home: Path, tmp_path: Path) -> None:
     prompt = worker_preamble.with_worker_preamble("grok", f"{_FLAT} dispatch.emit\n{_NESTED} dispatch.ask_stage")
     launcher = (posix_home / "bin" / "coordinator-invoke").as_posix()
-    allow, bare = _allows(workflow._family_argv("grok", tmp_path, "coordinator:git-commit-agent"))
-    assert allow == f"Bash({launcher}:*)" and bare == workflow._RELAY_ALLOW
+    allows = _allows(workflow._family_argv("grok", tmp_path, "coordinator:git-commit-agent"))
+    assert allows == [f"Bash({launcher}:*)", workflow._RELAY_ALLOW]
+    assert not any(rule.startswith("PowerShell") for rule in allows)
     assert prompt.count(launcher) == 2
     assert f"{launcher} dispatch.emit" in prompt and f"{launcher} dispatch.ask_stage" in prompt
     assert "COORDINATOR_SETTINGS_HOME" not in prompt and "CLAUDE_HOME" not in prompt and "${" not in prompt
@@ -92,6 +93,9 @@ def test_grok_prompt_launcher_matches_the_invoke_only_allow(posix_home: Path, tm
 def test_bare_name_allow_admits_the_engine_written_prompt_file_command(posix_home: Path, tmp_path: Path) -> None:
     # halt-commit-2.md, read by the child from disk, spells the bare name; the prompt rewrite never sees it.
     prompt = worker_preamble.with_worker_preamble("grok", f"{_FLAT} dispatch.emit")
-    assert workflow._RELAY_ALLOW in _allows(workflow._family_argv("grok", tmp_path, "coordinator:op-relay"))
+    launcher = (posix_home / "bin" / "coordinator-invoke").as_posix()
+    allows = _allows(workflow._family_argv("grok", tmp_path, "coordinator:op-relay"))
+    assert allows == [f"Bash({launcher}:*)", workflow._RELAY_ALLOW]
+    assert not any(rule.startswith("PowerShell") for rule in allows)
     assert "Bash(coordinator-invoke:*)" == workflow._RELAY_ALLOW
     assert not any(line.lstrip().startswith("coordinator-invoke ") for line in prompt.splitlines())

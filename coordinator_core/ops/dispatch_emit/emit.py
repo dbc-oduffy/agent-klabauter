@@ -349,6 +349,7 @@ from coordinator_core.ops.dispatch_emit.predispatch import (
 )
 from coordinator_core.ops.dispatch_emit.predecessor_state import predecessor_state_section
 from coordinator_core.ops.dispatch_emit.row_build_gate import gate_commands_for, parse_row_build_gates
+from coordinator_core.ops.dispatch_emit.blob_pins import captured_bytes, read_input_bytes, read_input_text
 from coordinator_core.ops.dispatch_emit.spine_read import (
     em_owned_rows,
     NON_DISPATCHABLE_DISPOSITIONS,
@@ -584,11 +585,25 @@ _AGENT_MODELS = {
 _UNCHECKED_FAMILY_REPORTED: list = []
 
 
-def resolve_agent_model(agent_type: str, override: Optional[str] = None) -> str:
+#: Cost order of the pinnable models; a model outside it is never strictly cheaper than a pin.
+_MODEL_COST_ORDER = ("haiku", "sonnet", "opus")
+
+
+def strictly_cheaper_model(model: Optional[str], pinned: Optional[str]) -> bool:
+    """True when `model` and `pinned` both sit in `_MODEL_COST_ORDER` and `model` costs less."""
+    return (
+        model in _MODEL_COST_ORDER
+        and pinned in _MODEL_COST_ORDER
+        and _MODEL_COST_ORDER.index(model) < _MODEL_COST_ORDER.index(pinned)
+    )
+
+
+def resolve_agent_model(agent_type: str, override: Optional[str] = None, *, cheaper_ok: bool = False) -> str:
     """Return the model for ``agent_type``, or ``override`` for an unpinned type.
 
     A type in ``_AGENT_MODELS`` is pinned: an ``override`` equal to its entry is
-    accepted, any other raises ``MalformedAgentOverrideError``. An unpinned type
+    accepted, any other raises ``MalformedAgentOverrideError``, except a
+    strictly cheaper one when ``cheaper_ok`` (the agent-model pin guard admits it). An unpinned type
     takes ``override`` as given; with none, it takes the ``model:`` pin of its one
     installed plugin definition (``plugin_agent_model``) and refuses, naming the
     definition path looked for, when that file gives no pin.
@@ -599,7 +614,7 @@ def resolve_agent_model(agent_type: str, override: Optional[str] = None) -> str:
     Code host) holds it; with no host either, the pin stands as read, reported on stderr.
     """
     pinned = _AGENT_MODELS.get(agent_type)
-    em = _em_family.em_family(_REPO_ROOT)
+    em = _em_family.recorded_family() or _em_family.em_family(_REPO_ROOT)
     family = em or _em_family.host_family()
     if em is None and family is not None:
         family = _HostFallback(family)
@@ -625,6 +640,8 @@ def resolve_agent_model(agent_type: str, override: Optional[str] = None) -> str:
         )
     resolved = _in_family(family, agent_type, pinned)
     if override and override not in (pinned, resolved):
+        if cheaper_ok and strictly_cheaper_model(override, pinned):
+            return _in_family(family, agent_type, override)
         raise MalformedAgentOverrideError(
             f"agent_model {override!r} would change {agent_type!r}, pinned to "
             f"{pinned!r} by its DoE definition -- drop agent_model"
@@ -681,7 +698,7 @@ _CHATTY_EFFORT = "low"
 _SPEC_REVIEW_EFFORT = "medium"
 
 
-def _model_opt(agent_type: str, agent_model: Optional[str] = None) -> str:
+def _model_opt(agent_type: str, agent_model: Optional[str] = None, *, cheaper_ok: bool = False) -> str:
     """Compose the ACTIVE ``model:`` opts entry for one ``agentType`` (AC11).
 
     See module docstring § An ACTIVE model: on every call. Every row derived
@@ -710,7 +727,7 @@ def _model_opt(agent_type: str, agent_model: Optional[str] = None) -> str:
                 f"agent_model {agent_model!r} does not match the required "
                 f"grammar {_AGENT_MODEL_GRAMMAR}"
             )
-    return f"model: {_js_string_literal(resolve_agent_model(agent_type, agent_model))}"
+    return f"model: {_js_string_literal(resolve_agent_model(agent_type, agent_model, cheaper_ok=cheaper_ok))}"
 
 
 # dispatch_emit/emit.py -> dispatch_emit -> ops -> coordinator_core -> repo
@@ -1887,6 +1904,66 @@ class PlanContext:
     leg_writes: tuple = ()
     #: The plan file's repo-relative path; names where an over-cap cut's full text lives.
     plan_path: Optional[str] = None
+    #: ``(row id, "## Met EM legs" block)`` pairs for rows whose dependency closure holds a met EM leg.
+    met_leg_blocks: tuple = ()
+
+
+def _plan_file_of(plan_path: Optional[str], repo_root: Optional[str | Path]) -> Optional[Path]:
+    if not plan_path:
+        return None
+    plan_file = Path(plan_path)
+    if not plan_file.is_absolute() and repo_root is not None:
+        plan_file = Path(repo_root) / plan_file
+    return plan_file
+
+
+def _em_leg_met_seed(
+    plan_text: Optional[str], plan_path: Optional[str], repo_root: Optional[str | Path]
+) -> dict:
+    """``{"met": [met EM leg ids], "closure": {row id: [EM legs in its dependency closure, itself excluded]}}``
+    for the emitted row gate's re-judge of a needs-dependent hold. Empty without plan text or a readable plan."""
+    empty: dict = {"met": [], "closure": {}}
+    plan_file = _plan_file_of(plan_path, repo_root)
+    if not plan_text or plan_file is None:
+        return empty
+    from coordinator_core.ops.dispatch_emit.em_leg_met import em_leg_closure, met_em_legs
+    from coordinator_core.ops.plan_tasks_render import load_rows
+
+    met = met_em_legs(plan_text, plan_file)
+    if not met:
+        return empty
+    rows = load_rows(plan_text).rows
+    closure = {}
+    for row in rows:
+        rid = row.get("id") if isinstance(row, dict) else None
+        if isinstance(rid, str):
+            legs = [leg for leg in em_leg_closure(rows, rid) if leg != rid]
+            if legs:
+                closure[rid] = legs
+    return {"met": list(met), "closure": closure}
+
+
+def _met_leg_blocks(
+    plan_text: str, plan_path: Optional[str], repo_root: Optional[str | Path]
+) -> tuple:
+    """The per-row ``## Met EM legs`` blocks (``em_leg_met.met_leg_block``) for ``plan_text``."""
+    plan_file = _plan_file_of(plan_path, repo_root)
+    if plan_file is None:
+        return ()
+    from coordinator_core.ops.dispatch_emit.em_leg_met import met_em_legs, met_leg_block
+    from coordinator_core.ops.plan_tasks_render import load_rows
+
+    met = met_em_legs(plan_text, plan_file)
+    if not met:
+        return ()
+    rows = load_rows(plan_text).rows
+    pairs = []
+    for row in rows:
+        rid = row.get("id") if isinstance(row, dict) else None
+        block = met_leg_block(rid, rows, met) if isinstance(rid, str) else None
+        if block:
+            pairs.append((rid, block))
+    return tuple(pairs)
 
 
 #: The one absolute path an emitted script carries, and the reason it does.
@@ -2327,6 +2404,7 @@ def derive_plan_context(
         execution_notes=_capped_execution_notes(stripped_text, plan_path),
         row_build_gates=parse_row_build_gates(plan_text),
         plan_path=plan_path,
+        met_leg_blocks=_met_leg_blocks(plan_text, plan_path, repo_root),
     )
 
 
@@ -2757,7 +2835,10 @@ _EXAMPLE_RETRIEVAL_REPO_LINE_MARK = f"Code lookup: {_RAG} first."
 # The example-retrieval-repo plugin's own nudge opens with this token; text carrying it already states example-retrieval-repo-first.
 _EXAMPLE_RETRIEVAL_REPO_PLUGIN_TOKEN = "EXAMPLE-RETRIEVAL-REPO-FIRST"
 _EXAMPLE_RETRIEVAL_REPO_FALLBACK_RULE = (
-    "If a code-index call fails, retry it once, then fall back to scoped grep and report the fallback."
+    "If a code-index call fails, retry it once, then fall back to scoped grep and report the fallback. "
+    "When no example-retrieval-repo tool is exposed (ToolSearch finds none) or every call fails, work from Grep/Read, "
+    "record rag_unavailable: {reason, tools_missing} in the frontmatter of the artifact you write, "
+    "and never return blocked for it."
 )
 
 
@@ -3034,12 +3115,13 @@ def _test_runner_clause(repo_root: Optional[str | Path] = None, scoped_changes: 
 # Clones, venvs, wheels and exports an executor builds outside the repo
 # outlive it: dozens per run filled a cloud container's disk mid-run.
 _SCRATCH_HYGIENE_CLAUSE = (
-    "Scratch: anything you build outside the repo (a clone, venv, wheel, "
-    "export, tarball) goes under one directory named for this row. Before you "
-    "write your report, remove only that row-owned directory if policy permits. "
-    "If cleanup is denied, report its path and continue with the row verdict "
-    "based on the work and its evidence. Reuse an existing venv or clone "
-    "rather than making another."
+    "Scratch: anything you build outside the repo (a venv, wheel, export, "
+    "tarball) goes under one directory named for this row. Never clone the "
+    "repo: build and test in the current directory on the current branch. "
+    "Before you write your report, remove only that row-owned directory if "
+    "policy permits. If cleanup is denied, report its path and continue with "
+    "the row verdict based on the work and its evidence. Reuse an existing "
+    "venv rather than making another."
 )
 
 
@@ -3522,7 +3604,7 @@ def _plan_reference(repo_root, plan_path: Optional[str], rows) -> Optional[dict]
         return None
     root = Path(repo_root)
     try:
-        plan_sha = hashlib.sha256((root / plan_path).read_bytes()).hexdigest()
+        plan_sha = hashlib.sha256(read_input_bytes(root / plan_path)).hexdigest()
     except OSError:
         return None
     entries = [
@@ -3771,6 +3853,9 @@ def _row_prompt(
     if predecessor_state:
         body += f"\n\n{predecessor_state}"
     if plan_context is not None:
+        met_block = dict(plan_context.met_leg_blocks).get(row.id)
+        if met_block:
+            body += f"\n\n{met_block}"
         body = f"{_memo_plan_context_head(plan_context, memo)}\n\n{body}"
     return f"{prompt_head}\n\n{body}"
 
@@ -5016,7 +5101,7 @@ def _pm_verbatim_register_ids(plan_text: Optional[str], repo_root: Path) -> list
     rel = rr._fm_scalar(fm, "sizing_object")
     path = rr._sizing_path(Path(repo_root), rel) if rel else None
     try:
-        register = rr.read_register(path.read_text(encoding="utf-8")) if path else None
+        register = rr.read_register(read_input_text(path)) if path else None
     except (OSError, ValueError, KeyError, yaml.YAMLError):
         return []
     if register is None:
@@ -5042,7 +5127,7 @@ def _judge_coverage_report(plan_text: Optional[str], falsifier: Optional[dict], 
     if ambiguity is not None:
         return {**dict(instrument_coverage("", "", scope, repo_root)), "detail": ambiguity}
     try:
-        source = (Path(repo_root) / instrument).read_text(encoding="utf-8") if instrument else ""
+        source = read_input_text(Path(repo_root) / instrument) if instrument else ""
     except OSError:
         source = ""
     return dict(instrument_coverage(source, instrument or "", scope, repo_root))
@@ -5061,7 +5146,7 @@ def _struck_judge_rows(plan_text: Optional[str], repo_root: Path) -> list:
     rel = rr._fm_scalar(fm, "sizing_object")
     path = rr._sizing_path(Path(repo_root), rel) if rel else None
     try:
-        register = rr.read_register(path.read_text(encoding="utf-8")) if path else None
+        register = rr.read_register(read_input_text(path)) if path else None
     except Exception:  # noqa: BLE001
         return []
     if register is None:
@@ -5183,7 +5268,7 @@ def derive_plan_tshirt(
         text = plan_text
     else:
         try:
-            text = plan_path.read_text(encoding="utf-8")
+            text = read_input_text(plan_path)
         except OSError:
             return None
 
@@ -5211,7 +5296,7 @@ def derive_plan_tshirt(
     sizing_path = resolved
 
     try:
-        sizing_doc = yaml.safe_load(sizing_path.read_text(encoding="utf-8"))
+        sizing_doc = yaml.safe_load(read_input_text(sizing_path))
     except yaml.YAMLError:
         return None
 
@@ -5487,6 +5572,7 @@ def _row_state_decls_js(
             "  const _unansweredBriefs = [];",
             "  const _stoppedBy = [];",
             "  const _stoppedText = {};",
+            "  const _rowFailMeta = {};",
             "  const _notStarted = [];",
             f"  const {PLAN_HELD_VAR} = {{}};",
             f"  const {CHUNK_REASON_VAR} = {{}};",
@@ -5562,6 +5648,24 @@ def _accepted_seed(
     if run_dir is None:
         return seed
     return {**seed, **run_accept_partial.read([Path(run_dir)])}
+
+
+def _parked_seed(
+    repo_root: Optional[str | Path],
+    run_id: Optional[str],
+    plan_text: Optional[str] = None,
+) -> dict:
+    """``{row id: reason}`` from ``parked_rows.jsonl`` of ``run_id`` and its ``resumed_from`` chain, else of
+    the halted run the plan's ``sizing_object`` resumes (a refire's emit names no run). Empty when nothing is
+    nameable. Reads only: no process spawn."""
+    from coordinator_core.ops.dispatch_emit import run_park_rows
+
+    if repo_root is None:
+        return {}
+    if run_id:
+        return run_park_rows.read_chain(Path(repo_root), run_id)
+    halted = _halted_run_of_plan(repo_root, plan_text) if plan_text else None
+    return run_park_rows.read_chain(Path(repo_root), halted) if halted else {}
 
 
 def _satisfied_seed(
@@ -5673,6 +5777,22 @@ _HOLDER_OWED_JS = (
     "    for (const h of by) { if (owed[h].fingerprint) fps[h] = owed[h].fingerprint; }\n"
     "    return { owedHolders: by, owed: Object.fromEntries(by.map((h) => [h, owed[h].act])), fingerprints: fps };\n"
     "  }\n"
+)
+
+
+#: After the wave loop: a stop-rule row held nothing while rows ran, so the run still ends halted naming
+#: it: a plan-less row sets the first stopped id, a planned row records its plan. Idempotent over rows
+#: whose executor-error halt already landed.
+_STOP_RULE_RUN_HALT_JS = (
+    "  for (const _sid of _stoppedBy) {\n"
+    "    const _sp = _rowPlan[_sid];\n"
+    "    if (_sp) {\n"
+    "      _haltedPlans.add(_sp);\n"
+    "      if (!_haltedPlanReasons.has(_sp)) _haltedPlanReasons.set(_sp, _sid);\n"
+    "    } else if (!_halted) {\n"
+    "      _halted = _sid;\n"
+    "    }\n"
+    "  }"
 )
 
 
@@ -5790,6 +5910,13 @@ def owner_seed_with_footprints(rows, row_plans) -> dict:
     return seed
 
 
+def _agent_index_js_re() -> str:
+    """The JS regex literal of `executor_error_halt.agent_index_of`'s pattern: one source for the spawn-dir index."""
+    from coordinator_core.ops.dispatch_emit.executor_error_halt import _AGENT_INDEX_RE
+
+    return "/" + _AGENT_INDEX_RE.pattern + "/"
+
+
 def _run_row_helper_js(
     agent_type_host: Optional[str] = None,
     default_plan: Optional[str] = None,
@@ -5803,6 +5930,7 @@ def _run_row_helper_js(
     holder_seed: Optional[Mapping[str, Mapping[str, str]]] = None,
     owner_rows: Optional[Mapping[str, Mapping[str, object]]] = None,
     sizing_by_plan: bool = False,
+    em_leg_met_seed: Optional[Mapping[str, object]] = None,
 ) -> str:
     """The ONE shared ``_runRow`` async function every DAG node's own
     ``_rows[id] = _runRow(...)`` registration calls (§ Design D4).
@@ -5910,6 +6038,7 @@ def _run_row_helper_js(
         f"  const _DEP_PARTIAL_RE = {_PARTIAL_STATUS_JS_RE};\n"
         f"  const _acceptPartial = {json.dumps(dict(accepted_seed or {}))};\n"
         f"  const _satisfiedSeed = {json.dumps(dict(satisfied_seed or {}))};\n"
+        f"  const _emLegMet = {json.dumps(dict(em_leg_met_seed) if em_leg_met_seed else {'met': [], 'closure': {}})};\n"
         f"  const _holderOwed = {json.dumps({k: dict(v) for k, v in (holder_seed or {}).items()})};\n"
         f"  const _rowOwn = {json.dumps({k: dict(v) for k, v in (owner_rows or {}).items()})};\n"
         f"  const _SAT_CLAIM_RE = {_satisfied_js[0]};\n"
@@ -5919,6 +6048,14 @@ def _run_row_helper_js(
         "    return _SAT_CLAIM_RE.test(raw) && !_SAT_REFUSAL_RE.test(raw);\n"
         "  };\n"
         f"  const _DEP_BLOCKED_RE = {_BLOCKED_STATUS_JS_RE};\n"
+        f"  const _ZC_CHANGED_RE = {_ZERO_CHANGE_JS_RE};\n"
+        f"  const _ZC_PASS_RE = {_ZERO_CHANGE_PASS_JS_RE};\n"
+        f"  const _ZC_REFUSAL_RE = {_ZERO_CHANGE_REFUSAL_JS_RE};\n"
+        "  function _zeroChangePassedOf(t) {\n"
+        "    if (!_DEP_PARTIAL_RE.test(t) || _DEP_BLOCKED_RE.test(t)) return false;\n"
+        "    const s = String(t).replace(/\\\\n/g, '\\n');\n"
+        "    return _ZC_CHANGED_RE.test(s) && _ZC_PASS_RE.test(s) && !_ZC_REFUSAL_RE.test(s);\n"
+        "  }\n"
         f"  const _GATE_OWED_RE = {GATE_OWED_JS_RE};\n"
         f"  const _CHECKPOINT_RE = {_CHECKPOINT_JS_RE};\n"
         f"  const _BG_REFUSAL_RE = {_BG_REFUSAL_JS_RE};\n"
@@ -6071,6 +6208,14 @@ def _run_row_helper_js(
         "    const m = /^gate-blocker: needs-dependent: *([^ \\\\\"]+)/.exec(owed);\n"
         "    const x = m ? m[1].replace(/[.,;]$/, '') : '';\n"
         "    if (!x) return false;\n"
+        "    const _met = _emLegMet.met;\n"
+        "    const _legs = (holder && _emLegMet.closure[holder]) || [];\n"
+        "    const _rejudged = _met.includes(x) ? [x]\n"
+        "      : (!(x in _rowById) && _legs.length && _legs.every((l) => _met.includes(l)) ? _legs : null);\n"
+        "    if (_rejudged) {\n"
+        "      if (holder) _chunkReason[holder] = 're-judged: needs-dependent names met EM leg ' + _rejudged.join(', ');\n"
+        "      return true;\n"
+        "    }\n"
         "    if (!_awaitSafe(x, id, new Set())) {\n"
         "      if (holder && x !== holder && x in _rowById) _needsDownstream[holder] = x;\n"
         "      return false;\n"
@@ -6090,6 +6235,7 @@ def _run_row_helper_js(
         "      if (_o && await _owedDischarged(_o, id, _rowIdOf.get(deps[i]))) continue;\n"
         "      if (r != null && Object.hasOwn(_acceptPartial, _rowIdOf.get(deps[i])) && _DEP_PARTIAL_RE.test(t) && !_DEP_BLOCKED_RE.test(t)) continue;\n"
         "      if (r != null && _DEP_PARTIAL_RE.test(t) && !_DEP_BLOCKED_RE.test(t) && _fpRemainderElsewhere(t, _rowIdOf.get(deps[i]))) continue;\n"
+        "      if (r != null && _zeroChangePassedOf(t)) continue;\n"
         "      if (r != null && (Object.hasOwn(_satisfiedSeed, _rowIdOf.get(deps[i])) || _satisfiedReply(r))) continue;\n"
         "      if (r == null || _DEP_NON_DONE_RE.test(t) || "
         "(!settled && !_DEP_ANY_STATUS_RE.test(t) && _trVerdictOf(t) !== 'pass')) {\n"
@@ -6151,6 +6297,11 @@ def _run_row_helper_js(
         f"      {CHUNK_REASON_VAR}[id] = 'held: dependency ' + _blocker + ' did not finish DONE';\n"
         "      return 'BLOCKED: held, dependency ' + _blocker + ' did not finish DONE';\n"
         "    }\n"
+        "    if (await _cancelCheck()) {\n"
+        "      _notStarted.push(id);\n"
+        f"      {CHUNK_REASON_VAR}[id] = 'run cancelled before row start';\n"
+        "      return 'BLOCKED: run cancelled, row ' + id + ' not started';\n"
+        "    }\n"
         "    let result;\n"
         "    let _rowError = null;\n"
         "    try {\n"
@@ -6163,6 +6314,7 @@ def _run_row_helper_js(
         "          result = 'PARTIAL: executor checkpointed ' + _ckpts + ' continuation(s) without finishing; last checkpoint ' + _ck[1];\n"
         "          break;\n"
         "        }\n"
+        "        if (await _cancelCheck()) break;\n"
         "        _ckpts++;\n"
         "        log(id + ': checkpoint ' + _ck[1] + ', continuation ' + _ckpts);\n"
         "        _contOf[id] = { n: _ckpts, path: _ck[1] };\n"
@@ -6170,7 +6322,7 @@ def _run_row_helper_js(
         "      }\n"
         "      if (typeof reroute === 'function') {\n"
         "        const _rt = typeof result === 'string' ? result : JSON.stringify(result ?? null);\n"
-        f"        if (_REFUSAL_RE.test(_rt) && !_RAN_FAIL_RE.test(_rt) && _trVerdictOf(_rt) !== 'fail' && ({_NON_DONE_STATUS_JS_RE}.test(_rt) || _trVerdictOf(_rt) === 'not_run')) {{\n"
+        f"        if (_REFUSAL_RE.test(_rt) && !_RAN_FAIL_RE.test(_rt) && _trVerdictOf(_rt) !== 'fail' && ({_NON_DONE_STATUS_JS_RE}.test(_rt) || _trVerdictOf(_rt) === 'not_run') && !(await _cancelCheck())) {{\n"
         "          log(id + ': re-routed after refusal');\n"
         "          result = _captureWork(id, await reroute());\n"
         "        }\n"
@@ -6186,7 +6338,7 @@ def _run_row_helper_js(
         "        if (k !== id && _commitOf[k]) _held.push(...(_commitOf[k].paths || []), ...(_commitOf[k].declared || []));\n"
         "      }\n"
         "      const _cls = classifyBlock(_blockText(result), _held);\n"
-        "      if (_cls.widen) {\n"
+        "      if (_cls.widen && !(await _cancelCheck())) {\n"
         "        _widenOf[id] = _cls.widen;\n"
         "        _widenCommit(commit, _cls.widen);\n"
         "        _widened.push({ row: id, path: _cls.widen });\n"
@@ -6217,7 +6369,14 @@ def _run_row_helper_js(
         "      _rowFailed = true;\n"
         "      _rowFailReason = 'executor ' + (_rowError ? 'error' : 'returned no result') + ' on row ' + id + "
         "(_rowError ? ': ' + _rowError.replace(/\\s+/g, ' ').slice(0, 400) : '');\n"
-        "      result = 'BLOCKED: ' + _rowFailReason;\n"
+        + (
+            "      if (typeof _rowFailMeta !== 'undefined') {\n"
+            "        const _ai = _rowError ? " + _agent_index_js_re() + ".exec(_rowError) : null;\n"
+            "        _rowFailMeta[id] = { row: id, agent_index: _ai ? Number(_ai[1]) : null, "
+            "error: _rowError ? _rowError.replace(/\\s+/g, ' ').slice(0, 400) : null, reason: _rowFailReason };\n"
+            "      }\n"
+        )
+        + "      result = 'BLOCKED: ' + _rowFailReason;\n"
         "      _text = JSON.stringify(result);\n"
         "    }\n"
         "    if (_isFamilyResult(result)) {\n"
@@ -6260,7 +6419,7 @@ def _run_row_helper_js(
         "    const _hd = _headOf(_text);\n"
         "    const _owedMeas = _owedMeasurementOf(_hd);\n"
         "    if (_owedMeas) { _owedMeasurements[id] = _owedMeas; log(id + ': owed measurement recorded: ' + _owedMeas); }\n"
-        f"    if ({_NON_DONE_STATUS_JS_RE}.test(_hd) || (_pytestLegOwed(_hd) && !{_BLOCKED_STATUS_JS_RE}.test(_hd))) {{\n"
+        f"    if (({_NON_DONE_STATUS_JS_RE}.test(_hd) || (_pytestLegOwed(_hd) && !{_BLOCKED_STATUS_JS_RE}.test(_hd))) && !_zeroChangePassedOf(_hd)) {{\n"
         "      const _owed = _gateOwedBookedOf(_hd, id);\n"
         f"      if (_owed) {{ {GATE_OWED_VAR}[id] = _owed; }}\n"
         "      else if (_owedMeas) { }\n"
@@ -6294,12 +6453,11 @@ def _run_row_helper_js(
         f"    if (_rowFailed || ({_STOP_RULE_JS_RE}.test(_hd) && !{_ROW_LOCAL_BLOCK_JS_RE}.test(_hd))) {{\n"
         "      _stoppedBy.push(id);\n"
         "      _stoppedText[id] = _text;\n"
-        "      const _haltWhy = _rowFailed ? _rowFailReason : id;\n"
-        "      if (plan) {\n"
+        "      if (_rowFailed && plan) {\n"
         "        _haltedPlans.add(plan);\n"
-        "        if (!_haltedPlanReasons.has(plan)) _haltedPlanReasons.set(plan, _haltWhy);\n"
-        "      } else if (!(_halted && typeof _halted === 'object')) {\n"
-        "        _halted = _haltWhy;\n"
+        "        if (!_haltedPlanReasons.has(plan)) _haltedPlanReasons.set(plan, _rowFailReason);\n"
+        "      } else if (_rowFailed && !(_halted && typeof _halted === 'object')) {\n"
+        "        _halted = _rowFailReason;\n"
         "      }\n"
         "    }\n"
         "    if (incomplete && _BG_REFUSAL_RE.test(_text)) {\n"
@@ -6824,7 +6982,7 @@ def seam_inputs_for(
             text, raws = plan_text, [raw_by_id.get(i, {}) for i in row_ids]
         else:
             try:
-                text = (Path(repo_root) / plan).read_text(encoding="utf-8") if repo_root is not None else None
+                text = read_input_text(Path(repo_root) / plan) if repo_root is not None else None
             except OSError:
                 text = None
             raws = [with_leg_slot(r) for r in _load(text).rows if isinstance(r, dict)] if text else []
@@ -8390,6 +8548,7 @@ def compose_script(
                 },
                 satisfied_seed=_satisfied_seed(widen_run_dir, repo_root, absorb_run_id, plan_text),
                 holder_seed=_holder_owed_seed(plan_text, plan_path, repo_root),
+                em_leg_met_seed=_em_leg_met_seed(plan_text, plan_path, repo_root),
                 owner_rows=owner_seed_with_footprints(flat_rows, _row_plans),
                 sizing_by_plan=bool(plan_sizings),
             )
@@ -9222,9 +9381,11 @@ def compose_script(
             body_blocks[row_helper_index] = _run_row_helper_js(
                 agent_type_host, plan_path if seam_leg else None, "false", repo_root=repo_root,
                 holder_seed=_holder_owed_seed(plan_text, plan_path, repo_root),
+                em_leg_met_seed=_em_leg_met_seed(plan_text, plan_path, repo_root),
                 owner_rows=owner_seed_with_footprints(flat_rows, _row_plans),
                 sizing_by_plan=bool(plan_sizings),
             )
+        body_blocks.append(_STOP_RULE_RUN_HALT_JS)
         body_blocks.append(
             "  if (!_halted) { const _r = _heldDependentsReason(); if (_r) { _halted = _r; _haltedByHold = true; } }"
         )
@@ -9352,6 +9513,24 @@ _NON_DONE_STATUS_JS_RE = (
 #: ``_NON_DONE_STATUS_JS_RE`` narrowed to one status word; an accepted-partial row releases its
 #: dependents only when it reads PARTIAL and never BLOCKED.
 _PARTIAL_STATUS_JS_RE = _NON_DONE_STATUS_JS_RE.replace("(?:PARTIAL|BLOCKED)", "(?:PARTIAL)")
+
+#: A PARTIAL reply that says it changed zero files, and that its named tests pass, delivered a no-op
+#: (the work was already in the tree): the row is DONE and holds nothing. Matched against a reply text
+#: whose JSON `\n` escapes were turned into real newlines. All three must hold: the zero-change claim,
+#: a passing-tests claim, and no refusal (a failing, unrun or unnamed test).
+_ZERO_CHANGE_JS_RE = (
+    r'/\b(?:(?:files?|paths?)[ -]changed|changed(?: files?)?|edits?(?: made)?|changes(?: made)?)\b[ :=]{1,3}(?:0|zero|none)\b'
+    r'|\b(?:0|zero|no) (?:files?|paths?|edits?|changes)(?: (?:changed|made))?\b'
+    r'|\bno (?:files? )?(?:were )?(?:changed|edited|modified)\b|\bnothing (?:was )?(?:changed|edited)\b/i'
+)
+_ZERO_CHANGE_PASS_JS_RE = (
+    r'/\b[1-9]\d* (?:tests? )?passed\b|\btests?\b[^\n]{0,60}\b(?:pass(?:ed|es|ing)?|green)\b'
+    r'|\b(?:pass(?:ed|es|ing)?|green)\b[^\n]{0,40}\btests?\b/i'
+)
+_ZERO_CHANGE_REFUSAL_JS_RE = (
+    r'/\b[1-9]\d* (?:failed|failing|errors?)\b|\b(?:tests?|checks?) (?:still )?(?:fail(?:ed|s|ing)?|(?:is |are )?red)\b'
+    r'|\bfail(?:ed|ing) tests?\b|\bstill (?:owed|red|failing)\b|\b(?:not|never)\b[^\n]{0,20}\bpass|\bnot run\b|\bno tests?\b/i'
+)
 
 #: A reply that refused its row as out of role or ran nothing. Matched against the
 #: JSON-stringified reply; ``_runRowInner`` re-routes such a reply once when the row
@@ -9712,15 +9891,18 @@ def find_import_window_rows(rows, repo_root: Optional[Path]) -> list:
         new_modules: dict = {}
         for w in py_paths:
             mod = _module_of_path(w)
-            if mod is not None and not (root / w).exists():
+            if mod is not None and captured_bytes(root / w) is None and not (root / w).exists():
                 new_modules[mod] = w
         if not new_modules:
             continue
         for importer in py_paths:
-            if Path(importer).name.startswith("test_") or not (root / importer).is_file():
+            if Path(importer).name.startswith("test_"):
+                continue
+            path = root / importer
+            if captured_bytes(path) is None and not path.is_file():
                 continue
             try:
-                source = (root / importer).read_text(encoding="utf-8")
+                source = read_input_text(path)
             except (OSError, UnicodeDecodeError):
                 continue
             imported = _imported_modules(importer, source)
@@ -10198,7 +10380,7 @@ def emit_script(
     hold_rows: Optional[frozenset] = None,
     hold_reason: Optional[str] = None,
     held_out: Optional[dict] = None,
-    prelaunch_out: Optional[dict] = None,  # trap: op.py passes it; the prelaunch park producer has not landed here
+    prelaunch_out: Optional[dict] = None,
     certified_plans: Sequence[str] = (),
     auto_split: bool = False,
     sibling: Optional[dict] = None,
@@ -10206,7 +10388,6 @@ def emit_script(
     resume_run_base: Optional[str] = None,
     commit_retry: Optional[Mapping[int, str]] = None,
     leg_writes: Sequence[str] = (),
-    runtime_grants_out: Optional[list[tuple[str, int, str]]] = None,
 ) -> str:
     """Read ``plan_path``'s task spine and compose one Workflow script text.
 
@@ -10235,6 +10416,11 @@ def emit_script(
     ids]}, "reason": str}``. A named id absent from the dispatchable rows raises
     ``ValueError``.
 
+    Rows parked by ``workflow.revise park_rows`` on ``absorb_run_id``'s run chain (else the halted run the
+    plan's ``sizing_object`` resumes) are held out the same way, with their dependents, whether or not
+    ``hold_rows`` is given; ``prelaunch_out``, when given, receives ``{"run": [row ids that dispatch],
+    "parked": [{"row", "reason"}]}``.
+
     ``box_terms`` are recorded in the script's ``meta.boxTerms``; the caller
     also splices them into ``preamble`` so every brief carries them.
 
@@ -10246,9 +10432,6 @@ def emit_script(
     ``review_only_rows`` with ``run_base_sha`` composes the review wave and
     terminal test over exactly those landed rows, reviewing the diff from the
     given base: no row, checkpoint-commit or push machinery is emitted.
-
-    ``runtime_grants_out`` receives resolved ``(row_id, index, path)`` grants
-    for the emitted worker rows.
 
     ``findings_out``, when given, receives the emit-time WARN findings that
     are about the plan rather than the composed script (see
@@ -10421,6 +10604,39 @@ def emit_script(
         if held_out is not None:
             held_out.update(rows=sorted(hold_rows), dependents=dependents, reason=hold_reason.strip())
 
+    parked_held: list = []
+    if not review_only:
+        on_spine = {r.id for r in rows}
+        try:
+            parked_plan_text = read_input_text(plan_path)
+        except OSError:
+            parked_plan_text = None
+        parked = {
+            i: why for i, why in _parked_seed(repo_root, absorb_run_id, parked_plan_text).items()
+            if i in on_spine and i not in {h for h, _ in held_rows}
+        }
+        if parked:
+            park_dependents = transitive_dependents(rows, set(parked))
+            already = {h for h, _ in held_rows}
+            parked_held = [(i, why) for i, why in sorted(parked.items())] + [
+                (i, f"depends on parked row(s) {', '.join(by)}")
+                for i, by in sorted(park_dependents.items())
+                if i not in already
+            ]
+            held_rows = held_rows + parked_held
+            parked_ids = {i for i, _ in parked_held}
+            rows = [r for r in rows if r.id not in parked_ids]
+            if not rows:
+                raise ValueError("every dispatchable row is held or parked; nothing to emit")
+            exclusions.extend(
+                {"id": i, "reason": "held", "detail": f"parked: {why}"} for i, why in parked_held
+            )
+    if prelaunch_out is not None:
+        prelaunch_out.update(
+            run=[r.id for r in rows],
+            parked=[{"row": i, "reason": why} for i, why in parked_held],
+        )
+
     routes: dict = {}
     route_notes: list = []
     if repo_root is not None and not review_only:
@@ -10440,7 +10656,7 @@ def emit_script(
     )
 
     try:
-        plan_text = plan_path.read_text(encoding="utf-8")
+        plan_text = read_input_text(plan_path)
     except OSError:
         plan_text = None
 
@@ -10459,7 +10675,7 @@ def emit_script(
         for raw in _load_raw_rows(plan_text or "").rows
         if isinstance(raw, dict) and isinstance(raw.get("id"), str)
     }
-    if sibling is None and not review_only and not landed_rows and not hold_rows:
+    if sibling is None and not review_only and not landed_rows and not hold_rows and not parked_held:
         rows, raw_by_id, _merges = shape_rows_for_emit(rows, raw_by_id)
         if findings_out is not None:
             findings_out.extend(
@@ -10571,7 +10787,7 @@ def emit_script(
         run_ids = inventory_belt_run_ids(script_path, spec_path.as_posix(), list(by_posix))
         belts_by_posix = {
             plan: resolve_plan_belts(
-                (Path(repo_root) / plan).read_text(encoding="utf-8"), repo_root, plan_path=plan,
+                read_input_text(Path(repo_root) / plan), repo_root, plan_path=plan,
                 script_path=script_path, run_id=run_ids[plan],
             )
             for plan in by_posix
@@ -10584,7 +10800,7 @@ def emit_script(
             plan_text, repo_root, plan_path=spec_path.as_posix(), script_path=script_path
         )
 
-    script = compose_script(
+    return compose_script(
         waves,
         name=resolved_name,
         description=resolved_description,
@@ -10651,14 +10867,6 @@ def emit_script(
             for k in ("index", "count", "stage", "stages", "cap", "plan_width", "achieved_width")
         },
     )
-    if runtime_grants_out is not None and not review_only:
-        runtime_grants_out.extend([
-            (row.id, index, path)
-            for wave in waves
-            for row in wave
-            for index, path in enumerate(_runtime_write_list(row))
-        ])
-    return script
 
 
 def _resume_guard_clause(run_base_sha: Optional[str], plan_path: Optional[str] = None) -> str:

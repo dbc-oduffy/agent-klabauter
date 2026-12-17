@@ -1096,8 +1096,11 @@ def terminal_receipt_dead(session_id: str, directory: Path | None = None, *,
                           host_directory: Path | None = None) -> bool:
     """invariant: True only when this sid's receipt records an int exit for a pid+birth that is gone and no un-ended host row for the sid has a live pid+birth; every other case, errors included, is False."""
     try:
-        from coordinator_core.session import core
         sid = _sid(session_id)
+    except ValueError:
+        return False
+    try:
+        from coordinator_core.session import core
         path = terminal_receipt_dir(directory) / f"{sid}.json"
         if not path.is_file():
             return False

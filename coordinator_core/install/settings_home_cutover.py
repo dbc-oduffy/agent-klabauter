@@ -9,7 +9,7 @@ directory, quiesces the named agents and warm engines, renames, rewrites holders
 re-registers, and runs `check`; any failure after the journal is written calls `undo`. `undo` restores from
 the journal. No verb leaves a link, junction or alias at the legacy path.
 `apply` refuses up front (`RESTART pid N ...`) for each live process whose command names the legacy path
-or whose working directory lies inside it (lsof on macOS, /proc on Linux, not read on Windows);
+or whose working directory lies inside it (read in process on macOS, /proc on Linux, not read on Windows);
 a process that only holds it in its environment is tolerated, and what it recreates after the rename is
 folded into the new directory.
 A file inside a git working tree under the home is reported (`git-tree`, not owned) and never rewritten.
@@ -39,6 +39,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from coordinator_core import proc_read
 from coordinator_core._settings_home import SETTINGS_DIR_NAME, home_dir
 from coordinator_core.install import key_ref_report, owned_service_lifecycle, owned_services
 from coordinator_core.install.write_surface import ShapedClause, WriteSurfaceDeclaration, WriteSurfaceEntry
@@ -596,11 +597,22 @@ def _parse_lstart(text: str) -> Optional[float]:
 
 
 def _darwin_cwds(ctx: Ctx) -> dict:
-    """pid -> cwd from one `lsof -d cwd` spawn; lsof lists only the caller's own processes unless run as root."""
-    r = _spawn(ctx, ["lsof", "-a", "-d", "cwd", "-Fpn"], timeout=30)
+    """pid -> cwd from an in-process read; a detached, abandoned `lsof -d cwd` only when that read is unavailable.
+
+    Only the caller's own processes are readable unless run as root.
+    """
+    try:
+        return proc_read.cwds(deadline_s=30)
+    except proc_read.ProcReadUnavailable:
+        pass
+    ctx.spawned.append(["lsof", "-a", "-d", "cwd", "-Fpn"])
+    stdout = proc_read.spawn_abandoned(["lsof", "-a", "-d", "cwd", "-Fpn"], 30)
+    if stdout is None:
+        ctx.say("lsof unavailable: working directories were not read; only a command that names the legacy path is caught")
+        return {}
     cwds: dict = {}
     pid = None
-    for line in (r.stdout.splitlines() if r is not None else []):
+    for line in stdout.splitlines():
         if line.startswith("p") and line[1:].isdigit():
             pid = int(line[1:])
         elif line.startswith("n") and pid is not None:
@@ -1234,7 +1246,7 @@ def _print_restarts(ctx: Ctx, pinned: list) -> None:
     if ctx.platform == "win32":
         ctx.say("note: working directories are not read on this platform; only a command that names the legacy path is caught")
     elif ctx.platform == "darwin" and os.getuid() != 0:
-        ctx.say("note: working directories come from lsof, which lists only this user's processes")
+        ctx.say("note: working directories are read in process, which lists only this user's processes")
     if not all(h.data.get("exact") for h in pinned):
         ctx.say("note: the argv/env split of this process listing is a heuristic (legacy path before the first KEY= token); a RESTART verdict may be wrong for a command with a KEY=value argument")
 

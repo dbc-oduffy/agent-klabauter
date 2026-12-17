@@ -147,7 +147,7 @@ def _worker_leg(root: Path, **fields) -> Path:
 
 
 def _call_manifest(root: Path, manifest: Path, sha: str) -> dict:
-    return leg._test_leg({"plan_path": str(manifest), "run_base_sha": sha, "repo_root": str(root)})
+    return leg._test_leg({"plan_path": str(manifest), "run_base_sha": sha, "repo_root": str(root), "wait": True})
 
 
 def test_worker_scoped_test_record_newer_than_base_is_approved(tmp_path):

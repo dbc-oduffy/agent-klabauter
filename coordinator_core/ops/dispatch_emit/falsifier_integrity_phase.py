@@ -29,7 +29,7 @@ REVIEW_PHASE_TITLE = "Falsifier integrity"
 REVIEWER_AGENT_TYPE = "coordinator:falsifier-integrity-reviewer"
 
 
-#: invariant: only these reply fields are folded; `contamination`, `body` and each tell's `note` are prose the caller never reads.
+#: invariant: only these reply fields are folded into the row's return; the rest stay in the persisted report.
 CALLER_CONSUMED_FIELDS = ("verdict", "tells")
 
 
@@ -252,8 +252,14 @@ def _declared_runner_wrappers(root: Path) -> frozenset[str]:
     return frozenset(wrappers)
 
 
+_PY_MODULE_TOKEN = re.compile(r"(?:^|\s)-m\s+([A-Za-z_][\w]*(?:\.[A-Za-z_][\w]*)*)")
+
+
 def resolve_instrument(how: str, repo_root: Path) -> tuple[Optional[str], Optional[str]]:
     """``(instrument_rel, ambiguity_detail)`` for ``how`` under ``repo_root``.
+
+    With no path token, a ``python -m pkg.mod`` token resolves to ``pkg/mod.py`` or ``pkg/mod/__main__.py``
+    when that file exists under ``repo_root``.
 
     Single existing ``.py``/``.sh`` file -> ``(file, None)``. When the leading file is a repo-declared
     runner wrapper (``coordinator.local.md``) wrapping exactly one target script, returns ``(target, None)``.
@@ -269,6 +275,16 @@ def resolve_instrument(how: str, repo_root: Path) -> tuple[Optional[str], Option
             posix = candidate.relative_to(root).as_posix()
             if posix not in found:
                 found.append(posix)
+    if not found:
+        for dotted in _PY_MODULE_TOKEN.findall(how):
+            base = dotted.replace(".", "/")
+            for rel in (f"{base}.py", f"{base}/__main__.py"):
+                candidate = (root / rel).resolve()
+                if candidate.is_file() and root in candidate.parents:
+                    posix = candidate.relative_to(root).as_posix()
+                    if posix not in found:
+                        found.append(posix)
+                    break
     if not found:
         return None, None
     if len(found) == 1:

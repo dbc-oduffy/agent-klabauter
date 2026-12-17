@@ -1124,6 +1124,15 @@ def test_a_miss_prints_stem_sharing_live_sessions_and_drops_the_agents_line(monk
     assert "foo-e7, foo-15" in err and "agents:" not in err and "nearest" not in err
 
 
+def test_a_near_miss_refusal_prints_did_you_mean_on_stderr_and_exits_non_zero(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(us, "_mirror_name", lambda n: "")
+    typed, real = "example-game-workbench-repo-codex-machine-a-193", "claude-unreal-holode-codex-machine-a-193"
+    rc, _ = _run(monkeypatch, {"ok": False, "miss": True, "peers": [],
+                               "error": f"no session is registered under the name {typed}; did you mean {real}"},
+                 ["--to", typed, "probe"])
+    assert rc == 1 and f"did you mean {real}" in capsys.readouterr().err
+
+
 def test_a_miss_with_no_stem_sharing_session_prints_no_hint_and_no_agents_line(monkeypatch, capsys) -> None:
     monkeypatch.setattr(us, "_mirror_name", lambda n: "")
     rc, _ = _run(monkeypatch, {"ok": False, "error": "no session is registered under the name zz-1",
@@ -1334,6 +1343,75 @@ def test_send_with_neither_target_nor_session_name_carries_no_as_session(monkeyp
     assert rc == 0 and "as_session" not in fake.reqs[0]
 
 
+def _anonymous_sender(monkeypatch: pytest.MonkeyPatch, resolved: str = "") -> None:
+    monkeypatch.delenv("COORDINATOR_PARENT_SESSION_ID", raising=False)
+    monkeypatch.setattr(us, "own_target", lambda *a, **k: "tgt")
+    monkeypatch.setattr(us, "own_session_name", lambda *a, **k: resolved)
+    monkeypatch.setattr(us, "_vibe_route", lambda target: "")
+    monkeypatch.setattr(us, "_muse_route", lambda target, parent_of=None: "")
+    monkeypatch.setattr(us, "_codex_route", lambda target: "")
+
+
+def test_from_flag_names_an_anonymous_cli_sender_explicitly(monkeypatch: pytest.MonkeyPatch) -> None:
+    _anonymous_sender(monkeypatch)
+    rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--from", "me-peer", "--to", "x", "hi"])
+    assert rc == 0 and fake.reqs[0]["as_session"] == "me-peer" and fake.reqs[0]["as_session_explicit"] is True
+    rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "x", "hi"])
+    assert rc == 0 and "as_session" not in fake.reqs[0] and "as_session_explicit" not in fake.reqs[0]
+
+
+def test_from_flag_matching_the_resolved_session_name_sends_without_the_explicit_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    _anonymous_sender(monkeypatch, "me-peer")
+    rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--from", "me-peer", "--to", "x", "hi"])
+    assert rc == 0 and fake.reqs[0]["as_session"] == "me-peer" and "as_session_explicit" not in fake.reqs[0]
+
+
+def test_from_flag_differing_from_the_resolved_session_name_is_refused_unsent(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _anonymous_sender(monkeypatch, "real-name")
+    rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--from", "other-name", "--to", "x", "hi"])
+    err = capsys.readouterr().err
+    assert rc == 1 and fake.reqs == []
+    assert "--from other-name differs from this session's resolved name real-name" in err
+
+
+def _codex_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(us, "_session_entries", lambda: [
+        {"name": "other-peer", "target": "other-thread", "pid": 1},
+        {"name": "codex-peer", "target": "thread-1", "sessionId": "thread-1", "pid": 2},
+    ])
+
+
+def test_codex_route_is_the_roster_name_of_the_row_owning_this_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    _codex_rows(monkeypatch)
+    monkeypatch.setenv("CODEX_THREAD_ID", "thread-1")
+    assert us._codex_route("thread-1") == "codex-peer"
+    assert us._codex_route("other-thread") == ""
+    monkeypatch.setenv("CODEX_THREAD_ID", "different")
+    assert us._codex_route("thread-1") == ""
+
+
+def test_send_from_a_codex_thread_stamps_the_registered_peer_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    _codex_rows(monkeypatch)
+    monkeypatch.setenv("CODEX_THREAD_ID", "thread-1")
+    monkeypatch.setattr(us, "own_target", lambda *a, **k: "thread-1")
+    monkeypatch.setattr(us, "own_session_name", lambda *a, **k: "")
+    monkeypatch.setattr(us, "_vibe_route", lambda target: "")
+    monkeypatch.setattr(us, "_muse_route", lambda target, parent_of=None: "")
+    rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "x", "hi"])
+    assert rc == 0 and fake.reqs[0]["as_session"] == "codex-peer"
+
+
+def test_send_without_a_matching_codex_thread_carries_no_as_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    _codex_rows(monkeypatch)
+    monkeypatch.setenv("CODEX_THREAD_ID", "unregistered")
+    monkeypatch.setattr(us, "own_target", lambda *a, **k: "unregistered")
+    monkeypatch.setattr(us, "own_session_name", lambda *a, **k: "")
+    monkeypatch.setattr(us, "_vibe_route", lambda target: "")
+    monkeypatch.setattr(us, "_muse_route", lambda target, parent_of=None: "")
+    rc, fake = _run(monkeypatch, {"ok": True, "msg_id": "m", "written": True}, ["--to", "x", "hi"])
+    assert rc == 0 and "as_session" not in fake.reqs[0]
+
+
 def _native_muse(tmp_path: Path, pid: int) -> None:
     """Writes a message-capable native Muse record for `_SID` naming `pid`."""
     import json
@@ -1418,3 +1496,57 @@ def test_send_steer_receipt_loss_is_unconfirmed_and_does_not_signal_retry(monkey
     assert "delivery unconfirmed" in captured.err and "check before resending" in captured.err
     assert "undelivered" not in captured.err
     assert not captured.out
+
+
+_MACHINE_A_MIRROR = {"name": "codex-x.machine-a", "unimatrixMirror": True, "unimatrixFarName": "codex-x", "unimatrixBox": "mac"}
+_OTHER_MIRROR = {"name": "codex-x.other", "unimatrixMirror": True, "unimatrixFarName": "codex-x", "unimatrixBox": "mac"}
+
+
+def test_a_machine_a_suffixed_target_resolves_to_the_machine_a_mirror() -> None:
+    assert us._mirror_name("codex-x.machine-a", [_OTHER_MIRROR, _MACHINE_A_MIRROR]) == "codex-x.machine-a"
+    assert us._mirror_name("codex-x.machine-a.local", [_OTHER_MIRROR, _MACHINE_A_MIRROR]) == "codex-x.machine-a"
+
+
+def test_a_machine_a_suffixed_target_never_resolves_to_another_boxs_mirror() -> None:
+    assert us._mirror_name("codex-x.machine-a", [_OTHER_MIRROR]) == ""
+    assert us._mirror_name("CODEX-X.MACHINE-A", [_OTHER_MIRROR]) == ""
+
+
+def test_a_bare_target_still_resolves_to_its_mirror() -> None:
+    assert us._mirror_name("codex-x", [_MACHINE_A_MIRROR]) == "codex-x.machine-a"
+
+
+def test_a_machine_a_suffix_pins_lookup_even_when_another_boxs_mirror_carries_that_address() -> None:
+    other = {**_OTHER_MIRROR, "unimatrixMirrorName": "codex-x.machine-a"}
+    assert us._mirror_name("codex-x.machine-a", [other]) == ""
+
+
+def _box_pin_send(monkeypatch: pytest.MonkeyPatch, to: str, resp: dict, entries: list) -> list:
+    waited: list = []
+    monkeypatch.setattr(us, "_session_entries", lambda: entries)
+    monkeypatch.setattr(us, "own_target", lambda *a, **k: "caller")
+    monkeypatch.setattr(us, "own_session_name", lambda *a, **k: "")
+    monkeypatch.setattr(us, "_codex_route", lambda target: "")
+    monkeypatch.setattr(us, "relay_outcome", lambda n, since, receipt: waited.append(n) or {"ok": True, "injected": True, "reached_session": "s1"})
+    rc, _ = _run(monkeypatch, resp, ["--to", to, "hi"])
+    assert rc == 0
+    return waited
+
+
+def test_box_pin_machine_a_target_never_waits_on_a_gipsy_mirror_from_resolved_to_or_reached(monkeypatch: pytest.MonkeyPatch) -> None:
+    gipsy = {"name": "codex-x.gipsy", "unimatrixMirror": True, "unimatrixFarName": "codex-x", "unimatrixBox": "mac"}
+    resp = {"ok": True, "msg_id": "m", "written": True, "resolved_to": "codex-x.gipsy",
+            "wire_digest": "d", "reached": "codex-x.gipsy"}
+    assert _box_pin_send(monkeypatch, "codex-x.machine-a", resp, [gipsy]) == []
+
+
+def test_box_pin_machine_a_target_still_waits_on_its_own_machine_a_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
+    gipsy = {"name": "codex-x.gipsy", "unimatrixMirror": True, "unimatrixFarName": "codex-x", "unimatrixBox": "mac"}
+    resp = {"ok": True, "msg_id": "m", "written": True, "resolved_to": "codex-x.gipsy",
+            "wire_digest": "d", "reached": "codex-x.gipsy"}
+    assert _box_pin_send(monkeypatch, "codex-x.machine-a", resp, [gipsy, _MACHINE_A_MIRROR]) == ["codex-x.machine-a"]
+
+
+def test_box_pin_bare_target_still_takes_the_reached_mirror(monkeypatch: pytest.MonkeyPatch) -> None:
+    resp = {"ok": True, "msg_id": "m", "written": True, "wire_digest": "d", "reached": "codex-x.machine-a"}
+    assert _box_pin_send(monkeypatch, "codex-x", resp, []) == ["codex-x.machine-a"]

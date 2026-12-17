@@ -621,7 +621,7 @@ def check_destructive_rm(
                             "reflog entry that exists only here"
                         )
                     failed_note = (
-                        "Scratch clone not recoverable by re-clone, failed: %s.\n\n"
+                        "Scratch clone holds work that exists only here, failed: %s.\n\n"
                         % ", ".join(clone_failed)
                         if clone_failed
                         else ""
@@ -646,7 +646,7 @@ def check_destructive_rm(
                                 'git -C "%s" stash list (stashes are never pushed); '
                                 'git -C "%s" status --porcelain --ignored (untracked + gitignored content)'
                                 % (tgt_abs, tgt_abs, tgt_abs),
-                                "nothing; run to confirm a fully pushed CLONE before removing it",
+                                "nothing; run to confirm everything here is pushed before removing it",
                             ),
                             _ready('python3 -c "import os;print(os.stat(%r).st_ino)"' % tgt_abs),
                         ),
@@ -662,7 +662,7 @@ def check_destructive_rm(
                             "This deny is on identity, not on dirty-state: a "
                             "clean worktree does NOT make deleting the store "
                             "safe.\n\n"
-                            "If you are removing a CLONE that is fully pushed, "
+                            "Before removing a repository, "
                             "confirm every ref is on a remote first:\n"
                             '  git -C "%s" log --branches --not --remotes '
                             "--oneline    # empty == nothing unpushed\n"

@@ -233,3 +233,57 @@ def test_another_senders_send_leaves_the_late_records_of_an_id_it_did_not_send(t
         assert box["outcomes"]["abc123abc123"] == pr.LATE_OUTCOME and "abc123abc123" in box["late_latency_s"]
 
     asyncio.run(go())
+
+
+def test_codex_pending_reports_an_aged_then_echoed_id_delivered_with_its_sender(tmp_path, monkeypatch):
+    """INJECTED evidence overrides the late outcome in codex_pending; the id carries its sender."""
+    async def go():
+        r, home, _ = _router(lambda peer, text: None, tmp_path, monkeypatch)
+        box, item = _aged_and_echoed(r)
+        before = r.codex_pending(NAME)
+        assert before["outcomes"]["abc123abc123"] == pr.AGED_OUTCOME and before["senders"]["abc123abc123"] == CLAUDE
+        r._on_echo(NAME, item)
+        pending = r.codex_pending(NAME)
+        assert box["outcomes"]["abc123abc123"] == pr.LATE_OUTCOME  # the box record is unchanged
+        assert pending["outcomes"]["abc123abc123"] == pr.DELIVERED_LATE_OUTCOME
+        assert pending["evidence"]["abc123abc123"] == "INJECTED" and pending["senders"]["abc123abc123"] == CLAUDE
+        assert not pending["outcomes"]["abc123abc123"].startswith("queued-late")
+
+    asyncio.run(go())
+
+
+def test_codex_pending_keeps_an_aged_id_without_evidence_undelivered(tmp_path, monkeypatch):
+    async def go():
+        r, _, _ = _router(lambda peer, text: None, tmp_path, monkeypatch)
+        _aged_and_echoed(r)
+        assert r.codex_pending(NAME)["outcomes"]["abc123abc123"] == pr.AGED_OUTCOME
+
+    asyncio.run(go())
+
+
+@pytest.mark.parametrize("tag", ["HANDED-ON-SEND", "HARVESTED"])
+def test_codex_pending_reads_handed_on_send_and_harvested_evidence_as_delivered(tmp_path, monkeypatch, tag):
+    async def go():
+        r, _, _ = _router(lambda peer, text: None, tmp_path, monkeypatch)
+        box, item = _aged_and_echoed(r)
+        r._note_evidence(box, item["msgs"], tag)
+        pending = r.codex_pending(NAME)
+        assert pending["outcomes"]["abc123abc123"] == pr.DELIVERED_LATE_OUTCOME and pending["evidence"]["abc123abc123"] == tag
+
+    asyncio.run(go())
+
+
+def test_send_evidence_constants_equal_the_router_constants():
+    send = _load("unimatrix-send.py", "unimatrix_send_evidence_pin")
+    assert send._DELIVERY_EVIDENCE_TAGS == pr.DELIVERY_EVIDENCE
+    assert send._DELIVERED_AFTER_TIMEOUT == pr.DELIVERED_LATE_OUTCOME
+
+
+def test_note_evidence_is_bounded_keeps_newest_ids_and_the_first_tag_per_id():
+    box = {}
+    first = [{"id": f"id{i:02d}", "sender": "s"} for i in range(pr.BOX_HISTORY_BOUND + 5)]
+    pr.Router._note_evidence(box, first, "INJECTED")
+    assert len(box["evidence"]) == pr.BOX_HISTORY_BOUND and len(box["senders"]) == pr.BOX_HISTORY_BOUND
+    assert "id00" not in box["evidence"] and first[-1]["id"] in box["evidence"]
+    pr.Router._note_evidence(box, first[-1:], "HARVESTED")
+    assert box["evidence"][first[-1]["id"]] == "INJECTED"

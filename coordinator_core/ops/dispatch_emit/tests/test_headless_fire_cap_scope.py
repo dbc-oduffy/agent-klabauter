@@ -6,8 +6,6 @@ Entry points: `engine_ask.submit` (what it tells the hook) and the hook's `evalu
 from __future__ import annotations
 
 import asyncio
-import json
-import re
 from pathlib import Path
 
 import pytest
@@ -46,7 +44,7 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return root
 
 
-def _hook_submit(root: Path, queue_fire: dict | None) -> dict:
+def _hook_submit(root: Path, queue_fire: dict | None, emit_fn=None) -> dict:
     payload = {
         "tool_name": "Workflow",
         "tool_input": {"name": warp_fire.SUBMIT_WORKFLOW_NAME,
@@ -57,36 +55,57 @@ def _hook_submit(root: Path, queue_fire: dict | None) -> dict:
     }
     if queue_fire is not None:
         payload["queue_fire"] = queue_fire
-    return hook.evaluate(payload)
+    return hook.evaluate(payload, emit=emit_fn)
 
 
-def _deferred_emit(env: dict, root: Path) -> dict:
-    script = Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]).read_text(encoding="utf-8")
-    params_file = Path(json.loads(re.search(r"^const PARAMS_FILE = (.*);$", script, re.M).group(1)))
-    return hook._default_emit(json.loads(params_file.read_text(encoding="utf-8")), root)
+@pytest.fixture(autouse=True)
+def _emit_runs_to_completion(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The hook emits inline and answers a minted-notice once the emit outlives its budget; a cap-scope pin waits for the emit."""
+    monkeypatch.setattr(hook, "_DOOR_HOOK_READ_DEADLINE_S", 600.0)
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "600")
+
+
+def _recording_emit(raised: list):
+    """The hook's own emit, recording the exception it raises (the hook answers a minted run's over-cap emit as a notice, not a refusal)."""
+
+    def emit_fn(params: dict, root: Path) -> dict:
+        try:
+            return hook._default_emit(params, root)
+        except BaseException as exc:
+            raised.append(exc)
+            raise
+
+    return emit_fn
 
 
 def test_a_headless_submission_emits_a_script_over_the_runner_cap(repo, monkeypatch) -> None:
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", _TINY_CAP)
-    env = _hook_submit(repo, {"backend": "codex", "executor": "headless", "headless_runner": True})
+    raised: list = []
+    env = _hook_submit(repo, {"backend": "codex", "executor": "headless", "headless_runner": True}, _recording_emit(raised))
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
-    reply = _deferred_emit(env, repo)
-    assert len(Path(reply["path"]).read_bytes()) > _TINY_CAP
+    assert not raised, raised
+    assert len(Path(env["hookSpecificOutput"]["updatedInput"]["scriptPath"]).read_bytes()) > _TINY_CAP
 
 
-def test_a_workflow_tool_submission_over_the_runner_cap_is_still_refused(repo, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "queue_fire",
+    [None, {"backend": "claude", "executor": "headless", "headless_runner": False}],
+    ids=["workflow-tool", "claude-headless-runner-false"],
+)
+def test_a_workflow_tool_submission_over_the_runner_cap_is_still_refused(repo, monkeypatch, queue_fire) -> None:
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", _TINY_CAP)
-    for queue_fire in (None, {"backend": "claude", "executor": "headless", "headless_runner": False}):
-        env = _hook_submit(repo, queue_fire)
-        assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
-        with pytest.raises((ask_compose.AskComposeRefused, emit.ScriptOverCapError)) as refused:
-            _deferred_emit(env, repo)
-        assert f"{_TINY_CAP}-byte cap" in str(refused.value)
+    raised: list = []
+    _hook_submit(repo, queue_fire, _recording_emit(raised))
+    (refused,) = raised
+    assert isinstance(refused, (ask_compose.AskComposeRefused, emit.ScriptOverCapError)), refused
+    assert f"{_TINY_CAP}-byte cap" in str(refused)
 
 
 def test_the_flag_does_not_leak_into_a_later_emit(repo, monkeypatch) -> None:
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", _TINY_CAP)
-    _deferred_emit(_hook_submit(repo, {"headless_runner": True}), repo)
+    raised: list = []
+    _hook_submit(repo, {"headless_runner": True}, _recording_emit(raised))
+    assert not raised, raised
     assert emit.runner_byte_cap() == _TINY_CAP
 
 

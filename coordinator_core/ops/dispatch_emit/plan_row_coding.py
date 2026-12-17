@@ -26,6 +26,7 @@ from coordinator_core.ops.dispatch_emit.checkpoint_stamp import (
     is_stamp_commit,
 )
 from coordinator_core.ops.dispatch_emit.worktree_snapshot import read_rel
+from coordinator_core.ops.spine_dump import splice_spine
 
 MINTED_SPINE_ORIGIN = "mise inventory record"
 
@@ -310,7 +311,7 @@ def flip_rows_coded(plan_text: str, row_ids: set, sha: str, details: Optional[di
     new_body = "".join(lines)
     if not ended_with_newline:
         new_body = new_body[:-2] if new_body.endswith("\r\n") else new_body[:-1]
-    return advance_to_executing(plan_text[:start] + new_body + plan_text[end:]), sorted(targets)
+    return advance_to_executing(splice_spine(plan_text, (start, end), new_body)), sorted(targets)
 
 
 def close_memo_rows_delivered(plan_text: str, receipts: dict) -> tuple:
@@ -334,7 +335,7 @@ def close_memo_rows_delivered(plan_text: str, receipts: dict) -> tuple:
         _row_key_line_indices,
     )
     from coordinator_core.frontmatter.body_blocks import LocateStatus, locate_fenced_block
-    from coordinator_core.frontmatter.primitives import serialize_yaml_scalar
+    from coordinator_core.ops.spine_dump import render_spine_scalar
 
     if "\r\n" in plan_text and "\n" not in plan_text.replace("\r\n", ""):
         new_text, closed = close_memo_rows_delivered(plan_text.replace("\r\n", "\n"), receipts)
@@ -371,8 +372,8 @@ def close_memo_rows_delivered(plan_text: str, receipts: dict) -> tuple:
         wanted = {
             "disposition": "delivered_elsewhere",
             "delivered_via": "memo",
-            "disposition_ref": serialize_yaml_scalar(ref, numeric_quoting=True),
-            "disposition_detail": serialize_yaml_scalar(f"memo sent to {receiver}; receipt {ref}"),
+            "disposition_ref": render_spine_scalar(ref),
+            "disposition_detail": render_spine_scalar(f"memo sent to {receiver}; receipt {ref}"),
         }
         fresh = []
         for key, value in wanted.items():
@@ -404,7 +405,7 @@ def close_memo_rows_delivered(plan_text: str, receipts: dict) -> tuple:
     new_body = "".join(lines)
     if not ended_with_newline:
         new_body = new_body[:-2] if new_body.endswith("\r\n") else new_body[:-1]
-    return plan_text[:start] + new_body + plan_text[end:], sorted(targets)
+    return splice_spine(plan_text, (start, end), new_body), sorted(targets)
 
 
 _HALT_PLAN_LINE = re.compile(rf"^{re.escape(HALT_PLAN_TRAILER)}:[ \t]*(?P<v>\S+)[ \t]*$", re.MULTILINE)

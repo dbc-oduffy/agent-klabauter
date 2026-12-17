@@ -123,3 +123,51 @@ def test_child_mark_overrides_positive_evidence(family):
     assert sr.classify(family, dict(positive)) == "em"
     for mark in ({"parent_session_id": "p"}, {"agent_id": "a"}, {"agent_worker": True}, {"parent_cascade_id": True}):
         assert sr.classify(family, {**positive, **mark}) == "agent"
+
+
+def _summaries_db(db_path: Path, rows: list[tuple]) -> None:
+    con = sqlite3.connect(db_path)
+    con.execute(
+        "CREATE TABLE conversation_summaries "
+        "(conversation_id TEXT, workspace_uris TEXT, agent_name TEXT, parent_conversation_id TEXT, nesting_depth INTEGER)"
+    )
+    con.executemany("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)", rows)
+    con.commit()
+    con.close()
+
+
+def test_agy_summaries_db_resolves_zero_row_em_and_workspace_cwd(tmp_path):
+    import json
+
+    conv_dir = tmp_path / "conversations"
+    conv_dir.mkdir()
+    _store(conv_dir, CONV_NOROW, None)
+    workspace = (tmp_path / "repo").resolve()
+    workspace.mkdir()
+    _summaries_db(
+        tmp_path / "conversation_summaries.db",
+        [(CONV_NOROW, json.dumps([workspace.as_uri()]), "", "", 0)],
+    )
+    env = {sr.AGY_CONVERSATIONS_ENV: str(conv_dir)}
+    assert sr.classify("agy", sr.evidence_for("agy", {"conversationId": CONV_NOROW}, env)) == "em"
+    assert sr.agy_workspace_cwd(CONV_NOROW, env) == str(workspace)
+
+
+@pytest.mark.parametrize(
+    "parent_conv,depth,agent_name",
+    [
+        (CONV_EM, 0, ""),
+        ("", 1, ""),
+        ("", 0, "worker-relay"),
+    ],
+)
+def test_agy_summaries_db_marks_zero_row_child_as_agent(tmp_path, parent_conv, depth, agent_name):
+    conv_dir = tmp_path / "conversations"
+    conv_dir.mkdir()
+    _store(conv_dir, CONV_NOROW, None)
+    _summaries_db(
+        tmp_path / "conversation_summaries.db",
+        [(CONV_NOROW, "[]", agent_name, parent_conv, depth)],
+    )
+    env = {sr.AGY_CONVERSATIONS_ENV: str(conv_dir)}
+    assert sr.classify("agy", sr.evidence_for("agy", {"conversationId": CONV_NOROW}, env)) == "agent"

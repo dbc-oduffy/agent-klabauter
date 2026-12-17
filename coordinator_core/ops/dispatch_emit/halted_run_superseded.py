@@ -73,14 +73,15 @@ def _refuse(error: str) -> dict:
     return {"ok": False, "error": error}
 
 
-def _halt_anchor(root: Path, run_id: str) -> tuple:
-    """``(anchor_sha, None)`` or ``(None, reason)``: the last commit at or before the halt stamp."""
+def _halt_anchor(root: Path, run_id: str, unanchored_ok: bool = False) -> tuple:
+    """``(anchor_sha, None)`` or ``(None, reason)``: the last commit at or before the halt stamp. With
+    ``unanchored_ok`` a run-stage record that is neither halted nor staged anchors on the commit of its halt record."""
     from coordinator_core.git.run import run_git
     from coordinator_core.ops.dispatch_emit import ask_contract
     from coordinator_core.ops.dispatch_emit.halted_hunk_attribution import _iso_epoch
 
     stage = ask_contract.read_run_stage(root, run_id)
-    if not stage:
+    if not stage or (unanchored_ok and stage.get("stage") not in ("halted", "staged")):
         from coordinator_core.ops.dispatch_emit import halted_run
 
         rel = (ask_contract.record_dir(root, run_id) / halted_run.HALTED_FILE).relative_to(root).as_posix()
@@ -131,6 +132,28 @@ def _newest_touch(root: Path, base: str, paths: list) -> Optional[dict]:
     return found
 
 
+def _dirty_paths(root: Path, paths: list) -> Optional[list]:
+    """The subset of ``paths`` with working-tree or index changes, sorted; None when git fails. One ``status`` spawn."""
+    from coordinator_core.git.run import run_git
+
+    proc = run_git(["-c", "core.quotepath=off", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--", *paths], cwd=str(root), binary=True)
+    if proc.returncode != 0:
+        return None
+    wanted, dirty = set(paths), set()
+    entries = proc.stdout_bytes.decode("utf-8", "replace").split("\0")
+    i = 0
+    while i < len(entries):
+        e = entries[i]
+        i += 1
+        if len(e) < 4:
+            continue
+        if e[0] in "RC":
+            i += 1
+        if e[3:] in wanted:
+            dirty.add(e[3:])
+    return sorted(dirty)
+
+
 def _blob_ids(root: Path, specs: list) -> Optional[list]:
     """The object id per spec (None when missing), one ``cat-file --batch-check``; None when git fails."""
     from coordinator_core.git.run import run_git
@@ -153,6 +176,7 @@ DISPOSITION_UNKEPT = "unkept"
 _UNKEPT_REASON = "no kept entry recorded for the path; no kept content left to protect"
 DISPOSITION_RECORD = "record"
 _RECORD_REASON = "the run's own record (its sizing or run-record file), not product work"
+DISPOSITION_DELETED_LATER = "deleted_later"
 
 
 def _own_record_paths(root: Path, record: Path, marker: dict, paths: list) -> frozenset:
@@ -186,7 +210,10 @@ def _non_canonical_scratch(raw: dict) -> list:
     return sorted(p for p in raw if not _is_scratch_path(p) and posixpath.normpath(p.replace("\\", "/")).startswith(_SCRATCH_PREFIX))
 
 
-def _classify_paths(paths: list, touched: dict, head: dict, keep: dict, base: dict, anchor: str, unkept: frozenset = frozenset(), records: frozenset = frozenset()) -> tuple:
+def _classify_paths(
+    paths: list, touched: dict, head: dict, keep: dict, base: dict, anchor: str, unkept: frozenset = frozenset(), deleted_later: bool = False,
+    records: frozenset = frozenset(),
+) -> tuple:
     """``(dispositions, unclassified)``: ``{path: {disposition, blob|sha|reason}}`` for the classified paths and
     ``["path (reason)", ...]`` for the rest. ``head``/``base`` map a path to its blob id at HEAD / the halt anchor
     (None when absent); a path missing from ``head`` was not read (legacy touched path: never landed or scratch).
@@ -205,7 +232,11 @@ def _classify_paths(paths: list, touched: dict, head: dict, keep: dict, base: di
             done[p] = {"disposition": halted_run.DISPOSITION_LOST, "reason": _LOST_REASON}
         elif p in touched:
             if p in head and h is None:
-                bad.append(f"{p} (absent at HEAD; deletion is not verified as supersession)")
+                deleter = touched[p][0]
+                if deleted_later and deleter[1] == "D":
+                    done[p] = {"disposition": DISPOSITION_DELETED_LATER, "sha": deleter[0]}
+                else:
+                    bad.append(f"{p} (absent at HEAD; deletion by {deleter[0][:12]} is not verified as supersession)")
             else:
                 done[p] = {"disposition": halted_run.DISPOSITION_SUPERSEDED, "sha": touched[p][0][0]}
         elif _is_scratch_path(p) and p in head and h is None and base.get(p) is None:
@@ -233,7 +264,7 @@ def _refuse_without_supersession(done: dict) -> Optional[dict]:
     """None when some path is superseded or lost; else the refusal (a superseded close claims a later commit replaced work)."""
     from coordinator_core.ops.dispatch_emit import halted_run
 
-    if any(d["disposition"] in (halted_run.DISPOSITION_SUPERSEDED, halted_run.DISPOSITION_LOST, DISPOSITION_UNKEPT) for d in done.values()):
+    if any(d["disposition"] in (halted_run.DISPOSITION_SUPERSEDED, halted_run.DISPOSITION_LOST, DISPOSITION_UNKEPT, DISPOSITION_DELETED_LATER) for d in done.values()):
         return None
     if done and all(d["disposition"] == DISPOSITION_RECORD for d in done.values()):
         return None
@@ -401,17 +432,18 @@ def _sizing_stem(root: Path, ask_id: str, token_sizing: object) -> Optional[str]
     return posixpath.splitext(posixpath.basename(sizing.replace("\\", "/")))[0] if isinstance(sizing, str) and sizing else None
 
 
-def _end_parent_ask(root: Path, run_id: str, sizing_rel: object) -> None:
+def _end_parent_ask(root: Path, run_id: str, sizing_rel: object) -> list:
     """After ``run_id`` closed, end every live parent ask of its sizing whose children are all over: drop its
     live token and ``live_run_writes`` row and stamp its run-stage ``halted``. A child is open while its marker is
     ``halted``/``resumed`` or a token record names it; a parent claimed mid terminal-commit keeps its claim.
+    Returns the sorted ids of the parent asks it ended (``[]`` when none, or on an error).
     No git spawn; never raises (the close already landed)."""
     try:
         from coordinator_core.ops.dispatch_emit import halted_run, live_run_index, live_run_writes, run_token
         from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, stamp_run_stage_at
 
         if not isinstance(sizing_rel, str) or not sizing_rel:
-            return
+            return []
         stem = posixpath.splitext(posixpath.basename(sizing_rel.replace("\\", "/")))[0]
         held = {r.get("run_id"): r for r in run_token.held_records(root)}
         rows = live_run_index.read(root, 150.0)
@@ -424,21 +456,23 @@ def _end_parent_ask(root: Path, run_id: str, sizing_rel: object) -> None:
                 parents.setdefault(rid, None)
         parents = {rid: s for rid, s in parents.items() if _sizing_stem(root, rid, s) == stem}
         if not parents:
-            return
+            return []
         warp = root / RECORD_DIR_ROOT
         siblings = [n for n in (f"warp-{stem}-{s}" for s in halted_run._warp_stamps(warp, f"warp-{stem}-")) if n != run_id]
         open_children = set(halted_run._indexed_runs(root, sizing_rel) or ())
         if any(name in held or name in open_children for name in siblings) or open_children - set(parents):
-            return
+            return []
         for rid in sorted(parents):
             if run_token._read_rec(root, rid, claimed=True) is None:
                 run_token.discard(root, rid)
             live_run_writes.index_remove(root, rid)
             stamp_run_stage_at(warp / rid, "halted")
+        return sorted(parents)
     except Exception as exc:  # noqa: BLE001
         import sys
 
         print(f"advisory: parent ask of {run_id} left live: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return []
 
 
 def _refused_at_stage(root: Path, record: Path, run_id: str) -> dict:
@@ -535,7 +569,20 @@ def _close_withholding_nothing(root: Path, record: Path, marker: dict, run_id: s
 
 @register_op(OP_NAME)
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "dispatch.close_halted_run_superseded": verify supersession evidence, then close the run."""
+    """JSON-RPC "dispatch.close_halted_run_superseded": verify supersession evidence, then close the run.
+
+    An ok close ends the run as a blocker: the stage waiters parked behind it are woken once through
+    ``halted_run_landed._release_stage_waiters`` (reply key ``stage_waiters``)."""
+    reply = _close(params, repo_root)
+    if isinstance(reply, dict) and reply.get("ok") and repo_root is not None:
+        from coordinator_core.ops.dispatch_emit.halted_run_landed import _release_stage_waiters
+
+        reply.update(_release_stage_waiters(main_worktree_root(Path(repo_root)), reply.get("run_id") or params["run_id"]))
+    return reply
+
+
+def _close(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """The close itself; ``_handler`` adds the stage-waiter wake."""
     from coordinator_core.ops._path_guard import safe_id
     from coordinator_core.ops.dispatch_emit import ask_contract, halted_hold_release, halted_run, halted_withheld_index, kept_work
     from coordinator_core.ops.dispatch_emit.halted_run_landed import _live_successor
@@ -581,7 +628,14 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     paths = sorted(withheld)
     kept_paths = [p for p in paths if p in kept]
     unkept = frozenset(paths) - set(kept_paths)
-    anchor, why = _halt_anchor(root, run_id)
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    stage = ask_contract.read_run_stage(root, run_id)
+    unanchored = bool(stage) and stage.get("stage") not in ("halted", "staged")
+    if unanchored and (run_token.is_live(root, run_id) or run_token._read_rec(root, run_id, claimed=True) is not None):
+        return _refuse(f"{run_id} holds a live or claimed token; wait for it or stop it")
+    deleted_later = params.get("deleted_later") is True
+    anchor, why = _halt_anchor(root, run_id, unanchored_ok=True)
     if anchor is None:
         return _refuse(why)
     touched = _newest_touch(root, anchor, paths)
@@ -593,14 +647,21 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if ids is None:
         return _refuse("git cat-file failed; retry")
     dispositions, bad = _classify_paths(
-        paths, touched, dict(zip(paths, ids[:n])), dict(zip(kept_paths, ids[n:n + m])), dict(zip(paths, ids[n + m:])), anchor, unkept,
-        _own_record_paths(root, record, marker, paths),
+        paths, touched, dict(zip(paths, ids[:n])), dict(zip(kept_paths, ids[n:n + m])), dict(zip(paths, ids[n + m:])), anchor, unkept, deleted_later,
+        records=_own_record_paths(root, record, marker, paths),
     )
     if bad:
         return _refuse_unclassified(bad)
-    why = _refuse_without_supersession(dispositions)
-    if why:
-        return why
+    if not unanchored:
+        why = _refuse_without_supersession(dispositions)
+        if why:
+            return why
+    if unanchored or deleted_later:
+        dirty = _dirty_paths(root, paths)
+        if dirty is None:
+            return _refuse("git status failed; retry")
+        if dirty:
+            return _refuse(f"withheld path(s) dirty in the working tree, the run is not closed: {', '.join(dirty)}")
     evidence = {p: d["sha"] for p, d in dispositions.items() if d["disposition"] == halted_run.DISPOSITION_SUPERSEDED}
     if not _mark_superseded(record, marker, evidence, dispositions):
         return _refuse(f"{run_id} halt marker changed under the write; retry")

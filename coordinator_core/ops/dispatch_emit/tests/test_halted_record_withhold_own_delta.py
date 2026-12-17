@@ -199,6 +199,24 @@ def test_a_withheld_new_file_off_the_run_baseline_records_its_whole_post_image(r
     assert fresh not in doc.get("unlandable", [])
 
 
+def test_a_recorded_own_delta_carries_the_head_blob_it_was_built_on_and_null_for_a_new_file(repo) -> None:
+    _halted_run(repo, pre=_text({2: "PEER"}), tree=_text({2: "PEER", 8: "OWN"}))
+    head_blob = _git(["rev-parse", f"HEAD:{SHARED}"], repo).strip()
+    _land_only(repo)
+
+    assert _recorded(repo)["paths"][SHARED]["base"] == head_blob
+
+
+def test_a_recorded_new_file_own_delta_has_a_null_base(repo) -> None:
+    _halted_run(repo, pre=_text({}), tree=_text({}))
+    fresh = "src/fresh_base.py"
+    _put(repo, fresh, b"print('own')\n")
+
+    doc = _record_withheld(repo, {SHARED: "halt-record-only", fresh: "run-dirt-uncommitted"}, own=[fresh])
+
+    assert doc["paths"][fresh]["base"] is None
+
+
 def _record_base_at_head(root) -> None:
     base = _git(["rev-parse", "HEAD"], root).strip()
     _put(root, f"{RECORD}/halted.json", json.dumps({

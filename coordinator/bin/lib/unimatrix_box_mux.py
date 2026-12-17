@@ -188,6 +188,9 @@ _SEND_CARRIERS_LOCK = threading.Lock()
 MAX_SEND_CARRIERS = 16
 SEND_MUX = "send-mux-v1"
 SEND_PIPE_IDLE_SECONDS = 90.0
+SEND_CARRIER_TTL_SECONDS = 90.0
+NEGOTIATION_BUDGET_SECONDS = 0.4
+NEGOTIATION_BACKOFF_SECONDS = 15.0
 
 
 class _NamedSendCarrier:
@@ -255,10 +258,33 @@ class _NamedSendCarrier:
             proc.stdin.close()
             proc.stdout.close()
 
-    def exchange(self, channel, command, data, deadline):
+    def _negotiate(self, channel, deadline) -> subprocess.CompletedProcess:
+        """Run `capabilities` bounded by NEGOTIATION_BUDGET_SECONDS, whatever the channel does with its timeout.
+
+        A stalled negotiation raises the named TimeoutError (unconfirmed: nothing was sent) and backs the carrier
+        off, so the sender never waits out the whole send deadline here."""
+        budget = max(0.001, min(NEGOTIATION_BUDGET_SECONDS, deadline - time.monotonic()))
+        done, box = threading.Event(), []
+
+        def ask() -> None:
+            try:
+                box.append(channel.run("capabilities", timeout=budget))
+            except Exception as exc:
+                box.append(exc)
+            finally:
+                done.set()
+        threading.Thread(target=ask, daemon=True).start()
+        if not done.wait(budget):
+            self.unsupported_until = time.monotonic() + NEGOTIATION_BACKOFF_SECONDS
+            raise TimeoutError("carrier negotiation timed out before send")
+        if isinstance(box[0], Exception):
+            raise box[0]
+        return box[0]
+
+    def exchange(self, channel, command, data, deadline) -> "subprocess.CompletedProcess | None":
         if self.proc is None or self.proc.poll() is not None:
             self.close()
-            caps = channel.run("capabilities", timeout=max(0.001, deadline - time.monotonic()))
+            caps = self._negotiate(channel, deadline)
             if caps.returncode == 0:
                 info = json.loads(caps.stdout)
                 if not isinstance(info, dict) or info.get("ok") is not True or not isinstance(info.get("capabilities"), list):
@@ -320,7 +346,7 @@ class _NamedSendCarrier:
                                            base64.b64decode(result["stderr"], validate=True))
 
 
-def run_shared_send(channel, command, data, timeout):
+def run_shared_send(channel, command, data, timeout) -> subprocess.CompletedProcess:
     """Run a fully addressed send from the shared hub over one authenticated box carrier."""
     if not isinstance(channel, DirectChannel) or not command.startswith("send-session "):
         return channel.run(command, data, timeout)
@@ -347,7 +373,7 @@ def run_shared_send(channel, command, data, timeout):
         carrier = _SEND_CARRIERS.get(identity)
         if carrier is None:
             for name, held in list(_SEND_CARRIERS.items()):
-                if now - held.last_use > 180 and held.lock.acquire(False):
+                if now - held.last_use >= SEND_CARRIER_TTL_SECONDS and held.lock.acquire(False):
                     try:
                         held.close()
                         del _SEND_CARRIERS[name]
@@ -373,6 +399,9 @@ def run_shared_send(channel, command, data, timeout):
                     return _fault(command, exc)
                 if result is not None:
                     return result
+            else:
+                print(f"unimatrix: carrier to {channel.box} is backed off after a negotiation fault; "
+                      f"sending over per-call ssh", file=sys.stderr)
         finally:
             carrier.lock.release()
         return channel.run(command, data, max(0.001, deadline - time.monotonic()))

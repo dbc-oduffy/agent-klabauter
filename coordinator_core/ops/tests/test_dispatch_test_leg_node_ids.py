@@ -1,59 +1,50 @@
-"""dispatch.test_leg hands a plan's exact pytest node IDs to test_leg_run after `--`."""
-
+"""dispatch.test_leg narrows a plan's test-file writes to the node IDs its Test surface names."""
 from __future__ import annotations
 
-import json
 import subprocess
-from pathlib import Path
+import sys
 
-from coordinator_core.ops import dispatch_test_leg
+from coordinator_core.ops import dispatch_test_leg as leg
 
-TEST = "pkg/tests/test_thing.py"
-OTHER = "pkg/tests/test_other.py"
+_A = "coordinator_core/ops/tests/test_a.py"
+_B = "coordinator_core/ops/tests/test_b.py"
 
 
-def _plan(surface: str) -> str:
+def _plan(test_surface: str) -> str:
     return (
-        "---\nplan_id: pln-n\n---\n# P\n\n## Test surface\n\n" + surface + "\n\n"
-        "```yaml plan-tasks\n- id: C1\n  title: t\n  writes:\n"
-        f"  - pkg/thing.py\n  - {TEST}\n  - {OTHER}\n```\n"
+        "---\nplan_id: pln-node-ids-000001\n---\n\n# p\n\n## Test surface\n\n"
+        f"```\n{test_surface}\n```\n\n"
+        f"```plan-tasks\n- id: C1\n  writes:\n    - {_A}\n    - {_B}\n```\n"
     )
 
 
-def _targets(tmp_path: Path, surface: str) -> list[str]:
+def test_named_node_ids_replace_their_file_and_unnamed_files_stay_whole(tmp_path):
     plan = tmp_path / "plan.md"
-    plan.write_text(_plan(surface), encoding="utf-8")
-    return dispatch_test_leg._plan_test_targets(plan, tmp_path)
+    plan.write_text(_plan(f"python -m pytest {_A}::test_x {_A}::test_y {_A}::test_x"), encoding="utf-8")
+    assert leg._plan_test_targets(plan, tmp_path) == [f"{_A}::test_x", f"{_A}::test_y", _B]
 
 
-def test_a_plan_naming_node_ids_yields_those_node_ids(tmp_path: Path) -> None:
-    got = _targets(tmp_path, f"`python -m pytest {TEST}::test_x {TEST}::test_y`")
-    assert got == [f"{TEST}::test_x", f"{TEST}::test_y", OTHER]
+def test_a_plan_with_file_only_test_surface_gives_files(tmp_path):
+    plan = tmp_path / "plan.md"
+    plan.write_text(_plan(f"python -m pytest {_A} {_B}"), encoding="utf-8")
+    assert leg._plan_test_targets(plan, tmp_path) == [_A, _B]
 
 
-def test_a_plan_naming_only_files_still_yields_whole_files(tmp_path: Path) -> None:
-    assert _targets(tmp_path, f"`python -m pytest {TEST} {OTHER}`") == [TEST, OTHER]
-    assert _targets(tmp_path, "No test command named.") == [TEST, OTHER]
-
-
-def test_a_node_id_for_a_file_outside_the_spine_writes_is_dropped(tmp_path: Path) -> None:
-    got = _targets(tmp_path, f"`python -m pytest {TEST}::test_x pkg/tests/test_unscoped.py::test_z`")
-    assert got == [f"{TEST}::test_x", OTHER]
-
-
-def test_the_measuring_subprocess_receives_the_node_ids_after_the_separator(tmp_path: Path, monkeypatch) -> None:
-    seen: list[list[str]] = []
+def test_the_node_ids_reach_test_leg_run_argv(tmp_path, monkeypatch):
+    plan = tmp_path / "plan.md"
+    plan.write_text(_plan(f"python -m pytest {_A}::test_x"), encoding="utf-8")
+    seen = {}
 
     def fake_run(argv, **_kw):
-        seen.append(list(argv))
-        out = Path(argv[argv.index("--out") + 1])
-        out.write_text(json.dumps({"status": "pass"}), encoding="utf-8")
+        seen["argv"] = argv
+        out = argv[argv.index("--out") + 1]
+        with open(out, "w", encoding="utf-8") as fh:
+            fh.write("{}")
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(dispatch_test_leg.subprocess, "run", fake_run)
-    plan = tmp_path / "plan.md"
-    plan.write_text(_plan(f"`python -m pytest {TEST}::test_x`"), encoding="utf-8")
-    targets = dispatch_test_leg._plan_test_targets(plan, tmp_path)
-    dispatch_test_leg._subprocess_leg(tmp_path, plan, targets)
-    argv = seen[0]
-    assert argv[argv.index("--") + 1:] == [f"{TEST}::test_x", OTHER]
+    monkeypatch.setattr(leg.subprocess, "run", fake_run)
+    targets = leg._plan_test_targets(plan, tmp_path)
+    leg._subprocess_leg(tmp_path, plan, targets)
+    argv = seen["argv"]
+    assert argv[argv.index("--") + 1:] == [f"{_A}::test_x", _B]
+    assert argv[0] == sys.executable

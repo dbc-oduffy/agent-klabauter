@@ -895,7 +895,7 @@ def owner_source_checkout(path: Path) -> Path:
     """`path`, or the source checkout it was cloned from when `path` is a transient clean-mirror
     clone (`<temp>/clean-mirror/<key>/<repo>` beside its `state.json`): a clone is never a
     receiver's home, the checkout it mirrors is."""
-    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import MIRROR_DIRNAME
+    MIRROR_DIRNAME = "clean-mirror"  # a leftover directory of the retired clean-mirror pool
 
     try:
         holder = Path(path).resolve().parent

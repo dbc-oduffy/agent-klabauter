@@ -13,8 +13,8 @@ def test_exit_codes():
     assert (be.EXIT_OK, be.EXIT_USAGE, be.EXIT_EXPORT_FAILED, be.EXIT_REMOVAL_FAILED) == (0, 2, 3, 4)
 
 
-def test_one_extract_slot_box_wide():
-    assert be.EXPORT_SLOT_CAP == 1
+def test_refused_exit_code():
+    assert be.EXIT_REFUSED == 5
 
 
 def test_export_env_shared_redirects_writes_and_keeps_inherited_pytest_options(tmp_path):

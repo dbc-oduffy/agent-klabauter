@@ -1,0 +1,43 @@
+{
+  "outcome": "infrastructure_failure",
+  "stop_reason": null,
+  "error": {
+    "message": "Vibe budget exhausted.",
+    "code": "model_billing_denied"
+  },
+  "session_id": "00000000-0000-0000-0000-000000000000",
+  "usage": {
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "cached_input_tokens": 0,
+    "total_tokens": 0
+  },
+  "cost_usd": 0.0,
+  "steps": 1,
+  "config": {
+    "active_model": "zai-glm-5-3",
+    "models": {
+      "zai-glm-5-3": {
+        "name": "zai-glm-5-3",
+        "provider": "mistral",
+        "alias": "zai-glm-5-3",
+        "display_name": "GLM 5.3 (Mistral Hosted)",
+        "input_price": 0.0,
+        "output_price": 0.0,
+        "cached_input_price": null
+      }
+    }
+  },
+  "schema_version": 1,
+  "vibe_version": "3.2.0",
+  "journal_dir": "session",
+  "started_at": "2026-12-10T12:18:42.853028Z",
+  "ended_at": "2026-12-10T12:18:46.487396Z",
+  "limits": {
+    "max_turns": null,
+    "max_price": null,
+    "max_tokens": null,
+    "time_limit_s": null
+  },
+  "exit_code": 2
+}

@@ -14,6 +14,7 @@ from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, returne
 from coordinator_core.ops.dispatch_emit.fan_launcher import DEFERRED_EMIT_KEY, LaunchChild, write_launcher
 from coordinator_core.ops.dispatch_emit.nested_run_contract import CHAIN_HANDOFF_KEY
 from coordinator_core.ops.dispatch_emit.pipeline_compose import compose_chain_script
+from coordinator_core.ops.dispatch_emit.rag_use import HALT_PROJECT_RAG_UNUSED
 from coordinator_core.ops.dispatch_emit.tests.test_pipeline_compose_brief_and_halt import (
     GATE_SCHEMA,
     _segment,
@@ -23,7 +24,7 @@ from coordinator_core.ops.dispatch_emit.tests.test_pipeline_compose_brief_and_ha
 CLOSE = {"op": "research.close", "params": {"run_id": "r1"}}
 RAG_HALT = {
     "committed": False,
-    "halted_by": {"halted": "example_retrieval_repo_unused"},
+    "halted_by": {"halted": HALT_PROJECT_RAG_UNUSED},
     "next_action": {"op": "engine-ask refire", "fire": "f"},
 }
 
@@ -150,6 +151,20 @@ def test_a_skipped_close_preserves_the_scoped_stage_halt(tmp_path: Path) -> None
     assert ret["closed"] is None
     assert ret["segment_halts"][0]["leg"] == "pre"
     assert "halted_by" not in ret and "next_action" not in ret
+
+
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_a_refused_close_returns_its_response_in_the_closed_field(tmp_path: Path, exit_code: int) -> None:
+    for script in (_unscoped(tmp_path), _scoped(tmp_path)):
+        closed = _run(script, REFUSED, exit_code=exit_code)["closed"]
+        assert closed["committed"] is False
+        assert closed["exit_code"] == exit_code
+        assert closed["reply"] == REFUSED
+
+
+def test_an_unparseable_close_response_is_carried_in_the_closed_field(tmp_path: Path) -> None:
+    closed = _run(_unscoped(tmp_path), "refused: boom", exit_code=1)["closed"]
+    assert closed == {"committed": False, "exit_code": 1, "reply": "refused: boom"}
 
 
 def test_a_committed_close_returns_clean(tmp_path: Path) -> None:

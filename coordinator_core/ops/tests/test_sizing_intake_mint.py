@@ -119,6 +119,37 @@ def test_ask_naming_no_source_mints_no_research_block(repo):
     assert "research" not in _doc(repo, _mint(repo))
 
 
+@pytest.mark.parametrize("text,expect", [
+    ("please write DELIVERY.md when done", ["DELIVERY.md"]),
+    ("Update `docs/CHANGELOG.md` and README.md, then write reports/out.md.", ["docs/CHANGELOG.md", "README.md", "reports/out.md"]),
+    ("write DELIVERY.md and write DELIVERY.md", ["DELIVERY.md"]),
+    ("read DELIVERY.md and fix the bug", []),
+    ("write the code in /etc/notes.md", []),
+    ("write ../escape.md", []),
+    ("write https://example.com/a.md", []),
+    ("do not write DELIVERY.md", []),
+    ("don't update README.md", []),
+    ("never produce DELIVERY.md. Then write NOTES.md", ["NOTES.md"]),
+    ("", []),
+])
+def test_named_deliverables(text, expect):
+    assert mod.named_deliverables(text) == expect
+
+
+def test_ask_naming_a_deliverable_mints_it_into_writes_and_the_lane_declares_it(repo):
+    from coordinator_core.ops.dispatch_emit.ask_stage import doc_writes
+    out = _mint(repo, source="relayed", relayed_text="fix the ledger fsync and write DELIVERY.md")
+    doc = _doc(repo, out)
+    assert doc["writes"] == ["DELIVERY.md"]
+    assert validate_frontmatter(doc, mod._SIZING_SCHEMA_PATH) == []
+    assert doc_writes("r1", doc) == ("docs/delivery/r1.md", "DELIVERY.md")
+
+
+def test_ask_naming_no_deliverable_mints_no_writes(repo):
+    _turns("fix the ledger fsync")
+    assert "writes" not in _doc(repo, _mint(repo))
+
+
 def test_turnless_ask_without_source_is_relayed(repo):
     out = _mint(repo)
     assert out["exit_code"] == 0 and out["provenance"] == "relayed"

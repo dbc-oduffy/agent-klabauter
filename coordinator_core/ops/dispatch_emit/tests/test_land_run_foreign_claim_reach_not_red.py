@@ -57,7 +57,7 @@ def _land_red(halted, failing: tuple) -> dict:
     measured = mr.measured_rev(RUN2, LANDING, repo_root=halted)
     cov.write_verdict(halted, RUN2, measured, cov.OverlayVerdict("red", "boom", (LANE_TEST,), failing=failing, argv=("pytest",)))
     _write(halted, FIXTURE, '{"a": 9, "dirty": true}\n')
-    _write(halted, SYNTH, "VALUE = 2\n")
+    _write(halted, SYNTH, "VALUE = 20\n")
     return _terminal_with(halted, token, resume, _VERDICT)
 
 

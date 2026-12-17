@@ -4,6 +4,7 @@ import contextlib
 import importlib.util
 import io
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -156,11 +157,17 @@ def _publish_shadow_store_is_per_test(monkeypatch: pytest.MonkeyPatch, tmp_path_
         yield
         return
 
-    monkeypatch.setattr(shadow_store, "ROOT_OVERRIDE", tmp_path_factory.mktemp("publish-shadow-store"))
-    yield
-    for module in list(sys.modules.values()):
-        if getattr(module, "_MATERIALIZED_REF_CACHE", None) is not None:
-            getattr(module, "_STORE_SHADOWS", {}).clear()
+    store = tmp_path_factory.mktemp("publish-shadow-store")
+    mp = pytest.MonkeyPatch()
+    mp.setattr(shadow_store, "ROOT_OVERRIDE", store)
+    try:
+        yield
+        for module in list(sys.modules.values()):
+            if getattr(module, "_MATERIALIZED_REF_CACHE", None) is not None:
+                getattr(module, "_STORE_SHADOWS", {}).clear()
+    finally:
+        mp.undo()
+        shutil.rmtree(store, ignore_errors=True)
 
 
 _DESKTOP_NOTIFIERS = frozenset({"osascript", "notify-send"})
@@ -469,7 +476,7 @@ _LIVE_SOCK_DIRS = ("/tmp/cc-socks", "/private/tmp/cc-socks")
 
 
 @pytest.fixture(autouse=True)
-def _never_unlink_live_peer_sockets(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
+def _never_unlink_live_peer_sockets(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory):
     """A test never unlinks a real peer socket: one unredirected roster reap on a live box cut
     every LAN peer (2026-11-14 16:18Z). Redirect LOOPBACK_SOCKS to tmp_path instead."""
     real_unlink, real_remove = os.unlink, os.remove
@@ -494,4 +501,10 @@ def _never_unlink_live_peer_sockets(monkeypatch: pytest.MonkeyPatch, tmp_path_fa
     # Spawned roster/relay/router children inherit this, so they never reap the live dir either.
     # Outside tmp_path: some tests assert their tmp_path holds only what they wrote.
     socks = tmp_path_factory.mktemp("loopback-socks")
-    monkeypatch.setenv("UNIMATRIX_LOOPBACK_SOCKS", str(socks))
+    env_mp = pytest.MonkeyPatch()
+    env_mp.setenv("UNIMATRIX_LOOPBACK_SOCKS", str(socks))
+    try:
+        yield
+    finally:
+        env_mp.undo()
+        shutil.rmtree(socks, ignore_errors=True)

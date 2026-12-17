@@ -277,13 +277,47 @@ def _read_toml_bytes_bounded(path: str) -> bytes:
     return _read_bytes_shared(path)
 
 
+def _writer_temp_present(path: str) -> bool:
+    """True when a registry writer's `<name>.tmp.<pid>` sibling exists (a replace may be in flight)."""
+    d, base = os.path.split(path)
+    try:
+        return any(n.startswith(base + ".tmp.") for n in os.listdir(d or "."))
+    except OSError:
+        return False
+
+
+def _read_toml_bytes_stable(path: str) -> bytes | None:
+    """Bytes of a registry file, or None when it is genuinely absent.
+
+    Trap: on Windows a read that lands in a concurrent replace's delete-pending
+    window raises PermissionError, and os.path.exists() reports False for it, so
+    an absence check turns the window into a missing key. PermissionError (Windows)
+    and a FileNotFoundError beside a writer temp file are retried on a bounded
+    backoff (~1s); an absent file with no writer temp returns None at once.
+    """
+    delay = 0.005
+    for attempt in range(12):
+        try:
+            return _read_toml_bytes_bounded(path)
+        except FileNotFoundError:
+            if attempt == 11 or not _writer_temp_present(path):
+                return None
+        except PermissionError:
+            if os.name != "nt" or attempt == 11:
+                raise
+        time.sleep(delay)
+        delay = min(delay * 2, 0.16)
+    return None
+
+
 def _load_toml(path: str) -> dict:
     if _toml_memo is not None and path in _toml_memo:
         return _toml_memo[path]
-    if not os.path.exists(path):
-        return {}
     try:
-        data = tomllib.loads(_read_toml_bytes_bounded(path).decode("utf-8"))
+        raw = _read_toml_bytes_stable(path)
+        if raw is None:
+            return {}
+        data = tomllib.loads(raw.decode("utf-8"))
         if _toml_memo is not None:
             _toml_memo[path] = data
         return data
@@ -297,10 +331,11 @@ def _load_toml(path: str) -> dict:
 
 
 def _load_toml_isolated(path: str) -> dict | None:
-    if not os.path.exists(path):
-        return {}
     try:
-        return tomllib.loads(_read_toml_bytes_bounded(path).decode("utf-8"))
+        raw = _read_toml_bytes_stable(path)
+        if raw is None:
+            return {}
+        return tomllib.loads(raw.decode("utf-8"))
     except tomllib.TOMLDecodeError as exc:
         print(
             f"machine-local: malformed TOML in {path}: {exc}\n"

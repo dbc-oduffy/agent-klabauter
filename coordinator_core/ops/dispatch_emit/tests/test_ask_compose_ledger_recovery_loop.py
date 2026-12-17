@@ -85,8 +85,15 @@ run({ runToken: cfg.token }, agent, async (xs) => Promise.all(xs.map((f) => f())
 )
 
 
-def _script(monkeypatch) -> str:
+def _script(monkeypatch, manifest=None) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
+    monkeypatch.setattr(
+        ask_compose, "compose_time_gate_reply",
+        lambda *_a, **_k: {
+            "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": _RESUME, "tshirt": "M",
+            "route": "spec-dispatch", "run_id": "run-1", "sizing_path": _SIZING, "stage_reply": stage_reply(manifest or _DISK),
+        },
+    )
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
@@ -223,7 +230,7 @@ def test_a_fix_whose_reverify_returns_the_same_remaining_is_one_attempt_then_no_
 def test_a_ledger_halt_after_recovery_carries_the_self_correction_record(monkeypatch: pytest.MonkeyPatch) -> None:
     manifest = {**_DISK, "rulable_ids": ["R1"]}
     out = _run(
-        _script(monkeypatch), items=[_NAMED, _unmet(["no owner"], rid="R2")], manifest=manifest,
+        _script(monkeypatch, manifest), items=[_NAMED, _unmet(["no owner"], rid="R2")], manifest=manifest,
         replies={"ledger-fix:C1": {"status": "BLOCKED", "paths": [], "reason": "no"}},
     )
     sc = out["result"]["halted_by"]["self_correction"]
@@ -234,7 +241,7 @@ def test_a_ledger_halt_after_recovery_carries_the_self_correction_record(monkeyp
 def test_a_halted_run_hands_its_attempt_counts_to_the_halt_record_commit(monkeypatch: pytest.MonkeyPatch) -> None:
     manifest = {**_DISK, "rulable_ids": ["R1"]}
     out = _run(
-        _script(monkeypatch), items=[_NAMED, _unmet(["no owner"], rid="R2")], manifest=manifest,
+        _script(monkeypatch, manifest), items=[_NAMED, _unmet(["no owner"], rid="R2")], manifest=manifest,
         replies={"ledger-fix:C1": {"status": "BLOCKED", "paths": [], "reason": "no"}},
     )
     assert out["result"]["halted_by"]["halted"] == "ledger-check"
@@ -346,7 +353,7 @@ def test_an_unattributed_item_still_halts_exactly_as_today(monkeypatch: pytest.M
 
 def test_a_held_only_item_runs_no_fix_leg_and_is_withheld(monkeypatch: pytest.MonkeyPatch) -> None:
     manifest = {**_DISK, "gated": [{"id": "C9", "reason": "depends_on_plan"}]}
-    out = _run(_script(monkeypatch), items=[_unmet(["C9 waits on another plan"])], manifest=manifest)
+    out = _run(_script(monkeypatch, manifest), items=[_unmet(["C9 waits on another plan"])], manifest=manifest)
     assert _fix_labels(out) == []
     assert _record(out)["chunks"]["C9"]["status"] == "held"
     assert _record(out)["chunks"]["C9"]["attempts"] == 0
@@ -356,7 +363,7 @@ def test_a_held_only_item_runs_no_fix_leg_and_is_withheld(monkeypatch: pytest.Mo
 def test_a_rulable_row_with_a_remaining_list_naming_a_chunks_file_runs_its_fix_leg(monkeypatch: pytest.MonkeyPatch) -> None:
     manifest = {**_DISK, "rulable_ids": ["R1"]}
     out = _run(
-        _script(monkeypatch), items=[_NAMED], manifest=manifest,
+        _script(monkeypatch, manifest), items=[_NAMED], manifest=manifest,
         replies={"ledger-fix:C1": _FIXED, LEDGER_REVERIFY_LABEL: {"items": [_MET]}},
     )
     assert _fix_labels(out) == ["ledger-fix:C1"]
@@ -365,7 +372,7 @@ def test_a_rulable_row_with_a_remaining_list_naming_a_chunks_file_runs_its_fix_l
 
 def test_a_rulable_row_with_empty_remaining_runs_no_fix_leg_and_halts_ledger_check(monkeypatch: pytest.MonkeyPatch) -> None:
     manifest = {**_DISK, "rulable_ids": ["R1"]}
-    out = _run(_script(monkeypatch), items=[_unmet([], "C1 pkg/a.py")], manifest=manifest)
+    out = _run(_script(monkeypatch, manifest), items=[_unmet([], "C1 pkg/a.py")], manifest=manifest)
     assert _fix_labels(out) == []
     assert out["result"]["halted_by"]["halted"] == "ledger-check"
 
@@ -396,7 +403,7 @@ def test_foreign_ids_stay_out_of_the_failing_list_the_fix_leg_gets(monkeypatch: 
 def test_an_owed_blocking_item_runs_no_fix_leg(monkeypatch: pytest.MonkeyPatch) -> None:
     owed = {**_NAMED, "owed_by": ["X1"]}
     manifest = {**_DISK, "owed": [{"id": "X1", "reason": "em", "detail": "d"}]}
-    out = _run(_script(monkeypatch), items=[owed], manifest=manifest)
+    out = _run(_script(monkeypatch, manifest), items=[owed], manifest=manifest)
     assert _fix_labels(out) == []
 
 

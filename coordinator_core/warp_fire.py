@@ -237,7 +237,7 @@ def nag_text(
     """The session's nag: full `fire_step` on the first call, then "" (the nag reaches the model once).
 
     A pending mint note still answers with `minted_step`. `repeat=True` opts a caller into the terse
-    `[engine-ask nag #N]` line on later calls. "" means no signal: callers must not emit it.
+    `[engine-ask nag]` line on later calls. "" means no signal: callers must not emit it.
 
     `edit_size` is the measured (files, lines) of the EM's uncommitted hand edit; when given, the
     text leads with it against the XS bound. `edit_size_truncated` says the count stopped early,
@@ -267,7 +267,7 @@ def nag_text(
     command = fire_command(sizing_rel, host, codex_env=codex_env)
     if host in NO_WORKFLOW_HOSTS:
         return (
-            f"{NAG_REPEAT_PREFIX} #{n}] {lead}Reconcile any prior mint or fire receipt first. "
+            f"{NAG_REPEAT_PREFIX}] {lead}Reconcile any prior mint or fire receipt first. "
             f"For new work after admission, call `{command}` once."
         )
-    return f"{NAG_REPEAT_PREFIX} #{n}] {lead}call `{command}`, once."
+    return f"{NAG_REPEAT_PREFIX}] {lead}call `{command}`, once."

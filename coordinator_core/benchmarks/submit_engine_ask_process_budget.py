@@ -20,7 +20,14 @@ another engine, so the refire mints a fresh run through the plain emit) at defau
 finish and reports the hook's process ms, the emit's own thread CPU by leg, the emit liveness record's holder pid
 against the hook's pid, and whether the run script exists.
 
-Run: `python -m coordinator_core.benchmarks.submit_engine_ask_process_budget [--runs N] [--concurrent-runs N] [--scenario multi-run-launch [--no-prewarm] | refire-landed-withheld] [--enforce-bar]`.
+`--scenario sizing-refire` submits one `{sizing, resume_run_id}` refire of a halted run with a revised requirements
+ledger at default arguments and reports process ms, spawns, spawn argv and the phase split.
+
+`--scenario overran-after-mint` submits a raw ask whose emit mints two runs and then blocks past the emit join, at
+default arguments, and reports process ms, spawns and `refused` (true when the hook answers deny); `--enforce-bar`
+exits 2 when process ms reaches the bar or the answer reads as refused.
+
+Run: `python -m coordinator_core.benchmarks.submit_engine_ask_process_budget [--runs N] [--concurrent-runs N] [--scenario multi-run-launch [--no-prewarm] | refire-landed-withheld | sizing-refire | overran-after-mint] [--enforce-bar]`.
 Scratch lives in a managed temp dir this script removes.
 """
 
@@ -61,6 +68,7 @@ PHASES = {
     "overlap_check": "_live_write_overlap_hits",
     "emit": "_default_emit",
     "minted_run_scan": "_run_dirs",
+    "runner_less": "_runner_less_run",
 }
 _TOP_LEVEL = ("sizing_read", "resume_route", "overlap_check", "emit")
 #: Legs below `emit`, outside the hook: phase name -> (module, attribute) wrapped where the caller looks it up.
@@ -70,9 +78,10 @@ EXTRA_PHASES = {
     "compose": ("coordinator_core.ops.dispatch_emit.ask_compose", "compose_ask_script"),
     "script_file": ("coordinator_core.ops.dispatch_emit.op", "_emit_script_file"),
     "contract_checks": ("coordinator_core.ops.dispatch_emit.op", "run_checks"),
+    "runner_unproven": ("coordinator_core.warp_live", "runner_unproven"),
 }
 #: Umbrella legs that contain other legs; never named as the largest cold leg.
-_UMBRELLA = ("emit", "emit_dispatch", "script_file")
+_UMBRELLA = ("emit", "emit_dispatch", "script_file", "runner_less")
 
 
 def _git(root: Path, *args: str) -> None:
@@ -175,6 +184,49 @@ SHAPES[HALTED_SHAPE] = lambda repo: _payload(repo, {"sizing": SIZING_REL})
 SHAPES[NAMED_RESUME_SHAPE] = lambda repo: _payload(repo, {
     "ask": "bench: resume the named halted run", "source": "relayed", "resume_run_id": HALTED_RUN,
 })
+#: The `sizing-refire` scenario: a `{sizing}` refire of a halted run that carries a revised requirements ledger.
+SCENARIO_SIZING_REFIRE = "sizing-refire"
+SIZING_REFIRE_SHAPE = "sizing_refire"
+
+
+def seed_sizing_refire(repo: Path) -> None:
+    """`seed_halted`, then the halted run's own script on disk and a requirements ledger bound to `SIZING_REL`
+    and revised once, so the next `{sizing}` submission is a refire of a revised halted run."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    seed_halted(repo)
+    script = repo / "scratch" / "warp" / f"{HALTED_RUN}.workflow.mjs"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("// halted run script\n", encoding="utf-8", newline="\n")
+    rl.start(repo, HALTED_RUN)
+    rl.bind(repo, HALTED_RUN, SIZING_REL)
+    rl._handler({"run_id": HALTED_RUN, "verbatim": "also cover the refire"}, repo_root=repo)
+
+
+SEEDS[SIZING_REFIRE_SHAPE] = seed_sizing_refire
+#: A sizing refired many times leaves one live token record of it per earlier submit, each past stage minted.
+CROWDED_SHAPE = "sizing_refire_crowded"
+CROWD_RECORDS = 400
+
+
+def seed_sizing_refire_crowded(repo: Path, crowd: int = CROWD_RECORDS) -> None:
+    """`seed_sizing_refire`, then `crowd` live token records naming `SIZING_REL`, each of a run whose stage
+    moved past minted: the `_runner_less_run` loop meets every one and proves none runner-less."""
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
+
+    seed_sizing_refire(repo)
+    for n in range(crowd):
+        rid = f"warp-2026-11-03-submit-budget-bench-20261103T{n // 60:02d}{n % 60:02d}00-{n:06x}"
+        run_dir = repo / RECORD_DIR_ROOT / rid
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / RUN_STAGE_FILE).write_text('{"stage": "plan"}', encoding="utf-8", newline="\n")
+        run_token.mint(repo, rid, f"scratch/warp/{rid}.workflow.mjs", session_id=_SESSION_ID, sizing_rel=SIZING_REL)
+
+
+SEEDS[CROWDED_SHAPE] = seed_sizing_refire_crowded
+
+
 ENVELOPE_OVERRUN = "started after an emit overrun"
 ENVELOPE_SYNCHRONOUS = "synchronous"
 #: The text of the hook's spool envelope ("SPOOLED as <id>: ...").
@@ -198,6 +250,8 @@ def shape_payload(repo: Path, shape: str) -> dict:
     """The hook payload of `shape`: a `SHAPES` key, or `asks:<N>` for one N-entry `asks` submission."""
     if shape in SHAPES:
         return SHAPES[shape](repo)
+    if shape in (SIZING_REFIRE_SHAPE, CROWDED_SHAPE):
+        return _payload(repo, {"sizing": SIZING_REL, "resume_run_id": HALTED_RUN})
     count = int(shape.removeprefix("asks:"))
     return _payload(repo, {"asks": [
         {"ask": f"bench job {i}", "label": f"job-{i}", "writes": [f"pkg/m{i}.py"], "em_context": _EM_CONTEXT}
@@ -313,7 +367,12 @@ def _call_once(repo: Path, shape: str, counted: bool = False) -> dict:
 
 def _reset(repo: Path) -> None:
     """Drop what the previous call minted so each measured call starts from the committed fixture."""
-    _git(repo, "clean", "-fdxq", "--", "state/warp", "scratch", ".coordinator-local")
+    try:
+        _git(repo, "clean", "-fdxq", "--", "state/warp", "scratch", ".coordinator-local")
+    except RuntimeError:
+        # trap: on Windows a spawned emit can still hold its emit-stderr.log open; drop what is removable and go on.
+        for rel in ("state/warp", "scratch", ".coordinator-local"):
+            shutil.rmtree(repo / rel, ignore_errors=True)
     _git(repo, "checkout", "-q", "HEAD", "--", str(Path(SIZING_REL).parent))
     _drop_fixture_run_tokens(repo)
 
@@ -996,7 +1055,212 @@ def _print_refire_landed_withheld(res: dict, enforce: bool) -> int:
     return 2 if enforce and over else 0
 
 
-def measure(runs: int = DEFAULT_RUNS, asks: int | None = None, concurrent_runs: int | None = None, scenario: str | None = None, prewarm: bool = True) -> dict:
+#: The `overran-after-mint` scenario: the emit mints two runs and then blocks past the emit join.
+SCENARIO_OVERRAN_AFTER_MINT = "overran-after-mint"
+OVERRAN_RUN_IDS = ("ask-20261101T000000-aaaaaa", "ask-20261101T000001-bbbbbb")
+OVERRAN_EMIT_JOIN_S = 0.3
+OVERRAN_EMIT_BLOCK_S = 30.0
+
+
+def _call_overran_after_mint(repo: Path) -> dict:
+    """One raw-ask submission through `evaluate` at default arguments whose emit mints `OVERRAN_RUN_IDS` and then
+    blocks past the emit join; reports the hook's process ms, spawns, the decision and whether the answer reads as refused."""
+    from coordinator_core.hooks import submit_engine_ask as hook
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
+
+    release = threading.Event()
+
+    def mint_then_block(params: dict, root: Path) -> dict:
+        for rid in OVERRAN_RUN_IDS:
+            run_dir = root / RECORD_DIR_ROOT / rid
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / RUN_STAGE_FILE).write_text('{"stage": "minted"}', encoding="utf-8")
+            hook._note_minted(rid)
+        release.wait(OVERRAN_EMIT_BLOCK_S)
+        return {"path": str(root / "never.js"), "run_id": OVERRAN_RUN_IDS[0]}
+
+    payload = shape_payload(repo, "ask")
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.chdir(repo)
+        mp.setenv("COORDINATOR_SESSION_ID", _SESSION_ID)
+        mp.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
+        mp.setenv("COORDINATOR_WORKFLOW_HOOK_TIMEOUT_S", "2.5")
+        mp.delenv("DELIVERABLE_ID", raising=False)
+        mp.setattr(hook, "_emit_join_s", lambda: OVERRAN_EMIT_JOIN_S)
+        mp.setattr(hook, "_default_emit", mint_then_block)
+        spawn_mp = pytest.MonkeyPatch()
+        with _count_spawns_attributed(spawn_mp) as spawns:
+            t0 = time.process_time()
+            try:
+                out = hook.evaluate(payload)
+            finally:
+                release.set()
+            total = (time.process_time() - t0) * 1000.0
+    finally:
+        mp.undo()
+    hso = out.get("hookSpecificOutput") or {}
+    decision = hso.get("permissionDecision")
+    return {
+        "process_ms": round(total, 1),
+        "spawns": len(spawns),
+        "spawn_argv": [s.argv for s in spawns],
+        "decision": decision,
+        "refused": decision == "deny",
+        "names_every_run": all(rid in str(hso) for rid in OVERRAN_RUN_IDS),
+    }
+
+
+def measure_overran_after_mint(repo: Path, runs: int = DEFAULT_RUNS) -> dict:
+    """Cold overrun, then `runs` warm ones, each on a reset fixture; the bar reads the worst process ms."""
+    rounds = []
+    for _ in range(runs + 1):
+        _reset(repo)
+        rounds.append(_call_overran_after_mint(repo))
+    return {
+        "scenario": SCENARIO_OVERRAN_AFTER_MINT,
+        "rounds": rounds,
+        "process_ms": max(r["process_ms"] for r in rounds),
+        "spawns": max(r["spawns"] for r in rounds),
+        "refused": any(r["refused"] for r in rounds),
+        "names_every_run": all(r["names_every_run"] for r in rounds),
+        "spawn_argv": [argv for r in rounds for argv in r["spawn_argv"]],
+    }
+
+
+def _print_overran_after_mint(res: dict, enforce: bool) -> int:
+    print(f"== {SCENARIO_OVERRAN_AFTER_MINT} ({len(res['rounds'])} rounds; round 0 is cold)")
+    for n, r in enumerate(res["rounds"]):
+        print(f"-- round {n}: process_ms={r['process_ms']} spawns={r['spawns']} decision={r['decision']} "
+              f"refused={r['refused']} names_every_run={r['names_every_run']}")
+    for argv in res["spawn_argv"]:
+        print(f"spawn: {' '.join(argv)[:160]}")
+    print(f"process_ms: {res['process_ms']}")
+    print(f"spawns: {res['spawns']}")
+    print(f"refused: {str(res['refused']).lower()}")
+    over = res["process_ms"] >= BAR_MS or res["refused"]
+    print(f"bar: {'OVER' if over else 'UNDER'} {BAR_MS:.0f}ms process time (max {res['process_ms']}), refused={str(res['refused']).lower()}")
+    return 2 if enforce and over else 0
+
+
+#: The `sizing-refire-runner-less` scenario: a `{sizing}` submit while a runner-less minted run of the sizing and
+#: `DEFAULT_TOKENS` other live token records sit in the settings home.
+SCENARIO_SIZING_REFIRE_RUNNER_LESS = "sizing-refire-runner-less"
+DEFAULT_TOKENS = 40
+RUNNER_LESS_RUN = "warp-2026-11-02-submit-budget-bench-20261102T000000-abc123"
+_RUNNER_LESS_AGE_S = 60.0
+
+
+def seed_runner_less(repo: Path, tokens: int = DEFAULT_TOKENS) -> list[str]:
+    """Leave `repo` holding `tokens` other live token records and one run of `SIZING_REL` that minted
+    (stage minted, no launch, no submission) `MINTED_RUNNER_GRACE_SECONDS` plus a minute ago; returns the seeded run ids."""
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
+
+    ids = [RUNNER_LESS_RUN]
+    run_dir = repo / RECORD_DIR_ROOT / RUNNER_LESS_RUN
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / RUN_STAGE_FILE).write_text('{"stage": "minted"}', encoding="utf-8", newline="\n")
+    script = f"scratch/warp/{RUNNER_LESS_RUN}.workflow.mjs"
+    run_token.mint(repo, RUNNER_LESS_RUN, script, session_id="99999999-2222-3333-4444-555555555555", sizing_rel=SIZING_REL)
+    path = run_token._record_path(repo, RUNNER_LESS_RUN)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["minted_at"] = time.time() - warp_live.MINTED_RUNNER_GRACE_SECONDS - _RUNNER_LESS_AGE_S
+    path.write_text(json.dumps(record, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    for n in range(tokens):
+        rid = f"ask-20261102T{n // 60:02d}{n % 60:02d}00-{n:06x}"
+        run_token.mint(repo, rid, f"scratch/warp/{rid}.workflow.mjs", session_id=_SESSION_ID, marker=True)
+        ids.append(rid)
+    return ids
+
+
+def _call_runner_less(repo: Path, tokens: int) -> dict:
+    """One `{sizing}` submission through `evaluate` at default arguments over the `seed_runner_less` state."""
+    from coordinator_core.hooks import submit_engine_ask as hook
+
+    with pytest.MonkeyPatch.context() as seed_mp:
+        seed_mp.setenv("COORDINATOR_SESSION_ID", _SESSION_ID)
+        ids = seed_runner_less(repo, tokens)
+    launched: list = []
+
+    def stub_launch(*a, **k) -> Path:
+        launched.append((a, k))
+        return repo / "scratch" / "bench-launcher.workflow.mjs"
+
+    totals: dict = {}
+    imports: dict = {}
+    mp = pytest.MonkeyPatch()
+    try:
+        mp.chdir(repo)
+        mp.setenv("COORDINATOR_SESSION_ID", _SESSION_ID)
+        mp.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
+        mp.delenv("DELIVERABLE_ID", raising=False)
+        spawn_mp = pytest.MonkeyPatch()
+        with _timed_phases(mp, hook, totals, EXTRA_PHASES, imports), _count_spawns_attributed(spawn_mp) as spawns:
+            t0 = time.process_time()
+            out = hook.evaluate(shape_payload(repo, "sizing"), launch=stub_launch)
+            total = (time.process_time() - t0) * 1000.0
+    finally:
+        mp.undo()
+    hso = out.get("hookSpecificOutput") or {}
+    decision = hso.get("permissionDecision")
+    reason = str(hso.get("permissionDecisionReason") or "")
+    return {
+        "process_ms": round(total + sum(imports.values()), 1),
+        "spawns": len(spawns),
+        "spawn_argv": [s.argv for s in spawns],
+        "legs": {name: round(totals[name], 1) for name in [*PHASES, *EXTRA_PHASES] if name in totals},
+        "decision": decision,
+        "refused": decision == "deny",
+        "reply_run_ids": [rid for rid in ids if rid in reason],
+        "reason": reason,
+        "tokens": tokens,
+    }
+
+
+def measure_sizing_refire_runner_less(repo: Path, runs: int = DEFAULT_RUNS, tokens: int = DEFAULT_TOKENS) -> dict:
+    """The cold submit, then `runs` warm ones, each on a reset fixture; `rounds` carries every figure with its
+    `warmth`, the top-level keys are the worst round's (the bar reads them)."""
+    rounds = []
+    for n in range(runs + 1):
+        _reset(repo)
+        rounds.append({**_call_runner_less(repo, tokens), "warmth": "cold" if n == 0 else "warm"})
+    worst = max(rounds, key=lambda r: r["process_ms"])
+    return {
+        "scenario": SCENARIO_SIZING_REFIRE_RUNNER_LESS,
+        "tokens": tokens,
+        "rounds": rounds,
+        "warmth": worst["warmth"],
+        "process_ms": worst["process_ms"],
+        "spawns": max(r["spawns"] for r in rounds),
+        "legs": worst["legs"],
+        "refused": any(r["refused"] for r in rounds),
+        "reply_run_ids": worst["reply_run_ids"],
+        "spawn_argv": [argv for r in rounds for argv in r["spawn_argv"]],
+    }
+
+
+def _print_sizing_refire_runner_less(res: dict, enforce: bool) -> int:
+    print(f"== {SCENARIO_SIZING_REFIRE_RUNNER_LESS} (tokens={res['tokens']}; round 0 is cold)")
+    for n, r in enumerate(res["rounds"]):
+        print(f"-- round {n} warmth={r['warmth']}: process_ms={r['process_ms']} spawns={r['spawns']} decision={r['decision']} "
+              f"refused={r['refused']} reply_run_ids={r['reply_run_ids']}")
+        print(f"   legs_ms: {r['legs']}")
+    for argv in res["spawn_argv"]:
+        print(f"spawn: {' '.join(argv)[:160]}")
+    print(f"warmth: {res['warmth']}")
+    print(f"process_ms: {res['process_ms']}")
+    print(f"spawns: {res['spawns']}")
+    print(f"legs: {res['legs']}")
+    print(f"refused: {str(res['refused']).lower()}")
+    print(f"reply_run_ids: {res['reply_run_ids']}")
+    over = res["process_ms"] >= BAR_MS or res["refused"]
+    print(f"bar: {'OVER' if over else 'UNDER'} {BAR_MS:.0f}ms process time (max {res['process_ms']}, {res['warmth']}), refused={str(res['refused']).lower()}")
+    return 2 if enforce and over else 0
+
+
+def measure(runs: int = DEFAULT_RUNS, asks: int | None = None, concurrent_runs: int | None = None, scenario: str | None = None, prewarm: bool = True, tokens: int = DEFAULT_TOKENS) -> dict:
     """Build the fixture and measure every submit shape (or, with `asks`, only one `asks`-entry submission;
     with `concurrent_runs`, only a `{sizing}` refire submitted while that many runs start; with `scenario`
     `multi-run-launch`, three sizing submissions plus a refire in one burst); returns `{shape: report}`."""
@@ -1012,14 +1276,39 @@ def measure(runs: int = DEFAULT_RUNS, asks: int | None = None, concurrent_runs: 
             if scenario:
                 if scenario == SCENARIO_REFIRE_LANDED_WITHHELD:
                     return {SCENARIO_REFIRE_LANDED_WITHHELD: measure_refire_landed_withheld(root, runs)}
+                if scenario == SCENARIO_SIZING_REFIRE:
+                    return {SCENARIO_SIZING_REFIRE: measure_shape(root, SIZING_REFIRE_SHAPE, runs)}
+                if scenario == SCENARIO_OVERRAN_AFTER_MINT:
+                    return {SCENARIO_OVERRAN_AFTER_MINT: measure_overran_after_mint(root, runs)}
+                if scenario == SCENARIO_SIZING_REFIRE_RUNNER_LESS:
+                    return {SCENARIO_SIZING_REFIRE_RUNNER_LESS: measure_sizing_refire_runner_less(root, runs, tokens)}
                 if scenario != SCENARIO_MULTI_RUN:
-                    raise ValueError(f"unknown scenario {scenario!r}; known: {SCENARIO_MULTI_RUN}, {SCENARIO_REFIRE_LANDED_WITHHELD}")
+                    raise ValueError(f"unknown scenario {scenario!r}; known: {SCENARIO_MULTI_RUN}, {SCENARIO_REFIRE_LANDED_WITHHELD}, {SCENARIO_SIZING_REFIRE}, {SCENARIO_OVERRAN_AFTER_MINT}, {SCENARIO_SIZING_REFIRE_RUNNER_LESS}")
                 return {SCENARIO_MULTI_RUN: measure_multi_run_launch(root, LAUNCH_STARTS, runs, prewarm)}
             if concurrent_runs:
                 return {f"concurrent:{concurrent_runs}": measure_concurrent(root, concurrent_runs, runs)}
             return {shape: measure_shape(root, shape, runs) for shape in shapes}
     finally:
-        rmtree_or_raise(scratch, label="submit-budget-bench")
+        _teardown_after_detached_children(scratch)
+
+
+#: A halt marker and a refire each start `halt_resume_build` detached with the fixture repo as cwd; teardown waits this long for them.
+TEARDOWN_SETTLE_S = 60.0
+
+
+def _teardown_after_detached_children(scratch: Path) -> None:
+    """Remove `scratch`, retrying while a detached `halt_resume_build` child still holds it; any other holder raises on expiry."""
+    from coordinator_core.benchmarks.isolated_clone import CloneTeardownLeak
+
+    deadline = time.monotonic() + TEARDOWN_SETTLE_S
+    while True:
+        try:
+            rmtree_or_raise(scratch, label="submit-budget-bench")
+            return
+        except CloneTeardownLeak:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(1.0)
 
 
 
@@ -1049,19 +1338,27 @@ def main() -> int:
     ap.add_argument("--runs", type=int, default=DEFAULT_RUNS)
     ap.add_argument("--asks", type=int, default=None, help="measure one N-ask submission instead of the sizing and ask shapes")
     ap.add_argument("--concurrent-runs", type=int, default=None, help="measure a {sizing} refire submitted while N sizing runs start")
-    ap.add_argument("--scenario", choices=[SCENARIO_MULTI_RUN, SCENARIO_REFIRE_LANDED_WITHHELD], default=None,
+    ap.add_argument("--tokens", type=int, default=DEFAULT_TOKENS, help="sizing-refire-runner-less: live token records seeded besides the runner-less run")
+    ap.add_argument("--scenario", choices=[SCENARIO_MULTI_RUN, SCENARIO_REFIRE_LANDED_WITHHELD, SCENARIO_SIZING_REFIRE, SCENARIO_OVERRAN_AFTER_MINT, SCENARIO_SIZING_REFIRE_RUNNER_LESS], default=None,
                     help="multi-run-launch: three sizing submissions plus a refire in one burst, process ms and spawns per submission and per leg; "
-                         "refire-landed-withheld: a refire of a halted run that withheld product, emit holder pid and script presence")
+                         "sizing-refire: one refire of a revised halted run, process ms, spawns, spawn argv and the phase split; "
+                         "refire-landed-withheld: a refire of a halted run that withheld product, emit holder pid and script presence; "
+                         "overran-after-mint: an emit that mints two runs then blocks past the emit join, process ms, spawns and refused; "
+                         "sizing-refire-runner-less: a {sizing} submit over a runner-less minted run and --tokens live token records, process ms (cold and warm), spawns, legs, refused")
     ap.add_argument("--no-prewarm", action="store_true", help="multi-run-launch: skip the engine's emit-chain prewarm, so round 0 pays the fresh-process imports")
     ap.add_argument("--enforce-bar", action="store_true", help=f"exit 2 when any shape's cold or warm process ms >= {BAR_MS:.0f}")
     args = ap.parse_args()
-    report = measure(args.runs, args.asks, args.concurrent_runs, args.scenario, not args.no_prewarm)
+    report = measure(args.runs, args.asks, args.concurrent_runs, args.scenario, not args.no_prewarm, args.tokens)
     over = False
     for shape, res in report.items():
         if shape == SCENARIO_MULTI_RUN:
             return _print_multi_run_launch(res, args.enforce_bar)
         if shape == SCENARIO_REFIRE_LANDED_WITHHELD:
             return _print_refire_landed_withheld(res, args.enforce_bar)
+        if shape == SCENARIO_OVERRAN_AFTER_MINT:
+            return _print_overran_after_mint(res, args.enforce_bar)
+        if shape == SCENARIO_SIZING_REFIRE_RUNNER_LESS:
+            return _print_sizing_refire_runner_less(res, args.enforce_bar)
     for shape, res in report.items():
         print(f"== {shape}")
         for key, value in res.items():

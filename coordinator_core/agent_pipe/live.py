@@ -1,6 +1,6 @@
 """agent_pipe.live -- map a live agy or codex TUI (by pid or cwd) to its conversation id.
 
-One `ps` spawn plus one `lsof` spawn per call; no scan of conversation or rollout files.
+One `ps` spawn plus one in-process open-files read (proc_read) per call; no scan of conversation or rollout files.
 agy: the TUI holds `.../brain/<conversation-id>` open (pid-exact). codex: the TUI holds no
 thread file; the managed app-server daemon holds `thread-writer-locks/<id>.lock` and the
 rollout, so pid -> TUI cwd -> threads whose rollout `payload.cwd` matches (not pid-exact when
@@ -15,6 +15,8 @@ import subprocess
 import sys
 from pathlib import Path
 from typing import Any, Callable, Optional
+
+from coordinator_core import proc_read
 
 _TIMEOUT_S = 5
 _BRAIN = re.compile(r"/brain/([0-9A-Za-z][0-9A-Za-z-]{7,})(?:/|$)")
@@ -61,28 +63,6 @@ def _parse_ps(text: str) -> list[tuple[int, str, str]]:
             continue
         rows.append((int(fields[0]), kind, fields[1]))
     return rows
-
-
-def _parse_lsof(text: str) -> dict[int, dict[str, Any]]:
-    """{pid: {"cwd": str | None, "names": [path, ...]}} from `lsof -Fpfn` output."""
-    out: dict[int, dict[str, Any]] = {}
-    pid: Optional[int] = None
-    fd = ""
-    for line in text.splitlines():
-        if not line:
-            continue
-        tag, value = line[0], line[1:]
-        if tag == "p" and value.isdigit():
-            pid = int(value)
-            out[pid] = {"cwd": None, "names": []}
-        elif tag == "f":
-            fd = value
-        elif tag == "n" and pid is not None:
-            if fd == "cwd":
-                out[pid]["cwd"] = value
-            else:
-                out[pid]["names"].append(value)
-    return out
 
 
 def _agy_conversation(names: list[str], home: Path) -> Optional[str]:
@@ -243,10 +223,11 @@ def find_live(
     run: Callable[..., Any] = subprocess.run,
     home: Optional[Path] = None,
     held: Callable[[Path], bool] = _lock_held,
+    files_of: Callable[[list[int]], dict[int, dict[str, Any]]] = proc_read.open_files,
 ) -> dict[str, Any]:
     """Live agy/codex TUIs matching `pid` and/or `cwd` (both None -> all), as
     `{"sessions": [{agent, pid, cwd, conversation}], "unsupported"?: reason}`.
-    Never raises on a missing/failed `ps` or `lsof`: returns `unsupported` instead.
+    Never raises on a missing/failed `ps` or an unreadable process table: returns `unsupported` instead.
     On win32 only agy is listed, from presence locks and agy-legs records (`held` probes a lock)."""
     home = Path(home) if home is not None else Path.home()
     if sys.platform == "win32":
@@ -269,15 +250,9 @@ def find_live(
     if any(k == "mistral" for _, k in wanted):
         probe += server_pids
     try:
-        lsof = run(
-            ["lsof", "-p", ",".join(str(p) for p in probe), "-Fpfn"],
-            capture_output=True, text=True, timeout=_TIMEOUT_S,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
+        files = files_of(probe)
+    except proc_read.ProcReadUnavailable as exc:
         return _unsupported(f"lsof unavailable: {exc}")
-    files = _parse_lsof(lsof.stdout or "")
-    if not files and lsof.returncode not in (0, 1):
-        return _unsupported(f"lsof exited {lsof.returncode}")
 
     sessions: list[dict[str, Any]] = []
     codex_tuis = [(p, files.get(p, {}).get("cwd")) for p, k in wanted if k == "codex"]

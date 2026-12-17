@@ -221,3 +221,17 @@ def test_a_staged_run_keeps_the_long_grace(repo, dirs, monkeypatch):
     assert warp_live.live_run_for_sizing(repo, SIZING) == "r1"
     monkeypatch.setattr(warp_live.time, "time", lambda: record["minted_at"] + warp_live.UNLAUNCHED_GRACE_SECONDS + 5)
     assert warp_live.live_run_for_sizing(repo, SIZING) is None
+
+
+def test_a_passed_record_skips_the_token_listing_and_answers_alike(repo, dirs, monkeypatch):
+    record = _mint(repo)
+    _submit(repo, "r1")
+    monkeypatch.setattr(warp_live, "_token_records", lambda root: pytest.fail("token listing re-read"))
+    assert warp_live.runner_unproven(repo, "r1", now=_late(record), record=record) is True
+    inside = record["minted_at"] + 1
+    assert warp_live.runner_unproven(repo, "r1", now=inside, record=record) is False
+
+
+def test_a_record_of_another_run_is_ignored_for_the_named_run(repo, dirs):
+    record = _mint(repo)
+    assert warp_live.runner_unproven(repo, "ghost", now=_late(record), record=record) is False

@@ -1286,7 +1286,8 @@ def test_sizing_object_schema_version_and_bump_class() -> None:
     # 1.54.0 optional `research.audience`; 1.55.0 optional top-level `family`; 1.56.0 `mistral` and 1.57.0 `muse` join `family`;
     # 1.58.0 nested-field-additive: `unreal` joins `research.question_targets[].source`, optional `question_targets[].need` [optional, required],
     # optional `research.permanence` (first spelled `output_class`).
-    assert schema["x-schema-version"] == "1.58.0"
+    # Moved 1.58.0 -> 1.59.0: optional top-level `research_ineligible`.
+    assert schema["x-schema-version"] == "1.59.0"
     # NEGATIVE SPEC: `x-bump-class` is asserted ABSENT, not equal to
     # `nested-field-additive` — and absent is the PERMANENT answer for this
     # schema, not a waiting state. DoE's `9f4c0c17b` (2026-08-10, "schemas: drop
@@ -1320,8 +1321,8 @@ def test_completion_entry_schema_version_and_bump_class() -> None:
     )
     # 2.0.0 drops released_in/released_at/released_sha; this pin follows the
     # vendored bytes.
-    assert schema["x-schema-version"] == "2.0.0"
-    assert schema["x-bump-class"] == "major"
+    assert schema["x-schema-version"] == "2.1.0"
+    assert schema["x-bump-class"] == "nested-field-additive"
 
 
 def test_vendored_schema_widened_enums_order_exact() -> None:

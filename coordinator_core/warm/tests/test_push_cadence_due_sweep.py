@@ -103,14 +103,15 @@ def test_scope_gate_admits_an_owned_work_branch_and_full_sweep_keeps_wider_scope
     monkeypatch.setattr(pc, "_acquire_sweep_lock", lambda r: True)
     monkeypatch.setattr(pc, "_release_sweep_lock", lambda r: None)
     pushed = []
-    monkeypatch.setattr(pc, "push_outstanding", lambda r, **kw: pushed.append(r) or _Ok())
+    monkeypatch.setattr(pc, "read_push_job", lambda r: None)
+    monkeypatch.setattr(pc, "launch_push_job", lambda r: pushed.append(r) or "launching")
     monkeypatch.setattr(pc, "owned_push_remote", lambda r, b: ("origin", None))
 
     monkeypatch.setattr(pc, "head_branch", lambda r: "work/a/b")
-    assert pc._sweep_one(tmp_path, scope_gate=True) == "pushed"
+    assert pc._sweep_one(tmp_path, scope_gate=True) == "in_flight"
 
     monkeypatch.setattr(pc, "head_branch", lambda r: "feature/x")
-    assert pc._sweep_one(tmp_path, scope_gate=False) == "pushed"
+    assert pc._sweep_one(tmp_path, scope_gate=False) == "in_flight"
     assert pushed == [tmp_path, tmp_path]
 
 

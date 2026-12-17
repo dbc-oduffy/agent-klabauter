@@ -25,6 +25,7 @@ def _isolate(tmp_path, monkeypatch, resolved):
     monkeypatch.setattr(headless.fire, 'count_live_fires', lambda *a, **k: 0)
     monkeypatch.setattr(headless.fire, 'build_fire_env', lambda: {})
     monkeypatch.setattr(headless, 'stamp_fire_ownership', lambda *a: None)
+    monkeypatch.setattr(headless.backend_preflight, 'preflight', lambda backend: {'status': 'ok'})
     monkeypatch.setattr(headless.shutil, 'which', lambda name: '/usr/bin/node')
     monkeypatch.setattr('coordinator_core.install.engine_root_for_install.resolve_engine_root_for_install',
                         lambda: resolved)

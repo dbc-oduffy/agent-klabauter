@@ -217,7 +217,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "dispatch.rehome_dead_owner_runs": re-home a dead session's runs to a live owner.
 
     Params `{dead_session_id, candidates?, dry_run?}`; candidates default to the live sessions of this repo,
-    sorted. Reply as `rehome_dead_owner_runs`. Re-executes nothing."""
+    sorted. Explicit `candidates` are not liveness-checked; only the foreign-repo filter applies. Reply as `rehome_dead_owner_runs`. Re-executes nothing."""
     from coordinator_core.lifecycle import main_worktree_root
 
     if repo_root is None:

@@ -41,10 +41,87 @@ def _worker_marks(payload, env) -> dict:
     return marks
 
 
-def _agy_store_evidence(conversation, env) -> dict:
-    """{"gen_metadata_readable", "parent_cascade_id"} from agy's per-conversation sqlite store; a missing, locked or empty store is unreadable."""
+def _agy_conversations_root(env) -> Path:
     base = _text(env.get(AGY_CONVERSATIONS_ENV))
-    root = Path(base) if base else Path.home() / ".gemini" / "antigravity-cli" / "conversations"
+    if base:
+        return Path(base)
+    app_data = _text(env.get("ANTIGRAVITY_APP_DATA_DIR"))
+    return (Path(app_data) if app_data else Path.home() / ".gemini" / "antigravity-cli") / "conversations"
+
+
+def _agy_summaries_db(root: Path) -> Path | None:
+    direct = root / "conversation_summaries.db"
+    if direct.is_file():
+        return direct
+    if root.name == "conversations":
+        sibling = root.parent / "conversation_summaries.db"
+        if sibling.is_file():
+            return sibling
+    return None
+
+
+def _agy_summary_row(root: Path, conversation: str) -> tuple | None:
+    """`(parent_conversation_id, nesting_depth, agent_name, workspace_uris)` from conversation_summaries.db, else None."""
+    summaries_db = _agy_summaries_db(root)
+    if summaries_db is None:
+        return None
+    try:
+        con = sqlite3.connect(f"{summaries_db.as_uri()}?mode=ro", uri=True, timeout=0.25)
+        try:
+            return con.execute(
+                "SELECT parent_conversation_id, nesting_depth, agent_name, workspace_uris "
+                "FROM conversation_summaries WHERE conversation_id = ? LIMIT 1",
+                (conversation,),
+            ).fetchone()
+        finally:
+            con.close()
+    except (sqlite3.Error, ValueError):
+        return None
+
+
+def _summary_marks_child(summary: tuple) -> bool:
+    parent_conv, depth, agent_name, _uris = summary
+    return (
+        bool(_text(parent_conv))
+        or (isinstance(depth, int) and not isinstance(depth, bool) and depth > 0)
+        or bool(_text(agent_name))
+    )
+
+
+def agy_workspace_cwd(conversation: str, env=None) -> str | None:
+    """First local workspace directory recorded for `conversation` in conversation_summaries.db, else None."""
+    env = os.environ if env is None else env
+    if not conversation or "/" in conversation or "\\" in conversation or ".." in conversation:
+        return None
+    summary = _agy_summary_row(_agy_conversations_root(env), conversation)
+    if not summary or not isinstance(summary[3], str) or not summary[3].strip():
+        return None
+    try:
+        import json
+        import urllib.parse
+        import urllib.request
+
+        uris = json.loads(summary[3])
+        if not isinstance(uris, list):
+            return None
+        for uri in uris:
+            if not isinstance(uri, str) or not uri:
+                continue
+            parsed = urllib.parse.urlparse(uri)
+            if parsed.scheme == "file":
+                local = urllib.request.url2pathname(parsed.path)
+                if local and Path(local).is_absolute():
+                    return str(Path(local))
+            elif Path(uri).is_absolute():
+                return str(Path(uri))
+    except Exception:
+        return None
+    return None
+
+
+def _agy_store_evidence(conversation, env) -> dict:
+    """{"gen_metadata_readable", "parent_cascade_id"} from agy's per-conversation sqlite store (falling back to conversation_summaries.db on a fresh 0-row store); a missing, locked or corrupt store is unreadable."""
+    root = _agy_conversations_root(env)
     unreadable = {"gen_metadata_readable": False}
     if not conversation or "/" in conversation or "\\" in conversation or ".." in conversation:
         return unreadable
@@ -59,10 +136,14 @@ def _agy_store_evidence(conversation, env) -> dict:
             con.close()
     except (sqlite3.Error, ValueError):
         return unreadable
+    summary = _agy_summary_row(root, conversation)
     if not row or not isinstance(row[0], (bytes, str)):
+        if summary is not None:
+            return {"gen_metadata_readable": True, "parent_cascade_id": _summary_marks_child(summary)}
         return unreadable
     data = row[0] if isinstance(row[0], bytes) else row[0].encode("utf-8", "replace")
-    return {"gen_metadata_readable": True, "parent_cascade_id": b"parent_cascade_id" in data}
+    is_child = b"parent_cascade_id" in data or (summary is not None and _summary_marks_child(summary))
+    return {"gen_metadata_readable": True, "parent_cascade_id": is_child}
 
 
 def _codex_source(payload) -> str:

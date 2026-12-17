@@ -45,18 +45,3 @@ def test_statusline_cp1252_emits_utf8(tmp_path):
     assert b"UnicodeEncodeError" not in result.stderr
     out = result.stdout.decode("utf-8")
     assert "▰" in out or "▱" in out  # gauge glyph a cp1252 stdout cannot encode
-
-
-@pytest.mark.spawns_process
-@pytest.mark.cadence
-def test_subagent_statusline_cp1252_emits_utf8(tmp_path):
-    payload = {
-        "tasks": [{"id": "t1", "name": "worker", "description": "résumé — → done", "status": "running"}],
-        "columns": 200,
-    }
-    result = _run("subagent-statusline.py", payload, tmp_path)
-    assert result.returncode == 0, result.stderr.decode("utf-8", "replace")
-    assert b"UnicodeEncodeError" not in result.stderr
-    row = json.loads(result.stdout.decode("utf-8").splitlines()[0])
-    assert row["id"] == "t1"
-    assert "→" in row["content"]

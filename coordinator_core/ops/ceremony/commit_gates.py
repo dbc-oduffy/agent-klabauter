@@ -34,13 +34,16 @@ from __future__ import annotations
 
 import ast
 import functools
+import hashlib
 import os
 import re
 import sys
-from collections import Counter
+import threading
+import time
+from collections import Counter, OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple, Union
+from typing import AbstractSet, Callable, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 from coordinator_core import machine_path_leak
 from coordinator_core.attribution import is_exempt_path, scan_added_lines
@@ -1735,8 +1738,56 @@ def _module_parts(rel: str) -> Tuple[str, ...]:
     return tuple(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
+class _Parsed(NamedTuple):
+    """One parsed `.py` blob: module-level `bindings`, `is_open`, and its unguarded `imports`.
+
+    Each import is `(is_from, lineno, level, module, names)`; `bindings` is a frozenset shared across callers."""
+
+    bindings: FrozenSet[str]
+    is_open: bool
+    imports: Tuple[Tuple[bool, int, int, Optional[str], Tuple[str, ...]], ...]
+
+
+_PARSE_CACHE_MAX = 4096
+_IMPORT_CLOSURE_DEADLINE_SECONDS = 20.0
+_PARSE_MISS = object()
+_parse_cache: "OrderedDict[str, Optional[_Parsed]]" = OrderedDict()
+_parse_cache_lock = threading.Lock()
+
+
+def _blob_sha(data: bytes) -> str:
+    """Git's SHA-1 blob id of `data`, so worktree bytes and a HEAD tree entry share one cache key."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest()
+
+
+def _parse_cached(sha: str, data: bytes) -> Optional[_Parsed]:
+    """`data` parsed once per blob `sha` for the life of the process (LRU, bounded); None when it does not parse."""
+    with _parse_cache_lock:
+        hit = _parse_cache.get(sha, _PARSE_MISS)
+        if hit is not _PARSE_MISS:
+            _parse_cache.move_to_end(sha)
+            return hit  # type: ignore[return-value]
+    try:
+        tree = ast.parse(data)
+        bindings, is_open = _module_bindings(tree)
+        imports = tuple(
+            (isinstance(n, ast.ImportFrom), n.lineno, getattr(n, "level", 0) or 0, getattr(n, "module", None),
+             tuple(a.name for a in n.names))
+            for n in _unguarded_imports(tree)
+        )
+        parsed: Optional[_Parsed] = _Parsed(frozenset(bindings), is_open, imports)
+    except (SyntaxError, ValueError, RecursionError):
+        parsed = None
+    with _parse_cache_lock:
+        _parse_cache[sha] = parsed
+        _parse_cache.move_to_end(sha)
+        while len(_parse_cache) > _PARSE_CACHE_MAX:
+            _parse_cache.popitem(last=False)
+    return parsed
+
+
 class _HeadReadError(Exception):
-    """A batched read of HEAD's tree or blobs failed; the message names the failure."""
+    """A read of HEAD's commit, tree or blobs failed; the message names the failure."""
 
 
 def _literal_object_env() -> Dict[str, str]:
@@ -1793,55 +1844,26 @@ def _head_py_matching(root: Union[str, Path], needles: Sequence[bytes], commit: 
     return paths
 
 
-def _read_head_blobs(root: Union[str, Path], paths: Sequence[str], commit: str) -> Dict[str, bytes]:
-    """`{path: bytes}` of each `<commit>:<path>` blob, from one `git cat-file --batch`.
-
-    Raises `_HeadReadError` on a non-zero exit, a missing object, a non-blob, or short or surplus output."""
-    wanted = list(dict.fromkeys(paths))
-    if not wanted:
-        return {}
-    proc = run_git(
-        ["cat-file", "--batch", "--buffer"], cwd=str(root), env=_literal_object_env(),
-        input=b"".join(commit.encode("ascii") + b":" + w.encode("utf-8", "surrogateescape") + b"\n" for w in wanted),
-    )
-    if proc.returncode != 0 or proc.timed_out:
-        raise _HeadReadError(f"`git cat-file --batch` exited {proc.returncode}{' (timed out)' if proc.timed_out else ''}")
-    out = proc.stdout_bytes
-    pos = 0
-    blobs: Dict[str, bytes] = {}
-    for path in wanted:
-        nl = out.find(b"\n", pos)
-        if nl == -1:
-            raise _HeadReadError("`git cat-file --batch` output ended before every blob was read")
-        header = out[pos:nl].split(b" ")
-        if len(header) != 3 or header[1] != b"blob":
-            raise _HeadReadError(f"`git cat-file --batch` could not read blob {path}")
-        try:
-            size = int(header[2])
-        except ValueError:
-            raise _HeadReadError(f"`git cat-file --batch` printed a malformed size for blob {path}") from None
-        body_end = nl + 1 + size
-        if size < 0 or body_end >= len(out) or out[body_end:body_end + 1] != b"\n":
-            raise _HeadReadError(f"`git cat-file --batch` output was short for blob {path}")
-        blobs[path] = out[nl + 1 : body_end]
-        pos = body_end + 1
-    if pos != len(out):
-        raise _HeadReadError("`git cat-file --batch` printed more output than requested")
-    return blobs
+def _closure_advisory_deadline() -> str:
+    return (f"import_closure_gate: advisory: deadline of {_IMPORT_CLOSURE_DEADLINE_SECONDS:g}s exceeded; names "
+            f"removed by this commit were not fully checked against unchanged importers")
 
 
 def _removed_names_dangling(
     worktree_root: Union[str, Path],
     candidates: Sequence[str],
-    landed_bindings: Callable[[str], Optional[Tuple[Set[str], bool]]],
+    landed_bindings: Callable[[str], Optional[Tuple[AbstractSet[str], bool]]],
     is_submodule: Callable[[Sequence[str], str], bool],
     report: Callable[[str], None],
 ) -> Optional[str]:
     """Report each landed-tree `.py` outside `candidates` that imports a name a changed module drops at HEAD.
 
     Names bound at HEAD (`_module_bindings`) but absent from the landed bytes are removed; the importers are
-    found by one `git grep -l` plus one `git cat-file --batch` over HEAD (unchanged files equal HEAD).
-    Returns a diagnostic when the check could not decide (a failed HEAD read), else None."""
+    found by one `git grep -l` over HEAD (the only spawn, none when no name is removed); importer bytes are read
+    in-process from HEAD's tree and parsed once per blob sha (unchanged files equal HEAD).
+    Returns an `import_closure_gate: advisory: ...` diagnostic when the check could not decide (a failed HEAD
+    read, or `_IMPORT_CLOSURE_DEADLINE_SECONDS` exceeded between importer reads or parses), else None."""
+    deadline = time.monotonic() + _IMPORT_CLOSURE_DEADLINE_SECONDS
     try:
         commit = _literal_head_commit(worktree_root)
         if commit is None:
@@ -1867,50 +1889,77 @@ def _removed_names_dangling(
             obj = read_object(common, entry[1])
             if obj is None or obj[0] != "blob":
                 raise _HeadReadError(f"original blob could not be read: {rel}")
-            try:
-                before, _open = _module_bindings(ast.parse(obj[1]))
-            except (SyntaxError, ValueError, RecursionError):
+            parsed = _parse_cached(entry[1], obj[1])
+            if parsed is None:
                 continue
-            gone = before - landed[0]
+            gone = parsed.bindings - landed[0]
             if gone:
                 removed[_module_parts(rel)] = (rel, gone)
         if not removed:
             return None
         skip = set(candidates)
-        needles = sorted({n.encode("utf-8") for _rel, names in removed.values() for n in names})
-        # Python normalizes identifiers and honors encoding cookies. Keep those
-        # sources in the candidate set even without a literal UTF-8 name match.
-        needles.extend([b"coding", *(bytes([lead]) for lead in range(0xC2, 0xF5))])
-        importers = [p for p in _head_py_matching(worktree_root, needles, commit) if p not in skip]
-        data = _read_head_blobs(worktree_root, importers, commit)
+        names_b = sorted({n.encode("utf-8") for _rel, names in removed.values() for n in names})
+        tokens = sorted({parts[-1].encode("utf-8") for parts in removed if parts})
+        # `from . import n` carries no module token; a removed package `__init__` keeps the encoding/lead-byte
+        # needles, and every importer under that package dir stays a candidate.
+        pkg_dirs = tuple(f"{'/'.join(parts)}/" for parts, (rel, _g) in removed.items() if rel.endswith("/__init__.py"))
+        needles = sorted({*names_b, *tokens})
+        if pkg_dirs:
+            needles.extend([b"coding", *(bytes([lead]) for lead in range(0xC2, 0xF5))])
+        grepped = [p for p in _head_py_matching(worktree_root, needles, commit) if p not in skip]
+        blob_spine = read_tree_spine(worktree_root, grepped, root_tree_sha=tree_sha) if grepped else {}
+        if blob_spine is None:
+            raise _HeadReadError("HEAD tree could not be enumerated")
+        importers: List[Tuple[str, str, bytes]] = []
+        for path in grepped:
+            if time.monotonic() > deadline:
+                return _closure_advisory_deadline()
+            parent, _, leaf = path.rpartition("/")
+            entry = blob_spine.get(parent, {}).get(leaf)
+            if entry is None or entry[0] in (0o40000, 0o160000):
+                raise _HeadReadError(f"importer blob could not be read: {path}")
+            obj = read_object(common, entry[1])
+            if obj is None or obj[0] != "blob":
+                raise _HeadReadError(f"importer blob could not be read: {path}")
+            source = obj[1]
+            if b"import" not in source:
+                continue
+            # A `from <module> import <name>` names the module's leaf; only `from . import` does not, and
+            # those importers sit under the removed package's dir.
+            if not (any(t in source for t in tokens) or path.startswith(pkg_dirs)):
+                continue
+            # Without a literal removed name only identifier normalization or a non-UTF-8 encoding can spell it.
+            if not any(n in source for n in names_b) and source.isascii() and b"coding" not in source:
+                continue
+            importers.append((path, entry[1], source))
     except (_HeadReadError, OSError, ValueError) as exc:
-        return f"import_closure_gate: HEAD could not be read ({exc}); names removed by this commit were not checked against unchanged importers"
-    for importer, source in sorted(data.items()):
-        if b"import" not in source:
-            continue
-        try:
-            tree = ast.parse(source)
-        except (SyntaxError, ValueError, RecursionError):
+        return (f"import_closure_gate: advisory: HEAD could not be read ({exc}); names removed by this commit "
+                f"were not checked against unchanged importers")
+    for importer, sha, source in sorted(importers):
+        if time.monotonic() > deadline:
+            return _closure_advisory_deadline()
+        parsed = _parse_cached(sha, source)
+        if parsed is None:
             continue
         pkg = importer.split("/")[:-1]
-        for node in _unguarded_imports(tree):
-            if not isinstance(node, ast.ImportFrom):
+        for is_from, lineno, level, module, imported in parsed.imports:
+            if not is_from:
                 continue
-            if node.level:
-                keep = len(pkg) - (node.level - 1)
+            if level:
+                keep = len(pkg) - (level - 1)
                 if keep < 0:
                     continue
-                parts = pkg[:keep] + (node.module.split(".") if node.module else [])
+                parts = pkg[:keep] + (module.split(".") if module else [])
             else:
-                parts = node.module.split(".") if node.module else []
+                parts = module.split(".") if module else []
             hit = removed.get(tuple(parts))
             if hit is None:
                 continue
             target, names = hit
-            for alias in node.names:
-                if alias.name in names and not is_submodule(parts, alias.name):
-                    report(f"{importer}:{node.lineno}: `from {'.'.join(parts)} import {alias.name}` -- "
-                           f"`{alias.name}` is removed from {target} by this commit while {importer} outside "
+            for name in imported:
+                if name in names and not is_submodule(parts, name):
+                    report(f"{importer}:{lineno}: `from {'.'.join(parts)} import {name}` -- "
+                           f"`{name}` is removed from {target} by this commit while {importer} outside "
                            f"the commit still imports it; keep it there or land the importer's update with it")
     return None
 
@@ -1925,15 +1974,16 @@ def import_closure_gate(
 
     Not covered: keyword arguments, dynamic imports, attribute access, third-party modules,
     `except ImportError`-guarded imports, importers outside the commit that import the module itself
-    (`import pkg.x`), a deleted module's importers; dynamically provided names pass. A failed HEAD read
-    (git exits non-zero, a blob is missing or short) refuses.
+    (`import pkg.x`), a deleted module's importers; dynamically provided names pass. A check that cannot
+    decide (a failed HEAD read: git exits non-zero, a blob is missing or short; or the deadline exceeded)
+    passes with one `import_closure_gate: advisory:` diagnostic; a genuine dangling import still refuses.
     """
     candidates = [p for p in gate_paths if p.endswith(".py")]
     if not candidates:
         return GateOutcome(passed=True, skipped=True, diagnostics=[])
 
     source_cache: Dict[str, Optional[bytes]] = {}
-    bindings_cache: Dict[str, Optional[Tuple[Set[str], bool]]] = {}
+    bindings_cache: Dict[str, Optional[Tuple[AbstractSet[str], bool]]] = {}
     top_cache: Dict[str, bool] = {}
 
     def read(rel: str) -> Optional[bytes]:
@@ -1961,15 +2011,13 @@ def import_closure_gate(
             top_cache[top] = (read(top + "/__init__.py") is not None) or (read(top + ".py") is not None)
         return top_cache[top]
 
-    def bindings_of(rel: str) -> Optional[Tuple[Set[str], bool]]:
+    def bindings_of(rel: str) -> Optional[Tuple[AbstractSet[str], bool]]:
         if rel not in bindings_cache:
             data = read(rel)
-            result: Optional[Tuple[Set[str], bool]] = None
+            result: Optional[Tuple[AbstractSet[str], bool]] = None
             if data is not None:
-                try:
-                    result = _module_bindings(ast.parse(data))
-                except (SyntaxError, ValueError, RecursionError):
-                    result = (set(), True)
+                parsed = _parse_cached(_blob_sha(data), data)
+                result = (set(), True) if parsed is None else (parsed.bindings, parsed.is_open)
             bindings_cache[rel] = result
         return bindings_cache[rel]
 
@@ -2011,36 +2059,33 @@ def import_closure_gate(
         data = read(rel)
         if data is None or b"import" not in data:
             continue
-        try:
-            tree = ast.parse(data)
-        except (SyntaxError, ValueError, RecursionError):
+        parsed = _parse_cached(_blob_sha(data), data)
+        if parsed is None:
             continue
         pkg = rel.split("/")[:-1]
-        for node in _unguarded_imports(tree):
-            if isinstance(node, ast.Import):
-                for alias in node.names:
-                    parts = alias.name.split(".")
+        for is_from, lineno, level, module, imported in parsed.imports:
+            if not is_from:
+                for dotted in imported:
+                    parts = dotted.split(".")
                     if top_in_tree(parts[0]) and module_file(parts) is None and not is_namespace_dir(parts):
                         path = "/".join(parts)
-                        report(f"{rel}:{node.lineno}: `import {alias.name}` -- module is not in "
+                        report(f"{rel}:{lineno}: `import {dotted}` -- module is not in "
                                f"the landed tree; add {path}.py (or {path}/__init__.py)")
                 continue
-            if node.level:
-                keep = len(pkg) - (node.level - 1)
+            if level:
+                keep = len(pkg) - (level - 1)
                 if keep < 0:
                     continue
-                parts = pkg[:keep] + (node.module.split(".") if node.module else [])
+                parts = pkg[:keep] + (module.split(".") if module else [])
             else:
-                parts = node.module.split(".") if node.module else []
+                parts = module.split(".") if module else []
                 if not parts or not top_in_tree(parts[0]):
                     continue
-            check_from(rel, node.lineno, parts, [a.name for a in node.names])
+            check_from(rel, lineno, parts, list(imported))
 
     undecided = _removed_names_dangling(worktree_root, candidates, bindings_of, is_submodule, report)
-    if undecided:
-        diagnostics.append(undecided)
     if not diagnostics:
-        return GateOutcome(passed=True, skipped=False, diagnostics=[])
+        return GateOutcome(passed=True, skipped=False, diagnostics=[undecided] if undecided else [])
     return GateOutcome(passed=False, skipped=False, diagnostics=diagnostics)
 
 

@@ -48,3 +48,18 @@ def test_unscheduled_suite_run_with_variable_held_paths_denies_at_every_level(mo
         monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", level)
         mp.reset_cache()
         assert mp.apply_guard_level("check-test-suite-invocation", env) is env, level
+
+
+def test_doctrine_guard_lowering_denies_at_every_level_and_survives_a_lowered_doctrine_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.bash_guards import block_doctrine_guard_lowering as guard
+    from coordinator_core.guard_messages.testing import envelope_of
+
+    assert dr.GUARD_DENY_CLASS["block-doctrine-guard-lowering"] == dr.DISRUPTIVE
+    payload = {"tool_name": "Bash", "tool_input": {"command": "doctrine-guard-break-glass"}, "session_id": "s", "cwd": "/repo"}
+    env = envelope_of(guard.check(payload))
+    assert env is not None
+    for level in ("strict", "warn", "off"):
+        monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL", level)
+        monkeypatch.setenv("MACHINE_LOCAL_COORDINATOR_GUARD_LEVEL_GUARD_DOCTRINE_SURFACE_EDITS", "off")
+        mp.reset_cache()
+        assert mp.apply_guard_level("block-doctrine-guard-lowering", env) is env, level

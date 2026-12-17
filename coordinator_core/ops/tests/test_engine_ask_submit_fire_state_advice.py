@@ -65,8 +65,8 @@ def test_active_fire_waits_for_completion_wake():
 def test_explicit_mint_has_one_exact_fire_call(invoke):
     reply = invoke(fire=False)
     assert reply["fire_state"] == "minted" and reply["fire_id"] is None
-    action, params = reply["next_action"].split("workflow.fire ", 1)
-    assert "once" in action and json.loads(params) == reply["fire_params"]
+    action, rest = reply["next_action"].split("workflow.fire ", 1)
+    assert "once" in action and "fire_params" in rest and reply["fire_params"]["script_path"] not in rest
     assert "workflow.fire" not in reply["advice"]
 
 

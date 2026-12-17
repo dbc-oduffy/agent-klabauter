@@ -237,6 +237,47 @@ def test_exit_detail_carries_the_skew_axis():
     assert snap["exit_detail"] == "source,token"
 
 
+def test_skew_drain_absent_unless_recorded_and_flushed_on_the_exit_line(tmp_path):
+    t = telemetry.ServerTelemetry()
+    t.record_exit(telemetry.EXIT_REASON_SKEW, "source")
+    assert "skew_drain" not in t.snapshot()
+
+    t.record_skew_drain(2, 1, 3.5)
+    t.flush(engine_root=tmp_path)
+    row = json.loads(telemetry.telemetry_path(tmp_path).read_text(encoding="utf-8").splitlines()[-1])
+    assert row["skew_drain"] == {"drained": 2, "cut": 1, "drain_secs": 3.5}
+
+
+def _write_lines(tmp_path, lines):
+    path = telemetry.telemetry_path(tmp_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def test_skew_exit_summary_counts_only_skew_skips_malformed_and_honours_since(tmp_path):
+    _write_lines(tmp_path, [
+        json.dumps({"exit_reason": "skew", "exit_detail": "source", "flushed_at": "2026-12-14T01:00:00Z",
+                    "skew_drain": {"drained": 2, "cut": 1, "drain_secs": 1.0}}),
+        json.dumps({"exit_reason": "skew", "exit_detail": "token", "flushed_at": "2026-12-15T01:00:00Z"}),
+        json.dumps({"exit_reason": "idle-demotion", "flushed_at": "2026-12-15T02:00:00Z"}),
+        "{not json",
+    ])
+    full = telemetry.skew_exit_summary(tmp_path)
+    assert full == {
+        "total": 2,
+        "by_day": {"2026-12-14": 1, "2026-12-15": 1},
+        "by_detail": {"source": 1, "token": 1},
+        "drained": 2,
+        "cut": 1,
+    }
+    since = telemetry.skew_exit_summary(tmp_path, since="2026-12-15")
+    assert since["total"] == 1 and since["by_detail"] == {"token": 1} and since["drained"] == 0
+
+
+def test_skew_exit_summary_absent_file_is_zeroed(tmp_path):
+    assert telemetry.skew_exit_summary(tmp_path)["total"] == 0
+
+
 def test_record_exit_first_call_wins():
     t = telemetry.ServerTelemetry()
     t.record_exit(telemetry.EXIT_REASON_SKEW)

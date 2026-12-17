@@ -102,6 +102,36 @@ def test_a_halt_writer_with_no_source_writes_null(repo: Path) -> None:
     assert _on_disk(rd)["sizing_rel"] is None
 
 
+def _stage_next_action(sizing: str) -> dict:
+    from coordinator_core.ops.dispatch_emit.ask_contract import refire_next_action_for
+
+    return refire_next_action_for("example_retrieval_repo_not_serving", run_id=RUN, sizing_rel=sizing, detail="re-run the sizing stage")
+
+
+def test_a_stage_halt_given_no_sizing_records_the_one_its_next_action_names(repo: Path) -> None:
+    rd = record_dir(repo, RUN)
+    rd.mkdir(parents=True)
+    (rd / "run.json").write_text(json.dumps({"sizing_rel": None}), encoding="utf-8")
+    halted_run.write_halt_marker(
+        rd, halted="example_retrieval_repo_not_serving", sizing_rel=None, next_action=_stage_next_action(REL), marker_only=True
+    )
+    on_disk = _on_disk(rd)
+    assert on_disk["sizing_rel"] == REL
+    assert not on_disk["resume_command"].startswith("unsized halt")
+
+
+def test_a_next_action_naming_a_sizing_not_on_disk_leaves_the_halt_unsized(repo: Path) -> None:
+    rd = record_dir(repo, RUN)
+    rd.mkdir(parents=True)
+    halted_run.write_halt_marker(
+        rd, halted="example_retrieval_repo_not_serving", sizing_rel=None,
+        next_action=_stage_next_action("state/sizings/gone.yaml"), marker_only=True,
+    )
+    on_disk = _on_disk(rd)
+    assert on_disk["sizing_rel"] is None
+    assert on_disk["resume_command"].startswith("unsized halt")
+
+
 def test_the_resume_build_no_longer_drops_a_null_sizing_run(repo: Path) -> None:
     _null_marker(repo)
     record = halt_resume_build.build(repo, RUN)
@@ -127,3 +157,10 @@ def test_resume_paused_on_an_unrepairable_record_refuses_naming_its_sources(repo
     reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
     assert reply["exit_code"] == 1
     assert "names no sizing" in reply["error"] and "run.json" in reply["error"] and "manifest.json" in reply["error"]
+
+
+def test_a_next_action_sizing_is_kept_when_the_record_dir_has_no_repo_root(tmp_path: Path) -> None:
+    rd = tmp_path / "loose-record"
+    rd.mkdir()
+    assert halted_run._next_action_sizing(rd, _stage_next_action(REL)) == REL
+    assert halted_run._next_action_sizing(rd, None) is None

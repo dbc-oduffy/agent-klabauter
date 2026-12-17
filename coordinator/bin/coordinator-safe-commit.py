@@ -365,6 +365,7 @@ class Args:
     def __init__(self) -> None:
         self.mode = "default"  # default | blanket | scope-from
         self.dry_run = False  # orthogonal to mode — combinable with any of the above
+        self.gate_check = False  # pathspec form: run commit_v2's pre-commit gates read-only
         self.scope_from_path: str = ""
         self.subject: str = ""
         self.allow_out_of_scope_dirty = False
@@ -394,6 +395,10 @@ def usage(stream=None) -> None:
   coordinator-safe-commit --pathspec-from-file <file|-> "<subject>"
 
 Optional flags (combinable):
+  --gate-check                      (`-- <paths>` form) run the pre-commit gates on
+                                    the exact pathspec read-only; prints each gate's
+                                    verdict, process ms and spawns. Never commits.
+                                    Exit 1 when a gate refuses.
   --allow-out-of-scope-dirty        (--scope-from only) warn instead of error
                                     when dirty files exist outside declared scope
   --include-orphans <pathspec>...   Claim hook/install-script-touched files for
@@ -498,6 +503,9 @@ def parse_args(argv: Sequence[str]) -> Args:
             i += 2
         elif tok == "--dry-run":
             args.dry_run = True
+            i += 1
+        elif tok == "--gate-check":
+            args.gate_check = True
             i += 1
         elif tok == "--invoking-command":
             if i + 1 >= n or argv[i + 1].startswith("-"):
@@ -679,6 +687,75 @@ def parse_args(argv: Sequence[str]) -> Args:
             raise UsageError(f"--body-file: {args.body_file} is empty.")
 
     return args
+
+
+def do_gate_check(args: "Args") -> None:
+    """`--gate-check -- <paths>`: send `gate_check` to `ceremony.commit_v2`, which runs its
+    pre-commit gates on the pathspec and returns before staging, so HEAD, the index and the
+    worktree are untouched. Prints per-gate verdict, process ms and spawns; exits 1 on refusal."""
+    worktree_root = _worktree_root_from_cwd()
+    _bootstrap_engine()
+    from cc_invoke import cc_invoke
+
+    require_engine_on_path(__file__)
+    directories = _directory_paths(worktree_root, args.paths)
+    if directories:
+        for p in directories:
+            print(
+                f"BLOCKED: {p} is a directory -- pass explicit file paths; "
+                "a directory pathspec is refused.",
+                file=sys.stderr,
+            )
+        sys.exit(1)
+    present, deleted, untracked = _classify_paths_for_commit_v2(worktree_root, args.paths)
+    params: dict = {
+        "paths": present,
+        "deleted_paths": deleted,
+        "message": args.subject,
+        "drop_ignored": True,
+        "gate_check": True,
+    }
+    if _merge_in_progress(worktree_root):
+        params["finish_merge"] = True
+    if untracked:
+        params["untracked_paths"] = untracked
+    reverts = list(dict.fromkeys([*args.declared_reverts, *deleted]))
+    if reverts:
+        params["declared_reverts"] = reverts
+    if args.prefer_staged:
+        params["prefer_staged"] = list(args.prefer_staged)
+    if args.prefer_deliberate_stage:
+        params["prefer_deliberate_stage"] = True
+    try:
+        result = cc_invoke("ceremony.commit_v2", params, worktree_root)
+    except RuntimeError as exc:
+        print(f"ERROR: ceremony.commit_v2 gate check: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if not result.get("gate_check"):
+        print(f"GATE CHECK refused before the gates ran: {result.get('error')}", file=sys.stderr)
+        sys.exit(1)
+    print(
+        f"GATE CHECK — {len(present)} path(s), {len(deleted) + len(untracked)} removal(s); "
+        "read-only, nothing staged or committed:",
+        file=sys.stderr,
+    )
+    for row in result.get("gates", []):
+        print(
+            f"  {row['gate']}: {'passed' if row['passed'] else 'REFUSED'} "
+            f"process_ms={row['process_ms']} spawns={row['spawns']}",
+            file=sys.stderr,
+        )
+    print(
+        f"  total: process_ms={result.get('process_ms')} spawns={result.get('spawns')}",
+        file=sys.stderr,
+    )
+    for advisory in result.get("advisories") or ():
+        print(f"  {advisory}", file=sys.stderr)
+    if result.get("passed"):
+        print("GATES PASSED", file=sys.stderr)
+        return
+    print(f"GATES REFUSED: {result.get('refusal')}", file=sys.stderr)
+    sys.exit(1)
 
 
 def do_pathspec(args: "Args") -> None:
@@ -870,7 +947,9 @@ def do_pathspec(args: "Args") -> None:
             result = cc_invoke("ceremony.commit_v2", params, worktree_root)
             break
         except BrokenPipeError as exc:
-            _reconcile_after_indeterminate(args, worktree_root, attempt_trailer, pre_sha, exc)
+            _reconcile_after_indeterminate(
+                args, worktree_root, attempt_trailer, pre_sha, exc, _declared_paths(params)
+            )
             return
         except RuntimeError as exc:
             if _is_lock_contention(exc) and _attempt < len(_lock_retry_backoffs):
@@ -888,7 +967,9 @@ def do_pathspec(args: "Args") -> None:
                 time.sleep(_lock_retry_backoffs[_attempt])
                 continue
             if _is_indeterminate_outcome(exc):
-                _reconcile_after_indeterminate(args, worktree_root, attempt_trailer, pre_sha, exc)
+                _reconcile_after_indeterminate(
+                    args, worktree_root, attempt_trailer, pre_sha, exc, _declared_paths(params)
+                )
                 return
             print(f"ERROR: ceremony.commit_v2: {exc}", file=sys.stderr)
             sys.exit(1)
@@ -926,7 +1007,7 @@ def do_pathspec(args: "Args") -> None:
         print(f"WARNING: {warning}", file=sys.stderr)
 
     print(f"committed sha={result.get('sha')}", file=sys.stderr)
-    _print_committed_state(worktree_root, result.get("sha"))
+    _print_committed_state(worktree_root, result.get("sha"), _declared_paths(params))
 
 
 #: Appended to a rendered holder whose liveness rests on a `stable_pid` also
@@ -1508,6 +1589,9 @@ def _split_paths_for_commit_v2(worktree_root: str, paths: Sequence[str]) -> "tup
     ~50 concurrent peers holds open. So the inference itself is closed here:
     absent from BOTH the worktree and HEAD is not a deletion anyone could have
     meant, and it refuses rather than guessing which."""
+    # invariant: a caller's `:(literal)` spelling is git-only; every filesystem
+    # and HEAD comparison below works on the bare path.
+    paths = [p[len(":(literal)"):] if p.startswith(":(literal)") else p for p in paths]
     present: List[str] = []
     missing: List[str] = []
     directories: List[str] = []
@@ -1538,13 +1622,25 @@ def _split_paths_for_commit_v2(worktree_root: str, paths: Sequence[str]) -> "tup
     # ordinary commit names no missing path and pays nothing.
     tracked = _paths_tracked_at_head(worktree_root, missing)
     deleted = [p for p in missing if p in tracked]
-    for p in missing:
-        if p not in tracked:
+    absent = [p for p in missing if p not in tracked]
+    staged_only = _paths_staged_in_index(worktree_root, absent) if absent else set()
+    refused = [p for p in absent if _norm(p) in staged_only]
+    if refused:
+        for p in refused:
             print(
-                f"NOTE: skipped {p} -- neither in the worktree nor in HEAD, "
-                "nothing to commit for it.",
+                f"BLOCKED: {p} is staged in the index but absent from the "
+                "worktree and HEAD -- committing would silently leave it "
+                "out. Restore the file, or unstage it with "
+                f"`git rm --cached -- {p}`, then retry.",
                 file=sys.stderr,
             )
+        sys.exit(1)
+    for p in absent:
+        print(
+            f"NOTE: skipped {p} -- neither in the worktree nor in HEAD, "
+            "nothing to commit for it.",
+            file=sys.stderr,
+        )
     return present, deleted
 
 
@@ -1602,6 +1698,24 @@ def _classify_paths_for_commit_v2(
     return kept, deleted, untracked
 
 
+def _paths_staged_in_index(worktree_root: str, paths: Sequence[str]) -> "set[str]":
+    """Which of `paths` the index carries, in one batched spawn. A probe that
+    cannot answer returns the empty set: the caller keeps its pre-existing
+    note-and-skip, never a guessed refusal."""
+    try:
+        stdout = _run_git_batched(
+            ["git", "-C", worktree_root, "ls-files", "--cached", "-z", "--"],
+            list(paths),
+            None,
+            5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    if stdout is None:
+        return set()
+    return {line for line in stdout.split("\0") if line}
+
+
 def _paths_tracked_at_head(worktree_root: str, paths: Sequence[str]) -> "set[str]":
     """Which of `paths` HEAD carries, in one spawn.
 
@@ -1623,7 +1737,7 @@ def _paths_tracked_at_head(worktree_root: str, paths: Sequence[str]) -> "set[str
     git_stderr: "List[str]" = []
     stdout = _run_git_batched(
         ["git", "-C", worktree_root, "ls-tree", "-r", "-z", "--name-only", "HEAD", "--"],
-        list(paths),
+        [_literal_pathspec(p) for p in paths],
         None,
         None,
         git_stderr,
@@ -1726,101 +1840,136 @@ def _resolve_pre_sha_for_reconcile(worktree_root: str) -> Optional[str]:
     return sha or None
 
 
+_DEFAULT_SETTLES_ON = ("worker_end", "attributable_commit")
+_POLL_COMMAND_RE = re.compile(r"warm\.request_status\s+'(\{.*?\})'")
+
+
+def _poll_params_from_error(exc: Exception) -> Optional[dict]:
+    """The `warm.request_status` params the indeterminate warm error names, or None for a cold
+    timeout (which carries no key)."""
+    match = _POLL_COMMAND_RE.search(str(exc))
+    if not match:
+        return None
+    try:
+        params = json.loads(match.group(1))
+    except ValueError:
+        return None
+    return params if isinstance(params, dict) and params.get("key") else None
+
+
+def _settles_on_of(record: dict) -> List[str]:
+    retry = record.get("retry") if isinstance(record.get("retry"), dict) else {}
+    named = retry.get("settles_on") or record.get("settles_on") or _DEFAULT_SETTLES_ON
+    return [str(item) for item in named]
+
+
+def _poll_terminal_outcome(worktree_root: str, params: dict) -> Optional[Tuple[str, str]]:
+    """One `warm.request_status` read of the attempt's key. Returns (verdict, detail) with verdict
+    `committed` (detail = sha), `not_committed` (detail = the gate's retry command) or
+    `inconclusive` (detail = comma-joined settles_on); None when the poll fails or carries no
+    `land_record.verdict`. Only the resident's `retry` gate may supply a retry command. Read-only."""
+    from cc_invoke import cc_invoke
+
+    try:
+        answer = cc_invoke("warm.request_status", params, worktree_root)
+    except Exception:  # noqa: BLE001 -- a poll that cannot answer settles nothing
+        return None
+    record = answer.get("land_record") if isinstance(answer, dict) else None
+    verdict = record.get("verdict") if isinstance(record, dict) else None
+    if verdict == "committed":
+        sha = record.get("sha")
+        if isinstance(sha, str) and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", sha):
+            return "committed", sha
+        return "inconclusive", ",".join(_settles_on_of(record))
+    if verdict == "not_committed":
+        retry = record.get("retry") if isinstance(record.get("retry"), dict) else {}
+        command = retry.get("command")
+        if retry.get("eligible") is True and isinstance(command, str) and command.strip():
+            return "not_committed", command
+        return "inconclusive", ",".join(_settles_on_of(record))
+    if verdict == "inconclusive":
+        return "inconclusive", ",".join(_settles_on_of(record))
+    return None
+
+
+def _report_poll_outcome(worktree_root: str, outcome: Tuple[str, str], declared: Iterable[str] = ()) -> None:
+    verdict, detail = outcome
+    if verdict == "committed":
+        print(
+            f"committed sha={detail} -- the resident engine reports this attempt landed "
+            "(warm.request_status land_record), a slow success, not a failure.",
+            file=sys.stderr,
+        )
+        _print_committed_state(worktree_root, detail, declared)
+        sys.exit(0)
+    if verdict == "not_committed":
+        print(f"not_committed retry={detail}", file=sys.stderr)
+    else:
+        print(f"inconclusive settles_on={detail}", file=sys.stderr)
+    sys.exit(1)
+
+
 def _reconcile_after_indeterminate(
     args: "Args",
     worktree_root: str,
     attempt_trailer: str,
     pre_sha: Optional[str],
     exc: Exception,
+    declared: Iterable[str] = (),
 ) -> None:
-    """The AC8 mechanism itself: on an indeterminate `ceremony.commit_v2`
-    outcome, search recent branch history for a commit already carrying
-    this call's own `Attempt-Id:` trailer BEFORE reporting anything.
+    """On an indeterminate `ceremony.commit_v2` outcome, print the Attempt-Id first and then one
+    fail-closed terminal outcome: `committed sha=<sha>` (exit 0), `not_committed retry=<command>`
+    or `inconclusive settles_on=<...>` (exit 1). Never starts a second mutation.
 
-    Reuses `commit_reconcile._reconcile_landed_despite_failure` — the exact
-    bounded-log-search primitive named in this plan's dispatch brief as
-    prior art — rather than re-implementing a `git log`/`git rev-list`
-    bound here: same function, same collision-free-trailer safety argument,
-    same "a match inside the window is ours no matter how wide the window
-    is" reasoning (that function's own docstring).
-
-    `repo_root` for that call is the git COMMON DIR, matching
-    `_commit_via_pipeline_fallback`'s own resolution (this handler's own
-    established idiom) — not the worktree.
-
-    Exits 0 with the reconciled sha on FOUND (a slow success, never a
-    failure); exits 1 naming the original exception plus "reconcile found
-    nothing, retry is safe" on ABSENT. Never retries a mutation itself
-    (Anti-scope, this plan)."""
+    A warm timeout names the resident's `warm.request_status` key: its `land_record` verdict and
+    retry gate are the whole answer, for every outcome. A retry command is echoed only from that
+    gate. A failed or verdict-less poll, and every cold timeout (no key), is inconclusive: the
+    writer may still be running, so a trailer found by the local search is printed as readback
+    evidence and never as a landing or a retry permission."""
+    attempt_id = attempt_trailer.split(":", 1)[-1].strip()
+    print(f"Attempt-Id: {attempt_id}", file=sys.stderr)
+    print(f"ERROR: ceremony.commit_v2: {exc}", file=sys.stderr)
     _bootstrap_engine()
+    require_engine_on_path(__file__)
+
+    poll_params = _poll_params_from_error(exc)
+    if poll_params is not None:
+        outcome = _poll_terminal_outcome(worktree_root, poll_params)
+        if outcome is not None:
+            _report_poll_outcome(worktree_root, outcome, declared)
+
     from coordinator_core.git import repo_root as _repo_root_seam
 
     common_dir = _repo_root_seam.git_common_dir(cwd=worktree_root)
-    if not common_dir:
-        print(f"ERROR: ceremony.commit_v2: {exc}", file=sys.stderr)
-        print(
-            "Reconcile could not run: git common dir unresolved "
-            f"({_repo_root_seam.last_failure_reason(worktree_root, _repo_root_seam.FORM_GIT_COMMON_DIR) or 'unknown'}). "
-            "Do not assume the commit landed; verify manually before retrying.",
-            file=sys.stderr,
+    readback = ""
+    if common_dir:
+        resolved = Path(common_dir)
+        if not resolved.is_absolute():
+            resolved = Path(worktree_root) / resolved
+        from coordinator_core.ops.ceremony.commit_reconcile import (
+            _reconcile_landed_despite_failure,
         )
-        sys.exit(1)
 
-    resolved = Path(common_dir)
-    if not resolved.is_absolute():
-        resolved = Path(worktree_root) / resolved
-
-    require_engine_on_path(__file__)
-    from coordinator_core.ops.ceremony.commit_reconcile import (
-        _reconcile_landed_despite_failure,
-    )
-
-    # A reconcile fired on a CLIENT timeout races the write it is looking for.
-    # The client's deadline expiring is not evidence the engine has stopped --
-    # that is the entire premise of the hazard this reconcile exists to close.
-    # So re-probe across the op's own remaining budget before concluding
-    # anything: it converts "has not happened yet" into "found" without
-    # weakening the rule below, and costs nothing when the commit is genuinely
-    # absent. Bounded, and never a retry of the mutation itself.
-    probe = _reconcile_landed_despite_failure(resolved, attempt_trailer, pre_sha)
-    if probe.sha is None:
-        deadline = time.monotonic() + _RECONCILE_SETTLE_SECS
-        while probe.sha is None and time.monotonic() < deadline:
-            time.sleep(_RECONCILE_POLL_SECS)
-            probe = _reconcile_landed_despite_failure(
-                resolved, attempt_trailer, pre_sha
+        probe = _reconcile_landed_despite_failure(resolved, attempt_trailer, pre_sha)
+        if probe.sha is None and poll_params is None:
+            deadline = time.monotonic() + _RECONCILE_SETTLE_SECS
+            while probe.sha is None and time.monotonic() < deadline:
+                time.sleep(_RECONCILE_POLL_SECS)
+                probe = _reconcile_landed_despite_failure(resolved, attempt_trailer, pre_sha)
+        if probe.sha is not None:
+            readback = (
+                f"Attempt-Id trailer visible at {probe.sha} (readback evidence only: the writer "
+                "may still be active, so this is not a settled landing). "
             )
-
-    if probe.sha is not None:
-        print(
-            f"committed sha={probe.sha} — ceremony.commit_v2 exceeded its deadline "
-            f"({exc}), but the commit is confirmed landed via reconcile "
-            "(Attempt-Id trailer found in history): this is a slow success, "
-            "not a failure.",
-            file=sys.stderr,
-        )
-        _print_committed_state(worktree_root, probe.sha)
-        sys.exit(0)
-
-    # ABSENCE IS NOT A DETERMINATE NEGATIVE. Presence of the Attempt-Id proves
-    # the commit landed; absence cannot distinguish "did not happen" from "has
-    # not happened yet", because the engine may still be inside its own budget
-    # writing it. Reporting absence as "a retry is safe" is an INSTRUCTION, and
-    # it is wrong exactly when the hazard is real -- agent-klabauter-15 followed
-    # it at ~20:20 against a commit that had in fact landed (455cbdf53), and
-    # only escaped a duplicate because the retry found the pathspec clean.
-    # See state/lessons/2026-08-26-a-reconcile-that-runs-too-soon-says-retry-
-    # is-safe.md. The outcome here is UNKNOWN and must read as unknown.
-    print(f"ERROR: ceremony.commit_v2: {exc}", file=sys.stderr)
     print(
-        "Reconcile found no commit carrying this attempt's Attempt-Id trailer "
-        f"after re-probing for {_RECONCILE_SETTLE_SECS:.0f}s "
-        f"(decline={probe.decline!r}). This is UNKNOWN, not a confirmed "
-        "failure: the engine may still have been writing when the client's "
-        "deadline expired. VERIFY with `git log` before re-running -- a blind "
-        "retry can double-commit.",
+        readback
+        + "No authoritative terminal outcome is available "
+        + ("(the status poll gave no verdict). " if poll_params is not None else "(cold path, no status key). ")
+        + f"Verify with `git log --grep={attempt_id}` once the writer has ended; do not re-run "
+        "the commit until then.",
         file=sys.stderr,
     )
+    print("inconclusive settles_on=" + ",".join(_DEFAULT_SETTLES_ON), file=sys.stderr)
     sys.exit(1)
 
 
@@ -2316,7 +2465,31 @@ def _git_diff_cached_paths_nul(env: Optional[dict] = None) -> List[str]:
     return _git_nul_records(["diff", "--cached", "--name-only", "--no-renames", "-z"], env) or []
 
 
-def _print_committed_state(root: str, sha: Optional[str]) -> None:
+_PORCELAIN_RECEIPT_BUDGET = 4096
+
+
+def _scoped_porcelain_records(root: str, scope: Iterable[str]) -> Optional[List[str]]:
+    """`status --porcelain=v1 -z` records for `scope` only, batched under the argv cap: never the
+    whole tree (an empty scope is `[]`, not an unscoped read). None when any batch fails."""
+    pathspecs = sorted({_norm(p) for p in scope if p and _norm(p)})
+    records: List[str] = []
+    for batch in _argv_batches(pathspecs):
+        part = _git_nul_records([
+            "--no-optional-locks", "-C", root, "--literal-pathspecs", "status", "--porcelain=v1", "-z",
+            "--untracked-files=all", "--", *batch,
+        ])
+        if part is None:
+            return None
+        records.extend(part)
+    return records
+
+
+def _declared_paths(params: dict) -> List[str]:
+    """Every path a `ceremony.commit_v2` request declares (present, deleted, untracked)."""
+    return [p for key in ("paths", "deleted_paths", "untracked_paths") for p in (params.get(key) or ())]
+
+
+def _print_committed_state(root: str, sha: Optional[str], declared: Iterable[str] = ()) -> None:
     # Another writer may have advanced HEAD since commit_v2 returned.
     paths = None
     if sha and re.fullmatch(r"[0-9a-fA-F]{4,64}", sha):
@@ -2324,19 +2497,20 @@ def _print_committed_state(root: str, sha: Optional[str]) -> None:
             "-C", root, "diff-tree", "--root", "--no-commit-id", "--name-only",
             "--no-renames", "-r", "-z", sha, "--",
         ])
-    # invariant: status is scoped to the committed paths; a whole-tree status here printed
-    # 23 MB on one line in a repo with many untracked records, and a caller tailing it spun.
-    status: Optional[List[str]] = []
-    for batch in _argv_batches(sorted({_norm(p) for p in (paths or ()) if _norm(p)})):
-        part = _git_nul_records([
-            "--no-optional-locks", "-C", root, "--literal-pathspecs", "status", "--porcelain=v1", "-z",
-            "--untracked-files=all", "--", *batch,
-        ])
-        if part is None:
-            status = None
-            break
-        status.extend(part)
-    print(json.dumps({"committed_paths": paths, "porcelain_records": status}), file=sys.stderr)
+    status = _scoped_porcelain_records(root, [*declared, *(paths or ())])
+    receipt = {"committed_paths": paths, "porcelain_records": status}
+    if status is not None:
+        remaining = _PORCELAIN_RECEIPT_BUDGET
+        shown = []
+        for record in status:
+            remaining -= len(json.dumps(record)) + 2
+            if remaining < 0:
+                break
+            shown.append(record)
+        if len(shown) < len(status):
+            receipt["porcelain_records"] = shown
+            receipt["porcelain_records_omitted"] = len(status) - len(shown)
+    print(json.dumps(receipt), file=sys.stderr)
 
 
 def _override_blanket_peers(session_id: str, cs_liveness) -> List[str]:
@@ -4140,6 +4314,9 @@ def main(argv: Sequence[str]) -> None:
         # branch grew its own: `do_pathspec` delegates staging to
         # `ceremony.commit_v2`, so there is no later chokepoint inside it
         # where a preview could still intercept.
+        if args.gate_check:
+            do_gate_check(args)
+            return
         if args.dry_run:
             present, deleted, untracked = _classify_paths_for_commit_v2(
                 _worktree_root_from_cwd(), args.paths

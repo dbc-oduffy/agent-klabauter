@@ -485,6 +485,20 @@ def _skip_reason(repo_root: Path, run_id: str, record: Optional[dict] = None, ch
     return None
 
 
+def _close_research_parents(root: Path, run_id: str) -> dict:
+    """The `close_parent_on_research` result for a `research_finished` run (`{}` for a merely delivered one); never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import pipeline_run, research_parent_close
+        from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
+
+        if not pipeline_run.research_finished(root, run_id):
+            return {}
+        sizing = _submission_sizing(root, run_id, record_dir(root, run_id)) or record_sizing_rel(root, run_id)
+        return research_parent_close.close_parent_on_research(root, run_id, sizing) if sizing else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 def halt_unlanded_fire(record: dict) -> dict:
     """Halt the run a fire that ended without landing was driving; return the `unlanded_halt` stamp for the fire record.
 
@@ -500,6 +514,7 @@ def halt_unlanded_fire(record: dict) -> dict:
         root, run_id = Path(record["repo_root"]), record["run_id"]
         if run_delivered(root, run_id) and not (halted_run._read(record_dir(root, run_id)) or {}).get("status"):
             stamp["skipped"] = "research finished"
+            stamp["parents_closed"] = _close_research_parents(root, run_id)
             return stamp
         unstaged = record.get("outcome") == "not_landed" and read_run_stage(root, run_id) is None
         if unstaged and not record_dir(root, run_id).is_dir() and driver_cause(record)[0] is None:

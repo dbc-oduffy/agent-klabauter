@@ -693,17 +693,6 @@ def _rm_peer_claim_of(
     return ""
 
 
-#: BX-13 (2026-07-29, confirmed live via the real dispatcher): several
-#: checks in this module scan raw/segmented command TEXT with a pattern
-#: anchored at a `;`/`&`/`|`/string-start boundary, so a quoted
-#: `sh -c '<payload>'` (or `bash -c`/`env sh -c`/etc.) argument -- which the
-#: invoking shell WILL execute -- was never unwrapped and re-scanned; only
-#: the OUTER `sh -c '...'` text was seen, and a `git`/`rm`/`find` token
-#: inside the quoted payload never sat at a recognized boundary. Own-module
-#: copy of the identical fix shipped in `block_subagent_commit.py`'s
-#: `_wrapped_shell_c_payloads` (not shared via cross-module import -- this
-#: file's own established no-cross-module-coupling precedent for small
-#: tokenizer-adjacent helpers).
 #: Staged-path count above which the per-file unstage remedy stops being
 #: advice and becomes an instruction to destroy a peer's in-flight work.
 #: 50 sits far below the 11,534 foreign paths a peer's bulk untracking once staged.
@@ -714,24 +703,14 @@ _BULK_FOREIGN_INDEX_PATHS = 50
 #: in both strict-scope refusals so a blocked operator has an exit that is not
 #: "destroy the peer's staging".
 #:
-#: WHY IT IS SAFE TO NAME, since pointing at a route that escapes a guard is
-#: otherwise exactly this file's anti-scope: `coordinator-safe-commit.py` routes
-#: through `ceremony.commit_v2` WITHOUT `prefer_deliberate_stage`, and on that
-#: default axis `coordinator_core/git/commit.py :: commit_paths` commits worktree
-#: bytes for the paths the caller declared and passes over every staged path it
-#: did not name. A peer's staged blob on an undeclared path is ignored rather
-#: than swept -- the failure mode is prevented by construction, not by a check
-#: that could be skipped. Pinned by `coordinator_core/git/tests/
-#: test_action_guard_default_path.py :: test_default_axis_ignores_a_foreign_
-#: staged_path`, and classified `predicate-consulted-by-construction` in
-#: `docs/research/2026-08-30-the-guard-escape-table.md`.
+#: Safe to name: `coordinator-safe-commit.py` commits worktree bytes only for
+#: the paths the caller declared and ignores every other staged path (pinned by
+#: `coordinator_core/git/tests/test_action_guard_default_path.py ::
+#: test_default_axis_ignores_a_foreign_staged_path`).
 #:
-#: NEGATIVE SPEC: "literal paths, never a glob" is load-bearing, not style. The
-#: substitution window is paths the caller NAMED; a glob expands in the shell
-#: before the route sees it, so a peer's file inside the expansion arrives as a
-#: declared path and is committed as instructed. That is the 2026-08-29 incident
-#: shape (29927e684) and the one way this route can still take a peer's work.
-#: Never soften the clause to just "your own paths".
+#: NEGATIVE SPEC: "literal paths, never a glob" is load-bearing -- a glob
+#: expands in the shell, so a peer's file inside it arrives as a declared path
+#: and is committed (the 2026-08-29 incident). Never soften the clause.
 _SAFE_COMMIT_ROUTE_CLAUSE = (
     "Your own paths still commit: %s; list them literally in the params "
     "file, never a glob." % COMMIT_ROUTE

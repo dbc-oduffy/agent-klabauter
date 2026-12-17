@@ -153,9 +153,25 @@ def test_leg_timed_out_is_mechanical_and_cleared_by_a_green_retest() -> None:
     assert not hrc.is_irreversible("test-leg-timed-out")
 
 
+def test_leg_indeterminate_reuses_the_retest_remedy_and_is_cleared_by_a_green_retest() -> None:
+    assert hrc.HALT_REMEDY["test-leg-indeterminate"] == (hrc.MECHANICAL, "landing-runs-targeted-retest")
+    assert hrc.HALT_REMEDY["test-leg-indeterminate"] == hrc.HALT_REMEDY["test-leg-timed-out"]
+    assert hrc.CAUSE_CLEARED["test-leg-indeterminate"] == "retest-green"
+    assert not hrc.is_irreversible("test-leg-indeterminate")
+
+
 def test_an_unregistered_kind_is_still_refused_by_the_schema() -> None:
     assert wd.validate_doe_digest(_digest(halted_by=_halted_by("ue_invented_kind"))) != []
     assert wd.validate_doe_digest(_digest(halted_by=_halted_by(UE_KINDS[0], invented=1))) != []
+
+
+def test_engine_path_fault_is_mechanical_and_not_the_red_fix_remedy() -> None:
+    cls, remedy = hrc.HALT_REMEDY["engine_path_fault"]
+    assert cls == hrc.MECHANICAL
+    assert remedy == "engine-defect-path-resolution"
+    assert remedy != hrc.RED_FIX_REMEDY
+    assert hrc.HALT_REMEDY["test_infra_failure"] == (hrc.MECHANICAL, hrc.RED_FIX_REMEDY)
+    assert not hrc.is_irreversible("engine_path_fault")
 
 
 def _node(program: str) -> object:
@@ -220,7 +236,32 @@ def test_landing_test_leg_zero_run_halts_mirror_busy_only_for_the_mirror_busy_ca
         assert "dispatch.paused_runs" in halted["next_action"]
 
 
+def test_a_chain_emit_refusal_halt_kind_is_mechanical_and_its_refire_names_the_same_sizing() -> None:
+    from coordinator_core.ops.dispatch_emit import halt_refire
+
+    assert hrc.HALT_REMEDY["nested_refused"] == (hrc.MECHANICAL, "halt-record-carries-refire-next-action")
+    assert not hrc.is_irreversible("nested_refused")
+    call = "coordinator-invoke engine_ask.submit '{\"run_id\":\"r1\",\"sizing\":\"state/sizings/s.yaml\"}'"
+    env = halt_refire.refire_next_action(
+        call=call, run_id="r1", sizing="state/sizings/s.yaml", halted="nested_refused", op="engine_ask.submit", host="claude",
+    )
+    assert env["kind"] == halt_refire.REFIRE_KIND
+    assert env["resume"]["sizing"] == "state/sizings/s.yaml" and env["resume"]["halted"] == "nested_refused"
+    assert "state/sizings/s.yaml" in env["call"]
+
+
+def test_an_unclassified_halt_kind_is_still_not_mechanical() -> None:
+    assert not hrc.is_mechanical("chain-emit-never-registered")
+    assert hrc.HALT_REMEDY["provider_refusal"] == (hrc.DECISION, None)
+
+
 def test_stranded_green_unlanded_is_a_registered_mechanical_halt_kind() -> None:
     assert hrc.HALT_REMEDY["stranded_green_unlanded"] == (hrc.MECHANICAL, "halt-record-carries-refire-next-action")
     assert ask_compose.HALT_STRANDED_GREEN_UNLANDED in hrc.HALT_REMEDY
     assert not hrc.is_irreversible("stranded_green_unlanded")
+
+
+def test_research_handoff_halt_is_routing_not_a_human_answer_wait() -> None:
+    assert hrc.CAUSE_CLEARED.get("research") != "human-answer-recorded"
+    assert hrc.CAUSE_CLEARED["room"] == "human-answer-recorded"
+    assert hrc.CAUSE_CLEARED["split"] == "human-answer-recorded"

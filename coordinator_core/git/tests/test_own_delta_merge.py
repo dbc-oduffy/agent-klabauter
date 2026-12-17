@@ -8,7 +8,7 @@ PRE = b'"""Doc."""\n\ndef f():\n    return 1\n'
 def test_over_cap_input_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.git import own_delta_merge
 
-    monkeypatch.setattr(own_delta_merge, "MAX_MERGE_LINES", 3)
+    monkeypatch.setattr(own_delta_merge, "MAX_FOLD_LINES", 3)
     pre = b"a\nb\nc\nd\n"
     assert apply_own_delta(pre, pre.replace(b"a", b"A"), pre.replace(b"d", b"D")) is None
     assert apply_own_delta(pre, b"x\n", pre) == b"x\n"
@@ -115,7 +115,7 @@ def test_a_delta_already_at_head_past_the_cap_returns_head() -> None:
 def test_too_large_is_the_size_test_apply_and_conflict_hunks_share(monkeypatch: pytest.MonkeyPatch) -> None:
     from coordinator_core.git import own_delta_merge as odm
 
-    monkeypatch.setattr(odm, "MAX_MERGE_LINES", 3)
+    monkeypatch.setattr(odm, "MAX_FOLD_LINES", 3)
     small, big = b"a\nb\n", b"a\nb\nc\nd\n"
     assert odm.too_large(small, small, small) is False
     assert all(odm.too_large(*(big if i == j else small for j in range(3))) is True for i in range(3))

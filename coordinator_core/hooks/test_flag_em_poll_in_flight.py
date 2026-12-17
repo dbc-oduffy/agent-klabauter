@@ -227,3 +227,21 @@ def test_real_shape_fixture_flags_after_boundary_grace(session_id):
     _seed_run_record(session_id, "run-redacted-1")
     result = mod._handler(_payload(session_id, fixture, "ReadNotifications"))
     assert result != {}
+
+
+def test_flagged_poll_advisory_says_end_the_turn_and_invites_no_follow_up(session_id, transcript):
+    """A flagged poll's text points at the completion notification and names no follow-up action."""
+    _seed_run_record(session_id, "run-abc")
+    _write_tail(transcript, [_tu("ReadNotifications")])
+    result = mod._handler(_payload(session_id, transcript, "ReadNotifications"))
+    text = result["hookSpecificOutput"]["additionalContext"].lower()
+    assert "end the turn" in text
+    for invitation in ("refire", "revise", "send", "check again", "poll again", "resume"):
+        assert invitation not in text
+
+
+def test_first_poll_with_live_run_stays_silent_so_no_text_enters_the_thread(session_id, transcript):
+    """A single status read while a run is live adds no advisory text."""
+    _seed_run_record(session_id, "run-abc")
+    _write_tail(transcript, [_tu("Bash")])
+    assert mod._handler(_payload(session_id, transcript, "TaskList")) == {}

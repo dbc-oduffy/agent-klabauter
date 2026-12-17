@@ -48,6 +48,13 @@ CRASH_TRIGGERS: Dict[str, Tuple[str, ...]] = {
 ADVISORY_TRIGGERS: Dict[str, Tuple[str, ...]] = {
     "offer-invoke-params-stdin": ("coordinator_core",),
     "background-publish": ("percolate-round", "percolate-push", "coordinator-publish", "publish.py"),
+    "background-suite-mutex": (
+        "with-suite-mutex",
+        "tsc", "typecheck", "build", "test", "jest", "mocha", "jasmine", "ava", "tox", "nox", "make",
+        "pester", "cargo", "reindex", "index", "scip-rebuild", "unreal", "runuat", "project_rag",
+        "watch", " -w", "recursive", " -r", "workspaces", " -ws",
+        "unrealbuildtool", "build.bat", "build-plugin", "unrealeditor", "bfm_operator", "overlay",
+    ),
 }
 
 
@@ -95,6 +102,7 @@ ROWS: Dict[str, GuardRow] = {
     "inprocess-search": GuardRow("guard_inprocess_search", _CMD, ALWAYS),
     "offer-invoke-params-stdin": GuardRow("guard_offer_invoke_params_stdin", ("Bash",), ADVISORY_TRIGGERS["offer-invoke-params-stdin"]),
     "background-publish": GuardRow("guard_background_publish", _CMD, ADVISORY_TRIGGERS["background-publish"]),
+    "background-suite-mutex": GuardRow("guard_background_suite_mutex", _CMD, ADVISORY_TRIGGERS["background-suite-mutex"]),
     "grep-via-bash-guard": GuardRow("guard_grep_via_bash", _CMD, ALWAYS),
     "multiprobe-banner": GuardRow("guard_multiprobe_banner", _CMD, ALWAYS),
     "plumbing-and-loops": GuardRow("guard_plumbing_and_loops", _CMD, ALWAYS),

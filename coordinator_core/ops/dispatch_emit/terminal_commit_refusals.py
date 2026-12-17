@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Callable, Mapping, Sequence, Optional
 from coordinator_core.git.run import run_git
 from coordinator_core.ops.review_test_blocker import TEST_BLOCKER
@@ -12,6 +12,7 @@ from coordinator_core.ops.dispatch_emit import review_floor
 from coordinator_core.ops.dispatch_emit.land_run import _recovery_backing
 from coordinator_core.ops.dispatch_emit.ledger_recovery import RECOVERY_WITHHELD_PARAM
 from coordinator_core.ops.dispatch_emit.ask_contract import StageManifest
+from coordinator_core.ops.dispatch_emit.selected_rows_contract import FENCE_KEY, REFUSED_OUTSIDE_SELECTED_ROWS
 from coordinator_core.ops.dispatch_emit.write_baseline import (
     prior_pass_written as _prior_pass_written,
     pre_existing_dirt as _pre_existing_dirt_paths,
@@ -627,6 +628,65 @@ def _staged_outside_slices_provenance(inline_review: object, staged: Sequence[st
             for p in review_floor.slice_gap_paths(staged, reviewed)]
 
 
+def _norm_rel(path: str) -> str:
+    return PurePosixPath(str(path).strip().replace("\\", "/")).as_posix()
+
+
+def _selected_rows_fence_findings(
+    worktree_root: Path, run_id: Optional[str], changed: Sequence[str], plan: Optional[str] = None
+) -> list:
+    """``outside-selected-rows`` findings, one per changed path outside a selected-rows stage's fence.
+
+    Applies only to a run whose stage manifest carries ``FENCE_KEY`` or whose ``run-stage.json`` records a
+    selected-rows stage; any other run returns ``[]``. The run's own record directory, its ``plan`` and the
+    sizing that plan cites (landing bookkeeping no row declares) are exempt. A stage
+    record naming a selected-rows stage whose manifest is unreadable or lacks the fence refuses every
+    changed path. No git."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.landing_targeted_tests import Finding
+
+    if not run_id:
+        return []
+    try:
+        record = record_dir(Path(worktree_root), run_id)
+    except ValueError:
+        return []
+    fence = None
+    try:
+        manifest = json.loads((record / "manifest.json").read_text(encoding="utf-8"))
+        if isinstance(manifest, dict) and isinstance(manifest.get(FENCE_KEY), list):
+            fence = {_norm_rel(p) for p in manifest[FENCE_KEY] if isinstance(p, str)}
+    except (OSError, ValueError):
+        pass
+    if fence is None:
+        try:
+            stage = json.loads((record / "run-stage.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        if not (isinstance(stage, dict) and stage.get(FENCE_KEY)):
+            return []
+        fence = set()
+        detail = "the run's stage record names a selected-rows stage but its manifest carries no readable fence"
+    else:
+        detail = "path is outside the selected rows' declared writes"
+    try:
+        exempt = record.resolve().relative_to(Path(worktree_root).resolve()).as_posix()
+    except ValueError:
+        exempt = None
+    if plan:
+        fence = fence | {_norm_rel(plan)}
+        sizing = _cited_sizing(Path(worktree_root), plan)
+        if sizing:
+            fence.add(_norm_rel(sizing))
+    out = []
+    for p in changed:
+        rel = _norm_rel(p)
+        if rel in fence or (exempt is not None and (rel == exempt or rel.startswith(exempt + "/"))):
+            continue
+        out.append(Finding(p, REFUSED_OUTSIDE_SELECTED_ROWS, detail))
+    return out
+
+
 def _error(message: str, **extra: object) -> dict:
     result: dict = {"committed": False, "sha": None, "error": message}
     result.update(extra)
@@ -761,6 +821,7 @@ def _landing_integrity_gate(
             pass
     paths = [p for p in all_paths if p not in skip]
     findings = li.unparseable_py(worktree_root, paths)
+    findings += _selected_rows_fence_findings(worktree_root, run_id, list(all_paths), plan)
     if landed_text is None:
         landed_text = li.committed_image_text(worktree_root, li.landing_py_bytes(worktree_root, paths, landing_blobs))
     findings += li.withheld_closure_findings(

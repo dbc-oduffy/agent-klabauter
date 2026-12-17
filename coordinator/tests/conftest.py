@@ -28,7 +28,10 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.testing.registry_sandbox import fail_on_live_registry_write_fixture
+from coordinator_core.testing.registry_sandbox import (
+    fail_on_live_registry_write_fixture,
+    fail_on_run_output_root_leak_fixture,
+)
 
 # Arrival tests load `coordinator/bin/*.py` CLIs by path; those CLIs' `import lib` bootstrap
 # needs `coordinator/bin` itself importable, as `coordinator/bin/tests/conftest.py` arranges.
@@ -50,6 +53,10 @@ if str(_BIN_DIR) not in sys.path:
 # (Review: code-reviewer, Finding 3, 2026-07-28 — was a byte-identical copy
 # duplicated with ``coordinator/bin/conftest.py``; factored into one place).
 _fail_on_live_registry_write = pytest.fixture(autouse=True)(fail_on_live_registry_write_fixture)
+
+# Same detection for the real `run-output-roots/` dir (a dispatch emit's declaration, written
+# by in-process or subprocess code): fails only on a throwaway-rooted declaration.
+_fail_on_run_output_root_leak = pytest.fixture(autouse=True)(fail_on_run_output_root_leak_fixture)
 
 
 # 2026-09-22 addition: several tests in this tree invoke a CLI's own main()

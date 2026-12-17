@@ -47,6 +47,8 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "review_blocked": (DECISION, None),
     "criterion_not_met": (DECISION, None),
     "delivery_fail": (DECISION, None),
+    # A coordination delivery where a recipient was held, refused, unregistered or has not replied.
+    "incomplete": (DECISION, None),
     # A tripwire the land skipped went red on the landed sha: the commit stands, so a human reads the reds.
     "post_land_tripwire_red": (DECISION, None),
     "objective_calibration": (DECISION, None),
@@ -68,6 +70,7 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     "indeterminate": (MECHANICAL, "landing-runs-targeted-retest"),
     "test-verdict-names-no-failure": (MECHANICAL, "landing-runs-targeted-retest"),
     "test-leg-timed-out": (MECHANICAL, "landing-runs-targeted-retest"),
+    "test-leg-indeterminate": (MECHANICAL, "landing-runs-targeted-retest"),
     "tests_not_run": (MECHANICAL, "landing-runs-targeted-retest"),
     "test_relay_invalid": (MECHANICAL, "refire-resumes-kept-work"),
     "test_relay_hook_denied": (DECISION, None),
@@ -90,6 +93,9 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # The run's own tests read an untracked file the overlay lacks; a red-fix leg cannot declare it, so the halt record
     # carries the named next action (declare the path in the row's writes or track it, then resume).
     "overlay_incomplete": (MECHANICAL, "halt-record-carries-refire-next-action"),
+    # A zero-run collection failed importing an untracked module a parked or halted peer run owns; a red-fix leg cannot
+    # land the peer's module, so the halt record carries the named next action (land the owner or both runs jointly).
+    "held_by_owning_run": (MECHANICAL, "halt-record-carries-refire-next-action"),
     "mirror_busy": (MECHANICAL, "wait-for-mirror-slot-then-retest"),
     "cross_repo_owner_red": (DECISION, None),
     "co_tenant_wait": (MECHANICAL, "wait-for-co-tenant-then-retest"),
@@ -105,6 +111,9 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # An executor threw: the record carries a same-sizing refire. A provider refusal is the PM's to review.
     "executor_error": (MECHANICAL, "halt-record-carries-refire-next-action"),
     "provider_refusal": (DECISION, None),
+    # A nested emit or start leg (chain-emit included) ended refused with no halt kind of its own: the record carries
+    # the same-sizing refire the owner runs.
+    "nested_refused": (MECHANICAL, "halt-record-carries-refire-next-action"),
     SAME_REASON_REHALT: (MECHANICAL, "fixer-leg-or-owner-route"),
     # From the halt census: converting sites call remedy_or_halt under these kinds and never write this table.
     "accepted-plan-exists": (MECHANICAL, "bind-accepted-plan-and-resume"),
@@ -152,6 +161,9 @@ HALT_REMEDY: dict[str, tuple[str, Optional[str]]] = {
     # run_cancel: workflow.cancel stopped the run on purpose; the halted record carries the refire next_action.
     "cancelled": (MECHANICAL, "refire-resumes-kept-work"),
     "test_infra_failure": (MECHANICAL, RED_FIX_REMEDY),
+    # A test leg ran zero tests because pytest reported a target not found: an engine path-resolution defect,
+    # not a red to fix.
+    "engine_path_fault": (MECHANICAL, "engine-defect-path-resolution"),
     # A test leg ran zero tests because the clean export lacks modules the collected tests import: an engine defect
     # whose halt names the missing imports; the retest going green clears it.
     "export_missing_imports": (MECHANICAL, "engine-defect-names-missing-imports"),
@@ -252,7 +264,7 @@ IRREVERSIBLE_KINDS: dict[str, str] = {
 CAUSE_CLEARED: dict[str, str] = {
     **{k: "retest-green" for k in (
         "targeted-tests-failed", "ledger-unmet-acceptance-red", "test_infra_failure", "export_missing_imports", "test_leg_receipt_missing", "review-reverify-failed",
-        "review-reverify-indeterminate", "indeterminate", "test-verdict-names-no-failure", "test-leg-timed-out", "tests_not_run",
+        "review-reverify-indeterminate", "indeterminate", "test-verdict-names-no-failure", "test-leg-timed-out", "test-leg-indeterminate", "tests_not_run",
         "review_blocked-foreign_red", "review_blocked-failing_test", "run_owned_collection_failure",
     )},
     **{k: "co-tenant-gone" for k in ("co_tenant_wait", "co_tenant_dependency", "uncommitted_foreign_dependency")},
@@ -261,9 +273,10 @@ CAUSE_CLEARED: dict[str, str] = {
     "peer-contested": "co-tenant-gone",
     "usage_limit": "usage-window-reset",
     **{k: "human-answer-recorded" for k in (
-        "room", "touchpoint", "split", "misaligned", "research", "design-review", "objective_calibration",
+        "room", "touchpoint", "split", "misaligned", "design-review", "objective_calibration",
         "objective_escalated", "plan-not-continuable", "nothing-executable",
     )},
+    # `research` is absent on purpose: its handoff is routing the fire entry owns, never a human answer.
 }
 
 #: kind -> the PM ruling that keeps it a refusal. Never a recoverable debt; the stop_after refusal is the only one.

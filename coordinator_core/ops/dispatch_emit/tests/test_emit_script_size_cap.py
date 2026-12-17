@@ -100,12 +100,13 @@ def test_over_cap_script_with_rows_still_names_lanes(tmp_path: Path, monkeypatch
 def test_residual_window_never_cuts_a_code_span_or_an_operand_sentence() -> None:
     from coordinator_core.ops.dispatch_emit.ask_compose import _residual_window
 
-    text = "Alpha beta gamma delta. " * 30
+    text = "Alpha beta gamma delta.\n" * 30
 
     assert _residual_window(text, False, False) == (0, len(text))
     lead_a, tail_b = _residual_window(text, True, True)
     assert lead_a > 0 and tail_b < len(text)
-    assert text[:lead_a].endswith(". ") and text[:tail_b].endswith(". ")
+    assert text[:lead_a].endswith("\n") and text[:tail_b].endswith("\n")
+    assert _residual_window("Alpha beta gamma delta. " * 30, True, False) is None, "no line break: nothing own-line to stage"
     assert _residual_window("`" + text, False, False) is None
     assert _residual_window("short. text.", False, False) is None
 

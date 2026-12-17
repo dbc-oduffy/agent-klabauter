@@ -684,3 +684,74 @@ def test_notebooklm_is_not_a_question_target_source(ref: str) -> None:
     )
     assert block is None
     assert any("source must be one of" in e for e in errors)
+
+
+def _req_block(requirements, questions=_QS):
+    return sa.build_research_block(
+        "scouts", None, [], None, [], list(questions), None, None, None, None, None, None, False, list(requirements)
+    )
+
+
+def test_question_requirement_flag_builds_a_schema_valid_grouped_block(repo: Path) -> None:
+    block, errors = _req_block(["2=R1", "2=ask-1:N1", "1=R2", "2=R1"])
+    assert errors == []
+    assert block["question_requirements"] == [
+        {"question": 1, "requirements": ["R2"]},
+        {"question": 2, "requirements": ["R1", "ask-1:N1"]},
+    ]
+    code, doc = _run(
+        repo, "--research-class", "scouts", "--research-question", "a?", "--research-question", "b?",
+        "--research-question-requirement", "2=R1", "--research-question-requirement", "1=R2",
+    )
+    assert code == 0
+    assert doc["research"]["question_requirements"] == [
+        {"question": 1, "requirements": ["R2"]},
+        {"question": 2, "requirements": ["R1"]},
+    ]
+    assert validate_frontmatter(doc, _SCHEMA) == []
+
+
+@pytest.mark.parametrize(
+    "raw,fragment",
+    [("R1", "expected <n>="), ("x=R1", "positive integer"), ("0=R1", "positive integer"), ("1=", "expected <n>="), ("4=R1", "exceeds")],
+)
+def test_question_requirement_bad_values_are_refused(raw, fragment) -> None:
+    block, errors = _req_block([raw])
+    assert block is None
+    assert len(errors) == 1 and fragment in errors[0]
+
+
+def test_question_requirement_without_questions_is_refused() -> None:
+    block, errors = _req_block(["1=R1"], questions=())
+    assert block is None
+    assert any("needs --research-question" in e for e in errors)
+
+
+def test_amend_question_requirement_merges_prior_entries_back_to_flag_spelling(repo: Path, monkeypatch) -> None:
+    import coordinator_core.sizing_assemble as mod
+
+    captured = {}
+    real = mod.build_research_block
+
+    def spy(*args):
+        captured["args"] = args
+        return real(*args)
+
+    monkeypatch.setattr(mod, "build_research_block", spy)
+    path = Path(record_homes.record_path(str(repo), "sizings", _NAME))
+    path.write_text(
+        _DRAFT
+        + "research:\n  value_class: scouts\n  questions: ['a?', 'b?']\n"
+        "  question_requirements:\n    - {question: 2, requirements: [R1, R2]}\n",
+        encoding="utf-8",
+    )
+    sa.main(["--amend-research", _rel(repo), "--research-question-requirement", "1=R3"])
+    assert captured["args"][13] == ["1=R3"]
+    path.write_text(
+        _DRAFT
+        + "research:\n  value_class: scouts\n  questions: ['a?', 'b?']\n"
+        "  question_requirements:\n    - {question: 2, requirements: [R1, R2]}\n",
+        encoding="utf-8",
+    )
+    sa.main(["--amend-research", _rel(repo), "--research-question-mode", "combine"])
+    assert captured["args"][13] == ["2=R1", "2=R2"]

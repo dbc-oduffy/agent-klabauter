@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import logging
 import os
 import sys
 import time
 from pathlib import Path
-from typing import Sequence
+from typing import Generator, Sequence
 
 from coordinator_core.git.repo_root import show_toplevel
 from coordinator_core.testing.collect import ALL_FAMILIES, Suite, discover
@@ -23,6 +24,22 @@ def _git_toplevel(cwd: Path) -> Path:
         return Path(top)
     logger.debug("full_runner: git toplevel lookup at %s failed, using cwd", cwd)
     return cwd
+
+
+@contextlib.contextmanager
+def _exported_tier(tier: str) -> Generator[None]:
+    """Export ``SUITE_TIER_ENV`` so the pytest plugin stamps each run dir this runner mints with ``tier``; restores the prior value on exit."""
+    from coordinator_core.ops.fleet.pytest_basetemp_sweep import SUITE_TIER_ENV
+
+    prior = os.environ.get(SUITE_TIER_ENV)
+    os.environ[SUITE_TIER_ENV] = tier
+    try:
+        yield
+    finally:
+        if prior is None:
+            os.environ.pop(SUITE_TIER_ENV, None)
+        else:
+            os.environ[SUITE_TIER_ENV] = prior
 
 
 def _job_type(repo_root: Path) -> str:
@@ -145,7 +162,8 @@ def main(argv: list[str]) -> int:
         if not admission.admitted:
             print(suite_admission.refusal_text(admission, suite_mutex.MUTEX_WAIT_SECS), file=sys.stderr)
             return suite_mutex.EX_TEMPFAIL
-        results = run_suites(suites, repo_root=repo_root, timeout=args.timeout, jobs=args.jobs)
+        with _exported_tier("full"):
+            results = run_suites(suites, repo_root=repo_root, timeout=args.timeout, jobs=args.jobs)
     duration = time.monotonic() - start
 
     for result in results:

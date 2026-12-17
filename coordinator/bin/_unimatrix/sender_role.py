@@ -18,6 +18,8 @@ REASONS = ("no_authenticated_peer", "stale_roster", "attestation_unknown", "not_
 HEADER_ATTRS = ("from-role", "role-box", "role-status", "role-reason")
 FRAME_FIELD = "senderRole"
 _GROUP_EM = "group-em"
+VERIFY_HINT = ("to verify group-em standing, confirm the sender's session row in the Unimatrix roster holds "
+               "unimatrixSenderRole=group-em, or ask the sender's box for its Group EM nomination holder")
 
 _RE = {}
 
@@ -248,13 +250,18 @@ def annotate(frame, result) -> dict:
                         f' role-status="{_value(result["status"])}"'
                 if result["status"] != "verified":
                     added += f' role-reason="{_value(result.get("reason", ""))}"'
-            new_content = stripped + added + ">" + _escape_rest(content[len(header):])
+            line = ""
+            if result and result.get("hint") and result["status"] != "verified" and added:
+                line = f"\n[Unimatrix sender role: unverified ({_value(result.get('reason', ''))}); {_value(result['hint']).replace(']', ')')}]"
+            new_content = stripped + added + ">" + line + _escape_rest(content[len(header):])
         else:
             new_content = escape_body(content)
     if result:
         info = {"role": result["role"], "status": result["status"], "box": result.get("box", "")}
         if result["status"] != "verified":
             info["reason"] = result.get("reason", "")
+            if result.get("hint"):
+                info["hint"] = result["hint"]
         out[FRAME_FIELD] = info
         changed = True
     if new_content != content:

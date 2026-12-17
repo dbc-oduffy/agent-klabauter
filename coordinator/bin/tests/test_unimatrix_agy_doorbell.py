@@ -96,6 +96,20 @@ def test_ring_prints_one_message_and_leaves_rung(home):
     assert not list(ddir.glob("armed.*"))
 
 
+@pytest.mark.parametrize("text", [
+    "[from workflow.fire on Mac] Workflow halted",
+    "[from workflow.fire (unknown) via bridge]\nWorkflow halted",
+])
+def test_ring_prints_no_reply_hint_for_workflow_notices(home, text):
+    ddir = _ddir(home)
+    _drop(ddir, "m1", text)
+    rung = ddir / "m1.msg"
+    out = _load().render(rung, CONV)
+    assert "Workflow halted" in out
+    assert "Reply to" not in out
+    assert "Re-arm" in out
+
+
 def test_message_dropped_while_armed_wakes_it(home):
     ddir = _ddir(home)
     env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(home)}

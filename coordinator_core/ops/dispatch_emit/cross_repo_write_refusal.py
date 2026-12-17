@@ -39,7 +39,7 @@ import posixpath
 import re
 import tempfile
 from pathlib import Path
-from typing import Iterable, Mapping, Optional, Sequence
+from typing import Collection, Iterable, Mapping, Optional, Sequence
 
 from coordinator_core.ops.dispatch_emit.ask_contract import GatedRow
 from coordinator_core.session_hub_path import session_dir_for
@@ -422,14 +422,17 @@ def gated_rows(
     return out
 
 
-def slot_withheld_rows(raw_by_id: Mapping[str, Mapping]) -> list[dict]:
+def slot_withheld_rows(raw_by_id: Mapping[str, Mapping], granted: Collection[str] = frozenset()) -> list[dict]:
     """``{id, title, register_rows}`` of each open ``needs_slot`` row: its process leg waits on a
-    slot, so the clauses it delivers are withheld from the run's judge like a gated row's."""
+    slot, so the clauses it delivers are withheld from the run's judge like a gated row's.
+    A row whose id is in ``granted`` (the current slot grant admits it) is not withheld."""
     from coordinator_core.ops.dispatch_emit.spine_read import NON_DISPATCHABLE_DISPOSITIONS
 
     out: list[dict] = []
     for rid, raw in raw_by_id.items():
         if not isinstance(raw, Mapping) or raw.get("needs_slot") is not True:
+            continue
+        if str(rid) in granted:
             continue
         if raw.get("disposition") in NON_DISPATCHABLE_DISPOSITIONS:
             continue

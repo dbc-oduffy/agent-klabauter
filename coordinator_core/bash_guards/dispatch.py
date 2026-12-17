@@ -176,6 +176,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, FrozenSet, List, Optional
 
 if TYPE_CHECKING:
     from coordinator_core.guard_messages.alternative_record import AlternativeRecord
+    from coordinator_core.bash_guards._command_tokenizer import ResolvedCommand as _ResolvedCommand
 
 from coordinator_core.bash_guards._advisory_value import (
     AdvisoryValue,
@@ -274,13 +275,22 @@ from coordinator_core.bash_guards._advisory_dedupe import (
     mark_advised as _mark_advised,
     silence_repeat_advisory as _silence_repeat_advisory,
 )
-from coordinator_core.bash_guards._write_bump_marker import (
-    resolve_gitdir as _resolve_gitdir_for_dedupe,
-)
-from coordinator_core.bash_guards._command_tokenizer import (
-    ResolvedCommand as _ResolvedCommand,
-    resolve_command_positions as _resolve_command_positions,
-)
+
+
+def _resolve_gitdir_for_dedupe(*args: Any, **kwargs: Any) -> Any:
+    """Deferred `_write_bump_marker.resolve_gitdir`; a module-level name so tests can patch it."""
+    from coordinator_core.bash_guards._write_bump_marker import resolve_gitdir
+
+    return resolve_gitdir(*args, **kwargs)
+
+
+def _resolve_command_positions(*args: Any, **kwargs: Any) -> Any:
+    """Deferred `_command_tokenizer.resolve_command_positions`; a module-level name so tests can patch it."""
+    from coordinator_core.bash_guards._command_tokenizer import resolve_command_positions
+
+    return resolve_command_positions(*args, **kwargs)
+
+
 # P070-C3 (eager-import ratchet): the ~34 out-of-line guard-check imports that
 # used to sit here at module top are now deferred into `_build_guard_chain`
 # (lever (a) of docs/plans/2026-09-11-every-bash-call-pays-23k-lines-of-guard.md
@@ -2496,6 +2506,13 @@ def _build_guard_chain(
         )
     else:
         _check_approval_sentinel_creation, _matchers_approval_sentinel_creation = _pruned_check, ()
+    if _wants("block-doctrine-guard-lowering"):
+        from coordinator_core.bash_guards.block_doctrine_guard_lowering import (
+            check as _check_doctrine_guard_lowering,
+            MATCHERS as _matchers_doctrine_guard_lowering,
+        )
+    else:
+        _check_doctrine_guard_lowering, _matchers_doctrine_guard_lowering = _pruned_check, ()
     if _wants("block-worktree-sentinel-creation"):
         from coordinator_core.bash_guards.block_worktree_sentinel_creation import (
             check as _check_worktree_sentinel_creation,
@@ -2664,6 +2681,13 @@ def _build_guard_chain(
         _matchers_background_publish = COMMAND_TOOL_NAMES
     else:
         _check_background_publish, _matchers_background_publish = _pruned_check, ()
+    if _wants("background-suite-mutex"):
+        from coordinator_core.bash_guards.guard_background_suite_mutex import (
+            check_background_suite_mutex as _check_background_suite_mutex,
+        )
+        _matchers_background_suite_mutex = COMMAND_TOOL_NAMES
+    else:
+        _check_background_suite_mutex, _matchers_background_suite_mutex = _pruned_check, ()
     from coordinator_core.bash_guards.guard_reap_stale_git_lock import (
         check_reap_stale_git_lock as _check_reap_stale_git_lock,
     )
@@ -2866,6 +2890,14 @@ def _build_guard_chain(
             GuardBand.CONFINEMENT_DENY,
             AdvisoryValue.NOT_COST_ARGUED,
             matchers=tuple(_matchers_approval_sentinel_creation),
+        ),
+        GuardEntry(
+            "block-doctrine-guard-lowering",
+            lambda: _check_doctrine_guard_lowering(payload),
+            True,
+            GuardBand.CONFINEMENT_DENY,
+            AdvisoryValue.NOT_COST_ARGUED,
+            matchers=tuple(_matchers_doctrine_guard_lowering),
         ),
         GuardEntry(
             "block-worktree-sentinel-creation",
@@ -3498,6 +3530,7 @@ def _build_guard_chain(
         # C1's audit rule: correct without a `_dialect` reference. No
         # detection change; only the chain-entry gate moves.
         GuardEntry("background-publish", lambda: _check_background_publish(payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_background_publish)),
+        GuardEntry("background-suite-mutex", lambda: _check_background_suite_mutex(payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.HOST_INDEPENDENT, matchers=tuple(_matchers_background_suite_mutex)),
         GuardEntry("reap-stale-git-lock", lambda: _check_reap_stale_git_lock(cmd, cwd, session_id), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=COMMAND_TOOL_NAMES),
         # Widened from ("Bash",) to COMMAND_TOOL_NAMES (C4, same plan/Bucket
         GuardEntry("git-no-optional-locks", lambda: _check_git_no_optional_locks(cmd, session_id, payload=payload), False, GuardBand.ADVISORY_REWRITE, AdvisoryValue.NOT_COST_ARGUED, matchers=COMMAND_TOOL_NAMES),

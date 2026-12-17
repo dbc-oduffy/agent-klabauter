@@ -15,6 +15,7 @@ from typing import Any, Sequence
 from coordinator_core.rulings.contract import (
     REGISTER_DIR,
     STATUS_ACCEPTED,
+    STATUS_SUPERSEDED,
     STATUSES,
     Refusal,
     Ruling,
@@ -680,6 +681,59 @@ def append(worktree_root: Path | str, ruling: Ruling) -> dict[str, Any]:
     except OSError as exc:
         return {"applied": [], "refused": [{"id": rid, "reason": f"write failed: {exc}"}]}
     return {"applied": [rid], "refused": []}
+
+
+def supersede(worktree_root: Path | str, rid: str, superseded_by: str, pm_turn: str) -> dict[str, Any]:
+    """Flip the register ruling `rid` to superseded by `superseded_by`, in place.
+
+    Returns {applied:[rid], refused:[], pm_turn} or {applied:[], refused:[{id, reason}], pm_turn};
+    never raises. Refuses an `rid` with no `state/pm-rulings/<rid>.yaml` file (decision-record, APM
+    and verbatim-feed rulings are never shadowed), an absent or non-accepted `superseded_by`,
+    `superseded_by == rid`, an already-superseded `rid`, and a blank `pm_turn`. A refusal leaves
+    every file untouched; every other field of the ruling is kept.
+    """
+    rid = rid if isinstance(rid, str) else ""
+
+    def _refuse(reason: str) -> dict[str, Any]:
+        return {"applied": [], "refused": [{"id": rid, "reason": reason}], "pm_turn": pm_turn}
+
+    if not isinstance(pm_turn, str) or not pm_turn.strip():
+        return _refuse("pm_turn is required")
+    if not isinstance(superseded_by, str) or not superseded_by.strip():
+        return _refuse("superseded_by is required")
+    if not _ID_RE.fullmatch(rid):
+        return _refuse("id must match [A-Za-z0-9][A-Za-z0-9._-]* (it names the file)")
+    if rid == superseded_by:
+        return _refuse("a ruling cannot supersede itself")
+    path = register_dir(worktree_root) / f"{rid}.yaml"
+    if not path.is_file():
+        return _refuse(f"no register file for id {rid!r}; only a state/pm-rulings/<id>.yaml ruling can be superseded")
+    by_id = {r.id: r for r in load(worktree_root)}
+    target = by_id.get(rid)
+    if target is None:
+        return _refuse(f"register file for {rid!r} is unreadable")
+    successor = by_id.get(superseded_by)
+    if successor is None:
+        return _refuse(f"superseded_by names absent id {superseded_by!r}")
+    if successor.status != STATUS_ACCEPTED:
+        return _refuse(f"superseded_by {superseded_by!r} is not an accepted ruling")
+    if target.status == STATUS_SUPERSEDED:
+        return _refuse(f"ruling {rid!r} is already superseded")
+    import dataclasses
+
+    import yaml
+
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    updated = dataclasses.replace(target, status=STATUS_SUPERSEDED, superseded_by=superseded_by)
+    body = yaml.safe_dump(
+        updated.to_dict(), sort_keys=False, allow_unicode=True, default_flow_style=False
+    )
+    try:
+        atomic_write_bytes(path, body.encode("utf-8"))
+    except OSError as exc:
+        return _refuse(f"write failed: {exc}")
+    return {"applied": [rid], "refused": [], "pm_turn": pm_turn}
 
 
 def _refusal_reason(worktree_root: Path | str, ruling: Ruling) -> str:

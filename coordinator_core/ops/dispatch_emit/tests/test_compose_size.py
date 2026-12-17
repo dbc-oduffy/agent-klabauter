@@ -16,8 +16,19 @@ def test_cap_refusal_names_total_cap_and_largest_component() -> None:
     msg = cap_refusal(600, 524288, component_sizes({"base": "x" * 5, "blitz": "x" * 9}))
     assert msg == (
         "composed ask script is over the Workflow runner's 524288-byte cap: 600 bytes; "
-        "largest inlined component blitz (9 bytes)"
+        "largest inlined component blitz (9 bytes); split: 1 parts, moving blitz out first"
     )
+
+
+def test_cap_refusal_names_a_split_by_part_count_and_component() -> None:
+    msg = cap_refusal(1100000, 524288, [("blitz", 900000), ("base", 5)])
+    assert "split: 3 parts, moving blitz out first" in msg
+
+
+def test_cap_refusal_for_a_writes_component_says_to_narrow_writes() -> None:
+    msg = cap_refusal(600000, 524288, [("carried writes list", 900000), ("base", 5)])
+    assert msg.endswith("split: narrow writes to the merge overlap")
+    assert "moving" not in msg
 
 
 def test_body_components_rank_carried_context_lines_apart_from_other_body_lines() -> None:

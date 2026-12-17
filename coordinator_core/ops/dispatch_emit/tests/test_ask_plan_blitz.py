@@ -3,6 +3,7 @@
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_plan_blitz as apb
+from coordinator_core.ops.dispatch_emit.script_text import strip_comment_lines
 from pathlib import Path
 
 STUB = """/* header { not meta } */
@@ -101,7 +102,7 @@ def test_strip_comment_lines_drops_only_whole_comment_lines() -> None:
         "/* block\n// inside block\n*/\n"
         "const r = /\\//.test(x);\n"
     )
-    out = apb.strip_comment_lines(js)
+    out = strip_comment_lines(js)
     assert out == (
         "const a = 1; // trailing stays\n"
         "const s = '// not a comment';\n"

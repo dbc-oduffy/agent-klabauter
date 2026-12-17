@@ -967,7 +967,7 @@ def test_rendered_peer_doctrine_binds_skills_root_and_leaves_no_token(tmp_path: 
     spec.loader.exec_module(ui)
     skills = tmp_path / "plugin" / "skills"
     block = ui.render_peer_doctrine(tmp_path, skills_root=skills)
-    assert f"`{skills}/<name>/SKILL.md`" in block
+    assert f"`{skills}/live-peers/SKILL.md`" in block
     assert "{SKILLS_ROOT}" not in block and "{SEND}" not in block and "{INVOKE}" not in block
 
 

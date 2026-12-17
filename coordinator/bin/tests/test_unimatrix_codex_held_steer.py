@@ -137,7 +137,9 @@ def test_no_steer_adapter_falls_back_to_hold(tmp_path, monkeypatch):
         first = asyncio.create_task(_send(r, "one"))
         await _spin()
         resp = await _send(r, "two")
-        assert resp["held"] is True and "deliver_by" in resp and fake.steers == []
+        assert resp["held"] is True and fake.steers == []
+        assert resp["steer_skipped"] == "no-adapter" and "deliver_by" not in resp  # no steer to retry: no bound promised
+        assert resp["deliver_when"] == f"at the start of {NAME}'s next turn"
         await fake.run_turn()
         await _spin()
         await fake.run_turn()
@@ -319,7 +321,8 @@ def test_send_cli_prints_the_delivery_time_on_a_held_reply(monkeypatch, capsys):
     send = _load("unimatrix-send.py", "unimatrix_send_held_steer")
     by = time.mktime(time.strptime("2026-12-03 21:30:15", "%Y-%m-%d %H:%M:%S"))
     line = send.held_line("codex-a", {"pending": 2, "oldest_age_s": 5, "deliver_by": by})
-    assert line == "held for codex-a: 2 pending, oldest 5s, not yet read; hold ages out at 21:30:15"
+    assert line == ("held for codex-a: 2 pending, oldest 5s, not yet read; hold ages out at 21:30:15"
+                    "; stays tracked to the 900s inflight bound, a late echo reads delivered")
     assert send.held_line("codex-a", {"pending": 1, "oldest_age_s": 0}) == "held for codex-a: 1 pending, oldest 0s"
     aged = send.held_line("codex-a", {"pending": 1, "oldest_age_s": 0, "outcomes": {"a": "inflight-aged-undelivered"}})
     assert aged.endswith("; 1 earlier waiting for codex-a's next turn, not lost (inflight-aged-undelivered)")
@@ -358,12 +361,11 @@ def test_a_late_echo_after_age_out_reconciles_to_delivered_late_and_the_held_lin
         await fake.run_turn()
         await first
         pend = r.codex_pending(NAME)
-        assert pend["outcomes"] == {aged_id: pr.LATE_OUTCOME}
+        assert pend["outcomes"] == {aged_id: pr.DELIVERED_LATE_OUTCOME}
         assert pend["failed"] == [] and aged_id not in box["failed"]
         assert pend["late_latency_s"][aged_id] >= 0.3
         line = send.held_line(NAME, pend)
-        assert "not handed off" not in line
-        assert f"{aged_id} queued late, not seen ({pend['late_latency_s'][aged_id]}s)" in line
+        assert "not handed off" not in line and aged_id not in line and "not seen" not in line
         assert box["inflight"] is newer and not newer["echoed"]
         assert f" INJECTED {NAME} {aged_id} " in _log(tmp_path) and "echo=" in _log(tmp_path)
         await _drain(r)
@@ -394,7 +396,7 @@ def test_a_duplicate_echo_does_not_double_reconcile_or_touch_the_newer_inflight_
         r._on_echo(NAME, stale)
         r._on_echo(NAME, stale)
         pend = r.codex_pending(NAME)
-        assert pend["outcomes"][aged_id] == pr.LATE_OUTCOME and pend["outcomes"]["other"] == pr.AGED_OUTCOME
+        assert pend["outcomes"][aged_id] == pr.DELIVERED_LATE_OUTCOME and pend["outcomes"]["other"] == pr.AGED_OUTCOME
         assert pend["failed"] == ["other"]
         assert pend["late_latency_s"][aged_id] == latency
         assert box["inflight"] is newer and not newer["echoed"]
@@ -469,7 +471,7 @@ def test_one_adapter_reply_after_a_duplicate_echo_injects_once_and_harvests_both
     async def go():
         r = _router(Fake(steer_result=None), tmp_path, monkeypatch)
         now = time.time()
-        newer = {"msgs": [{"id": "n", "received": now}], "echoed": False, "received": now}
+        newer = {"msgs": [{"id": "n", "received": now, "sender": "g-em"}], "echoed": False, "received": now}
         box = {"inflight": newer, "held": [], "failed": ["a", "b", "x"],
                "outcomes": {i: pr.AGED_OUTCOME for i in ("a", "b", "x")},
                "p": {}}
@@ -480,7 +482,7 @@ def test_one_adapter_reply_after_a_duplicate_echo_injects_once_and_harvests_both
         async def wait(peer, ids, event, detail=None):
             events.append((event, list(ids), detail))
         r._journal_codex_wait = wait
-        item = {"msgs": [{"id": "a", "received": now - 15.0}, {"id": "b", "received": now - 10.0}],
+        item = {"msgs": [{"id": "a", "received": now - 15.0, "sender": "g-em"}, {"id": "b", "received": now - 10.0, "sender": "g-em"}],
                 "text": "t", "echoed": False, "received": now - 15.0}
 
         async def adapter(p, text):
@@ -516,7 +518,7 @@ def test_an_adapter_reply_with_no_echo_harvests_without_a_late_row_or_latency(tm
         async def wait(peer, ids, event, detail=None):
             events.append((event, list(ids), detail))
         r._journal_codex_wait = wait
-        item = {"msgs": [{"id": "a", "received": now - 15.0}, {"id": "b", "received": now - 10.0}],
+        item = {"msgs": [{"id": "a", "received": now - 15.0, "sender": "g-em"}, {"id": "b", "received": now - 10.0, "sender": "g-em"}],
                 "text": "t", "echoed": False, "received": now - 15.0}
 
         async def adapter(p, text):
@@ -599,3 +601,29 @@ def test_a_hook_delivered_outcome_is_neither_waiting_nor_lost_in_the_sender_noti
     assert send._earlier_route_line({"outcomes": {"a": "delivered-hook"}}) == ""
     assert "earlier not handed off" in send.held_line("codex-a", {"pending": 0, "oldest_age_s": 0, "outcomes": {"a": "failed"}})
     assert send._earlier_route_line({"outcomes": {"a": "failed"}}) != ""
+
+
+def test_status_reads_a_codex_held_id_as_held_then_a_drained_id_as_delivered_hook(tmp_path, monkeypatch, capsys):
+    import json
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(home))
+    send = _load("unimatrix-send.py", "unimatrix_send_held_steer_status")
+    ms = send._core_module("message_status")
+    path = ms.codex_outcomes_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    held_id, drained_id = "68a7c802", "03f42cab"
+    rows = [
+        {"event": "held", "msg_id": held_id, "peer": NAME, "outcome": "held"},
+        {"event": "held", "msg_id": drained_id, "peer": NAME, "outcome": "held"},
+        {"event": "delivered-hook", "msg_id": drained_id, "peer": NAME, "outcome": "delivered-hook"},
+    ]
+    path.write_text("".join(json.dumps(x) + "\n" for x in rows), encoding="utf-8")
+    assert send._print_status(held_id) == 0
+    held_out = capsys.readouterr().out
+    assert "unknown" not in held_out and "held at the router" in held_out
+    assert send._print_status(drained_id) == 0
+    drained_out = capsys.readouterr().out
+    assert "unknown" not in drained_out and "drained by" in drained_out and "PostToolUse hook" in drained_out
+    assert send._print_status("ffffffff") == 0
+    assert "unknown" in capsys.readouterr().out

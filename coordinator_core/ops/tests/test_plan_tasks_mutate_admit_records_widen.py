@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 from pathlib import Path
 
@@ -47,12 +48,18 @@ def _repo(tmp_path: Path) -> tuple[Path, Path, Path]:
     plan.write_text(_PLAN, encoding="utf-8")
     rec = repo / "state" / "warp" / _RUN
     rec.mkdir(parents=True)
+    (rec / "run.json").write_text(json.dumps({"sizing_rel": "state/sizings/s.yaml"}), encoding="utf-8")
+    (repo / "state" / "sizings").mkdir(parents=True)
+    (repo / "state" / "sizings" / "s.yaml").write_text("intent: widen the batch\n", encoding="utf-8")
+    for rel in ("x/late.py", "y/other.py"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("", encoding="utf-8")
     return repo, plan, rec
 
 
 def _task(task_id: str = "scope-1", **extra) -> dict:
     return {
-        "id": task_id, "title": "Admit", "change_kind": "script-edit",
+        "id": task_id, "title": "Admit", "change_kind": "script-edit", "body": "Fix the gaps.",
         "surface": "x/late.py", "queue_scope": "project", "deferred": False, **extra,
     }
 

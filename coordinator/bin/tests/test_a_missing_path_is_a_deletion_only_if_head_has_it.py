@@ -241,3 +241,20 @@ def test_ls_tree_still_reports_the_files_a_real_deletion_names(tmp_path):
 
     assert present == ["pkg/kept.py"]
     assert deleted == ["pkg/gone.py"]
+
+
+def test_a_deleted_bracket_route_is_a_deletion_raw_or_literal(tmp_path):
+    root = _repo(tmp_path)
+    route = root / "app" / "[filename]"
+    route.mkdir(parents=True)
+    (route / "route.ts").write_text("x\n", encoding="utf-8")
+    (root / "app" / "f").mkdir()
+    (root / "app" / "f" / "route.ts").write_text("y\n", encoding="utf-8")
+    _git(root, "add", "--", ":(literal)app/[filename]/route.ts", "app/f/route.ts")
+    _git(root, "commit", "-q", "-m", "routes")
+    (route / "route.ts").unlink()
+
+    for spelling in ("app/[filename]/route.ts", ":(literal)app/[filename]/route.ts"):
+        present, deleted = safe_commit._split_paths_for_commit_v2(str(root), [spelling])
+        assert present == []
+        assert deleted == ["app/[filename]/route.ts"]

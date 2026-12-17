@@ -113,6 +113,7 @@ def test_a_host_gone_witness_is_never_answered_from_the_cache(monkeypatch) -> No
 def test_the_baton_index_is_scanned_once_per_tick(repo, monkeypatch) -> None:
     from coordinator_core import baton_index
 
+    monkeypatch.setattr(unlanded_ask, "TICK_CPU_BUDGET_S", 60.0)
     now = time.time()
     _asks(repo, now, halted=True)
     loads: list = []
@@ -126,6 +127,7 @@ def test_the_baton_index_is_scanned_once_per_tick(repo, monkeypatch) -> None:
 
 
 def test_a_run_holding_a_no_refire_notice_is_not_evaluated_again(repo, monkeypatch) -> None:
+    monkeypatch.setattr(unlanded_ask, "TICK_CPU_BUDGET_S", 60.0)
     now = time.time()
     _asks(repo, now, halted=True)
     unlanded_ask.tick(repo, now)
@@ -148,6 +150,7 @@ def test_the_tick_stops_at_its_process_time_budget_and_resumes_next_tick(repo, m
         return clock["t"]
 
     monkeypatch.setattr(unlanded_ask, "_cpu_clock", cpu)
+    monkeypatch.setattr(unlanded_ask, "TICK_CPU_BUDGET_S", 2.0)
     monkeypatch.setattr(liveness, "session_live", lambda *a, **k: False)
     seen: list = []
     real = unlanded_ask._fresh_stop
@@ -162,3 +165,32 @@ def test_the_tick_stops_at_its_process_time_budget_and_resumes_next_tick(repo, m
     assert second and second[0] not in first
     assert set(first).isdisjoint(second)
     assert set(first) | set(second) <= set(ids)
+
+
+def test_the_tick_cpu_budget_leaves_the_warm_engine_gil_to_ops() -> None:
+    assert unlanded_ask.TICK_CPU_BUDGET_S <= 0.25
+
+
+def test_the_wake_pass_stops_at_its_process_time_budget_and_sends_the_rest_next_tick(repo, monkeypatch) -> None:
+    from coordinator_core.agent_pipe import bridge
+
+    now = time.time()
+    _asks(repo, now, halted=True)
+    clock = {"t": 0.0}
+    routed: list = []
+
+    def route(msg):
+        clock["t"] += 1.0
+        routed.append(msg)
+        return SimpleNamespace(status="delivered")
+
+    monkeypatch.setattr(bridge, "route", route)
+    monkeypatch.setattr(unlanded_ask, "_cpu_clock", lambda: clock["t"])
+    monkeypatch.setattr(unlanded_ask, "TICK_CPU_BUDGET_S", 2.0)
+
+    unlanded_ask.tick(repo, now)
+    first = len(routed)
+    assert 0 < first <= 2 < unlanded_ask.WAKES_PER_TICK
+
+    unlanded_ask.tick(repo, now + unlanded_ask.TICK_INTERVAL_S + 1)
+    assert len(routed) > first

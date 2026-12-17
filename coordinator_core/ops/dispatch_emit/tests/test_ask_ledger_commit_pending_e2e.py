@@ -348,9 +348,9 @@ def test_a_withheld_only_ledger_reaches_docs_and_commit_and_hands_withheld_by_on
 def test_the_ledger_check_names_the_gated_ids_and_the_schema_carries_withheld_by():
     item = ask_compose._LEDGER_CHECK_SCHEMA["properties"]["items"]["items"]
     assert "withheld_by" in item["properties"]
-    script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=True)
+    script = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=True, xs_minimal=False)
     assert "withheld_by set to that chunk id" in script and "_manifest?.gated" in script
-    judged = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=True, **_JUDGE_KW)
+    judged = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", in_run_commit=True, xs_minimal=False, **_JUDGE_KW)
     assert "withheld_by set to that chunk id" in judged and "_manifest?.gated" in judged
 
 

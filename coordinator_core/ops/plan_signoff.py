@@ -64,6 +64,7 @@ from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.plan_tasks_mutate import (
     _parse_rows_or_abort,
     _patch_body,
+    _splice_body,
     _validate_all,
 )
 from coordinator_core.ops.signoff_provenance import (
@@ -168,9 +169,7 @@ def _sign_rows(old_text: str, ids: list, source: str, words: str, ref: Optional[
         row["pm_approved"] = True
         row["signoff"] = record
     _validate_all(rows, governed=governed, touched_ids=set(ids), plan_created=plan_created)
-    start, end = located.span
-    body = _patch_body(located.body, original, rows)
-    return old_text[:start] + body + old_text[end:]
+    return _splice_body(old_text, located.span, _patch_body(located.body, original, rows))
 
 
 def _prospective_rows(rows: list, grouping: str, cut_set: dict) -> list:

@@ -105,6 +105,7 @@ Negative-spec:
 from __future__ import annotations
 
 import argparse
+import collections.abc
 import contextlib
 import importlib.util
 import io
@@ -407,6 +408,22 @@ def _unmapped_changed_sources(repo_root: str | None) -> list[str]:
     ]
 
 
+@contextlib.contextmanager
+def _exported_tier(tier: str) -> "collections.abc.Iterator[None]":
+    """Export ``SUITE_TIER_ENV`` so the pytest plugin stamps the run dir this runner mints with ``tier``; restores the prior value on exit."""
+    from coordinator_core.ops.fleet.pytest_basetemp_sweep import SUITE_TIER_ENV
+
+    prior = os.environ.get(SUITE_TIER_ENV)
+    os.environ[SUITE_TIER_ENV] = tier
+    try:
+        yield
+    finally:
+        if prior is None:
+            os.environ.pop(SUITE_TIER_ENV, None)
+        else:
+            os.environ[SUITE_TIER_ENV] = prior
+
+
 def run_fast(repo_root: str | None) -> tuple[str, int]:
     """Resolve + (when resolved) execute the fast-test command.
 
@@ -480,7 +497,8 @@ def run_fast(repo_root: str | None) -> tuple[str, int]:
         if not acquired:
             print(suite_mutex.timeout_refusal(MUTEX_WAIT_SECS), file=sys.stderr)
             return "mutex-refused", suite_mutex.EX_TEMPFAIL
-        cmd_exit = _run_resolved_command(scoped_cmd)
+        with _exported_tier("fast"):
+            cmd_exit = _run_resolved_command(scoped_cmd)
 
     if cmd_exit == PYTEST_NO_TESTS_COLLECTED:
         diff_diag(

@@ -894,7 +894,7 @@ def manifest_arm(manifest: Path) -> dict:
 
 OBJECTIVE_ARMS = ("xs", "s", "m_plus")
 ALL_SHAPE_NAMES = (
-    "bare", "raw_blitz", "split_production", "research_belt", "plan_blitz_ready_restage",
+    "bare", "raw_blitz", "split_production", "research_belt", "plan_blitz_ready_restage", "in_run_commit_unstaged",
     *(f"objective_{a}" for a in OBJECTIVE_ARMS), *(f"objective_{a}_hoisted" for a in OBJECTIVE_ARMS),
 )
 
@@ -940,8 +940,21 @@ def all_shape_bytes(plugin_root: Optional[str] = None) -> dict:
         p.setattr(prompt_fragments, "HOIST_ENABLED", hoisted)
         return compose_cell(p, arm, objective=_OBJ, staged_out={})
 
+    def _in_run_commit_unstaged(p: _Patches, cap: int) -> str:
+        from coordinator_core.ops.dispatch_emit import emit
+        from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
+
+        _mask_box_terms(p)
+        p.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", cap)
+        return ask_compose.compose_ask_script(
+            repo_root="REPO", prompt=_SPLIT_ASK, sizing_rel=None, run_id="run-split-1", session_id=None,
+            wrap_stage=lambda text: (_SPLIT_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
+            in_run_commit=True, **REVIEW_KW,
+        )
+
     builders = {
         "bare": lambda p, cap: _bare(),
+        "in_run_commit_unstaged": _in_run_commit_unstaged,
         "raw_blitz": lambda p, cap: _bare(_padded_plan_blitz_text()),
         "split_production": lambda p, cap: compose_in_run_commit_split("production", plugin_root, p, cap=cap),
         "research_belt": lambda p, cap: _research_belt(p),

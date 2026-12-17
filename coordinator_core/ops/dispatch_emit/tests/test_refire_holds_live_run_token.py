@@ -229,3 +229,36 @@ def test_a_stage_over_another_halt_reason_is_not_refused(tmp_path: Path) -> None
 
     rd = _halt_marker(tmp_path, "staged_stall")
     write_run_stage_at(rd, "staged")
+
+
+_RUN = "warp-2026-12-10-demo-20261210T120000-abc123"
+_OTHER = "warp-2026-12-10-demo-20261210T120000-fed987"
+
+
+def _scratch(run_id: str) -> str:
+    return f"scratch/warp/{run_id}.workflow.mjs"
+
+
+def _resume(run_id: str) -> str:
+    return f"state/warp/{run_id}/resume-script.workflow.mjs"
+
+
+def test_redeem_admits_the_resume_script_spelling_of_a_scratch_script_record(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    token = run_token.mint(tmp_path, _RUN, _scratch(_RUN))
+    assert run_token.redeem(tmp_path, _RUN, token, _resume(_RUN))
+
+
+def test_redeem_admits_the_scratch_spelling_of_a_resume_script_record(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    token = run_token.mint(tmp_path, _RUN, _resume(_RUN))
+    assert run_token.redeem(tmp_path, _RUN, token, _scratch(_RUN))
+
+
+def test_redeem_refuses_another_runs_script_or_a_third_path(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    token = run_token.mint(tmp_path, _RUN, _scratch(_RUN))
+    assert not run_token.redeem(tmp_path, _RUN, token, _resume(_OTHER))
+    assert not run_token.redeem(tmp_path, _RUN, token, _scratch(_OTHER))
+    assert not run_token.redeem(tmp_path, _RUN, token, "scratch/warp/other.workflow.mjs")
+    assert not run_token.redeem(tmp_path, _RUN, "0" * 32, _resume(_RUN))

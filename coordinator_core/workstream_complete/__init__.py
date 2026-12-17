@@ -271,6 +271,7 @@ from typing import Any, Mapping, NamedTuple, Optional, Sequence
 
 from coordinator_core.bin_lib_binding import exec_module_bin_bound
 from coordinator_core.frontmatter.body_blocks import LocateStatus
+from coordinator_core import wire_paths
 from coordinator_core.wire_paths import plans_dir as _plans_dir
 from coordinator_core.ops.plan_tasks_render import load_rows
 from coordinator_core.ceremony_common.json_payload_flag import (
@@ -1639,6 +1640,8 @@ def _consumed_handoff_ship_paths(
         if not live.is_absolute():
             live = repo_root / live
         if resolved != live:
+            continue
+        if _close_residue.baton_deployment_state(repo_root, str(resolved)) == _close_residue.GATED_BATON_STATE:
             continue
         paths.append(resolved.relative_to(repo_root).as_posix())
     return paths
@@ -5130,6 +5133,33 @@ def _sanitize_commit_count_scope(raw: str) -> str:
     return _COMMIT_COUNT_SCOPE_UNSAFE_RE.sub("", raw)[:_COMMIT_COUNT_SCOPE_MAX_LEN]
 
 
+def _scope_gate_to_plan_runs(
+    root: Path, gate: SessionShapeGate, decisions: Mapping[str, Any]
+) -> tuple[SessionShapeGate, list[dict[str, str]]]:
+    """With `decisions["governing_plan_path"]` set (`--plan`), keeps only the consumed
+    handoffs tied to that plan and returns the rest as the out-of-scope listing; the
+    three consumed-handoff directives then read the scoped gate. A gate left with no
+    in-scope handoff reads single-session (`--consumed-handoff` is required for
+    predecessor-consumed). No plan path, or nothing consumed: the gate is unchanged."""
+    plan_pointer = decisions.get("governing_plan_path")
+    if not plan_pointer or not gate.consumed_handoff_paths:
+        return gate, []
+    plan_file = wire_paths.resolve_plan_pointer(root, str(plan_pointer))
+    if plan_file is None:
+        return gate, []
+    in_scope, out_of_scope = directives_memo_lifecycle.scope_consumed_handoffs_to_plan(
+        root, gate.consumed_handoff_paths, plan_file, _resolve_handoff_path_str
+    )
+    if not out_of_scope:
+        return gate, []
+    scoped = gate._replace(
+        consumed_handoff_paths=tuple(in_scope),
+        consumed_handoff=in_scope[0] if in_scope else "",
+        disposition=gate.disposition if in_scope else SINGLE_SESSION,
+    )
+    return scoped, out_of_scope
+
+
 def brief(
     decisions: Optional[dict[str, Any]] = None,
     repo_root: Optional[Path] = None,
@@ -5180,6 +5210,7 @@ def brief(
     repo_identity_gate = compute_repo_identity_gate(root, gate.sid)
     if repo_root_was_cwd_derived and repo_identity_gate["verdict"] == "MISMATCH":
         raise TransportFailure(repo_identity_gate["message"])
+    gate, out_of_scope_consumed_handoffs = _scope_gate_to_plan_runs(root, gate, decisions)
     handoff_governing_plan_field = _governing_plan_field_from_consumed_handoff(root, gate)
     handoff_deliverable_id = _deliverable_id_from_consumed_handoff(root, gate)
     # `session_id` feeds precedence leg 2.5, the session's own commit-trailer
@@ -5770,6 +5801,8 @@ def brief(
     # shape for "no structured detection" stays `{}`, so consumers never have
     # to distinguish null from empty.
     session_shape_fact = {**gate._asdict(), "detection": dict(gate.detection or {})}
+    if out_of_scope_consumed_handoffs:
+        session_shape_fact["out_of_scope_consumed_handoffs"] = out_of_scope_consumed_handoffs
     # AC3: a supplied `jp-session-shape` decision recomputes into the
     # emitted `disposition` field on this same re-`brief` — see
     # `_session_shape_disposition_from_decisions` for why (a resolved

@@ -22,7 +22,7 @@ def _context_of(result: dict) -> str:
 def sync_legs_neutral(monkeypatch: pytest.MonkeyPatch) -> None:
     for _key, _srcs, fn_name in sync_mod._LEGS:
         monkeypatch.setattr(sync_mod, fn_name, lambda payload: "neutral leg text")
-    for trailing in ("_leg_owed_legs", "_leg_paused_runs", "_leg_pm_rulings"):
+    for trailing in ("_leg_owed_legs", "_leg_paused_runs"):
         monkeypatch.setattr(sync_mod, trailing, lambda payload: None)
 
 

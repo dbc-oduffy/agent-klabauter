@@ -83,9 +83,75 @@ def test_run_agent_records_receipt_and_briefs_prompt(tmp_path, monkeypatch):
                            parent_session_id="sid", run_id=RUN)
     except workflow.AgentFailed:
         pass
-    assert f"run.engine_identity '{{\"run_id\":\"{RUN}\"}}'" in seen["prompt"]
+    assert f"run.engine_identity '{{\"run_id\":\"{RUN}\",\"stage_id\":\"execute\"}}'" in seen["prompt"]
     got = ei.read_latest(tmp_path, RUN)
     assert got["count"] == 1 and got["receipt"]["stage_id"] == "execute" and got["receipt"]["worker_pid"] == 99
+
+
+def test_stage_id_read_returns_own_receipt_even_when_a_sibling_wrote_later(tmp_path, monkeypatch):
+    monkeypatch.setattr(ei, "process_identity", lambda: _identity("h", "s"))
+    ei.append_receipt(tmp_path, RUN, "scout-1", 1)
+    ei.append_receipt(tmp_path, RUN, "scout-2", 2)
+    own = ei.read_latest(tmp_path, RUN, "scout-1")
+    assert own["receipt"]["stage_id"] == "scout-1" and own["receipt"]["worker_pid"] == 1
+    assert own["count"] == 2 and own["consistent"] is True
+    assert ei.read_latest(tmp_path, RUN)["receipt"]["stage_id"] == "scout-2"
+    assert ei.read_latest(tmp_path, RUN, "absent")["receipt"] is None
+    from coordinator_core.ipc import _REGISTRY
+
+    assert _REGISTRY[ei.OP]({"run_id": RUN, "stage_id": "scout-1"}, tmp_path)["receipt"]["stage_id"] == "scout-1"
+    assert _REGISTRY[ei.OP]({"run_id": RUN}, tmp_path)["receipt"]["stage_id"] == "scout-2"
+
+
+def test_scout_prompt_names_existing_gate_chunks_and_output(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from coordinator_core.ops.dispatch_emit import scout_gate
+
+    plugin = tmp_path / "plugin"
+    gate = plugin.joinpath(*scout_gate.GATE_REL)
+    gate.parent.mkdir(parents=True)
+    gate.write_text("# gate\n", encoding="utf-8")
+    monkeypatch.setattr("coordinator_core.subagent_sandbox.plugin_root.resolve_plugin_root", lambda: str(plugin))
+    line = scout_gate.gate_line("coordinator:repo-scout", "inventory scratch/A-inventory.md", tmp_path / "art")
+    named = line.split('python "', 1)[1].split('"', 1)[0]
+    assert Path(named).is_file() and "scratch/A-inventory.md" in line and "last.txt" in line
+    assert scout_gate.gate_line("coordinator:executor", "x", tmp_path) == ""
+
+
+def test_scout_gate_unresolved_root_or_absent_script_is_a_refusal_line(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import scout_gate
+
+    monkeypatch.setattr("coordinator_core.subagent_sandbox.plugin_root.resolve_plugin_root", lambda: None)
+    assert scout_gate.REFUSAL in scout_gate.gate_line("coordinator:prior-art-checker", "p", tmp_path)
+    monkeypatch.setattr("coordinator_core.subagent_sandbox.plugin_root.resolve_plugin_root", lambda: str(tmp_path))
+    refused = scout_gate.gate_line("coordinator:prior-art-checker", "p", tmp_path)
+    assert scout_gate.REFUSAL in refused and str(tmp_path) in refused
+
+
+def test_zero_research_scout_reply_is_red_and_real_reply_is_not():
+    from coordinator_core.ops.dispatch_emit import scout_gate
+
+    assert scout_gate.zero_research_reason("coordinator:repo-scout", "Scout BLOCKED: gate is missing")
+    assert scout_gate.zero_research_reason("coordinator:repo-scout", "Inventory written to x.md") is None
+    assert scout_gate.zero_research_reason("coordinator:executor", "BLOCKED: x") is None
+
+
+def test_run_agent_scout_prompt_carries_the_research_rules_line(tmp_path, monkeypatch):
+    from coordinator_core.codex_runner import workflow
+
+    monkeypatch.setattr(workflow, "_persona", lambda _t: "")
+    monkeypatch.setattr(workflow, "_run_admitted", lambda *a, **k: (_ for _ in ()).throw(OSError("stubbed spawn")))
+    monkeypatch.setattr(workflow, "resolve_codex", lambda **_kw: ["codex"])
+    monkeypatch.setattr(workflow, "preflight_auth", lambda **_kw: None)
+    monkeypatch.setattr(workflow, "shape_codex_child", lambda *a, **k: None)
+    try:
+        workflow.run_agent("scout it", {"label": "prior-art", "agentType": "coordinator:repo-scout"},
+                           repo_root=tmp_path, artifact_dir=tmp_path / "art", parent_session_id="sid")
+    except workflow.AgentFailed:
+        pass
+    prompt = (tmp_path / "art" / "prompt.txt").read_text(encoding="utf-8")
+    assert "Research Rules:" in prompt
 
 
 def test_ask_stage_with_no_worker_spawn_writes_one_receipt_run_engine_identity_reads(tmp_path, monkeypatch):

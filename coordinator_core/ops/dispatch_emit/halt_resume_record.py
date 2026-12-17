@@ -268,11 +268,56 @@ def read_hint(root: Union[str, Path], sizing_rel: str) -> Optional[str]:
     return text if text and all(c.isalnum() or c in "-_" for c in text) else None
 
 
-def _sha256_file(path: Path) -> Optional[str]:
+_ABSENT = "absent"
+_FILE_SHA_MEMO: dict = {}
+_WORKFLOW_SHA_MEMO: dict = {}
+_PROVIDER_ROOT_MEMO: dict = {}
+_memo_lock = threading.Lock()
+
+
+def _stat_sig(path: Path) -> Union[tuple, str, None]:
+    """`(st_mtime_ns, st_size)` of `path`, `_ABSENT` for a file that does not exist, None when the stat
+    fails any other way: None means "cannot prove unchanged", so a caller recomputes and never memoises."""
     try:
-        return hashlib.sha256(path.read_bytes()).hexdigest()
+        st = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return _ABSENT
     except OSError:
         return None
+    return (st.st_mtime_ns, st.st_size)
+
+
+_RACY_WINDOW_NS = 2_000_000_000
+
+
+def _settled(sig: Union[tuple, str, None]) -> bool:
+    """True when `sig` may key a memo entry: a file modified within `_RACY_WINDOW_NS` can be rewritten to the
+    same size inside one timestamp tick, so its signature cannot prove the bytes unchanged (git's racy-clean rule)."""
+    if not isinstance(sig, tuple):
+        return sig is _ABSENT
+    return time.time_ns() - sig[0] > _RACY_WINDOW_NS
+
+
+def _sha256_file(path: Path) -> Optional[str]:
+    """sha256 of the file's bytes (None when unreadable), memoised in-process on the file's `(mtime_ns, size)`:
+    the stat is taken before the read, so a write landing mid-read leaves a signature the next call refuses."""
+    sig = _stat_sig(path)
+    if sig is _ABSENT:
+        return None
+    key = str(path)
+    if sig is not None:
+        with _memo_lock:
+            hit = _FILE_SHA_MEMO.get(key)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+    try:
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError:
+        return None
+    if isinstance(sig, tuple) and _settled(sig):
+        with _memo_lock:
+            _FILE_SHA_MEMO[key] = (sig, digest)
+    return digest
 
 
 def fingerprint_of(root: Union[str, Path], plan_rel: Optional[str], sizing_rel: Optional[str], halt_head: Optional[str]) -> dict:
@@ -333,17 +378,40 @@ def workflow_text_sha256() -> str:
     contributes a fixed per-source sentinel, never the empty string, so it reads unequal to a resolved one.
     Spawns nothing."""
     from coordinator_core.ops.dispatch_emit.ask_plan_blitz import AskPlanBlitzRefused, load_plan_blitz_text
-    from coordinator_core.ops.dispatch_emit.ask_roadmap import load_roadmap_blitz_text
+    from coordinator_core.ops.dispatch_emit.ask_roadmap import ROADMAP_BLITZ_SOURCE, load_roadmap_blitz_text
 
+    loaders = (("plan-blitz", load_plan_blitz_text), ("roadmap-blitz", load_roadmap_blitz_text))
+    key = None
+    sigs: tuple = ()
+    if all(getattr(load, "__module__", "").startswith("coordinator_core.ops.dispatch_emit.ask_") for _, load in loaders):
+        try:
+            from coordinator_core.warm.caller_context import resolve_caller_context
+
+            plugin_root = resolve_caller_context().plugin_root
+        except Exception:
+            plugin_root = None
+        if plugin_root:
+            sources = (Path(plugin_root) / "workflows" / "plan-blitz.mjs", Path(plugin_root).joinpath(*ROADMAP_BLITZ_SOURCE))
+            sigs = tuple(_stat_sig(p) for p in sources)
+            if all(s is not None for s in sigs):
+                key = tuple(str(p) for p in sources)
+                with _memo_lock:
+                    hit = _WORKFLOW_SHA_MEMO.get(key)
+                if hit is not None and hit[0] == sigs:
+                    return hit[1]
     parts = []
-    for name, load in (("plan-blitz", load_plan_blitz_text), ("roadmap-blitz", load_roadmap_blitz_text)):
+    for name, load in loaders:
         try:
             text = load()
             digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         except (AskPlanBlitzRefused, OSError, UnicodeDecodeError):
             digest = f"unresolved:{name}"
         parts.append(f"{name}={digest}")
-    return hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+    result = hashlib.sha256("\n".join(parts).encode("utf-8")).hexdigest()
+    if key is not None and all(_settled(s) for s in sigs):
+        with _memo_lock:
+            _WORKFLOW_SHA_MEMO[key] = (sigs, result)
+    return result
 
 
 def selected_agent_rel(selects: object) -> Optional[str]:
@@ -367,30 +435,69 @@ def provider_prompt_sha256(roots: Optional[list] = None) -> str:
     except Exception:
         root_list = []
         parts.append("discovery-failed")
+    memoise = getattr(_plugin_name, "__module__", "") == "coordinator_core.ops.dispatch_emit.plugin_review_overlay"
     for plugin_root in root_list:
         plugin_root = Path(plugin_root)
-        plugin = _plugin_name(plugin_root)
-        for slot in sorted(DECLARATION_FILE):
-            decl = plugin_root / DECLARATION_FILE[slot]
-            if not decl.is_file():
+        key = str(plugin_root)
+        if memoise:
+            with _memo_lock:
+                hit = _PROVIDER_ROOT_MEMO.get(key)
+            if hit is not None and all(_stat_sig(Path(p)) == sig for p, sig in hit[0]):
+                parts.extend(hit[1])
                 continue
-            try:
-                raw = decl.read_bytes()
-                decl_digest = hashlib.sha256(raw).hexdigest()
-            except OSError:
-                parts.append(f"{plugin}|{slot}|unresolved:{plugin}")
-                continue
-            agent_digest = f"unresolved:{plugin}"
-            try:
-                selects = json.loads(raw.decode("utf-8")).get("selects")
-                agent_rel = selected_agent_rel(selects)
-                if agent_rel:
-                    agent_file = plugin_root / agent_rel
-                    agent_digest = hashlib.sha256(agent_file.read_bytes()).hexdigest()
-            except (OSError, ValueError, AttributeError, UnicodeDecodeError):
-                pass
-            parts.append(f"{plugin}|{slot}|{decl_digest}|{agent_digest}")
+        root_parts, watched = _plugin_root_parts(plugin_root, DECLARATION_FILE, _plugin_name)
+        parts.extend(root_parts)
+        if memoise and watched is not None:
+            with _memo_lock:
+                _PROVIDER_ROOT_MEMO[key] = (watched, root_parts)
     return hashlib.sha256("\n".join(sorted(parts)).encode("utf-8")).hexdigest()
+
+
+def _plugin_root_parts(plugin_root: Path, declaration_file: dict, plugin_name) -> tuple:
+    """`(parts, watched)` for one plugin root: the hash parts `provider_prompt_sha256` joins, and the
+    `((path, sig), ...)` of every file whose bytes (or absence) decided them, taken before each read.
+    `watched` is None when any stat or read failed, so the caller does not memoise that answer."""
+    watched: Optional[list] = []
+
+    def watch(path: Path) -> None:
+        nonlocal watched
+        sig = _stat_sig(path)
+        if not _settled(sig):
+            watched = None
+        elif watched is not None:
+            watched.append((str(path), sig))
+
+    parts = []
+    watch(plugin_root / ".claude-plugin" / "plugin.json")
+    plugin = plugin_name(plugin_root)
+    for slot in sorted(declaration_file):
+        decl = plugin_root / declaration_file[slot]
+        watch(decl)
+        if not decl.is_file():
+            continue
+        try:
+            raw = decl.read_bytes()
+            decl_digest = hashlib.sha256(raw).hexdigest()
+        except OSError:
+            watched = None
+            parts.append(f"{plugin}|{slot}|unresolved:{plugin}")
+            continue
+        agent_digest = f"unresolved:{plugin}"
+        try:
+            selects = json.loads(raw.decode("utf-8")).get("selects")
+            agent_rel = selected_agent_rel(selects)
+            if agent_rel:
+                agent_file = plugin_root / agent_rel
+                watch(agent_file)
+                agent_digest = hashlib.sha256(agent_file.read_bytes()).hexdigest()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            watched = None
+        except (ValueError, AttributeError, UnicodeDecodeError):
+            pass
+        parts.append(f"{plugin}|{slot}|{decl_digest}|{agent_digest}")
+    return parts, (tuple(watched) if watched is not None else None)
 
 
 def recorded_session_id(root: Path, run_id: str) -> str:

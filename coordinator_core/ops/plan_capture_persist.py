@@ -85,11 +85,10 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-import yaml
-
 from coordinator_core.engine_root import ENGINE_CHECKOUT_ROOT
 from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.ipc import register_op
+from coordinator_core.ops.spine_dump import SpineWriteRefused, assert_spine_parses, dump_spine_rows
 from coordinator_core.win_portability import no_console_creationflags
 
 _PROG = "plan-capture-persist"
@@ -316,9 +315,8 @@ def validate_rows(rows: List[dict]) -> None:
 
 
 def dump_rows(rows: List[dict]) -> str:
-    return yaml.safe_dump(
-        rows, sort_keys=False, default_flow_style=False, allow_unicode=True, width=4096,
-    )
+    """Serialize rows through the one spine dumper."""
+    return dump_spine_rows(rows)
 
 
 _PROBLEM_PLACEHOLDER_RE = re.compile(
@@ -350,6 +348,10 @@ def splice_tasks(scaffold_text: str, rows: List[dict]) -> str:
             "drifted; refusing to guess where the task spine belongs"
         )
     body_yaml = dump_rows(rows).rstrip("\n")
+    try:
+        assert_spine_parses(body_yaml)
+    except SpineWriteRefused as exc:
+        raise PersistError(f"{_PROG}: {exc}") from exc
     return _TASKS_FENCE_RE.sub(lambda m: m.group(1) + body_yaml + m.group(2), scaffold_text, count=1)
 
 

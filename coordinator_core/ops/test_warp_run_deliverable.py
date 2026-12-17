@@ -746,3 +746,27 @@ def test_abandon_after_differing_halts_still_refires_once(repo) -> None:
     marker = json.loads((rdir / "halted.json").read_text(encoding="utf-8"))
     assert marker["next_action"]["kind"] == "refire"
     assert _spooled_count(repo) == 1
+
+
+def test_one_sweep_lists_each_directory_once_and_a_bare_call_lists_every_time(tmp_path, monkeypatch) -> None:
+    for name in ("a", "b"):
+        (tmp_path / name / "run-1").mkdir(parents=True)
+    listed: list[str] = []
+    real = wrd.os.scandir
+
+    def counting(path):
+        listed.append(str(path))
+        return real(path)
+
+    monkeypatch.setattr(wrd.os, "scandir", counting)
+    now = time.time()
+    with wrd.one_listing_per_sweep():
+        for _ in range(4):
+            assert wrd._recent_dir_names(tmp_path / "a", now, 600.0) == {"run-1"}
+            assert wrd._recent_dir_names(tmp_path / "b", now, 600.0) == {"run-1"}
+        assert wrd._recent_dir_names(tmp_path / "a", now + 10_000, 600.0) == set()
+    assert sorted(listed) == [str(tmp_path / "a"), str(tmp_path / "b")]
+    listed.clear()
+    for _ in range(3):
+        wrd._recent_dir_names(tmp_path / "a", now, 600.0)
+    assert len(listed) == 3  # outside the block nothing is cached

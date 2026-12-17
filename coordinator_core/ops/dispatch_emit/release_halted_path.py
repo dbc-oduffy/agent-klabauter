@@ -13,12 +13,20 @@ the release. The path moves out of the marker's
 its ``manifest.json`` declares it in a row's ``writes``. A landed run holds nothing: the reply is
 ``{ok: true, released: false, reason: "recorded-landed"}`` and nothing is written; a run that is neither
 halted nor landed is refused, except a superseded run, which owns no hold: its reply is
-``{ok: true, released: false, reason: "recorded-superseded"}`` and the marker is unchanged. Reads one
+``{ok: true, released: false, reason: "recorded-superseded"}`` and the marker is unchanged. A markerless run
+that never staged (no manifest; run-stage absent or ``minted``) and still declares the path in the live write
+index releases just that path from the declaration, journalled ``{reason, session, at}`` in
+``orphan-released-paths.json`` under its record dir (a repeat replies ``released: false`` with the first reason);
+a live or claimed token of that run refuses and changes nothing. Any other markerless run is first settled
+through ``abandoned_runs.mark_abandoned_if_stopped`` (owner dead, never started, or no owner signal of any kind, and no live owner, stage, fire or token),
+then released as a halted run; a run that predicate leaves untouched is refused. Reads one
 run's marker and manifest, writes the marker through the halted_run writer; no spawn, no git call.
 """
 
 from __future__ import annotations
 
+import json
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -26,6 +34,7 @@ from typing import Optional
 from coordinator_core.ipc import register_op
 
 OP_NAME = "dispatch.release_halted_path"
+ORPHAN_RELEASE_JOURNAL = "orphan-released-paths.json"
 RELEASE_RECORDED_SUPERSEDED = "recorded-superseded"
 RELEASE_NOT_HELD = "not-held"
 
@@ -59,6 +68,86 @@ def _with_park_reevaluation(root: Path, run_id: str, reply: dict) -> dict:
         return {**reply, "park_reevaluation": [], "park_reevaluation_error": f"{type(exc).__name__}: {exc}"}
 
 
+def _release_never_staged(root: Path, rdir: Path, run_id: str, rel: str, reason: str, session_id: str) -> Optional[dict]:
+    """The reply for a markerless run that never staged (no manifest, run-stage absent or `minted`), or None
+    when the run is not that shape or holds no declaration of `rel` (the caller refuses as before).
+    A live or claimed token of the run refuses; otherwise `rel` leaves the run's live-index declaration and
+    the release is journalled in `ORPHAN_RELEASE_JOURNAL` under the run's record dir."""
+    from coordinator_core.ops.dispatch_emit import live_run_writes, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE, _read_json_object
+
+    stage = _read_json_object(rdir / RUN_STAGE_FILE)
+    if (rdir / "manifest.json").exists() or (stage and stage.get("stage") != "minted"):
+        return None
+    journal_path = rdir / ORPHAN_RELEASE_JOURNAL
+    journal = _read_json_object(journal_path) or {}
+    first = journal.get(rel)
+    if isinstance(first, dict):
+        return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": first.get("reason")}
+    if not live_run_writes.declared_in_index(root, run_id, rel):
+        return None
+    if run_token.is_live(root, run_id) or run_token._read_rec(root, run_id, claimed=True) is not None:
+        return {"ok": False, "error": f"run {run_id} still has a live fire; its declaration of {rel} cannot be released until the fire ends"}
+    journal[rel] = {"reason": reason, "session": session_id, "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
+    tmp = journal_path.with_name(journal_path.name + ".tmp")
+    tmp.write_text(json.dumps(journal, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    tmp.replace(journal_path)
+    if not live_run_writes.index_release_path(root, run_id, rel):
+        journal.pop(rel)
+        tmp.write_text(json.dumps(journal, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        tmp.replace(journal_path)
+        return {"ok": False, "error": f"could not drop {rel} from run {run_id}'s live write declaration; nothing released"}
+    return {"ok": True, "run_id": run_id, "path": rel, "released": True, "reason": reason}
+
+
+def _stage_last_signal(stage_path: Path) -> float:
+    """Epoch seconds of the run's latest own stage stamp (`last_activity_at`, `started_at`, `plan_started_at`),
+    else the stage file's mtime: a copied or rewritten file with an old stamp is not fresh activity."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object
+    from coordinator_core.warm import live_runs
+
+    stamps = []
+    for key in ("last_activity_at", "started_at", "plan_started_at"):
+        parsed = live_runs._parse_ts((_read_json_object(stage_path) or {}).get(key))
+        if parsed is not None:
+            stamps.append(parsed.timestamp())
+    return max(stamps) if stamps else stage_path.stat().st_mtime
+
+
+def settle_stopped(root: Path, run_id: str) -> bool:
+    """Mark a markerless, non-terminal run `abandoned` when nothing executes it; True when the marker was written.
+    `abandoned_runs.mark_abandoned_if_stopped` settles an owner-dead or never-started run. A run whose owner reads
+    unknown with no signal at all (no fire, token, live session or fresh stage; its stage file older than the
+    freshness window) is settled the same way; any live signal leaves it untouched."""
+    from coordinator_core.ops.dispatch_emit import abandoned_runs, halted_run, run_artifacts, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
+    from coordinator_core.warm import live_runs
+
+    if abandoned_runs.mark_abandoned_if_stopped(root, run_id):
+        return True
+    rec = root / RECORD_DIR_ROOT / run_id
+    try:
+        if not rec.is_dir() or (rec / halted_run.HALTED_FILE).exists() or abandoned_runs._terminal_state(root, run_id):
+            return False
+        if live_runs.run_holds_paths(root, run_id)[1] != "owner-unknown":
+            return False
+        if live_runs.run_owner_holds(root, run_id) or live_runs.run_stage_live(root, run_id) or halted_run.fire_live(root, run_id):
+            return False
+        if run_token.is_live(root, run_id) or run_token._read_rec(root, run_id, claimed=True) is not None:
+            return False
+        if time.time() - _stage_last_signal(rec / RUN_STAGE_FILE) <= live_runs.FRESHNESS_WINDOW.total_seconds():
+            return False
+        if not halted_run.record_unrecorded_halt(
+            rec,
+            {"halted": abandoned_runs.HALTED_KIND, "sizing_rel": abandoned_runs._run_sizing(rec), "reason": "run stopped with no owner signal and no halt record"},
+        ):
+            return False
+    except Exception:  # noqa: BLE001 -- doubt leaves the run untouched
+        return False
+    run_artifacts.write_tracked_outcome(root, run_id, "abandoned", halt_kind=abandoned_runs.HALTED_KIND)
+    return True
+
+
 def release_path(root: Path, run_id: str, path: str, reason: str, session_id: str = "") -> dict:
     """Release `path` from halted `run_id`'s holds, recording `reason`; the op reply dict. Never raises."""
     if not isinstance(reason, str) or not reason.strip():
@@ -78,7 +167,13 @@ def release_path(root: Path, run_id: str, path: str, reason: str, session_id: st
             return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": RELEASE_RECORDED_LANDED}
         if marker and marker.get("status") == halted_run.STATUS_SUPERSEDED:
             return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": RELEASE_RECORDED_SUPERSEDED}
-        if not marker or marker.get("status") != halted_run.STATUS_HALTED:
+        if not marker:
+            orphan = _release_never_staged(root, rdir, run_id, rel, reason.strip(), session_id)
+            if orphan is not None:
+                return orphan
+            if settle_stopped(Path(root), run_id):
+                marker = halted_run.read_strict(rdir)
+        if marker is None or marker.get("status") != halted_run.STATUS_HALTED:
             hint = f". To land it past a differing kept blob, pass dropped=[\"{rel}\"] to dispatch.record_halted_run_landed" if marker else ""
             return {"ok": False, "error": f"run {run_id} is neither halted nor landed; only a halted run's hold can be released{hint}"}
         released = marker.get(RELEASED_PATHS_FIELD)

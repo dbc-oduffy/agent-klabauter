@@ -198,3 +198,79 @@ def test_a_refused_stage_spawns_no_process(tmp_path: Path, monkeypatch: pytest.M
     refused = op.stage_selected(tmp_path, _params(["C9"]))
     assert refused["ok"] is False
     assert spawned == []
+
+
+def _bytes_of(record: Path) -> dict:
+    return {n: ((record / n).read_bytes() if (record / n).exists() else None) for n in ("manifest.json", "run-stage.json", "stage-receipt.json")}
+
+
+@pytest.mark.parametrize("case", ["stray", "ask_stage_error", "unreadable_manifest", "receipt_write_failure"])
+def test_refused_stage_leaves_manifest_and_run_stage_byte_identical(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_stage
+
+    _repo(tmp_path, c3_disposition="coded")
+    assert op.stage_selected(tmp_path, _params(["C0"])).get("ok") is True
+    record = record_dir(tmp_path, "r1")
+    before = _bytes_of(record)
+    real = ask_stage.stage
+
+    def run_then_break(root, **kwargs):
+        model = real(root, **kwargs)
+        if case == "stray":
+            return type("M", (), {"rows": [*model.rows, type("R", (), {"id": "C9"})()]})()
+        if case == "unreadable_manifest":
+            (record / "manifest.json").write_text("{not json", encoding="utf-8")
+        return model
+
+    def boom(*a, **k):
+        raise ask_stage.AskStageError("boom")
+
+    if case == "ask_stage_error":
+        monkeypatch.setattr(ask_stage, "stage", boom)
+    else:
+        monkeypatch.setattr(ask_stage, "stage", run_then_break)
+    if case == "receipt_write_failure":
+        def fail(*a, **k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(op, "_write_receipt", fail)
+        with pytest.raises(OSError):
+            op.stage_selected(tmp_path, _params(["C2"]))
+    else:
+        reply = op.stage_selected(tmp_path, _params(["C2"]))
+        assert reply["ok"] is False
+    assert _bytes_of(record) == before
+
+
+def test_a_dependency_outside_the_selection_refuses_before_any_write(tmp_path: Path) -> None:
+    _repo(tmp_path)
+    assert op.stage_selected(tmp_path, _params(["C0"])).get("ok") is True
+    record = record_dir(tmp_path, "r1")
+    before = _bytes_of(record)
+    reply = op.stage_selected(tmp_path, _params(["C4"]))
+    assert reply["ok"] is False and "C3" in reply["refusal"]
+    assert _bytes_of(record) == before
+
+
+def test_ledger_resume_stages_exactly_the_selected_rows(tmp_path: Path) -> None:
+    _repo(tmp_path)
+    record = record_dir(tmp_path, "r1")
+    record.mkdir(parents=True, exist_ok=True)
+    (record / "revisions.jsonl").write_text('{"note": "narrow"}\n', encoding="utf-8")
+    reply = op.stage_selected(tmp_path, _params(["C2"]))
+    assert reply.get("ok") is True, reply
+    assert sorted(r["id"] for r in _manifest(tmp_path)["rows"]) == ["C2"]
+
+
+def test_a_successful_restage_retains_the_prior_ancestry(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import stage_ancestry
+
+    _repo(tmp_path)
+    assert op.stage_selected(tmp_path, _params(["C0"])).get("ok") is True
+    record = record_dir(tmp_path, "r1")
+    prior = (record / "manifest.json").read_bytes()
+    assert op.stage_selected(tmp_path, _params(["C2"])).get("ok") is True
+    import hashlib
+
+    found = stage_ancestry.find(record, hashlib.sha256(prior).hexdigest()[:12])
+    assert found is not None and found.manifest == prior

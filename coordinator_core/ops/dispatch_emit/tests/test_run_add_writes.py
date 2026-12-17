@@ -273,3 +273,89 @@ def test_add_writes_call_carries_hunks_and_patch_sha() -> None:
     entry = _entry(hunks=[{"header": H1, "sha": "s"}], patch_sha="a" * 64)
     payload = json.loads(shlex.split(raw.add_writes_call("run-1", [entry]))[2])
     assert payload["add_writes"][0]["hunks"] == [H1] and payload["add_writes"][0]["patch_sha"] == "a" * 64
+
+
+def _scratch(monkeypatch, root) -> None:
+    from coordinator_core import machine_resolver
+
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key, *a, **k: root if key == "paths.scratch_root" else None)
+
+
+def _ext(path: str, **extra) -> list[dict]:
+    return [{"chunk": "C1", "path": path, "reason": "probe", **extra}]
+
+
+@pytest.mark.parametrize("root", ["/Users/dev/scratch", "D:/Scratch", "D:\\Scratch\\"])
+def test_widen_row_admits_absolute_path_under_scratch_root_as_external(monkeypatch, root) -> None:
+    import hashlib
+
+    _scratch(monkeypatch, root)
+    base = root.replace("\\", "/").rstrip("/")
+    path = base + "/held/slice-1"
+    (item,) = raw.validate(_ext(path), verb="widen_row")
+    assert item["path"] == path and item["scope"] == "external"
+    assert item["receipt"] == "ext-" + hashlib.sha256(f"C1|{path}|probe".encode()).hexdigest()[:16]
+    assert "author" not in item
+    (back,) = raw.validate(_ext(path.replace("/", "\\") if ":" in path else path), verb="widen_row")
+    assert back["path"] == path
+
+
+def test_drive_scratch_root_matches_case_insensitively(monkeypatch) -> None:
+    _scratch(monkeypatch, "D:/Scratch")
+    assert raw.validate(_ext("d:/scratch/x"), verb="widen_row")[0]["scope"] == "external"
+
+
+@pytest.mark.parametrize("path", ["/Users/dev/scratch", "/Users/dev/scratch/", "/Users/dev/scratch-evil/x", "/etc/x", "/Users/dev/scratch/../x", "/Users/dev/scratch/a/../../x", "/Users/dev/scratch/a/"])
+def test_widen_row_refuses_root_outside_and_escaping_paths_naming_the_key(monkeypatch, path) -> None:
+    _scratch(monkeypatch, "/Users/dev/scratch")
+    with pytest.raises(ValueError, match=r"widen_row\[0\]\.path.*paths\.scratch_root"):
+        raw.validate(_ext(path), verb="widen_row")
+
+
+def test_widen_row_unset_scratch_root_refuses_naming_the_key(monkeypatch) -> None:
+    _scratch(monkeypatch, None)
+    with pytest.raises(ValueError, match=r"paths\.scratch_root is unset"):
+        raw.validate(_ext("/Users/dev/scratch/x"), verb="widen_row")
+
+
+def test_widen_row_refuses_a_symlink_escape(monkeypatch, tmp_path) -> None:
+    root, outside = tmp_path / "scratch", tmp_path / "outside"
+    root.mkdir()
+    outside.mkdir()
+    try:
+        (root / "link").symlink_to(outside, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("symlinks unavailable")
+    _scratch(monkeypatch, root.as_posix())
+    with pytest.raises(ValueError, match=r"paths\.scratch_root"):
+        raw.validate(_ext(root.as_posix() + "/link/x"), verb="widen_row")
+    assert raw.validate(_ext(root.as_posix() + "/real/x"), verb="widen_row")[0]["scope"] == "external"
+
+
+def test_add_writes_still_refuses_absolute_paths_even_under_scratch_root(monkeypatch) -> None:
+    _scratch(monkeypatch, "/Users/dev/scratch")
+    with pytest.raises(ValueError, match=r"add_writes\[0\]\.path"):
+        raw.validate(_ext("/Users/dev/scratch/x"))
+
+
+def test_relative_widen_row_entry_is_not_external(monkeypatch) -> None:
+    _scratch(monkeypatch, "/Users/dev/scratch")
+    assert raw.validate(_ext("a.py"), verb="widen_row") == [{"chunk": "C1", "path": "a.py", "reason": "probe"}]
+
+
+def test_author_is_accepted_on_widen_row_only_and_must_be_non_empty() -> None:
+    assert raw.validate(_ext("a.py", author=" coordinator:executor "), verb="widen_row")[0]["author"] == "coordinator:executor"
+    for bad in ("", "  ", 3, None):
+        with pytest.raises(ValueError, match=r"widen_row\[0\]\.author"):
+            raw.validate(_ext("a.py", author=bad), verb="widen_row")
+    with pytest.raises(ValueError, match=r"add_writes\[0\].*author"):
+        raw.validate(_ext("a.py", author="x"))
+
+
+def test_widen_row_record_persists_scope_receipt_and_author(monkeypatch, tmp_path) -> None:
+    _scratch(monkeypatch, "/Users/dev/scratch")
+    entries = raw.validate(_ext("/Users/dev/scratch/x", author="coordinator:executor"), verb="widen_row")
+    sink = raw.record_widen_row(tmp_path, entries, "sess-1")
+    row = json.loads(sink.read_text(encoding="utf-8").splitlines()[0])
+    assert (row["scope"], row["receipt"], row["author"]) == ("external", entries[0]["receipt"], "coordinator:executor")
+    assert raw.read_widen_row([tmp_path]) == ["/Users/dev/scratch/x"]

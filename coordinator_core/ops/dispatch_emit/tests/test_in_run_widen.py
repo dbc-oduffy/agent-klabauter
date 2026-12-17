@@ -163,6 +163,28 @@ def test_record_widens_refuses_denied_surfaces_the_classifier_halts_on(tmp_path:
     assert w.widened_paths(tmp_path) == []
 
 
+def test_record_widen_leaves_one_widened_own_delta_entry_per_new_record(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_delta_index
+
+    run = tmp_path / "run"
+    w.record_widen(run, "C1", "a/b.py")
+    w.record_widen(run, "C1", "a/b.py")
+
+    got = own_delta_index.read(run)
+    assert [(e.kind, e.source) for e in got.entries_by_path["a/b.py"]] == [("widened", "in_run_widen.record_widen")]
+
+
+def test_record_widen_survives_an_index_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import own_delta_index
+
+    def boom(*_a, **_k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(own_delta_index, "append", boom)
+    w.record_widen(tmp_path, "C1", "a.py")
+    assert w.widened_paths(tmp_path) == ["a.py"]
+
+
 def test_module_import_set_excludes_the_guard_trees() -> None:
     """The unexecuted-plan-rows scan imports this module for `_reply_value`; the guard modules the deny
     tables come from cost ~230ms to import and load only on first classification."""

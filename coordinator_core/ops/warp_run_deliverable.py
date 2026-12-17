@@ -11,6 +11,7 @@ hot path. Ambiguity returns "" (omit rather than guess).
 
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 import os
@@ -592,13 +593,37 @@ def _descends_from(root: Path, run_id: str, ancestor: str, ancestor_sizing: str)
     return False
 
 
+_SWEEP_LISTINGS: ContextVar[Optional[dict]] = ContextVar("wrd_sweep_listings", default=None)
+
+
+@contextlib.contextmanager
+def one_listing_per_sweep() -> Iterator[None]:
+    """Within the block, each directory is listed once per context: `_recent_dir_names` filters one cached
+    (name, mtime) listing per `base` by the caller's `now` and `bound`. Re-entrant; a nested block shares the outer cache."""
+    if _SWEEP_LISTINGS.get() is not None:
+        yield
+        return
+    token = _SWEEP_LISTINGS.set({})
+    try:
+        yield
+    finally:
+        _SWEEP_LISTINGS.reset(token)
+
+
 def _recent_dir_names(base: Path, now: float, bound: float) -> set:
     """Names of the subdirectories of `base` whose mtime is within `bound` of `now`; empty when unreadable."""
+    cache = _SWEEP_LISTINGS.get()
+    key = str(base)
+    if cache is not None and key in cache:
+        return {name for name, mtime in cache[key] if now - mtime <= bound}
     try:
         with os.scandir(base) as entries:
-            return {e.name for e in entries if e.is_dir() and now - e.stat().st_mtime <= bound}
+            listing = [(e.name, e.stat().st_mtime) for e in entries if e.is_dir()]
     except OSError:
         return set()
+    if cache is not None:
+        cache[key] = listing
+    return {name for name, mtime in listing if now - mtime <= bound}
 
 
 def _chained_research_run(root: Path, run_id: str, ask_sizing: str) -> Optional[str]:
@@ -667,7 +692,8 @@ def run_activity_epoch(
 def _stale_at_minted(root: Path, run_id: str, now: Optional[float] = None) -> bool:
     """`_stale_at` for stage `minted` and `MINTED_STALE_SECONDS`; False for a run carrying `plan_started_at`
     or a refire launch whose script still exists (invariant: such a run's stage stays `minted` across an
-    engine restart, and only `RUN_WALL_TIMEOUT_SECONDS` bounds it)."""
+    engine restart, and only `RUN_WALL_TIMEOUT_SECONDS` bounds it), and for a run parked stage-wait on an
+    unstarted, unexpired record (`_parked_stage_wait`)."""
     from coordinator_core.ops.dispatch_emit.ask_contract import PLAN_STARTED_FIELD, read_run_stage
 
     stage = read_run_stage(root, run_id)
@@ -675,7 +701,21 @@ def _stale_at_minted(root: Path, run_id: str, now: Optional[float] = None) -> bo
         return False
     if _refire_launched(root, run_id):
         return False
+    if _parked_stage_wait(root, run_id, now):
+        return False
     return _stale_at(root, run_id, "minted", MINTED_STALE_SECONDS, now)
+
+
+def _parked_stage_wait(root: Path, run_id: str, now: Optional[float]) -> bool:
+    """True when the run holds an unstarted, unexpired stage-wait record (parked behind a live overlap).
+    A started record is not parked, so a woken-but-idle run is still reaped. Never raises."""
+    from coordinator_core.ops.dispatch_emit import stage_wait
+
+    try:
+        record = stage_wait.read(root, run_id)
+        return bool(record) and not record.get("started") and not stage_wait.expired(root, run_id, now=now)
+    except Exception:
+        return False
 
 
 def _refire_launched(root: Path, run_id: str) -> bool:
@@ -785,7 +825,11 @@ def _past_wall_timeout(root: Path, run_id: str, now: Optional[float] = None) -> 
     if started is None:
         return None
     elapsed = (time.time() if now is None else now) - started
-    return elapsed if elapsed > RUN_WALL_TIMEOUT_SECONDS else None
+    if elapsed <= RUN_WALL_TIMEOUT_SECONDS:
+        return None
+    from coordinator_core.ops.dispatch_emit.research_parent_close import ask_closed_by_research
+
+    return None if ask_closed_by_research(root, run_id) else elapsed
 
 
 def _halt_abandoned(root: Path, run_id: str, stage_name: str = "minted") -> None:
@@ -976,6 +1020,9 @@ def _halt_run(root: Path, run_id: str, halted: str, reason: str, next_action: Op
         sid = (read_run_stage(root, run_id) or {}).get("session_id")
         if isinstance(sid, str) and sid:
             notice.append_halt_notice(str(root), sid, run_id, halted, reason)
+            home = notice.session_home_repo(sid)
+            if home and os.path.normcase(os.path.normpath(home)) != os.path.normcase(os.path.normpath(str(root))):
+                notice.append_halt_notice(home, sid, run_id, halted, reason)
     except Exception:  # noqa: BLE001 -- the release does not depend on the notice
         logging.getLogger(__name__).warning("run %s: %s halt notice not written", run_id, halted)
     return True
@@ -1094,6 +1141,25 @@ def _own_lineage(root: Path, run_id: Optional[str]) -> tuple:
     return sizing, frozenset(chain)
 
 
+def chain_ancestors(root: Path, run_id: Optional[str]) -> frozenset:
+    """Run ids reached from `run_id` by transitive `run.json` `chain_parent` links (the chained_from lineage),
+    excluding `run_id`. The walk is cycle-safe, capped at `ask_contract._LINEAGE_MAX_DEPTH`, and stops at the
+    first non-string or unsafe id. The one chain-ancestor walk every exemption reads."""
+    if not isinstance(run_id, str) or not safe_id(run_id):
+        return frozenset()
+    from coordinator_core.ops.dispatch_emit.ask_contract import _LINEAGE_MAX_DEPTH
+
+    chain: list = []
+    cur = run_id
+    for _ in range(_LINEAGE_MAX_DEPTH):
+        parent = _run_json(root, cur).get("chain_parent")
+        if not (isinstance(parent, str) and safe_id(parent)) or parent == run_id or parent in chain:
+            break
+        chain.append(parent)
+        cur = parent
+    return frozenset(chain)
+
+
 _SCOPE_PEERS: ContextVar[Optional[tuple]] = ContextVar("warp_run_deliverable_scope_peers", default=None)
 
 
@@ -1133,10 +1199,13 @@ def _build_peer_view(
     root: Path, exclude_session: str, cwd: Optional[str], minted_before: Optional[tuple], exclude_run: Optional[str],
 ) -> Optional[list]:
     own_sizing, predecessors = _own_lineage(root, exclude_run)
+    ancestors = chain_ancestors(root, exclude_run)
     view: list = []
     for record in run_token.held_records(root):
         run_id = record["run_id"]
         if exclude_run is not None and run_id == exclude_run:
+            continue
+        if run_id in ancestors:
             continue
         if not _live_peer_run(root, record, exclude_session, cwd, minted_before):
             continue
@@ -1201,9 +1270,10 @@ def live_run_write_claims(
 
     A peer run is a held token (`run_token.held_records`, listed once) that is fresh, whose
     non-empty `session_id` differs from `exclude_session` and is `touch_record.session_live`.
-    `exclude_run` skips that run id before any other test, and each run in its `resumed_from` chain
+    `exclude_run` skips that run id before any other test, each run in its `resumed_from` chain
     whose record names the same non-empty `sizing_rel` (a predecessor fire; a concurrent sibling of the
-    same sizing still holds, and touch claims are not read here). `minted_before=(minted_at, run_id)`
+    same sizing still holds, and touch claims are not read here), and each chain ancestor
+    (`chain_ancestors`: its transitive `chain_parent` links). `minted_before=(minted_at, run_id)`
     keeps only strictly senior runs. A path matches a declared path or sits under a declared
     prefix, unless the run recorded it with `workflow.revise withhold_paths`. Returns None (contest unknown) when a live peer's declaration is unparseable and
     yields no usable paths; {} when nothing is declared."""

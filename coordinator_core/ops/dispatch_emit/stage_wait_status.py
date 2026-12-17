@@ -83,6 +83,33 @@ def _running(root: Path, run_id: str) -> bool:
         return False
 
 
+def _minted_unstarted(root: Path, run_id: str) -> bool:
+    """True when the run's `run-stage.json` still reads `minted` with no `staged_at`: its token exists but no
+    workflow fired. An absent or unreadable record reads False; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        stage = json.loads((record_dir(root, run_id) / "run-stage.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return False
+    return isinstance(stage, dict) and "staged_at" not in stage and stage.get("stage") == "minted"
+
+
+def _fire_live(root: Path, run_id: str) -> bool:
+    """True when the run holds a live token, escrow or non-halted marker and is not still a never-staged minted run."""
+    return _running(root, run_id) and not _minted_unstarted(root, run_id)
+
+
+NOT_STARTED_NOTE = "wake spooled, not started"
+
+
+def _start_call(root: Path, run_id: str) -> Optional[str]:
+    """The call that starts a never-fired minted run, or None when the run is not minted-unstarted."""
+    if _minted_unstarted(root, run_id):
+        return f"coordinator-invoke dispatch.minted_run '{{\"run_id\":\"{run_id}\",\"action\":\"start\"}}'"
+    return None
+
+
 def _flag_of(root: Path, record: dict) -> Optional[str]:
     flag = record.get("flag")
     if isinstance(flag, str) and flag:
@@ -228,7 +255,9 @@ def stage_wait_status(params: dict, root: Path, now: Optional[float] = None) -> 
     if record is None:
         return _err(f"dispatch.stage_wait_status: no stage wait record for run {run_id}")
     moment = time.time() if now is None else now
-    started = bool(record.get("started")) and (record.get("resume_action", "refire") != "refire" or _running(base, run_id))
+    woken = bool(record.get("started"))
+    started = woken and (record.get("resume_action", "refire") != "refire" or _fire_live(base, run_id))
+    unstarted_wake = woken and not started
     blockers: list[dict[str, Any]] = []
     sha = record.get("sha") if isinstance(record.get("sha"), str) else None
     dead = False
@@ -251,7 +280,14 @@ def stage_wait_status(params: dict, root: Path, now: Optional[float] = None) -> 
     ended_at = record.get("resumed_at") or record.get("started_at")
     end = float(ended_at) if started and isinstance(ended_at, (int, float)) else moment
     resumed_by = (record.get("resumed_by") or "engine") if started else None
+    extra: dict[str, Any] = {}
+    if unstarted_wake and status == "waiting":
+        extra = {"note": NOT_STARTED_NOTE}
+        call = _start_call(base, run_id)
+        if call:
+            extra["start_call"] = call
     return {
+        **extra,
         "exit_code": 0,
         "applied": False,
         "run_id": run_id,

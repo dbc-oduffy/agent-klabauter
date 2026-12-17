@@ -100,12 +100,14 @@ def _real_host_home_files() -> tuple[Path, ...]:
     codex = Path(os.environ["CODEX_HOME"]) if os.environ.get("CODEX_HOME") else home / ".codex"
     grok = Path(os.environ["GROK_HOME"]) if os.environ.get("GROK_HOME") else home / ".grok"
     agy = home / ".gemini" / "config"
+    agy_app = Path(os.environ["ANTIGRAVITY_APP_DATA_DIR"]) if os.environ.get("ANTIGRAVITY_APP_DATA_DIR") else home / ".gemini" / "antigravity-cli"
     return (
         codex / "hooks.json",
         codex / "config.toml",
         agy / "hooks.json",
         agy / "plugins.json",
         agy / "config.json",
+        agy_app / "settings.json",
         grok / "config.toml",
         grok / "rules" / "unimatrix-peer-doctrine.md",
         grok / "hooks" / "coordinator.json",
@@ -227,6 +229,7 @@ def isolated_settings_home(tmp_path_factory) -> Iterator[Path]:
     mp.setenv("CLAUDE_CONFIG_DIR", str(iso / "claude"))
     # default_presence_dir() is Path(AGY_BRAIN_DIR).parent / "presence"; unset it falls back to ~/.gemini.
     mp.setenv("AGY_BRAIN_DIR", str(iso / "agy" / "brain"))
+    mp.setenv("ANTIGRAVITY_APP_DATA_DIR", str(iso / "agy" / "antigravity-cli"))
     try:
         yield iso
     finally:

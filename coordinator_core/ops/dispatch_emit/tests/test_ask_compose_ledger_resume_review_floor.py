@@ -71,24 +71,29 @@ run({ runToken: cfg.token }, agent, async (xs) => Promise.all(xs.map((f) => f())
 """
 
 
-def _script(monkeypatch) -> str:
+def _gate_reply(manifest, resume_phases) -> dict:
+    return {
+        "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": _RESUME, "run_id": "run-1", "sizing_path": _SIZING,
+        "tshirt": "M", "route": "spec-dispatch", "stage_reply": stage_reply(manifest),
+        **({"resume_phases": resume_phases} if resume_phases is not None else {}),
+    }
+
+
+def _script(monkeypatch, *, manifest=_MANIFEST, resume_phases=None) -> str:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "m_plus")
     return compose_ask_script(
         repo_root="REPO", prompt=None, sizing_rel=_SIZING, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub",
-        script_path="scratch/warp/x.mjs", in_run_commit=True, **REVIEW_KW,
+        script_path="scratch/warp/x.mjs", in_run_commit=True,
+        gate_reply=_gate_reply(manifest, resume_phases), **REVIEW_KW,
     )
 
 
-def _run(script: str, *, manifest=_MANIFEST, resume_phases=None, replies=None, verify=None) -> dict:
+def _run(script: str, *, replies=None, verify=None) -> dict:
     node = shutil.which("node")
     if node is None:
         pytest.skip("node not on PATH")
-    gate_reply = {
-        "arm": "m_plus", "halt": None, "baton": None, "resume_ledger": _RESUME,
-        "tshirt": "M", "route": "spec-dispatch", "stage_reply": stage_reply(manifest),
-        **({"resume_phases": resume_phases} if resume_phases is not None else {}),
-    }
+    gate_reply = _gate_reply(_MANIFEST, None)
     cfg = {
         "token": _TOKEN, "verify": verify if verify is not None else _MET, "commit": _LANDED, **readers_cfg(),
         "replies": {"gate": gate_reply, "gate-stage": gate_reply, **(replies or {})},
@@ -150,8 +155,7 @@ def test_a_review_that_returns_no_prep_halts_instead_of_reporting_ok(monkeypatch
 
 def test_a_carried_prior_verdict_stands_for_the_review_and_does_not_halt(monkeypatch):
     out = _resumed(
-        _script(monkeypatch), prep_reply=_prep(1),
-        resume_phases={"verdicts": {"review": {"wave": [_CARRIED]}}},
+        _script(monkeypatch, resume_phases={"verdicts": {"review": {"wave": [_CARRIED]}}}), prep_reply=_prep(1),
     )
     res = out["result"]
     assert res["halted_by"] is None, res["halted_by"]
@@ -159,9 +163,33 @@ def test_a_carried_prior_verdict_stands_for_the_review_and_does_not_halt(monkeyp
     assert res["commit"]["committed"] is True
 
 
+def test_a_prior_run_verdict_without_a_sidecar_path_still_stands_for_the_review(monkeypatch):
+    prior = {"slice_id": "s1", "verdict": "PASS", "findings": 0, "applied": 0}
+    out = _resumed(
+        _script(monkeypatch, resume_phases={"verdicts": {"review": {"wave": [prior]}}}), prep_reply=_prep(0),
+    )
+    assert out["result"]["halted_by"] is None, out["result"]["halted_by"]
+
+
+def test_a_prior_wave_without_a_verdict_string_does_not_stand_for_the_review(monkeypatch):
+    out = _resumed(
+        _script(monkeypatch, resume_phases={"verdicts": {"review": {"wave": [{"slice_id": "s1", "verdict": ""}]}}}),
+        prep_reply=_prep(0),
+    )
+    assert out["result"]["halted_by"]["halted"] == HALT_REVIEW_FLOOR
+
+
+def test_floor_reason_counts_prior_verdicts_and_still_refuses_none():
+    from coordinator_core.ops.dispatch_emit.review_floor import floor_reason
+
+    assert floor_reason(["a.py"], 0, 1) is None
+    assert floor_reason(["a.py"], 0, 0) is not None
+    assert floor_reason(["a.py"], 0) is not None
+
+
 def test_a_manifest_owing_no_code_review_is_not_floored(monkeypatch):
     docs_only = {k: v for k, v in _MANIFEST.items() if k != "review_code_paths"}
-    out = _resumed(_script(monkeypatch), prep_reply=_prep(1), manifest=docs_only)
+    out = _resumed(_script(monkeypatch, manifest=docs_only), prep_reply=_prep(1))
     res = out["result"]
     assert (res["halted_by"] or {}).get("halted") != HALT_REVIEW_FLOOR, res["halted_by"]
 

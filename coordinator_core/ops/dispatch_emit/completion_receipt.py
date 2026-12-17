@@ -106,17 +106,54 @@ def _count_session_dispatches(agents_file: Path):
     return text.count("\n"), od
 
 
-def _actual_loe(worktree_root: Path, session_id: Optional[str]) -> Optional[str]:
-    """T-shirt from the session's dispatch ledger; ``None`` when it does not resolve."""
+def _agents_file(worktree_root: Path, session_id: Optional[str]) -> Optional[Path]:
+    """The session's ``dispatched-agents.txt`` path; ``None`` when the session or its dir does not resolve."""
     if not session_id:
         return None
-    from coordinator_core.loe_thresholds import compute_tshirt_nullable
     from coordinator_core.session import core as session_core
 
     base = session_core.sessions_dir(str(worktree_root))
-    if not base:
+    return Path(base) / session_id / "dispatched-agents.txt" if base else None
+
+
+_XL_TSHIRTS = ("XL", "XXL")
+_TIER_WORDS = ("opus", "sonnet", "haiku")
+
+
+def _leg_split(agents_file: Optional[Path]) -> Optional[list]:
+    """``[{agent_type, tier, count}]`` over a dispatched-agents ledger, sorted by type then tier.
+
+    A line is ``<agent_id>\\t<model>\\t<subagent_type>\\t<epoch>``; ``tier`` is the model column
+    reduced to opus/sonnet/haiku when it names one, else the column as written (``unknown``
+    until the row is enriched). Lines under three columns are not legs. ``None`` when the ledger
+    is absent or unreadable; ``[]`` when it holds no leg.
+    """
+    if agents_file is None or not agents_file.is_file():
         return None
-    ad, od = _count_session_dispatches(Path(base) / session_id / "dispatched-agents.txt")
+    try:
+        text = agents_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    counts: dict = {}
+    for line in text.split("\n"):
+        cols = line.split("\t")
+        if len(cols) < 3 or not cols[2].strip():
+            continue
+        model = cols[1].strip().lower()
+        tier = next((w for w in _TIER_WORDS if w in model), model or "unknown")
+        key = (cols[2].strip(), tier)
+        counts[key] = counts.get(key, 0) + 1
+    return [{"agent_type": a, "tier": t, "count": n} for (a, t), n in sorted(counts.items())]
+
+
+def _actual_loe(worktree_root: Path, session_id: Optional[str]) -> Optional[str]:
+    """T-shirt from the session's dispatch ledger; ``None`` when it does not resolve."""
+    agents_file = _agents_file(worktree_root, session_id)
+    if agents_file is None:
+        return None
+    from coordinator_core.loe_thresholds import compute_tshirt_nullable
+
+    ad, od = _count_session_dispatches(agents_file)
     tshirt = compute_tshirt_nullable(ad, od, None)
     return tshirt if tshirt in TSHIRTS else None
 
@@ -296,7 +333,13 @@ def build_run_receipts(
     )
 
     def loe_for(sizing_rel: Optional[str]) -> dict:
-        return {"estimated": _estimate(worktree_root, sizing_rel), "actual": actual}
+        estimated = _estimate(worktree_root, sizing_rel)
+        loe = {"estimated": estimated, "actual": actual}
+        if estimated in _XL_TSHIRTS:
+            legs = _leg_split(_agents_file(worktree_root, session_id))
+            if legs is not None:
+                loe["legs"] = legs
+        return loe
 
     claims = _handoff_claims(worktree_root, session_id)
 

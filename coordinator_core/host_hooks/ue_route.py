@@ -2,6 +2,8 @@
 
 This never starts a server or treats a source checkout as an installed add-on.
 A failed/slow probe gives an unverified launch notice, not a training-data fallback.
+The result carries `verdict`: "ready", "unverified" (the probe's own time ran out) or
+"unavailable" (refused, rejected, misconfigured or could not connect).
 """
 from __future__ import annotations
 
@@ -15,6 +17,10 @@ import urllib.error
 import urllib.parse
 
 REQUIRED_TOOLS = frozenset({"project_rag_instructions", "engine_domain_status", "project_engine_member_signature", "check_cpp_structure_live"})
+
+
+# A call with less than this left cannot finish; skipping it keeps the hook inside its budget.
+_MIN_CALL_WINDOW = 0.05
 
 
 class _ProbeFailure(ValueError):
@@ -49,7 +55,7 @@ def _object(response):
     return {}
 
 
-def probe_example_retrieval_repo(*, config_path=None, budget=0.2, clock=time.monotonic, opener=urllib.request.urlopen):
+def probe_example_retrieval_repo(*, config_path=None, budget=0.2, clock=time.monotonic, opener=urllib.request.urlopen) -> dict:
     deadline = clock() + budget
     stage = "configuration"
     route = {"server": "project-rag", "configured": False, "transport": "http"}
@@ -77,11 +83,11 @@ def probe_example_retrieval_repo(*, config_path=None, budget=0.2, clock=time.mon
         if token:
             headers["Authorization"] = "Bearer " + token
 
-        def rpc(method, params, ident=None, label=None):
+        def rpc(method, params, ident=None, label=None) -> dict:
             nonlocal stage, budget_exhausted
             stage = label or method
             remaining = deadline - clock()
-            if remaining <= 0:
+            if remaining < _MIN_CALL_WINDOW:
                 budget_exhausted = True
                 raise TimeoutError("UE retrieval capability probe budget exhausted")
             message = {"jsonrpc": "2.0", "method": method, "params": params}
@@ -115,13 +121,18 @@ def probe_example_retrieval_repo(*, config_path=None, budget=0.2, clock=time.mon
         source = str(status.get("source_root_path", ""))
         if status.get("engine_queryable") is not True or "project-rag-ue-addon" not in source:
             raise _ProbeFailure("addon_serving_unverified")
-        return {"ready": True, "addon": "project-rag-ue-addon", **evidence(),
+        return {"ready": True, "verdict": "ready", "addon": "project-rag-ue-addon", **evidence(),
                 "engine_versions": status.get("engine_versions", []), "source_root": _source_hint(source)}
     except Exception as exc:
+        verdict = "unavailable"
         if isinstance(exc, _ProbeFailure):
             reason = str(exc)  # Only codes raised above, never an external exception's message.
-        elif isinstance(exc, TimeoutError):
+        elif isinstance(exc, TimeoutError) or (
+                isinstance(exc, urllib.error.URLError) and not isinstance(exc, urllib.error.HTTPError)
+                and isinstance(exc.reason, TimeoutError)):
+            # Our own clock ran out: the route was not refused, only not asked in time.
             reason = "budget_exhausted" if budget_exhausted else "transport_timeout"
+            verdict = "unverified"
         elif isinstance(exc, FileNotFoundError):
             reason = "configuration_missing"
         elif isinstance(exc, KeyError) and stage == "configuration":
@@ -134,7 +145,7 @@ def probe_example_retrieval_repo(*, config_path=None, budget=0.2, clock=time.mon
             reason = "configuration_invalid" if stage == "configuration" else "invalid_mcp_response"
         else:
             reason = "probe_failed"
-        result = {"ready": False, "reason": reason, "error_type": type(exc).__name__, **evidence()}
+        result = {"ready": False, "verdict": verdict, "reason": reason, "error_type": type(exc).__name__, **evidence()}
         if isinstance(exc, urllib.error.HTTPError) and isinstance(exc.code, int):
             result["http_status"] = exc.code
         return result

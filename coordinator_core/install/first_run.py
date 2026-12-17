@@ -84,7 +84,7 @@ from coordinator_core.install.write_surface import (
     WriteSurfaceDeclaration,
     WriteSurfaceEntry,
 )
-from coordinator_core.machine_resolver import registry_set
+from coordinator_core.machine_resolver import registry_get, registry_set
 from coordinator_core.engine_root import _load_shim, coordinator_engine_root_with_class
 from coordinator_core.ops.discover_working_repos import main as _discover_working_repos_main
 from coordinator_core.win_portability import is_executable, no_console_creationflags
@@ -515,6 +515,45 @@ def _seed_machine_local_registry(confirm: bool, non_interactive: bool) -> None:
     _record_resolution(_REPOS_REGISTRY_CLAUSE_INDEX, tuple(registered))
 
 
+_DOCTRINE_GUARD_KEYS = (
+    "coordinator.guard_level.guard-doctrine-surface-edits",
+    "coordinator.guard_level.guard-doctrine-surface-bash-write",
+)
+"""The two per-guard level keys `doctrine-guard-break-glass` also writes."""
+
+_DOCTRINE_GUARD_RECOMMENDATION = (
+    "[post-toolchain] Doctrine-file guard is in warn mode (default). Block mode is recommended: "
+    "run `doctrine-guard-break-glass --restore` to set it."
+)
+
+
+def _choose_doctrine_guard_mode(confirm: bool, non_interactive: bool) -> None:
+    """Offer the doctrine-file guard mode: warn (default, writes nothing) or block (writes
+    `strict` to both doctrine guard keys, never overwriting a key already set)."""
+    block = False
+    if not confirm and not non_interactive and sys.stdin.isatty():
+        try:
+            reply = input("Doctrine-file guard mode? [warn/block] (default warn; block recommended): ").strip().lower()
+        except EOFError:
+            reply = ""
+        block = reply in ("block", "b", "strict")
+
+    if not block:
+        print(_DOCTRINE_GUARD_RECOMMENDATION)
+        return
+
+    for key in _DOCTRINE_GUARD_KEYS:
+        if registry_get(key) is not None:
+            print(f"[post-toolchain] {key} already set; leaving it.")
+            continue
+        try:
+            registry_set(key, "strict")
+        except (ValueError, OSError) as exc:
+            print(f"[post-toolchain] WARNING: failed to set {key}: {exc} — skipping.", file=sys.stderr)
+            continue
+        print(f"[post-toolchain] Set {key} = strict")
+
+
 # ---------------------------------------------------------------------------
 # Stamped-engine provisioning (docs/plans/2026-08-19-an-engine-root-is-a-
 # stamped-build.md chunk C1) -- PREREQUISITE FOR that plan's C4 (fail-closed
@@ -770,6 +809,7 @@ def _run_post_toolchain_steps(plugin_root: Path, args: _Args) -> int:
         )
 
     _seed_machine_local_registry(args.confirm, args.non_interactive)
+    _choose_doctrine_guard_mode(args.confirm, args.non_interactive)
 
     # Step 3b: provision a stamped engine root (docs/plans/2026-08-19-an-
     # engine-root-is-a-stamped-build.md C1), best-effort. On a genuinely
@@ -1025,6 +1065,11 @@ WRITE_SURFACE = WriteSurfaceDeclaration(
                     kind="file-path",
                     reason=_BREW_INSTALL_REASON,
                 ),
+            ),
+        ),
+        StaticClause(
+            entries=tuple(
+                WriteSurfaceEntry(kind="machine-local-key", key=key) for key in _DOCTRINE_GUARD_KEYS
             ),
         ),
     ),

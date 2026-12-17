@@ -57,7 +57,7 @@ def test_engine_unavailable_exits_3_with_result_line(monkeypatch, capsys):
     assert "engine route:" in result["why"]
 
 
-def test_fixture_repo_result_line_and_cleanup(tmp_path):
+def test_fixture_repo_is_refused_and_builds_no_tree(tmp_path):
     repo = tmp_path / "repo"
     repo.mkdir()
     _git(repo, "init", "-q")
@@ -70,11 +70,10 @@ def test_fixture_repo_result_line_and_cleanup(tmp_path):
         [sys.executable, str(_CLI), "--sha", sha, "--", sys.executable, "-c", "import os; assert os.path.exists('f.txt')"],
         cwd=repo, capture_output=True, text=True,
     )
-    assert proc.returncode == 0, proc.stderr
+    assert proc.returncode == 5, proc.stderr
     result = json.loads(proc.stdout.strip().splitlines()[-1])["baseline_export"]
     assert result["sha"] == sha
-    assert result["export"] == "ok"
-    assert result["runner_exit"] == 0
-    assert result["removed"] is True
-    scratch = repo / "scratch"
-    assert not scratch.exists() or not list(scratch.glob("test-base-*"))
+    assert result["export"] == "refused"
+    assert result["runner_exit"] is None
+    assert result["why"]
+    assert not (repo / "scratch").exists() or not list((repo / "scratch").glob("test-base-*"))

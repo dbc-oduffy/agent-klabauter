@@ -89,3 +89,73 @@ def test_fewer_than_three_rows_get_no_group(tmp_path: Path) -> None:
     m = _stage(tmp_path, [_row("C1"), _row("C2")])
     assert all(r.group == "" for r in m.rows)
     assert m.fanout["expectedAgents"] == 2
+
+
+def _mod_row(rid: str, writes: list[str], extra: str = "") -> str:
+    ws = "".join(f"    - {w}\n" for w in writes)
+    return f"- id: {rid}\n  title: row {rid}\n  change_kind: code-edit\n  surface: {writes[0]}\n  writes:\n{ws}{extra}"
+
+
+_DEP = "  depends_on:\n    - chunk: {d}\n      gate_kind: output-consumption-runtime\n"
+
+
+def test_one_module_and_its_test_over_two_waves_is_one_agent(tmp_path: Path) -> None:
+    mod, test = "pkg/widget.py", "pkg/tests/test_widget.py"
+    m = _stage(
+        tmp_path,
+        [
+            _mod_row("C1", [mod]),
+            _mod_row("C2", [test], _DEP.format(d="C1")),
+            _mod_row("C3", [mod, test], _DEP.format(d="C2")),
+        ],
+    )
+    assert {r.wave for r in m.rows} == {0, 1, 2}
+    assert {r.group for r in m.rows} == {"g0-C1"}
+    assert m.fanout["expectedAgents"] == 1
+    assert [sorted(g) for g in m.fanout["groups"]] == [["C1", "C2", "C3"]]
+
+
+def test_one_module_group_leaves_a_needs_slot_row_solo(tmp_path: Path) -> None:
+    mod = "pkg/widget.py"
+    m = _stage(
+        tmp_path,
+        [_mod_row("C1", [mod]), _mod_row("C2", [mod], _DEP.format(d="C1")), _mod_row("C3", [mod], "  needs_slot: true\n")],
+    )
+    by_id = {r.id: r for r in m.rows}
+    assert by_id["C1"].group == by_id["C2"].group == "g0-C1"
+    assert by_id["C3"].group == ""
+    assert m.fanout["expectedAgents"] == 2
+
+
+def test_two_module_plan_keeps_per_wave_grouping(tmp_path: Path) -> None:
+    m = _stage(
+        tmp_path,
+        [
+            _mod_row("C1", ["pkg/a.py"]),
+            _mod_row("C2", ["pkg/b.py"]),
+            _mod_row("C3", ["pkg/a.py"], _DEP.format(d="C1")),
+        ],
+    )
+    by_id = {r.id: r for r in m.rows}
+    assert by_id["C1"].group == by_id["C2"].group == "g0-C1"
+    assert by_id["C3"].group == ""
+    assert m.fanout["expectedAgents"] == 2
+
+
+def test_an_outside_row_between_two_members_refuses_the_one_agent_group(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit.ask_contract import ManifestRow
+    from coordinator_core.ops.dispatch_emit.ask_stage import _one_module_group
+
+    def row(rid, writes, wave, deps=(), agent="coordinator:executor"):
+        return ManifestRow(id=rid, agent_type=agent, model="sonnet", brief_path="", writes=tuple(writes), wave=wave, deps=tuple(deps))
+
+    mod = ["pkg/widget.py"]
+    flat = [row("C1", mod, 0), row("C2", mod, 1, ("C1",))]
+    assert _one_module_group(flat, {}) == ("C1", "C2")
+    slot = {"S1": {"needs_slot": True}}
+    between = [row("C1", mod, 0), row("S1", mod, 1, ("C1",)), row("C2", mod, 2, ("S1",))]
+    assert _one_module_group(between, slot) == ()
+    after = [row("C1", mod, 0), row("C2", mod, 1, ("C1",)), row("S1", mod, 2, ("C2",))]
+    assert _one_module_group(after, slot) == ("C1", "C2")
+    mixed = [row("C1", mod, 0), row("C2", mod, 1, ("C1",), agent="coordinator:other")]
+    assert _one_module_group(mixed, {}) == ()

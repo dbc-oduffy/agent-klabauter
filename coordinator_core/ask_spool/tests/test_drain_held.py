@@ -158,6 +158,7 @@ def native_reservations(tmp_path, monkeypatch):
     launches = []
     outcome = {"execution_started": True}
     monkeypatch.setattr(headless, "_worker_engine_root", lambda: root)
+    monkeypatch.setattr(headless.backend_preflight, "preflight", lambda backend: {"status": "ok"})
     monkeypatch.setattr(fire_registry, "_LIVENESS_POLL_ATTEMPTS", 1)
 
     class Child:

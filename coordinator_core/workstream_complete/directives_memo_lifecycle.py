@@ -119,7 +119,7 @@ import subprocess
 from datetime import datetime, timezone
 from fnmatch import fnmatch
 from pathlib import Path
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, Optional
 
 from coordinator_core.frontmatter.primitives import read_fm_field_unquoted, split_frontmatter
@@ -397,6 +397,68 @@ def build_consumed_handoff_ship_directives(
             args += ["--sha", sha]
         directives.append(_directive(f"d-ship-consumed-handoff:{basename}", "archive-stamp-cli", args))
     return directives
+
+
+def _frontmatter_field(text: str, key: str) -> str:
+    split = split_frontmatter(text)
+    if split is None:
+        return ""
+    value = (read_fm_field_unquoted(split.fm_text, key) or "").strip()
+    return "" if value.lower() in ("null", "none", "~") else value
+
+
+def scope_consumed_handoffs_to_plan(
+    repo_root: Path,
+    consumed_handoff_paths: Sequence[str],
+    plan_path: Path,
+    resolve_handoff: Callable[[Path, str], Optional[Path]],
+) -> tuple[list[str], list[dict[str, str]]]:
+    """Splits a session's consumed handoffs into `(in_scope, out_of_scope)` for a
+    close run against `plan_path`. A handoff is in scope only when its own
+    frontmatter ties it to the plan: `governing_plan:` naming the plan (same
+    path, or same file stem so an archived plan still matches), or a
+    `deliverable_id:` equal to the plan's. An unreadable handoff or one
+    carrying neither tie is out of scope: nothing proves the plan owns it, and
+    a disposition directive on it would close another workstream's baton.
+    `out_of_scope` entries are `{"path", "reason"}`; input order is kept.
+    `resolve_handoff` is the caller's on-disk resolver (live path, else
+    archive)."""
+    try:
+        plan_split = split_frontmatter(plan_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError):
+        plan_split = None
+    plan_deliverable = (
+        (read_fm_field_unquoted(plan_split.fm_text, "deliverable_id") or "").strip() if plan_split else ""
+    )
+    plan_stem = plan_path.stem
+    in_scope: list[str] = []
+    out_of_scope: list[dict[str, str]] = []
+    for raw in consumed_handoff_paths:
+        resolved = resolve_handoff(repo_root, raw)
+        text: Optional[str] = None
+        if resolved is not None:
+            try:
+                text = resolved.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                text = None
+        if text is None:
+            out_of_scope.append({"path": raw, "reason": "unreadable: no proof the plan owns it"})
+            continue
+        governing = _frontmatter_field(text, "governing_plan")
+        deliverable = _frontmatter_field(text, "deliverable_id")
+        if (governing and Path(governing.replace("\\", "/")).stem == plan_stem) or (
+            deliverable and deliverable == plan_deliverable
+        ):
+            in_scope.append(raw)
+        else:
+            out_of_scope.append(
+                {
+                    "path": raw,
+                    "reason": f"handoff governing_plan={governing or 'none'} "
+                    f"deliverable_id={deliverable or 'none'} does not name plan {plan_stem}",
+                }
+            )
+    return in_scope, out_of_scope
 
 
 def consumed_handoff_ship_ids(consumed_handoff_paths: list[str]) -> list[str]:

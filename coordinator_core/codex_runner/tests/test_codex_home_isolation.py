@@ -18,11 +18,6 @@ def _no_pwsh_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _not_a_doe_box(monkeypatch):
-    monkeypatch.setattr(cse, "live_plugin_root", lambda: "")
-
-
-@pytest.fixture(autouse=True)
 def _installed_plugin(tmp_path, monkeypatch):
     monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_plugin(tmp_path / "installed")))
 
@@ -160,7 +155,7 @@ def _unavailable(home: Path, reason: str) -> dict:
 
 
 def _gen(home: Path) -> Path:
-    """The generation directory a worker's pinned skills were materialised in (under the base home)."""
+    """The generation directory a worker's core skills were materialised in (under the base home)."""
     base = home.parent.parent if home.parent.name == "launches" else home
     gens = [d for d in (base / "skill-generations" / ".gen").iterdir() if ".tmp-" not in d.name]
     assert len(gens) == 1, gens
@@ -171,7 +166,7 @@ def _hashes(skills: Path, name: str) -> dict[str, str]:
     return {p.relative_to(skills).as_posix(): _blob(p.read_bytes()) for p in sorted((skills / name).rglob("*")) if p.is_file()}
 
 
-def test_worker_home_holds_the_pinned_core_trees_with_pin_equal_hashes(tmp_path):
+def test_worker_home_holds_the_listed_core_trees_with_source_equal_hashes(tmp_path):
     plugin = _plugin(tmp_path)
     pins = json.loads((plugin / ".coordinator" / "expected-manifest.json").read_text(encoding="utf-8"))["paths"]
     skills = _gen(_worker(tmp_path, plugin))
@@ -219,7 +214,7 @@ def test_the_resolved_root_projects_whatever_skills_it_holds(tmp_path):
     projection = _launch(tmp_path, env, plugin=_plugin(tmp_path))
     assert projection.status == "projected"
     assert sorted(projection.skills) == ["handoff", "pickup", "sizing", "workstream-complete"]
-    assert projection.launch_id and projection.generation
+    assert projection.launch_id
 
 
 def test_a_root_with_a_different_skill_set_projects_that_set(tmp_path, monkeypatch):
@@ -700,6 +695,7 @@ def test_receipt_records_root_and_the_manifest_hash_of_the_selected_root(tmp_pat
 
 def test_user_skills_never_fill_a_launch_with_no_plugin_root(tmp_path, monkeypatch):
     _no_root(tmp_path, monkeypatch)
+    monkeypatch.setattr(cse, "installed_cache_plugin_root", lambda env: str(_list_only_plugin(tmp_path)))
     user = tmp_path / "user-home"
     (user / ".agents" / "skills" / "handoff").mkdir(parents=True)
     (user / ".agents" / "skills" / "handoff" / "SKILL.md").write_text("user handoff\n", encoding="utf-8")

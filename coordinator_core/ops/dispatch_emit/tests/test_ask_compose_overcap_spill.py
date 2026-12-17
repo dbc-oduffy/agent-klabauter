@@ -1,0 +1,209 @@
+"""The final spill tier: a degraded ask script still over the runner cap merges static staged-read chains and stages residual prose, or refuses with spill-tier wording."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, ask_roadmap, ask_staged_prompts, emit, prompt_fragments
+from coordinator_core.ops.dispatch_emit.ask_staged_prompts import compact_staging
+from coordinator_core.warm.caller_context import resolve_caller_context
+
+_REPO_ROOT = str(Path(ask_compose.__file__).resolve().parents[3])
+_PLUGIN_ROOT = resolve_caller_context().plugin_root
+_RUN_ID = "run-1"
+_READ = re.compile(r"_readStagedPrompt\('([^']+)'\)")
+
+
+def _staged(sink: dict, *bodies: str) -> list[str]:
+    stager, _decl = compact_staging(sink, "/repo/state/warp/run")
+    return [stager("x", body) for body in bodies]
+
+
+def _merge(script: str, sink: dict) -> str:
+    stager, _decl = compact_staging(sink, "/repo/state/warp/run")
+    return ask_compose._merge_staged_read_chains(script, sink, stager)
+
+
+def test_chain_of_three_static_reads_becomes_one_read():
+    sink: dict = {}
+    a, b, c = _staged(sink, "Alpha body. " * 8, "Beta body. " * 8, "Gamma body. " * 8)
+    script = f"const p = {a} + '\\n\\n' + {b} + {c};\nrun(p);\n"
+
+    merged = _merge(script, sink)
+
+    assert len(_READ.findall(script)) == 3
+    names = _READ.findall(merged)
+    assert len(names) == 1
+    assert sink[names[0]] == "Alpha body. " * 8 + "\n\n" + "Beta body. " * 8 + "Gamma body. " * 8
+    assert merged.endswith(f"const p = _readStagedPrompt('{names[0]}');\nrun(p);\n")
+
+
+@pytest.mark.parametrize(
+    "shape",
+    [
+        "const p = {a};",
+        "const p = {a} + {b}.length;",
+        "if (x === {a} + {b}) run();",
+        "const p = 2 * {a} + {b};",
+        "const p = {a} + dyn + {b};",
+    ],
+)
+def test_chains_that_must_stay_are_left_alone(shape):
+    sink: dict = {}
+    a, b = _staged(sink, "Alpha body. " * 8, "Beta body. " * 8)
+    script = shape.format(a=a, b=b) + "\n"
+
+    assert _merge(script, sink) == script
+
+
+def test_scout_heading_chain_stays_inline():
+    from coordinator_core.ops.dispatch_emit import route_preference as route_pref
+
+    sink: dict = {}
+    a, b = _staged(sink, route_pref.SCOUT_BLOCK_HEADING + " body. " * 8, "Beta body. " * 8)
+    script = f"const p = {a} + {b};\n"
+
+    assert _merge(script, sink) == script
+
+
+def test_merge_is_deterministic():
+    def run() -> tuple[str, dict]:
+        sink: dict = {}
+        a, b = _staged(sink, "Alpha body. " * 8, "Beta body. " * 8)
+        return _merge(f"const p = {a} + ' ' + {b};\n", sink), sink
+
+    assert run() == run()
+
+
+def _spill_fn(calls: list[bool], *, spill_fits: bool):
+    @ask_compose._overflow_tier
+    def compose(*, staged_out):
+        calls.append(ask_compose._SPILL.get())
+        staged_out[f"n{len(calls)}"] = "staged"
+        if ask_compose._SPILL.get() and spill_fits:
+            return "// fits\n"
+        raise ask_compose._OverCap("composed ask script is over the cap")
+
+    return compose
+
+
+def test_still_over_cap_after_the_degrade_floor_enters_the_spill_tier():
+    calls: list[bool] = []
+    sink = {"existing": "keep"}
+
+    assert _spill_fn(calls, spill_fits=True)(staged_out=sink) == "// fits\n"
+
+    assert calls[-1] is True and calls.count(True) == 1
+    assert ask_compose._SPILL.get() is False
+
+
+def test_spill_tier_refusal_names_the_tier_and_restores_the_sink():
+    calls: list[bool] = []
+    sink = {"existing": "keep"}
+
+    with pytest.raises(ask_compose._OverCap) as exc:
+        _spill_fn(calls, spill_fits=False)(staged_out=sink)
+
+    assert str(exc.value).endswith(ask_compose.SPILL_TIER_SUFFIX)
+    assert sink == {"existing": "keep"}
+
+
+def test_a_compose_under_the_cap_never_enters_the_spill_tier():
+    calls: list[bool] = []
+
+    @ask_compose._overflow_tier
+    def compose(*, staged_out):
+        calls.append(ask_compose._SPILL.get())
+        return "// small\n"
+
+    assert compose(staged_out={}) == "// small\n"
+    assert calls == [False]
+
+
+def test_usable_over_ceiling_script_never_enters_the_spill_tier():
+    calls: list[bool] = []
+
+    @ask_compose._overflow_tier
+    def compose(*, staged_out):
+        calls.append(ask_compose._SPILL.get())
+        raise ask_compose._OverCap("over the ceiling", (10, "// usable\n"))
+
+    assert compose(staged_out={}) == "// usable\n"
+    assert not any(calls)
+
+
+pytestmark_integration = pytest.mark.skipif(
+    not _PLUGIN_ROOT, reason="plugin root does not resolve; plan-blitz and roadmap-blitz are unreachable"
+)
+
+
+@pytest.fixture
+def _production_inputs(monkeypatch):
+    monkeypatch.setattr(prompt_fragments, "HOIST_ENABLED", True)
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", _PLUGIN_ROOT)
+
+
+def _compose(staged_out: dict | None) -> str:
+    return ask_compose.compose_ask_script(
+        repo_root=_REPO_ROOT,
+        prompt="Fix: a short ask.",
+        sizing_rel=None,
+        run_id=_RUN_ID,
+        session_id=None,
+        script_path="x.mjs",
+        staged_out=staged_out,
+        plan_blitz_text=ask_plan_blitz.load_plan_blitz_text(_PLUGIN_ROOT),
+        roadmap_blitz_text=ask_roadmap.load_roadmap_blitz_text(_PLUGIN_ROOT),
+    )
+
+
+def _bytes(script: str) -> int:
+    return len(ask_compose.deliver_script(script).encode("utf-8"))
+
+
+def _degraded_size(spill: bool) -> int:
+    tokens = (
+        (ask_compose._STAGE_FLOOR, ask_compose._STAGE_FLOOR.set(ask_compose._DEGRADE_STAGE_FLOOR)),
+        (ask_compose._DEGRADED, ask_compose._DEGRADED.set(True)),
+        (ask_compose._SPILL, ask_compose._SPILL.set(spill)),
+    )
+    try:
+        return _bytes(_compose({}))
+    finally:
+        for var, token in reversed(tokens):
+            var.reset(token)
+
+
+@pytestmark_integration
+def test_spill_composes_under_a_cap_the_degrade_floor_misses_and_verifies(_production_inputs, monkeypatch, tmp_path):
+    degraded, spilled = _degraded_size(False), _degraded_size(True)
+    assert spilled < degraded
+    cap = (spilled + degraded) // 2
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", cap)
+
+    first: dict = {}
+    script = _compose(first)
+    second: dict = {}
+
+    assert _bytes(script) <= cap
+    assert _compose(second) == script and second == first
+    prompts = tmp_path / ask_staged_prompts.PROMPTS_DIR
+    prompts.mkdir()
+    for name, text in first.items():
+        (prompts / f"{name}.md").write_bytes(text.encode("utf-8"))
+    ask_staged_prompts.write_manifest(prompts, ask_staged_prompts.manifest_of(first))
+    ask_staged_prompts.verify(tmp_path)
+
+
+@pytestmark_integration
+def test_cap_below_the_spill_tiers_reach_refuses_with_spill_wording(_production_inputs, monkeypatch):
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 1000)
+    sink: dict = {}
+    with pytest.raises(ask_compose.AskComposeRefused) as exc:
+        _compose(sink)
+    assert "1000-byte cap" in str(exc.value)
+    assert str(exc.value).endswith(ask_compose.SPILL_TIER_SUFFIX)
+    assert sink == {}

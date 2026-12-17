@@ -93,7 +93,7 @@ def test_submit_returns_run_handle_through_dispatch(params, script, seen) -> Non
     digest = hashlib.sha256(script.read_bytes()).hexdigest()
     assert result.pop("fire_id") is None
     assert result.pop("fire_state") == "minted"
-    assert result.pop("next_action").endswith(f"workflow.fire {json.dumps(result['fire_params'])}")
+    assert result.pop("next_action").endswith("workflow.fire using this reply's fire_params.")
     assert result.pop("advice")
     assert result == {
         "fire_params": {"script_path": str(script), "expected": digest, "notify_to": "sess-1",
@@ -855,7 +855,7 @@ def test_after_run_is_accepted_and_a_queued_answer_is_returned_without_firing(pa
     assert fired == []
     assert payloads[0]["tool_input"]["args"]["after_run"] == {"run_id": "run-live"}
     assert payloads[0]["queue_fire"] == {
-        "backend": "codex", "executor": "headless", "notify_to": "sess-1",
+        "backend": "codex", "executor": "headless", "notify_to": "sess-1", "em_family": "codex",
         "caller_session_id": "sess-1", "private_engine": None, "start": True,
         "headless_runner": True,
     }

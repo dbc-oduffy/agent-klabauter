@@ -129,14 +129,20 @@ def refire_next_action(
     detail: str | None = None,
     stage=None,
     host: str | None = None,
+    stop_after: str | None = None,
 ) -> dict:
     """The envelope `{kind, op, call, resume, input, detail}`; `stage` is copied unchanged.
 
     `resume.phase` is HALT_PHASE[halted] and absent for a kind that map does not name. `host` defaults to
     `detect_host()`; an engine-ask `call` is rendered host-native by `host_native_call`. A `halted` in
     REPLAN_HALTS makes the envelope `kind` REPLAN_KIND; every other field keeps the refire shape.
+    A `stop_after` on an engine-ask refire is put into the call's args and into the envelope's `stop_after` key;
+    absent, neither carries it.
     """
     native_host = detect_host() if host is None else host
+    stamped = bool(stop_after) and op == OP_ENGINE_ASK
+    if stamped:
+        call = call_with_stop_after(call, stop_after)
     rendered = host_native_call(call, native_host) if op == OP_ENGINE_ASK else call
     if rendered != call and (refusal := identity_refusal(native_host)):
         detail = refusal if detail is None else f"{refusal} | {detail}"
@@ -145,7 +151,7 @@ def refire_next_action(
     phase = HALT_PHASE.get(halt_kind_of(halted))
     if phase is not None:
         resume[RESUME_PHASE_KEY] = phase
-    return {
+    envelope = {
         "kind": REPLAN_KIND if halted in REPLAN_HALTS else REFIRE_KIND,
         "op": op,
         "call": call,
@@ -155,6 +161,25 @@ def refire_next_action(
         APPLIED_KEY: refire_applied(run_id, halted, phase),
         REFUSED_KEY: [],
     }
+    if stamped:
+        envelope[STOP_AFTER_ENVELOPE_KEY] = stop_after
+    return envelope
+
+
+STOP_AFTER_ENVELOPE_KEY = "stop_after"
+
+
+def call_with_stop_after(call: str, stop_after: str) -> str:
+    """`call` with `"stop_after": <stop_after>` appended to its engine-ask args object; unchanged when it already
+    names `stop_after` or is neither the `Workflow({... args: {...}})` form nor the CLI submit form."""
+    if '"stop_after"' in call:
+        return call
+    arg = f', "stop_after": {json.dumps(stop_after)}'
+    if _ENGINE_ASK_WORKFLOW_CALL.fullmatch(call):
+        return call[: -len("}})")] + arg + "}})"
+    if call.startswith(INVOKE_SUBMIT) and call.endswith("}'"):
+        return call[: -len("}'")] + arg + "}'"
+    return call
 
 
 def refire_applied(run_id: str, halted: str, phase: str | None) -> list[str]:
@@ -290,7 +315,8 @@ def inherit_predecessor_state(root, run_id: str, predecessor: str) -> dict:
             continue
         fresh = [ln for ln in lines if ln and ln not in have]
         if fresh:
-            (mine / name).write_text("\n".join([*have, *fresh]) + "\n", encoding="utf-8")
+            # The predecessor's lines are the older edits: they precede the successor's own, so a replay applies them in order.
+            (mine / name).write_text("\n".join([*fresh, *have]) + "\n", encoding="utf-8")
             inherited.append(name)
     done = {row: entry for row, entry in row_returns.read(theirs).items() if row_returns.is_done(entry["text"])}
     kept = row_returns.read(mine)
@@ -298,7 +324,7 @@ def inherit_predecessor_state(root, run_id: str, predecessor: str) -> dict:
     if added:
         (mine / "returns.json").write_text(json.dumps({**kept, **added}, sort_keys=True), encoding="utf-8")
         inherited.append("returns.json")
-    for key in ("register_baseline", "all_of_pm_ask"):
+    for key in ("register_baseline", "all_of_pm_ask", "em_family"):
         if key in prev and key not in run:
             run[key] = prev[key]
     run[PREDECESSOR_FIELD] = predecessor
@@ -550,12 +576,28 @@ def _exit_route_js(run_id_js: str, sizing_js: str = "_sizingRel") -> str:
 
 # A `{sizing}` refire call of a run that carries a footprint names it as `writes`: the XS arm refuses a
 # sizing without one. `_writes` is the script's footprint; a script without it leaves the call as built.
+# A halt whose `revised_at` is after the run's mint stamp leaves the call without writes: the footprint
+# was recorded at emission, so the refire re-derives it from the revised sizing.
 _WITH_FOOTPRINT_JS = "\n".join(
     [
         "function _withFootprint(_call) {",
         "  if (typeof _call !== 'string' || typeof _writes === 'undefined' || !Array.isArray(_writes) || !_writes.length) return _call;",
         "  if (_call.includes('\"writes\"')) return _call;",
+        "  const _ms = typeof _runId === 'string' ? /(\\d{4})(\\d{2})(\\d{2})T(\\d{2})(\\d{2})(\\d{2})/.exec(_runId) : null;",
+        "  const _rev = typeof _halted === 'object' && _halted && typeof _halted.revised_at === 'string' ? _halted.revised_at : '';",
+        "  if (_ms && _rev && _rev > _ms[1] + '-' + _ms[2] + '-' + _ms[3] + 'T' + _ms[4] + ':' + _ms[5] + ':' + _ms[6] + 'Z') return _call;",
         "  return _call.replace(/(args: \\{\"sizing\": \"[^\"]*\")\\}\\}\\)$/, (_m, _head) => _head + ', \"writes\": ' + JSON.stringify(_writes) + '}})');",
+        "}",
+    ]
+)
+
+
+# JS twin of `call_with_stop_after`; `_withFootprint` runs first, so the key lands after `writes`.
+_WITH_STOP_AFTER_JS = "\n".join(
+    [
+        "function _withStopAfter(_call, _sa) {",
+        "  if (typeof _call !== 'string' || typeof _sa !== 'string' || !_sa || _call.includes('\"stop_after\"')) return _call;",
+        "  return _call.replace(/\\}\\}\\)$/, ', \"stop_after\": ' + JSON.stringify(_sa) + '}})');",
         "}",
     ]
 )
@@ -634,6 +676,7 @@ def refire_next_action_js(
     run_id_js: str = "_runId",
     sizing_js: str = "_sizingRel",
     host: str | None = None,
+    stop_after_js: str = "null",
 ) -> str:
     """JS source of `function _refireNextAction()`, which finalises `_halted.next_action` in place.
 
@@ -641,14 +684,19 @@ def refire_next_action_js(
     halt's current next_action, `kind_js` its halted kind, `detail_js` the default detail,
     `stage_js` the resume handle rendered into `resume.stage`. Idempotent; leaves exempt and
     already-fanned halts alone. `host` defaults to `detect_host()` at emit time: a Workflow-less
-    submitter gets the engine-ask call as the CLI submit (`_hostNativeCall`).
+    submitter gets the engine-ask call as the CLI submit (`_hostNativeCall`). `stop_after_js` is a JS
+    expression: when it is a non-empty string the engine-ask refire's call args and the envelope carry
+    it as `stop_after` (twin of `refire_next_action`'s `stop_after`); the default `"null"` emits the script
+    unchanged.
     """
     j = json.dumps
+    stamp = stop_after_js != "null"
     native_host = detect_host() if host is None else host
     native = native_host is not None
     return "\n".join(
         [
             _WITH_FOOTPRINT_JS,
+            *([_WITH_STOP_AFTER_JS] if stamp else []),
             _replan_js(run_id_js),
             *([_host_native_js(native_host)] if native else []),
             "function _refireNextAction() {",
@@ -687,7 +735,7 @@ def refire_next_action_js(
             "  _halted.next_action = {",
             f"    kind: _rk ? {j(REPLAN_KIND)} : {j(REFIRE_KIND)},",
             f"    op: _hk === {j(HALT_USAGE_LIMIT)} ? {j(OP_WORKFLOW_RESUME)} : {j(OP_ENGINE_ASK)},",
-            f"    call: {'_hostNativeCall(' if native else ''}_withFootprint({call_js}){')' if native else ''},",
+            f"    call: {'_hostNativeCall(' if native else ''}{'_withStopAfter(' if stamp else ''}_withFootprint({call_js}){', ' + stop_after_js + ')' if stamp else ''}{')' if native else ''},",
             f"    resume: Object.assign({{ run_id: {run_id_js}, sizing: {sizing_js}, halted: _hk, stage: {stage_js} }}, Object.prototype.hasOwnProperty.call(_haltPhase, _phaseKey(_hk)) ? {{ {j(RESUME_PHASE_KEY)}: _haltPhase[_phaseKey(_hk)] }} : {{}}),",
             "    input: _input,",
             *(
@@ -698,6 +746,11 @@ def refire_next_action_js(
             f"    {APPLIED_KEY}: [(_rk ? 'replan ' : 're-arm ') + _hk + ' halt of run ' + {run_id_js} + (Object.prototype.hasOwnProperty.call(_haltPhase, _phaseKey(_hk)) ? ' at phase ' + _haltPhase[_phaseKey(_hk)] : ' as a full pass')],",
             f"    {REFUSED_KEY}: [],",
             "  };",
+            *(
+                [f"  {{ const _sa = {stop_after_js}; if (typeof _sa === 'string' && _sa && _halted.next_action.op === {j(OP_ENGINE_ASK)}) _halted.next_action.{STOP_AFTER_ENVELOPE_KEY} = _sa; }}"]
+                if stamp
+                else []
+            ),
             "}",
         ]
     )

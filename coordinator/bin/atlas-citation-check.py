@@ -472,6 +472,10 @@ def check_file_index_coverage(
     if not file_index_path.exists():
         report.degraded.append(f"{rel} absent — cannot check file coverage")
         return
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import require_colocated_engine_on_path
+
+    require_colocated_engine_on_path(__file__)
     from coordinator_core.architecture_survey.render import BEGIN_MARKER
     from coordinator_core.cartography.atlas_record import is_source_candidate
 

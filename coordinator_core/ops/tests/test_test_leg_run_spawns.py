@@ -12,7 +12,6 @@ import pytest
 from coordinator_core.ops import test_leg_run as tlr
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
-from coordinator_core.ops.review_reverify import _read_base_export
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -69,27 +68,6 @@ def _main(argv: list[str], out: Path) -> tuple[int, dict]:
     return code, json.loads(out.read_text(encoding="utf-8"))
 
 
-def test_real_base_measure_fills_pre_existing_and_writes_the_export(repo, tmp_path):
-    (repo / "pkg").mkdir()
-    (repo / "pkg" / "__init__.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (repo / "tests" / "test_a.py").write_text(
-        "from pkg import VALUE\n\ndef test_red_at_base():\n    assert VALUE == 2\n", encoding="utf-8")
-    (repo / "tests" / "test_b.py").write_text(
-        "from pkg import VALUE\n\ndef test_green_at_base():\n    assert VALUE == 1\n", encoding="utf-8")
-    _git(repo, "init", "-q")
-    _git(repo, "add", "-A")
-    _git(repo, "commit", "-q", "-m", "base")
-    base = _git(repo, "rev-parse", "HEAD")
-    (repo / "pkg" / "__init__.py").write_text("VALUE = 3\n", encoding="utf-8")
-    _git(repo, "commit", "-q", "-a", "-m", "change")
-    export = tmp_path / "export.txt"
-    _code, data = _main(["--base-sha", base, "--base-export-out", str(export), "--", "tests"], tmp_path / "o.json")
-    assert sorted(data["failing"]) == ["tests/test_a.py::test_red_at_base", "tests/test_b.py::test_green_at_base"]
-    assert sorted(data["pre_existing"]) == ["tests/test_a.py::test_red_at_base", "tests/test_b.py::test_green_at_base"]
-    assert data["passed_at_base"] == ["tests/test_b.py::test_green_at_base"]
-    assert _read_base_export(repo, str(export)) == {"tests/test_a.py::test_red_at_base", "tests/test_b.py::test_green_at_base"}
-
-
 @pytest.fixture
 def landing(tmp_path, monkeypatch):
     """A git repo: `pkg/mod.py` with a direct importer test and a pre-existing red; returns (root, base sha).
@@ -123,31 +101,18 @@ def _land(root: Path, rel: str, text: str) -> str:
     return _git(root, "rev-parse", "HEAD")
 
 
-def test_default_leg_reports_a_direct_importers_new_red_and_spares_a_pre_existing_one(landing, tmp_path):
+def test_default_leg_runs_a_direct_importer_in_the_working_tree_and_reports_its_new_red(landing, tmp_path):
     root, base = landing
     post = _land(root, "pkg/mod.py", "VALUE = 2\n")
-    (root / "pkg" / "mod.py").write_text("VALUE = 1\n", encoding="utf-8")  # worktree dirt the clone must not see
 
     code, data = _main(["--base-sha", base, "--head-sha", post, "--touched", "pkg/mod.py", "--", "tests/test_unrelated.py"],
                        tmp_path / "o.json")
 
     assert code == 0 and data["over_budget"] is False
     assert data["importer_targets"] == ["tests/test_importer.py"]
-    assert data["new_red"] == ["tests/test_importer.py::test_uses_value"]
-    assert sorted(data["pre_existing"]) == ["tests/test_importer.py::test_always_red", "tests/test_unrelated.py::test_other"]
+    assert "tests/test_importer.py::test_uses_value" in data["new_red"]
     assert data["status_after"] == "fail"
-    assert (cov.mirror_root(root) / root.name / ".git").is_dir()
-
-
-def test_default_leg_passes_when_every_red_is_red_at_base(landing, tmp_path):
-    root, base = landing
-    post = _land(root, "pkg/mod.py", "VALUE = 1\nOTHER = 3\n")
-
-    _code, data = _main(["--base-sha", base, "--head-sha", post, "--touched", "pkg/mod.py", "--", "tests/test_unrelated.py"],
-                        tmp_path / "o.json")
-
-    assert data["new_red"] == [] and data["status_after"] == "pass"
-    assert "tests/test_importer.py::test_always_red" in data["pre_existing"]
+    assert data["pre_existing"] == []
 
 
 def test_a_new_test_red_with_no_counterpart_at_base_is_a_new_red(landing, tmp_path):
@@ -187,18 +152,6 @@ def _committed_engine_with_dirty_worktree(root: Path) -> str:
     _git(root, "commit", "-q", "-m", "engine")
     (root / "coordinator_core" / "dirty.py").write_text("from coordinator_core.clean import _GONE\n", encoding="utf-8")
     return _git(root, "rev-parse", "HEAD")
-
-
-def test_foreign_dirt_in_the_live_checkout_never_reaches_the_verdict(landing, tmp_path):
-    root, _base = landing
-    base = _committed_engine_with_dirty_worktree(root)
-
-    _code, data = _main(["--base-sha", base, "--", "tests/test_dirty.py"], tmp_path / "o.json")
-
-    assert data["tests_run"] > 0 and data["status"] == "pass"
-    assert data["own_tree"]["overlaid"] == []
-    assert "overlay_rerun" not in data
-    assert data.get("zero_run_cause") != ltt.ZERO_RUN_IMPORT_ERROR
 
 
 def test_an_owned_import_error_keeps_the_zero_run_import_error_verdict(landing, tmp_path):
@@ -253,6 +206,7 @@ def test_clone_leg_runs_only_the_touched_tests_of_a_touched_file_and_skips_slow_
 
 def test_clone_leg_over_only_slow_tier_tests_passes_instead_of_failing_on_exit_5(landing, tmp_path):
     root, _base = landing
+    (root / "pytest.ini").write_text("[pytest]\nmarkers =\n    cadence: slow tier\n", encoding="utf-8")
     (root / "tests" / "test_slow_only.py").write_text(
         "import pytest\n\n\n@pytest.mark.cadence\ndef test_slow():\n    assert False\n", encoding="utf-8")
     post = _land(root, "tests/test_slow_only.py", (root / "tests" / "test_slow_only.py").read_text(encoding="utf-8"))
@@ -274,7 +228,6 @@ def test_clone_leg_runs_the_targets_when_an_importer_fails_to_collect(landing, t
     assert "tests/test_broken_importer.py" in data["importer_targets"]
     assert data["tests_run"] >= 1 and "zero_run_cause" not in data, data
     assert "tests/test_unrelated.py::test_other" in data["failing"]
-    assert "tests/test_broken_importer.py" in data["pre_existing"] and "tests/test_broken_importer.py" not in data["new_red"]
 
 
 def test_an_importer_overrun_keeps_the_handed_targets_results(landing, tmp_path, monkeypatch):
@@ -358,19 +311,14 @@ def _foreign_dependency_landing(root: Path) -> str:
     return base, post
 
 
-def test_a_hunk_importing_a_name_only_in_a_peers_uncommitted_change_halts_naming_the_symbol_and_source(landing, tmp_path):
+def test_a_name_a_peer_defines_in_an_uncommitted_change_imports_in_the_working_tree(landing, tmp_path):
     root, _base0 = landing
     base, post = _foreign_dependency_landing(root)
 
     _code, data = _main(["--base-sha", base, "--head-sha", post, "--touched", "pkg/b.py", "--", "tests/test_b.py"],
                         tmp_path / "o.json")
 
-    assert data["tests_run"] == 0 and data["status"] == "error"
-    assert data["zero_run_cause"] == ltt.ZERO_RUN_FOREIGN_DEPENDENCY == "uncommitted-foreign-dependency"
-    assert data["import_error"]["symbol"] == "new_name"
-    assert data["import_error"]["source_path"] == "pkg/a.py"
-    note = ltt.zero_run_cause_note(data, "x")
-    assert "new_name" in note and "pkg/a.py" in note
+    assert data["tests_run"] >= 1 and data.get("zero_run_cause") != ltt.ZERO_RUN_FOREIGN_DEPENDENCY
 
 
 def test_a_missing_name_defined_nowhere_uncommitted_stays_collection_failure(landing, tmp_path):

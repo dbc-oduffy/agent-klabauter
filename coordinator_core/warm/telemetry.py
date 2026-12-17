@@ -303,6 +303,50 @@ def record_sandbox_advisory_admit(
         return
 
 
+INTERNAL_ERROR_LOG_FILENAME = "internal-errors.jsonl"
+#: One generation is kept: past this size the log moves to `<name>.1` before the next row, so a looping op stays bounded.
+INTERNAL_ERROR_LOG_MAX_BYTES = 4 * 1024 * 1024
+
+
+def internal_error_log_path(engine_root: Optional[Path] = None) -> Path:
+    return svc_dir(engine_root) / INTERNAL_ERROR_LOG_FILENAME
+
+
+def record_internal_error(
+    *,
+    engine_root: Optional[Path] = None,
+    request_id: Any = None,
+    op: Optional[str] = None,
+    error_type: Optional[str] = None,
+    traceback_text: Optional[str] = None,
+) -> None:
+    """Append one row keyed by `request_id` carrying the full traceback of an op that raised
+    inside the warm server (the INTERNAL_ERROR reply carries only the innermost frames).
+
+    Best-effort, never raises."""
+    try:
+        record = {
+            "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "request_id": request_id,
+            "op": op,
+            "type": error_type,
+            "traceback": traceback_text,
+            "pid": os.getpid(),
+        }
+        path = internal_error_log_path(engine_root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with locked_write.held_lock(path, holder_label="warm.telemetry.internal_error", timeout=BEST_EFFORT_LOCK_TIMEOUT_SECS):
+            try:
+                if path.stat().st_size > INTERNAL_ERROR_LOG_MAX_BYTES:
+                    os.replace(path, path.with_name(path.name + ".1"))
+            except FileNotFoundError:
+                pass
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False, default=repr) + "\n")
+    except Exception:
+        return
+
+
 SPAWN_EPOCH_ENV = "COORDINATOR_WARM_SPAWN_EPOCH"
 
 SERVER_BOOT_FILENAME = "server-boot.jsonl"
@@ -1182,6 +1226,46 @@ def publish_warm_samples(engine_root: Optional[Path] = None) -> list:
     return rows
 
 
+def skew_exit_summary(engine_root: Optional[Path] = None, since: Any = None) -> dict:
+    """Summarise `exit_reason == "skew"` lines of `telemetry_path(engine_root)`
+    as `{total, by_day, by_detail, drained, cut}`. `since` (a `YYYY-MM-DD...`
+    string, `date` or `datetime`) drops lines flushed before that day; with a
+    `since`, a line lacking `flushed_at` is dropped. Malformed lines and an
+    absent file are skipped (zeroed summary). `by_detail` keys an absent
+    `exit_detail` as "unknown".
+    """
+    summary: dict = {"total": 0, "by_day": {}, "by_detail": {}, "drained": 0, "cut": 0}
+    since_day = since.isoformat()[:10] if hasattr(since, "isoformat") else (str(since)[:10] if since else None)
+    try:
+        text = telemetry_path(engine_root).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return summary
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict) or row.get("exit_reason") != EXIT_REASON_SKEW:
+            continue
+        flushed = row.get("flushed_at")
+        day = flushed[:10] if isinstance(flushed, str) and len(flushed) >= 10 else None
+        if since_day is not None and (day is None or day < since_day):
+            continue
+        summary["total"] += 1
+        day_key = day or "unknown"
+        summary["by_day"][day_key] = summary["by_day"].get(day_key, 0) + 1
+        detail = row.get("exit_detail")
+        detail_key = detail if isinstance(detail, str) and detail else "unknown"
+        summary["by_detail"][detail_key] = summary["by_detail"].get(detail_key, 0) + 1
+        drain = row.get("skew_drain")
+        if isinstance(drain, dict):
+            for key in ("drained", "cut"):
+                value = drain.get(key)
+                if isinstance(value, int) and not isinstance(value, bool):
+                    summary[key] += value
+    return summary
+
+
 class ServerTelemetry:
 
     def __init__(
@@ -1190,7 +1274,7 @@ class ServerTelemetry:
         clock: Callable[[], float] = time.monotonic,
         transport: Optional[str] = None,
         engine_token: Optional[str] = None,
-    ):
+    ) -> None:
         # `transport` names which transport's life this row describes, and is
         # OMITTED from `snapshot()` when None. That default is what keeps the
         # pipe server's rows byte-identical to the ~seven days already on disk.
@@ -1225,6 +1309,7 @@ class ServerTelemetry:
         self._cold_count = 0
         self._exit_reason: Optional[str] = None
         self._exit_detail: Optional[str] = None
+        self._skew_drain: Optional[dict] = None
 
     def record_invocation(self, *, warm: bool) -> int:
         with self._lock:
@@ -1267,6 +1352,19 @@ class ServerTelemetry:
                 self._exit_reason = reason
                 self._exit_detail = detail
 
+    def record_skew_drain(self, drained: int, cut: int, drain_secs: float) -> None:
+        """Record the outcome of a skew exit's in-flight drain: `drained`
+        requests finished inside the ceiling, `cut` were still running at it,
+        over `drain_secs`. Flushed as `skew_drain` on the exit line and absent
+        when never called. Last call wins; never raises.
+        """
+        with self._lock:
+            self._skew_drain = {
+                "drained": int(drained),
+                "cut": int(cut),
+                "drain_secs": float(drain_secs),
+            }
+
     def snapshot(self) -> dict:
         with self._lock:
             record = {
@@ -1278,6 +1376,8 @@ class ServerTelemetry:
             }
             if self._exit_detail is not None:
                 record["exit_detail"] = self._exit_detail
+            if self._skew_drain is not None:
+                record["skew_drain"] = dict(self._skew_drain)
             if self._transport is not None:
                 record["transport"] = self._transport
             if self._engine_token is not None:

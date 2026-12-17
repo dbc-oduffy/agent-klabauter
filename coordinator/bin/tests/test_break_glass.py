@@ -326,3 +326,54 @@ def test_report_only_never_mutates(tmp_path):
     rc = bg.main(["--config-dir", str(config_dir), "--report-only"])
     assert marker.exists()  # untouched
     assert rc > 0
+
+
+# ---------------------------------------------------------------------------
+# registry-pollution repair writes through the machine-local replace verb
+# ---------------------------------------------------------------------------
+
+_POLLUTED_REGISTRY = (
+    'schema = 1\n'
+    '[repos]\n'
+    'good = "/Users/alice/X/real"\n'
+    'leaked = "/private/tmp/pytest-of-x/pytest-1/test_x0"\n'
+    '[publish.mirrors.m]\n'
+    'path = "/Users/alice/X/mirror"\n'
+)
+
+
+def test_repair_registry_pollution_strips_only_polluted_keys_and_leaves_no_tmp(tmp_path, monkeypatch):
+    reg = tmp_path / "ml"
+    reg.mkdir()
+    (reg / "registry.local.toml").write_text(_POLLUTED_REGISTRY, encoding="utf-8")
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
+
+    outcome = bg.repair_registry_pollution()
+
+    assert outcome.applied is True, outcome
+    text = (reg / "registry.local.toml").read_text(encoding="utf-8")
+    assert "leaked" not in text
+    assert 'good = "/Users/alice/X/real"' in text and "[publish.mirrors.m]" in text
+    assert sorted(p.name for p in reg.iterdir()) == ["registry.local.toml"]
+
+
+def test_repair_registry_pollution_refused_write_leaves_registry_byte_identical(tmp_path, monkeypatch):
+    from coordinator_core import machine_local_spawn
+
+    reg = tmp_path / "ml"
+    reg.mkdir()
+    target = reg / "registry.local.toml"
+    target.write_text(_POLLUTED_REGISTRY, encoding="utf-8")
+    before = target.read_bytes()
+    monkeypatch.setenv("MACHINE_LOCAL_REGISTRY_DIR", str(reg))
+
+    import subprocess
+
+    monkeypatch.setattr(
+        machine_local_spawn, "run_bounded",
+        lambda argv, **kw: subprocess.CompletedProcess(argv, 1, "", "refused\n"),
+    )
+    outcome = bg.repair_registry_pollution()
+
+    assert outcome.applied is False and "refused" in (outcome.error or "")
+    assert target.read_bytes() == before

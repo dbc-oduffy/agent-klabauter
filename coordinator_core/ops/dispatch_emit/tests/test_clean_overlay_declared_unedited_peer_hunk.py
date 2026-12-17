@@ -9,6 +9,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, review_edits
+from coordinator_core.ops.dispatch_emit import own_delta_index as odi
 from coordinator_core.win_portability import no_console_creationflags
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -69,6 +70,10 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {DECLARED: "peer"})
     monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda _r, p, *, exclude_run_id: ("peerRun",) if p == DECLARED else ())
     monkeypatch.setattr(co_tenant_owner, "owner_of", lambda _r, p, *, exclude_run_id: {"run_id": "peerRun"} if p == DECLARED else {})
+    monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {DECLARED: "peer"})
+    monkeypatch.setattr(odi, "live_named", lambda _r, _id, paths: {p: ["peer"] for p in paths if p == DECLARED})
+    monkeypatch.setattr(odi, "peers", lambda _r, _id, paths: {p: ["peerRun"] for p in paths if p == DECLARED})
+    monkeypatch.setattr(odi, "live_holders", lambda _r, _id, paths: {p: "peerRun" for p in paths if p == DECLARED})
     monkeypatch.setattr(cov, "_own_written", lambda *_a, **_k: [])
     monkeypatch.setattr(cov, "_snapshot_scope", lambda *_a, **_k: [])
     return root
@@ -102,6 +107,9 @@ def test_a_declared_path_the_run_edited_keeps_its_worktree_bytes_and_the_peer_im
 def test_a_declared_unedited_path_no_peer_names_keeps_its_worktree_bytes(world, monkeypatch):
     monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: ())
     monkeypatch.setattr(co_tenant_owner, "owner_of", lambda *_a, **_k: {})
+    monkeypatch.setattr(odi, "live_named", lambda *_a, **_k: {})
+    monkeypatch.setattr(odi, "peers", lambda *_a, **_k: {})
+    monkeypatch.setattr(odi, "live_holders", lambda *_a, **_k: {})
 
     _paths, overrides = cov.own_delta(world, RUN, [SEED])
 

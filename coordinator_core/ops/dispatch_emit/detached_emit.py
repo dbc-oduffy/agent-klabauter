@@ -126,16 +126,51 @@ def record_priority_failure(root: Path, run_id: str, hook_pid: int, started_at: 
         return None
 
 
-def _wait_for_hook_exit(root: Path, run_id: str, hook_pid: int, cap_s: float, poll_s: float) -> str:
-    """`exited` once the hook pid is gone, `done` when the run script appears first, `timeout` at the cap."""
+#: Creation-time tolerance when comparing a holder's recorded birth to its live birth (`minted_run._holder_live`).
+BIRTH_TOLERANCE_S = 2.0
+
+
+def hook_holder_identity() -> tuple[Optional[int], Optional[float]]:
+    """(pid, creation time) of the process whose exit releases this emit, else (None, None).
+
+    Outside a warm-served request (and not a multiprocessing child) it is this process. Inside one it is the
+    caller pid an isolated dispatch carried, when alive; never a pool worker pid, never an inherited `CLAUDE_PID`."""
+    import multiprocessing
+
     from coordinator_core.group_em.session_registry import pid_alive
+    from coordinator_core.ops.dispatch_emit.minted_run import process_birth
+    from coordinator_core.session.core import in_warm_served_request
+
+    if in_warm_served_request():
+        from coordinator_core.warm.entry_seam import isolated_caller_pid
+
+        pid = isolated_caller_pid()
+        if pid is None or not pid_alive(pid):
+            return None, None
+    elif multiprocessing.parent_process() is not None:
+        return None, None
+    else:
+        pid = os.getpid()
+    return pid, process_birth(pid)
+
+
+def _wait_for_hook_exit(
+    root: Path, run_id: str, hook_pid: int, cap_s: float, poll_s: float, hook_birth: Optional[float] = None
+) -> str:
+    """`exited` once the hook pid is gone or no longer the process born at `hook_birth`, `done` when the run script appears first, `timeout` at the cap."""
+    from coordinator_core.group_em.session_registry import pid_alive
+    from coordinator_core.ops.dispatch_emit.minted_run import process_birth
 
     deadline = time.monotonic() + cap_s
     while True:
         if _script_exists(root, run_id):
             return "done"
-        if not pid_alive(hook_pid):
+        if not hook_pid or not pid_alive(hook_pid):
             return "exited"
+        if isinstance(hook_birth, (int, float)):
+            live = process_birth(hook_pid)
+            if live is not None and abs(live - hook_birth) > BIRTH_TOLERANCE_S:
+                return "exited"
         if time.monotonic() >= deadline:
             return "timeout"
         time.sleep(poll_s)
@@ -147,6 +182,7 @@ def run(
     hook_pid: int,
     params_file: Path,
     *,
+    hook_birth: Optional[float] = None,
     emit=None,
     wait_cap_s: float = HOOK_EXIT_WAIT_CAP_S,
     poll_s: float = POLL_S,
@@ -157,7 +193,7 @@ def run(
     from coordinator_core.ops.dispatch_emit import minted_run
 
     record_priority_failure(root, run_id, hook_pid, time.time())
-    waited = _wait_for_hook_exit(root, run_id, hook_pid, wait_cap_s, poll_s)
+    waited = _wait_for_hook_exit(root, run_id, hook_pid, wait_cap_s, poll_s, hook_birth)
     if waited == "done":
         return 0
     if waited == "timeout":
@@ -214,13 +250,17 @@ def install_exit_recorders(root: Path, run_id: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 4:
-        print("usage: detached_emit.py <root> <run_id> <hook_pid> <params_file>", file=sys.stderr)
+    if len(argv) not in (4, 5):
+        print("usage: detached_emit.py <root> <run_id> <hook_pid> <params_file> [<hook_birth>]", file=sys.stderr)
         return 2
+    try:
+        birth = float(argv[4]) if len(argv) == 5 and argv[4] else None
+    except ValueError:
+        birth = None
     capture_stderr(Path(argv[0]), argv[1])
     install_exit_recorders(Path(argv[0]), argv[1])
     try:
-        return run(Path(argv[0]), argv[1], int(argv[2]), Path(argv[3]))
+        return run(Path(argv[0]), argv[1], int(argv[2]), Path(argv[3]), hook_birth=birth)
     except Exception as exc:  # noqa: BLE001 -- a detached child reports through the shared failures log
         from coordinator_core.ops.ceremony.detached_spawn import record_child_failure
 

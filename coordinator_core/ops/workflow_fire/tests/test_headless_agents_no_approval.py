@@ -23,6 +23,7 @@ def _run_claude(tmp_path, monkeypatch, os_name):
     script = _fake_claude(tmp_path)
     monkeypatch.setattr(ha, "_host_os_name", lambda: os_name)
     monkeypatch.setattr(ha.shutil, "which", lambda *_a, **_k: sys.executable)
+    monkeypatch.setattr(ha, "servers_for", lambda grant, out: out / "mcp.json")
     monkeypatch.setattr(ha, "_run_admitted", lambda argv, prompt, **kw: _spawn(argv, prompt, script, kw))
     ha.run_agent("do it", {}, repo_root=tmp_path, artifact_dir=tmp_path / "art", backend="claude")
     return json.loads((tmp_path / "capture.json").read_text())

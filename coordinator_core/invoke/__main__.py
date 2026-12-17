@@ -1511,7 +1511,7 @@ def _dispatch_argv_body(
         relay_stamp = {
             "verdict": "MATCH",
             "params_file": _relay_block.get("params_file"),
-            "params_sha256": _relay_block.get("params_sha256") or _relay_argv.canonical_sha256(params),
+            "params_sha256": _relay_argv.canonical_sha256(params),
         }
 
     if args.from_task_output is not None:

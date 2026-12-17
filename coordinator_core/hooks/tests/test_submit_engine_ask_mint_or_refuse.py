@@ -88,7 +88,8 @@ def test_answer_deadline_with_a_minted_run_is_an_allow_not_a_deny(repo):
 
 def test_answer_deadline_with_a_minted_run_and_no_root_names_the_op(repo):
     env = mod._answer_overran({"t0": time.monotonic(), "wall0": time.time() - 5, "roots": [], "minted": [RUN_ID]})
-    assert _decision(env) == "deny" and "dispatch.minted_run" in _reason(env) and RUN_ID in _reason(env)
+    assert _decision(env) == "allow" and "dispatch.minted_run" in _reason(env) and RUN_ID in _reason(env)
+    assert env["hookSpecificOutput"]["updatedInput"]["scriptPath"]
 
 
 

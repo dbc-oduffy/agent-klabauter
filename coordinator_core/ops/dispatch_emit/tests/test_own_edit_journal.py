@@ -78,6 +78,28 @@ def test_entries_skip_torn_lines_and_missing_journal(tmp_path):
     assert [e["old"] for e in j.entries(tmp_path)["p"]] == ["a", "c"]
 
 
+def test_append_leaves_a_written_own_delta_entry(tmp_path):
+    from coordinator_core.ops.dispatch_emit import kept_work, own_delta_index
+
+    j.append(tmp_path, "d\\p.py", "edit", "a", "b")
+    j.append(tmp_path, "w.txt", "write", "", "full\n")
+
+    got = own_delta_index.read(tmp_path)
+    assert [(e.kind, e.blob, e.source) for e in got.entries_by_path["d/p.py"]] == [("written", None, "own_edit_journal.append")]
+    assert [e.blob for e in got.entries_by_path["w.txt"]] == [kept_work.blob_sha(b"full\n")]
+
+
+def test_append_survives_an_index_failure(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import own_delta_index
+
+    def boom(*_a, **_k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(own_delta_index, "append", boom)
+    j.append(tmp_path, "p", "edit", "a", "b")
+    assert [e["old"] for e in j.entries(tmp_path)["p"]] == ["a"]
+
+
 def test_append_rejects_unknown_kind(tmp_path):
     with pytest.raises(ValueError):
         j.append(tmp_path, "p", "delete", "a", "b")

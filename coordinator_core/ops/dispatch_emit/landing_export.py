@@ -17,8 +17,7 @@ files and no worktree overlay.
 
 Negative-spec:
     - `build_landing_export` does NOT build a base export. A `base_export` without `base_sha`
-      -> LandingExportError. `build_head_export` is the one function that does (a
-      `clone` + `checkout`, ~23 s); it belongs in the detached child only, never an inline op.
+      -> LandingExportError. `build_head_export` builds no base either: it refuses.
     - Does NOT leave `base_export` intact: it is moved to `out_dir` and mutated in place
       (copying 40k files costs what extraction costs). A caller that still needs the
       base re-runs against it first.
@@ -39,7 +38,6 @@ from coordinator_core.git import git_objects
 from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_state import head_sha
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.testing import baseline_export
 
 _MODE_TREE = b"40000"
 _MODE_SUBMODULE = b"160000"
@@ -302,45 +300,12 @@ def check_cap_adapting(root: Path, *, keep_run: Optional[str] = None) -> None:
         ) from None
 
 
-_ALLOWLIST_REL = "docs/reference/state-corpus-allowlist.txt"
-
-
-def _seed_state_invariant_inputs(common_dir: Path, head_tree: str, dest: Path) -> None:
-    """Give a DATA_DIRS-less extraction HEAD's state allowlist and one placeholder per tracked
-    state/ first segment (empty dir, empty file for a tracked top-level file), read from the
-    object store with no git spawn. The overlay then writes over them."""
-    top = _entries(common_dir, head_tree)
-    state = top.get("state")
-    if state is not None and state[0] == _MODE_TREE:
-        (dest / "state").mkdir(exist_ok=True)
-        for name, (mode, _sha) in _entries(common_dir, state[1]).items():
-            seg = dest / "state" / _safe_name(name)
-            if mode == _MODE_TREE or mode == _MODE_SUBMODULE:
-                seg.mkdir(exist_ok=True)
-            else:
-                seg.touch()
-    cur: Optional[str] = head_tree
-    parts = _ALLOWLIST_REL.split("/")
-    for part in parts[:-1]:
-        entry = _entries(common_dir, cur).get(part)
-        if entry is None or entry[0] != _MODE_TREE:
-            return
-        cur = entry[1]
-    entry = _entries(common_dir, cur).get(parts[-1])
-    if entry is not None and entry[0] not in (_MODE_TREE, _MODE_SUBMODULE):
-        target = dest / _ALLOWLIST_REL
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(_read(common_dir, entry[1], "blob"))
-
-
 def build_head_export(
     worktree_root: Path, out_dir: Path, landing_paths: Sequence[str], sha: Optional[str] = None
 ) -> LandingExport:
-    """Clone `sha` (default HEAD; a real `.git` root) at `out_dir`, then overlay `landing_paths` worktree bytes.
+    """Always refuses: a HEAD export is a second tree, and verification runs in the working tree on the current branch.
 
-    A prior export at `out_dir` is replaced. The clone goes to the sibling `<out_dir>.base`,
-    which `build_landing_export` consumes; on failure it is removed. DATA_DIRS stay unextracted;
-    only HEAD's state allowlist and the tracked state/ first-segment set are seeded.
+    `out_dir` and `landing_paths` are validated first, so a malformed call still names its own defect.
     """
     root = Path(worktree_root).resolve()
     scratch = (root / "scratch").resolve()
@@ -350,31 +315,10 @@ def build_head_export(
         raise LandingExportError(f"out_dir must be under {scratch.name}/ of the repo")
     for p in landing_paths:
         _norm_landing(root, p)
-    head = sha or head_sha(root, fresh=True)
-    if not head:
-        raise LandingExportError("HEAD unresolved")
-    warp = root / "scratch" / "warp"
-    keep = out.relative_to(warp).parts[0] if warp in out.parents else None
-    check_cap_adapting(root, keep_run=keep)
-    staging = out.with_name(out.name + ".base")
-    try:
-        if out.exists() or out.is_symlink():
-            baseline_export.remove(out)
-        if staging.exists() or staging.is_symlink():
-            baseline_export.remove(staging)
-        staging.mkdir(parents=True)
-        baseline_export.clone_tree(root.as_posix(), head, staging)
-        baseline_export.require_git_root(staging)
-        common = resolve_git_common_dir(root)
-        _seed_state_invariant_inputs(common, _commit_tree(common, head), staging)
-        return build_landing_export(
-            root, out, landing_paths, base_export=staging, base_sha=head, target_sha=head
-        )
-    except (baseline_export.ExportError, OSError, ValueError) as exc:
-        raise LandingExportError(f"head export failed: {exc}") from None
-    finally:
-        if staging.exists():
-            baseline_export.remove(staging)
+    raise LandingExportError(
+        "head export builds a second tree: run the tests in the working tree on the current branch; "
+        "a failure in a file the run did not touch belongs to its live owner (co_tenant_owner)"
+    )
 
 
 def _find_root(start: Path) -> Path:

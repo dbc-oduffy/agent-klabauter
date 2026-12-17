@@ -1608,7 +1608,7 @@ def _with_register_tally(fm_text: str, worktree_root: Path, plan_display: str) -
     return write_fm_nested_field(fm_text, "review_stamp", "".join("  " + l + "\n" for l in dumped.splitlines()))
 
 
-def _register_coverage_refusal(split, worktree_root: Path) -> Optional[str]:
+def _register_coverage_refusal(split, worktree_root: Path, plan_path: Optional[Path] = None) -> Optional[str]:
     """The `register: R<n> not_built (...)` sentence for a plan whose `register_claims` cites a sizing
     holding a register row no spine row claims or whose claimants' writes are all absent; None for a
     plan without `register_claims`, an unreadable sizing (the tally leg refuses that), or no spine."""
@@ -1632,8 +1632,16 @@ def _register_coverage_refusal(split, worktree_root: Path) -> Optional[str]:
         return None
     if register is None or not isinstance(spine, list):
         return None
+    from coordinator_core.ops.plan_tasks_mutate import em_discharge_closes, read_em_discharges
+
+    entries = read_em_discharges(Path(plan_path)) if plan_path else {}
+    discharged = [
+        r["id"]
+        for r in spine
+        if isinstance(r, dict) and r.get("id") in entries and em_discharge_closes(r, entries[r["id"]])
+    ]
     return wiring_contract.register_coverage_refusal(
-        spine, register.rows, worktree_root, exclude=ruled_out_ids(register.rows)
+        spine, register.rows, worktree_root, exclude=ruled_out_ids(register.rows), discharged=discharged
     )
 
 
@@ -1992,7 +2000,7 @@ def _stamp_implemented(opts: _Opts) -> int:
                     f"{_PROG}: refusing to stamp implemented: {opts.plan}: "
                     f"{wiring_refusal}; fix the part or stamp closed_partial"
                 )
-            coverage_refusal = _register_coverage_refusal(split, Path(worktree_root))
+            coverage_refusal = _register_coverage_refusal(split, Path(worktree_root), Path(opts.plan))
             if coverage_refusal is not None:
                 raise MutateAbort(
                     f"{_PROG}: refusing to stamp implemented: {opts.plan}: "

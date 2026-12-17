@@ -819,6 +819,48 @@ def drop_em_discharged(plan, plan_text: str, rows, open_ids: list) -> list:
     return [i for i in open_ids if i not in closed]
 
 
+def _row_em_performed(raw: dict, inbound_close: object) -> bool:
+    """True when the EM performs `raw`: declared, a memo-send the EM sends, an inbound close, or an
+    EM run oracle. The one expression `read_spine` and `drop_em_leg_met` share."""
+    return bool(
+        row_is_em_performed(raw)
+        or (_is_memo_send_row(raw) and not memo_row_dispatchable(raw))
+        or inbound_close is not None
+        or is_em_run_oracle(raw)
+    )
+
+
+def drop_em_leg_met(plan, plan_text: str, rows, open_ids: list) -> list:
+    """`open_ids` less every row `read_spine` would reason `em-leg-met`: em-performed, with recorded
+    EM-leg evidence (`met_em_legs`) and no uncleared execution gate."""
+    open_set = set(open_ids)
+    open_rows = [r for r in rows if isinstance(r, dict) and r.get("id") in open_set]
+    performed = []
+    for r in open_rows:
+        disposition = r.get("disposition")
+        deferred = r.get("deferred") is True or bool(r.get("deferred_until"))
+        if disposition in NON_DISPATCHABLE_DISPOSITIONS or deferred:
+            continue
+        if _row_em_performed(r, inbound_close_path(r)):
+            performed.append(r)
+    if not performed:
+        return open_ids
+    from coordinator_core.ops.dispatch_emit.em_leg_met import met_em_legs
+
+    met = met_em_legs(plan_text, Path(plan))
+    if not met:
+        return open_ids
+    gates = _frontmatter_external_gates(plan_text, open_set)
+    root = _repo_root_of(plan)
+    closed = {
+        r["id"]
+        for r in performed
+        if met.get(r["id"]) is not None
+        and not _has_uncleared_execution_gate(r, tuple(gates.get(r["id"], ())), root)
+    }
+    return [i for i in open_ids if i not in closed]
+
+
 def _has_uncleared_execution_gate(
     raw: dict, extra_gates: tuple = (), root: Optional[Path] = None
 ) -> bool:
@@ -1895,12 +1937,7 @@ def read_spine(
         )
         forbidden_span = forbidden_sole_act(raw)
         em_capability = em_only_capability(raw)
-        em_performed = (
-            row_is_em_performed(raw)
-            or (_is_memo_send_row(raw) and not memo_row_dispatchable(raw))
-            or inbound_close is not None
-            or is_em_run_oracle(raw)
-        )
+        em_performed = _row_em_performed(raw, inbound_close)
         memo_slug = None
         memo_delivered = False
         memo_owed = False

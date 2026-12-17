@@ -4,7 +4,7 @@ This template, beside unimatrix-install, is the only copy: the installer renders
 2026-11-16; the DoE copy and its pins moved here).
 
 A Codex EM submitted a run, never watched it, hand-did the same fix in parallel and committed with
-plain git: these pin the three rules that close each step of that.
+plain git: these pin the rules that close each step of that, in the compact per-host template.
 """
 import re
 from pathlib import Path
@@ -21,63 +21,36 @@ def _em_section() -> str:
 
 def test_em_watches_a_submitted_run_to_exit_and_never_hand_does_it_in_parallel():
     em = _em_section()
-    assert "coordinator-invoke workflow.fire_wait '{\"fire_id\": \"<fire_id>\"}'" in em
-    assert "Check `workflow.fire_status` on the same ID." in em
-    assert "`state` is `exited`" in em
-    assert "On timeout, keep watching that fire." in em
-    assert "never work in parallel with a live run." in em
+    assert "then `workflow.fire_wait`" in em
+    assert "steer with `workflow.revise`" in em
 
 
-def test_explicit_pm_routing_precedes_the_live_run_and_xs_defaults():
+def test_em_submits_each_pm_ask_once_before_any_probe_as_a_pm_ask():
     em = _em_section()
-    override = em.index("An explicit PM direction overrides this routing")
-    assert "use agents or to do it yourself instead of the engine, do so now" in em
-    default = em.index("Without one, follow any live run for the same ask")
-    revise = em.index("send changes through `workflow.revise`", default)
-    assert override < default < revise < em.index("{SKILLS_ROOT}/../contract/xs-stop-rule.json")
+    assert em.index("Before any probe") < em.index("submit each new PM ask once from the repo root") < em.index("`ask_source: pm`")
+    assert "(`ask` verbatim, `ask_source: pm`)" in em
 
 
-def test_em_commits_only_through_safe_commit_and_escalates_when_it_cannot_run():
-    em = _em_section()
-    assert '`coordinator-safe-commit "<subject>" -- <path> [<path>...]`' in em
-    assert "never a bare `git add` and `git commit`" in em
-    assert "inspect its full SHA, `committed_paths` and `porcelain_records`" in em
-    assert "the EM responsible for the installed engine" in em and "do not fall back to plain git" in em
+def test_em_commits_only_through_safe_commit():
+    assert "commit with `coordinator-safe-commit`" in _em_section()
 
 
 def test_a_worker_role_prompt_is_never_a_pm_ask():
     em = _em_section()
-    assert "A prompt that begins `WORKER ROLE` assigns one stage." in em
-    assert "Never submit, fire or mint from a worker assignment." in em
-    assert "A PM ask an agent relays stays `relayed`." in em
+    assert "a `WORKER ROLE` prompt, row or brief is worker work: finish and stop, never submit" in em
 
 
 def test_the_em_section_opens_with_the_worker_condition_before_any_em_rule():
     # A Codex stage worker obeyed the EM rules before it reached a trailing WORKER ROLE line (06aacf C2).
     em = _em_section()
-    worker = em.index("A prompt that begins `WORKER ROLE`")
-    assert worker < em.index("engine_ask.submit")
-    assert "A row, brief or bounded file assignment is also worker work, even without that prefix." in em
-    assert "Workers complete only the assignment and stop." in em
+    worker = em.index("`WORKER ROLE`")
+    assert worker < em.index("submit each new PM ask") < em.index("engine_ask.submit")
     assert em.count("WORKER ROLE") == 1
-
-
-def test_halted_work_can_be_resumed_or_completed_with_verification_and_failure_reporting():
-    flat = re.sub(r"\s+", " ", _em_section())
-    assert "report the failure and follow the authorized recovery from `workflow.revise` or `owed_next_action`" in flat
-    assert "a halted run holds nothing" in flat
-    assert "Verify what you land and report the failure to the engine maintainer." in flat
-    assert "reports what ran, what failed and the `owed_next_action` without ending on a question" in flat
-
-
-def test_repeated_halt_requires_verified_delivery_and_reporting_both_runs():
-    flat = re.sub(r"\s+", " ", _em_section())
-    assert "If the revised run or refire also halts, follow authorized recovery, verify it and report both runs and what landed." in flat
 
 
 def test_the_em_section_states_the_launchers_open_run_exit_code():
     flat = re.sub(r"\s+", " ", _em_section())
-    assert "Your launcher exits 3 if you end while a run you fired is neither landed nor halted." in flat
+    assert "Your launcher exits 3 if you end while a fired run is neither landed nor halted." in flat
 
 
 def test_the_em_section_applies_only_under_the_headless_em_token_or_an_interactive_pm():
@@ -85,11 +58,12 @@ def test_the_em_section_applies_only_under_the_headless_em_token_or_an_interacti
     # gate names the env var only headless-em-launch sets, and the executor strips from agent children.
     em = _em_section()
     gate = em.index("`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN` is set")
-    assert gate < em.index("A prompt that begins `WORKER ROLE`") < em.index("engine_ask.submit")
-    assert "Apply this EM section only when the PM addresses you interactively or" in em
+    assert em.startswith("## When the PM addresses you as EM")
+    assert "Only when the PM addresses you interactively or" in em
+    assert gate < em.index("`WORKER ROLE`") < em.index("engine_ask.submit")
 
 
-def test_confident_xs_states_the_bounds_and_does_not_send_the_model_to_open_them():
-    em = _em_section()
-    assert "The XS scope limits are in `{SKILLS_ROOT}/../contract/xs-stop-rule.json`." in em
-    assert "new XS asks go through `engine_ask.submit`" in em
+def test_launch_and_ceremony_reference_lives_behind_the_live_peers_pointer():
+    text = TEMPLATE.read_text(encoding="utf-8")
+    assert "## Launching a non-Claude EM" not in text
+    assert "EM launch: `{SKILLS_ROOT}/live-peers/SKILL.md`" in text

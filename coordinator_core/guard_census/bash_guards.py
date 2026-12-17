@@ -40,6 +40,7 @@ _REDIRECT = {
     "block-symlink-escape-bash-write": "copy the binary; never write through a symlink",
     "guard-doctrine-surface-bash-write": "route the doctrine change to the EM, who edits it or sends the owning repo a memo",
     "bump-foreign-repo-write": "send the owning repo a memo, or touch the write-bump marker to clear it",
+    "block-doctrine-guard-lowering": "ask the operator to run doctrine-guard-break-glass from their own terminal",
     "blanket-git-add": "ceremony.commit_v2 with literal paths",
     "stale-temp-index-base": "rebuild the temp index from current HEAD, or ceremony.commit_v2 with literal paths",
     "check-test-suite-invocation": "a scoped pytest run of named test files, or the EM's scheduled suite leg",

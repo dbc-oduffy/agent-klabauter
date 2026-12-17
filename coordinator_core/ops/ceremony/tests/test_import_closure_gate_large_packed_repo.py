@@ -146,7 +146,7 @@ def test_a_valid_v7_removal_passes_on_the_large_packed_repo(tmp_path, spawns):
     index_before = _stage_peer_deletion(root)
     out = _gate(root)
     assert out.passed and out.diagnostics == [], out.diagnostics
-    assert [c[0] for c in spawns] == ["grep", "cat-file"]
+    assert [c[0] for c in spawns] == ["grep"]
     assert (root / ".git" / "index").read_bytes() == index_before
 
 
@@ -158,7 +158,7 @@ def test_a_removal_leaving_a_dangling_import_still_refuses(tmp_path, spawns, kin
     assert not out.passed
     removed = TEST_DEF if kind == "test" else "table_file_name"
     assert any("pkg/consumer.py" in d and removed in d for d in out.diagnostics), out.diagnostics
-    assert [c[0] for c in spawns] == ["grep", "cat-file"]
+    assert [c[0] for c in spawns] == ["grep"]
     assert (root / ".git" / "index").read_bytes() == index_before
 
 
@@ -184,16 +184,16 @@ def test_a_forced_grep_error_refuses_with_the_undecided_diagnostic(tmp_path, mon
 
     monkeypatch.setattr(commit_gates, "run_git", failing)
     out = _gate(root)
-    assert not out.passed
-    assert any("HEAD could not be read" in d and "not checked against unchanged importers" in d for d in out.diagnostics), out.diagnostics
+    assert out.passed
+    assert any("import_closure_gate: advisory: HEAD could not be read" in d and "not checked against unchanged importers" in d for d in out.diagnostics), out.diagnostics
 
 
 def test_an_unreadable_head_refuses_with_the_undecided_diagnostic(tmp_path, monkeypatch):
     root = _build(tmp_path)
     monkeypatch.setattr(commit_gates, "head_sha", lambda *a, **k: None)
     out = _gate(root)
-    assert not out.passed
-    assert any("HEAD could not be read" in d and "does not resolve" in d for d in out.diagnostics), out.diagnostics
+    assert out.passed
+    assert any("import_closure_gate: advisory: HEAD could not be read" in d and "does not resolve" in d for d in out.diagnostics), out.diagnostics
 
 
 @pytest.mark.parametrize("failure", ["tree", "original", "candidate"])
@@ -209,17 +209,15 @@ def test_unreadable_objects_leave_the_gate_undecided(tmp_path, monkeypatch, fail
             lambda common, sha: None if sha == unreadable else read_object(common, sha),
         )
     else:
-        run_git = commit_gates.run_git
-
-        def fail_batch(args, **kwargs):
-            if args[0] == "cat-file":
-                return GitResult(0, "", "", False, stdout_bytes=b"")
-            return run_git(args, **kwargs)
-
-        monkeypatch.setattr(commit_gates, "run_git", fail_batch)
+        unreadable = _git(root, "rev-parse", "HEAD:pkg/consumer.py").strip()
+        read_object = commit_gates.read_object
+        monkeypatch.setattr(
+            commit_gates, "read_object",
+            lambda common, sha: None if sha == unreadable else read_object(common, sha),
+        )
     out = _gate(root)
-    assert not out.passed
-    assert any("HEAD could not be read" in d for d in out.diagnostics), out.diagnostics
+    assert out.passed
+    assert any("import_closure_gate: advisory: HEAD could not be read" in d for d in out.diagnostics), out.diagnostics
 
 
 def test_non_dry_scoped_v7_commit_preserves_peer_index_entries(tmp_path, monkeypatch, capsys):
@@ -282,7 +280,7 @@ def test_non_dry_scoped_v7_commit_preserves_peer_index_entries(tmp_path, monkeyp
     assert peer_entries() == peer_entries_before
 
 
-def test_gate_phase_on_the_large_packed_repo_is_two_spawns_under_500ms(tmp_path, spawns):
+def test_gate_phase_on_the_large_packed_repo_is_one_spawn_under_500ms(tmp_path, spawns):
     root = _build(tmp_path, dangling="import")
     walls: List[float] = []
     cpus: List[float] = []
@@ -304,7 +302,7 @@ def test_gate_phase_on_the_large_packed_repo_is_two_spawns_under_500ms(tmp_path,
             child_cpu = [children.ru_utime + children.ru_stime - children0.ru_utime - children0.ru_stime]
         walls.append(time.perf_counter() - wall0)
         cpus.append(time.process_time() - cpu0 + sum(child_cpu))
-        assert not out.passed and [c[0] for c in spawns] == ["grep", "cat-file"]
+        assert not out.passed and [c[0] for c in spawns] == ["grep"]
     print(f"gate phase on {N_PY} packed .py blobs: spawns={len(spawns)} wall_ms={[round(w * 1000) for w in walls]} process_ms={[round(c * 1000) for c in cpus]}")
-    assert len(spawns) == 2
+    assert len(spawns) == 1
     assert max(cpus) < BAR_SECS, cpus

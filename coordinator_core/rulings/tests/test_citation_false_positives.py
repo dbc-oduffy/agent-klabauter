@@ -222,3 +222,26 @@ def test_topic_coverage_boundary_is_inclusive_at_forty_percent():
     below = at + " sierra8"
     assert c._best_verbatim(at, ruling) == "r"
     assert c._best_verbatim(below, ruling) is None
+
+
+A12_ROW = (
+    "| A-12 | Deviations 5 and 6 unattributed; candidates unconfirmed | present-with-pointer "
+    "| Executive Summary para 2; Open Questions bullet 1; Conclusion low confidence |"
+)
+
+
+def test_an_audit_row_pointing_at_the_open_questions_section_is_not_a_deferral(tmp_path):
+    from coordinator_core.rulings.detect import detect
+
+    out = detect(A12_ROW + "\n", [], tmp_path)
+    assert out["verdict"] == "pass"
+    assert out["unnamed_deferrals"] == []
+
+
+def test_a_bare_open_question_hand_off_still_refuses(tmp_path):
+    from coordinator_core.rulings.detect import detect
+
+    for text in ("An open question remains for the PM.", "Open questions: which backend wins."):
+        out = detect(text + "\n", [], tmp_path)
+        assert out["verdict"] == "refuse", text
+        assert out["unnamed_deferrals"], text

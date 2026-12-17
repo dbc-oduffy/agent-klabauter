@@ -128,6 +128,7 @@ SC_RECORD = {
     "phase": "committing",
     "base": "b" * 40,
     "attempt_id": "att-1",
+    "repo_root": str(Path(__file__).parent),
     "retry_params": {"paths": ["a.py"], "message": "m"},
 }
 
@@ -326,3 +327,78 @@ def test_safe_commit_visible_commit_stays_inconclusive_until_descendants_end(tmp
     assert held["verdict"] == "inconclusive" and held["retry"]["eligible"] is False
     ended[0] = True
     assert store.status(KEY)["land_record"]["verdict"] == "committed"
+
+
+def _restarted_store(tmp_path, resolver):  # noqa: D103
+    """A fresh engine over the same journal: no in-memory record for `KEY`."""
+    store = dispatch_ack.AckStore(boot_ns=BOOT + 1, journal_dir=str(tmp_path))
+    store.set_land_resolver(resolver)
+    return store
+
+
+def test_safe_commit_terminal_result_persists_across_restart(tmp_path: Path) -> None:
+    verdict = {"verdict": "not_committed", "base": SC_RECORD["base"], "attempt_id": "att-1"}
+    first = _commit_store(tmp_path, lambda rec: verdict, probe=lambda: False).status(KEY)["land_record"]
+    assert first["retry"]["eligible"] is True
+    calls = []
+    again = _restarted_store(tmp_path, lambda rec: calls.append(rec) or {"verdict": "inconclusive"}).status(KEY)
+    assert calls == []
+    assert again["state"] == dispatch_ack.STATE_FINISHED
+    assert again["land_record"] == first
+
+
+def test_safe_commit_committed_persists_and_closes_retry_after_restart(tmp_path: Path) -> None:
+    _commit_store(tmp_path, lambda rec: {"verdict": "committed", "sha": "cafe"}, probe=lambda: False).status(KEY)
+    again = _restarted_store(tmp_path, lambda rec: None).status(KEY)
+    assert again["state"] == dispatch_ack.STATE_FINISHED
+    assert again["land_record"]["verdict"] == "committed" and again["land_record"]["sha"] == "cafe"
+    assert again["land_record"]["retry"]["eligible"] is False
+
+
+def test_safe_commit_unended_writer_persists_nothing(tmp_path: Path) -> None:
+    store = _commit_store(tmp_path, lambda rec: {"verdict": "committed", "sha": "cafe"})
+    store.stamp_killing(KEY, None, lambda: False, writers_ended=lambda: False)
+    assert store.status(KEY)["land_record"]["verdict"] == "inconclusive"
+    assert dispatch_ack.read_terminal(tmp_path, KEY, dispatch_ack.read_land_intent(tmp_path, KEY)) is None
+
+
+def test_safe_commit_stale_terminal_is_superseded_by_a_later_worker_write(tmp_path: Path) -> None:
+    """A not_committed result persisted for one landing never answers once the worker advanced the record."""
+    verdict = {"verdict": "not_committed", "base": SC_RECORD["base"], "attempt_id": "att-1"}
+    _commit_store(tmp_path, lambda rec: verdict, probe=lambda: False).status(KEY)
+    dispatch_ack.record_land_intent(
+        tmp_path, KEY, {**SC_RECORD, "phase": "committed", "sha": "f" * 40, "committed_shas": ["f" * 40]}
+    )
+    answer = _restarted_store(tmp_path, lambda rec: {"verdict": "committed", "sha": "f" * 40}).status(KEY)
+    assert answer["land_record"]["verdict"] != "not_committed"
+    assert answer["land_record"]["retry"]["eligible"] is False
+
+
+def test_record_terminal_refuses_when_the_record_moved_on(tmp_path: Path) -> None:
+    resolved_from = dict(SC_RECORD)
+    dispatch_ack.record_land_intent(tmp_path, KEY, {**SC_RECORD, "phase": "committed", "sha": "f" * 40})
+    assert dispatch_ack.record_terminal(tmp_path, KEY, resolved_from, {"verdict": "not_committed"}) is False
+    assert dispatch_ack.read_terminal(tmp_path, KEY, resolved_from) is None
+
+
+def test_safe_commit_retry_gate_closes_when_the_repo_is_gone(tmp_path: Path) -> None:
+    gone = {**SC_RECORD, "repo_root": str(tmp_path / "missing")}
+    answer = _commit_store(tmp_path, lambda rec: {"verdict": "not_committed"}, probe=lambda: False, record=gone).status(KEY)
+    assert answer["land_record"]["verdict"] == "not_committed"
+    assert answer["land_record"]["retry"]["eligible"] is False
+
+
+def test_offline_journal_answer_for_safe_commit_is_inconclusive_with_closed_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops import warm_request_status
+    from coordinator_core.warm import breadcrumb
+
+    monkeypatch.setattr(breadcrumb, "svc_dir", lambda root: tmp_path)
+    journal = dispatch_ack.journal_dir_under(tmp_path)
+    dispatch_ack.record_land_intent(journal, KEY, dict(SC_RECORD))
+    land = warm_request_status._journal_answer(tmp_path, KEY)["land_record"]
+    assert land["verdict"] == "inconclusive"
+    assert land["retry"] == {"eligible": False, "settles_on": ["worker_end", "attributable_commit"]}
+    dispatch_ack.record_land_intent(journal, KEY, {"kind": "land_run", "phase": "committing"})
+    assert warm_request_status._journal_answer(tmp_path, KEY)["land_record"]["verdict"] == "unresolved"

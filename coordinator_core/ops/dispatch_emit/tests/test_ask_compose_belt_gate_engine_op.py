@@ -16,8 +16,9 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_research_belts im
 
 _GATE_TOKENS = (
     "_beltGate", "_beltRead", "_beltResearch", "relay_unparseable", "engine_op_unavailable",
-    "research-belt-gate", "dispatch.research_belt_gate", "_BELT_GATE_NO_RELAY",
+    "research-belt-gate", "_BELT_GATE_NO_RELAY",
 )
+_PUBLISH = "engineOp('dispatch.research_belt_gate'"
 
 
 def _compose(monkeypatch: pytest.MonkeyPatch, roots: list[Path], *, ue: bool) -> str:
@@ -48,6 +49,29 @@ def test_a_composed_script_with_belt_providers_runs_them_natively_and_has_no_gat
     assert "alpha-plug:scout" in script and "alpha-plug:checker" in script
     for token in _GATE_TOKENS:
         assert token not in script, token
+
+
+def test_a_staging_script_publishes_staged_bases_before_plan_blitz_and_never_halts_on_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    script = _compose(monkeypatch, [_plugin(tmp_path, "alpha-plug")], ue=False)
+    script = "".join(script.split())
+    publish = "".join(_PUBLISH.split())
+    assert script.count(publish) == 1
+    at = script.index(publish)
+    assert "publish_staged:true" in script[at : at + 600]
+    assert "slot:'pre-planning'" in script[at : at + 300]
+    assert at < script.index("awaitplanBlitz(")
+    start = script.rindex("if(!_halted&&_runId", 0, at)
+    block = script[start : script.index("catch(e)", at)]
+    block += script[script.index("catch(e)", at) : script.index("}}", script.index("catch(e)", at)) + 2]
+    assert "_halted=" not in block and "halted:" not in block
+    assert "tshirt" not in block and "writes:" not in block
+
+
+def test_a_script_without_pre_planning_providers_emits_no_publish(monkeypatch: pytest.MonkeyPatch) -> None:
+    script = _compose(monkeypatch, [], ue=False)
+    assert _PUBLISH not in script
 
 
 def test_the_composer_has_no_gate_relay_fold() -> None:

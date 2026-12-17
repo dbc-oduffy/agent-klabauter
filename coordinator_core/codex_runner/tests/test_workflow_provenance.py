@@ -2006,3 +2006,50 @@ def test_inline_staged_prompts_expands_nested_pointers_up_to_depth_3_with_cycle_
     assert "DEPTH_4_LEAF" not in expanded
     assert expanded.count("DEPTH_1_BODY") == 1
 
+
+_VIBE_FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def _vibe_stage(tmp_path: Path, export: bool) -> Path:
+    stdout = tmp_path / "stdout.jsonl"
+    stdout.write_bytes((_VIBE_FIXTURES / "vibe-streaming.jsonl").read_bytes())
+    if export:
+        out = tmp_path / workflow._VIBE_EXPORT_DIR
+        out.mkdir()
+        (out / "export.json").write_bytes((_VIBE_FIXTURES / "vibe-export.json").read_bytes())
+    return stdout
+
+
+def test_vibe_export_maps_usage_and_model(tmp_path: Path) -> None:
+    result = workflow._event_provenance(_vibe_stage(tmp_path, export=True), "mistral")
+    assert result["usage"] == {"input_tokens": 0, "output_tokens": 0,
+                               "cache_read_input_tokens": 0, "cache_creation_input_tokens": 0}
+    assert result["model"] == "zai-glm-5-3"
+    assert result["usage_observations"][0]["model"] == "zai-glm-5-3"
+
+
+def test_vibe_without_export_stays_unknown(tmp_path: Path) -> None:
+    result = workflow._event_provenance(_vibe_stage(tmp_path, export=False), "mistral")
+    assert result["usage"] == "unknown"
+
+
+def test_vibe_export_counts_are_mapped_not_fabricated(tmp_path: Path) -> None:
+    stdout = _vibe_stage(tmp_path, export=True)
+    export = tmp_path / workflow._VIBE_EXPORT_DIR / "export.json"
+    doc = json.loads(export.read_text(encoding="utf-8"))
+    doc["usage"] = {"input_tokens": 120, "output_tokens": 7, "cached_input_tokens": 100}
+    export.write_text(json.dumps(doc), encoding="utf-8")
+    assert workflow._event_provenance(stdout, "mistral")["usage"] == {
+        "input_tokens": 120, "output_tokens": 7, "cache_read_input_tokens": 100, "cache_creation_input_tokens": 0}
+    for bad in ({"input_tokens": -1, "output_tokens": 7}, {"output_tokens": 7}, {"input_tokens": True, "output_tokens": 7}, "x"):
+        doc["usage"] = bad
+        export.write_text(json.dumps(doc), encoding="utf-8")
+        assert workflow._event_provenance(stdout, "mistral")["usage"] == "unknown"
+    export.write_text("not json", encoding="utf-8")
+    assert workflow._event_provenance(stdout, "mistral")["usage"] == "unknown"
+
+
+def test_vibe_family_argv_passes_the_stage_export_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(workflow, "_resolve_family_cli", lambda name: ["/bin/vibe"])
+    argv = workflow._family_argv("mistral", tmp_path, None, tier=1)
+    assert argv[argv.index("--output-dir") + 1] == str(tmp_path / "vibe-export")

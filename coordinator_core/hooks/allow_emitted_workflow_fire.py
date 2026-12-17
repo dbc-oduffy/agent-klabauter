@@ -71,6 +71,26 @@ def _session_id(params: dict) -> "str | None":
     return None
 
 
+def resolve_script_path(script_path: str, cwd: "str | None") -> Path:
+    """Absolute `Workflow` script path: a relative `scriptPath` resolves against the main
+    worktree root of `cwd` (a cwd inside a `.git` dir is lifted to its parent first), never
+    the gitdir or the bare cwd. Falls back to `cwd` itself when no repo root is found."""
+    script = Path(script_path)
+    if script.is_absolute():
+        return script
+    base = Path(cwd or ".")
+    parts = base.parts
+    if ".git" in parts:
+        base = Path(*parts[: parts.index(".git")]) if parts.index(".git") else Path(".")
+    try:
+        from coordinator_core.lifecycle import git_common_dir, main_worktree_root
+
+        base = main_worktree_root(git_common_dir(base))
+    except Exception:
+        pass
+    return base / script
+
+
 def _compose_allow_reason(plan: str, emitter: str, restamped: bool) -> str:
     stamp = "re-stamped" if restamped else "emitted"
     return (
@@ -90,9 +110,7 @@ def _decide(params: dict) -> Optional[str]:
     if not script_path:
         return None
 
-    script = Path(script_path)
-    if not script.is_absolute():
-        script = Path(params.get("cwd") or ".") / script
+    script = resolve_script_path(script_path, params.get("cwd"))
     if not script.is_file():
         return None
 

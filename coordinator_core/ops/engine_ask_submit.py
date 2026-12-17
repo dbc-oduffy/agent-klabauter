@@ -55,9 +55,10 @@ _SCAFFOLD = {"ask": "", "ask_source": "pm", "em_context": ""}
 _EXTRA_KEYS = (
     "em_context", "context", "brief", "brief_file", "route_preference", "em_rationale", "em_size",
     "stop_after", "chatty", "cross_repo_approved", "supersedes", "writes", "resume_run_id", "resume_in_place", "takeover", "fresh", "after_run",
+    "preminted_run_id",
 )
 _KNOWN_KEYS = frozenset(
-    ("ask", "sizing", "ask_source", "session_id", "caller", "cwd", "repo", "agent_id", "fire", "notify_to", "executor", "backend", "private_engine", *_EXTRA_KEYS)
+    ("ask", "sizing", "ask_source", "session_id", "caller", "cwd", "repo", "agent_id", "fire", "notify_to", "executor", "backend", "private_engine", "worker_families", *_EXTRA_KEYS)
 )
 
 
@@ -422,6 +423,28 @@ def _record_named_draft(reply: dict, params: dict) -> None:
         print(f"engine_ask.submit: adopted-draft record skipped: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
+def _sizing_refire_receipt(params: dict, repo_root: Optional[Path]) -> dict:
+    """`{"stop_after": "plan"}` for a sizing submit naming no `stop_after` whose halted run (the run the refire
+    resumes) holds a live stop-after marker itself or through its lineage; `{}` otherwise. A call's own
+    `stop_after` is the EM's clear and is never overridden."""
+    sizing = params.get("sizing")
+    base = params.get("cwd") if _present(params.get("cwd")) else repo_root
+    if not _present(sizing) or _present(params.get("stop_after")) or base is None or params.get("fresh") is True:
+        return {}
+    root = Path(base)
+    root = root.parent if root.name == ".git" else root
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run
+
+    try:
+        run_id = halted_run.halted_run_to_resume(root, str(sizing).strip())
+    except (ValueError, OSError):
+        return {}
+    if not run_id:
+        return {}
+    stop_after = halted_run.named_effective_stop_after(ask_contract.record_dir(root, run_id), None)
+    return {"stop_after": stop_after} if stop_after else {}
+
+
 def _named_resume_preflight(params: dict, repo_root: Optional[Path]) -> tuple[Optional[dict], dict]:
     """(refusal, receipt fields) for a submit naming `resume_run_id`, decided before any gate mints.
 
@@ -429,10 +452,15 @@ def _named_resume_preflight(params: dict, repo_root: Optional[Path]) -> tuple[Op
     live resumer (`halted_run.named_halt_sizing`), and an engine stamp equal to the running engine unless
     `resume_in_place` is true. A refusal names the run and writes nothing. The receipt carries
     `resumed_from`, the marker's `sizing_rel` and the effective `stop_after` (the param, else the named
-    run's live park marker). A submit naming no run, or submitting a `sizing`, is `(None, {})`."""
+    run's live park marker). A submit naming no run, or submitting a `sizing`, is `(None, {})` except that a
+    sizing submit carries the halted run's lineage `stop_after` (`_sizing_refire_receipt`)."""
     named = params.get("resume_run_id")
+    if params.get("fresh") is True and _present(named):
+        return {"refused": "gate-refused",
+                "reason": "`fresh: true` mints a new run and `resume_run_id` resumes a halted one; they contradict. "
+                          "Next: drop `resume_run_id` to mint fresh, or drop `fresh` to resume."}, {}
     if not (isinstance(named, str) and named.strip()) or _present(params.get("sizing")):
-        return None, {}
+        return None, _sizing_refire_receipt(params, repo_root)
     named = named.strip()
     base = params.get("cwd") if _present(params.get("cwd")) else repo_root
     if base is None:
@@ -456,6 +484,60 @@ def _named_resume_preflight(params: dict, repo_root: Optional[Path]) -> tuple[Op
     stop_after = halted_run.named_effective_stop_after(rd, params.get("stop_after"))
     if stop_after is not None:
         receipt["stop_after"] = stop_after
+    return None, receipt
+
+
+def _preminted_preflight(params: dict, repo_root: Optional[Path]) -> tuple[Optional[dict], dict]:
+    """(refusal, receipt fields) for a submit naming `preminted_run_id`, decided before any gate mints.
+
+    The id must be the reserved child a staged-run `workflow.revise stop_after=plan` parked: a `sizing` submit
+    whose id has the sizing's `warp-<stem>-<stamp>` shape, a run record carrying `resumed_from` and the same
+    `sizing_rel`, not yet emitted (no manifest). A refusal names the failed check and writes nothing. The
+    receipt carries `resumed_from`, `sizing_rel` and the child's `stop_after`. A submit naming no id is `(None, {})`."""
+    named = params.get("preminted_run_id")
+    if named is None:
+        return None, {}
+
+    def refuse(why: str) -> tuple[dict, dict]:
+        return {"refused": "gate-refused", "reason": f"preminted_run_id {named!r}: {why}"}, {}
+
+    if not _present(named):
+        return {"refused": "bad-request", "reason": "preminted_run_id must be a non-empty run id."}, {}
+    named = named.strip()
+    sizing = params.get("sizing")
+    if not _present(sizing) or _present(params.get("ask")):
+        return refuse("takes a `sizing` submit (the reserved plan-only child's sizing), not an `ask`.")
+    if any(_present(params.get(k)) or params.get(k) for k in ("resume_run_id", "resume_in_place")):
+        return refuse("cannot be combined with resume_run_id or resume_in_place.")
+    base = params.get("cwd") if _present(params.get("cwd")) else repo_root
+    if base is None:
+        return refuse("has no cwd to read its record from. Next: pass cwd.")
+    root = Path(base)
+    root = root.parent if root.name == ".git" else root
+    from coordinator_core.ops.dispatch_emit import ask_contract, op
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    sizing_rel = run_token.normalize_sizing_rel(root, sizing.strip()) or sizing.strip()
+    try:
+        op._preminted_run_id(named, sizing_rel)
+        rd = ask_contract.record_dir(root, named)
+    except ValueError as exc:
+        return refuse(f"{exc}. Next: submit the `next.call` the staged run's workflow.revise returned.")
+    run = rl.read_run(rd) if rd.is_dir() else None
+    if run is None:
+        return refuse("names no reserved run record. Next: run workflow.revise stop_after=plan on the staged run and submit its next.call.")
+    parent = run.get(rl.RESUMED_FROM_FIELD)
+    if not _present(parent):
+        return refuse("is no reserved child: its record carries no resumed_from.")
+    if (rd / "manifest.json").exists():
+        return refuse("is already emitted (it holds a manifest); it is not a reserved child.")
+    recorded = run.get("sizing_rel")
+    if not _present(recorded) or (run_token.normalize_sizing_rel(root, recorded) or recorded) != sizing_rel:
+        return refuse(f"is reserved for sizing {recorded!r}, not {sizing_rel!r}.")
+    receipt = {"resumed_from": parent, "sizing_rel": sizing_rel}
+    if ask_contract.stop_after_plan_live(rd):
+        receipt["stop_after"] = ask_contract.STOP_AFTER_PLAN
     return None, receipt
 
 
@@ -517,6 +599,16 @@ def _fire_state(reply: dict) -> str:
     return "minted"
 
 
+START_ROUTE_MARKER = "start the run with "
+
+
+def _start_call(run_id: str) -> str:
+    """The `dispatch.minted_run` start call for a minted run: the route a reply's `next_action` names once."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    return f'{minted_run.OP_NAME} {{"run_id":"{run_id}","action":"{minted_run.ACTION_START}"}}'
+
+
 def _guidance(reply: dict) -> None:
     state = _fire_state(reply)
     fired = reply.get("fire")
@@ -543,24 +635,27 @@ def _guidance(reply: dict) -> None:
             action = f"Reconcile {ids} before taking any execution action with warm.request_status {json.dumps(status)}"
         elif fire_id:
             action = f"Reconcile {ids} with workflow.fire_status {json.dumps({'fire_id': fire_id})}"
+        elif START_ROUTE_MARKER in str(reply.get("fire_error")):
+            action = f"Start the run with {str(reply['fire_error']).split(START_ROUTE_MARKER, 1)[1]}."
         else:
-            reason = reply.get("fire_error") or "the launch reply does not contain a fire ID"
-            action = f"Check existing workflow fire records for {ids} before retrying ({reason})."
+            action = f"Check existing workflow fire records for {ids} before retrying."
         advice = "The launch outcome is unknown."
     elif state == "native":
         action = f"Run native_call in this session for {ids}."
         advice = "This host starts the workflow through its native Workflow tool."
     elif state == "refused":
-        cause = (reply.get("reason") or reply.get("fire_error") or fired.get("reason")
-                 or reply.get("refused") or fired.get("refused"))
-        action = f"Resolve the refusal: {cause}."
+        cause = reply.get("reason") or fired.get("reason") or reply.get("refused") or fired.get("refused")
+        if fired.get("refused") and "refused" not in reply and reply.get("run_id"):
+            action = f"Start the run with {_start_call(reply['run_id'])} once the refusal is resolved: {cause}."
+        else:
+            action = f"Resolve the refusal: {cause}."
         advice = "This request was refused. A PM ask that refers to earlier turns is resubmitted unchanged with `em_context` naming the referent."
     elif state == "blocked":
         blockers = json.dumps(reply.get("blockers") or [])
         action = f"Wait for the engine to clear the blockers for spool {reply.get('spool_id')}: {blockers}."
         advice = "The engine owns the queued submission."
     else:
-        action = f"Start {ids} once with workflow.fire {json.dumps(reply['fire_params'])}"
+        action = f"Start {ids} once with workflow.fire using this reply's fire_params."
         advice = "The run is minted and ready to start."
     reply.update(fire_id=fire_id, fire_state=state, next_action=action, advice=advice)
 
@@ -592,6 +687,31 @@ def _supply_xs_scout_values(reply: dict, params: dict, repo_root: Optional[Path]
         reply["fire_args"] = {**fire_args, SCOUT_VALUES_ARG: values}
 
 
+def _own_start_route(reply: dict, params: dict, repo_root: Optional[Path]) -> Optional[str]:
+    """Point a reply whose ``script_path`` is the hook's ``minted-notice-*`` script at the run's own start script.
+
+    Sets ``script_path``, ``sha256`` and ``fire_args`` from ``minted_run._start`` (no script wait: the submit op's
+    budget holds no sleep). Returns the refusal text when the run cannot start yet, else None; a reply that is
+    not a notice with a run id is left as is."""
+    script = reply.get("script_path")
+    run_id = reply.get("run_id")
+    if not (isinstance(script, str) and isinstance(run_id, str) and run_id
+            and Path(script).name.startswith("minted-notice-") and script.endswith(".workflow.mjs")):
+        return None
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    call = _start_call(run_id)
+    try:
+        started = minted_run._start(Path(params.get("cwd") or repo_root), run_id, wait=False)
+    except Exception as exc:  # noqa: BLE001 - the minted run survives; the reply names the start call
+        return f"{type(exc).__name__}: {exc}; {START_ROUTE_MARKER}{call}"
+    route = started.get("fire_params")
+    if not started.get("ok") or not isinstance(route, dict):
+        return f"{started.get('refusal') or 'no fire route for the run'}; {START_ROUTE_MARKER}{call}"
+    reply["script_path"], reply["sha256"], reply["fire_args"] = route["script_path"], route["expected"], route["args"]
+    return None
+
+
 @register_op("engine_ask.submit")
 def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
     """Submit once through the existing gates and derive guidance from the resulting receipt."""
@@ -600,7 +720,27 @@ def _engine_ask_submit(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     if refusal := engine_fire_refusal("engine_ask.submit", effective_caller_env()):
         return {"refused": "bad-request", "reason": f"caller refused: {refusal}"}
-    reply = _submit_reply(params, repo_root)
+    from coordinator_core.ops.dispatch_emit.worker_family_constraint import (
+        WorkerFamilyForbidden, bind_ask_forbid, repo_file_forbid,
+    )
+
+    try:
+        ask_set = set()
+        if isinstance(params, dict):
+            raw = params.get("worker_families")
+            if raw:
+                with bind_ask_forbid(raw):
+                    from coordinator_core.ops.dispatch_emit.worker_family_constraint import ask_forbidden
+
+                    ask_set |= set(ask_forbidden())
+            roots = [repo_root] + [Path(params[k]) for k in ("repo", "cwd") if isinstance(params.get(k), str) and params[k].strip()]
+            for root in roots:
+                if root is not None:
+                    ask_set |= set(repo_file_forbid(Path(root)))
+        with bind_ask_forbid(sorted(ask_set)):
+            reply = _submit_reply(params, repo_root)
+    except WorkerFamilyForbidden as exc:
+        return {"refused": exc.code, "reason": exc.reason}
     _guidance(reply)
     return reply
 
@@ -661,6 +801,19 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
     executor = params.get("executor", "headless")
     family = _em_family(repo_root) or _caller_family(params.get("caller"))
     backend = params["backend"] if "backend" in params else family
+    from coordinator_core.ops.dispatch_emit.worker_family_constraint import allowed, ask_forbidden, constrain
+
+    rerouted = None
+    true_family = family
+    if "backend" in params and backend in BACKENDS and not allowed(backend, repo_root):
+        return {"refused": "worker-family-forbidden",
+                "reason": f"worker-family-forbidden: backend {backend!r} is forbidden by the worker-family constraint."}
+    if family is not None and family in BACKENDS:
+        family, why = constrain(family, repo_root)
+        if why is not None:
+            rerouted = {"from": true_family, "to": family, "reason": why}
+        if "backend" not in params:
+            backend = family
     missing = [name for name in ("session_id", "caller") if not _present(params.get(name))]
     if backend is None and "backend" not in params:
         missing.append("backend")
@@ -682,9 +835,9 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
     if "backend" in params and family is not None and backend != family:
         return {"refused": "bad-request",
                 "reason": f"backend {backend!r} is not this EM's family ({family}); drop backend, the engine sets it."}
-    if executor == "claude" and family is not None and family != "claude":
+    if executor == "claude" and true_family is not None and true_family != "claude":
         return {"refused": "bad-request",
-                "reason": f"executor 'claude' is not this EM's family ({family}); drop executor, the engine sets it."}
+                "reason": f"executor 'claude' is not this EM's family ({true_family}); drop executor, the engine sets it."}
     if target is not None and (not isinstance(target, str) or not target.strip()):
         return {"refused": "bad-request", "reason": "notify_to must be a non-empty peer name."}
     if not isinstance(params.get("fire", True), bool):
@@ -695,6 +848,10 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
     unbound, named_receipt = _named_resume_preflight(params, repo_root)
     if unbound is not None:
         return unbound
+    unbound, premint_receipt = _preminted_preflight(params, repo_root)
+    if unbound is not None:
+        return unbound
+    named_receipt = {**named_receipt, **premint_receipt}
     private_spec = None
     if params.get("private_engine") is not None and backend is not None:
         from coordinator_core.ops.workflow_fire.headless import validate_private_engine_config
@@ -705,7 +862,7 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
             private_spec = validate_private_engine_config(params["private_engine"], backend=backend)
         except ValueError as exc:
             return {"refused": "bad-request", "reason": str(exc)}
-    route = _start_route(backend)
+    route = _start_route(true_family if rerouted is not None else backend)
     native_taken = params.get("fire", True) and "executor" not in params and route is not None and route.kind == "native"
     headless_runner = bool(params.get("fire", True) and executor == "headless" and not native_taken)
     from dataclasses import asdict
@@ -721,13 +878,15 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
             return {"refused": exc.code, "reason": f"Issued submit deadline refused ({exc.code})."}
     queue_fire = {
         "backend": backend, "executor": executor, "notify_to": target,
-        "em_family": family or backend,
+        "em_family": true_family or backend,
         "caller_session_id": params.get("session_id"), "private_engine": private_spec,
         "start": params.get("fire", True),
         "headless_runner": headless_runner,
     }
     if bound is not None:
         queue_fire["issued_deadline"] = asdict(bound)
+    if ask_families := ask_forbidden():
+        queue_fire["worker_families"] = ask_families
     reply = submit_ask(
         ask=params.get("ask"),
         sizing=params.get("sizing"),
@@ -742,6 +901,8 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         extras={k: params.get(k) for k in _EXTRA_KEYS},
         queue_fire=queue_fire,
     )
+    if rerouted is not None and isinstance(reply, dict) and "refused" not in reply:
+        reply["worker_family_rerouted"] = rerouted
     if isinstance(reply, dict) and reply.get("queued"):
         return reply
     if not isinstance(reply, dict) or (
@@ -755,6 +916,11 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         return reply
     for key, value in named_receipt.items():
         reply.setdefault(key, value)
+    if (start_refusal := _own_start_route(reply, params, repo_root)) is not None:
+        reply.pop("script_path", None)
+        reply.pop("sha256", None)
+        reply["fire_error"] = start_refusal
+        return reply
     _record_named_draft(reply, params)
     if bound is not None and reply.get("run_id") and reply.get("script_path"):
         bind_issued_run(params["cwd"], reply["run_id"], reply["script_path"], bound)
@@ -780,6 +946,8 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         fire_params["args"] = reply["fire_args"]
     if reply.get("run_id"):
         fire_params["run_id"] = reply["run_id"]
+    if ask_families:
+        fire_params["worker_families"] = ask_families
     reply["fire_params"] = fire_params
     if native_taken:
         from coordinator_core.ops.workflow_fire import native_route

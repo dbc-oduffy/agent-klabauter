@@ -107,6 +107,27 @@ def test_a_run_with_no_prior_halt_takes_its_sizing_from_the_token_record_and_nam
     assert marker["next_action"]["resume"]["sizing"] == sizing and marker["next_action"]["resume"]["run_id"] == RUN
 
 
+def test_a_failed_fire_halt_returns_one_next_action_and_no_intermediate_resume_prompt(tmp_path, monkeypatch):
+    """The halt names one engine call; the committed halted_by carries that same action, with no second prompt."""
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, run_token, terminal_commit
+
+    seen = []
+    monkeypatch.setattr(terminal_commit, "_handler", lambda params, repo_root=None: seen.append(params) or {"committed": True})
+    monkeypatch.setattr("coordinator_core.lifecycle.git_common_dir", lambda root: root)
+    sizing = "state/sizings/2026-11/2026-11-20-passive-freshness-status-969ba3.yaml"
+    rd = record_dir(tmp_path, RUN)
+    rd.mkdir(parents=True)
+    (tmp_path / ".git").mkdir(exist_ok=True)
+    run_token.mint(tmp_path, RUN, f"scratch/warp/{RUN}.workflow.mjs", sizing_rel=sizing)
+    commits: dict = {}
+    assert failed_fire_halt.halt_failed_fire(tmp_path, [RUN], "script-missing", commits) == [RUN]
+    marker = halted_run.read_strict(rd)
+    action = marker["next_action"]
+    assert isinstance(action, dict) and isinstance(action["call"], str) and action["call"].count("Workflow(") == 1
+    assert not [k for k in marker if "prompt" in k.lower() or k in ("next_actions", "resume_prompts")]
+    assert len(seen) == 1 and seen[0]["halted_by"]["next_action"] == action
+
+
 def test_a_run_with_no_sizing_anywhere_halts_with_no_refire(tmp_path):
     from coordinator_core.ops.dispatch_emit import failed_fire_halt
 
@@ -707,3 +728,62 @@ def test_the_halt_notice_wakes_the_fire_owner_not_the_session_a_halt_writer_stam
     assert notify._halt_notice(path, refreshed).get("halt_notice_at")
     assert Path(notice.notice_path(str(tmp_path), "owner-session")).is_file()
     assert not Path(notice.notice_path(str(tmp_path), "goalnet-daemon-session")).exists()
+
+
+_PARENT_ASK = "ask-20261215T000000-bbbbbb"
+
+
+def _parent_ask(root: Path) -> Path:
+    from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage_at
+
+    rd = record_dir(root, _PARENT_ASK)
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "run.json").write_text(json.dumps({"sizing_rel": RESEARCH_SIZING}), encoding="utf-8")
+    write_run_stage_at(rd, "minted", now="2026-12-15T00:00:00Z")
+    return rd
+
+
+def test_a_clean_research_fire_end_closes_the_parent_ask_and_stamps_it(_fire_registry, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, live_run_index
+
+    monkeypatch.setattr(live_run_index, "read", lambda *_a, **_k: {_PARENT_ASK: {}})
+    _research_run(tmp_path, finished=True)
+    ask_rd = _parent_ask(tmp_path)
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=RESEARCH_RUN))
+    assert stamp.get("skipped") == "research finished" and stamp["runs"] == []
+    assert stamp["parents_closed"] == {"closed": [_PARENT_ASK], "superseded": {}}
+    assert halted_run._read(ask_rd)["status"] == "closed"
+
+
+def test_a_delivered_run_without_a_clean_ledger_gate_closes_no_parent(_fire_registry, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, live_run_index
+
+    monkeypatch.setattr(live_run_index, "read", lambda *_a, **_k: {_PARENT_ASK: {}})
+    _verdict_only_research_run(tmp_path)
+    ask_rd = _parent_ask(tmp_path)
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=RESEARCH_RUN))
+    assert stamp.get("skipped") == "research finished" and stamp["parents_closed"] == {}
+    assert halted_run._read(ask_rd) is None
+
+
+def test_an_unfinished_research_run_closes_no_parent(_fire_registry, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, live_run_index
+
+    monkeypatch.setattr(live_run_index, "read", lambda *_a, **_k: {_PARENT_ASK: {}})
+    _research_run(tmp_path, finished=False)
+    ask_rd = _parent_ask(tmp_path)
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=RESEARCH_RUN))
+    assert "parents_closed" not in stamp
+    assert halted_run._read(ask_rd) is None
+
+
+def test_the_parent_close_never_raises_into_the_stamp(_fire_registry, tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, research_parent_close
+
+    def _boom(*_a, **_k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(research_parent_close, "close_parent_on_research", _boom)
+    _research_run(tmp_path, finished=True)
+    stamp = failed_fire_halt.halt_unlanded_fire(_unstaged_record(tmp_path, run_id=RESEARCH_RUN))
+    assert stamp.get("skipped") == "research finished" and stamp["parents_closed"] == {}

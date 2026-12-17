@@ -784,3 +784,78 @@ def test_capture_lock_refuses_symlinked_lock_and_accepts_regular(tmp_path):
     with pytest.raises(rm.CaptureError):
         rm._capture_lock(link)
     assert rm._capture_lock(real)["kind"] == "file"
+
+
+@posix
+def test_holder_pid_reads_in_process_and_never_spawns_lsof(tmp_path, monkeypatch):
+    from coordinator_core import proc_read
+
+    lock = tmp_path / "x.lock"
+    lock.write_text("not-a-pid")
+    spawned: list = []
+    monkeypatch.setattr(proc_read, "holders", lambda path, deadline_s: [os.getpid(), 4242])
+    monkeypatch.setattr(proc_read, "spawn_abandoned", lambda argv, timeout: spawned.append(argv))
+    assert rm._holder_pid(lock) == "4242"
+    monkeypatch.setattr(proc_read, "holders", lambda path, deadline_s: [])
+    assert rm._holder_pid(lock) == "unknown"
+    assert spawned == []
+
+
+@posix
+def test_holder_pid_falls_back_to_abandoned_lsof_and_degrades_to_unknown(tmp_path, monkeypatch):
+    from coordinator_core import proc_read
+
+    lock = tmp_path / "x.lock"
+    lock.write_text("not-a-pid")
+
+    def unavailable(path, deadline_s):
+        raise proc_read.ProcReadUnavailable("timed out")
+
+    monkeypatch.setattr(proc_read, "holders", unavailable)
+    monkeypatch.setattr(rm.shutil, "which", lambda name: "/usr/sbin/lsof")
+    calls = []
+
+    def fake_spawn(argv, timeout):
+        calls.append((list(argv), timeout))
+        return "777\n"
+
+    monkeypatch.setattr(proc_read, "spawn_abandoned", fake_spawn)
+    assert rm._holder_pid(lock) == "777"
+    assert calls == [(["lsof", "-t", "--", str(lock)], 3)]
+    monkeypatch.setattr(proc_read, "spawn_abandoned", lambda argv, timeout: None)
+    assert rm._holder_pid(lock) == "unknown (lsof unavailable)"
+    monkeypatch.setattr(proc_read, "spawn_abandoned", lambda argv, timeout: "")
+    assert rm._holder_pid(lock) == "unknown"
+    monkeypatch.setattr(rm.shutil, "which", lambda name: None)
+    assert rm._holder_pid(lock) == "unknown (lsof unavailable)"
+
+
+@posix
+def test_holder_pid_returns_unknown_within_budget_when_psutil_absent_and_lsof_never_exits(tmp_path, monkeypatch):
+    import signal
+    import time
+
+    from coordinator_core import proc_read
+
+    pidfile = tmp_path / "lsof.pids"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "lsof"
+    fake.write_text(f'#!/bin/sh\necho $$ >> "{pidfile}"\nsleep 600 &\nexec sleep 600\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(proc_read, "psutil", None)
+    lock = tmp_path / "x.lock"
+    lock.write_text("not-a-pid")
+    try:
+        t0 = time.monotonic()
+        assert rm._holder_pid(lock) == "unknown (lsof unavailable)"
+        assert time.monotonic() - t0 < 3.5
+        assert pidfile.exists()
+    finally:
+        if pidfile.exists():
+            for line in pidfile.read_text().split():
+                try:
+                    os.killpg(int(line), signal.SIGKILL)
+                except (OSError, ValueError):
+                    pass

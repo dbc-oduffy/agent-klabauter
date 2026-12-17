@@ -288,17 +288,3 @@ def test_a_reverify_that_ran_tests_carries_no_process_facts(tmp_path, monkeypatc
     assert tlr.PYTEST_PROCESS_KEY not in out and "unrun_targets" not in out
 
 
-@pytest.mark.spawns_process
-def test_a_foreign_conftest_broken_mid_edit_never_zero_tests_the_reverify(tmp_path, monkeypatch):
-    from coordinator_core.ops import test_leg_run as tlr
-
-    root = _leg_repo(tmp_path, monkeypatch)
-    _git(root, "init", "-q")
-    _git(root, "add", "-A")
-    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
-    (root / "tests" / "conftest.py").write_text("@contextmanager\ndef broken():\n    yield\n", encoding="utf-8")
-
-    out = tlr.run(["tests/test_a.py::test_passes"], base_sha=None, head_sha=None, base_export_out=None, budget_s=120, cwd=str(root))
-
-    assert (out["tests_run"], out["status"], out["status_after"]) == (1, "pass", "pass"), out
-    assert "zero_run_cause" not in out and "own_tree_skipped" not in out

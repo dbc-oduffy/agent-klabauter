@@ -35,6 +35,13 @@ BOOT_MARGIN_S = 120
 _PROCESS_GONE_BASES = ("stable-pid", "harness-registry-superseded", "host-gone")
 TERMINAL_RECEIPT_BASIS = "terminal-receipt-pid-gone"
 TERMINAL_FIRE_BASIS = "terminal-prior-fire"
+ENGINE_PLACEHOLDER_BASIS = "engine-placeholder"
+ENGINE_PLACEHOLDER_SESSIONS = frozenset({"pending-oracle", "stranded-wait", "unlanded-ask"})
+
+
+def is_engine_placeholder(sid: object) -> bool:
+    """True when `sid` is one of the engine labels a spool refire records as a run's driver; they name no session."""
+    return isinstance(sid, str) and sid in ENGINE_PLACEHOLDER_SESSIONS
 
 
 class ResumeRefused(ValueError):
@@ -330,11 +337,21 @@ def resolve_resume(
         }
     adopted = stage.get("adopted_from")
     lost = {s for s in adopted if isinstance(s, str)} if isinstance(adopted, list) else set()
-    others = sorted(_owners(stage, Path(root), run_id) - lost - {driver})
-    verdicts = [driver_verdict(Path(root), sid, run_id) for sid in [driver, *others]]
+    others = sorted(s for s in _owners(stage, Path(root), run_id) - lost - {driver} if not is_engine_placeholder(s))
+    placeholder_driver = is_engine_placeholder(driver)
+    verdicts = [driver_verdict(Path(root), sid, run_id) for sid in ([] if placeholder_driver else [driver]) + others]
     for verdict in verdicts:
         if not verdict["dead"]:
             raise _refuse_foreign(run_id, verdict)
+    if placeholder_driver:
+        auto = {
+            "reason": f"automatic takeover: engine placeholder driver {driver}",
+            "liveness_basis": ENGINE_PLACEHOLDER_BASIS, "evidence": {"placeholder": driver},
+        }
+        if verdicts:
+            auto["other_dead_drivers"] = [
+                {"session": v["session"], "liveness_basis": v["basis"], "evidence": v["evidence"]} for v in verdicts]
+        return driver, auto
     head = verdicts[0]
     auto = {
         "reason": f"automatic takeover: driver {driver} proven dead (liveness basis {head['basis']})",
@@ -528,8 +545,10 @@ def gate_resume(
     try:
         record_takeover(record_dir(Path(root), run_id), prior, caller_session, reason, auto)
         if run_token.escrowed(Path(root), run_id) is None:
-            token = run_token.mint(
-                Path(root), run_id, f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs",
+            from coordinator_core.ops.dispatch_emit.run_token_retire import mint_retiring_terminal_holder
+
+            token = mint_retiring_terminal_holder(
+                Path(root), run_id, f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs", caller_session=caller_session, params=args,
                 session_id=caller_session, sizing_rel=sizing_rel, carry_prior=True,
             )
             run_token.escrow(Path(root), run_id, token)

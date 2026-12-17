@@ -11,6 +11,8 @@ own and is named in `ambiguous`. Foreign: any other hunk, named by the other run
 `unknown`; its entry is `mixed` when it shares a changed line with a block of the run's logged prints.
 Foreign hunks are excluded from `bytes`; a path whose delta cannot be classified is refused. Zero spawn, never
 raises; `head_bytes` and `tree_bytes` are check-in form.
+An explicitly superseded chain parent's records carry forward. A large changed middle requires an exact
+recorded worktree blob and a bounded match with no coarse spans.
 
 `close_over(root, paths, withheld, ...)` is the path-level closure the checkpoint, halt and terminal commits
 share: the further staged paths that must leave because a withheld path's definition or module left.
@@ -33,13 +35,18 @@ def _norm(path: str) -> str:
     return str(path).replace("\\", "/")
 
 
-def _stem_tests(paths: Sequence[str], held: set) -> set:
-    """Staged test paths named `test_<stem>.py`, beside or under `tests/` of a withheld `<stem>.py`."""
-    from coordinator_core.git.checkpoint_hunks import _is_test_path
+def _is_test_path(root: Path, path: str) -> bool:
+    """Whether `path` runs as a test under the repo's collection rules (`halt_landed_closure.is_test_module`)."""
+    from coordinator_core.ops.dispatch_emit.halt_landed_closure import is_test_module
 
+    return is_test_module(root, path)
+
+
+def _stem_tests(root: Path, paths: Sequence[str], held: set) -> set:
+    """Staged test paths named `test_<stem>.py`, beside or under `tests/` of a withheld `<stem>.py`."""
     want: set = set()
     for h in held:
-        if h.endswith(".py") and not _is_test_path(h):
+        if h.endswith(".py") and not _is_test_path(root, h):
             parent, _, name = h.rpartition("/")
             for d in (parent, f"{parent}/tests" if parent else "tests"):
                 want.add(f"{d}/test_{name}" if d else f"test_{name}")
@@ -51,26 +58,124 @@ def import_pattern(stem: str) -> "re.Pattern[str]":
     return re.compile(rf"^\s*(?:from|import)\s[^\n]*\b{re.escape(stem)}\b", re.MULTILINE)
 
 
-def _import_tests(root: Path, paths: Sequence[str], held: set, own: set) -> set:
-    """Staged test paths whose import line names the module of a withheld `.py` path that is in `own`."""
-    from coordinator_core.git.checkpoint_hunks import _is_test_path
+HELPER_IMPORT_HOPS = 3
 
-    patterns = [
-        import_pattern(h.rpartition("/")[2][:-3]) for h in sorted(held & own)
-        if h.endswith(".py") and not _is_test_path(h)
-    ]
+
+def _imported_files(root: Path, rel: str, text: str) -> list:
+    """Repo-local `.py` paths (posix, relative to `root`) that the import statements of `text`, the source of
+    `rel`, name; an unparsable text or an import with no file under `root` contributes nothing."""
+    import ast
+
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return []
+    pkg = rel.split("/")[:-1]
+    names: list = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names.extend(a.name.split(".") for a in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module.split(".") if node.module else []
+            if node.level:
+                keep = len(pkg) - (node.level - 1)
+                if keep < 0:
+                    continue
+                base = pkg[:keep] + base
+            names.append(base)
+            names.extend(base + [a.name] for a in node.names if a.name != "*")
+    files: list = []
+    for parts in names:
+        if not parts:
+            continue
+        stem = "/".join(parts)
+        for cand in (f"{stem}.py", f"{stem}/__init__.py"):
+            if (root / cand).is_file():
+                files.append(cand)
+                break
+    return files
+
+
+def _import_tests(root: Path, paths: Sequence[str], held: set, own: set) -> set:
+    """Staged test paths whose import line names the module of a withheld `.py` path that is in `own`, directly
+    or through repo-local modules it imports (a shared test helper), up to `HELPER_IMPORT_HOPS` hops. Reads
+    file text only."""
+    targets = sorted(h for h in held & own if h.endswith(".py") and not _is_test_path(root, h))
+    patterns = [import_pattern(h.rpartition("/")[2][:-3]) for h in targets]
     found: set = set()
     if not patterns:
         return found
-    for p in paths:
-        if p in held or not p.endswith(".py") or not _is_test_path(p):
-            continue
-        try:
-            text = (root / p).read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
+    texts: dict = {}
+
+    def text_of(rel: str) -> Optional[str]:
+        if rel not in texts:
+            try:
+                texts[rel] = (root / rel).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                texts[rel] = None
+        return texts[rel]
+
+    def reaches(rel: str, text: str, hops: int, seen: dict) -> bool:
         if any(pat.search(text) for pat in patterns):
+            return True
+        if hops <= 0:
+            return False
+        for dep in _imported_files(root, rel, text):
+            if seen.get(dep, -1) >= hops - 1:
+                continue
+            seen[dep] = hops - 1
+            if dep in targets:
+                return True
+            dep_text = text_of(dep) if dep not in held else None
+            if dep_text is not None and reaches(dep, dep_text, hops - 1, seen):
+                return True
+        return False
+
+    for p in paths:
+        if p in held or not p.endswith(".py") or not _is_test_path(root, p):
+            continue
+        text = text_of(p)
+        if text is not None and reaches(p, text, HELPER_IMPORT_HOPS, {p: HELPER_IMPORT_HOPS}):
             found.add(p)
+    return found
+
+
+PAIRED_PATH_REASON = TEST_OF_WITHHELD_REASON + ": names {path}"
+_GENERIC_STEMS = frozenset({"readme", "skill", "index", "__init__", "conftest", "config", "settings", "package"})
+
+
+def _named_tests(root: Path, paths: Sequence[str], held: set, texts: dict) -> dict:
+    """`{staged test path: withheld path}` for each staged `.py` test whose text names a withheld non-test path:
+    by its repo-relative path (any extension) or, for a non-`.py` path, by a distinctive basename literal
+    (not a generic stem such as README or SKILL). Reads file text only."""
+    targets: list = []
+    for h in sorted(held):
+        if _is_test_path(root, h):
+            continue
+        name = h.rpartition("/")[2]
+        patterns = [re.compile(rf"(?<![\w./-]){re.escape(h)}(?![\w])")]
+        stem = name.rpartition(".")[0]
+        if not h.endswith(".py") and stem and stem.lower() not in _GENERIC_STEMS:
+            patterns.append(re.compile(rf"(?<![\w.-]){re.escape(name)}(?![\w])"))
+        targets.append((h, patterns))
+    found: dict = {}
+    if not targets:
+        return found
+    for p in paths:
+        if p in held or not p.endswith(".py") or not _is_test_path(root, p):
+            continue
+        if p not in texts:
+            try:
+                texts[p] = (root / p).read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                texts[p] = None
+        text = texts[p]
+        if text is None:
+            continue
+        for h, patterns in targets:
+            if any(pat.search(text) for pat in patterns):
+                found[p] = h
+                break
     return found
 
 
@@ -82,7 +187,9 @@ def close_over(
     withheld module (a plan row's test when `message` names the plan; also `test_<stem>.py` beside or
     under `tests/` of a withheld `<stem>.py` unless `pair_by_stem` is False; when `own_sources` is given,
     also a staged test whose import line names a withheld `.py` in `own_sources` or one this closure
-    already withheld) and a consumer of a definition that exists only in a withheld path. A path that
+    already withheld; and, with `own_sources`, a staged test whose text names a withheld non-test path by
+    path or, for a non-`.py` path, by distinctive basename) and a consumer of a definition that exists only
+    in a withheld path. A path that
     leaves is itself withheld for the next pass, so the result is a fixpoint. `blobs` overrides a staged
     path's worktree content. Zero git spawns; never raises."""
     found: dict = {}
@@ -92,15 +199,19 @@ def close_over(
         root = Path(root)
         norm = [_norm(p) for p in paths]
         held = {_norm(p) for p in withheld}
+        named_texts: dict = {}
         while True:
             fresh: dict = {}
             tests = set(ch.tests_of_withheld_code(root, message, norm, sorted(held))) if message else set()
             if pair_by_stem:
-                tests |= _stem_tests(norm, held)
+                tests |= _stem_tests(root, norm, held)
             if own_sources is not None:
                 tests |= _import_tests(root, norm, held, {_norm(p) for p in own_sources} | set(found))
             for p in sorted(tests - held):
                 fresh[p] = TEST_OF_WITHHELD_REASON
+            if own_sources is not None:
+                for p, target in _named_tests(root, norm, held, named_texts).items():
+                    fresh.setdefault(p, PAIRED_PATH_REASON.format(path=target))
             consumers = ch.consumers_of_withheld_definitions(root, norm, sorted(held | set(fresh)), blobs)
             for p, why in consumers.items():
                 if _norm(p) not in held and _norm(p) not in fresh:
@@ -317,6 +428,28 @@ def _declares(root: Path, run_id: str, path: str) -> bool:
     return path in _declared_paths(_manifest_doc(record_dir(root, run_id)))
 
 
+def _superseded_parent(root: Path, run_id: str, run_dir: Path) -> Optional[Path]:
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object, record_dir
+    from coordinator_core.ops.dispatch_emit.halted_run import STATUS_SUPERSEDED, SUPERSEDED_BY_SUCCESSOR
+
+    parent = (_read_json_object(run_dir / "run.json") or {}).get("chain_parent")
+    if not isinstance(parent, str) or parent == run_id or not safe_id(parent):
+        return None
+    parent_dir = record_dir(root, parent)
+    marker = _read_json_object(parent_dir / "halted.json") or {}
+    evidence = marker.get("superseded_evidence")
+    if (
+        marker.get("status") == STATUS_SUPERSEDED
+        and marker.get("superseded_by") == run_id
+        and isinstance(evidence, dict)
+        and evidence.get("kind") == SUPERSEDED_BY_SUCCESSOR
+        and evidence.get("successor") == run_id
+    ):
+        return parent_dir
+    return None
+
+
 def candidate(
     repo_root: Path, run_id: str, path: str, head_bytes: Optional[bytes], tree_bytes: bytes,
     *, declared: Optional[bool] = None,
@@ -335,29 +468,52 @@ def candidate(
 
 def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, declared: Optional[bool]) -> dict:
     from coordinator_core.git.git_dir import resolve_git_common_dir
-    from coordinator_core.ops.dispatch_emit import run_hunk_claims as rhc
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import kept_work, run_hunk_claims as rhc
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     head_keys, tree_keys = _key(head), _key(tree)
     hunks = rhc.changed_opcodes(head_keys, tree_keys)
     if not hunks:
         return {"bytes": tree, "excluded": []}
-    if rhc.exceeds_match_bound(head_keys, tree_keys):
-        return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
     common = resolve_git_common_dir(root)
+    run_dir = record_dir(root, run_id)
+    parent_dir = _superseded_parent(root, run_id, run_dir)
     lineage: set = set()
     printed: set = set()
-    for member in sorted(_lineage_ids(root, run_id)):
+    members = set(_lineage_ids(root, run_id))
+    for member in sorted(members):
         kept_shas, last_print = _record_parts(record_dir(root, member), path)
         lineage |= kept_shas
         if last_print:
             printed.add(last_print)
+    if parent_dir is not None and parent_dir.name not in members:
+        parent_lineage, parent_print = _record_parts(parent_dir, path)
+        lineage |= parent_lineage
+        if parent_print:
+            printed.add(parent_print)
+    if rhc.exceeds_match_bound(head_keys, tree_keys):
+        exact = any(
+            (obj := read_object(common, sha)) is not None
+            and obj[0] == "blob" and kept_work.checkin_form(root, path, obj[1]) == tree
+            for sha in sorted(lineage | printed)
+        )
+        if not exact:
+            return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
+        ops, coarse = rhc.anchored_opcodes(head_keys, tree_keys, line_budget=rhc.MAX_DIFFLIB_LINES)
+        if coarse:
+            return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
+        hunks = [op for op in ops if op[0] != "equal"]
     lineage_blocks = _blocks(root, common, path, head_keys, sorted(lineage))
     own_blocks = lineage_blocks | _blocks(root, common, path, head_keys, sorted(printed))
     owns_path = declared if declared is not None else _declares(root, run_id, path)
     peer_dirs = _peer_dirs(root, run_id, path)
+    if parent_dir is not None:
+        peer_dirs.pop(parent_dir.name, None)
     peers = _peer_owners(root, common, run_id, path, head_keys, peer_dirs)
     own_logged = _logged(root, common, run_id, path, head_keys)
+    if parent_dir is not None:
+        own_logged += _logged(root, common, parent_dir.name, path, head_keys)
     own_first = _earliest(own_logged, run_id)
     own_spans = [span for _entry, spans in own_logged for span in spans]
     peer_first: dict = {}

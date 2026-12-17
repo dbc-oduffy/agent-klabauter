@@ -10,8 +10,16 @@ from typing import Callable, Iterable, Optional
 
 from coordinator_core.session.record_homes import home_rel
 
-#: Top-level files of `state/warp/<run_id>/` that are committed because another box needs them.
-CROSS_BOX_RECORD_FILES = frozenset({"halted.json", "kept.json", "returns.json"})
+#: Top-level files of `state/warp/<run_id>/` that are committed, each with the `module.function` that
+#: reads it from a commit's tree or from another box's checkout after a pull. A file with no reader is not listed.
+CROSS_BOX_RECORD_READERS: dict[str, str] = {
+    "halted.json": "ask_contract.read_halt_record",
+    "manifest.json": "ask_contract.read_halt_record",
+    "kept.json": "kept_work.read",
+    "returns.json": "row_returns.read",
+}
+#: The names of `CROSS_BOX_RECORD_READERS`: the one allowlist every enumerator reads.
+CROSS_BOX_RECORD_FILES = frozenset(CROSS_BOX_RECORD_READERS)
 #: A committed `state/` blob larger than this many bytes is refused.
 STATE_BLOB_MAX_BYTES = 262144
 #: An uncommitted `state/warp/<run_id>/` dir idle longer than this many seconds is prunable.

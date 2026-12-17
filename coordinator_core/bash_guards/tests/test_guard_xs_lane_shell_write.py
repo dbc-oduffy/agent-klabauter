@@ -631,6 +631,28 @@ def test_an_unquoted_redirect_is_still_a_write_and_denied(pending_sizing, cmd, t
     assert _denied(_run(pending_sizing, cmd))
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        'D=~/X/ladder-engines/klab-src-1; for f in a.py b.py; do echo x > "$D/$f"; done',
+        'for f in a.py b.py; do cat src/$f > "$D/$f"; done',
+        "echo x > ${OUT}/mod.py",
+        "echo x > $(mktemp -d)/mod.py",
+    ],
+)
+def test_a_redirect_to_an_unresolved_variable_path_is_never_denied(pending_sizing, cmd) -> None:
+    assert _run(pending_sizing, cmd) is None
+
+
+def test_a_redirect_outside_the_repo_is_never_denied(pending_sizing, tmp_path: Path) -> None:
+    outside = tmp_path / "klab-src-1" / "mod.py"
+    assert _run(pending_sizing, f"echo x > {outside}") is None
+
+
+def test_a_resolved_in_repo_redirect_in_a_loop_is_still_denied(pending_sizing) -> None:
+    assert _denied(_run(pending_sizing, "for f in a; do echo x > coordinator_core/foo.py; done"))
+
+
 def test_a_here_string_does_not_open_a_heredoc_that_hides_a_later_write(pending_sizing) -> None:
     cmd = "cat <<<x\necho y > coordinator_core/foo.py\nx"
     assert guard.redirect_targets(cmd, heredoc_bodies_are_data=True) == ["coordinator_core/foo.py"]

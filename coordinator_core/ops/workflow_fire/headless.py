@@ -18,7 +18,7 @@ import time
 import uuid
 
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.workflow_fire import fire
+from coordinator_core.ops.workflow_fire import backend_preflight, fire
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, publish_host_fire, read_host_fire, stamp_fire_ownership
 from coordinator_core.ops.workflow_fire.session_runs import OWNER_REFRESH_FAILED, OWNER_REFRESH_FILE, journal_phase_event
@@ -77,7 +77,13 @@ def _driver_checkpoint(path: Path, record: dict) -> Callable[[], None]:
     return save
 
 
-def _write_driver_receipt(record_path: Path, record: dict, pid: int, exit_code: int) -> None:
+def _exit_reason(kind: str, detail: str) -> dict:
+    """The owner's recorded cause of exit: kind is signal|exception|external-kill."""
+    return {'kind': kind, 'detail': detail, 'at': time.time()}
+
+
+def _write_driver_receipt(record_path: Path, record: dict, pid: int, exit_code: int,
+                          exit_reason: dict | None = None) -> None:
     fire_id = record.get('fire_id')
     if (record.get('state') != 'exited' or type(pid) is not int or pid <= 0
             or record.get('pid') != pid or type(exit_code) is not int
@@ -87,10 +93,116 @@ def _write_driver_receipt(record_path: Path, record: dict, pid: int, exit_code: 
     if record.get('driver_receipt_path') != str(receipt):
         return
     try:
-        data = json.dumps({'pid': pid, 'exit_code': exit_code}).encode('utf-8')
-        fire._publish_receipt_bytes(receipt, data)
+        body = {'pid': pid, 'exit_code': exit_code}
+        if exit_reason is not None:
+            body['exit_reason'] = exit_reason
+        fire._publish_receipt_bytes(receipt, json.dumps(body).encode('utf-8'))
     except OSError as exc:
         print(f'headless driver receipt for {fire_id}: {exc}', file=sys.stderr)
+
+
+def _read_receipt_reason(record: dict) -> dict | None:
+    """The exit_reason a prior writer left in this record's driver receipt, else None."""
+    path = record.get('driver_receipt_path')
+    if not isinstance(path, str) or not path:
+        return None
+    try:
+        data = json.loads(Path(path).read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return None
+    reason = data.get('exit_reason') if isinstance(data, dict) else None
+    return reason if isinstance(reason, dict) else None
+
+
+_PARENT_LOST: dict = {}
+_OWNER_EXIT_RECORDED = threading.Event()
+
+
+def _record_owner_exit(record_path: Path, reason: dict, exit_code: int) -> None:
+    """Write the `[headless] owner exit:` line to stderr (worker.log) and the reason into process.json; first caller wins."""
+    if _OWNER_EXIT_RECORDED.is_set():
+        return
+    _OWNER_EXIT_RECORDED.set()
+    detail = reason['detail']
+    if _PARENT_LOST:
+        lost_at = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(_PARENT_LOST['at']))
+        detail = f"{detail}; parent lost at {lost_at}"
+        reason = {**reason, 'detail': detail}
+    try:
+        print(f"[headless] owner exit: {reason['kind']} {detail} (exit_code={exit_code})", file=sys.stderr, flush=True)
+    except (OSError, ValueError):
+        pass
+    try:
+        record = fire._read_record(record_path)
+        if not isinstance(record, dict):
+            return
+        fire_id = record.get('fire_id')
+        if not isinstance(fire_id, str) or not safe_id(fire_id):
+            return
+        receipt = record_path.parent / 'headless' / fire_id / 'process.json'
+        if record.get('driver_receipt_path') != str(receipt):
+            return
+        body = {'pid': os.getpid(), 'exit_code': exit_code, 'exit_reason': reason}
+        fire._publish_receipt_bytes(receipt, json.dumps(body).encode('utf-8'))
+    except Exception as exc:  # noqa: BLE001 -- dying: the stderr line above is already out
+        print(f'[headless] owner exit receipt failed: {type(exc).__name__}: {exc}', file=sys.stderr, flush=True)
+
+
+def _watch_parent(poll_s: float = 2.0, parent=None) -> bool:
+    """Note, once, that the launching parent is gone; the owner outlives a launcher, so this never exits it."""
+    import psutil
+
+    try:
+        parent = parent or psutil.Process(os.getppid())
+        born = parent.create_time()
+    except psutil.Error:
+        return False
+    while True:
+        try:
+            gone = (not parent.is_running()) or parent.create_time() != born
+        except psutil.NoSuchProcess:
+            gone = True
+        except psutil.Error:
+            gone = False
+        if gone:
+            _PARENT_LOST.update(at=time.time(), pid=parent.pid)
+            print(f'[headless] parent pid {parent.pid} lost', file=sys.stderr, flush=True)
+            return True
+        time.sleep(poll_s)
+
+
+def _run_owner(record_path: Path) -> int:
+    """Run the owner and record why it exits: a signal, an unhandled exception, a lost parent, or a normal return."""
+    import signal
+
+    def on_signal(signum, _frame) -> None:
+        try:
+            name = signal.Signals(signum).name
+        except ValueError:
+            name = str(signum)
+        _record_owner_exit(record_path, _exit_reason('signal', name), 128 + signum)
+        raise SystemExit(128 + signum)
+
+    for name in ('SIGTERM', 'SIGHUP', 'SIGBREAK'):
+        signum = getattr(signal, name, None)
+        if signum is not None:
+            try:
+                signal.signal(signum, on_signal)
+            except (ValueError, OSError):
+                pass
+    threading.Thread(target=_watch_parent, name='owner-parent-watch', daemon=True).start()
+    try:
+        code = execute(record_path)['exit_code']
+    except SystemExit:
+        raise
+    except BaseException as exc:
+        import traceback
+
+        tail = ''.join(traceback.format_exception(type(exc), exc, exc.__traceback__))[-1500:].strip()
+        _record_owner_exit(record_path, _exit_reason('exception', f'{type(exc).__name__}: {exc}\n{tail}'), 1)
+        raise
+    print(f'[headless] owner exit: normal exit_code={code}', file=sys.stderr, flush=True)
+    return code
 
 
 def _spawn_worker(command: list[str], *, cwd, env, stdout, popen=None, windows: bool | None = None) -> subprocess.Popen:
@@ -218,6 +330,21 @@ def _publish_owned_fire(record: dict, repo: Path, fire_id: str, run_id: str | No
         pass
 
 
+def _named_start_run_id(script: Path, repo: object, args: dict | None) -> str | None:
+    """The run id of a named start: the run script's own name when ``args.runToken`` is that run's admitted token, else None."""
+    token = (args or {}).get('runToken')
+    suffix = '.workflow.mjs'
+    if not isinstance(token, str) or not script.name.endswith(suffix):
+        return None
+    candidate = script.name.removesuffix(suffix)
+    try:
+        from coordinator_core.ops.dispatch_emit import run_token
+
+        return candidate if run_token.admits(Path(str(repo)), candidate, token, str(script)) else None
+    except Exception:  # noqa: BLE001 - an unreadable token store proves no binding
+        return None
+
+
 def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = None,
           backend: str = 'codex', concurrency_cap: int | None = fire.DEFAULT_CONCURRENCY_CAP,
           timeout_s: int = DEFAULT_TIMEOUT_S, args: dict | None = None, run_id: str | None = None,
@@ -301,6 +428,10 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
     if bound is not None:
         bound.remaining_ns()
     worker_root = Path(__file__).resolve().parents[3] if private_spec is not None else _worker_engine_root()
+    run_id = run_id or _named_start_run_id(script, repo, args)
+    probe = backend_preflight.preflight(backend)
+    if probe.get('refused'):
+        return {**probe, 'backend_family': backend}
     registry, identifier, record_path, record = fire.reserve_fire(
         script, repo, digest, expected=expected, concurrency_cap=concurrency_cap, notify_to=notify_to,
         refire=refire,
@@ -317,6 +448,7 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
         return record
     artifacts = registry / 'headless' / identifier
     record.update(engine_root=str(worker_root))
+    record.update(backend_family=backend, preflight=probe.get('status', 'ok'))
     record.update(backend=backend, executor='headless', timeout_s=timeout_s,
                   args=args or {}, run_id=run_id, caller_session_id=caller_session_id,
                   script_sha256=digest, artifact_dir=str(artifacts), journal_path=str(artifacts / 'journal.jsonl'))
@@ -417,7 +549,8 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
                                   startup_log_tail=fire._startup_log_tail(log))
                     _release_admission(record)
                     record = fire._write_record(record_path, record)
-                    _write_driver_receipt(record_path, record, child.pid, exit_code)
+                    _write_driver_receipt(record_path, record, child.pid, exit_code,
+                                          _read_receipt_reason(record) or _exit_reason('external-kill', str(exit_code)))
                     _refresh_owner_workflow(record)
                 break
             time.sleep(fire._LIVENESS_POLL_INTERVAL_S)
@@ -641,6 +774,11 @@ def _warm_reply(op: str, params: dict, repo: str, artifacts: Path, timeout: floa
         except skew.UnstampedEngineRootError:
             return settle('cold', 'unstamped_root')
         message = {'jsonrpc': '2.0', 'id': 1, 'method': op, 'params': params, '_origin_worktree': repo}
+        try:
+            (artifacts / 'warm_route.json').write_text(
+                json.dumps({**note, 'route': 'in-flight', 'started_at': time.time()}), encoding='utf-8')
+        except OSError:
+            pass
         reply = client.try_warm_dispatch_no_spawn(message, read_deadline_secs=timeout)
         missed = client.spawn_wanted()
         if reply is None and missed:
@@ -788,6 +926,8 @@ def _direct_start_receipt(repo: Path, path: Path, record: dict) -> dict:
     if path != (repo / rel).resolve():
         raise ValueError('emitted root path binding mismatch')
     token = run_token.escrowed(repo, run_id)
+    if not token:
+        raise ValueError(f'no escrowed run token for {run_id}: a launcher without its run token is refused')
     values = {
         '__REPO_ROOT__': json.dumps(repo.as_posix()),
         '__RUN_ID__': json.dumps(run_id),
@@ -847,8 +987,17 @@ _HOST_GATE_HANDOVER_WAIT_CAP_S = 30.0
 
 def _host_gate(params: dict, record: dict, artifacts: Path, timeout: float,
                digest_sink: list | None = None) -> tuple[dict, str]:
-    if (not record.get("run_id") or params.get("run_id") != record["run_id"]
-            or params.get("require_live_token") is not True):
+    if params.get("require_live_token") is not True:
+        raise ValueError("host gate run binding requires the current live run")
+    if not record.get("run_id"):
+        from coordinator_core.ops.dispatch_emit import run_token
+
+        bound_run = params.get("run_id")
+        if not (isinstance(bound_run, str) and bound_run and record.get("repo_root")
+                and run_token.is_live(Path(record["repo_root"]), bound_run)):
+            raise ValueError("host gate run binding requires the current live run")
+        record["run_id"] = bound_run
+    if params.get("run_id") != record["run_id"]:
         raise ValueError("host gate run binding requires the current live run")
     started = time.monotonic()
     binding = _host_gate_binding(record)
@@ -1095,18 +1244,33 @@ def _verify_staged_or_retired_commit(event, repo, staged_contract, root, refused
         finalizer.verify_durable_scope(Path(repo), staged_contract, root)
 
 
-def verify_halt_contract(event, repo, root, staged_binding, staged_contract, refused_product, parent_binding) -> tuple[str | None, dict | None]:
+_REPLAN_LABELS = frozenset({'ledger-replan', 'ledger-late', 'writes-replan'})
+
+
+def verify_halt_contract(event, repo, root, staged_binding, staged_contract, refused_product, parent_binding,
+                         own_added_rows=()) -> tuple[str | None, dict | None]:
     """Return (stable refusal code or None, detail) for a staged halt, using only protected bindings and bounded reads.
 
     A scope-pin mismatch is a drift flag, never a refusal: the checks that follow
     still run, and a halt that passes them returns (None, drift) with drift =
     {'check': 'verify_contract'|'verify_durable_scope', 'cause': '<ExcType>: <message>'}.
+    A mismatch that is exactly the run's own recorded replan additions (`own_added_rows` plus the
+    run record dir's widen_row/add_writes paths) is no drift; anything beyond them still flags.
     detail is None on every refusal and on a clean pass.
     """
     from coordinator_core.ops.dispatch_emit import run_token
     from coordinator_core.ops.workflow_fire import finalizer
 
     drift: dict | None = None
+
+    def own_replan_only() -> bool:
+        try:
+            if not root or not root.get('run_id'):
+                return False
+            own = finalizer.own_replan_additions(repo, root.get('run_id'), own_added_rows)
+            return finalizer.verify_own_replan_scope(Path(repo), staged_contract, root, own)
+        except (finalizer.FinalizerRefused, OSError, ValueError, KeyError, TypeError):
+            return False
 
     def note_drift(check: str, exc: BaseException) -> None:
         nonlocal drift
@@ -1123,7 +1287,8 @@ def verify_halt_contract(event, repo, root, staged_binding, staged_contract, ref
     except finalizer.StagedLeafMissing:
         retired = True
     except (finalizer.FinalizerRefused, OSError, ValueError, KeyError, TypeError) as exc:
-        note_drift('verify_contract', exc)
+        if not own_replan_only():
+            note_drift('verify_contract', exc)
 
     if retired and not _is_staged_commit_binding(binding, staged_binding):
         return 'halt-staged-binding', None
@@ -1153,7 +1318,8 @@ def verify_halt_contract(event, repo, root, staged_binding, staged_contract, ref
     except finalizer.RootPinRefused:
         return 'halt-root-pin', None
     except (finalizer.FinalizerRefused, OSError, ValueError, KeyError, TypeError) as exc:
-        note_drift('verify_durable_scope', exc)
+        if not own_replan_only():
+            note_drift('verify_durable_scope', exc)
     return None, drift
 
 
@@ -1308,6 +1474,35 @@ def _name_failures_and_rev_gap(result: dict, measured: dict, root: Path, measure
     result["rev_gap_reason"] = reason
 
 
+def _leg_is_green(exit_code: int, measured: dict) -> bool:
+    """A leg that ran tests, exited 0 and recorded no failing test."""
+    return (not exit_code and bool(measured.get("tests_run")) and not measured.get("tests_failed")
+            and measured.get("status") in ("pass", "pass-with-skips"))
+
+
+def _reread_measured_rev(root: Path, manifest: dict, measured_sha: str, leg_at: str | None) -> dict:
+    """Re-read the revision a green leg measured against the pinned one: `reconciled` when every declared
+    path holds the same blob at both, else a named `unreconciled` flag; never an error."""
+    paths = sorted({p for key in ("review_declared_paths", "review_code_paths") for p in (manifest.get(key) or [])
+                    if isinstance(p, str)})
+    check = {"leg_at": leg_at, "pinned": measured_sha, "paths_compared": len(paths)}
+    if not leg_at or not paths:
+        return {**check, "state": "unreconciled",
+                "reason": "the leg recorded no measured revision" if not leg_at else "the run declares no paths to compare"}
+
+    def blob(rev: str, path: str) -> str | None:
+        proc = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{rev}:{path}"],
+                              capture_output=True, text=True, timeout=60,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return proc.stdout.strip() or None if proc.returncode == 0 else None
+
+    differing = [p for p in paths if blob(leg_at, p) != blob(measured_sha, p)]
+    if differing:
+        return {**check, "state": "unreconciled", "differing_paths": differing,
+                "reason": "the leg measured a revision whose declared paths differ from the pinned revision"}
+    return {**check, "state": "reconciled"}
+
+
 def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *, run_id: str) -> dict:
     root = Path(repo).resolve()
     if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id):
@@ -1354,8 +1549,12 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
         return {**measured, "sidecar_path": output.relative_to(root).as_posix()}
     pin = {"measured_sha": measured_sha, "run_id": run_id} if measured_sha else {}
     exit_code, measured = _run_pinned_test_leg(root, output, artifacts, targets, base, timeout, **pin)
-    if measured_sha and (measured.get("own_tree") or {}).get("at") != measured_sha:
-        measured.update(status="error", summary="test runner did not verify the measured revision")
+    leg_at = (measured.get("own_tree") or {}).get("at")
+    if measured_sha and leg_at != measured_sha:
+        if _leg_is_green(exit_code, measured):
+            measured["measured_rev_check"] = _reread_measured_rev(root, manifest, measured_sha, leg_at)
+        else:
+            measured.update(status="error", summary="test runner did not verify the measured revision")
         _save(output, measured)
     elif not exit_code and measured.get("tests_run") and measured.get("status") == "fail":
         pre = set(measured.get("pre_existing") or ())
@@ -1364,10 +1563,15 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
             _save(output, measured)
     fields = ("status", "tests_run", "tests_failed", "baseline", "baseline_method", "build_clean",
               "skipped", "summary", "importer_overrun", "tripwires_not_run", "zero_run_cause",
-              "measured_at", "head_sha")
+              "measured_at", "head_sha", "measured_rev_check")
     result = {key: measured[key] for key in fields if key in measured}
     result["sidecar_path"] = output.relative_to(root).as_posix()
     _name_failures_and_rev_gap(result, measured, root, measured_sha)
+    from coordinator_core.ops.dispatch_emit.test_red_reask import reask_payload
+
+    reask = reask_payload(measured)
+    if reask:
+        result["reask"] = reask
     persisted = {**measured, **{k: result[k] for k in _RECORD_NAMING_KEYS if k in result}}
     if persisted != measured:
         _save(output, persisted)
@@ -1643,6 +1847,9 @@ def _result_failure(value, *, landing: bool = False) -> str | None:
         return None
     if value.get('refused') or value.get('halted'):
         return 'engine refused or halted: ' + str(value.get('refused') or value.get('halted'))
+    refusal = None if landing else fire._close_refusal_reason(value)
+    if refusal is not None:
+        return 'research.close refused: ' + refusal
     if value.get('run_id') and value.get('halted_by'):
         halted = value['halted_by']
         reason = halted.get('reason') or halted.get('halted') if isinstance(halted, dict) else halted
@@ -2256,7 +2463,8 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                                 'refused': 'halt-contract-unavailable'}
                                 refused, halt_drift = verify_halt_contract(
                                     event, record['repo_root'], root, staged_binding,
-                                    staged_contract, refused_product, parent)
+                                    staged_contract, refused_product, parent,
+                                    own_added_rows=record.get('replan_added_rows') or ())
                                 if refused:
                                     halt_outcome['refused'] = refused
                                     raise finalizer.FinalizerRefused(refused)
@@ -2382,6 +2590,11 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                                 # The model reply is not proof: replace it with the host's sealed result.
                                 reply['result'] = _private_commit_receipt(private, request_id, record)
                             worker_result = reply['result']
+                            if (options.get('label') in _REPLAN_LABELS and isinstance(worker_result, dict)
+                                    and isinstance(worker_result.get('added_rows'), list)):
+                                record['replan_added_rows'] = [
+                                    *(record.get('replan_added_rows') or ()),
+                                    *(r for r in worker_result['added_rows'] if isinstance(r, str))]
                             if (product_request and isinstance(worker_result, dict)
                                     and worker_result.get('committed') is False):
                                 params = _landing_params(event, record['repo_root'], root, 'product')
@@ -2616,4 +2829,4 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(__doc__)
     parser.add_argument('--record', type=Path, required=True)
     options = parser.parse_args()
-    sys.exit(execute(options.record)['exit_code'])
+    sys.exit(_run_owner(options.record))

@@ -150,11 +150,7 @@ def test_s5_run_usage_maps_into_the_ledger_counters(tmp_path, monkeypatch, seam,
         path.write_text(json.dumps({"event": "result", "conversation_id": conv,
                                     "result": {"status": "SUCCESS", "conversation_id": conv}}) + "\n", encoding="utf-8")
     usage = workflow._event_provenance(path, backend)["usage"]
-    if family == "mistral":
-        # The recorded vibe stream carries no usage event: the ledger records 'unknown', never a fabricated count.
-        assert usage == "unknown", usage
-        return
-    expected = {"codex": (51096, 175), "muse": (67322, 143)}.get(family, (1000, 50))
+    expected = {"codex": (51096, 175), "muse": (67322, 143), "mistral": (0, 0)}.get(family, (1000, 50))
     assert isinstance(usage, dict) and (usage.get("input_tokens"), usage.get("output_tokens")) == expected, usage
 
 

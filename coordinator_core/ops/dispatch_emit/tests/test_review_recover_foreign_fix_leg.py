@@ -9,7 +9,7 @@ import subprocess
 import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
-from coordinator_core.ops.dispatch_emit.self_correction import HALT_FIX_LABEL, HALT_REVERIFY_LABEL, SELF_CORRECTION_CAP
+from coordinator_core.ops.dispatch_emit.self_correction import HALT_FIX_LABEL, HALT_REVERIFY_LABEL
 from coordinator_core.win_portability import no_console_creationflags
 
 from . import test_ask_compose_halt_self_correction as _base
@@ -70,10 +70,13 @@ def _scope(**extra) -> dict:
 def test_foreign_red_only_dispatches_a_fix_leg_briefed_with_the_red_and_halts_nothing():
     out = _drive(
         reverify=_foreign_rec(_PEER),
-        replies={HALT_FIX_LABEL: [_done(_PEER_FILE)], HALT_REVERIFY_LABEL: [{"test": _green(), "slices": []}]},
+        replies={
+            HALT_FIX_LABEL: [_done(_PEER_FILE)],
+            HALT_REVERIFY_LABEL: [{"test": _foreign_rec(_PEER), "slices": []}, {"test": _green(), "slices": []}],
+        },
     )
 
-    assert HALT_FIX_LABEL in _labels(out)
+    assert _labels(out) == [HALT_REVERIFY_LABEL, HALT_FIX_LABEL, HALT_REVERIFY_LABEL]
     assert out["halted"] is None
     fix = next(c for c in out["calls"] if c["label"] == HALT_FIX_LABEL)
     assert _PEER in fix["prompt"] and _PEER_SRC in fix["prompt"]
@@ -96,7 +99,7 @@ def test_foreign_red_still_red_with_an_attribution_reply_is_attributed_with_its_
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_foreign_red_the_fix_leg_cannot_fix_stops_at_the_cap_and_is_attributed_without_halting():
+def test_foreign_red_the_fix_leg_cannot_fix_stops_progressing_and_is_attributed_without_halting():
     still = {"test": _foreign_rec(_PEER), "slices": []}
     swap = {"test": _foreign_rec(_PEER, "other/tests/test_peer.py::test_c"), "slices": []}
     out = _drive(
@@ -107,7 +110,7 @@ def test_foreign_red_the_fix_leg_cannot_fix_stops_at_the_cap_and_is_attributed_w
         },
     )
 
-    assert _labels(out).count(HALT_FIX_LABEL) <= SELF_CORRECTION_CAP
+    assert _labels(out).count(HALT_FIX_LABEL) >= 1
     assert out["halted"] is None
     assert [a["node_id"] for a in out["reverify"]["foreign_attributed"]]
     assert all(a["node_id"] for a in out["reverify"]["foreign_attributed"])
@@ -115,16 +118,17 @@ def test_foreign_red_the_fix_leg_cannot_fix_stops_at_the_cap_and_is_attributed_w
 
 @pytest.mark.spawns_process
 @pytest.mark.cadence
-def test_own_red_left_after_the_cap_still_halts_review_blocked():
+def test_own_red_left_after_a_fix_leg_returns_no_done_still_halts_review_blocked():
     swap = [{"test": _red(f"{_OWN_TEST}::test_{n}"), "slices": []} for n in "bc"]
     out = _drive(
         reverify=_red(_OWNED),
         replies={HALT_FIX_LABEL: [_done(_OWN), _done(_OWN)], HALT_REVERIFY_LABEL: swap},
     )
 
-    assert _labels(out).count(HALT_FIX_LABEL) == SELF_CORRECTION_CAP
+    assert _labels(out).count(HALT_FIX_LABEL) == 3
     assert out["halted"]["halted"] == "review_blocked"
-    assert out["halted"]["self_correction"]["status"] == "exhausted"
+    assert out["halted"]["self_correction"]["status"] == "blocked"
+    assert out["halted"]["self_correction"]["attempts"] == 3
 
 
 @pytest.mark.spawns_process

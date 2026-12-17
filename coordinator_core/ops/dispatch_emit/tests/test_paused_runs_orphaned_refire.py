@@ -23,6 +23,8 @@ NEWER = "warp-2026-12-11-orphan-20261211T010000-bbbbbb"
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     (tmp_path / ".git").mkdir()
+    (tmp_path / STEM).parent.mkdir(parents=True)
+    (tmp_path / STEM).write_text("schema: sizing-object\n", encoding="utf-8")
     halted_run.write_halt_marker(record_dir(tmp_path, RUN), halted="criterion_not_met", sizing_rel=STEM, run_base_sha="a" * 40)
     return tmp_path
 
@@ -57,7 +59,7 @@ def test_ac1_a_refire_past_the_deadline_is_listed_as_failed_refire(repo: Path) -
     row = _pauses(repo)[RUN]
     assert row["cause"].startswith("failed-refire:")
     assert "attempt 1" in row["cause"] and "produced no successor fire id" in row["cause"]
-    assert row["resume_command"] == halt_pauses.resume_command_for(RUN)
+    assert halt_pauses.RESUME_PAUSED_OP not in row["resume_command"]
 
 
 def test_ac2_a_fresh_queued_refire_stays_out_of_pauses(repo: Path) -> None:

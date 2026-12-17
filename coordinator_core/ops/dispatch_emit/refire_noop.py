@@ -217,8 +217,38 @@ def _owed_act(row: Mapping) -> str | None:
     return None
 
 
+def _ruled_since_halt(root: Path, halted_run_id: str, halted: Mapping, holders: Sequence[str]) -> bool:
+    """True when a run of the halted run's sizing, started after it, carries a ruling the halt never saw: an
+    `accept_partial` naming a holder, or a `workflow.revise` `order_rows` entry recorded after the halt record was written."""
+    from datetime import datetime, timezone
+
+    from .ask_contract import record_dir
+    from .halted_run import _run_stamp, bound_runs
+    from .run_accept_partial import read as read_accept_partial
+    from .run_order import read_entry_for_sizing
+
+    sizing = halted.get("sizing_rel")
+    if not isinstance(sizing, str) or not sizing:
+        return False
+    try:
+        for name in bound_runs(root, sizing):
+            if name != halted_run_id and _run_stamp(name) > _run_stamp(halted_run_id) and set(read_accept_partial([record_dir(root, name)])) & set(holders):
+                return True
+        order, at = read_entry_for_sizing(root, halted_run_id, sizing)
+        if not order or not at:
+            return False
+        stamped = datetime.fromisoformat(at.replace("Z", "+00:00"))
+        wrote = datetime.fromtimestamp((record_dir(root, halted_run_id) / "halted.json").stat().st_mtime, timezone.utc)
+        return stamped > wrote
+    except (OSError, ValueError, TypeError):
+        return False
+
+
 def unchanged_holder_reason(root, halted_run_id: str, plan_rel: str | None = None) -> str | None:
     """One-line refusal when `halted_run_id` halted `dependents_unstarted` and every holder it fingerprinted is unchanged.
+
+    A later run of the sizing that accepted a holder partial, or an `order_rows` ruling recorded after the halt,
+    releases the refusal: the refire is then a different pass.
 
     The persisted `holder_fingerprint` map in `halted.json` is compared with `ask_contract.holder_fingerprint`
     recomputed from the plan row, its em-discharge entry and any landing since the halt's run base; evidence
@@ -244,6 +274,8 @@ def unchanged_holder_reason(root, halted_run_id: str, plan_rel: str | None = Non
             return None
         plan = halted.get("plan") or plan_rel
         if not isinstance(plan, str) or not plan:
+            return None
+        if _ruled_since_halt(root, halted_run_id, halted, sorted(persisted)):
             return None
         from .halted_hold_release import stale_release
 
@@ -285,7 +317,7 @@ _MATCHED_HEAD_OUTCOMES = ("DONE", "PARTIAL")
 
 def matched_head_leg(
     row: Mapping, *, outcome: str, edited_paths: Sequence[str], matches_head: bool, targets: Sequence[str],
-    run_leg, record_verdict,
+    run_leg, record_verdict, poll_verdict=None,
 ) -> dict:
     """The engine's own matched-head test leg for a no-edit row, so its dependents start without an EM step.
 
@@ -293,7 +325,11 @@ def matched_head_leg(
     content already equals HEAD) and `targets` names test files. Then `run_leg(targets)` measures them and
     `record_verdict(result)` records the verdict (`test_verdict.record`'s door). Returns
     `{ran, row, reason, verdict}`: `ran` False with the typed `reason` when the row is not eligible, the leg
-    raised, or it measured nothing; the caller leaves the row held rather than reading that as a pass."""
+    raised, or it measured nothing; the caller leaves the row held rather than reading that as a pass.
+
+    `poll_verdict` (optional, no args) reads the detached job's journaled verdict. A mapping with state 'done'
+    and a string `verdict` returns `{ran: True, reason: "journaled", verdict}` with no measuring and no
+    `record_verdict` call (the job recorded it); a failed or timed_out journal falls through to `run_leg`."""
     rid = row.get("id") if isinstance(row, Mapping) else None
     verdict = {"ran": False, "row": rid, "reason": None, "verdict": None}
     if str(outcome).upper() not in _MATCHED_HEAD_OUTCOMES:
@@ -304,6 +340,13 @@ def matched_head_leg(
         return {**verdict, "reason": "the row's content does not match HEAD"}
     if not targets:
         return {**verdict, "reason": "no test targets to measure"}
+    if poll_verdict is not None:
+        try:
+            journaled = poll_verdict()
+        except Exception:  # noqa: BLE001 -- an unreadable journal is no verdict; the leg measures instead
+            journaled = None
+        if isinstance(journaled, Mapping) and journaled.get("state") == "done" and isinstance(journaled.get("verdict"), str):
+            return {**verdict, "ran": True, "reason": "journaled", "verdict": journaled["verdict"]}
     try:
         result = run_leg(list(targets))
         if not isinstance(result, Mapping) or not isinstance(result.get("tests_run"), int) or result["tests_run"] <= 0:

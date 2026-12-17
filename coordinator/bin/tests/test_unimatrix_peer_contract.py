@@ -159,7 +159,7 @@ def test_import_runs_no_compile_io_or_subprocess(script, monkeypatch: pytest.Mon
 
 def test_agent_row_plain_claude_entry_is_claude_on_local_box() -> None:
     row = pc.agent_row({"name": "em-1", "sessionId": "abc"}, "mac")
-    assert row == {"name": "em-1", "box": "mac", "vendor": "claude", "this_box": True}
+    assert row == {"name": "em-1-mac", "box": "mac", "vendor": "claude", "this_box": True}
 
 
 def test_agent_row_this_box_flag_both_sides() -> None:
@@ -171,7 +171,7 @@ def test_self_row_matches_session_id_exactly_never_prefix() -> None:
     entries = [{"name": "agent-klabauter-a1", "sessionId": "8776ca63-188a", pc.BOX_FIELD: "machine-a"},
                {"name": "other", "sessionId": "zzz"}]
     row = pc.self_row(entries, "8776ca63-188a", "machine-a")
-    assert row["name"] == "agent-klabauter-a1" and row["box"] == "machine-a" and row["this_box"] is True
+    assert row["name"] == "agent-klabauter-a1-machine-a" and row["box"] == "machine-a" and row["this_box"] is True
     assert pc.self_row(entries, "8776ca63", "machine-a") is None
     assert pc.self_row(entries, "", "machine-a") is None
     assert pc.self_row([], "zzz", "machine-a") is None
@@ -180,11 +180,11 @@ def test_self_row_matches_session_id_exactly_never_prefix() -> None:
 def test_split_by_box_partitions_and_excludes_self() -> None:
     rows = [pc.agent_row({"name": n, pc.BOX_FIELD: b}, "machine-a")
             for n, b in [("me", "machine-a"), ("a", "machine-a"), ("m", "macmini"), ("d", "machine-b")]]
-    same, other = pc.split_by_box(rows, "machine-a", self_name="me")
-    assert [r["name"] for r in same] == ["a"]
-    assert [r["name"] for r in other] == ["m", "d"]
+    same, other = pc.split_by_box(rows, "machine-a", self_name="me-machine-a")
+    assert [r["name"] for r in same] == ["a-machine-a"]
+    assert [r["name"] for r in other] == ["m-macmini", "d-machine-b"]
     same, other = pc.split_by_box(rows, "machine-a")
-    assert [r["name"] for r in same] == ["me", "a"]
+    assert [r["name"] for r in same] == ["me-machine-a", "a-machine-a"]
 
 
 def test_build_frame_from_box_emits_attribute_and_parses_back() -> None:

@@ -173,13 +173,27 @@ def checklist_block(notes: list[dict], rows: list[dict]) -> str:
     return "\n".join(lines)
 
 
+MAX_RETRACTED_RENDERED = 10
+
+
 def render_section(items: list[dict]) -> list[str]:
-    """Lines of the requirements.md notes section, under ``VIEW_HEADING``; ``[]`` when ``items`` is empty."""
+    """Lines of the requirements.md notes section, under ``VIEW_HEADING``; ``[]`` when ``items`` is empty.
+
+    Live notes render in full; only the newest ``MAX_RETRACTED_RENDERED`` retraction tombstones render,
+    with one "<k> earlier retracted notes omitted" line standing for the rest.
+    """
     if not items:
         return []
     lines = [VIEW_HEADING, ""]
+    omitted = max(0, sum(1 for e in items if e.get("retracted") is not None) - MAX_RETRACTED_RENDERED)
+    skip = omitted
     for e in items:
         r = e.get("retracted")
+        if r is not None and skip:
+            skip -= 1
+            if skip == 0:
+                lines += [f"{omitted} earlier retracted notes omitted", ""]
+            continue
         if r is None:
             origin = (
                 f" (from {e['origin_run']} {e['origin_id']})" if e.get("origin_run") and e.get("origin_id") else ""

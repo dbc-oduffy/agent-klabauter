@@ -12,6 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 from coordinator_core.testing.home_sandbox import sandbox_home
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
@@ -48,8 +49,7 @@ def _git(repo: Path, *args: str) -> str:
 @pytest.fixture
 def repo(tmp_path):
     root = tmp_path / "src"
-    root.mkdir()
-    _git(root, "init", "-q")
+    init_repo_from_template(root)
     (root / "mod.py").write_text("committed v1\n", encoding="utf-8")
     _git(root, "add", "mod.py")
     _git(root, "commit", "-q", "-m", "v1")
@@ -132,8 +132,7 @@ def two_repos(tmp_path):
     engine = tmp_path / "engine"
     target = tmp_path / "target"
     for root, text in ((engine, "engine\n"), (target, "target v1\n")):
-        root.mkdir()
-        _git(root, "init", "-q")
+        init_repo_from_template(root)
         (root / "f.txt").write_text(text, encoding="utf-8")
         _git(root, "add", "f.txt")
         _git(root, "commit", "-q", "-m", "c1")
@@ -323,11 +322,9 @@ def test_shipped_engine_ref_beats_live_toplevel_pin(publish_mod, repo, tmp_path,
 
 def test_final_push_checks_committed_stamp_then_pins_exact_commit(round_mod, publish_mod, tmp_path, monkeypatch):
     remote = tmp_path / "remote.git"
-    remote.mkdir()
-    _git(remote, "init", "-q", "--bare")
+    init_repo_from_template(remote, bare=True)
     dest = tmp_path / "mirror"
-    dest.mkdir()
-    _git(dest, "init", "-q", "-b", "candidate")
+    init_repo_from_template(dest, branch="candidate")
     _git(dest, "remote", "add", "origin", str(remote))
 
     stamp_rel = "coordinator_core/_engine_stamp"
@@ -382,9 +379,8 @@ def test_no_commit_inner_cannot_bypass_outer_tree_fence(
     mirror = tmp_path / "mirror"
     remote = tmp_path / "remote.git"
     scratch = tmp_path / "round"
-    for path in (source, mirror, remote, scratch):
-        path.mkdir()
-    _git(source, "init", "-q")
+    scratch.mkdir()
+    init_repo_from_template(source)
     engine = source / "coordinator_core"
     engine.mkdir()
     engine_file = engine / "engine.py"
@@ -397,10 +393,10 @@ def test_no_commit_inner_cannot_bypass_outer_tree_fence(
     live = _git(source, "rev-parse", "HEAD")
     assert shipped != live
 
-    _git(remote, "init", "-q", "--bare")
-    _git(mirror, "init", "-q", "-b", "candidate")
-    _git(mirror, "config", "user.name", "test")
-    _git(mirror, "config", "user.email", "test@example.invalid")
+    init_repo_from_template(remote, bare=True)
+    init_repo_from_template(
+        mirror, branch="candidate", config={"user.name": "test", "user.email": "test@example.invalid"}
+    )
     _git(mirror, "remote", "add", "origin", str(remote))
     stamp_rel = "coordinator_core/_engine_stamp"
     stamp = mirror / stamp_rel

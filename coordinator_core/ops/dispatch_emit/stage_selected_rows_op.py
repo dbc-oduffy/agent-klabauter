@@ -20,6 +20,7 @@ from coordinator_core.frontmatter.primitives import split_frontmatter
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.dispatch_emit import stage_ancestry
 from coordinator_core.ops.dispatch_emit.ask_contract import stop_after_source
 from coordinator_core.ops.dispatch_emit.selected_rows_contract import FENCE_KEY, OP_STAGE_SELECTED_ROWS
 
@@ -122,7 +123,7 @@ def _write_receipt(root: Path, record: Path, plan_rel: str, launcher: dict, supe
 
 def stage_selected(root: Path, params: dict) -> dict:
     """The ``dispatch.stage_selected_rows`` reply for `params` over the main worktree `root`."""
-    from coordinator_core.ops.dispatch_emit import ask_stage, ask_stage_receipt, reply_sidecar
+    from coordinator_core.ops.dispatch_emit import ask_stage
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.stage_preview_op import _plan_rel
 
@@ -144,10 +145,30 @@ def stage_selected(root: Path, params: dict) -> dict:
     if refusal:
         return _refuse(refusal, run_id)
     record = record_dir(root, run_id)
+    with stage_ancestry.hold(record):
+        snap = stage_ancestry.snapshot(record)
+        try:
+            reply = _stage_and_stamp(root, record, run_id, plan_rel, rows)
+        except BaseException:
+            stage_ancestry.restore(record, snap)
+            raise
+        if reply.get("ok") is not True:
+            stage_ancestry.restore(record, snap)
+        elif snap.manifest is not None:
+            stage_ancestry.retain(record, snap)
+    return reply
+
+
+def _stage_and_stamp(root: Path, record: Path, run_id: str, plan_rel: str, rows: list[str]) -> dict:
+    """Stage `rows` exactly, check no stray row, stamp the fence, receipt and run-stage; a refusal reply or raise leaves
+    the rollback to the caller, which holds the record's run-stage lock."""
+    from coordinator_core.ops.dispatch_emit import ask_stage, reply_sidecar
+
     superseded = stop_after_source(root, run_id)  # read before the stage stamps staged_at over the marker
     try:
         manifest_model = ask_stage.stage(
             root, run_id=run_id, plan_rel=plan_rel, only_rows=rows, ledger_resume=_has_revisions(record),
+            exact_rows=True,
         )
     except ask_stage.AskStageError as exc:
         return _refuse(str(exc), run_id)

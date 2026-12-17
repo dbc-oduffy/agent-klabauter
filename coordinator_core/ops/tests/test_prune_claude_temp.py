@@ -155,12 +155,54 @@ def test_default_roots_include_fleet_and_repo_coordinator_root(temp) -> None:
 def test_fleet_pass(temp) -> None:
     fleet = temp_layout.fleet_temp_root()
     old = _file(fleet / "guard-unlock-old", 10)
-    fresh = _file(fleet / "guard-unlock-new", 1)
+    fresh = _file(fleet / "guard-unlock-new", 0.1)
     live = _file(fleet / "autonomous-run-live", 30)
     dead = _file(fleet / "autonomous-run-dead", 30)
     pct.prune("live", repo_root="")
     assert not old.exists() and not dead.exists()
     assert fresh.exists() and live.exists()
+
+
+def _registry(monkeypatch: pytest.MonkeyPatch, values: dict) -> None:
+    from coordinator_core.ops import claude_home_census as census
+
+    monkeypatch.setattr(census, "_registry_get", lambda key: values.get(key))
+
+
+def test_coordinator_root_default_idle_age_is_four_hours(temp, monkeypatch) -> None:
+    _registry(monkeypatch, {})
+    fleet = temp_layout.fleet_temp_root()
+    stale = _file(fleet / "guard-unlock-stale", 0.3)
+    young = _file(fleet / "guard-unlock-young", 0.1)
+    pct.prune("", repo_root="")
+    assert not stale.exists()
+    assert young.exists()
+
+
+def test_coordinator_idle_key_overrides_the_default(temp, monkeypatch) -> None:
+    _registry(monkeypatch, {"temp_prune.coordinator_idle_hours": "48"})
+    fleet = temp_layout.fleet_temp_root()
+    kept = _file(fleet / "guard-unlock-1d", 1)
+    gone = _file(fleet / "guard-unlock-3d", 3)
+    pct.prune("", repo_root="")
+    assert kept.exists()
+    assert not gone.exists()
+
+
+def test_throttle_defaults_to_fifteen_minutes_and_key_overrides(tmp_path: Path, monkeypatch) -> None:
+    _registry(monkeypatch, {})
+    root = tmp_path / "claude"
+    root.mkdir()
+    stamp = root / pct.STAMP_NAME
+    stamp.write_text("")
+    t = time.time() - 300
+    os.utime(stamp, (t, t))
+    assert pct.stamp_is_fresh(root)
+    t = time.time() - 1800
+    os.utime(stamp, (t, t))
+    assert not pct.stamp_is_fresh(root)
+    _registry(monkeypatch, {"temp_prune.throttle_hours": "6"})
+    assert pct.stamp_is_fresh(root)
 
 
 def test_coordinator_root_skips_pytest_child(temp) -> None:
@@ -274,6 +316,56 @@ def _svc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     svc = tmp_path / "svc"
     monkeypatch.setattr(breadcrumb, "svc_dir", lambda engine_root=None: svc)
     return svc
+
+
+@pytest.fixture(autouse=True)
+def _parity_parent(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    from coordinator_core.percolate import test_transform_parity as parity
+
+    parent = tmp_path / "parity-parent"
+    parent.mkdir()
+    monkeypatch.setattr(parity, "work_dir_parent", lambda: parent)
+    return parent
+
+
+def test_default_prune_reaps_a_dead_owner_parity_dir_and_keeps_a_live_one(
+    temp, _parity_parent: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from coordinator_core.percolate import test_transform_parity as parity
+
+    dead, live = _parity_parent / "transform-parity-dead", _parity_parent / "transform-parity-live"
+    for d, pid in ((dead, 2**22 + 12345), (live, os.getpid())):
+        d.mkdir()
+        (d / "f.txt").write_text("x")
+        (d / parity._OWNER_MARKER).write_text(json.dumps({"pid": pid, "pgids": []}), encoding="utf-8")
+    monkeypatch.setattr(parity.run_scratch, "pid_alive", lambda pid: pid == os.getpid())
+    pct.prune("current", live_session_ids=frozenset(), drain=True)
+    assert not dead.exists() and live.exists()
+
+
+def test_explicit_roots_prune_leaves_parity_dirs_alone(temp, _parity_parent: Path, monkeypatch) -> None:
+    import json
+
+    from coordinator_core.percolate import test_transform_parity as parity
+
+    dead = _parity_parent / "transform-parity-dead"
+    dead.mkdir()
+    (dead / parity._OWNER_MARKER).write_text(json.dumps({"pid": 2**22 + 12345, "pgids": []}), encoding="utf-8")
+    monkeypatch.setattr(parity.run_scratch, "pid_alive", lambda pid: False)
+    pct.prune("current", roots=[], drain=True)
+    assert dead.exists()
+
+
+def test_parity_reap_failure_never_fails_prune(temp, monkeypatch) -> None:
+    from coordinator_core.percolate import test_transform_parity as parity
+
+    def boom(*a, **k):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(parity, "reap_orphan_work_dirs", boom)
+    pct.prune("current", live_session_ids=frozenset(), drain=True)
 
 
 def _repo(tmp_path: Path, ignore: str = GLOB_IGNORE, name: str = "repo") -> Path:
@@ -493,3 +585,13 @@ def test_cursor_file_is_never_pruned_as_stale_content(tmp_path: Path) -> None:
     pct.prune(roots=[(root, 1, 7)], budget_seconds=None)
     assert not (root / pct.CURSOR_NAME).exists()
     assert (root / "a").exists() and not (root / "z").exists()
+
+
+def test_every_repos_coordinator_root_is_pruned_by_idle_age(temp, monkeypatch) -> None:
+    _registry(monkeypatch, {})
+    sibling = temp_layout.fleet_temp_root().parent / "other-repo-key"
+    stale = _file(sibling / "run-temp-old", 0.3)
+    young = _file(sibling / "run-temp-young", 0.05)
+    pct.prune("", repo_root="")
+    assert not stale.exists()
+    assert young.exists()

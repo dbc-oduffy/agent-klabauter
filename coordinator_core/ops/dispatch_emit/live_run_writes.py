@@ -135,6 +135,56 @@ def index_remove(root: Path, run_id: str) -> None:
     _apply_indexed(root, lambda: live_run_index.remove(root, run_id), lambda runs: run_id not in runs)
 
 
+def declared_in_index(root: Path, run_id: str, path: str) -> bool:
+    """True when the live index lists exactly `path` in `run_id`'s footprint or a claim marker of `run_id` names it."""
+    from coordinator_core.ops.dispatch_emit import live_run_index
+
+    want = _norm_s(path)
+    index = live_run_index.index_path(root)
+    if index is None:
+        return False
+    entry = live_run_index._load(root, index).get(run_id)
+    footprint = entry.get("footprint") if isinstance(entry, dict) else None
+    if isinstance(footprint, list) and any(isinstance(p, str) and _norm_s(p) == want for p in footprint):
+        return True
+    held = live_run_index._read_marker(live_run_index._claims_dir(index) / live_run_index.marker_name(path))
+    return held is not None and held[0] == run_id and _norm_s(held[1]) == want
+
+
+def index_release_path(root: Path, run_id: str, path: str) -> bool:
+    """Drop exactly `path` (and its claim marker) from `run_id`'s declared footprint; every other path of the run stays.
+    True once `declared_in_index` no longer holds. Never raises."""
+    from coordinator_core.ops.dispatch_emit import live_run_index
+
+    want = _norm_s(path)
+
+    def mutate() -> None:
+        def apply(runs: dict) -> object:
+            entry = runs.get(run_id)
+            footprint = entry.get("footprint") if isinstance(entry, dict) else None
+            if not isinstance(entry, dict) or not isinstance(footprint, list):
+                return live_run_index._NO_STORE
+            kept = [p for p in footprint if not (isinstance(p, str) and _norm_s(p) == want)]
+            if len(kept) == len(footprint):
+                return live_run_index._NO_STORE
+            runs[run_id] = {**entry, "footprint": kept}
+            return None
+
+        live_run_index._mutate(root, apply)
+        index = live_run_index.index_path(root)
+        if index is not None:
+            marker = live_run_index._claims_dir(index) / live_run_index.marker_name(path)
+            held = live_run_index._read_marker(marker)
+            if held is not None and held[0] == run_id:
+                live_run_index._unlink_all([marker])
+
+    _apply_indexed(root, mutate, lambda runs: True)
+    try:
+        return not declared_in_index(root, run_id, path)
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def prune_index(root: Path, *, deep: bool = False, now: Optional[float] = None) -> list[str]:
     """Drop index entries whose run is over; return the dropped run ids. Background use only.
 
@@ -176,18 +226,23 @@ def prune_index(root: Path, *, deep: bool = False, now: Optional[float] = None) 
 
 def live_footprints(root: Path, *, exclude_run_id: Optional[str]) -> dict[str, Optional[frozenset[str]]]:
     """One entry per live run (excluding `exclude_run_id`): its staged write paths, or None when
-    it has not staged a manifest."""
+    it has not staged a manifest. A run is live when its token record is live and `live_runs.run_holds_paths`
+    holds it (an ended marker, a terminal stage or a positively dead owner release it; an unknown owner
+    holds). The predicate runs only for records that pass the token filter; owner reads share one
+    process-table enumeration."""
+    from coordinator_core.warm import live_runs, owner_liveness
+
     root = Path(root)
     dirs = warp_live._launch_dirs(None)
     out: dict[str, Optional[frozenset[str]]] = {}
-    with warp_live.listing_scope():
+    with warp_live.listing_scope(), owner_liveness.process_table_batch():
         for record in warp_live._token_records(root):
             run_id = record["run_id"]
             if run_id == exclude_run_id or run_id in out:
                 continue
-            if not warp_live.run_is_over(root, run_id) and warp_live._record_live(
+            if warp_live._record_live(
                 root, record, None, None, dirs, records_only=True,
-            ):
+            ) and live_runs.run_holds_paths(root, run_id)[0]:
                 out[run_id] = _footprint(root, run_id)
     return out
 

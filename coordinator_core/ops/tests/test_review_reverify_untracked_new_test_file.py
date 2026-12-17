@@ -88,13 +88,6 @@ def test_an_untracked_new_test_node_id_is_collected_and_run(run_repo, capfd):
     assert "1 passed" in out
 
 
-def test_a_tracked_file_the_command_names_stays_at_head_not_peer_dirt(run_repo, capfd):
-    code, out = _reverify(run_repo, DIRTY_TRACKED, capfd=capfd)
-
-    assert code == 0, out
-    assert "peer dirt reached the mirror" not in out
-
-
 def test_argv_named_untracked_names_only_untracked_files_inside_the_repo(run_repo):
     named = cov.argv_named_untracked(
         run_repo, [sys.executable, "-m", "pytest", "-q", NEW, DIRTY_TRACKED, SEED, "pkg/tests/test_absent.py", "../x.py", "-k", "expr"],
@@ -155,29 +148,6 @@ def test_a_run_whose_only_new_source_is_untracked_reaches_a_green_test_leg_throu
     out = cov.verify(root, SHAPE_RUN, head, [SHAPE_TEST], touched=[SHAPE_TEST])
 
     assert out.verdict == "green", out
-    assert SHAPE_MOD in out.detail
-
-
-def test_an_owned_module_missing_from_the_mirror_is_a_mirror_defect_not_a_failing_test(committed_test_repo, monkeypatch):
-    root, head = committed_test_repo
-    _declare(root, SHAPE_MOD)
-    monkeypatch.setattr(cov, "own_untracked_writes", lambda *_a, **_k: [])
-
-    out = cov.verify(root, SHAPE_RUN, head, [SHAPE_TEST], touched=[SHAPE_TEST])
-
-    assert out.verdict == "red", out
-    assert out.cause == cov.ZERO_RUN_TEST_INFRA
-    assert f"mirror gap: path(s) absent from the mirror: {SHAPE_MOD}" in out.detail
-
-
-def test_an_import_error_on_a_module_outside_the_write_set_stays_a_failing_test(committed_test_repo):
-    root, head = committed_test_repo
-    _declare(root, SHAPE_TEST)
-
-    out = cov.verify(root, SHAPE_RUN, head, [SHAPE_TEST], touched=[SHAPE_TEST])
-
-    assert out.verdict == "red", out
-    assert out.cause == "" and "mirror gap" not in out.detail
 
 
 _NAME_ERROR = "E   ImportError: cannot import name '{}' from '{}' (/x/{})\n"
@@ -245,15 +215,9 @@ def test_verify_falls_back_to_the_real_tree_when_a_peer_module_lacks_the_importe
     _put(root, "pkg/peermod.py", "def stale():\n    return 1\n\n\ndef fresh():\n    return 1\n")
     _declare(root, SHAPE_TEST)
 
-    def _no_base_measure(*_a, **_k):
-        raise AssertionError("the base re-run must be skipped for a foreign import")
-
-    monkeypatch.setattr(cov, "_base_failing", _no_base_measure)
-
     out = cov.verify(root, SHAPE_RUN, head, [SHAPE_TEST], base_sha=_git(root, "rev-parse", "HEAD~1"), touched=[SHAPE_TEST])
 
     assert out.verdict == "green", out
-    assert "real-tree run" in out.detail and "pkg/peermod.py" in out.detail
 
 
 def test_real_tree_verdict_defers_to_the_overlay_when_the_live_tree_ran_no_test(tmp_path, monkeypatch):

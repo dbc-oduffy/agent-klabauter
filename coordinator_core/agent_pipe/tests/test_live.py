@@ -1,8 +1,9 @@
-"""find_live against fixture ps/lsof output and a tmp_path home."""
+"""find_live against fixture ps output, injected open-files reads and a tmp_path home."""
 from __future__ import annotations
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -45,15 +46,47 @@ def _write_rollout(home: Path, thread: str, cwd: str) -> None:
         json.dumps({"type": "session_meta", "payload": {"id": thread, "cwd": cwd}}) + "\n{}\n", encoding="utf-8")
 
 
+def _parse_fixture(text: str) -> dict:
+    """{pid: {"cwd", "names"}} from fixture `-Fpfn`-style text, the shape proc_read.open_files returns."""
+    out: dict = {}
+    pid = None
+    fd = ""
+    for line in text.splitlines():
+        if not line:
+            continue
+        tag, value = line[0], line[1:]
+        if tag == "p":
+            pid = int(value)
+            out[pid] = {"cwd": None, "names": []}
+        elif tag == "f":
+            fd = value
+        elif tag == "n" and pid is not None:
+            if fd == "cwd":
+                out[pid]["cwd"] = value
+            else:
+                out[pid]["names"].append(value)
+    return out
+
+
 class Runner:
+    """Fakes `ps` through run and the in-process open-files read through files_of."""
+
     def __init__(self, lsof_text: str) -> None:
         self.calls: list[list[str]] = []
-        self.lsof_text = lsof_text
+        self.probes: list[list[int]] = []
+        self.files = _parse_fixture(lsof_text)
 
     def __call__(self, argv, **kw) -> SimpleNamespace:
         self.calls.append(list(argv))
-        out = PS if argv[0] == "ps" else self.lsof_text
-        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+        return SimpleNamespace(returncode=0, stdout=PS, stderr="")
+
+    def files_of(self, pids) -> dict:
+        self.probes.append(list(pids))
+        return {p: self.files[p] for p in pids if p in self.files}
+
+
+def _find(runner: "Runner", **kw) -> dict:
+    return live.find_live(run=runner, files_of=runner.files_of, **kw)
 
 
 @pytest.fixture(autouse=True)
@@ -64,18 +97,18 @@ def _posix(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_agy_pid(tmp_path: Path) -> None:
     r = Runner(_lsof(tmp_path, []))
-    out = live.find_live(pid=100, run=r, home=tmp_path)
+    out = _find(r, pid=100, home=tmp_path)
     assert out == {"sessions": [{"agent": "antigravity", "pid": 100, "cwd": CWD, "conversation": AGY_CONV}]}
-    assert [c[0] for c in r.calls] == ["ps", "lsof"]
-    assert "100" in r.calls[1] and "300" not in r.calls[1][2]
+    assert [c[0] for c in r.calls] == ["ps"]
+    assert r.probes == [[100]]
 
 
 def test_codex_pid_via_daemon_rollout(tmp_path: Path) -> None:
     _write_rollout(tmp_path, THREAD, CWD)
     r = Runner(_lsof(tmp_path, [THREAD]))
-    out = live.find_live(pid=200, run=r, home=tmp_path)
+    out = _find(r, pid=200, home=tmp_path)
     assert out == {"sessions": [{"agent": "codex", "pid": 200, "cwd": CWD, "conversation": THREAD}]}
-    assert len(r.calls) == 2
+    assert len(r.calls) == 1 and len(r.probes) == 1
 
 
 def test_codex_lock_dir_fallback_when_no_daemon_lsof_names(tmp_path: Path) -> None:
@@ -84,44 +117,102 @@ def test_codex_lock_dir_fallback_when_no_daemon_lsof_names(tmp_path: Path) -> No
     (locks / f"{THREAD}.lock").write_text("")
     (locks / ".coordination.lock").write_text("")
     _write_rollout(tmp_path, THREAD, CWD)
-    out = live.find_live(pid=200, run=Runner(_lsof(tmp_path, [])), home=tmp_path)
+    out = _find(Runner(_lsof(tmp_path, [])), pid=200, home=tmp_path)
     assert [s["conversation"] for s in out["sessions"]] == [THREAD]
 
 
 def test_cwd_match_returns_both_agents_and_filters_others(tmp_path: Path) -> None:
     _write_rollout(tmp_path, THREAD, CWD)
-    out = live.find_live(cwd=CWD, run=Runner(_lsof(tmp_path, [THREAD])), home=tmp_path)
+    out = _find(Runner(_lsof(tmp_path, [THREAD])), cwd=CWD, home=tmp_path)
     assert {(s["agent"], s["conversation"]) for s in out["sessions"]} == {
         ("antigravity", AGY_CONV), ("codex", THREAD)}
-    assert live.find_live(cwd="/elsewhere", run=Runner(_lsof(tmp_path, [THREAD])), home=tmp_path) == {"sessions": []}
+    assert _find(Runner(_lsof(tmp_path, [THREAD])), cwd="/elsewhere", home=tmp_path) == {"sessions": []}
 
 
 def test_no_match_is_empty_list(tmp_path: Path) -> None:
-    assert live.find_live(pid=999, run=Runner(""), home=tmp_path) == {"sessions": []}
-    assert live.find_live(pid=500, run=Runner(""), home=tmp_path) == {"sessions": []}
+    assert _find(Runner(""), pid=999, home=tmp_path) == {"sessions": []}
+    assert _find(Runner(""), pid=500, home=tmp_path) == {"sessions": []}
 
 
 def test_two_threads_one_cwd_one_tui_flags_ambiguous(tmp_path: Path) -> None:
     _write_rollout(tmp_path, THREAD, CWD)
     _write_rollout(tmp_path, THREAD2, CWD)
-    out = live.find_live(pid=200, run=Runner(_lsof(tmp_path, [THREAD, THREAD2])), home=tmp_path)
+    out = _find(Runner(_lsof(tmp_path, [THREAD, THREAD2])), pid=200, home=tmp_path)
     assert len(out["sessions"]) == 2 and all(s["ambiguous"] for s in out["sessions"])
 
 
 def test_codex_thread_in_other_cwd_not_attributed(tmp_path: Path) -> None:
     _write_rollout(tmp_path, THREAD, "/other")
-    out = live.find_live(pid=200, run=Runner(_lsof(tmp_path, [THREAD])), home=tmp_path)
+    out = _find(Runner(_lsof(tmp_path, [THREAD])), pid=200, home=tmp_path)
     assert out == {"sessions": []}
 
 
-def test_lsof_absent_is_unsupported(tmp_path: Path) -> None:
-    def run(argv, **kw) -> SimpleNamespace:
-        if argv[0] == "lsof":
-            raise FileNotFoundError("lsof")
-        return SimpleNamespace(returncode=0, stdout=PS, stderr="")
+def test_unreadable_process_table_is_unsupported(tmp_path: Path) -> None:
+    def files_of(pids):
+        raise live.proc_read.ProcReadUnavailable("timed out")
 
-    out = live.find_live(pid=100, run=run, home=tmp_path)
-    assert out["sessions"] == [] and "lsof" in out["unsupported"]
+    out = live.find_live(pid=100, run=Runner(""), files_of=files_of, home=tmp_path)
+    assert out["sessions"] == [] and "lsof unavailable" in out["unsupported"]
+
+
+def _fake_stuck_lsof(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """A PATH `lsof` whose grandchild holds stdout forever; returns its recorded pids list holder."""
+    import os
+
+    pidfile = tmp_path / "lsof.pids"
+    script = tmp_path / "bin" / "lsof"
+    script.parent.mkdir()
+    script.write_text(f'#!/bin/sh\necho $$ >> "{pidfile}"\nsleep 600 &\nexec sleep 600\n')
+    script.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{script.parent}{os.pathsep}{os.environ['PATH']}")
+    return [str(pidfile)]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="posix fake lsof")
+def test_stuck_lsof_on_path_is_never_spawned_and_sessions_list_in_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    import time
+
+    (pidfile,) = _fake_stuck_lsof(tmp_path, monkeypatch)
+    brain = tmp_path / "brain" / AGY_CONV
+    brain.mkdir(parents=True)
+    held = (brain / "f").open("w")
+    ps = f"  {os.getpid()} ttys001 /opt/bin/agy\n"
+
+    def run(argv, **kw) -> SimpleNamespace:
+        assert argv[0] == "ps"
+        return SimpleNamespace(returncode=0, stdout=ps, stderr="")
+
+    try:
+        t0 = time.monotonic()
+        out = live.find_live(pid=os.getpid(), run=run, home=tmp_path)
+        elapsed = time.monotonic() - t0
+    finally:
+        held.close()
+    assert elapsed < 5
+    assert [s["conversation"] for s in out["sessions"]] == [AGY_CONV]
+    assert not Path(pidfile).exists()
+
+
+def test_stuck_in_process_read_degrades_within_budget_as_lsof_unavailable(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    release = threading.Event()
+
+    def stuck(pids):
+        return live.proc_read.open_files(pids, deadline_s=0.2, reader=lambda p: release.wait(30) and {})
+
+    try:
+        t0 = time.monotonic()
+        out = live.find_live(pid=100, run=Runner(""), files_of=stuck, home=tmp_path)
+        assert time.monotonic() - t0 < 5
+        assert out["sessions"] == [] and "lsof unavailable" in out["unsupported"]
+    finally:
+        release.set()
+        live.proc_read._last_thread.join(5)
 
 
 def test_ps_timeout_is_unsupported(tmp_path: Path) -> None:
@@ -203,7 +294,7 @@ def test_agy_two_brain_ids_picks_newest(tmp_path: Path) -> None:
     os.utime(brain / old, (1, 1))
     os.utime(brain / new, (2000, 2000))
     text = "p100\nfcwd\nn/w\nf5\nn%s/%s\nf6\nn%s/%s\n" % (brain.as_posix(), old, brain.as_posix(), new)
-    out = live.find_live(pid=100, run=Runner(text), home=tmp_path)
+    out = _find(Runner(text), pid=100, home=tmp_path)
     assert out["sessions"][0]["conversation"] == new
 
 

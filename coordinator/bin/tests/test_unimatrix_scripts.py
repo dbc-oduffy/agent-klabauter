@@ -289,7 +289,7 @@ def test_relay_inbox_default_invocation_mints_the_socket_after_a_reboot(monkeypa
     monkeypatch.setattr(relay, "entries", lambda: iter([(7, corpse, "7.k.key")]))
     monkeypatch.setattr(relay, "proc_start", lambda pid: "new")
     seen = {}
-    monkeypatch.setattr(relay, "serve", lambda srv, fd, out, name=None: seen.update(sock=(socks / "unimatrix-far-1.sock").exists()))
+    monkeypatch.setattr(relay, "serve", lambda srv, fd, out, name=None, mirror=None: seen.update(sock=(socks / "unimatrix-far-1.sock").exists()))
     stdin = tmp_path / "stdin"
     stdin.write_text(json.dumps({"cwd": "/w"}) + "\nkeybody\n", encoding="utf-8")
     monkeypatch.setattr(relay.sys, "stdin", stdin.open("r", encoding="utf-8"))
@@ -530,7 +530,7 @@ def test_daemon_relay_uses_exact_pinned_route_and_positive_queue_receipt(monkeyp
     line = br'{"message":{"content":"<cross-session-message from-box=\"another\">hello</cross-session-message>"}}' + b'\n'
     count = len(calls)
     send()
-    assert results[-1] == {"ok": False, "error": "sender box differs from authenticated peer"}
+    assert results[-1] == {"ok": False, "error": "sender box differs from authenticated peer", "observed": "not_handed"}
     assert calls[count:] == [{"op": "daemon-roster"}]
     line = original
     for wrong in ({"pid": 428}, {"addressed": relay.name_digest("other")}):

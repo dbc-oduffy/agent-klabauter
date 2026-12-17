@@ -1,6 +1,6 @@
 """overlay_verify_measure records child process time and spawn count per verify leg (the bounded figures),
 beside wall_ms and files_written recorded only to tell IO wait apart, and `verify` enters the leg hook around
-exactly its clone (cold mirror only), checkout, pytest and base-rerun legs."""
+exactly its pytest leg."""
 
 from __future__ import annotations
 

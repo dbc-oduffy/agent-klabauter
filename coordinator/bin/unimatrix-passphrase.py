@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
-"""Unimatrix key passphrases: the 1Password source, the no-argv/no-disk feed, the encrypted mint and the agent load.
+"""Unimatrix key passphrases: the 1Password source, the no-argv/no-disk feed and the agent load.
 
-The passphrase lives in one 1Password item per box install, `unimatrix-<box>` (field `password`, `<box>` from
-`unimatrix-peer-contract.py :: local_box`), shared by every link key minted on the box, in the vault named by the
-machine-local key `unimatrix.passphrase_vault`. It is read with `op read` and reaches a consumer only through
+The load side for link keys minted passphrase-encrypted before the default mint became unencrypted. Nothing here
+mints a key: `unimatrix-install.py` mints unencrypted, and `ensure_agent` returns "unencrypted" for such a key
+without touching 1Password.
+
+An encrypted key's passphrase lives in one 1Password item per box install, `unimatrix-<box>` (field `password`,
+`<box>` from `unimatrix-peer-contract.py :: local_box`), in the vault named by the machine-local key
+`unimatrix.passphrase_vault`. It is read with `op read` and reaches a consumer only through
 a pipe or memory: never argv, never a file, never the environment of any process but the askpass child (which
 receives the item reference, not the value).
 
-Feed, chosen by the Windows OpenSSH spike (docs/research/unimatrix-key-passphrase/2026-11-09-feed-spike/synthesis.md):
-  mint        in-process `cryptography` OpenSSH encrypted key write, every OS. Windows ssh-keygen cannot run a
-              `.py` askpass (CreateProcess error 193) and falls back to an EMPTY passphrase, so it is not used.
-  agent load  POSIX: `ssh-add` with SSH_ASKPASS aimed at this file's `askpass` entry.
-              Windows: the agent wire protocol over the OpenSSH pipe, key decrypted in-process.
+Agent load, chosen by the Windows OpenSSH spike (docs/research/unimatrix-key-passphrase/2026-11-09-feed-spike/synthesis.md):
+  POSIX:    `ssh-add` with SSH_ASKPASS aimed at this file's `askpass` entry.
+  Windows:  the agent wire protocol over the OpenSSH pipe, key decrypted in-process (Windows ssh-keygen cannot run
+            a `.py` askpass: CreateProcess error 193).
 
 Usage as the askpass program: `unimatrix-passphrase.py askpass [<ref>]` prints the passphrase to stdout.
 """
@@ -35,7 +38,6 @@ OP_TIMEOUT = 30
 
 _LOCKED_MARKERS = ("not currently signed in", "not signed in", "session expired", "authorization prompt",
                    "authorization timeout", "desktop app", "is locked", "sign in", "authenticat")
-_ABSENT_MARKERS = ("isn't an item", "is not an item", "could not be found", "not found", "no item")
 
 
 class PassphraseSourceMissing(RuntimeError):
@@ -192,36 +194,15 @@ def read_passphrase(ref, run=subprocess.run):
     return out
 
 
-def ensure_item(alias=None, run=subprocess.run) -> str:
-    """The ref of the box's shared passphrase item, created with a generated password when absent.
-    `alias` is kept for caller compatibility and no longer selects the item."""
-    ref = op_ref(alias, run)
-    title = item_name()
-    r = _op(["read", "--no-newline", ref], run)
-    if r.returncode == 0:
-        return ref
-    if _locked(r):
-        raise OnePasswordLocked(f"1password_locked: unlock 1Password to create {ref}")
-    if not any(m in _tail(r).lower() for m in _ABSENT_MARKERS):
-        raise RuntimeError(f"op read {ref} failed: {_tail(r)}")
-    c = _op(["item", "create", "--category=password", f"--title={title}",
-             f"--vault={_vault(run)}", "--generate-password=40,letters,digits"], run)
-    if c.returncode:
-        if _locked(c):
-            raise OnePasswordLocked(f"1password_locked: unlock 1Password to create {ref}")
-        raise RuntimeError(f"op item create {title} failed: {_tail(c)}")
-    return ref
-
-
 def askpass_supported(platform=None):
     """False on Windows, where OpenSSH cannot spawn a script askpass without a shim."""
     return (platform or sys.platform) != "win32"
 
 
-def askpass_env(ref, platform=None):
+def askpass_env(ref, platform=None) -> dict:
     """Environment for an ssh child that prompts through this file's `askpass` entry; the ref, never the value."""
     if not askpass_supported(platform):
-        raise RuntimeError("askpass_unsupported: Windows OpenSSH cannot run a script askpass; use mint_key/agent_add")
+        raise RuntimeError("askpass_unsupported: Windows OpenSSH cannot run a script askpass; use agent_add")
     me = Path(__file__).resolve()
     try:
         os.chmod(me, os.stat(me).st_mode | 0o111)
@@ -271,37 +252,6 @@ def is_encrypted(key_path):
         return False
     n = struct.unpack(">I", raw[len(_MAGIC):len(_MAGIC) + 4])[0]
     return raw[len(_MAGIC) + 4:len(_MAGIC) + 4 + n] != b"none"
-
-
-def mint_key(priv, comment, passphrase):
-    """Write a passphrase-encrypted ed25519 key at `priv` and its `.pub`; refuses to overwrite either.
-    The passphrase is used in-process only. Returns the public key line. RuntimeError when the file on
-    disk does not read back encrypted."""
-    from cryptography.hazmat.primitives import serialization as ser
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
-    if not passphrase:
-        raise RuntimeError("mint_key: refusing an empty passphrase")
-    priv = Path(priv)
-    pub = Path(str(priv) + ".pub")
-    if priv.exists() or pub.exists():
-        raise RuntimeError(f"mint_key: {priv} already exists; never overwritten")
-    key = Ed25519PrivateKey.generate()
-    pem = key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.OpenSSH,
-                            ser.BestAvailableEncryption(passphrase.encode("utf-8")))
-    line = key.public_key().public_bytes(ser.Encoding.OpenSSH, ser.PublicFormat.OpenSSH).decode("ascii")
-    priv.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(priv, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "wb") as fh:
-        fh.write(pem)
-    if sys.platform == "win32":
-        subprocess.run(["icacls", str(priv), "/inheritance:r", "/grant:r", f"{os.environ.get('USERNAME', '')}:F"],
-                       capture_output=True, timeout=OP_TIMEOUT, creationflags=_no_window())
-    if not is_encrypted(priv):
-        priv.unlink()
-        raise RuntimeError(f"mint_key: {priv} did not read back encrypted")
-    line = f"{line} {comment}"
-    pub.write_text(line + "\n", encoding="ascii")
-    return line
 
 
 def public_fingerprint(pub_path):

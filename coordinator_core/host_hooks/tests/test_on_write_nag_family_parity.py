@@ -23,7 +23,7 @@ from coordinator_core.hooks import _em_write_budget as leaf
 from coordinator_core.hooks import nudge_em_code_dispatch as nudge_mod
 from coordinator_core.write_guards import nudge_em_code_dispatch as write_guard
 
-NUDGE = "No sizing this session."
+NUDGE = "Engine-first reminder"
 FIRST_EDIT_NAG = "Engine-first reminder: the ask goes to the engine"
 BUDGET = "XS budget spent"
 GOAL_TURN = "/goal fix the parser"

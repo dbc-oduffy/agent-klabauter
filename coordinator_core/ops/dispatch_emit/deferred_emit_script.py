@@ -136,9 +136,19 @@ const _firstHalt = _nestedHalt(first.result, 'start');
 if (_firstHalt !== null) return { ...first.result, halted_by: _firstHalt };
 const _firstHandoff = (first.result !== null && typeof first.result === 'object') ? first.result.__CHAIN_KEY__ : null;
 if (_firstHandoff === null || typeof _firstHandoff !== 'object') return first.result;
+const _handoffPath = (typeof _firstHandoff.path === 'string' && _firstHandoff.path !== '') ? _firstHandoff.path : null;
+if (_handoffPath !== null) {
+  return {
+    ...first.result, status: 'chain_handoff', run_id: ASK_RUN_ID,
+    chain_script_path: _handoffPath, chain_fire_args: _firstHandoff.fire_args || {},
+    note: 'run ' + ASK_RUN_ID + ' ended with a chain hand-off whose chained run is already emitted at chain_script_path; fire it with Workflow({scriptPath: chain_script_path, args: chain_fire_args}); do not run dispatch.emit on the hand-off (it refuses params.path)',
+  };
+}
+const { path: _hp, run_id: _hr, ok: _hk, error: _he, emit_error: _hx, fire_args: _hf, sizing: _hs, ..._chainEmitParams } = _firstHandoff;
 return {
   ...first.result, status: 'chain_handoff', run_id: ASK_RUN_ID,
-  note: 'run ' + ASK_RUN_ID + ' ended with a chain hand-off for a chained run; run dispatch.emit with the hand-off params yourself, then fire the script path it returns with Workflow({scriptPath, args: fire_args})',
+  chain_emit_params: _chainEmitParams,
+  note: 'run ' + ASK_RUN_ID + ' ended with a chain hand-off whose chained run was not emitted' + (typeof _hx === 'string' && _hx !== '' ? ' (' + _hx + ')' : '') + '; run dispatch.emit with chain_emit_params as written (the hand-off with path, run_id, emit_error and sizing already stripped), then fire the path it returns with Workflow({scriptPath, args: fire_args})',
 };
 """
 

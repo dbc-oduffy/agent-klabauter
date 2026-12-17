@@ -651,6 +651,15 @@ def _ticket_time_secs(name: str) -> float:
     return int(name.split("-", 1)[0]) / 1e9
 
 
+_TICKET_KINDS = frozenset({"scoped", "broad", "unmeasured", "signed"})
+_ADMITTED_SUFFIX = ".admitted"
+
+
+def _clean_kind(value: object) -> str:
+    """A ticket kind restricted to ``_TICKET_KINDS``; anything else reads as ``broad``."""
+    return value if isinstance(value, str) and value in _TICKET_KINDS else "broad"
+
+
 def _read_ticket(qdir: Path, name: str) -> Optional[dict]:
     """Shape-validated ticket metadata, or None for an unreadable or partial file."""
     try:
@@ -672,6 +681,7 @@ def _read_ticket(qdir: Path, name: str) -> Optional[dict]:
         "created": created if isinstance(created, str) else "",
         "adoptable": parsed.get("adoptable") is True,
         "handed_at": handed if isinstance(handed, (int, float)) and not isinstance(handed, bool) else None,
+        "kind": _clean_kind(parsed.get("kind")),
     }
 
 
@@ -736,8 +746,11 @@ def _write_ticket(qdir: Path, name: str, meta: dict, *, replace: bool) -> bool:
 
 
 def take_ticket(owner: str, *, adoptable: bool = False, pid: Optional[int] = None,
-                path: Optional[Path] = None) -> Optional[str]:
+                path: Optional[Path] = None, extra: Optional[dict] = None) -> Optional[str]:
     """Take a place at the back of the queue; returns the ticket name, or None on failure.
+
+    ``extra`` is merged into the ticket metadata before the write (e.g.
+    ``{"kind": "scoped"}``); it never overrides pid/owner/created/adoptable.
 
     ``pid`` defaults to the calling process and is the pid the ticket's liveness
     is judged on: the ACQUIRING process, never a runner child. An ``adoptable``
@@ -745,12 +758,13 @@ def take_ticket(owner: str, *, adoptable: bool = False, pid: Optional[int] = Non
     adopted by the next ``acquire()`` of the same ``owner``. Never raises.
     """
     qdir = _queue_dir(lock_path() if path is None else path)
-    meta = {
+    meta = dict(extra) if isinstance(extra, dict) else {}
+    meta.update({
         "pid": os.getpid() if pid is None else int(pid),
         "owner": owner,
         "created": _now_iso(),
         "adoptable": bool(adoptable),
-    }
+    })
     try:
         qdir.mkdir(parents=True, exist_ok=True)
         for _ in range(_TICKET_CREATE_ATTEMPTS):
@@ -762,6 +776,65 @@ def take_ticket(owner: str, *, adoptable: bool = False, pid: Optional[int] = Non
     except OSError as exc:
         _LOG.warning("suite_mutex: could not take a ticket under %s: %s", qdir, exc)
     return None
+
+
+def _admitted_dir(path: Path) -> Path:
+    """Admitted-record directory beside the lock dir at ``path``."""
+    return path.parent / (path.name + _ADMITTED_SUFFIX)
+
+
+def record_admission(path: Optional[Path], *, owner: str, pid: int, kind: str,
+                     ticket: Optional[str] = None) -> None:
+    """Record that ``owner`` was admitted, as ``<lock>.admitted/<time_ns>-<pid>``. Never raises."""
+    adir = _admitted_dir(lock_path() if path is None else path)
+    now_ns = time.time_ns()
+    body = json.dumps(
+        {"owner": owner, "pid": int(pid), "kind": _clean_kind(kind),
+         "admitted_at": now_ns / 1e9, "ticket": ticket},
+        sort_keys=True,
+    ) + "\n"
+    try:
+        adir.mkdir(parents=True, exist_ok=True)
+        for attempt in range(_TICKET_CREATE_ATTEMPTS):
+            name = "%020d-%d" % (now_ns + attempt, int(pid))
+            try:
+                fd = os.open(str(adir / name), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                continue
+            with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
+                handle.write(body)
+            return
+    except (OSError, ValueError, TypeError) as exc:
+        _LOG.warning("suite_mutex: could not record admission under %s: %s", adir, exc)
+
+
+def admitted_since(path: Optional[Path], since_secs: float) -> list:
+    """Admission records with ``admitted_at`` > ``since_secs``, oldest first.
+
+    Records older than ``MUTEX_WAIT_SECS`` are pruned as a side effect. Never raises.
+    """
+    adir = _admitted_dir(lock_path() if path is None else path)
+    try:
+        names = sorted(n for n in os.listdir(str(adir)) if _TICKET_NAME_RE.match(n))
+    except OSError:
+        return []
+    now = time.time()
+    found = []
+    for name in names:
+        try:
+            rec = json.loads((adir / name).read_text(encoding="utf-8"))
+            at = float(rec["admitted_at"])
+        except (OSError, ValueError, TypeError, KeyError):
+            at = _ticket_time_secs(name)
+            rec = None
+        if now - at > MUTEX_WAIT_SECS:
+            _unlink_quiet(adir / name)
+            continue
+        if rec is None or not isinstance(rec, dict) or at <= since_secs:
+            continue
+        found.append((at, dict(rec, admitted_at=at)))
+    found.sort(key=lambda item: item[0])
+    return [rec for _, rec in found]
 
 
 def drop_ticket(name: str, *, path: Optional[Path] = None) -> None:

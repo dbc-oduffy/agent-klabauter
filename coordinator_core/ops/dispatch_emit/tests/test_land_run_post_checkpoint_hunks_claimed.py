@@ -66,7 +66,12 @@ def test_a_recorded_dirty_hunk_the_request_omits_refuses_and_commits_nothing(rep
 
     assert out["committed"] is False and out["refused"] == REFUSAL, out
     assert out["paths"] == ["a.py"] and "a.py" in out["error"] and RUN in out["error"]
-    assert _git(["rev-parse", "HEAD"], repo).strip() == head
+    after = _git(["rev-parse", "HEAD"], repo).strip()
+    if after != head:
+        # A refused landing may commit the run's own bookkeeping record, never the landing set or the omitted hunk.
+        moved = set(_tree(repo))
+        assert moved == set(out["record_commit"]["paths"]), (moved, out)
+        assert not moved & {"a.py", "p.py"}
 
 
 def test_the_resumed_runs_record_is_read_too(repo):

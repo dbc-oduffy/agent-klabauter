@@ -336,6 +336,110 @@ def test_is_forced_rc_floor_is_false_off_the_synthetic_shape(patch):
     assert not ltt.is_forced_rc_floor({"status": "fail", "tests_failed": 1, "tests_run": 23, **patch})
 
 
+_FLOOR = {"status": "fail", "tests_run": 118, "tests_failed": 1}
+
+
+@pytest.mark.parametrize("count", [None, 1])
+def test_landing_gate_passes_a_forced_rc_floor_with_no_node_and_no_leg_record(tmp_path, count):
+    from coordinator_core.ops.dispatch_emit import landing_integrity as li
+
+    (tmp_path / ".git").mkdir()
+    findings, check = li.landing_test_gate(tmp_path, {"targeted_tests": {**_FLOOR, "tests_failed": count}}, "r1")
+    assert (list(findings), check) == ([], "pass-on-retest")
+    assert findings.forced_exit_cause.startswith("unrecorded (no [forced-exit] line")
+
+
+@pytest.mark.parametrize("patch", [
+    {"failed_tests": ["t.py::test_x"]}, {"tests_failed": 2}, {"baseline": {"caused": ["t.py::test_x"]}},
+])
+def test_landing_gate_still_refuses_a_forced_rc_verdict_that_names_a_failure(tmp_path, patch):
+    from coordinator_core.ops.dispatch_emit import landing_integrity as li
+
+    (tmp_path / ".git").mkdir()
+    findings, check = li.landing_test_gate(tmp_path, {"targeted_tests": {**_FLOOR, **patch}}, "r1")
+    assert check != "pass-on-retest" and (findings or check == li.UNKNOWN_ONLY)
+
+
+def test_landing_gate_clears_a_literal_zero_count_with_no_node_and_no_red_leg(tmp_path):
+    from coordinator_core.ops.dispatch_emit import landing_integrity as li
+
+    (tmp_path / ".git").mkdir()
+    findings, check = li.landing_test_gate(tmp_path, {"targeted_tests": {**_FLOOR, "tests_failed": 0}}, "r1")
+    assert (list(findings), check) == ([], "pass-on-retest")
+
+
+def test_landing_gate_refuses_a_literal_zero_count_against_a_red_leg(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import landing_integrity as li
+
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(li, "_test_leg_red", lambda *_a: True)
+    monkeypatch.setattr(li, "_test_leg_green", lambda *_a: False)
+    _, check = li.landing_test_gate(tmp_path, {"targeted_tests": {**_FLOOR, "tests_failed": 0}}, "r1")
+    assert check != "pass-on-retest"
+
+
+def _write_leg(tmp_path, record, measured_at_offset=None):
+    import json
+    import os
+    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
+
+    measured = measured_rev_record_path(tmp_path, "r1")
+    measured.parent.mkdir(parents=True, exist_ok=True)
+    measured.write_text("{}", encoding="utf-8")
+    leg = measured.parent / ltt.TEST_LEG_FILE
+    leg.write_text(json.dumps(record), encoding="utf-8")
+    if measured_at_offset is not None:
+        base = measured.stat().st_mtime
+        os.utime(leg, (base + measured_at_offset, base + measured_at_offset))
+    return measured, leg
+
+
+@pytest.mark.parametrize("record, red", [
+    ({"status": "fail", "tests_run": 5}, True),
+    ({"status": "pass", "tests_run": 5, "failing": ["t.py::test_x"]}, True),
+    ({"status": "pass", "tests_run": 5}, False),
+    ({"status": "pass-with-skips", "tests_run": 5}, False),
+])
+def test_test_leg_red_reads_a_real_record(tmp_path, record, red):
+    from coordinator_core.ops.dispatch_emit import landing_integrity as li
+
+    _write_leg(tmp_path, record)
+    assert li._test_leg_red(tmp_path, "r1") is red
+
+
+def test_test_leg_red_is_false_without_a_record(tmp_path):
+    from coordinator_core.ops.dispatch_emit import landing_integrity as li
+
+    assert li._test_leg_red(tmp_path, "r1") is False
+
+
+def test_landing_gate_refuses_a_literal_zero_count_against_a_real_red_leg_record(tmp_path):
+    from coordinator_core.ops.dispatch_emit import landing_integrity as li
+
+    (tmp_path / ".git").mkdir()
+    _write_leg(tmp_path, {"status": "fail", "tests_run": 5, "failing": ["t.py::test_x"]})
+    _, check = li.landing_test_gate(tmp_path, {"targeted_tests": {**_FLOOR, "tests_failed": 0}}, "r1")
+    assert check != "pass-on-retest"
+
+
+def test_leg_predates_measured_rev_by_stamp_and_by_mtime(tmp_path):
+    measured, _ = _write_leg(tmp_path, {"tests_run": 0}, measured_at_offset=-100)
+    assert ltt.leg_predates_measured_rev({"measured_at": "2000-01-01T00:00:00Z"}, measured) is True
+    assert ltt.leg_predates_measured_rev({"measured_at": "2999-01-01T00:00:00"}, measured) is False
+    assert ltt.leg_predates_measured_rev({}, measured) is True
+    measured, _ = _write_leg(tmp_path, {"tests_run": 0}, measured_at_offset=100)
+    assert ltt.leg_predates_measured_rev({}, measured) is False
+
+
+def test_zero_test_leg_record_drops_a_stale_leg_and_keeps_a_fresh_one(tmp_path):
+    from coordinator_core.ops.dispatch_emit import landing_integrity as li
+
+    _write_leg(tmp_path, {"tests_run": 0}, measured_at_offset=-100)
+    assert li._zero_test_leg_record(tmp_path, "r1") is None
+    _write_leg(tmp_path, {"tests_run": 0}, measured_at_offset=100)
+    assert li._zero_test_leg_record(tmp_path, "r1") == {"tests_run": 0}
+
+
 def test_a_declared_targeted_set_is_unioned_with_the_touched_module_seeds(tmp_path):
     from coordinator_core.ops.dispatch_emit.tests.test_test_reach import _git, _write
 

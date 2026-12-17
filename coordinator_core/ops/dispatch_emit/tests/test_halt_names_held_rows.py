@@ -20,6 +20,29 @@ HALT = {"halted": "ledger-check", "reason": "row X1 open", "plan": PLAN}
 HELD = [("X1", "performer em"), ("Y2", "claimed by a live peer")]
 
 
+PLAN_TEXT = """---
+title: p
+---
+
+## Tasks
+
+```yaml plan-tasks
+- id: X1
+  title: one
+  disposition: open
+  writes: [a.py]
+- id: Y2
+  title: two
+  disposition: open
+  writes: [b.py]
+- id: Z3
+  title: three
+  disposition: coded
+  writes: [c.py]
+```
+"""
+
+
 def _git(root: Path, *args: str) -> str:
     return subprocess.run(
         ["git", *args], cwd=str(root), check=True, capture_output=True, text=True, **no_console_creationflags()
@@ -33,7 +56,7 @@ def repo(tmp_path):
     _git(tmp_path, "config", "user.name", "t")
     plan = tmp_path / PLAN
     plan.parent.mkdir(parents=True)
-    plan.write_text("plan\n", encoding="utf-8")
+    plan.write_text(PLAN_TEXT, encoding="utf-8")
     _git(tmp_path, "add", ".")
     _git(tmp_path, "commit", "-q", "-m", "seed")
     record = tmp_path / RECORD_DIR_ROOT / RUN
@@ -75,6 +98,18 @@ def test_snapshot_is_read_at_the_worktree_root_not_the_git_handle(repo):
 
     assert out["committed"] is True, out
     assert "held_rows" not in _marker(repo)
+
+
+@WRITERS
+def test_closed_spine_rows_are_dropped_and_named_resolved(repo, call):
+    resume_snapshot.write(repo, RUN, PLAN, [], [], held=[*HELD, ("Z3", "claimed"), ("Q9", "waits on Z3")])
+
+    out = call(repo, {"run_id": RUN, HALTED_RECORD_PARAM: HALT})
+
+    assert out["committed"] is True, out
+    marker = _marker(repo)
+    assert [h["id"] for h in marker["held_rows"]] == ["X1", "Y2"]
+    assert marker["held_rows_resolved"] == ["Z3", "Q9"]
 
 
 @WRITERS

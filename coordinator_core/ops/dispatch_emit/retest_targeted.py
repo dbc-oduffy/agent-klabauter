@@ -35,6 +35,7 @@ from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
 from coordinator_core.ops.dispatch_emit import landing_retest
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests
 from coordinator_core.ops.dispatch_emit import red_attribution
+from coordinator_core.ops import test_path_resolve
 from coordinator_core.ops.review_test_blocker import ZERO_RAN_MESSAGE
 from coordinator_core.telemetry import host_sampler
 from coordinator_core.win_portability import no_console_creationflags
@@ -304,6 +305,19 @@ def _tests_to_run(explicit: Sequence[str], params: dict) -> list[str]:
     tests = [p.replace("\\", "/") for t in explicit for p in re.split(r"[,\s]+", t) if p]
     verdict = landing_targeted_tests.targeted_test_verdict(params)
     return landing_targeted_tests.targeted_set(params, verdict, tests)
+
+
+def _resolve_tests(root: Path, tests: list[str]) -> "tuple[list[str], list[str]]":
+    """``tests`` with each path absent under ``root`` mapped to the one tracked file it names (subproject prefix
+    kept, ``::`` suffix kept), and a note per target left ambiguous. A target matching nothing is kept for the
+    caller's missing-target drop."""
+    out: list[str] = []
+    notes: list[str] = []
+    for t, r in zip(tests, test_path_resolve.resolve_targets(root, tests)):
+        out.append(r.path)
+        if not r.resolved and len(r.candidates) > 1:
+            notes.append(f"ambiguous target {t} matches {', '.join(r.candidates)}")
+    return list(dict.fromkeys(out)), notes
 
 
 def _with_invariants(
@@ -602,6 +616,42 @@ def _chunks(group: list[str], size: int = RETEST_MAX_NODES) -> list[list[str]]:
     return [group[i:i + size] for i in range(0, len(group), size)] or [group]
 
 
+def _project_dir(root: Path, test: str) -> Path:
+    """The nearest ancestor of ``test`` below ``root`` holding pytest config (a ``conftest.py`` alone does not
+    move the session; ``_scope_of`` owns that); ``root`` when none. ``test_path_resolve.rootdir_for`` counts ``conftest.py`` as a marker, so the two
+    can name different cwds for a conftest-only directory."""
+    current = (root / test.split("::")[0]).parent
+    while current != root and root in current.parents:
+        if any((current / m).exists() for m in test_path_resolve.ROOT_MARKERS if m != "conftest.py"):
+            return current
+        current = current.parent
+    return root
+
+
+def _split_by_rootdir(root: Path, group: list[str]) -> list[list[str]]:
+    """``group`` cut into one list per project dir (input order), so each runs from its own pytest rootdir."""
+    by_dir: dict[Path, list[str]] = {}
+    for t in group:
+        by_dir.setdefault(_project_dir(root, t), []).append(t)
+    return list(by_dir.values())
+
+
+def _session_dir(root: Path, group: list[str]) -> "tuple[Path, list[str]]":
+    """``(cwd, ids)`` of one rootdir ``group``: the group's pytest rootdir and its ids relative to it
+    (``root`` and the ids unchanged for a repo-root group)."""
+    cwd = _project_dir(root, group[0])
+    if cwd == root:
+        return root, group
+    return cwd, [i.removeprefix(cwd.relative_to(root).as_posix() + "/") for i in group]
+
+
+def _from_dir(root: Path, cwd: Path, base: list[str]) -> list[str]:
+    """``base`` with each repo-relative file token made absolute when the session runs below ``root``."""
+    if cwd == root:
+        return base
+    return [(root / t).as_posix() if t and not t.startswith("-") and (root / t).is_file() else t for t in base]
+
+
 def _scopes_conflict(root: Path, scopes: dict[str, list[str]]) -> bool:
     """True when two or more scopes each carry their own ``conftest.py`` (a bare ``from conftest import``
     would collide in one session)."""
@@ -653,6 +703,7 @@ def _launch_plan(root: Path, tests: list[str], *, keep_tier: bool = False) -> "t
     for t in tests:
         scopes.setdefault(_scope_of(root, t), []).append(t)
     groups = list(scopes.values()) if _scopes_conflict(root, scopes) else [tests]
+    groups = [sub for group in groups for sub in _split_by_rootdir(root, group)]
     groups = [chunk for group in groups for chunk in _chunks(group)]
     cap = worker_cap()
 
@@ -1327,6 +1378,28 @@ def _stamp_infra_exits(record: dict, codes: list, cwd: Path) -> None:
         record["infra_session"] = mine[0]
 
 
+_NOT_FOUND_LINE = re.compile(r"file or directory not found", re.IGNORECASE)
+
+
+def _stamp_path_fault(record: dict, log: Path, log_used: bool, codes: list) -> None:
+    """A zero-test pass whose log carries pytest's not-found line is an engine path fault: it replaces a
+    ``test_infra_failure`` or collection cause (never a pass that completed a test)."""
+    if not log_used or any(c in (0, 1, 120) for c in codes):
+        return
+    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+
+    if record.get(landing_targeted_tests.ZERO_RUN_CAUSE_KEY) not in (
+        None, cov.ZERO_RUN_TEST_INFRA, landing_targeted_tests.ZERO_RUN_COLLECTION,
+    ):
+        return
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return
+    if _NOT_FOUND_LINE.search(text) and not cov.completed_a_test(text):
+        record[landing_targeted_tests.ZERO_RUN_CAUSE_KEY] = landing_targeted_tests.ZERO_RUN_ENGINE_PATH_FAULT
+
+
 def _stamp_session_facts(record: dict, log: Path, log_used: bool, codes: list, cwd: Optional[Path] = None) -> None:
     """Stamp the launched ``argv``; type an INFRA_EXITS pass; and, when a pytest session of ``log`` finished
     (exit 1) having completed no test and reported only setup errors, ``zero_run_cause`` ``test_infra_failure``
@@ -1334,6 +1407,7 @@ def _stamp_session_facts(record: dict, log: Path, log_used: bool, codes: list, c
     record["argv"] = list(_LAUNCHED_ARGV)
     if cwd is not None:
         _stamp_infra_exits(record, codes, cwd)
+    _stamp_path_fault(record, log, log_used, codes)
     if not (log_used and 1 in codes) or record.get(landing_targeted_tests.ZERO_RUN_CAUSE_KEY):
         return
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
@@ -1460,27 +1534,28 @@ def _run_pass(
     failed_cmds: list[str] = []
     broken_msgs: list[str] = []
     kept: "tuple[list[str], list[list[str]]] | str | None" = None  # keep-tier fallback plan, built once
-    sessions = [[*base, *group] for group in groups]
-    for n, (argv, group) in enumerate(zip(sessions, groups)):
+    for n, group in enumerate(groups):
+        cwd, ids = _session_dir(root, group)
+        sbase = _from_dir(root, cwd, base)
         offset = _log_size(log_path) if n > 0 else 0
-        ran = argv
-        rc, err = _run_session(argv, run, root, log_path, deadline, n > 0)
+        ran = argv = [*sbase, *ids]
+        rc, err = _run_session(argv, run, cwd, log_path, deadline, n > 0)
         if rc == 2 and not _collection_failed_since(log_path, offset):
             if kept is None:
                 kept = _launch_plan(root, tests, keep_tier=True)
             if not isinstance(kept, str) and kept[1] == groups and kept[0] != base:
-                ran = [*kept[0], *group]
-                rc, err = _run_session(ran, run, root, log_path, deadline, True)
+                ran = [*_from_dir(root, cwd, kept[0]), *ids]
+                rc, err = _run_session(ran, run, cwd, log_path, deadline, True)
         if rc == NO_TESTS_COLLECTED and err is None and _deselected_total(log_path, offset):
             offset = _log_size(log_path)
-            ran = [*base, "-m", marker, *group]
-            rc, err = _run_session(ran, run, root, log_path, deadline, True)
+            ran = [*sbase, "-m", marker, *ids]
+            rc, err = _run_session(ran, run, cwd, log_path, deadline, True)
             reran = True
         if rc == NO_TESTS_COLLECTED and err is None and not _deselected_total(log_path, offset) \
-                and _foreign_rootdir(log_path, offset, root):
+                and _foreign_rootdir(log_path, offset, cwd):
             offset = _log_size(log_path)
-            ran = [*base, *_absolute_ids(root, group)]
-            rc, err = _run_session(ran, run, root, log_path, deadline, True)
+            ran = [*sbase, *_absolute_ids(root, group)]
+            rc, err = _run_session(ran, run, cwd, log_path, deadline, True)
         codes.append(rc)
         cmd = shlex.join(ran)
         if err is not None:
@@ -2285,6 +2360,7 @@ def main(
     if not tests:
         return _write_stale(root, run_id, dirty, head_sha, params)
 
+    tests, ambiguous = _resolve_tests(root, tests)
     escaping = [t for t in tests if contained_path(root / t.split("::")[0], [root]) is None]
     if escaping:
         print("retest_targeted: test path escapes the repo: " + ", ".join(escaping), file=sys.stderr)
@@ -2299,6 +2375,8 @@ def main(
     if resolved:
         drop_note += ("; " if drop_note else "") + "re-resolved: " + ", ".join(
             f"{k} -> {' '.join(v)}" for k, v in resolved.items())
+    if ambiguous:
+        drop_note = "; ".join(filter(None, [drop_note, *ambiguous]))
     if drop_note:
         print(f"retest_targeted: {drop_note}", file=sys.stderr)
 

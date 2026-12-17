@@ -79,6 +79,19 @@ def read(record_dirs: Iterable[Path]) -> dict[str, str]:
     return merged
 
 
+def read_chain(root: Path, run_id: str) -> dict[str, str]:
+    """``{chunk: evidence}`` for ``run_id`` and its ``resumed_from`` predecessors; the nearest run wins per
+    chunk, so a refired successor keeps a predecessor's credit. Never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+        from coordinator_core.ops.dispatch_emit.landing_integrity import _resumed_chain
+
+        chain = [run_id, *_resumed_chain(Path(root), run_id)]
+        return read([record_dir(Path(root), rid) for rid in reversed(chain)])
+    except Exception:  # noqa: BLE001 -- no readable lineage: the credits stay the caller's own
+        return {}
+
+
 def _binds_sizing(run_dir: Path, sizing: str) -> bool:
     try:
         data = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))

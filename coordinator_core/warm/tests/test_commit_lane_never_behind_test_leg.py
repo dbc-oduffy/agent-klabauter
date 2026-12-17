@@ -154,6 +154,10 @@ def test_a_commit_behind_test_legs_that_fill_the_dispatch_lane_answers_lane_busy
     assert diagnosis["phase"] == "lane_busy"
     assert {o["op"] for o in diagnosis["occupants"]} == {_TEST_LEG}
     assert len(diagnosis["occupants"]) == heavy
+    for occupant in diagnosis["occupants"]:
+        assert {"op", "key", "pid", "since"} <= set(occupant)
+        assert occupant["op"] == _TEST_LEG and occupant["since"].endswith("Z")
+    assert {o["key"] for o in diagnosis["occupants"]} == {key for _fut, (_op, _t, key, _r) in ctx._pool_tasks.items()}
     assert waited < 2.0, waited
     assert [m for m, _f in seen].count(_COMMIT) == 0, "the commit was submitted behind the test legs"
 
@@ -224,6 +228,27 @@ def test_a_stub_pulls_only_its_own_keys_worker_stack(tmp_path: Path, monkeypatch
     text = other.read_text(encoding="utf-8")
     assert pulled == [], "an unclaimed key pulled a worker stack"
     assert "key-worker-pid: none" in text and "--- key worker ---" not in text
+
+
+def test_two_same_episode_keys_each_carry_their_own_distinct_worker_stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    stall_dir = tmp_path / "stall"
+    claims = tmp_path / "claims"
+    claims.mkdir()
+    (claims / "key-a").write_text("111", encoding="ascii")
+    (claims / "key-b").write_text("222", encoding="ascii")
+    frames = {111: "frame_alpha_in_subprocess_communicate", 222: "frame_beta_in_commit_v2"}
+
+    def _pull(stall, wait=0.0, pids=None):
+        return "".join(f"--- pool workers ---\nworker-pid: {p}\n{frames[p]}\n" for p in pids)
+
+    monkeypatch.setattr(server, "_collect_worker_stacks", _pull)
+    monkeypatch.setattr(server, "_WORKER_STALL_DIR", None)
+    first = server._write_stall_stub(stall_dir, None, key="key-a", leg=None, key_claim=claims / "key-a")
+    second = server._write_stall_stub(stall_dir, None, key="key-b", leg=None, key_claim=claims / "key-b")
+    a, b = first.read_text(encoding="utf-8"), second.read_text(encoding="utf-8")
+    assert "frame_alpha" in a and "frame_beta" not in a
+    assert "frame_beta" in b and "frame_alpha" not in b
+    assert "key-worker-pid: 111" in a and "key-worker-pid: 222" in b
 
 
 def test_land_run_runs_its_post_land_pytest_on_the_long_op_lane_not_a_commit_workers_lane() -> None:

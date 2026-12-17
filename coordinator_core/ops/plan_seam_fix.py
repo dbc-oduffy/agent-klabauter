@@ -197,6 +197,7 @@ def _write_edges(root: Path, rel: str, edges: List[dict]) -> bool:
         _carry_prep_certificate,
         _parse_rows_or_abort,
         _patch_body,
+        _splice_body,
         _uses_crlf,
         _validate_all,
         is_governed_plan,
@@ -229,8 +230,7 @@ def _write_edges(root: Path, rel: str, edges: List[dict]) -> bool:
             touched_ids={i["row"] for i in edges},
             plan_created=fm.get("created") if isinstance(fm, dict) else None,
         )
-        start, end = located.span
-        new = old[:start] + _patch_body(located.body, original, rows) + old[end:]
+        new = _splice_body(old, located.span, _patch_body(located.body, original, rows))
         new = _carry_prep_certificate(old, new)
         return new.replace("\n", "\r\n") if crlf and new != old else new
 

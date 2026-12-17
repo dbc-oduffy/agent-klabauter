@@ -76,12 +76,17 @@ def _marker_stat(root, path, *, allow_retired=False):
     return info if relative.parts else root.lstat()
 
 
-def snapshot_contract(repo, script, *, allow_retired=False, root_digest=None):
+def snapshot_contract(repo, script, *, allow_retired=False, root_digest=None) -> dict:
     """Pin the existing emitter's marker graph before any workflow worker runs.
 
     This is not a new source of scope: paths come from CommitRequest/StageManifest.
     The protected fire record authenticates these bytes, not their workspace names.
     """
+    return _snapshot(repo, script, allow_retired=allow_retired, root_digest=root_digest)[0]
+
+
+def _snapshot(repo, script, *, allow_retired=False, root_digest=None) -> tuple[dict, object]:
+    """`snapshot_contract`'s body: the contract dict plus the parsed CommitRequest (or None)."""
     from coordinator_core.ops.dispatch_emit.commit_request import parse_marker, parse_manifest_marker
     from coordinator_core.ops.dispatch_emit.ask_contract import StageManifest
     root = Path(repo).resolve(strict=True)
@@ -134,13 +139,78 @@ def snapshot_contract(repo, script, *, allow_retired=False, root_digest=None):
             # This is the original run input, bound at staging before any product worker.
             read(sizing)
             issued_sizing = sizing
-    return {'script_path': script_rel,
+    contract = {'script_path': script_rel,
             'files': files, 'issued_sizing': issued_sizing, 'declared_paths': sorted({p.replace('\\', '/')
             for chunk in (request.chunks if request else ()) for p in chunk.paths}),
             'declared_prefixes': sorted({p.replace('\\', '/')
             for chunk in (request.chunks if request else ()) for p in chunk.prefixes}),
             'manifest_declared_paths': sorted(manifest.review_declared_paths) if manifest else [],
             'has_request': request is not None}
+    return contract, request
+
+
+def own_replan_additions(repo, run_id, added_rows) -> dict:
+    """The run's own recorded scope additions: `{'rows': [...], 'paths': [...]}`.
+
+    Rows come from the run's replan replies (`added_rows`); paths from the run record dir's
+    `widen_row.jsonl` and `add_writes.jsonl`. Reads only; a missing file contributes nothing.
+    """
+    from coordinator_core.ops.dispatch_emit import run_add_writes
+    from coordinator_core.session.record_homes import home_dir
+    rows = [r for r in (added_rows or ()) if isinstance(r, str) and r]
+    paths = []
+    if isinstance(run_id, str) and run_id and Path(run_id).name == run_id:
+        run_dir = Path(home_dir(str(repo), 'warp')) / run_id
+        paths = [p.replace('\\', '/') for p in
+                 run_add_writes.read([run_dir]) + run_add_writes.read_widen_row([run_dir])]
+    return {'rows': list(dict.fromkeys(rows)), 'paths': list(dict.fromkeys(paths))}
+
+
+def scope_delta_is_own(current, request, staged, own) -> bool:
+    """True when `current` differs from `staged` only by the run's own recorded replan additions.
+
+    Strict: the script, the has_request flag and the issued sizing must match; only the manifest
+    and request-marker bytes may differ; every declared path or prefix `current` gained must belong
+    to an added row's chunk or to a recorded widen_row/add_writes path; nothing may be lost.
+    """
+    if not own or not (own.get('rows') or own.get('paths')):
+        return False
+    if (current['has_request'] != staged.get('has_request')
+            or current['issued_sizing'] != staged.get('issued_sizing')):
+        return False
+    cur_files = dict(current['files'])
+    old_files = dict(staged.get('files') or {})
+    cur_files.pop(current['script_path'], None)
+    if old_files.pop(staged.get('script_path'), None) is None:
+        return False
+    if set(cur_files) != set(old_files):
+        return False
+    if current['issued_sizing'] and cur_files[current['issued_sizing']] != old_files[current['issued_sizing']]:
+        return False
+    rows = set(own.get('rows') or ())
+    added = [chunk for chunk in (request.chunks if request else ()) if chunk.id in rows]
+    allowed_paths = {p.replace('\\', '/') for chunk in added for p in chunk.paths} | set(own.get('paths') or ())
+    allowed_prefixes = {p.replace('\\', '/') for chunk in added for p in chunk.prefixes}
+    for key, allowed in (('declared_paths', allowed_paths), ('manifest_declared_paths', allowed_paths),
+                         ('declared_prefixes', allowed_prefixes)):
+        old, new = set(staged.get(key) or ()), set(current[key])
+        if not old <= new or not new - old <= allowed:
+            return False
+    return True
+
+
+def verify_own_replan_scope(repo, staged, root, own) -> bool:
+    """Scope check for a halt: True when the root's current scope is the staged scope plus own replan additions only.
+
+    Raises what `snapshot_contract` raises on an unreadable or changed root; returns False otherwise
+    for any difference beyond `own`.
+    """
+    digest = root.get('script_sha256')
+    path = root.get('script_path')
+    if not isinstance(path, str) or not Path(path).is_absolute():
+        return False
+    current, request = _snapshot(repo, Path(path), root_digest=digest)
+    return scope_delta_is_own(current, request, staged, own)
 
 
 def verify_contract(repo, contract, *, allow_retired=False) -> None:
@@ -270,7 +340,7 @@ def durable_landing_contract(repo, staged, root):
     return verify_durable_scope(repo, staged, root)
 
 
-def verify_durable_scope(repo, staged, root):
+def verify_durable_scope(repo, staged, root) -> dict:
     """Verify the emitted root and compare every backing digest and declaration against the staged pin."""
     digest = root.get('script_sha256')
     path = root.get('script_path')
@@ -282,10 +352,16 @@ def verify_durable_scope(repo, staged, root):
     root_files = dict(original['files'])
     root_files.pop(original['script_path'])
     staged_files = dict(staged['files'])
-    if (staged_files.pop(staged['script_path'], None) is None or staged_files != root_files
-            or any(original[key] != staged[key] for key in
-                   ('has_request', 'issued_sizing', 'declared_paths', 'declared_prefixes', 'manifest_declared_paths'))):
-        raise FinalizerRefused('durable root and issued staged workflow differ in landing scope')
+    if staged_files.pop(staged['script_path'], None) is None:
+        differing = 'files:' + staged['script_path']
+    elif staged_files != root_files:
+        differing = 'files:' + next((k for k in sorted(set(root_files) | set(staged_files))
+                                     if root_files.get(k) != staged_files.get(k)), '')
+    else:
+        differing = next((key for key in ('has_request', 'issued_sizing', 'declared_paths', 'declared_prefixes',
+                                          'manifest_declared_paths') if original[key] != staged[key]), None)
+    if differing is not None:
+        raise FinalizerRefused('durable root and issued staged workflow differ in landing scope: ' + differing)
     return original
 
 

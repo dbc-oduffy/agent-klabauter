@@ -401,7 +401,23 @@ def _unlanded_run_ids(
                 ):
                     found.append(run_id)
                 break
-    return found
+    return [run_id for run_id in found if not never_launched_unowned(root, run_id)]
+
+
+def never_launched_unowned(root: Path, run_id: str) -> bool:
+    """True when `run_id` was minted and never launched (`warp_live.run_has_no_runner`) and its stage-record owner session
+    is not live: such a run claims no co-declared path. An unreadable record or liveness answer is False (the run holds)."""
+    try:
+        from coordinator_core import warp_live
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+        from coordinator_core.session import liveness
+
+        if not warp_live.run_has_no_runner(root, run_id):
+            return False
+        owner = (read_run_stage(root, run_id) or {}).get("session_id")
+        return not (isinstance(owner, str) and owner and owner in liveness.live_session_ids(str(root)))
+    except Exception:  # noqa: BLE001 -- unknown is not dead
+        return False
 
 
 def halted_records(
@@ -703,7 +719,7 @@ def sibling_run_claims(
                 for r in run_ids:
                     if r not in superseded:
                         superseded[r] = halted_hold_release.supersession_reason(root, r) is not None
-                holders = [r for r in run_ids if not superseded[r]]
+                holders = [r for r in run_ids if not superseded[r] and not never_launched_unowned(root, r)]
                 if holders:
                     claims.setdefault(path, holders[0])
             if wanted <= claims.keys():  # first claimant wins: nothing later can change a claimed path

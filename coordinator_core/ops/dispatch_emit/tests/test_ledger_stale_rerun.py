@@ -632,3 +632,32 @@ def test_wait_ignores_a_result_a_later_edit_invalidated(tmp_path, monkeypatch):
 def test_run_dir_stays_required_without_wait(tmp_path):
     with pytest.raises(SystemExit):
         ledger_stale_rerun.main(["--root", str(tmp_path), "--run-id", RUN, "--writes", "pkg/mod.py"])
+
+
+RED_AT_BASE = "tests/acl/test_read_surface_completeness.py::test_container_open_primitive_sites_are_all_classified"
+
+
+def test_a_rerun_red_only_at_base_is_green_and_names_the_excused_nodes(tmp_path, monkeypatch):
+    _stale_row(tmp_path)
+    result = {**GREEN, "status_after": "fail", "status": "fail", "failing": [RED_AT_BASE], "pre_existing": [RED_AT_BASE]}
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(result))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
+    assert out["green"] is True and out["failing"] == []
+    assert landing_integrity.test_leg_record(tmp_path, RUN)["excused_red_at_base"] == [RED_AT_BASE]
+    assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN) is None
+
+
+@pytest.mark.parametrize("extra", [
+    {"failing": [RED_AT_BASE, "pkg/test_mod.py::test_a"]},
+    {"run_caused": [RED_AT_BASE]},
+    {"unverified_at_base": [RED_AT_BASE]},
+    {"incomplete_evidence": "revision_mismatch"},
+    {"tests_run": 0},
+])
+def test_a_red_the_run_may_have_caused_is_not_excused(tmp_path, monkeypatch, extra):
+    _stale_row(tmp_path)
+    result = {**GREEN, "status_after": "fail", "status": "fail", "failing": [RED_AT_BASE], "pre_existing": [RED_AT_BASE], **extra}
+    monkeypatch.setattr(test_leg_run, "run", _fake_run(result))
+    out = ledger_stale_rerun.rerun_stale_tests(tmp_path, tmp_path, RUN, ["pkg/mod.py"])
+    assert out["green"] is False
+    assert stale_tests_refusal(tmp_path, ["pkg/mod.py"], {}, RUN).startswith(STALE_TESTS_REASON)

@@ -167,9 +167,10 @@ def test_em_own_act_after_engine_ask_is_never_denied(repo, fired, tmp_path: Path
     assert not _denies(dispatch.evaluate_payload_json(json.dumps(_payload(cmd, repo))))
 
 
-def test_em_write_to_a_live_run_owned_path_is_denied(repo, fired) -> None:
+def test_em_write_to_a_live_run_owned_path_is_advised_not_denied(repo, fired) -> None:
+    assert deny_registry.guard_deny_class("block-em-post-fire-product-write") is None
     result = dispatch.evaluate_payload_json(json.dumps(_payload("echo x > owned.py", repo)))
-    assert _denies(result)
+    assert not _denies(result)
     assert "workflow.revise" in json.dumps(result)
 
 
@@ -185,37 +186,20 @@ def test_neither_leg_routes_the_delete_to_the_other(repo) -> None:
 # --- block_subagent_destructive_action: the clone remedy must not refuse itself -------------------
 
 
-def test_clone_into_repo_scratch_from_the_repo_cwd_passes(repo) -> None:
-    assert _sub_check(f"git clone {repo} scratch/head-clone-73", repo) is None
-
-
-def test_clone_after_one_leading_cd_into_repo_scratch_passes(repo, tmp_path: Path) -> None:
+def test_clone_of_a_local_repo_denies_from_every_cwd(repo, tmp_path: Path) -> None:
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    assert _sub_check(f"cd {repo} && git clone {repo} scratch/head-clone-73", elsewhere) is None
+    for cmd, cwd in (
+        (f"git clone {repo} scratch/head-clone-73", repo),
+        (f"cd {repo} && git clone {repo} scratch/head-clone-73", elsewhere),
+        (f"git clone {repo} {tmp_path / 'elsewhere' / 'c'}", repo),
+    ):
+        assert "local repository" in _reason(_sub_check(cmd, cwd))
 
 
-def test_clone_remedy_route_is_not_refused_by_its_own_guard(repo, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.bash_guards import _write_bump_applicability
-
-    temp_root = tmp_path / "tmproot"
-    scratchpad = temp_root / "claude" / "proj" / "sess-fates" / "scratchpad"
-    scratchpad.mkdir(parents=True)
-    monkeypatch.setattr(_write_bump_applicability, "_all_temp_roots", lambda: [temp_root])
-    nowhere = tmp_path / "norepo"
-    nowhere.mkdir()
-
-    refused = _reason(_sub_check(f"git clone --template=/x {repo} {scratchpad / 'bad'}", nowhere))
+def test_clone_with_a_refused_option_names_the_option(repo, tmp_path: Path) -> None:
+    refused = _reason(_sub_check(f"git clone --template=/x {repo} {tmp_path / 'elsewhere' / 'd'}", repo))
     assert "--template" in refused
-
-    named_route = f"git clone {repo} {scratchpad / 'head-clone-73'}"
-    assert _sub_check(named_route, nowhere) is None
-
-
-def test_clone_into_an_absent_dir_passes_and_into_a_populated_dir_denies(repo, tmp_path: Path) -> None:
-    assert _sub_check(f"git clone {repo} {tmp_path / 'elsewhere' / 'c'}", repo) is None
-    assert _sub_check(f"git clone {repo} {repo}", repo) is None
-    assert "refused" in _reason(_sub_check(f"git clone -u /x {repo} {tmp_path / 'elsewhere' / 'd'}", repo))
 
 
 # --- bump_foreign_repo_write: a ff-only mirror catch-up passes, a non-ff write still routes -------

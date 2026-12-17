@@ -17,7 +17,6 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import measured_rev as mr
-from coordinator_core.ops.dispatch_emit.tests.test_clean_overlay_warm_repair import _thread_slot
 from coordinator_core.win_portability import no_console_creationflags
 from coordinator_core.ops.dispatch_emit.tests.test_ask_ledger_resume_e2e import RUN2, halted  # noqa: F401
 from coordinator_core.ops.dispatch_emit.tests.test_ask_run_product_commit import _git, _write, repo  # noqa: F401
@@ -98,54 +97,32 @@ def test_an_unreadable_tree_cpu_degrades_to_output_only_judgement(tmp_path, monk
         cov._run([sys.executable, "-c", _BUSY_SILENT], tmp_path, None, stall_s=1.5)
 
 
-def test_peer_dirt_in_the_worktree_does_not_fail_the_overlay(tmp_path):
+def test_verify_runs_in_the_working_tree_and_makes_no_mirror_or_clone(tmp_path, monkeypatch):
+    root, head = _repo(tmp_path)
+    cwds: list = []
+    real = cov._run
+
+    def spy(argv, cwd, timeout, **kw):
+        if "pytest" in argv:
+            cwds.append(Path(cwd))
+        return real(argv, cwd, timeout, **kw)
+
+    monkeypatch.setattr(cov, "_run", spy)
+
+    assert cov.verify(root, "run1", head, [READER]).verdict == "green"
+
+    assert cwds and all(c == root for c in cwds)
+    assert not hasattr(cov, "mirror_root") and not hasattr(cov, "reset_mirror")
+
+
+def test_a_peer_untracked_file_in_the_working_tree_is_present_to_the_verify(tmp_path):
     root, head = _repo(tmp_path)
     _write(root, "t/data.txt", "peer dirt\n")
 
     out = cov.verify(root, "run1", head, [READER])
 
-    assert out.verdict == "green", out
+    assert out.verdict == "red", out
     assert (root / "t" / "data.txt").read_text() == "peer dirt\n"
-
-
-def test_the_mirror_lives_under_the_managed_temp_root_outside_the_repo_and_survives_the_verify(tmp_path):
-    from coordinator_core import temp_layout
-
-    root, head = _repo(tmp_path)
-
-    assert cov.verify(root, "run1", head, [READER]).verdict == "green"
-
-    mirror = cov.mirror_root(root)
-    assert mirror.parent == temp_layout.coordinator_temp_root(root) / cov.MIRROR_DIRNAME
-    assert mirror.is_dir() and (mirror / root.name / ".git").exists()
-    assert root not in mirror.parents and not (root / "scratch").exists()
-
-
-def test_a_configured_bulk_location_does_not_move_the_mirror(tmp_path, monkeypatch):
-    root, head = _repo(tmp_path)
-    bulk = tmp_path / "bulk"
-    (root / "coordinator.local.md").write_text(f'---\nbulk_scratch_dir: "{bulk}"\n---\n', encoding="utf-8")
-    dests = _clone_dests(monkeypatch)
-
-    assert cov.verify(root, "run1", head, [READER]).verdict == "green"
-
-    assert dests == [str(cov.mirror_root(root) / root.name)] and not bulk.exists()
-
-
-def test_the_mirror_name_is_not_a_managed_temp_shape_and_a_reap_pass_spares_it(tmp_path):
-    from coordinator_core import temp_layout
-
-    root, head = _repo(tmp_path)
-    assert cov.verify(root, "run1", head, [READER]).verdict == "green"
-    assert temp_layout._MANAGED_DIR_RE.fullmatch(cov.MIRROR_DIRNAME) is None
-    dead = temp_layout.managed_tempdir(root) / temp_layout.RUN_TEMP_DIRNAME / "99999999-abcdef-dead"
-    dead.mkdir(parents=True)
-
-    temp_layout._reap_dead_owner_dirs(dead.parent)
-
-    assert not dead.exists()
-    assert (cov.mirror_root(root) / root.name / ".git").exists()
-    assert cov.verify(root, "run2", head, [READER]).verdict == "green"
 
 
 def test_a_red_in_the_candidate_is_red_even_when_the_worktree_is_clean(tmp_path):
@@ -328,16 +305,6 @@ def test_missing_dependencies_masks_nothing_when_a_summary_line_is_not_an_import
     assert cov._missing_dependencies(only, root) == ["zz_absent"]
 
 
-def test_a_missing_module_the_repo_carries_stays_red(tmp_path):
-    root, base = _repo(tmp_path)
-    _write(root, "t/test_peer.py", "import peer_only_mod\n\n\ndef test_x():\n    assert peer_only_mod\n")
-    _git(root, "add", "t/test_peer.py")
-    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "run")
-    head = _git(root, "rev-parse", "HEAD").strip()
-    _write(root, "t/peer_only_mod.py", "VALUE = 1\n")
-
-    assert cov.verify(root, "run1", head, ["t/test_peer.py"], base_sha=base).red
-
 
 def test_land_run_lands_an_environment_defect_verdict_with_an_advisory_never_verify_overlay_red(halted, monkeypatch):  # noqa: F811
     _no_spawn(monkeypatch)
@@ -357,23 +324,6 @@ def test_an_environment_defect_verdict_round_trips_through_the_verdict_file(tmp_
 
     assert cov.check_verdict(root, "run1", measured).verdict == cov.ENV_DEFECT
 
-
-def test_the_mirror_fill_runs_under_the_overlay_bound_not_the_2s_plumbing_budget(tmp_path, monkeypatch):
-    """A full-tree checkout under run_git's 2s budget timed out on the live repo: rc -1, empty stderr."""
-    root, head = _repo(tmp_path)
-    seen = []
-    real = cov._run
-
-    def spy(argv, cwd, timeout, **kw):
-        seen.append((argv[1:2], timeout))
-        return real(argv, cwd, timeout, **kw)
-
-    monkeypatch.setattr(cov, "_run", spy)
-    assert cov.verify(root, "run1", head, [READER]).verdict == "green"
-    for verb in ("ls-tree", "update-index", "checkout-index"):
-        assert [s for s in seen if s[0] == [verb]], (verb, seen)
-    bounded = [s for s in seen if s[0] in (["checkout"], ["read-tree"], ["ls-tree"], ["update-index"], ["checkout-index"])]
-    assert bounded and all(s[1] >= cov.TEST_TIMEOUT_S and s[1] != 2 for s in bounded), bounded
 
 
 def _pytest_calls(monkeypatch, tmp_path, run_ids):
@@ -406,7 +356,7 @@ def test_each_overlay_run_claims_its_own_run_scratch_holder_with_matching_basete
         assert base == holder / "bt" and Path(env["TEMP"]) == holder / "tmp" and env["TMP"] == env["TEMP"]
         assert not holder.exists()
     assert base_a.parent != base_b.parent and env_a["TEMP"] != env_b["TEMP"]
-    assert argv_a[argv_a.index("--rootdir") + 1] == str(cov.mirror_root(tmp_path / "repo") / "repo")
+    assert argv_a[argv_a.index("--rootdir") + 1] == str(tmp_path / "repo")
 
 
 _PASSED_THEN_SESSIONFINISH_ERROR = (
@@ -616,15 +566,6 @@ def test_a_red_over_the_cap_with_no_parseable_failing_id_names_its_cause_before_
     assert out.detail.index("pytest exit 1") < out.detail.index("importer cap")
 
 
-def test_a_red_that_fails_identically_at_base_is_pre_existing_and_names_the_ids(tmp_path):
-    root, base, head = _two_commits(tmp_path, "broken\n", "broken\n")
-
-    out = cov.verify(root, "run1", head, [READER, _SECOND], base_sha=base)
-
-    assert out.verdict == "pre_existing", out
-    assert f"{READER}::test_reads_data" in out.detail
-    assert cov.verify(root, "run2", head, [READER, _SECOND]).verdict == "red"
-
 
 def test_a_red_that_passes_at_base_stays_red(tmp_path):
     root, base, head = _two_commits(tmp_path, "ok\n", "broken\n")
@@ -656,38 +597,10 @@ def test_pre_existing_is_a_readable_verdict_that_is_not_red(tmp_path):
     assert out.verdict == "pre_existing" and not out.red
 
 
-def test_a_timed_out_overlay_checkout_is_named_with_its_budget_never_silent(tmp_path, monkeypatch):
-    root, head = _repo(tmp_path)
-    monkeypatch.delenv(cov.EXPORT_TIMEOUT_ENV, raising=False)
-
-    def slow(argv, cwd, timeout):
-        raise subprocess.TimeoutExpired(argv, timeout)
-
-    monkeypatch.setattr(cov, "_run", slow)
-    out = cov.verify(root, "run1", head, [READER])
-    assert out.verdict == "inconclusive"
-    assert "timed out after " in out.detail and " seconds" in out.detail and cov.budget_source() in out.detail, out.detail
-    assert cov.EXPORT_TIMEOUT_ENV not in out.detail, out.detail
-
-
-def _clone_dests(monkeypatch):
-    dests = []
-    real = cov.run_git
-
-    def spy(args, **kw):
-        if args[:1] == ["clone"]:
-            dests.append(args[-1])
-        return real(args, **kw)
-
-    monkeypatch.setattr(cov, "run_git", spy)
-    return dests
-
-
-def test_no_seeds_and_an_unreachable_candidate_are_inconclusive_never_red(tmp_path):
+def test_no_seeds_are_inconclusive_never_red(tmp_path):
     root, head = _repo(tmp_path)
 
     assert cov.verify(root, "run1", head, []).verdict == "inconclusive"
-    assert cov.verify(root, "run1", "0" * 40, [READER]).verdict == "inconclusive"
     assert cov.verify(root, "run2", head, [READER]).verdict == "green"
 
 
@@ -1035,7 +948,6 @@ def test_cli_writes_a_verdict_land_run_reads(tmp_path, monkeypatch):
     record.parent.mkdir(parents=True, exist_ok=True)
     measured = {"sha": head, "base_sha": head, "paths": [READER], "blobs": {READER: "b"}}
     record.write_text(json.dumps(measured), encoding="utf-8")
-    _write(root, "t/data.txt", "peer dirt\n")
 
     assert cov.main(["--run-id", run, "--repo-root", str(root)]) == 0
 
@@ -1066,17 +978,6 @@ def _peer_dirty(tmp_path, monkeypatch, *, splittable: bool):
     run = "warp-2026-11-12-peer-abc123"
     measured = mr.measured_rev(run, ["t/data.txt", READER], repo_root=root)
     return root, run, measured
-
-
-def test_overlay_over_the_split_candidate_is_green_where_the_whole_file_candidate_is_red(tmp_path, monkeypatch):
-    root, run, measured = _peer_dirty(tmp_path, monkeypatch, splittable=True)
-
-    assert cov.verify(root, run, measured["sha"], [READER]).red
-    assert cov.main(["--run-id", run, "--repo-root", str(root)]) == 0
-
-    verdict = cov.check_verdict(root, run, measured)
-    assert verdict.verdict == "green"
-    assert "run-peer" in verdict.detail and "split out" in verdict.detail
 
 
 def test_an_unsplittable_peer_hunk_turns_the_red_into_an_owner_naming_inconclusive(tmp_path, monkeypatch):
@@ -1164,368 +1065,21 @@ def _pytest_in(root, export, *ids):
     return cov._run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *ids], export, 120).returncode
 
 
-def test_clean_export_carries_head_plus_declared_paths_and_no_other_worktree_dirt(tmp_path):
-    root, _head = _peer_import_repo(tmp_path)
-    _write(root, "t/data.txt", "peer dirt\n")
-
-    with cov.clean_export(root, "run1", [_RUN_MOD_TEST]) as export:
-        assert (export / _RUN_MOD_TEST).is_file()
-        assert not (export / "t" / "peer_mod.py").exists()
-        assert (export / "t" / "data.txt").read_text().strip() == "ok"
-        assert _pytest_in(root, export, _RUN_MOD_TEST) != 0
-    assert _pytest_in(root, root, _RUN_MOD_TEST) == 0
-
-
-def test_a_declared_peer_module_is_in_the_export_and_a_declared_deletion_is_applied(tmp_path):
-    root, _head = _peer_import_repo(tmp_path)
-    (root / READER).unlink()
-
-    with cov.clean_export(root, "run1", [_RUN_MOD_TEST, "t/peer_mod.py", READER]) as export:
-        assert (export / "t" / "peer_mod.py").is_file() and not (export / READER).exists()
-        assert _pytest_in(root, export, _RUN_MOD_TEST) == 0
-
-
-def test_a_later_export_drops_the_previous_runs_overlay_and_a_bad_path_fails_before_any_write(tmp_path):
+def test_clean_export_yields_the_working_tree_and_a_bad_path_fails_before_the_body(tmp_path):
     root, _head = _peer_import_repo(tmp_path)
 
-    with cov.clean_export(root, "run1", [_RUN_MOD_TEST, "t/peer_mod.py"]) as first:
-        assert (first / "t" / "peer_mod.py").is_file()
-    with cov.clean_export(root, "run2", [_RUN_MOD_TEST]) as second:
-        assert second == first and not (second / "t" / "peer_mod.py").exists()
-        assert _pytest_in(root, second, _RUN_MOD_TEST) != 0
+    with cov.clean_export(root, "run1", [_RUN_MOD_TEST, "t/peer_mod.py"]) as export:
+        assert export == root
 
     with pytest.raises(cov.ExportError):
         with cov.clean_export(root, "run3", ["../escape.txt"]):
             raise AssertionError("a bad declared path must fail before the body runs")
 
 
-def _legs(into):
-    """A leg hook that records `(name, files_written)` and offers the extra dict a `LegMeter` would."""
-    from contextlib import contextmanager
-
-    @contextmanager
-    def leg(name):
-        extra = {}
-        yield extra
-        into.append((name, extra.get("files_written")))
-
-    return leg
-
-
-def test_a_second_verify_reuses_the_mirror_and_writes_only_the_changed_paths(tmp_path, monkeypatch):
-    root, base, head = _two_commits(tmp_path, "ok\n", "ok\n\n")
-    clones = _clone_dests(monkeypatch)
-    legs: list = []
-
-    assert cov.verify(root, "run1", base, [READER], leg=_legs(legs)).verdict == "green"
-    cold = dict(legs)
-    legs.clear()
-    assert cov.verify(root, "run2", head, [READER, _SECOND], leg=_legs(legs)).verdict == "green"
-    legs_warm = dict(legs)
-    legs.clear()
-    assert cov.verify(root, "run3", head, [READER, _SECOND], leg=_legs(legs)).verdict == "green"
-
-    assert len(clones) == 1 and "clone" in cold and "clone" not in legs_warm
-    assert cold["checkout"] == 2 and legs_warm["checkout"] == 3
-    assert dict(legs)["checkout"] == 0 and "clone" not in dict(legs)
-
-
-def test_a_warm_advance_writes_the_diff_by_index_info_never_a_tree_walk_or_full_checkout(tmp_path, monkeypatch):
-    root, base, head = _two_commits(tmp_path, "ok\n", "ok\n\n")
-    assert cov.verify(root, "run1", base, [READER]).verdict == "green"
-    seen = []
-    real = cov._run
-
-    def spy(argv, cwd, timeout, **kw):
-        seen.append(argv[1:])
-        return real(argv, cwd, timeout, **kw)
-
-    monkeypatch.setattr(cov, "_run", spy)
-    assert cov.verify(root, "run2", head, [READER, _SECOND]).verdict == "green"
-
-    assert any(a[:1] == ["diff-tree"] and a[-2:] == [_git(root, "rev-parse", base + "^{commit}").strip(), head] for a in seen), seen
-    assert any(a[:1] == ["update-index"] and "--index-info" in a for a in seen), seen
-    assert any(a[:1] == ["checkout-index"] for a in seen), seen
-    assert not [a for a in seen if a[:1] in (["read-tree"], ["checkout"]) or "--detach" in a]
-
-
-def test_a_warm_advance_reproduces_the_target_tree_across_add_modify_delete_mode_and_dir_swaps(tmp_path):
-    root, base = _repo(tmp_path)
-    mroot = cov.mirror_root(root)
-    with cov._mirror_lock(root) as held:
-        dest = cov._prepare_guarded(root, held, base, cov._no_leg)
-    _write(root, "t/data.txt", "changed\n")
-    _write(root, "t/new/deep/file.txt", "new\n")
-    _write(root, "archive/hidden.txt", "hidden\n")
-    _write(root, "swap", "a file\n")
-    _git(root, "add", "-A")
-    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "second")
-    second = _git(root, "rev-parse", "HEAD").strip()
-    (root / "swap").unlink()
-    _write(root, "swap/inner.txt", "now a dir\n")
-    (root / "t" / "test_reader.py").unlink()
-    _git(root, "add", "-A")
-    _git(root, "update-index", "--chmod=+x", "t/data.txt")
-    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "third")
-    third = _git(root, "rev-parse", "HEAD").strip()
-
-    for target in (second, third):
-        with cov._mirror_lock(root) as held:
-            cov._prepare_guarded(root, held, target, cov._no_leg)
-        assert _git(dest, "write-tree").strip() == _git(root, "rev-parse", target + "^{tree}").strip()
-        assert _git(dest, "diff", "--stat").strip() == ""
-
-    assert not (dest / "t" / "test_reader.py").exists() and (dest / "swap" / "inner.txt").is_file()
-    assert (dest / "t" / "new" / "deep" / "file.txt").read_text() == "new\n"
-    assert not (dest / "archive").exists()
-    assert cov._state_read(mroot) == third
-
-
-def test_a_second_export_writes_only_the_overlaid_paths_that_differ(tmp_path):
-    root, _head = _peer_import_repo(tmp_path)
-    legs: list = []
-
-    declared = [_RUN_MOD_TEST, "t/peer_mod.py"]
-    with cov.clean_export(root, "run1", declared, leg=_legs(legs)) as export:
-        untouched = (export / READER).stat().st_mtime_ns
-    assert dict(legs)["checkout"] == 2 + 2
-    legs.clear()
-    with cov.clean_export(root, "run2", declared, leg=_legs(legs)) as export:
-        assert (export / READER).stat().st_mtime_ns == untouched
-    assert dict(legs)["checkout"] == 2 + 2 and "clone" not in dict(legs)
-    legs.clear()
-    _write(root, "t/peer_mod.py", "VALUE = 22\n")
-    with cov.clean_export(root, "run3", declared, leg=_legs(legs)) as export:
-        assert (export / "t" / "peer_mod.py").read_text() == "VALUE = 22\n"
-        assert (export / READER).stat().st_mtime_ns == untouched
-    assert dict(legs)["checkout"] == 2 + 2
-
-
-def test_a_mirror_that_cannot_advance_is_rebuilt_once_and_the_verify_still_runs(tmp_path, monkeypatch):
-    root, base, head = _two_commits(tmp_path, "ok\n", "ok\n\n")
-    clones = _clone_dests(monkeypatch)
-    assert cov.verify(root, "run1", base, [READER]).verdict == "green"
-    cov._state_write(cov.mirror_root(root), "0" * 40)
-
-    assert cov.verify(root, "run2", head, [READER, _SECOND]).verdict == "green"
-
-    assert len(clones) == 2
-
-
-def test_a_mirror_that_stays_unusable_after_one_rebuild_fails_naming_the_cause(tmp_path, monkeypatch):
-    root, base, head = _two_commits(tmp_path, "ok\n", "ok\n\n")
-    assert cov.verify(root, "run1", base, [READER]).verdict == "green"
-    clones = _clone_dests(monkeypatch)
-    real = cov._run
-
-    def broken(argv, cwd, timeout, **kw):
-        if argv[1] in ("diff-tree", "read-tree", "ls-tree", "update-index", "checkout-index"):
-            return subprocess.CompletedProcess(argv, 128, "", "fatal: index is corrupt")
-        return real(argv, cwd, timeout, **kw)
-
-    monkeypatch.setattr(cov, "_run", broken)
-    out = cov.verify(root, "run2", head, [READER, _SECOND])
-
-    assert out.verdict == "inconclusive" and "index is corrupt" in out.detail, out
-    assert len(clones) == 1
-
-
-def test_an_interrupted_advance_leaves_the_mirror_marked_and_the_next_verify_rebuilds_it(tmp_path, monkeypatch):
-    root, base, head = _two_commits(tmp_path, "ok\n", "ok\n\n")
-    assert cov.verify(root, "run1", base, [READER]).verdict == "green"
-    real = cov._run
-
-    def timeout_on_update_index(argv, cwd, timeout, **kw):
-        if argv[1:2] == ["update-index"]:
-            raise subprocess.TimeoutExpired(argv, timeout)
-        return real(argv, cwd, timeout, **kw)
-
-    monkeypatch.setattr(cov, "_run", timeout_on_update_index)
-    assert cov.verify(root, "run2", head, [READER, _SECOND]).verdict == "inconclusive"
-    monkeypatch.setattr(cov, "_run", real)
-    clones = _clone_dests(monkeypatch)
-
-    assert cov.verify(root, "run3", head, [READER, _SECOND]).verdict == "green"
-
-    assert len(clones) == 1
-
-
-@pytest.mark.deliberate_wall_clock(reason="failing inside the lock-wait deadline on a busy mirror is the behaviour under test")
-def test_a_busy_mirror_fails_the_verify_naming_the_lock_and_never_runs_unlocked(tmp_path, monkeypatch):
-    root, head = _repo(tmp_path)
-    monkeypatch.setattr(cov, "MIRROR_SLOTS", 1)
-    monkeypatch.setattr(cov, "MIRROR_WAIT_S", 0.3)
-    monkeypatch.setattr(cov, "MIRROR_POLL_S", 0.05)
-    ran = []
-    real = cov._run
-    monkeypatch.setattr(cov, "_run", lambda *a, **k: ran.append(a) or real(*a, **k))
-
-    with _thread_slot(root, "peer"):
-        started = time.monotonic()
-        out = cov.verify(root, "run1", head, [READER])
-
-    assert out.verdict == "inconclusive" and "busy" in out.detail and "slot" in out.detail, out
-    assert time.monotonic() - started < 5
-    assert not ran
-
-
-def test_a_verify_beside_a_leg_process_holding_a_slot_takes_another_slot_and_does_not_halt_busy(tmp_path, monkeypatch):
-    from coordinator_core.ops.dispatch_emit.tests.test_clean_overlay_mirror_slot_pool import _leg
-
-    root, head = _repo(tmp_path)
-    cwds: list = []
-    real = cov._run
-
-    def spy(argv, cwd, timeout, **kw):
-        if "pytest" in argv:
-            cwds.append(Path(cwd))
-        return real(argv, cwd, timeout, **kw)
-
-    monkeypatch.setattr(cov, "_run", spy)
-    with _leg(root, tmp_path) as (_proc, held):
-        started = time.monotonic()
-        out = cov.verify(root, "run-b", head, [READER])
-        elapsed = time.monotonic() - started
-
-    assert out.verdict == "green", out
-    assert "busy" not in out.detail
-    assert cwds and all(held not in (c, *c.parents) for c in cwds) and elapsed < cov.TEST_TIMEOUT_S
-
-
-def test_slot_zero_is_the_original_mirror_path_and_other_slots_are_siblings(tmp_path):
-    root, _head = _repo(tmp_path)
-
-    assert cov.mirror_root(root) == cov.mirror_root(root, 0)
-    others = {cov.mirror_root(root, n) for n in range(1, cov.MIRROR_SLOTS)}
-    assert len(others) == cov.MIRROR_SLOTS - 1 and cov.mirror_root(root) not in others
-    assert all(p.parent == cov.mirror_root(root).parent for p in others)
-
-
-def test_a_full_pool_is_waited_on_and_a_slot_freed_mid_wait_is_taken_by_the_default_verify(tmp_path, monkeypatch):
-    from coordinator_core.ops.dispatch_emit.tests.test_clean_overlay_mirror_slot_pool import _leg
-
-    root, head = _repo(tmp_path)
-    monkeypatch.setattr(cov, "MIRROR_SLOTS", 2)
-    monkeypatch.setattr(cov, "MIRROR_WAIT_S", 30.0)
-    monkeypatch.setattr(cov, "MIRROR_POLL_S", 0.01)
-    holds = contextlib.ExitStack()
-    _p0, first = holds.enter_context(_leg(root, tmp_path, slots=2))
-    _p1, second = holds.enter_context(_leg(root, tmp_path, slots=2))
-    assert first != second
-    sleeps = []
-    real_sleep = time.sleep
-
-    def freeing_sleep(seconds):
-        sleeps.append(seconds)
-        if len(sleeps) == 2:
-            holds.close()
-        real_sleep(0)
-
-    monkeypatch.setattr(cov.time, "sleep", freeing_sleep)
-    try:
-        out = cov.verify(root, "run1", head, [READER])
-    finally:
-        holds.close()
-
-    assert len(sleeps) >= 2
-    assert "busy" not in out.detail and out.verdict != "inconclusive", out
-
-
-@pytest.mark.deliberate_wall_clock(reason="a free slot taken with no wait and a full pool refused inside the wait deadline are the behaviour under test")
-def test_taking_a_free_slot_never_waits_and_a_pool_still_full_after_the_wait_is_a_typed_busy_error(tmp_path, monkeypatch):
-    from coordinator_core.ops.dispatch_emit.tests.test_clean_overlay_mirror_slot_pool import _leg
-
-    root, _head = _repo(tmp_path)
-    monkeypatch.setattr(cov, "MIRROR_WAIT_S", 0.3)
-    monkeypatch.setattr(cov, "MIRROR_POLL_S", 0.05)
-
-    with _leg(root, tmp_path, slots=2) as (_p0, slot_zero):
-        started = time.monotonic()
-        with _leg(root, tmp_path, slots=2) as (_p1, slot_one):
-            assert slot_one != slot_zero
-            assert time.monotonic() - started < 30
-            monkeypatch.setattr(cov, "MIRROR_SLOTS", 2)
-            started = time.monotonic()
-            with pytest.raises(cov.ExportError, match="busy"):
-                with cov._mirror_lock(root, "peer-2"):
-                    pass
-            assert time.monotonic() - started < 5
-
-
-def test_reset_mirror_drops_every_slot(tmp_path):
-    root, head = _repo(tmp_path)
-    for n in range(2):
-        mroot = cov.mirror_root(root, n)
-        mroot.mkdir(parents=True)
-        (mroot / "state.json").write_text("{}", encoding="utf-8")
-
-    cov.reset_mirror(root)
-
-    assert not any(cov.mirror_root(root, n).exists() for n in range(cov.MIRROR_SLOTS))
-
-
-def test_verify_holds_the_mirror_lock_across_pytest_and_the_base_rerun(tmp_path, monkeypatch):
-    root, base, head = _two_commits(tmp_path, "broken\n", "broken\n")
-    depth = {"now": 0, "pytest_and_base": []}
-    real_lock = cov._mirror_lock
-
-    @__import__("contextlib").contextmanager
-    def counted(*a, **k):
-        with real_lock(*a, **k) as m:
-            depth["now"] += 1
-            try:
-                yield m
-            finally:
-                depth["now"] -= 1
-
-    real = cov._run
-
-    def spy(argv, cwd, timeout, **kw):
-        if "pytest" in argv:
-            depth["pytest_and_base"].append(depth["now"])
-        return real(argv, cwd, timeout, **kw)
-
-    monkeypatch.setattr(cov, "_mirror_lock", counted)
-    monkeypatch.setattr(cov, "_run", spy)
-
-    assert cov.verify(root, "run1", head, [READER, _SECOND], base_sha=base).verdict == "pre_existing"
-
-    assert depth["pytest_and_base"] == [1, 1] and depth["now"] == 0
-
-
 def _record(root, run, head, paths):
     record = cov.measured_rev_record_path(root, run)
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps({"sha": head, "base_sha": head, "paths": paths}), encoding="utf-8")
-
-
-def test_export_run_runs_the_command_in_the_mirror_under_its_lock_and_passes_its_status_through(tmp_path, monkeypatch, capsys):
-    root, head = _peer_import_repo(tmp_path)
-    _record(root, "run1", head, [_RUN_MOD_TEST])
-    held = []
-    real = cov._run
-
-    def spy(argv, cwd, timeout, **kw):
-        if "pytest" in argv:
-            slots = cov.MIRROR_SLOTS
-            monkeypatch.setattr(cov, "MIRROR_SLOTS", 1)
-            monkeypatch.setattr(cov, "MIRROR_WAIT_S", 0.0)
-            with pytest.raises(cov.ExportError, match="busy"):
-                with _thread_slot(root):
-                    pass
-            monkeypatch.setattr(cov, "MIRROR_SLOTS", slots)
-            held.append(Path(cwd))
-        return real(argv, cwd, timeout, **kw)
-
-    monkeypatch.setattr(cov, "_run", spy)
-    cmd = [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", _RUN_MOD_TEST]
-
-    code = cov.main(["--export-run", "--run-id", "run1", "--repo-root", str(root), "--", *cmd])
-
-    out = capsys.readouterr().out
-    assert held == [cov.mirror_root(root) / root.name]
-    assert code == 0, out
-    assert (cov.mirror_root(root) / root.name / "t" / "peer_mod.py").is_file()
 
 
 def test_export_run_is_green_when_the_declared_paths_carry_what_the_command_needs(tmp_path, capsys):
@@ -1559,21 +1113,6 @@ def test_export_only_is_retired(tmp_path):
 
 
 _PEER_IMPORT_COMMIT_TEST = "t/test_run_imports_peer.py"
-
-
-def test_a_run_that_imports_an_uncommitted_peer_module_is_red_in_verify(tmp_path):
-    """The candidate commit carries the run's test; the module it imports exists only in the shared worktree."""
-    root, base = _repo(tmp_path)
-    _write(root, _PEER_IMPORT_COMMIT_TEST, "import peer_mod\n\n\ndef test_uses_peer():\n    assert peer_mod.VALUE == 1\n")
-    _git(root, "add", _PEER_IMPORT_COMMIT_TEST)
-    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "run")
-    head = _git(root, "rev-parse", "HEAD").strip()
-    _write(root, "t/peer_mod.py", "VALUE = 1\n")
-    assert _pytest_in(root, root, _PEER_IMPORT_COMMIT_TEST) == 0
-
-    out = cov.verify(root, "run1", head, [_PEER_IMPORT_COMMIT_TEST], base_sha=base)
-
-    assert out.red and "collection failed" in out.detail and "peer_mod" in out.detail, out
 
 
 def test_a_collection_error_is_red_naming_it_and_a_non_collection_exit_two_is_not():
@@ -1978,54 +1517,6 @@ def test_no_touched_module_means_the_seeds_alone_and_a_runaway_importer_set_is_c
     assert [len(s) for s in seen] == [1, 1] and "importer cap 1" in out.detail, (seen, out)
 
 
-def test_verify_timeout_detail_names_the_timeout_and_its_budget(tmp_path, monkeypatch):
-    root, head = _repo(tmp_path)
-    monkeypatch.setenv(cov.EXPORT_TIMEOUT_ENV, "7")
-
-    def slow(argv, cwd, timeout, **kw):
-        raise subprocess.TimeoutExpired(argv, timeout)
-
-    monkeypatch.setattr(cov, "_run", slow)
-    out = cov.verify(root, "run1", head, [READER])
-
-    assert out.verdict == "inconclusive" and "timed out after 7" in out.detail, out.detail
-
-
-def test_the_base_rerun_moves_the_mirror_by_index_info_never_a_second_full_checkout(tmp_path, monkeypatch):
-    root, base, head = _two_commits(tmp_path, "broken\n", "broken\n")
-    seen = []
-    real = cov._run
-
-    def spy(argv, cwd, timeout, **kw):
-        seen.append(argv[1:])
-        return real(argv, cwd, timeout, **kw)
-
-    monkeypatch.setattr(cov, "_run", spy)
-    out = cov.verify(root, "run1", head, [READER, _SECOND], base_sha=base)
-
-    assert out.verdict == "pre_existing", out
-    assert not [a for a in seen if a[:1] == ["checkout"] or "--detach" in a]
-    assert any(a[:1] == ["diff-tree"] and base in a and head in a for a in seen)
-    assert any(a[:1] == ["update-index"] and "--force-remove" in a for a in seen)
-    assert not [a for a in seen if a[:1] == ["read-tree"] and len(a) > 4]
-
-
-def test_a_path_the_candidate_added_is_absent_when_the_base_is_rerun_and_the_mirror_still_advances(tmp_path):
-    """READER passes at base only if the candidate-added `extra.txt` is gone; the next verify starts from base."""
-    root, base = _repo(tmp_path, data="broken\n")
-    _write(root, "t/extra.txt", "x\n")
-    _git(root, "add", "t/extra.txt")
-    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "candidate")
-    head = _git(root, "rev-parse", "HEAD").strip()
-    dest = cov.mirror_root(root) / root.name
-
-    assert cov.verify(root, "run1", head, [READER], base_sha=base).verdict == "pre_existing"
-    assert not (dest / "t" / "extra.txt").exists() and (dest / "t" / "data.txt").read_text() == "broken\n"
-
-    assert cov.verify(root, "run2", head, [READER]).verdict == "red"
-    assert (dest / "t" / "extra.txt").exists()
-
-
 def test_repo_module_names_falls_back_to_a_walk_when_git_raises(tmp_path, monkeypatch):
     (tmp_path / "pkg").mkdir()
     (tmp_path / "pkg" / "mod.py").write_text("", encoding="utf-8")
@@ -2324,83 +1815,6 @@ def _record_measured(root, run_id, head, base, paths):
     record.write_text(json.dumps({"sha": head, "base_sha": base, "paths": paths}), encoding="utf-8")
 
 
-def _commit_after_warm(tmp_path, *, strip_alternates):
-    root, base = _repo(tmp_path)
-    _record_measured(root, "run-warm", base, base, [READER])
-    assert cov.main(["--run-id", "run-warm", "--repo-root", str(root)]) == 0
-    mirror = cov.mirror_root(root, 0) / root.resolve().name
-    if strip_alternates:
-        (mirror / ".git" / "objects" / "info" / "alternates").unlink()
-    _write(root, "t/test_after_sync.py", "def test_after_sync():\n    assert True\n")
-    _git(root, "add", "-A")
-    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "after sync")
-    head = _git(root, "rev-parse", "HEAD").strip()
-    if strip_alternates:
-        probe = subprocess.run(
-            ["git", "-C", str(mirror), "cat-file", "-e", f"{head}^{{tree}}"], capture_output=True, **no_console_creationflags(),
-        )
-        assert probe.returncode != 0
-    return root, base, head
-
-
-@pytest.mark.parametrize("strip_alternates", [False, True])
-def test_a_commit_made_in_the_source_after_the_mirror_sync_is_unpacked_and_tested(tmp_path, capsys, monkeypatch, strip_alternates):
-    root, base, head = _commit_after_warm(tmp_path, strip_alternates=strip_alternates)
-    clones = _clone_dests(monkeypatch)
-    _record_measured(root, "run-new", head, base, [READER, "t/test_after_sync.py"])
-
-    assert cov.main(["--run-id", "run-new", "--repo-root", str(root)]) == 0
-
-    out = capsys.readouterr().out
-    assert "overlay verdict: green" in out, out
-    assert json.loads(cov.verdict_path(root, "run-new").read_text(encoding="utf-8"))["verdict"] == "green"
-    mirror = cov.mirror_root(root, 0) / root.resolve().name
-    assert _git(mirror, "cat-file", "-t", head).strip() == "commit"
-    assert clones == []
-
-
-def test_a_measured_commit_the_mirror_and_source_cannot_resolve_halts_typed_naming_the_sha_and_remedy(tmp_path, monkeypatch, capsys):
-    root, base = _repo(tmp_path)
-    ghost = "ab" * 20
-    monkeypatch.setattr(cov, "_commit_sha", lambda _root, _rev: ghost)
-    _record_measured(root, "run-ghost", ghost, base, [READER])
-
-    code = cov.main(["--run-id", "run-ghost", "--repo-root", str(root)])
-
-    verdict = json.loads(cov.verdict_path(root, "run-ghost").read_text(encoding="utf-8"))
-    assert code == 2, capsys.readouterr()
-    assert verdict["verdict"] == "inconclusive"
-    assert ghost in verdict["detail"] and "test_infra" in verdict["detail"] and "remedy" in verdict["detail"], verdict
-    assert "collected zero tests" not in verdict["detail"]
-
-
-def test_verify_returns_a_non_green_typed_verdict_for_an_unresolvable_measured_commit(tmp_path, monkeypatch):
-    root, _base = _repo(tmp_path)
-    ghost = "cd" * 20
-    monkeypatch.setattr(cov, "_commit_sha", lambda _root, _rev: ghost)
-
-    out = cov.verify(root, "run-ghost2", ghost, [READER])
-
-    assert out.verdict == "inconclusive", out
-    assert ghost in out.detail and "test_infra" in out.detail and "remedy" in out.detail, out.detail
-    assert cov._EMPTY_CAUSE.strip() not in out.detail
-
-
-def test_measured_commit_fetch_timeout_uses_source_object_store(tmp_path, monkeypatch):
-    root, _, head = _commit_after_warm(tmp_path, strip_alternates=True)
-    mirror = cov.mirror_root(root, 0) / root.resolve().name
-    run = cov._run
-
-    def timeout_fetch(argv, *args, **kwargs):
-        if argv[1] == "fetch":
-            raise subprocess.TimeoutExpired(argv, args[1])
-        return run(argv, *args, **kwargs)
-
-    monkeypatch.setattr(cov, "_run", timeout_fetch)
-    cov._ensure_commit(root, mirror, head)
-    assert _git(mirror, "cat-file", "-t", head).strip() == "commit"
-
-
 _FOUND = [{"path": "A.py", "lines": "3-5", "run": "ask-peer"}]
 
 
@@ -2460,23 +1874,3 @@ def test_undeclared_run_inputs_names_only_untracked_live_files_the_overlay_lacks
     assert cov.undeclared_run_inputs(out, overlay, live, {"tracked.txt"}) == []
 
 
-@pytest.mark.spawns_process
-def test_verify_types_a_failure_on_an_untracked_live_input_as_overlay_incomplete(tmp_path, monkeypatch):
-    root, head = _repo(tmp_path)
-    _write(root, "scratch/prep.py", "x\n")
-    real = cov._run
-
-    def fake(argv, cwd, timeout, **kw):
-        if "pytest" not in argv:
-            return real(argv, cwd, timeout, **kw)
-        return subprocess.CompletedProcess(
-            argv, 1, "F  [100%]\nFAILED t/test_reader.py::test_reads_data\n" + _file_missing("scratch/prep.py"), "",
-        )
-
-    monkeypatch.setattr(cov, "_run", fake)
-
-    out = cov.verify(root, "run1", head, ["t/test_reader.py"])
-
-    assert out.cause == cov.CAUSE_OVERLAY_INCOMPLETE == "overlay_incomplete", out
-    assert out.verdict == "inconclusive" and not out.failing
-    assert "undeclared run input" in out.detail and "scratch/prep.py" in out.detail

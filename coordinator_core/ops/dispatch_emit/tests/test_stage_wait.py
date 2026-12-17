@@ -744,3 +744,77 @@ def test_the_cbf9a7_legacy_parked_marker_resolves_from_the_recorded_fixture(repo
     assert [(a["waiter"], a["action"]) for a in acted] == [(waiter, "release-uncontended")]
     assert stage_wait.read(repo, waiter)["started"] is True
     assert {p.name: p.read_bytes() for p in holder_dir.iterdir()} == before
+
+
+def _pass_fixture(repo, monkeypatch, holders, started=()):
+    from coordinator_core.ops.dispatch_emit import blocker_check, halt_pauses
+
+    sizing = "state/sizings/x.yaml"
+    pauses = [halt_pauses.Pause(h, "parked", sizing, "", "2026-12-03T00:00:00Z") for h in holders]
+    monkeypatch.setattr(halt_pauses, "open_pauses", lambda root: pauses)
+    for index, holder in enumerate(holders):
+        waiter = f"waiter{index}"
+        stage_wait.park(repo, waiter, [holder], [])
+        if waiter in started:
+            path = stage_wait._path(repo, waiter)
+            record = json.loads(path.read_text(encoding="utf-8"))
+            record["started"] = True
+            path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    return blocker_check
+
+
+def test_one_resume_pass_takes_the_registry_snapshot_once_and_drops_it(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.session import harness_registry, liveness
+
+    holders = [f"holder{i}" for i in range(6)]
+    blocker_check = _pass_fixture(repo, monkeypatch, holders)
+    snapshots = []
+
+    def snapshot():
+        snapshots.append(1)
+        return {}
+
+    def run_end(root, owner, *args, **kwargs):
+        liveness._registry_snapshot_cache = None  # defeat the TTL memo: only the pass scope may share a read
+        liveness._cached_registry_lookup(owner)
+        liveness._cached_registry_lookup(owner)
+        return blocker_check.Verdict(blocker_check.LIVE, {})
+
+    monkeypatch.setattr(harness_registry, "snapshot", snapshot)
+    monkeypatch.setattr(blocker_check, "_run_end", run_end)
+    stage_wait.resume_halted_holders(repo)
+    assert len(snapshots) == 1
+    assert liveness._scope_snapshot is None and liveness._scope_depth == 0 and not liveness._scope_verdicts
+    snapshots.clear()
+    run_end(repo, "outside")
+    run_end(repo, "outside")
+    assert len(snapshots) == 2
+
+
+def test_resume_pass_skips_started_waits_without_a_full_record_read(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    holders = [f"holder{i}" for i in range(4)]
+    blocker_check = _pass_fixture(repo, monkeypatch, holders, started={"waiter0", "waiter1", "waiter2"})
+    monkeypatch.setattr(blocker_check, "_run_end", lambda *a, **k: blocker_check.Verdict(blocker_check.LIVE, {}))
+    stage_wait._SETTLED.clear()
+    reads = []
+    real = stage_wait.read
+    monkeypatch.setattr(stage_wait, "read", lambda root, run_id: (reads.append(run_id), real(root, run_id))[1])
+    stage_wait.resume_halted_holders(repo)
+    assert {r for r in reads if r.startswith("waiter")} == {"waiter3"}
+    reads.clear()
+    stage_wait.resume_halted_holders(repo)
+    assert {r for r in reads if r.startswith("waiter")} == {"waiter3"}
+    assert len(stage_wait._SETTLED) == 3
+
+
+def test_a_settled_wait_that_is_rewritten_unstarted_is_read_again(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    blocker_check = _pass_fixture(repo, monkeypatch, ["holder0"], started={"waiter0"})
+    monkeypatch.setattr(blocker_check, "_run_end", lambda *a, **k: blocker_check.Verdict(blocker_check.LIVE, {}))
+    stage_wait._SETTLED.clear()
+    path = stage_wait._path(repo, "waiter0")
+    assert stage_wait._settled(path) is True
+    record = json.loads(path.read_text(encoding="utf-8"))
+    record["started"] = False
+    record["padding"] = "x" * 11
+    path.write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    assert stage_wait._settled(path) is False

@@ -123,11 +123,13 @@ def test_held_reply_names_the_message_id_the_outcome_journal_records(tmp_path, m
 
 def test_an_aged_out_message_is_pending_not_failed_until_its_echo(tmp_path, monkeypatch):
     async def go():
-        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.05)
         leg = FakeLeg()
         r, _ = _router(leg, tmp_path, monkeypatch)
         first = asyncio.create_task(_send(r, "first"))
         await _settle()
+        while r.outbox.get(NAME, {}).get("inflight") is None:  # the enqueue journals on a worker thread
+            await asyncio.sleep(0.01)
+        monkeypatch.setattr(pr, "INFLIGHT_AGE_BOUND_S", 0.05)  # after the first send, so only the hold bound ages it out
         [inflight_id] = [m["id"] for m in r.outbox[NAME]["inflight"]["msgs"]]
         assert (await _send(r, "second"))["held"] is True  # its hold bound ages out the unechoed inflight item
         await asyncio.sleep(0.3)

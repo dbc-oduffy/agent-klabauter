@@ -135,7 +135,7 @@ def test_a_whole_path_admission_is_not_hunk_scoped(world):
 
 
 def test_no_pins_leaves_the_own_delta_untouched(world, monkeypatch):
-    monkeypatch.setattr(cov, "_own_delta_unpinned", lambda *_a: (["a.py"], {"a.py": b"x"}, {}))
+    monkeypatch.setattr(cov, "_own_delta_from_index", lambda *_a: (["a.py"], {"a.py": b"x"}, {}))
 
     assert cov.own_delta_detail(world, RUN, ["a.py"]) == (["a.py"], {"a.py": b"x"}, {})
 
@@ -145,7 +145,7 @@ def test_pinned_bytes_win_over_a_worktree_bytes_override_and_the_path_joins_the_
     worktree = (world / PATH).read_bytes()
     own = next(h for h in _live(world) if h["old_start"] == 3)
     _pin(world, RUN, own)
-    monkeypatch.setattr(cov, "_own_delta_unpinned", lambda *_a: (["seed.py"], {PATH: worktree}, {}))
+    monkeypatch.setattr(cov, "_own_delta_from_index", lambda *_a: (["seed.py"], {PATH: worktree}, {}))
 
     paths, overrides, _ = cov.own_delta_detail(world, RUN, ["seed.py"])
 
@@ -157,7 +157,7 @@ def test_an_unapplicable_pin_fails_the_own_delta_even_when_the_base_early_return
     _edit(world, {3: "own3\n"})
     _pin(world, RUN, _live(world)[0])
     _edit(world, {3: "changed\n"})
-    monkeypatch.setattr(cov, "_own_delta_unpinned", lambda *_a: ([], {}, {}))
+    monkeypatch.setattr(cov, "_own_delta_from_index", lambda *_a: ([], {}, {}))
 
     with pytest.raises(cov.HunkPinError):
         cov.own_delta(world, RUN, [])

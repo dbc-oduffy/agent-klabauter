@@ -35,8 +35,8 @@ def _strip_marker(text: str) -> str:
 def context_texts(envelope: Any) -> List[str]:
     """The model-facing strings of a hook envelope, marker stripped, empties dropped.
 
-    A string is its own single text. ``systemMessage`` reaches the operator, not the
-    model, so it is not counted.
+    A string is its own single text. ``systemMessage`` (top-level, or inside an
+    ``injectSteps`` step) is counted: a host may deliver it to the model.
     """
     if isinstance(envelope, str):
         raw = [envelope]
@@ -47,6 +47,11 @@ def context_texts(envelope: Any) -> List[str]:
             raw += [hso.get("additionalContext"), hso.get("permissionDecisionReason")]
         raw.append(envelope.get("reason"))
         raw.append(envelope.get("additionalContext"))
+        raw.append(envelope.get("systemMessage"))
+        steps = envelope.get("injectSteps")
+        for step in steps if isinstance(steps, list) else []:
+            message = step.get("systemMessage") if isinstance(step, dict) else None
+            raw.append(message.get("systemMessage") if isinstance(message, dict) else message)
     else:
         raw = []
     return [t for t in (_strip_marker(r) for r in raw if isinstance(r, str)) if t]

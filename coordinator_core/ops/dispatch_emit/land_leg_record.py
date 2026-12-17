@@ -76,6 +76,18 @@ def attempts(root: Path, run_id: object) -> dict:
         return {"available": False, "attempts": []}
 
 
+def prior_budget_defect_halts(root: Path, run_id: object) -> int:
+    """How many of the run's newest recorded attempts, back from the latest, each halted on a
+    `land-budget-defect`; any other attempt (a landing, a non-defect halt) ends the count, so a landing
+    between two defect halts resets it. 0 for a run with no attempt record."""
+    count = 0
+    for doc in reversed(attempts(root, run_id)["attempts"]):
+        if doc.get("outcome") != OUTCOME_HALT or not doc.get("budget_defect_gate"):
+            break
+        count += 1
+    return count
+
+
 def _replace_guard(target: Path) -> threading.Lock:
     with _REPLACE_GUARDS_LOCK:
         return _REPLACE_GUARDS.setdefault(str(target), threading.Lock())
@@ -91,7 +103,7 @@ def _recorded_outcome(target: Path) -> Optional[str]:
 
 def write(
     root: Path, run_id: object, *, outcome: str, leg: Optional[str], bound_by: Optional[str], legs: list,
-    withheld_reasons: Optional[dict] = None,
+    withheld_reasons: Optional[dict] = None, budget_defect_gate: Optional[str] = None,
 ) -> Optional[str]:
     """Write `<record_dir>/land-legs.json` atomically and return its repo-relative posix path.
 
@@ -108,6 +120,8 @@ def write(
         body = {"outcome": outcome, "leg": leg, "bound_by": bound_by, "legs": list(legs),
                 "attempt_id": attempt_id, "recorded_at": _utc_now()}
         body["withheld_reasons"] = dict(withheld_reasons or {})
+        if budget_defect_gate:
+            body["budget_defect_gate"] = str(budget_defect_gate)
 
         def put() -> Optional[str]:
             tmp = target.with_name(f"{FILE_NAME}.{os.getpid()}.{threading.get_ident()}.tmp")

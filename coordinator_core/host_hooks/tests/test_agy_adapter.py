@@ -293,6 +293,17 @@ def test_allow_with_additional_context_renders_a_model_visible_allow_never_ask()
     assert deny == {"decision": "deny", "reason": "no"}
 
 
+@pytest.mark.parametrize("nested", [False, True])
+def test_unapplied_rewrite_advisory_is_not_stashed(nested):
+    adapter = AgyAdapter()
+    ev = adapter.adapt_event(PAYLOAD)
+    verdict = {"updatedInput": {"command": ":"}, "additionalContext": "Already answered"}
+    if nested:
+        verdict = {"hookSpecificOutput": verdict}
+    assert adapter.render(ev, verdict) == {"decision": "allow"}
+    assert _stashed() == []
+
+
 @pytest.mark.parametrize("decision", ["ask", "force_ask"])
 def test_ask_without_a_registry_class_is_a_model_visible_allow_never_ask(decision) -> None:
     adapter = AgyAdapter()

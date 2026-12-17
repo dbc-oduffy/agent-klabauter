@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+from collections import Counter
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Tuple
 
@@ -65,6 +67,21 @@ def append(
         os.write(fd, line)
     finally:
         os.close(fd)
+    _index_edit(record_dir, record["path"], kind, new)
+
+
+def _index_edit(record_dir, path: str, kind: str, new: str) -> None:
+    """Append a `written` own-delta entry beside the journal line (blob sha for a whole-file `write`, None for
+    an `edit`). Advisory: never raises, a failed append leaves the journal line standing."""
+    try:
+        from coordinator_core.ops.dispatch_emit import kept_work, own_delta_index
+
+        blob = kept_work.blob_sha(new.encode("utf-8")) if kind == KIND_WRITE else None
+        own_delta_index.append(
+            Path(record_dir), [own_delta_index.Entry(path=path, kind="written", blob=blob, source="own_edit_journal.append")]
+        )
+    except Exception:  # noqa: BLE001 -- the index is advisory; the reader falls back
+        pass
 
 
 def _valid(record: object) -> bool:
@@ -77,20 +94,165 @@ def _valid(record: object) -> bool:
     )
 
 
-def entries(record_dir) -> Dict[str, List[dict]]:
-    """``{path: [entry, ...]}`` in journal order; ``{}`` when the journal is absent or unreadable.
+_LINK_FIELDS = ("resumed_from", "predecessor", "chain_parent", "supersedes")
+_LINEAGE_HOP_CAP = 16
+_RUN_STAMP = re.compile(r"\d{8}T\d{6}")
+_SIZING_TAG = re.compile(r"[0-9a-f]{6,}")
+_WARP_ROOTS = (("state", "warp"), ("scratch", "warp"))
 
-    A torn or malformed line is skipped, never raised: a journal is advisory input to a replay that
-    refuses on a missing hunk.
-    """
+
+def _repo_root_of(record_dir: Path) -> Optional[Path]:
+    """The repo root a ``<root>/{state,scratch}/warp/<run id>`` record dir sits under; None for any other shape."""
+    parent = record_dir.parent
+    if parent.name != "warp" or (parent.parent.name, parent.name) not in _WARP_ROOTS:
+        return None
+    return parent.parent.parent
+
+
+def _run_json(record_dir: Path) -> dict:
     try:
-        raw = journal_path(record_dir).read_bytes()
-    except OSError:
+        data = json.loads((record_dir / "run.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
         return {}
-    out: Dict[str, List[dict]] = {}
-    for line in raw.decode("utf-8", errors="replace").splitlines():
-        if not line.strip():
+    return data if isinstance(data, dict) else {}
+
+
+def _stamp(run_id: str) -> str:
+    found = _RUN_STAMP.findall(run_id)
+    return found[-1] if found else ""
+
+
+def _linked_dirs(root: Path, record_dir: Path) -> List[Path]:
+    """Record dirs reachable from ``record_dir`` through ``resumed_from`` / ``predecessor`` / ``chain_parent``,
+    cycle-safe, at most ``CARRIED_HOP_CAP`` hops; an unsafe or unrecorded id is skipped."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir as locate
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import CARRIED_HOP_CAP
+
+    seen = {record_dir.name}
+    found: List[Path] = []
+    frontier = [record_dir]
+    for _ in range(CARRIED_HOP_CAP):
+        nxt: List[Path] = []
+        for rec in frontier:
+            run = _run_json(rec)
+            for field in _LINK_FIELDS:
+                link = run.get(field)
+                if not isinstance(link, str) or link in seen:
+                    continue
+                seen.add(link)
+                try:
+                    target = locate(root, link)
+                except ValueError:
+                    continue
+                if target.is_dir():
+                    found.append(target)
+                    nxt.append(target)
+        if not nxt:
+            break
+        frontier = nxt
+    return found
+
+
+def _tagged_listing(base: Path, tag: str) -> List[str]:
+    """Names under `base` carrying `tag` as a `-`-delimited segment after the first (`...-tag` or `...-tag-...`); one directory listing indexed by segment per `base` per open `call_io_scope`, [] when unreadable."""
+    from coordinator_core.git import call_io_scope
+
+    def by_segment() -> Dict[str, List[str]]:
+        index: Dict[str, List[str]] = {}
+        try:
+            names = os.listdir(base)
+        except OSError:
+            return index
+        for name in names:
+            for segment in set(name.split("-")[1:]):
+                index.setdefault(segment, []).append(name)
+        return index
+
+    return call_io_scope.memo("warp-record-names", str(base), by_segment).get(tag, [])
+
+
+def _sizing_siblings(root: Path, record_dir: Path, run: dict) -> List[Path]:
+    """Earlier record dirs whose run.json ``sizing_rel`` equals this run's, found by one listing of each warp
+    record root filtered on the sizing tag the run id carries; only those candidates' run.json are read."""
+    sizing = run.get("sizing_rel")
+    if not isinstance(sizing, str) or not sizing:
+        return []
+    tag = Path(sizing).stem.rsplit("-", 1)[-1]
+    if not _SIZING_TAG.fullmatch(tag):
+        return []
+    own_stamp = _stamp(record_dir.name)
+    own_name = record_dir.name
+    out: List[Path] = []
+    names = set()
+    for parts in _WARP_ROOTS:
+        base = root.joinpath(*parts)
+        listing = _tagged_listing(base, tag)
+        for name in listing:
+            if name == own_name or name in names:
+                continue
+            if not _stamp(name) < own_stamp:
+                continue
+            candidate = base / name
+            if _run_json(candidate).get("sizing_rel") == sizing:
+                names.add(name)
+                out.append(candidate)
+    return out
+
+
+def _lineage(record_dir: Path) -> List[Path]:
+    """Journal-bearing record dirs of a run, oldest attempt first, ``record_dir`` last."""
+    root = _repo_root_of(record_dir)
+    if root is None:
+        return [record_dir]
+    run = _run_json(record_dir)
+    dirs = {d.name: d for d in _linked_dirs(root, record_dir)}
+    for sibling in _sizing_siblings(root, record_dir, run):
+        dirs.setdefault(sibling.name, sibling)
+    ordered = sorted(dirs.values(), key=lambda d: (_stamp(d.name), d.name))
+    return [*ordered, record_dir]
+
+
+def _lineage_dirs(record_dir) -> List[Path]:
+    from coordinator_core.git import call_io_scope
+
+    rec = Path(record_dir)
+    return call_io_scope.memo("own-edit-lineage", str(rec), lambda: _lineage(rec))
+
+
+def _lineage_lines(record_dir) -> List[str]:
+    """Journal lines of the run's lineage, oldest first. A line a later journal repeats from an earlier one
+    (an inherited copy) is read once; repeats inside one journal are kept."""
+    merged: Counter = Counter()
+    lines: List[str] = []
+    for rec in _lineage_dirs(record_dir):
+        try:
+            raw = journal_path(rec).read_bytes()
+        except OSError:
             continue
+        own = [ln for ln in raw.decode("utf-8", errors="replace").splitlines() if ln.strip()]
+        counts = Counter(own)
+        skip = {ln: merged[ln] for ln in counts}
+        for ln in own:
+            if skip[ln] > 0:
+                skip[ln] -= 1
+                continue
+            lines.append(ln)
+        for ln, n in counts.items():
+            merged[ln] = max(merged[ln], n)
+    return lines
+
+
+def entries(record_dir) -> Dict[str, List[dict]]:
+    """``{path: [entry, ...]}`` oldest attempt first; ``{}`` when no journal is present or readable.
+
+    Reads the run's own journal and those of its lineage: records linked by ``resumed_from``,
+    ``predecessor`` or ``chain_parent`` (``CARRIED_HOP_CAP`` hops), and earlier records whose run.json
+    ``sizing_rel`` equals this run's. A journal line an inherited copy repeats is read once. A torn or
+    malformed line is skipped, never raised: a journal is advisory input to a replay that refuses on a
+    missing hunk. Opens no run.json beyond the links and the sizing-tagged siblings; spawns no process.
+    """
+    out: Dict[str, List[dict]] = {}
+    for line in _lineage_lines(record_dir):
         try:
             record = json.loads(line)
         except ValueError:
@@ -99,6 +261,11 @@ def entries(record_dir) -> Dict[str, List[dict]]:
             record["path"] = norm_path(record["path"])
             out.setdefault(record["path"], []).append(record)
     return out
+
+
+def has_journal(record_dir) -> bool:
+    """True when ``entries(record_dir)`` holds at least one valid entry from the run or its lineage."""
+    return bool(entries(record_dir))
 
 
 def _lf(text: str) -> bytes:

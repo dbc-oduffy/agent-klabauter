@@ -125,7 +125,11 @@ Wire params -- workflow.fire_status:
 
 Reply fields -- workflow.fire_status:
     the refreshed registry record, or ``{"fire_id": ..., "found": False}``
-    if no record exists for ``fire_id``.
+    if no record exists for ``fire_id``. Always carries ``backend_family``
+    (the record's family, ``"claude"`` for driver fires). A headless fire
+    also carries ``preflight`` (the fire-time credit/auth check status) and,
+    when a worker died on a backend credit or auth failure, ``halt_reason``
+    and ``halt_backend`` (typed from ``AgentBackendExhausted``).
 
 Negative-spec:
   - Does NOT spawn a child per phase -- one child per fired workflow (see
@@ -190,6 +194,7 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
     refusal = _off_family_refusal(params, repo_root)
     if refusal is not None:
         return refusal
+    params, plan = _family_defaults(params, plan, repo_root)
     from coordinator_core.ops.workflow_fire.authority import require_fire_authority
 
     principal = require_fire_authority(
@@ -199,6 +204,22 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
         submitted_session_id=params.get("caller_session_id"),
     )
     return _fire_authorized(params, repo_root, principal, _plan=plan)
+
+
+def _family_defaults(params: dict, plan: dict, repo_root: Optional[Path]) -> tuple:
+    """`(params, plan)` with an omitted backend and executor set to the calling EM's family (claude -> claude
+    executor; another family -> that backend, headless); unchanged when either is given or no family resolves."""
+    if params.get("backend") is not None or params.get("executor") is not None:
+        return params, plan
+    from coordinator_core.ops.dispatch_emit.em_family import em_family
+
+    family = em_family(repo_root)
+    if family is None:
+        return params, plan
+    check_backend(family)
+    executor = "claude" if family == "claude" else "headless"
+    return ({**params, "backend": family, "executor": executor},
+            {**plan, "backend": family, "executor": executor})
 
 
 def _off_family_refusal(params: dict, repo_root: Optional[Path]) -> Optional[dict]:
@@ -335,7 +356,7 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
 
             return start(
                 script_path, cwd=str(repo_root) if repo_root is not None else None,
-                notify_to=notify_to, backend=params.get("backend", "codex"),
+                notify_to=notify_to, backend=backend or "codex",
                 concurrency_cap=params.get("concurrency_cap", fire.DEFAULT_CONCURRENCY_CAP),
                 timeout_s=params.get("timeout_s", DEFAULT_TIMEOUT_S),
                 args=params.get("args"), run_id=run_id,
@@ -351,6 +372,7 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
             model=params.get("model", fire.DEFAULT_MODEL),
             max_turns=params.get("max_turns"),
             concurrency_cap=params.get("concurrency_cap", fire.DEFAULT_CONCURRENCY_CAP),
+            args=params.get("args") if isinstance(params.get("args"), dict) else None,
             expected=expected,
             notify_to=notify_to.strip() if notify_to else None,
             run_id=run_id,

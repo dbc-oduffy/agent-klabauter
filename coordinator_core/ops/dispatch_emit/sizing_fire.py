@@ -454,12 +454,27 @@ def evicted_coded_rows(root: Path, rows: Sequence, run_id: str | None) -> frozen
     return frozenset(row["id"] for row in coded if candidates.intersection(row.get("writes") or ()))
 
 
+def halted_run_row_ids(record: Path) -> frozenset[str]:
+    """Row ids the halted run carried: those its `manifest.json` staged, owed or gated; empty when absent."""
+    try:
+        manifest = json.loads((record / "manifest.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return frozenset()
+    if not isinstance(manifest, dict):
+        return frozenset()
+    return frozenset(
+        item["id"] for key in ("rows", "owed", "gated") if isinstance(manifest.get(key), list)
+        for item in manifest[key] if isinstance(item, dict) and isinstance(item.get("id"), str)
+    )
+
+
 def withheld_delivered_rows(root: Path, rows: Sequence, run_id: str | None) -> frozenset[str]:
     """Open rows the halted run delivered into its withheld own delta, never stamped `coded`.
 
-    A row is delivered when every `writes` path is held in `withheld-own-delta.json` at its current
-    fingerprint, or recorded in `evicted.json` with `blob == head` (the run left it unchanged), and at
-    least one write is held in the withheld own delta. A missing or unreadable record credits nothing.
+    A row is delivered when the halted run carried it (`halted_run_row_ids`), every `writes` path is held
+    in `withheld-own-delta.json` at its current fingerprint, or recorded in `evicted.json` with
+    `blob == head` (the run left it unchanged), and at least one write is held in the withheld own delta.
+    A row added after the halt is never delivered; a missing or unreadable record credits nothing.
     """
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.halt_refire import WITHHELD_OWN_DELTA_FILE
@@ -473,6 +488,10 @@ def withheld_delivered_rows(root: Path, rows: Sequence, run_id: str | None) -> f
     if not open_rows or not run_id:
         return frozenset()
     record = record_dir(root, run_id)
+    carried = halted_run_row_ids(record)
+    open_rows = [row for row in open_rows if row["id"] in carried]
+    if not open_rows:
+        return frozenset()
     try:
         raw = json.loads((record / WITHHELD_OWN_DELTA_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -579,6 +598,12 @@ def resumable_plan(
         kept_open = _drop_em_discharged(plan, plan_text, rows, open_ids)
         reasons.update({i: "em-discharged" for i in open_ids if i not in kept_open})
         open_ids = kept_open
+    if open_ids:
+        from coordinator_core.ops.dispatch_emit.spine_read import drop_em_leg_met
+
+        kept_open = drop_em_leg_met(plan, plan_text, rows, open_ids)
+        reasons.update({i: "em-leg-met" for i in open_ids if i not in kept_open})
+        open_ids = kept_open
     open_pre = list(open_ids)
     credited: Mapping = {}
     if open_ids:
@@ -651,7 +676,7 @@ def resumable_plan(
 #: `_ledger_halt_for`'s `record` when the caller has not read the halt record.
 _UNREAD = object()
 
-_REVIEWED_STATUSES = frozenset({"reviewed", "approved"})
+_REVIEWED_STATUSES = frozenset({"reviewed", "approved", "executing"})
 _STATUS_LINE = re.compile(r"^status:\s*['\"]?([A-Za-z_-]+)", re.MULTILINE)
 
 

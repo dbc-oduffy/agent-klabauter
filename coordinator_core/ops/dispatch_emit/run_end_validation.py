@@ -35,7 +35,62 @@ ITEM_CAP = 80
 MAX_ITEMS = 6
 LINE_CAP = 1900
 
+LANDED_PREFIX = "landed "
+LANDED_LINE = "landed {sha}; verified by {targets} ({status}, {tests_run} run)"
+LANDED_NO_TEST_IDS = "landed {sha}; verified by: no test ids recorded"
+LANDED_DELIVERABLES = "; deliverables: {paths}"
+LANDED_NO_SHA = "sha not recorded"
+LANDED_LINE_CAP = 240
+#: invariant: a landed line is exempt from ITEM_CAP (its clip would cut the sha's tail and the test ids); `_RUN_END_VALIDATION_JS` hardcodes the prefix and this cap.
+
 _CHUNK = 120
+
+
+def landed_line(
+    sha: object, targets: Iterable[object], status: object, tests_run: object, deliverables: Iterable[object] = (),
+) -> str:
+    """The one run-end line naming the landed commit and the tests that verified it, at most ``LANDED_LINE_CAP`` characters.
+
+    *sha* is kept whole (never clipped); *targets* are the scoped test targets the test leg ran, joined by ``, `` and cut
+    to ``+N more`` when the line would pass the cap. No target reads ``LANDED_NO_TEST_IDS``; the line never omits the clause.
+    *deliverables* are the ask-named paths the commit wrote; when present they close the line as ``; deliverables: <paths>``
+    and are kept whole while the targets give way first.
+    """
+    full = str(sha).strip() if sha else ""
+    full = full or LANDED_NO_SHA
+    names = list(dict.fromkeys(str(t).strip() for t in targets if str(t).strip()))
+    paths = list(dict.fromkeys(str(d).strip() for d in deliverables if str(d).strip()))
+
+    def render(shown: str, tail: str) -> str:
+        if shown is None:
+            return LANDED_NO_TEST_IDS.format(sha=full) + tail
+        count = "?" if tests_run is None else str(tests_run)
+        return LANDED_LINE.format(sha=full, targets=shown, status=status or "unknown", tests_run=count) + tail
+
+    def tails() -> Iterable[str]:
+        for keep in range(len(paths), 0, -1):
+            extra = f", +{len(paths) - keep} more" if keep < len(paths) else ""
+            yield LANDED_DELIVERABLES.format(paths=", ".join(paths[:keep]) + extra)
+        if paths:
+            yield LANDED_DELIVERABLES.format(paths=f"+{len(paths)} more")
+        else:
+            yield ""
+
+    def shows() -> Iterable[Optional[str]]:
+        if not names:
+            yield None
+            return
+        for keep in range(len(names), 0, -1):
+            yield ", ".join(names[:keep]) + (f", +{len(names) - keep} more" if keep < len(names) else "")
+        yield f"+{len(names)} more"
+
+    last = ""
+    for tail in tails():
+        for shown in shows():
+            last = render(shown, tail)
+            if len(last) <= LANDED_LINE_CAP:
+                return last
+    return last
 
 
 def _bounded(text: object, cap: int, root: Optional[Union[str, os.PathLike]] = None) -> str:
@@ -84,7 +139,10 @@ def _text_or_none(value: object) -> Optional[str]:
 
 def _items(values: Iterable[object], empty: str, root: Optional[Union[str, os.PathLike]]) -> list[str]:
     """Up to ``MAX_ITEMS`` bounded items, then ``+N more``; *empty* when none."""
-    kept = [_bounded(v, ITEM_CAP, root) for v in values if str(v).strip()]
+    kept = [
+        _bounded(v, LANDED_LINE_CAP if str(v).startswith(LANDED_PREFIX) else ITEM_CAP, root)
+        for v in values if str(v).strip()
+    ]
     if not kept:
         return [empty]
     if len(kept) > MAX_ITEMS:

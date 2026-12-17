@@ -80,6 +80,18 @@ def test_the_scout_prompt_is_byte_identical_without_a_preference() -> None:
     assert with_pref != plain and HEADING in with_pref
 
 
+def test_a_plan_preference_steers_the_size_agent_off_xs_and_other_preferences_do_not() -> None:
+    assert rp.PLAN_NOT_XS_LINE in _compose(rp.parse("plan", WHY))
+    assert rp.PLAN_NOT_XS_LINE not in _compose(rp.parse("roadmap", WHY))
+    assert rp.PLAN_NOT_XS_LINE not in _compose(rp.parse(None, WHY))
+    assert rp.PLAN_NOT_XS_LINE not in _compose()
+
+
+def test_a_plan_preference_never_composes_the_xs_minimal_script() -> None:
+    script = _compose(rp.parse("plan", WHY))
+    assert "_xsNoLeg('halt-commit')" not in script and "the XS minimal route dispatches only" not in script
+
+
 def test_a_preference_adds_the_override_slot_to_every_scout_gate_command() -> None:
     kw = dict(repo_root="REPO", prompt="add a thing", sizing_rel=None, run_id="run-1", session_id=None,
               wrap_stage=lambda _t: ("  async function planBlitz(args) {\n    return { ready: [] };\n  }", ["Size"]),
@@ -129,6 +141,16 @@ def test_either_key_beside_a_non_intake_sizing_path_raises(repo) -> None:
     for extra in ({"route_preference": "goal"}, {"em_rationale": WHY}):
         with pytest.raises(ValueError, match="sizing_path"):
             _dispatch_emit({"sizing_path": REL, "repo_root": str(repo), **extra}, repo_root=repo)
+
+
+@pytest.fixture(autouse=True)
+def _readable_script(monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import ask_compose
+
+    from coordinator_core.ops.dispatch_emit import emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
 
 
 def _compose(route_preference=None) -> str:

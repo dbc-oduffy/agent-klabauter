@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from unittest import mock
 
 import pytest
 
@@ -35,7 +36,9 @@ _IR = {"integration_stem": "stem", "slices": 1, "fixes": 1}
 
 
 def _script() -> str:
-    return _compose(in_run_commit=True, script_path="x.mjs")
+    # This module is outside conftest's literal-text list, so lift the minify ceiling here to read the formatted script.
+    with mock.patch.object(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9):
+        return _compose(in_run_commit=True, script_path="x.mjs")
 
 
 def _line(prefix: str) -> str:

@@ -781,6 +781,32 @@ def landing_holds(
         )
 
 
+def unchanged_declared(root: Path, paths: Iterable[str]) -> set:
+    """The members of ``paths`` whose worktree blob equals the blob HEAD holds: a declared write the run did
+    not change carries nothing to land, so no hold on it applies. A path that is absent from HEAD, absent or
+    unreadable in the worktree, or whose bytes differ is not in the result; any read failure answers none."""
+    wanted = sorted({_norm(p) for p in paths if p})
+    if not wanted:
+        return set()
+    try:
+        from coordinator_core.git import git_state
+        from coordinator_core.ops.dispatch_emit import kept_work
+
+        head = git_state.head_blobs(root, wanted)
+        out: set = set()
+        for rel in wanted:
+            entry = head.get(rel)
+            target = Path(root) / rel
+            if not entry or not target.is_file():
+                continue
+            form = kept_work.checkin_form(root, rel, target.read_bytes())
+            if form is not None and _git_blob_sha(form) == entry[1]:
+                out.add(rel)
+        return out
+    except Exception:  # noqa: BLE001 -- no proof the blob is unchanged: the path stays a candidate
+        return set()
+
+
 def _landing_holds(
     worktree_root: Path, session_id: Optional[str], run_id: str, plan_path: Optional[str],
     all_paths: Sequence[str], deleted_paths: Sequence[str], chunk_declared: Iterable[str],
@@ -792,6 +818,10 @@ def _landing_holds(
     from coordinator_core.ops.workflow_fire.finalizer import review_owner
     from coordinator_core.session.core import resolve_session_id
 
+    declared = set(chunk_declared)
+    unchanged = unchanged_declared(worktree_root, [p for p in all_paths if p in declared and p not in deleted_paths])
+    if unchanged:
+        all_paths = [p for p in all_paths if p not in unchanged]
     held = foreign_halted_withheld(worktree_root, run_id, plan_path, [*all_paths, *deleted_paths])
     oa_stems: dict = {}
     needs_foreign_hunk: set = set()
@@ -817,7 +847,6 @@ def _landing_holds(
                 held[p] = attributed[p]
             elif p not in needs_foreign_hunk:
                 held[p] = oa_stems[p]
-    declared = set(chunk_declared)
     live_held = _live_sibling_holds(
         worktree_root, run_id, plan_path,
         [p for p in all_paths if p in declared and p not in held and p not in deleted_paths],

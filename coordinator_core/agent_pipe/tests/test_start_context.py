@@ -92,7 +92,7 @@ def test_grok_code_and_read_keep_rule_files():
 
 @pytest.mark.parametrize("profile", ("relay", "read", "code"))
 def test_muse_argv_per_profile(profile):
-    assert reduction("muse", profile) == ("--disable-web-tools",)
+    assert reduction("muse", profile) == ("--disable-web-tools", "--no-foreign-personal-context")
 
 
 def test_muse_never_takes_the_toolless_preset():

@@ -22,6 +22,7 @@ Negative-spec:
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Dict, List, Mapping, Optional
 
@@ -36,6 +37,7 @@ from coordinator_core.ops.dispatch_emit.inventory_mint import (
     parse_chunk_table,
 )
 from coordinator_core.ops.dispatch_emit.plan_row_coding import flip_rows_coded
+from coordinator_core.ops.spine_dump import SpineWriteRefused
 from coordinator_core.ops.plan_tasks_render import load_rows
 from coordinator_core.session.claimed_write import replace_text
 
@@ -122,7 +124,11 @@ def reconcile_landed_detail(inventory_path: Path) -> tuple:
         else:
             lacking = []
         targets -= gated
-        updated, flipped = flip_rows_coded(text, targets, sha)
+        try:
+            updated, flipped = flip_rows_coded(text, targets, sha)
+        except SpineWriteRefused as refused:
+            print(f"spine refused for {plan}: {refused}", file=sys.stderr)
+            continue
         open_ids = _open_ids(loaded.rows)
         withheld = [i for i in lacking if i in open_ids]
         if withheld:
@@ -161,7 +167,11 @@ def reconcile_done_noop(
             chunk: f"done-no-op: executor report {report} DONE, no declared write dirty"
             for chunk, report in chunks.items()
         }
-        updated, flipped = flip_rows_coded(text, set(chunks), sha, details=details)
+        try:
+            updated, flipped = flip_rows_coded(text, set(chunks), sha, details=details)
+        except SpineWriteRefused as refused:
+            print(f"spine refused for {plan_rel}: {refused}", file=sys.stderr)
+            continue
         if not flipped:
             continue
         if check_plan_tasks_source(updated) is not None and check_plan_tasks_source(text) is None:

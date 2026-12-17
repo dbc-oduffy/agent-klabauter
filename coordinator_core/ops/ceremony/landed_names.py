@@ -8,10 +8,55 @@ two-argument `getattr(alias, "<literal>")` rooted at such an import. Pure Python
 from __future__ import annotations
 
 import ast
+import hashlib
+import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 _Bindings = Tuple[Set[str], bool]
+
+#: Most parsed blobs the process-wide cache keeps; a warm engine is long-lived, so the cache is bounded.
+PARSE_CACHE_MAX_ENTRIES = 24
+
+
+class _Parsed:
+    """One blob's parse: `tree` is None when the bytes do not parse; `bindings` is computed on first use."""
+
+    __slots__ = ("tree", "bindings")
+
+    def __init__(self, tree: Optional[ast.Module]) -> None:
+        self.tree = tree
+        self.bindings: Optional[_Bindings] = None
+
+
+_PARSE_CACHE: "OrderedDict[str, _Parsed]" = OrderedDict()
+_PARSE_LOCK = threading.Lock()
+
+
+def blob_sha(data: bytes) -> str:
+    """The git blob sha1 of `data` (`blob <len>\\0` + bytes)."""
+    return hashlib.sha1(b"blob %d\0" % len(data) + data, usedforsecurity=False).hexdigest()
+
+
+def parse_blob(data: bytes) -> _Parsed:
+    """The parse of `data`, one `ast.parse` per distinct blob sha across the process (LRU, bounded)."""
+    key = blob_sha(data)
+    with _PARSE_LOCK:
+        hit = _PARSE_CACHE.get(key)
+        if hit is not None:
+            _PARSE_CACHE.move_to_end(key)
+            return hit
+    try:
+        parsed = _Parsed(ast.parse(data))
+    except (SyntaxError, ValueError, RecursionError):
+        parsed = _Parsed(None)
+    with _PARSE_LOCK:
+        _PARSE_CACHE[key] = parsed
+        _PARSE_CACHE.move_to_end(key)
+        while len(_PARSE_CACHE) > PARSE_CACHE_MAX_ENTRIES:
+            _PARSE_CACHE.popitem(last=False)
+    return parsed
 
 
 class _Checker:
@@ -55,10 +100,12 @@ class _Checker:
         return self._wt_file[key]
 
     def _bindings(self, data: bytes) -> _Bindings:
-        try:
-            return self._gates._module_bindings(ast.parse(data))
-        except (SyntaxError, ValueError, RecursionError):
+        parsed = parse_blob(data)
+        if parsed.tree is None:
             return (set(), True)
+        if parsed.bindings is None:
+            parsed.bindings = self._gates._module_bindings(parsed.tree)
+        return parsed.bindings
 
     def landed_bindings(self, rel: str) -> _Bindings:
         if rel not in self._landed_b:
@@ -101,9 +148,8 @@ class _Checker:
         data = self.landed(rel)
         if data is None:
             return
-        try:
-            tree = ast.parse(data)
-        except (SyntaxError, ValueError, RecursionError):
+        tree = parse_blob(data).tree
+        if tree is None:
             return
         pkg = rel.split("/")[:-1]
         bound: Dict[str, Set[Tuple[str, ...]]] = {}

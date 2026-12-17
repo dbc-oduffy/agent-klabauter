@@ -40,6 +40,7 @@ from coordinator_core.ops.review_mint.wave_not_run import (
 from coordinator_core.ops.dispatch_emit.ask_contract import GAP_TITLE_PREFIX
 from coordinator_core.ops.dispatch_emit.clean_overlay_verify import TEST_INFRA_RETRY_LIMIT
 from coordinator_core.ops.dispatch_emit.land_run import TEST_LEG_AGENT_TYPE
+from coordinator_core.ops.dispatch_test_leg import LEG_TIMEOUT_S, MEASURING_MARKER
 from coordinator_core.ops.dispatch_emit.interpreter_pin import interpreter_clause
 from coordinator_core.ops.dispatch_emit.record_paths import record_prefix_js_regex
 from coordinator_core.ops.dispatch_emit.landing_targeted_tests import REVERIFY_INDETERMINATE
@@ -295,6 +296,22 @@ def _retry_null_test_leg(line: str, slot_js: str) -> str:
     )
 
 
+_MEASURING_POLL_FIRST_MS = 5_000
+_MEASURING_POLL_CEILING_MS = 30_000
+
+
+def _poll_while_measuring(call: str) -> str:
+    """The op thunk ``call`` (``() => ...``) re-called, with a doubling wait, while it is refused with
+    `dispatch.test_leg`'s `measuring` status; other errors and a total waited time past the leg bound rethrow (waits are summed; the script reads no clock)."""
+    return (
+        f"() => (async () => {{ const _call = {call}; const _until = {LEG_TIMEOUT_S * 1000}; "
+        f"let _w = {_MEASURING_POLL_FIRST_MS}; let _spent = 0; "
+        "for (;;) { try { return await _call(); } catch (e) { "
+        f"if (!String(e && e.message || e).includes({_js_string_literal(MEASURING_MARKER)}) || _spent >= _until) throw e; "
+        f"await new Promise(res => setTimeout(res, _w)); _spent += _w; _w = Math.min(_w * 2, {_MEASURING_POLL_CEILING_MS}); }} }} }})()"
+    )
+
+
 def _retry_suffix() -> str:
     """The not-run reason suffix naming how many re-dispatches a null test-leg slot had (derived from the bound)."""
     n = TEST_INFRA_RETRY_LIMIT
@@ -363,11 +380,40 @@ def _test_leg_poll_budget_ms() -> int:
     return TEST_LEG_MINUTES_BUDGET * 60 * 1000
 
 
-#: JS: true while a test-leg reply names a job still measuring (no `verdict` yet).
+#: JS: true while a test-leg reply names a job still measuring (no `verdict` yet), or is an `unknowable`
+#: status reply (the engine could not answer this call; a re-call judges the run's recorded verdict).
 _TEST_LEG_PENDING_JS = (
-    "((r) => !!r && (r.status === 'test-leg-started' || r.status === 'test-leg-running') "
-    "&& typeof r.verdict !== 'string')"
+    "((r) => !!r && typeof r.verdict !== 'string' && "
+    "(r.status === 'test-leg-started' || r.status === 'test-leg-running' || r.state === 'unknowable'))"
 )
+
+
+TEST_LEG_INDETERMINATE_HALT = "test-leg-indeterminate"
+_TEST_LEG_INDETERMINATE_REASON = (
+    "The test leg's verdict could not be read (the engine answered unknowable or the leg never ran). "
+    "Resume by landing: dispatch.land_halted_run reruns the scoped tests on the preserved reviewed blobs."
+)
+
+#: JS: true for a test-leg reply that ended the poll with no verdict because the leg is unknowable or not run.
+_TEST_LEG_INDETERMINATE_JS = (
+    "((r) => !!r && typeof r.verdict !== 'string' && (r.state === 'unknowable' || r.state === 'not_received' "
+    "|| r.status === 'not_run' || (!!r.test_leg && r.test_leg.state === 'not_run')))"
+)
+
+
+def _test_leg_indeterminate_halt_js(reply_js: str, run_id: str) -> str:
+    """JS statement ending the review as halt kind `test-leg-indeterminate` when the test-leg reply ``reply_js``
+    is unknowable/not-run; its `next_action` is the exit object `halt_refire.is_exit_next_action` accepts."""
+    from coordinator_core.ops.dispatch_emit.halt_refire import ROUTE_LANDED, exit_next_action
+
+    call = f"coordinator-invoke dispatch.land_halted_run '{json.dumps({'run_id': run_id}, separators=(',', ':'))}'"
+    action = exit_next_action(reason=_TEST_LEG_INDETERMINATE_REASON, route=ROUTE_LANDED, call=call)
+    return (
+        f"  if ({_TEST_LEG_INDETERMINATE_JS}({reply_js})) {{ "
+        f"return {{ halted: {_js_string_literal(TEST_LEG_INDETERMINATE_HALT)} + ' (test-leg reply: ' + "
+        f"JSON.stringify({reply_js}) + ')', reason: {_js_string_literal(_TEST_LEG_INDETERMINATE_REASON)}, "
+        f"next_action: {json.dumps(action)}, prep: null, wave: null, integration: null }}; }}"
+    )
 
 
 def _test_leg_poll_js(call_js: str, first_js: str | None = None) -> str:
@@ -914,6 +960,18 @@ _PREP_GUARDS_JS = (
     # whole diff; prep that omitted it is synthesised here, never refused.
     "  if (_reviewPrep && _reviewPrep.verdict === 'single-reviewer-ok' && "
     "!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && (_reviewPrep.product_files ?? 0) > 0) { "
+    "_reviewPrep.slices = [{ id: 'whole-diff', files: [], "
+    "diff_path: _reviewPrep.whole_diff_path, "
+    "sidecar_path: (_reviewPrep.whole_diff_sidecars?.personas ?? [])[0] ?? "
+    "String(_reviewPrep.whole_diff_path).replace(/\\.diff$/, '') + '.whole-slice.md', "
+    "contract_blocks: 0 }]; }\n"
+    # A reply with no slices, verdict, error or peer claim over counted product files is reviewed as the
+    # one whole-diff slice, never halted; product_files 0 keeps the verify-only route below.
+    "  if (_reviewPrep && _reviewPrep.verdict == null && _reviewPrep.error == null && "
+    "(_reviewPrep.slices === undefined || Array.isArray(_reviewPrep.slices)) && "
+    "!(Array.isArray(_reviewPrep.slices) ? _reviewPrep.slices : []).length && "
+    "!(_reviewPrep.foreign_claims ?? []).length && !_reviewPrep.review_skip && "
+    "(_reviewPrep.product_files ?? 0) > 0) { "
     "_reviewPrep.slices = [{ id: 'whole-diff', files: [], "
     "diff_path: _reviewPrep.whole_diff_path, "
     "sidecar_path: (_reviewPrep.whole_diff_sidecars?.personas ?? [])[0] ?? "
@@ -2677,13 +2735,15 @@ def compose_execute_review(
                 schema_literal=_op_relay_schema_literal(_schema_literal(agent.schema, stage_schemas)),
             )
             if op_fold_js is not None:
-                op_line = _degrading(
-                    _direct_or_folded_op(agent.op, plan_path, run_base_sha, relay_call), degrade_on_error
-                )
+                folded = _direct_or_folded_op(agent.op, plan_path, run_base_sha, relay_call)
+                if agent.agent_type == TEST_LEG_AGENT_TYPE:
+                    folded = _poll_while_measuring(folded)
+                op_line = _degrading(folded, degrade_on_error)
             else:
-                op_line = _degrading(
-                    _direct_or_relayed_op(agent.op, plan_path, run_base_sha, relay_call), degrade_on_error
-                )
+                relayed = _direct_or_relayed_op(agent.op, plan_path, run_base_sha, relay_call)
+                if agent.agent_type == TEST_LEG_AGENT_TYPE:
+                    relayed = _poll_while_measuring(relayed)
+                op_line = _degrading(relayed, degrade_on_error)
             if not prep_in_wave:
                 op_line = (
                     f"() => _verifyOnly ? ({_not_run_expr(_js_string_literal(_WAVE_SKIPPED + 'verify-only'))}, null)"
@@ -2954,6 +3014,11 @@ def compose_execute_review(
             + _PREP_FROM_WAVE_JS
             + _prep_guards_js(prep_slice_id if prep_run_id is not None else None, define_helper=False)
         )
+    if safe_run_id:
+        for _tl_slot, _tl_agent in tracked:
+            if _tl_agent.agent_type == TEST_LEG_AGENT_TYPE:
+                wave_lines.append(_test_leg_indeterminate_halt_js(f"_reviewWave[_reviewWave.length - {-_tl_slot}]", safe_run_id))
+                break
     if delivery_index is not None:
         offset_from_end = len(whole_diff_agents) - delivery_index
         wave_lines.append(
@@ -3453,6 +3518,24 @@ def _criterion_judge_prompt(
     return judge_type, prompt
 
 
+def sync_anchor_clause(repo_root: Optional[Union[str, Path]]) -> str:
+    """Judge-prompt clause that rules a sync criterion against the upstream sha recorded when the sync row ran.
+
+    Empty without ``repo_root``. The plan path is a run-time slot at compose, so the clause names
+    ``plan_path`` (stated earlier in the prompt) and tells the judge to run the anchor CLI itself.
+    """
+    if repo_root is None:
+        return ""
+    root = Path(str(repo_root)).as_posix()
+    return (
+        "\nSync anchors: run `python -m coordinator_core.ops.dispatch_emit.sync_anchor <plan_path above> "
+        f"--root '{root}'` under the interpreter named above. It prints each EM-run row's recorded "
+        "upstream sha and recorded_at with `reached` (true, false or null for unknown), or `{}` when none is "
+        "recorded. A criterion that the branch is synced with / not behind its upstream is met when the "
+        "anchor reads reached, even if upstream has since advanced; with no anchor, judge it as before."
+    )
+
+
 def criterion_judge_brief(
     review: ExecuteReview,
     *,
@@ -3485,6 +3568,7 @@ def criterion_judge_brief(
         struck_rows=struck_rows, coverage_report=coverage_report, pm_verbatims=pm_verbatims,
         repo_root=repo_root,
     )
+    prompt += sync_anchor_clause(repo_root)
     schema = json.loads(_widen_judge_schema(_schema_literal(review.judge.schema, stage_schemas)))
     return prompt, schema
 

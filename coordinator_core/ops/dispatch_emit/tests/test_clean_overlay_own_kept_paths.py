@@ -335,11 +335,13 @@ def test_an_unreadable_chain_record_is_named_by_own_delta_and_holds_no_path_at_h
 
 def test_a_peer_shared_tracked_path_never_takes_the_raw_recorded_blob(tmp_path, monkeypatch):
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
+    from coordinator_core.ops.dispatch_emit import own_delta_index as odi
 
     root = _world(tmp_path)
     _park_evicted(root, RUN, b"A = 1\nB = 2\nPEER = 9\n")
     _reset_to_head(root)
     monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: {PEER_RUN})
+    monkeypatch.setattr(odi, "peers", lambda _r, _id, paths: {p: [PEER_RUN] for p in paths})
     monkeypatch.setattr(cov, "own_hunk_overrides", lambda *_a, **_k: {MOD: _OWN})
 
     _, overrides = cov.own_delta(root, RUN, [TEST])
@@ -354,6 +356,7 @@ def test_a_peer_shared_tracked_path_never_takes_the_raw_recorded_blob(tmp_path, 
 
 def test_a_peer_shared_untracked_path_takes_the_recorded_blob_when_its_hunks_cannot_be_split(tmp_path, monkeypatch):
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
+    from coordinator_core.ops.dispatch_emit import own_delta_index as odi
     from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
 
     root = _world(tmp_path)
@@ -366,6 +369,7 @@ def test_a_peer_shared_untracked_path_takes_the_recorded_blob_when_its_hunks_can
     )
     (root / new_rel).write_bytes(b"N = 1\nPEER = 2\n")
     monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: {PEER_RUN})
+    monkeypatch.setattr(odi, "peers", lambda _r, _id, paths: {p: [PEER_RUN] for p in paths})
     monkeypatch.setattr(cov, "own_hunk_overrides", lambda *_a, **_k: {})
 
     paths, overrides = cov.own_delta(root, RUN, [TEST])

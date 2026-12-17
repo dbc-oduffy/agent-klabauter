@@ -10,6 +10,7 @@ from coordinator_core.ops.dispatch_emit.xs_scout_values import _TEST_PATH
 
 #: Plan-author model for an S-arm plan; M and larger keep their tier.
 S_PLAN_AUTHOR_TIER = "sonnet"
+S_PLAN_AUTHOR_MODEL = S_PLAN_AUTHOR_TIER
 #: Exactly one code-reviewer on a small arm, never zero.
 SMALL_ARM_CODE_REVIEWERS = 1
 

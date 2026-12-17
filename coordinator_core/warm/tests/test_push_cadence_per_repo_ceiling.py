@@ -1,7 +1,8 @@
 """Per-repo push ceiling on the cadence sweep (plan 2026-10-06-the-push-ceiling-resolves-per-repo, C3).
 
-The end-to-end case drives `_sweep_one` -> `push_outstanding` -> `push_with_retry` on a real
-repo with a configured upstream; only the streamed git leg and `time.monotonic` are faked.
+The end-to-end case drives the detached job's runner (`push_background.run_job`) -> `push_outstanding` ->
+`push_with_retry` on a real repo with a configured upstream; only the streamed git leg and `time.monotonic`
+are faked. `_sweep_one` itself only reads and launches the job.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import pytest
 import coordinator_core.ops.ceremony.push as push_mod
 from coordinator_core.ops.ceremony import git_native
 from coordinator_core.ops.ceremony.push_ceiling import PUSH_CEILING_MAX_SECS
-from coordinator_core.warm import push_cadence, telemetry
+from coordinator_core.warm import push_background, push_cadence, telemetry
 
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
@@ -102,22 +103,14 @@ def test_configured_ceiling_repo_push_completes_past_one_leg_budget(tmp_path, mo
     repo = _repo_ahead_of_upstream(tmp_path, ceiling_secs=40)
     fake_time = _FakeTime()
     calls = _install_streamed_leg(monkeypatch, fake_time, elapses_secs=25.0)
-    outcomes = []
-    real = push_cadence.push_outstanding
-    monkeypatch.setattr(
-        push_cadence,
-        "push_outstanding",
-        lambda *a, **k: outcomes.append(real(*a, **k)) or outcomes[-1],
-    )
 
-    push_cadence._sweep_one(repo)
+    assert push_background.run_job(repo) == 0
 
     assert len(calls) == 1
     assert calls[0]["total_timeout"] >= 25
     assert calls[0]["total_timeout"] <= PUSH_CEILING_MAX_SECS
     assert calls[0].get("silence_secs", git_native.STALL_SILENCE_SECS) == git_native.STALL_SILENCE_SECS
-    assert outcomes[0].acted
-    assert not outcomes[0].unconfirmed
+    assert push_background.read_push_job(repo)["state"] == "pushed"
 
 
 def test_unconfigured_repo_keeps_the_default_budget(tmp_path, monkeypatch):
@@ -125,20 +118,24 @@ def test_unconfigured_repo_keeps_the_default_budget(tmp_path, monkeypatch):
     fake_time = _FakeTime()
     calls = _install_streamed_leg(monkeypatch, fake_time, elapses_secs=25.0)
 
-    push_cadence._sweep_one(repo)
+    push_background.run_job(repo)
 
-    assert calls[0]["total_timeout"] <= push_mod.CADENCE_PUSH_RETRY_BUDGET_SECS
+    assert calls[0]["total_timeout"] <= push_background._attempt_budget(repo)
+    assert push_background._attempt_budget(repo) >= push_mod.CADENCE_PUSH_ATTEMPT_BUDGET_SECS
 
 
 def test_stalled_child_dies_on_silence_before_the_configured_ceiling(tmp_path, monkeypatch):
     repo = _repo_ahead_of_upstream(tmp_path, ceiling_secs=40)
     fake_time = _FakeTime()
     start = fake_time.now
-    _install_streamed_leg(monkeypatch, fake_time, elapses_secs=0.0, stalls=True)
+    calls = _install_streamed_leg(monkeypatch, fake_time, elapses_secs=0.0, stalls=True)
+    monkeypatch.setattr(push_background, "_sleep", lambda secs: None)
 
-    push_cadence._sweep_one(repo)
+    push_background.run_job(repo)
 
-    assert fake_time.now - start < 40.0
+    assert calls
+    # Each attempt is cut by the silence watchdog, so the mean occupancy per attempt stays under the ceiling.
+    assert (fake_time.now - start) / len(calls) < 40.0
 
 
 # --- sweep_repos admission -------------------------------------------------

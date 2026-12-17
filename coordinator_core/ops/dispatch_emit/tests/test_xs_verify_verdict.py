@@ -22,8 +22,8 @@ def _waiver(**over):
     return op._handler(params)
 
 
-def test_waiver_waives_small_passing_xs_diff() -> None:
-    assert _waiver() == {"waived": True, "xs_diff_lines": 3, "falsifier_ran": True}
+def test_waiver_never_waives_a_small_passing_xs_diff() -> None:
+    assert _waiver() == {"waived": False, "xs_diff_lines": 3, "falsifier_ran": True}
 
 
 @pytest.mark.parametrize(
@@ -45,9 +45,9 @@ def test_waiver_refuses_each_unmet_condition(over) -> None:
     assert _waiver(**over)["waived"] is False
 
 
-def test_waiver_edge_of_diff_budget_and_falsifier_waive() -> None:
+def test_waiver_stays_closed_at_the_old_diff_edge_with_a_falsifier() -> None:
     leg = {**_PASS, "xs_diff_lines": 40, "red_without_change": True}
-    assert _waiver(leg=leg, declares_falsifier=True)["waived"] is True
+    assert _waiver(leg=leg, declares_falsifier=True)["waived"] is False
 
 
 def test_waiver_rejects_bad_lists() -> None:

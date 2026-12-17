@@ -88,7 +88,7 @@ def test_a_name_defined_nowhere_is_not_a_foreign_dependency(tmp_path):
 def test_a_name_missing_from_the_runs_own_module_is_not_a_foreign_dependency(tmp_path, monkeypatch):
     root, head = _repo(tmp_path, _OK)
     monkeypatch.setattr(cov, "_own_write_set", lambda _root, _run: frozenset({LIB}))
-    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _root, _run, _shared: {})
+    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _root, _run, _shared, **_k: {})
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
     monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda _root, _rel, exclude_run_id=None: ["peer-run"])

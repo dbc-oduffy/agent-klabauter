@@ -24,6 +24,45 @@ def _load(name, filename):
 
 gen = _load("unimatrix_plugin_gen_vibe", "unimatrix-plugin-gen.py")
 
+
+def test_oversize_command_projects_to_bounded_vibe_skill_parts(tmp_path):
+    commands = tmp_path / "commands"
+    commands.mkdir()
+    body = "Read the ceremony instructions.\n" * 32 + "Finish the ceremony.\n"
+    (commands / "ceremony.md").write_text(body, encoding="utf-8")
+    cap = 256
+    plan = gen._Plan({"commands_to_skills": True, "max_text_bytes": cap,
+                     "plugin_root_token": "${PLUGIN_ROOT}"}, ())
+    plan.host = "vibe"
+    gen._command_skills(plan, tmp_path)
+    files = list(plan.files.values())
+    assert len(files) > 1
+    assert all(len(part) <= cap for part in files)
+    assert b"${PLUGIN_ROOT}/skills/ceremony/part-2.md" in files[0]
+    assert files[-1].endswith(b"Finish the ceremony.\n")
+    assert not plan.unmapped
+
+
+def test_vibe_projection_excludes_manual_only_commands_and_skills(tmp_path):
+    commands = tmp_path / "commands"
+    skills = tmp_path / "skills"
+    commands.mkdir()
+    for name, flag in (("manual", "true"), ("ordinary", "false")):
+        (skills / name).mkdir(parents=True)
+        (skills / name / "SKILL.md").write_text(
+            f"---\ndisable-model-invocation: {flag}\n---\nRead the source skill.\n", encoding="utf-8"
+        )
+        (commands / f"{name}-command.md").write_text(
+            f"---\ndisable-model-invocation: {flag}\n---\nRead the source command.\n", encoding="utf-8"
+        )
+    plan = gen._Plan({"commands_to_skills": True, "max_text_bytes": 1024,
+                     "plugin_root_token": "${PLUGIN_ROOT}"}, ())
+    gen._command_skills(plan, tmp_path)
+    gen._skills(plan, tmp_path)
+    assert set(plan.files) == {"skills/ordinary/SKILL.md", "skills/ordinary-command/SKILL.md"}
+    assert (skills / "manual" / "SKILL.md").is_file()
+    assert (commands / "manual-command.md").is_file()
+
 _DOOR = '"${COORDINATOR_SETTINGS_HOME:-$HOME/.agent-coordinator-settings}/bin/hook-run"'
 
 

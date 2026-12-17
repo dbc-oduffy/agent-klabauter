@@ -682,6 +682,138 @@ def test_staged_run_of_a_dead_owner_is_reaped_and_a_live_owner_is_kept(bare, mon
     assert {"run_id": alive, "reason": "live-workflow"} in out["skipped"]
 
 
+def _abandoned_marker(root: Path, run_id: str, **extra) -> Path:
+    marker = root / "state" / "warp" / run_id / "halted.json"
+    marker.write_text(json.dumps({"status": "halted", "halted": "abandoned", **extra}), encoding="utf-8")
+    return marker
+
+
+def _fire_with_pid(monkeypatch, run_id: str, pid: int, birth) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    record = {"run_id": run_id, "state": "running", "pid": pid, "pid_birth": birth, "log_path": ""}
+    monkeypatch.setattr(halted_run, "_fire_records", lambda root: [record])
+
+
+def test_abandoned_marker_whose_owner_reads_live_is_superseded_to_resumed_with_basis(bare, monkeypatch):
+    from coordinator_core.ask_spool.record import pid_create_time
+    from coordinator_core.session import liveness
+
+    run_id = "ask-20261001T000020-sup001"
+    _stage(bare, run_id, "fe7a1a9f-0000-4000-8000-000000000003")
+    _record(bare, run_id, age=run_token.TTL_SECONDS + 3600)
+    marker = _abandoned_marker(bare, run_id, sizing_rel=None)
+    monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: False)
+    _fire_with_pid(monkeypatch, run_id, os.getpid(), pid_create_time(os.getpid()))
+
+    out = _reap(bare, run_ids=[run_id])
+
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    assert out["superseded"] == [run_id]
+    assert data["status"] == "resumed" and data["superseded_basis"] == "pid+birth"
+    assert run_id not in out["reaped"]
+
+
+def test_abandoned_marker_with_an_unknown_owner_stays_abandoned(bare, monkeypatch):
+    from coordinator_core.session import liveness
+
+    run_id = "ask-20261001T000021-sup002"
+    _stage(bare, run_id, "fe7a1a9f-0000-4000-8000-000000000004")
+    _record(bare, run_id, age=run_token.TTL_SECONDS + 3600)
+    marker = _abandoned_marker(bare, run_id)
+    monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: False)
+
+    out = _reap(bare, run_ids=[run_id])
+
+    assert "superseded" not in out
+    assert json.loads(marker.read_text(encoding="utf-8"))["status"] == "halted"
+
+
+def test_a_non_abandoned_halt_is_never_superseded_by_a_live_owner(bare, monkeypatch):
+    from coordinator_core.ask_spool.record import pid_create_time
+
+    run_id = "ask-20261001T000022-sup003"
+    _stage(bare, run_id, "fe7a1a9f-0000-4000-8000-000000000005")
+    _record(bare, run_id, age=run_token.TTL_SECONDS + 3600)
+    marker = _abandoned_marker(bare, run_id)
+    marker.write_text(json.dumps({"status": "halted", "halted": "red_gate"}), encoding="utf-8")
+    _fire_with_pid(monkeypatch, run_id, os.getpid(), pid_create_time(os.getpid()))
+
+    out = _reap(bare, run_ids=[run_id])
+
+    assert "superseded" not in out
+    assert json.loads(marker.read_text(encoding="utf-8"))["halted"] == "red_gate"
+
+
+def test_dry_run_supersedes_nothing(bare, monkeypatch):
+    from coordinator_core.ask_spool.record import pid_create_time
+
+    run_id = "ask-20261001T000023-sup004"
+    _stage(bare, run_id, "fe7a1a9f-0000-4000-8000-000000000006")
+    _record(bare, run_id, age=run_token.TTL_SECONDS + 3600)
+    marker = _abandoned_marker(bare, run_id)
+    _fire_with_pid(monkeypatch, run_id, os.getpid(), pid_create_time(os.getpid()))
+
+    out = _reap(bare, run_ids=[run_id], dry_run=True)
+
+    assert "superseded" not in out
+    assert json.loads(marker.read_text(encoding="utf-8"))["status"] == "halted"
+
+
+def test_superseded_run_is_not_already_reaped_but_a_plain_abandoned_one_is(bare, monkeypatch):
+    run_id = "ask-20261001T000025-sup005"
+    _stage(bare, run_id, "fe7a1a9f-0000-4000-8000-000000000008")
+    marker = _abandoned_marker(bare, run_id)
+    monkeypatch.setattr(ar.run_artifacts, "read_tracked_outcome", lambda root, rid: {"state": "abandoned"})
+
+    assert ar._already_reaped(bare, run_id, None, set()) is True
+
+    marker.write_text(json.dumps({"status": "resumed", "halted": "abandoned", "superseded_basis": "pid+birth"}), encoding="utf-8")
+
+    assert ar._already_reaped(bare, run_id, None, set()) is False
+
+
+def test_a_reap_probing_several_dead_owners_enumerates_processes_once(bare, monkeypatch):
+    from coordinator_core.bash_guards import _host_probe
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.session import liveness
+    from coordinator_core.warm import owner_liveness
+
+    run_ids = [f"ask-20261001T00003{i}-bat00{i}" for i in range(3)]
+    records = []
+    for i, run_id in enumerate(run_ids):
+        _stage(bare, run_id, f"fe7a1a9f-0000-4000-8000-00000000010{i}")
+        _record(bare, run_id, age=run_token.TTL_SECONDS + 3600)
+        _abandoned_marker(bare, run_id)
+        records.append({"run_id": run_id, "state": "running", "pid": 900000 + i, "pid_birth": 1.0, "log_path": ""})
+    calls: list[int] = []
+    monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: False)
+    monkeypatch.setattr(halted_run, "_fire_records", lambda root: records)
+    monkeypatch.setattr(owner_liveness, "_pid_state", lambda pid: False)
+    monkeypatch.setattr(_host_probe, "snapshot", lambda: calls.append(1) or [])
+
+    _reap(bare, run_ids=run_ids)
+
+    assert calls == [1]
+
+
+def test_live_pid_owner_with_a_stale_session_registry_is_not_reaped(bare, monkeypatch):
+    from coordinator_core.ask_spool.record import pid_create_time
+    from coordinator_core.session import liveness
+
+    run_id = "ask-20261001T000024-live02"
+    _stage(bare, run_id, "fe7a1a9f-0000-4000-8000-000000000007")
+    _record(bare, run_id, age=run_token.TTL_SECONDS + 3600)
+    monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: False)
+    _fire_with_pid(monkeypatch, run_id, os.getpid(), pid_create_time(os.getpid()))
+
+    out = _reap(bare)
+
+    assert run_id not in out["reaped"]
+    assert {"run_id": run_id, "reason": "live-workflow"} in out["skipped"]
+    assert not (bare / "state" / "warp" / run_id / "halted.json").exists()
+
+
 def test_reap_whose_records_already_match_head_is_ok(bare, monkeypatch):
     from coordinator_core.warm import entry_seam
 
@@ -708,6 +840,59 @@ def test_reap_commit_that_fails_for_another_reason_stays_an_error(bare, monkeypa
     out = _reap(bare)
 
     assert out["ok"] is False
+
+
+class _TimedOut:
+    ok = False
+    timed_out = True
+    returncode = -1
+    stderr = ""
+    stdout_bytes = b""
+
+
+def test_named_run_status_is_scoped_to_that_runs_paths(bare, monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(ar, "run_git", lambda argv, **k: seen.append(argv) or _TimedOut())
+
+    _reap(bare, run_ids=[STALE])
+
+    specs = seen[0][seen[0].index("--") + 1:]
+    assert specs == [f":(literal)state/warp/{STALE}/"]
+
+
+def test_unscoped_reap_status_still_spans_every_root(bare, monkeypatch):
+    seen: list = []
+    monkeypatch.setattr(ar, "run_git", lambda argv, **k: seen.append(argv) or _TimedOut())
+
+    out = _reap(bare)
+
+    assert len(seen[0][seen[0].index("--") + 1:]) == len(ar.STATUS_ROOTS)
+    assert out["ok"] is False and "failed" in out["error"]
+
+
+def test_named_run_status_timeout_is_a_deferred_reap_not_a_failure(bare, monkeypatch):
+    monkeypatch.setattr(ar, "run_git", lambda argv, **k: _TimedOut())
+
+    out = _reap(bare, run_ids=[STALE])
+
+    assert out["ok"] is True and out["status_deferred"] is True
+    assert out["reaped"] == [] and out["committed_sha"] is None
+    assert out["skipped"] == [{"run_id": STALE, "reason": "status-unavailable"}]
+    assert "timed out" in out["note"]
+
+
+def test_abandon_whose_status_times_out_keeps_the_halt_marker_and_is_accepted(bare, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    _record(bare, STALE, age=run_token.TTL_SECONDS + 3600)
+    monkeypatch.setattr(ar, "run_git", lambda argv, **k: _TimedOut())
+
+    out = minted_run._abandon(bare, STALE, False)
+
+    assert out["ok"] is True and out["refusal"] is None
+    assert out["abandonment"] == "accepted" and out["skip_reason"] == "status-unavailable"
+    assert "reap deferred" in out["note"]
+    assert (bare / "state" / "warp" / STALE / "halted.json").exists()
 
 
 MINTED = "ask-20261001T000020-aaaa20"
@@ -970,3 +1155,36 @@ def test_run_id_beside_run_ids_is_refused(repo):
     out = _reap(repo, dry_run=True, run_id=STALE, run_ids=[STALE2])
 
     assert "error" in out
+
+
+def _settle_owner(monkeypatch, state: str) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.warm import live_runs, owner_liveness
+
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
+    monkeypatch.setattr(live_runs, "_owner_live", lambda sid, memo=None: False)
+    monkeypatch.setattr(live_runs, "_owner_inputs", lambda *a, **k: ([], None))
+    monkeypatch.setattr(owner_liveness, "owner_alive", lambda **k: owner_liveness.OwnerVerdict(state, "test"))
+
+
+@pytest.mark.parametrize("state,settled", [("dead", True), ("unknown", False), ("live", False)])
+def test_mark_abandoned_if_stopped_settles_only_a_dead_owner(tmp_path, monkeypatch, state, settled):
+    (tmp_path / ".git").mkdir()
+    run_id = "ask-20261216T000000-settle1"
+    _stage(tmp_path, run_id, "fe7a1a9f-0000-4000-8000-000000000003")
+    _settle_owner(monkeypatch, state)
+
+    assert ar.mark_abandoned_if_stopped(tmp_path, run_id) is settled
+    assert (tmp_path / "state" / "warp" / run_id / "halted.json").exists() is settled
+
+
+def test_mark_abandoned_if_stopped_leaves_a_run_with_a_closed_marker(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    run_id = "ask-20261216T000000-settle2"
+    _stage(tmp_path, run_id, "fe7a1a9f-0000-4000-8000-000000000004")
+    marker = tmp_path / "state" / "warp" / run_id / "halted.json"
+    marker.write_text(json.dumps({"status": "closed"}), encoding="utf-8")
+    _settle_owner(monkeypatch, "dead")
+
+    assert ar.mark_abandoned_if_stopped(tmp_path, run_id) is False
+    assert json.loads(marker.read_text(encoding="utf-8")) == {"status": "closed"}

@@ -101,25 +101,31 @@ def _denied(result) -> bool:
     return bool(result) and result["hookSpecificOutput"].get("permissionDecision") == "deny"
 
 
-def _consecutive_writes_denied(root: Path) -> bool:
+def _consecutive_writes_nagged_never_denied(root: Path) -> bool:
+    """The EM hand write is nagged, never denied (PM 2026-12-14; `deny_registry.ADVISORY_BY_RULING`)."""
+    from coordinator_core import deny_registry
     from coordinator_core.session import xs_lane_budget as xlb
 
-    results = [_em_write(root) for _ in range(xlb.CONSECUTIVE_LIMIT)]
-    return not any(_denied(r) for r in results[:-1]) and _denied(results[-1])
+    results = [_em_write(root) for _ in range(xlb.CONSECUTIVE_LIMIT + 1)]
+    return (
+        "nudge-em-code-dispatch" in deny_registry.ADVISORY_BY_RULING
+        and all(r for r in results)
+        and not any(_denied(r) for r in results)
+    )
 
 
-def test_p2_em_product_write_with_no_engine_run_is_denied(em_root):
-    assert _consecutive_writes_denied(em_root)
+def test_p2_em_product_write_with_no_engine_run_is_nagged_and_never_denied(em_root):
+    assert _consecutive_writes_nagged_never_denied(em_root)
 
 
 def test_p2_a_worker_write_is_never_denied_by_the_em_guard(em_root):
     assert not _denied(_em_write(em_root, agent_id="worker-1"))
 
 
-def test_p2_terminal_engine_failure_admits_the_em_write_and_no_record_denies_it(em_root, monkeypatch):
+def test_p2_terminal_engine_failure_admits_the_em_write_and_no_record_nags_it(em_root, monkeypatch):
     from coordinator_core.session import engine_route_state as ers
 
-    assert _consecutive_writes_denied(em_root)
+    assert _consecutive_writes_nagged_never_denied(em_root)
     assert ers.record_engine_failure(em_root, SID, "staged_prompt_write_indeterminate")
     assert not _denied(_em_write(em_root))
 
@@ -319,7 +325,7 @@ def _sizing(**fields) -> dict:
 def test_ask_gate_sizing_seam_refuses_each_witness_text(ruled_root, kind):
     import coordinator_core.sizing_assemble as sa
 
-    doc = _sizing(premise={"provenance": "read", "evidence": WITNESS_TEXTS[kind]})
+    doc = _sizing(intent=WITNESS_TEXTS[kind])
     assert sa.verbatim_gate_refusals(ruled_root, doc), kind
 
 
@@ -339,7 +345,16 @@ def test_ask_gate_op_runs_the_sizing_seam_on_its_default_path():
     assert "sa.verbatim_gate_refusals(repo_root, sizing)" in inspect.getsource(ask_gate)
 
 
-@pytest.mark.parametrize("kind", sorted(WITNESS_TEXTS))
+def test_ask_stage_flags_without_refusing_an_engine_size_rule_citation_in_a_plan_row_and_in_a_brief(ruled_root):
+    from coordinator_core.ops.dispatch_emit import ask_brief
+    from coordinator_core.ops.dispatch_emit.ask_stage import _row_ruling_refusal
+
+    text = WITNESS_TEXTS["engine_size_rule"]
+    assert _row_ruling_refusal(ruled_root, {"title": "C1", "body": text}, None) is None
+    ask_brief.load_em_brief(ruled_root, brief=text, brief_file=None)
+
+
+@pytest.mark.parametrize("kind", sorted(set(WITNESS_TEXTS) - {"engine_size_rule"}))
 def test_ask_stage_refuses_each_witness_text_in_a_plan_row_and_in_a_brief(ruled_root, kind):
     from coordinator_core.ops.dispatch_emit import ask_brief
     from coordinator_core.ops.dispatch_emit.ask_stage import _row_ruling_refusal

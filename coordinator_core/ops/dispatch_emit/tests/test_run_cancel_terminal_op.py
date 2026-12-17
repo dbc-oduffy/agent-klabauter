@@ -96,6 +96,14 @@ def test_halted_run_withholding_nothing_cancels_and_leaves_the_pause_listing(rep
     assert RUN not in {p["run_id"] for p in halt_pauses.paused_runs(repo)["pauses"]}
 
 
+def test_cancel_stamps_the_run_stage_file_halted_over_a_staged_stage(repo):
+    rd = _run(repo, stage="staged")
+    assert json.loads((rd / "run-stage.json").read_text(encoding="utf-8"))["stage"] == "staged"
+    assert _cancel(repo)["ok"] is True
+    assert json.loads((rd / "run-stage.json").read_text(encoding="utf-8"))["stage"] == "halted"
+    assert read_run_stage(repo, RUN)["stage"] == "halted"
+
+
 def test_repeat_cancel_is_a_noop(repo):
     _run(repo)
     _cancel(repo)
@@ -154,8 +162,7 @@ def test_live_pid_running_fire_refuses(repo, monkeypatch):
     from coordinator_core.ops.workflow_fire import fire
 
     rd = _run(repo)
-    monkeypatch.setattr(fire, "_pid_alive", lambda pid: True)
-    monkeypatch.setattr(fire, "_birth_matches", lambda pid, birth: True)
+    monkeypatch.setattr(fire, "_driver_live", lambda record: True)
     _write_fire(repo, state="running", pid=4242, pid_birth=1.0)
     reply = _cancel(repo)
     assert reply["ok"] is False and "live fire" in reply["error"]
@@ -216,3 +223,71 @@ def test_op_is_resolvable_through_the_registry():
     from coordinator_core.ipc import get_op_handler
 
     assert get_op_handler(run_cancel_terminal.OP_NAME) is not None
+
+
+CHILD = "ask-20261210T130000-aaaaaa"
+
+
+def _child(
+    repo: Path, rel: str, *, chain_parent: str | None = RUN, marker: dict | None = None, token: bool = False,
+) -> None:
+    rd = record_dir(repo, CHILD)
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "run.json").write_text(
+        json.dumps({"sizing_rel": rel, **({"chain_parent": chain_parent} if chain_parent else {})}), encoding="utf-8"
+    )
+    write_run_stage_at(rd, "staged")
+    if marker is not None:
+        (rd / halted_run.HALTED_FILE).write_text(json.dumps({"sizing_rel": rel, **marker}), encoding="utf-8")
+    if token:
+        run_token.mint(repo, CHILD, "child.mjs", session_id="5e1f0000-0000-4000-8000-0000000000c1")
+
+
+def _sizing_bytes(repo: Path) -> bytes:
+    return Path(record_homes.record_path(str(repo), "sizings", NAME)).read_bytes()
+
+
+@pytest.mark.parametrize("token", [True, False], ids=["token-held", "tokenless-unlanded"])
+def test_a_live_chained_child_keeps_the_shared_sizing_untouched(repo, token):
+    rd = _run(repo)
+    _child(repo, _sizing(repo)[1], token=token)
+    before = _sizing_bytes(repo)
+    reply = _cancel(repo)
+    assert reply["ok"] is True and reply["already_cancelled"] is False, reply
+    assert reply["sizing"] == {"rel": _sizing(repo)[1], "kept": f"bound to live run {CHILD}"}
+    assert _marker(rd)["status"] == halted_run.STATUS_CLOSED
+    assert _sizing_bytes(repo) == before and _sizing_status(repo) == "routed"
+
+
+def test_a_live_chained_child_keeps_the_sizing_on_a_supersede_cancel_too(repo):
+    _run(repo)
+    _child(repo, _sizing(repo)[1], token=True)
+    reply = _cancel(repo, superseded_by="ask-20261210T140000-bbbbbb")
+    assert reply["sizing"]["kept"] == f"bound to live run {CHILD}"
+    assert _sizing_status(repo) == "routed"
+
+
+@pytest.mark.parametrize("status", [halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED, halted_run.STATUS_SUPERSEDED])
+def test_an_ended_chained_child_does_not_keep_the_sizing(repo, status):
+    rd = _run(repo)
+    _child(repo, _sizing(repo)[1], marker={"status": status, "halted": "x"})
+    _assert_cancelled(repo, rd, _cancel(repo), "declined")
+
+
+def test_a_co_bound_run_that_is_neither_chained_nor_token_holding_does_not_keep_the_sizing(repo):
+    rd = _run(repo)
+    _child(repo, _sizing(repo)[1], chain_parent=None)
+    _assert_cancelled(repo, rd, _cancel(repo), "declined")
+
+
+def test_a_token_holding_co_bound_run_keeps_the_sizing_without_a_chain_link(repo):
+    _run(repo)
+    _child(repo, _sizing(repo)[1], chain_parent=None, token=True)
+    assert _cancel(repo)["sizing"]["kept"] == f"bound to live run {CHILD}"
+    assert _sizing_status(repo) == "routed"
+
+
+def test_a_chained_child_bound_to_another_sizing_does_not_keep_this_one(repo):
+    rd = _run(repo)
+    _child(repo, "state/sizings/2026-12/other.yaml", token=True)
+    _assert_cancelled(repo, rd, _cancel(repo), "declined")

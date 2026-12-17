@@ -89,3 +89,27 @@ def test_stamp_is_written_after_the_gates_not_before():
         "the engine stamp is written before the closure gate can refuse the "
         "row -- a failing round would ship a stamp naming a build it rejected"
     )
+
+
+_MIRROR_GITIGNORE = Path(__file__).resolve().parents[3] / "dist" / "klabauter-toplevel" / ".gitignore"
+
+
+def _mirror_ignores(rel: str) -> bool:
+    lines = {ln.strip() for ln in _MIRROR_GITIGNORE.read_text(encoding="utf-8").splitlines()}
+    return rel in lines
+
+
+def test_mirror_gitignore_names_the_three_untracked_door_artifacts_exactly():
+    """A built door leaves `door`, `door.engine-root.txt` and `door.provenance.json` untracked in a
+    published engine checkout; the mirror ignores each by exact path."""
+    for name in ("door", "door.engine-root.txt", "door.provenance.json"):
+        assert _mirror_ignores(f"coordinator_core/warm/door/{name}"), name
+
+
+def test_mirror_gitignore_never_hides_the_tracked_door_binaries():
+    """`door.exe`, `door-w.exe` and their provenance are tracked payload: no glob may swallow them."""
+    lines = {ln.strip() for ln in _MIRROR_GITIGNORE.read_text(encoding="utf-8").splitlines()}
+    door_dir = "coordinator_core/warm/door"
+    assert f"{door_dir}/" not in lines and f"{door_dir}/*" not in lines and f"{door_dir}/door*" not in lines
+    for tracked in ("door.exe", "door-w.exe", "door-w.exe.provenance.json"):
+        assert f"{door_dir}/{tracked}" not in lines, tracked

@@ -58,6 +58,42 @@ def test_deadline_killed_leg_records_timeout_and_gate_reads_timed_out(leg_verdic
     assert ltt.ZERO_FAIL_UNATTRIBUTED not in reasons
 
 
+@pytest.fixture(scope="module")
+def hung_verdict(tmp_path_factory) -> dict:
+    """A leg whose one test sleeps past a 3s per-test timeout, well inside the leg budget."""
+    root = tmp_path_factory.mktemp("hungrepo")
+    (root / "tests").mkdir()
+    (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    (root / "coordinator.local.md").write_text(
+        f'---\ntargeted_test_python: "{Path(sys.executable).as_posix()}"\n---\n', encoding="utf-8")
+    (root / TARGET).write_text(_STUB, encoding="utf-8")
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@t", "-C", str(root)]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    subprocess.run([*git, "init", "-q"], check=True, creationflags=flags)
+    subprocess.run([*git, "add", "-A"], check=True, creationflags=flags)
+    subprocess.run([*git, "commit", "-q", "-m", "stub"], check=True, creationflags=flags)
+    out = root / "leg.json"
+    runner = ("import sys\nimport coordinator_core.ops.test_leg_run as t\nt.PER_TEST_TIMEOUT_S = 3\n"
+              "sys.exit(t.main(sys.argv[1:]))\n")
+    subprocess.run(
+        [sys.executable, "-c", runner, "--repo-root", str(root), "--run-id", "hung-verdict-e2e",
+         "--budget-s", "120", "--out", str(out), "--", TARGET],
+        cwd=str(root), env={**os.environ, "PYTHONPATH": str(REPO)}, capture_output=True, text=True,
+        timeout=240, creationflags=flags,
+    )
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+def test_per_test_timeout_names_the_hung_test_and_the_gate_reads_timed_out(hung_verdict):
+    block = hung_verdict.get("timeout")
+    assert isinstance(block, dict), f"no timeout block: {hung_verdict.get('summary')}"
+    assert block["hung_test"] == f"{TARGET}::test_sleeps_past_budget"
+    findings, check = ltt.failed_targeted_tests(hung_verdict)
+    assert check == "failed"
+    assert [f.reason for f in findings] == [ltt.LEG_TIMED_OUT]
+    assert block["hung_test"] in findings[0].detail
+
+
 def test_same_verdict_without_timeout_block_would_name_no_failure(leg_verdict):
     verdict = leg_verdict
     stripped = {k: v for k, v in verdict.items() if k != ltt.TIMEOUT_KEY}

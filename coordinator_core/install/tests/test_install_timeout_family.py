@@ -92,6 +92,8 @@ def _over_ceiling_literals(path: Path) -> List[Tuple[int, str, float]]:
                 if not isinstance(target, ast.Name) or "TIMEOUT" not in target.id.upper():
                     continue
                 value = _numeric(node.value)
+                if value is not None and target.id.upper().endswith("_MS"):
+                    value = value / 1000
                 if value is not None and value > _BARE_LITERAL_CEILING_SECS:
                     found.append((node.lineno, target.id, value))
     return found

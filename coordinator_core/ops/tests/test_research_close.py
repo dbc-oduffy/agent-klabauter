@@ -1356,17 +1356,15 @@ def _head(repo: Path) -> str:
     ).stdout.strip()
 
 
-def test_no_rag_halts_before_commit(repo, scratch, rag_env):
+def test_no_rag_is_a_flag_and_the_close_still_commits(repo, scratch, rag_env):
     rag_env(0)
     rag_env(0)
-    before, head = _count(repo), _head(repo)
+    before = _count(repo)
     out = _rag_close(repo, scratch)
-    assert out["exit_code"] == 0 and out["committed"] is False
-    assert _count(repo) == before and _head(repo) == head
-    assert out["halted"] == "example_retrieval_repo_unused" == out["halted_by"]["halted"]
-    assert [a["rag_calls"] for a in out["halted_by"]["agents"]] == [0, 0]
+    assert out["exit_code"] == 0 and out["committed"] is True and _count(repo) == before + 1
+    assert "halted" not in out and "halted_by" not in out["rag_use"]
     assert out["rag_use"]["verdict"] == "rag_not_used" and len(out["rag_use"]["per_worker"]) == 2
-    assert _RAG_RUN in out["next_action"]
+    assert [w["verdict"] for w in out["rag_use"]["per_worker"]] == ["fail", "fail"]
 
 
 def test_tier_none_closes_and_commits_with_no_rag_use(repo, scratch, rag_env, monkeypatch):
@@ -1394,14 +1392,14 @@ def test_close_with_no_readable_worker_transcript_is_unreadable_never_zero(repo,
     assert "next_action" not in out and "halted" not in out
 
 
-def test_halted_close_writes_rag_use_into_the_runs_existing_stage_record(repo, scratch, rag_env):
+def test_flagged_close_writes_rag_use_into_the_runs_existing_stage_record(repo, scratch, rag_env):
     from coordinator_core.ops.dispatch_emit import ask_contract
 
     rag_env(0)
     ask_contract.write_run_stage(repo, _RAG_RUN, "staged")
     out = _rag_close(repo, scratch)
     record = ask_contract.read_run_stage(repo, _RAG_RUN)
-    assert out["committed"] is False
+    assert out["committed"] is True
     assert record["stage"] == "staged" and record["rag_use"] == out["rag_use"]
     assert record["rag_use"]["verdict"] == "rag_not_used"
 

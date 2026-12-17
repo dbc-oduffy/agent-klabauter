@@ -111,17 +111,6 @@ def test_web_only_split_is_byte_identical_to_str_call(tmp_path: Path) -> None:
         {"text": "q", "target": "repo", "ref": ""},
         {"text": "q", "target": "ftp", "ref": "x"},
         {"text": "q", "target": "web", "ref": "x"},
-        {"text": "q", "target": "local", "ref": ""},
-        {"text": "q", "target": "local", "ref": "a\nb"},
-        {"text": "q", "target": "local", "ref": "netstat -an"},
-        {"text": "q", "target": "local", "ref": "not-a-probe"},
-        {"text": "q", "targets": ["local:not-a-probe"]},
-        {"text": "q", "targets": ["local:credential-entries:a;rm"]},
-        {"text": "q", "targets": ["local:credential-entries:a b"]},
-        {"text": "q", "targets": ["local:credential-entries:$(x)"]},
-        {"text": "q", "targets": ["local:credential-entries"]},
-        {"text": "q", "targets": ["local:credential-entries:"]},
-        {"text": "q", "targets": ["local:claude-json-keys:x"]},
         {"text": "q", "targets": []},
         {"text": "q", "targets": ["web", "web"]},
         {"text": "q", "targets": ["ftp:x"]},
@@ -134,6 +123,26 @@ def test_bad_targets_are_refused_naming_the_question(tmp_path: Path, bad) -> Non
     with pytest.raises(PipelineEmitRefused) as err:
         re_.normalize_scout_questions(tmp_path, ["ok", bad], ALLOW)
     assert "scout question 2" in str(err.value.args)
+
+
+@pytest.mark.parametrize("bad", [
+        {"text": "q", "target": "local", "ref": ""},
+        {"text": "q", "target": "local", "ref": "a\nb"},
+        {"text": "q", "target": "local", "ref": "netstat -an"},
+        {"text": "q", "target": "local", "ref": "not-a-probe"},
+        {"text": "q", "targets": ["local:not-a-probe"]},
+        {"text": "q", "targets": ["local:credential-entries:a;rm"]},
+        {"text": "q", "targets": ["local:credential-entries:a b"]},
+        {"text": "q", "targets": ["local:credential-entries:$(x)"]},
+        {"text": "q", "targets": ["local:credential-entries"]},
+        {"text": "q", "targets": ["local:credential-entries:"]},
+        {"text": "q", "targets": ["local:claude-json-keys:x"]},
+])
+def test_bad_local_probe_targets_are_skipped_naming_the_question(tmp_path: Path, bad) -> None:
+    skipped: list = []
+    out = re_.normalize_scout_questions(tmp_path, ["ok", bad], ALLOW, skipped)
+    assert [q["text"] for q in out] == ["ok"]
+    assert skipped and skipped[0]["question"] == 2 and skipped[0]["target"] == "local"
 
 
 @pytest.mark.parametrize("ref", ["claude-json-keys", "credential-entries:a.b_c-1", "claude-settings-tree"])
@@ -238,6 +247,45 @@ def test_unknown_mode_is_refused(tmp_path: Path) -> None:
 def test_single_question_has_no_preamble(tmp_path: Path) -> None:
     rel = re_.write_ask(tmp_path, SCRATCH, "A", ["only one?"])
     assert "Research questions:" not in (tmp_path / rel).read_text(encoding="utf-8")
+
+
+_COVERAGE = "## Requirement coverage\n\n- R1 | - | question 1 | q | finding: pending | gap: none\n"
+
+
+def test_write_ask_puts_the_coverage_after_the_questions_and_before_not_researched(tmp_path: Path) -> None:
+    rel = re_.write_ask(tmp_path, SCRATCH, "A", ["one?", "two?"], coverage=_COVERAGE, not_researched="## Not researched\n")
+    text = (tmp_path / rel).read_text(encoding="utf-8")
+    assert text.index("## two") < text.index("## Requirement coverage") < text.index("## Not researched")
+    plain = re_.write_ask(tmp_path / "b", SCRATCH, "A", ["one?", "two?"])
+    assert "Requirement coverage" not in (tmp_path / "b" / plain).read_text(encoding="utf-8")
+
+
+def test_bind_coverage_never_edits_a_sizing_and_carries_the_block_in_the_brief_file(tmp_path: Path) -> None:
+    sizing = tmp_path / "state" / "s.yaml"
+    sizing.parent.mkdir()
+    sizing.write_text("research: {}\n", encoding="utf-8")
+    brief = re_.bind_coverage(tmp_path, SCRATCH, "state/s.yaml", _COVERAGE)
+    assert brief == f"{SCRATCH}/brief.md"
+    assert sizing.read_text(encoding="utf-8") == "research: {}\n"
+    text = (tmp_path / brief).read_text(encoding="utf-8")
+    assert "`state/s.yaml`" in text and _COVERAGE.strip() in text
+    assert re_.bind_coverage(tmp_path, SCRATCH, "state/s.yaml", "") == "state/s.yaml"
+
+
+@pytest.mark.parametrize("scratch", [SCRATCH, "docs/research/topic"])
+def test_bind_output_paths_binds_the_synthesis_to_close_each_coverage_row(tmp_path: Path, scratch: str) -> None:
+    ask = re_.write_ask(tmp_path, scratch, "A", ["one?"], coverage=_COVERAGE)
+    brief = re_.bind_output_paths(tmp_path, scratch, ask, coverage=True)
+    text = (tmp_path / brief).read_text(encoding="utf-8")
+    assert re_.COVERAGE_BINDING in text
+    assert "`evidence: <path#anchor>` or `unresolved gap: <why>`" in text
+    assert text.index(re_.COVERAGE_BINDING) < text.index("\n## Requirement coverage\n")
+
+
+def test_bind_output_paths_without_coverage_adds_no_binding(tmp_path: Path) -> None:
+    ask = re_.write_ask(tmp_path, SCRATCH, "A", ["one?"])
+    assert re_.COVERAGE_BINDING not in (tmp_path / re_.bind_output_paths(tmp_path, SCRATCH, ask)).read_text(encoding="utf-8")
+    assert re_.bind_output_paths(tmp_path, "docs/research/topic", ask) == ask
 
 
 def test_cap_applies_to_mappings(tmp_path: Path) -> None:

@@ -58,7 +58,7 @@ def box(tmp_path, monkeypatch):
     from coordinator_core.install import host_install_codex
 
     for key in ("CLAUDE_PLUGIN_ROOT", "COORDINATOR_DISABLE_MACHINE_MUTATION", "XDG_CONFIG_HOME", "MUSE_HOME",
-                "COORDINATOR_ENGINE_ROOT"):
+                "COORDINATOR_ENGINE_ROOT", "ANTIGRAVITY_APP_DATA_DIR", "AGY_BRAIN_DIR"):
         monkeypatch.delenv(key, raising=False)
     home = tmp_path / "home"
     home.mkdir()

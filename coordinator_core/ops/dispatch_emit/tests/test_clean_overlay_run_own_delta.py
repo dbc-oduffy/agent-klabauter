@@ -1,6 +1,7 @@
 """`--export-run` overlays the run's own delta: its declared paths plus the paths its own agents wrote, never a peer's."""
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -12,6 +13,7 @@ from coordinator_core.ops import review_reverify as rr
 from coordinator_core.ops.pre_review_dir import pre_review_dir
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import land_run, review_edits
+from coordinator_core.ops.dispatch_emit import own_delta_index as odi
 from coordinator_core.ops.review_slice_id import run_prep_slice_prefix
 from coordinator_core.session.machinery_paths import share_dir
 from coordinator_core.win_portability import no_console_creationflags
@@ -77,6 +79,8 @@ def _world(tmp_path, monkeypatch):
     writes = {"tests/test_new.py": AGENT, "src/helper.py": AGENT, PEER: "peer-agent"}
     monkeypatch.setattr(review_edits, "review_writes", lambda *_a, **_k: dict(writes))
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {PEER: "peer-run"})
+    monkeypatch.setattr(odi, "live_named", lambda _r, _id, paths: {p: ["peer-run"] for p in paths if p == PEER})
+    monkeypatch.setattr(odi, "live_holders", lambda *_a, **_k: {})
     monkeypatch.setattr(rr, "_run_agents", lambda *_a, **_k: {AGENT})
     monkeypatch.setattr(land_run, "_firing_sessions", lambda *_a, **_k: {SESSION})
     return root
@@ -92,11 +96,13 @@ def test_the_run_s_uncommitted_test_and_helper_are_collected_and_pass_in_the_mir
     assert _main(root, sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests/test_new.py") == 0
 
 
-def test_a_peer_declared_dirty_path_stays_at_its_base_bytes_in_the_mirror(tmp_path, monkeypatch):
+def test_a_peer_declared_dirty_path_stays_at_its_base_bytes_in_the_own_delta(tmp_path, monkeypatch):
     root = _world(tmp_path, monkeypatch)
-    probe = "import src.peer as p, src.helper as h; raise SystemExit(0 if (p.P, h.C) == (1, 3) else 3)"
 
-    assert _main(root, sys.executable, "-c", probe) == 0
+    paths, overrides = cov.own_delta(root, RUN, ["src/mod.py", PEER])
+
+    assert overrides[PEER] == b"P = 1\n"
+    assert "src/helper.py" in paths and "src/helper.py" not in overrides
 
 
 def test_the_own_delta_is_declared_plus_own_written_minus_sibling_declared(tmp_path, monkeypatch):
@@ -110,14 +116,10 @@ def test_the_own_delta_is_declared_plus_own_written_minus_sibling_declared(tmp_p
 def test_a_path_shared_with_a_peer_reaches_the_mirror_at_head_plus_the_run_s_own_hunks(tmp_path, monkeypatch):
     root = _world(tmp_path, monkeypatch)
     monkeypatch.setattr(cov, "own_hunk_overrides", lambda *_a, **_k: {PEER: b"P = 5\n"})
-    probe = "import src.peer as p; raise SystemExit(0 if p.P == 5 else 3)"
 
     paths, overrides = cov.own_delta(root, RUN, ["src/mod.py", PEER])
 
     assert PEER in paths and overrides == {PEER: b"P = 5\n"}
-    ran = cov.run_in_export(root, RUN, paths, [sys.executable, "-c", probe], overrides)
-
-    assert ran.returncode == 0, ran.stderr
 
 
 def test_a_shared_path_with_no_splittable_own_hunks_stays_at_head_never_the_peer_bytes(tmp_path, monkeypatch):
@@ -130,20 +132,16 @@ def test_a_shared_path_with_no_splittable_own_hunks_stays_at_head_never_the_peer
 
 
 def _leg_tree(root):
-    import contextlib
-
+    """Each path's bytes in the test leg's overlay (`_declared_overlay_detail`: override bytes, else the worktree's)."""
     from coordinator_core.ops import test_leg_run
 
     record = cov.measured_rev_record_path(root, RUN).parent
     (record / "manifest.json").write_text(
         json.dumps({"review_declared_paths": ["src/mod.py", PEER]}), encoding="utf-8",
     )
-    result: dict = {}
-    with contextlib.ExitStack() as stack:
-        tree = Path(test_leg_run._own_tree(stack, root, None, result, RUN, declared_run=RUN))
-        assert "own_tree" in result, result.get("own_tree_skipped")
-        return {p: (tree / p).read_bytes() if (tree / p).is_file() else None
-                for p in ("src/mod.py", "src/helper.py", "tests/test_new.py", PEER)}
+    paths, overrides, _excluded = test_leg_run._declared_overlay_detail(root, RUN)
+    return {p: overrides[p] if p in overrides else (root / p).read_bytes() if p in paths else None
+            for p in ("src/mod.py", "src/helper.py", "tests/test_new.py", PEER)}
 
 
 def test_the_test_leg_mirror_carries_a_shared_path_at_head_plus_the_run_s_own_hunks(tmp_path, monkeypatch):
@@ -200,8 +198,6 @@ def test_an_unowned_untracked_module_and_a_peer_declared_snapshot_path_stay_out_
     got = cov.run_own_delta(root, RUN, ["tests/test_seam.py"])
 
     assert "src/stray.py" not in got and PEER not in got
-    probe = "import importlib.util as u, sys; sys.exit(0 if u.find_spec('src.stray') is None else 3)"
-    assert _main(root, sys.executable, "-c", probe) == 0
 
 
 def test_an_untracked_module_named_only_by_the_widened_run_write_set_is_in_the_own_delta(tmp_path, monkeypatch):
@@ -271,7 +267,7 @@ def test_an_unreadable_peer_declaration_keeps_the_run_s_own_source_and_drops_a_s
     def broken(*_a, **_k):
         raise OSError("sibling record unreadable")
 
-    monkeypatch.setattr(review_edits, "live_sibling_declared", broken)
+    monkeypatch.setattr(odi, "live_named", broken)
 
     paths, overrides = cov.own_delta(root, RUN, ["tests/test_seam.py"])
 
@@ -350,7 +346,7 @@ def _adoption_world(tmp_path, monkeypatch, adopt: bool):
         from coordinator_core.ops.dispatch_emit.kept_work import fingerprint
 
         assert adopted_draft.record_adoption(root, home / "run.json", {TU: fingerprint(root, TU)})
-    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _r, _i, paths: {p: b"A = 1\nB = 2\n" for p in paths if p == TU})
+    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _r, _i, paths, **_k: {p: b"A = 1\nB = 2\n" for p in paths if p == TU})
     return root
 
 
@@ -387,3 +383,38 @@ def test_an_adopted_path_is_in_the_overlay_without_a_declaration_and_a_cotenant_
     got = cov.run_own_delta(root, RUN, ["src/mod.py"])
 
     assert "src/draft.py" in got and "src/cotenant.py" not in got
+
+
+def _printed_world(tmp_path, monkeypatch, worktree: bytes):
+    """A tracked `src/mod.py` the run declared and printed as `A = 1\\nB = 2\\n`; its worktree holds `worktree`."""
+    root = _world(tmp_path, monkeypatch)
+    monkeypatch.setattr(review_edits, "review_writes", lambda *_a, **_k: {})
+    monkeypatch.setattr(odi, "peers", lambda *_a, **_k: {})
+    (root / "src" / "mod.py").write_bytes(worktree)
+    printed = b"A = 1\nB = 2\n"
+    blob = hashlib.sha1(b"blob %d\0" % len(printed) + printed).hexdigest()
+    (cov.measured_rev_record_path(root, RUN).parent / "write_prints.json").write_text(json.dumps({"src/mod.py": blob}), encoding="utf-8")
+    return root
+
+
+def test_a_declared_path_at_the_runs_last_write_blob_is_own_whole_and_reads_no_head_bytes(tmp_path, monkeypatch):
+    root = _printed_world(tmp_path, monkeypatch, b"A = 1\nB = 2\n")
+    reads: list = []
+    real = cov._head_sources
+    monkeypatch.setattr(cov, "_head_sources", lambda r, rels, *a, **k: reads.append(sorted(rels)) or real(r, rels, *a, **k))
+
+    paths, overrides, _excluded = cov.own_delta_detail(root, RUN, ["src/mod.py"])
+
+    assert "src/mod.py" in paths and "src/mod.py" not in overrides
+    assert not any("src/mod.py" in got for got in reads)
+
+
+def test_a_declared_path_past_the_runs_last_write_blob_is_still_judged_against_head(tmp_path, monkeypatch):
+    root = _printed_world(tmp_path, monkeypatch, b"A = 1\nB = 2\nZ = 26\n")
+    reads: list = []
+    real = cov._head_sources
+    monkeypatch.setattr(cov, "_head_sources", lambda r, rels, *a, **k: reads.append(sorted(rels)) or real(r, rels, *a, **k))
+
+    cov.own_delta_detail(root, RUN, ["src/mod.py"])
+
+    assert any("src/mod.py" in got for got in reads)

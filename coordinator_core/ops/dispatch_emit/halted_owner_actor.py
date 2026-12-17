@@ -7,6 +7,8 @@ import json
 from pathlib import Path
 from typing import Iterable, Optional
 
+from coordinator_core.session import record_homes
+
 CODE = "LIVE_ENGINE_ACTOR_UNBOUND"
 _RECEIPT_FILE = "owner-transfer.json"
 _OP = "dispatch.transfer_halted_run_owner"
@@ -86,7 +88,7 @@ def resolve_bound_actor(
         lineage = halted_owner_continuation.lineage_owner(root, [run_id], caller)
         if lineage.get("ok") is True:
             return {"ok": True, "run_id": run_id, "actor": lineage["owner"], "via": "lineage-owner"}
-    rel = receipt_path.relative_to(root).as_posix() if receipt_path is not None else f"state/warp/{run_id}/{_RECEIPT_FILE}"
+    rel = receipt_path.relative_to(root).as_posix() if receipt_path is not None else f"{record_homes.home_rel('warp')}/{run_id}/{_RECEIPT_FILE}"
     digest = None
     if receipt_path is not None:
         try:

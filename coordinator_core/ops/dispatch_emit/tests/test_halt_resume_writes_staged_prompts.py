@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -84,6 +86,29 @@ def test_a_run_with_no_staging_manifest_is_not_refused_by_the_gate(repo: Path) -
     from coordinator_core.ops.dispatch_emit import ask_gate
 
     assert ask_gate._staged_body_refusal({"run_id": RUN}, repo) is None
+
+
+def _verify_cli(record: Path) -> subprocess.CompletedProcess:
+    root = Path(__file__).resolve().parents[4]
+    return subprocess.run(
+        [sys.executable, "-m", "coordinator_core.ops.dispatch_emit.ask_staged_prompts", "verify", str(record)],
+        cwd=root, capture_output=True, text=True, timeout=120,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
+def test_the_halt_resume_recompose_republishes_a_tampered_body_and_the_verify_cli_then_passes(repo: Path) -> None:
+    hrb.build(repo, RUN)
+    record = record_dir(repo, RUN)
+    victim = next((record / PROMPTS_DIR).glob("*.md"))
+    victim.write_text("tampered review body", encoding="utf-8")
+    refused = _verify_cli(record)
+    assert refused.returncode == 1
+    assert "changed" in refused.stderr
+    built = hrb.build(repo, RUN)
+    assert hashlib.sha256(victim.read_bytes()).hexdigest() == built["hoisted_fragments"][victim.stem]
+    recovered = _verify_cli(record)
+    assert (recovered.returncode, recovered.stdout.strip()) == (0, "verify: ok")
 
 
 def test_a_rebuild_over_existing_prompt_files_keeps_them_current(repo: Path) -> None:

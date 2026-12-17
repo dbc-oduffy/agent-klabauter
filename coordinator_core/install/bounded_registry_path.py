@@ -108,7 +108,7 @@ def _container_registry_keys() -> "frozenset[str]":
             finally:
                 if inserted:
                     try:
-                        sys.path.remove(cand_str)
+                        del sys.path[sys.path.index(cand_str)]
                     except ValueError:
                         pass
             break

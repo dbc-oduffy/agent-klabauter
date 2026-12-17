@@ -255,9 +255,13 @@ def test_remote_run_refuses_bad_params(far, over):
     assert tlr.remote_run(_params(far.head, **over), far.repo) == {"ok": False, "reason": "bad_params"}
 
 
-def test_remote_run_names_a_missing_scratch_key(far, monkeypatch):
-    monkeypatch.setattr(tlr, "_scratch_root", lambda: None)
-    assert tlr.remote_run(_params(far.head), far.repo) == {"ok": False, "reason": "settings-key-missing: paths.scratch_root"}
+def test_scratch_root_falls_back_when_the_key_is_unset(monkeypatch, tmp_path):
+    from coordinator_core import machine_resolver, temp_layout
+
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key, *a, **kw: None)
+    monkeypatch.setattr(temp_layout, "fleet_temp_root", lambda: tmp_path / "fleet")
+    root = tlr._scratch_root()
+    assert root is not None and root == temp_layout.scratch_root()
 
 
 def test_remote_run_asks_for_a_bundle_when_the_sha_is_absent(far):

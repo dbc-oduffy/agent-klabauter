@@ -255,5 +255,9 @@ def _advisory_text(verdict: Optional[Mapping[str, Any]]) -> str:
     if not isinstance(verdict, Mapping):
         return ""
     nested = verdict.get("hookSpecificOutput")
+    if "updatedInput" in verdict or (
+        isinstance(nested, Mapping) and "updatedInput" in nested
+    ):
+        return ""
     context = (nested.get("additionalContext") if isinstance(nested, Mapping) else None) or verdict.get("additionalContext")
     return context.strip() if isinstance(context, str) else ""

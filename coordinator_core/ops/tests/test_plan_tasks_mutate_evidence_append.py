@@ -8,6 +8,7 @@ Pins: evidence lands in the ``<stem>.evidence.yaml`` sidecar, the plan body byte
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -107,6 +108,48 @@ def test_absolute_paths_under_repo_root_recorded_repo_relative(tmp_path):
     text = read_row_evidence(plan, "C12")[0]["text"]
     assert text == f"sidecar at state/sidecars/run.md; sibling {outside}"
     assert str(repo) not in text
+
+
+_EM_PLAN = _PLAN.replace("  deferred: false\n", "  deferred: false\n  em_run: true\n")
+
+
+def test_em_run_row_records_head_and_upstream_sha_others_do_not(tmp_path):
+    from coordinator_core.ops.dispatch_emit import sync_anchor
+
+    repo = _make_git_repo(tmp_path)
+    plan = _seed_plan(repo, "e.md", "")
+    plan.write_text(stamp_approved_body_sha(_EM_PLAN), encoding="utf-8", newline="")
+    remote = tmp_path / "remote.git"
+    for args, cwd in (
+        (["init", "--bare", "-b", "main", str(remote)], repo),
+        (["remote", "add", "origin", str(remote)], repo),
+        (["push", "-u", "origin", "main"], repo),
+    ):
+        subprocess.run(["git", *args], cwd=str(repo), check=True, capture_output=True)
+
+    _call(repo, plan)
+    entry = read_row_evidence(plan, "C12")[0]
+    assert entry["head_sha"] == sync_anchor.head_sha(repo)
+    assert entry["upstream_sha"] == sync_anchor.upstream_sha(repo)
+    assert entry["head_sha"] and entry["upstream_sha"]
+
+    (tmp_path / "plain").mkdir()
+    plain_repo, plain = _stamped_plan(tmp_path / "plain")
+    _call(plain_repo, plain)
+    plain_entry = read_row_evidence(plain, "C12")[0]
+    assert "head_sha" not in plain_entry and "upstream_sha" not in plain_entry
+
+
+def test_em_run_row_without_upstream_records_null_upstream(tmp_path):
+    repo = _make_git_repo(tmp_path)
+    plan = _seed_plan(repo, "e.md", "")
+    plan.write_text(stamp_approved_body_sha(_EM_PLAN), encoding="utf-8", newline="")
+
+    _call(repo, plan)
+
+    entry = read_row_evidence(plan, "C12")[0]
+    assert entry["upstream_sha"] is None
+    assert entry["head_sha"]
 
 
 def test_missing_plan_refuses(tmp_path):

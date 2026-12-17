@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import re
+from typing import Optional
 
 from coordinator_core._settings_home import settings_home_basename
 from coordinator_core.ops.dispatch_emit import invoke_form
@@ -155,8 +156,19 @@ def own_write_rules(prompt: str, repo_root: str, *, windows: bool) -> list[str]:
     return rules
 
 
-def sidecar_clause(dir: str) -> str:  # noqa: A002 - name fixed by the plan contract
-    """Literal prompt tail starting ``\\n\\n``; its last line is ``sidecar_dir: <dir>``."""
+#: Agent types that run one `coordinator-invoke` (start_context.RELAY_AGENT_TYPES) and write no run notes.
+_OP_RELAY_AGENT_TYPES = frozenset({"coordinator:op-relay", "coordinator:git-commit-agent"})
+
+
+def clause_applies(agent_type: Optional[str] = None, read_only: bool = False) -> bool:
+    """False for an op-relay agent type or a read_only agent: neither writes a sidecar, so neither is handed the heredoc clause."""
+    return not (read_only or agent_type in _OP_RELAY_AGENT_TYPES)
+
+
+def sidecar_clause(dir: str, agent_type: Optional[str] = None, read_only: bool = False) -> str:  # noqa: A002 - name fixed by the plan contract
+    """Literal prompt tail starting ``\\n\\n``; its last line is ``sidecar_dir: <dir>``. Empty when `clause_applies` is False."""
+    if not clause_applies(agent_type, read_only):
+        return ""
     return f"{_clause_head()}{SIDECAR_DIR_MARKER_PREFIX}{dir}"
 
 

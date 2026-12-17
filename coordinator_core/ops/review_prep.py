@@ -480,12 +480,13 @@ def foreign_claims(
     repo_root: Path,
     rev_range: str,
     paths: List[str],
-    own_session: str,
+    own_session: "str | Sequence[str] | frozenset",
     scanned: Optional[frozenset] = None,
     dirty: Optional[frozenset] = None,
 ) -> List[str]:
     """Declared `paths` changed by a commit in `rev_range`, or dirty in the worktree (`dirty`, an
-    already-computed set: no spawn), that a live session other than `own_session` claims. `scanned`
+    already-computed set: no spawn), that a live session other than `own_session` (one id, or a set of
+    the run's own sessions) claims. `scanned`
     (the peer-base log's changed set) answers the commit side with no spawn; without it, one `git log`
     spawn; none when `paths` is empty."""
     if not paths:
@@ -503,11 +504,24 @@ def foreign_claims(
     if not changed:
         return []
     claims = claim_index.lookup(changed, cwd=str(repo_root))
-    return [
-        p
-        for p in changed
-        if any(c not in (own_session, claim_index.UNANSWERABLE) for c in claims.get(p, []))
-    ]
+    own = {own_session} if isinstance(own_session, str) else set(own_session)
+    own.add(claim_index.UNANSWERABLE)
+    return [p for p in changed if any(c not in own for c in claims.get(p, []))]
+
+
+def lineage_self_sessions(repo_root: Path, run_id: str, session_id: str = "") -> set:
+    """The sessions that are the run's own hand: ``land_run._firing_sessions`` and ``_prior_pass_sessions``
+    of ``run_id`` and of every run in its ``run_lineage`` (a recovery fire's predecessor), plus
+    ``session_id``. A session outside the lineage is never added. A failing record read adds nothing."""
+    own = {session_id} if session_id else set()
+    try:
+        from coordinator_core.ops.dispatch_emit import land_run
+
+        for rid in sorted(run_lineage(repo_root, run_id)):
+            own |= land_run._firing_sessions(repo_root, rid, None) | land_run._prior_pass_sessions(repo_root, rid)
+    except Exception as exc:  # noqa: BLE001 -- an unreadable lineage names no extra self session
+        print(f"review_prep: run lineage self sessions unreadable: {exc!r}", file=sys.stderr)
+    return own
 
 
 def _untracked_under_declared(repo_root: Path, paths: List[str]) -> List[str]:
@@ -607,11 +621,53 @@ def _declared_bytes_unmoved(repo_root: Path, declared: object) -> bool:
 
 
 def run_lineage(repo_root: Path, run_id: str) -> frozenset:
-    """``run_id`` plus its ``resumed_from`` ancestors and descendants (ask id <-> expanded warp id): the run keys a
-    review record stamped before or after an expansion may carry. A missing ledger link or an unsafe id adds nothing."""
+    """``run_id`` plus the run keys a review record stamped before a resume, refire or recovery fire may
+    carry: the ``resumed_from`` / ``supersedes`` / ``predecessor`` links of each run's ``run.json`` under
+    ``repo_root`` (``CARRIED_HOP_CAP`` hops, cycle-safe) and the ``run_id`` / ``emitted_root.run_id`` a fire
+    record naming ``run_id`` is bound to, each followed the same way. Anything missing, unreadable or
+    unsafe adds nothing. The ``resumed_from`` ancestors and descendants of ``run_lineage_ids`` (ask id <->
+    expanded warp id) are kin too; no other run of the repo is kin."""
     from coordinator_core.ops.dispatch_emit.run_lineage import run_lineage_ids
 
-    return run_lineage_ids(Path(repo_root), run_id)
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    root = Path(repo_root)
+    seen = {run_id}
+    order = [run_id]
+
+    def add(key: object) -> bool:
+        if isinstance(key, str) and key and key not in seen and safe_id(key):
+            seen.add(key)
+            order.append(key)
+            return True
+        return False
+
+    try:
+        from coordinator_core.ops.dispatch_emit import staged_stall
+
+        for _, record in staged_stall.fire_records_for_run(root, run_id):
+            emitted = record.get("emitted_root")
+            add(record.get("run_id"))
+            add(emitted.get("run_id") if isinstance(emitted, dict) else None)
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    links = (rl.RESUMED_FROM_FIELD, rl.SUPERSEDES_FIELD, rl.PREDECESSOR_FIELD)
+    frontier = list(order)
+    for _ in range(rl.CARRIED_HOP_CAP):
+        nxt: List[str] = []
+        for cur in frontier:
+            try:
+                rec = rl.read_run(rl.run_dir(root, cur)) or {}
+            except (rl.LedgerRefused, OSError, ValueError):
+                continue
+            for key in links:
+                if add(rec.get(key)):
+                    nxt.append(rec[key])
+        if not nxt:
+            break
+        frontier = nxt
+    return frozenset(seen) | run_lineage_ids(root, run_id)
 
 
 def _stored_reply(
@@ -1118,6 +1174,22 @@ def _prepare(
     return _for_group(reply, group_index, group_count)
 
 
+def _freeze_resume_action(run_id: str, slice_prefix: str, cause: Optional[str]) -> str:
+    """The resume call a freeze failure names: the run's `dispatch.resume_paused` command, else a re-call
+    of `review.prep` for the same slice (the failed freeze stored nothing, so a re-call recomputes)."""
+    if cause == "timeout":
+        why = "the freeze hit its wall cap; resume once the box is quieter (the cap is not raised)"
+    elif cause == "spawn":
+        why = "git could not be started; fix the git executable or the box, then"
+    else:
+        why = "the freeze failed"
+    if run_id:
+        from coordinator_core.ops.dispatch_emit.halt_pauses import resume_command_for
+
+        return f"{why}: resume run {run_id} with {resume_command_for(run_id)}"
+    return f"{why}: re-call review.prep with the same params (slice_prefix {slice_prefix!r})"
+
+
 def _compute(
     repo_root: Path,
     base: str,
@@ -1210,7 +1282,7 @@ def _compute(
                 if own_hunk_bytes and not got.get("error"):
                     _narrow_frozen_diff(repo_root, base, Path(got["diff_path"]), own_hunk_bytes, peer_bases)
         except ValueError as exc:
-            got = {"error": str(exc)}
+            got = {"error": str(exc), "cause": getattr(exc, "cause", None)}
         frozen_whole.append(got)
         return got
 
@@ -1238,7 +1310,10 @@ def _compute(
         return out
     whole = freeze_whole(part)
     if whole.get("error"):
-        out["error"] = f"freeze of {slice_prefix} failed: {whole['error']}"
+        cause = whole.get("cause")
+        out["error"] = f"freeze of {slice_prefix} failed{f' (cause {cause})' if cause else ''}: {whole['error']}"
+        out["error_cause"] = cause
+        out["next_action"] = _freeze_resume_action(run_id or bind_run_id, slice_prefix, cause)
         return out
     out["whole_diff_path"] = whole["diff_path"]
     product = _heavy("diff_product_files")(Path(whole["diff_path"]))
@@ -1324,7 +1399,8 @@ def _compute(
 
         scanned = peer_bases.changed if isinstance(peer_bases, PeerBases) else None
         dirty = frozenset(part.get("worktree_paths") or []) | frozenset(part.get("fallback_paths") or [])
-        out["foreign_claims"] = foreign_claims(repo_root, rev_range, paths, session, scanned, dirty or None)
+        own_sessions = lineage_self_sessions(repo_root, run_id, session) if run_id else session
+        out["foreign_claims"] = foreign_claims(repo_root, rev_range, paths, own_sessions, scanned, dirty or None)
     out["sidecar_path"] = _rel(sidecar, repo_root)
     with review_prep_legs.leg("write_sidecar"):
         _write_sidecar(sidecar, out, session, paths, head, run_id, committed_only)
@@ -1348,6 +1424,28 @@ class _PathView(NamedTuple):
 
 def _owners(entries: Sequence[Mapping]) -> str:
     return ",".join(sorted({str(e.get("owner") or "") for e in entries}))
+
+
+def _lineage_owned_views(
+    repo_root: Path, run_id: str, views: Dict[str, _PathView], halted_foreign: Sequence[str] = ()
+) -> Dict[str, _PathView]:
+    """``views`` with each ``drop`` whose every owner is an earlier run of ``run_id``'s resume lineage
+    (``run_lineage``) answered as no view and no drop: that hunk is the run's own prior work, so the path
+    stays whole instead of leaving review. A path in ``halted_foreign`` and one with any non-lineage owner
+    keep their view. Spawns nothing."""
+    dropped = [p for p, v in views.items() if v.drop and p not in halted_foreign]
+    if not dropped:
+        return views
+    try:
+        kin = run_lineage(repo_root, run_id) - {run_id}
+    except Exception:  # noqa: BLE001 -- no lineage evidence: every owner stays a peer
+        return views
+    out = dict(views)
+    for path in dropped:
+        owners = {o for _outcome, joined in views[path].named for o in joined.split(",") if o}
+        if owners and owners <= kin:
+            out[path] = _PathView(None, False, False, ())
+    return out
 
 
 def _peer_evidence(repo_root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, Tuple[str, ...]]:
@@ -1529,7 +1627,8 @@ def _pre_stage_views(repo_root: Path, run_id: str, paths: Sequence[str], skip: S
     (``stage_dirt_snapshot.pre_stage_blobs``): HEAD plus only the hunks written since the stage. A path
     whose worktree equals its pre-stage bytes maps to its HEAD bytes (no delta). A path with no snapshot
     entry, one in ``skip``, one an earlier run of the resume lineage names (its dirt is the run's own
-    prior work, so the whole file reads against HEAD), or one that cannot be read or attributed is absent
+    prior work, so the whole file reads against HEAD), one the EM admitted through a witnessed
+    ``add_writes`` line (its dirt is the run's own delta), or one that cannot be read or attributed is absent
     and stays as it is. Spawns nothing."""
     from coordinator_core.git import call_io_scope
     from coordinator_core.git.git_dir import resolve_git_common_dir
@@ -1544,6 +1643,12 @@ def _pre_stage_views(repo_root: Path, run_id: str, paths: Sequence[str], skip: S
         if wanted:
             own_prior = _lineage_named(repo_root, run_id, wanted)
             wanted = [p for p in wanted if p not in own_prior]
+        if wanted:
+            from coordinator_core.ops import review_prep_bind
+            from coordinator_core.ops.dispatch_emit import halted_withheld_index
+
+            adopted = set(review_prep_bind._witnessed_add_writes(record))
+            wanted = [p for p in wanted if halted_withheld_index._norm(p) not in adopted]
         if not wanted:
             return {}
         common = resolve_git_common_dir(repo_root)
@@ -2212,15 +2317,15 @@ def stale_pins(
     """``(stale, repinned, status)`` for the declared ``pinned`` paths against the run's own delta. The delta
     is ``measured_rev.touched_paths`` plus (with a stage snapshot) ``run_touched_paths``. A pinned path
     outside it whose bytes differ from its blob at ``base`` (EOL-folded) was moved by a peer alone: it is
-    ``repinned`` onto the current bytes, never refused. ``stale`` holds only a pinned path inside the delta
-    that a peer also holds, that the run wrote (an own-edit-journal entry) and did not withhold, and whose
-    foreign hunks ``_own_hunk_views`` cannot separate from the run's own.
-    Each entry reads ``path`` or ``path (held by <sessions>)``. ``status`` is
-    ``no-measured-delta`` (pins unchanged, nothing checked) when the run has no readable measured
-    record, ``measured-delta-only`` when the stage snapshot was unreadable so the delta is the measured
-    record alone, else ``reconciled`` (also when the run has no stage snapshot, in which case the delta is
-    again the measured record alone), and ``base-unreadable`` (nothing checked) when ``base`` has no
-    readable tree to compare against. One batched in-process object read; spawns nothing."""
+    ``repinned`` onto the current bytes, never refused, unless the run's own-edits journal replayed over the
+    ``base`` blob equals the tree bytes, the run withheld it or landed it, or it is a new file the run's own
+    records name. ``stale`` holds only a pinned path inside the delta that a peer also holds, that the run
+    wrote (an own-edit-journal entry) and did not withhold, and whose foreign hunks ``_own_hunk_views``
+    cannot separate from the run's own. Each entry reads ``path`` or ``path (held by <sessions>)``.
+    ``status`` is ``no-measured-delta`` (pins unchanged, nothing checked) when the run has no readable
+    measured record, ``measured-delta-only`` when the stage snapshot was unreadable so the delta is the
+    measured record alone, else ``reconciled``, and ``base-unreadable`` (nothing checked) when ``base`` has
+    no readable tree to compare against. In-process object reads; spawns nothing."""
     from coordinator_core.ops.dispatch_emit import measured_rev, stage_dirt_snapshot
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
@@ -2266,8 +2371,95 @@ def stale_pins(
     def fold(data: Optional[bytes]) -> Optional[str]:
         return None if data is None else eol_folded_sha256(data)
 
-    repinned = [named(p) for p in outside if fold(tree_bytes[p]) != fold(base_bytes.get(p))]
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    own_dir = record_dir(repo_root, run_id)
+    lineage_ids = {run_id} | {d.name for d in own_edit_journal._lineage_dirs(own_dir)}
+    journal = {}
+    for key, found in own_edit_journal.entries(own_dir).items():
+        mine = [e for e in found if e.get("run_id") in (None, "", *lineage_ids)]
+        if mine and len(mine) == len(found):
+            journal[own_edit_journal.norm_path(key)] = mine
+    settled = _landed_or_withheld(repo_root, run_id, tree_bytes, held)
+    settled |= _own_halt_landed(repo_root, run_id, base, [p for p in outside if p not in settled])
+    own_new: Optional[frozenset] = None
+
+    def _own_new_paths() -> frozenset:
+        # A new file (absent at base) the run's own records name, adopted unedited or admitted: never foreign.
+        nonlocal own_new
+        if own_new is None:
+            from coordinator_core.ops.dispatch_emit import own_writes
+
+            own_new = own_writes.paths(repo_root, run_id, session_id)
+        return own_new
+
+    repinned: List[str] = []
+    for p in outside:
+        if p in settled:
+            continue
+        if p in journal:
+            image = own_edit_journal.replay(base_bytes.get(p), journal[p])
+            if image is not None and fold(image) == fold(tree_bytes[p]):
+                continue
+        if base_bytes.get(p) is None and tree_bytes[p] is not None and p in _own_new_paths():
+            continue
+        if fold(tree_bytes[p]) != fold(base_bytes.get(p)):
+            repinned.append(named(p))
     return stale, repinned, status
+
+
+_HALT_WALK_CAP = 500  # first-parent commits scanned for the run's own halt commits
+
+
+def _own_halt_landed(repo_root: Path, run_id: str, base: str, paths: Sequence[str]) -> set:
+    """The ``paths`` that are the run's own: its delivery doc (``docs/delivery/<yyyy-mm>/<id>.md``, ``id``
+    any run in its ``run_lineage``) or a path a commit with ``record halted <id>`` in its message landed on
+    the first-parent chain from HEAD back to ``base`` (at most ``_HALT_WALK_CAP`` commits). A resumed run
+    re-pins against a base older than its own halt commit, so these read as foreign drift though refiring
+    cannot clear them. In-process object reads, no spawn; an unreadable chain adds nothing."""
+    if not paths:
+        return set()
+    ids = sorted(run_lineage(repo_root, run_id))
+    own = {p for p in paths if any(re.fullmatch(rf"docs/delivery/[^/]+/{re.escape(i)}\.md", p) for i in ids)}
+    rest = set(paths) - own
+    sha = git_state.head_sha(repo_root)
+    needles = tuple(f"record halted {i}" for i in ids)
+    for _ in range(_HALT_WALK_CAP):
+        if not rest or not sha or sha == base:
+            break
+        commit = git_state.read_commit(repo_root, sha)
+        if commit is None:
+            break
+        parent = commit.parents[0] if commit.parents else None
+        if parent is not None and any(n in commit.message for n in needles):
+            changes = git_state.diff_commit_trees(repo_root, parent, sha) or ()
+            landed = {c.path for c in changes} & rest
+            own |= landed
+            rest -= landed
+        sha = parent
+    return own
+
+
+def _landed_or_withheld(
+    repo_root: Path, run_id: str, tree_bytes: Mapping[str, Optional[bytes]], held: Optional[Mapping[str, Sequence[str]]] = None
+) -> set:
+    """Pinned paths that are no live drift: the run withheld them, or their tree bytes (EOL-folded)
+    equal HEAD's, so the change landed. A path a live peer holds never settles by landing: HEAD at it may
+    be that peer's commit, so it is compared at its HEAD blob instead. Trap: an unreadable HEAD tree settles
+    nothing by bytes."""
+    from coordinator_core.ops.dispatch_emit import run_withhold
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    settled = set(run_withhold.read([record_dir(repo_root, run_id)])) & set(tree_bytes)
+    head = git_state.head_sha(repo_root)
+    head_bytes = _range_blob_bytes(repo_root, head, dict(tree_bytes)) if head else None
+    if head_bytes is not None:
+        for p, data in tree_bytes.items():
+            if p in head_bytes and not (held or {}).get(p) and head_bytes[p] is not data and (
+                None if data is None else eol_folded_sha256(data)
+            ) == (None if head_bytes[p] is None else eol_folded_sha256(head_bytes[p])):
+                settled.add(p)
+    return settled
 
 
 def _without_foreign_claimed(
@@ -2281,8 +2473,10 @@ def _without_foreign_claimed(
         from coordinator_core.ops.dispatch_emit import land_run
         from coordinator_core.session import claim_index, touch_record
 
-        selves = land_run._firing_sessions(repo_root, run_id, session_id or None) | land_run._prior_pass_sessions(
-            repo_root, run_id
+        selves = (
+            land_run._firing_sessions(repo_root, run_id, session_id or None)
+            | land_run._prior_pass_sessions(repo_root, run_id)
+            | lineage_self_sessions(repo_root, run_id)
         )
         table = land_run._bounded_claim_lookup(claim_index, list(found), str(repo_root))
         kinds = getattr(table, "recorded_kind", None) or {}
@@ -2502,6 +2696,7 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             evidence = _peer_evidence(repo_root, run_id, [str(p) for p in paths if str(p) not in halted_foreign])
             attributed = [str(p) for p in paths if str(p) in halted_foreign or str(p) in evidence]
             views = _own_hunk_views(repo_root, run_id, attributed, evidence) if attributed else {}
+            views = _lineage_owned_views(repo_root, run_id, views, halted_foreign)
         from coordinator_core.ops.dispatch_emit import measured_rev
 
         own_measured = set(measured_rev.touched_paths(repo_root, run_id))

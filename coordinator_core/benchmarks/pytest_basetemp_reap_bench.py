@@ -14,6 +14,11 @@ probe and one pid probe; never a walk). `--drain-rate` measures entries deleted 
     python coordinator_core/benchmarks/pytest_basetemp_reap_bench.py [--dirs 40] [--passes 4] [--json]
     python coordinator_core/benchmarks/pytest_basetemp_reap_bench.py --spike [--json]
     python coordinator_core/benchmarks/pytest_basetemp_reap_bench.py --drain-rate [--json]
+    python coordinator_core/benchmarks/pytest_basetemp_reap_bench.py --keeps-pace [--dirs K] [--files F] [--passes P] [--json]
+
+`--keeps-pace` adds K fresh dead run dirs before each of P default prune() passes and reports per pass
+`tombstoned_entries`, `drained_entries` and `.reap` `backlog_bytes`; `keeps_pace` is true only when every
+pass drained at least what it tombstoned and the final backlog is within `--bar-bytes`. Exit 0 only then.
 """
 
 from __future__ import annotations
@@ -43,6 +48,9 @@ FLEET_CHILDREN = 3000
 AGE_BINS = (("lt1h", 3600.0), ("lt1d", 86400.0), ("lt7d", 7 * 86400.0), ("ge7d", float("inf")))
 SPIKE_SAMPLE = 40
 ENTRIES_PER_RUN_DIR = 2200
+KEEPS_PACE_DIRS = 4
+KEEPS_PACE_FILES = ENTRIES_PER_RUN_DIR
+KEEPS_PACE_BAR_BYTES = 1 << 20
 
 
 class Meter:
@@ -437,18 +445,94 @@ def drain_rate(entries: int, budget_seconds: float) -> dict:
     }
 
 
+def _tree_stats(path: Path) -> "tuple[int, int]":
+    """(entries, lstat bytes) under `path`, excluding `path` itself; never follows links."""
+    entries = size = 0
+    for dp, dn, fn in os.walk(path):
+        for n in (*dn, *fn):
+            entries += 1
+            try:
+                size += os.lstat(os.path.join(dp, n)).st_size
+            except OSError:
+                pass
+    return entries, size
+
+
+def keeps_pace(dirs: int, files: int, passes: int, bar_bytes: int = KEEPS_PACE_BAR_BYTES) -> dict:
+    """Per default prune() pass: entries tombstoned from `dirs` fresh dead run dirs vs entries the pass drained, and `.reap` bytes after."""
+    from coordinator_core.group_em.session_registry import pid_alive
+    from coordinator_core.ops import prune_claude_temp
+    from coordinator_core import temp_layout
+
+    with temp_layout.managed_temp_dir("pytest-basetemp-keeps-pace", _REPO) as work:
+        temp = work / "temp"
+        repo = work / FIXTURE_REPO
+        repo.mkdir()
+        pytest_dir = temp / "coordinator" / FIXTURE_REPO / "pytest"
+        reap = pytest_dir / ".reap"
+        old = time.time() - 48 * 3600
+        rows = []
+        seq = 0
+        restore = _redirected(temp)
+        try:
+            pytest_dir.mkdir(parents=True)
+            for n in range(1, passes + 1):
+                created: "dict[Path, int]" = {}
+                for pid in _dead_pids(dirs, pid_alive):
+                    run = pytest_dir / f"{pid}-{seq:06x}"
+                    seq += 1
+                    _populate_run_dir(run, files, old)
+                    created[run] = _tree_stats(run)[0] + 1
+                before = _tree_stats(reap)[0] if reap.is_dir() else 0
+                row = _prune_pass(repo, f"keeps-pace-{n}")
+                tombstoned = sum(c for run, c in created.items() if not os.path.lexists(run))
+                after, backlog = _tree_stats(reap) if reap.is_dir() else (0, 0)
+                row.update({
+                    "pass": n,
+                    "tombstoned_entries": tombstoned,
+                    "drained_entries": before + tombstoned - after,
+                    "reap_entries": after,
+                    "backlog_bytes": backlog,
+                })
+                rows.append(row)
+        finally:
+            restore()
+    budget_ms = prune_claude_temp.BUDGET_SECONDS * 1000.0
+    pace = all(r["drained_entries"] >= r["tombstoned_entries"] for r in rows)
+    under_bar = rows[-1]["backlog_bytes"] <= bar_bytes
+    return {
+        "dirs_per_pass": dirs, "files_per_dir": files, "passes": rows, "bar_bytes": bar_bytes,
+        "budget_ms": budget_ms,
+        "max_process_time_ms": max(r["process_time_ms"] for r in rows),
+        "backlog_rising": all(b["backlog_bytes"] > a["backlog_bytes"] for a, b in zip(rows, rows[1:])),
+        "every_pass_drained_ge_tombstoned": pace,
+        "final_backlog_under_bar": under_bar,
+        "keeps_pace": pace and under_bar,
+    }
+
+
 def main(argv: "Optional[list[str]]" = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    p.add_argument("--dirs", type=int, default=40)
-    p.add_argument("--files", type=int, default=24)
+    p.add_argument("--dirs", type=int, default=None)
+    p.add_argument("--files", type=int, default=None)
     p.add_argument("--passes", type=int, default=4)
     p.add_argument("--fleet-children", type=int, default=FLEET_CHILDREN)
     p.add_argument("--target", default=DEFAULT_TARGET, help="tiny pytest target; empty skips the session leg")
     p.add_argument("--spike", action="store_true")
     p.add_argument("--drain-rate", action="store_true")
     p.add_argument("--entries", type=int, default=6000)
+    p.add_argument("--keeps-pace", action="store_true", help="K fresh dead run dirs per default prune() pass; drained vs tombstoned")
+    p.add_argument("--bar-bytes", type=int, default=KEEPS_PACE_BAR_BYTES)
     p.add_argument("--json", action="store_true")
     args = p.parse_args(argv)
+    if args.keeps_pace:
+        result = keeps_pace(
+            KEEPS_PACE_DIRS if args.dirs is None else args.dirs,
+            KEEPS_PACE_FILES if args.files is None else args.files,
+            args.passes, args.bar_bytes,
+        )
+        print(json.dumps(result, indent=2, default=str))
+        return 0 if result["keeps_pace"] else 1
     if args.spike:
         result = spike()
     elif args.drain_rate:
@@ -456,7 +540,7 @@ def main(argv: "Optional[list[str]]" = None) -> int:
 
         result = drain_rate(args.entries, prune_claude_temp.BUDGET_SECONDS)
     else:
-        result = bench(args.dirs, args.files, args.passes, args.target or None, args.fleet_children)
+        result = bench(40 if args.dirs is None else args.dirs, 24 if args.files is None else args.files, args.passes, args.target or None, args.fleet_children)
     if args.json or args.spike or args.drain_rate:
         print(json.dumps(result, indent=2, default=str))
     else:

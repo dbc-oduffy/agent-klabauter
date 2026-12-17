@@ -54,11 +54,17 @@ def record(dir_: Path, ids: list[str], at: str) -> Path:
 
 def _last_order(d: Path) -> list[str] | None:
     """The last well-formed order line of ``d/order.jsonl``; ``None`` when absent or unreadable."""
+    found = _last_entry(d)
+    return None if found is None else found[0]
+
+
+def _last_entry(d: Path) -> tuple[list[str], str] | None:
+    """``(order, at)`` of the last well-formed order line of ``d/order.jsonl``; ``None`` when absent or unreadable."""
     try:
         text = (Path(d) / ORDER_FILE).read_text(encoding="utf-8")
     except (OSError, ValueError):
         return None
-    found: list[str] | None = None
+    found: tuple[list[str], str] | None = None
     for line in text.splitlines():
         try:
             obj = json.loads(line)
@@ -66,12 +72,18 @@ def _last_order(d: Path) -> list[str] | None:
             continue
         order = obj.get("order") if isinstance(obj, dict) else None
         if isinstance(order, list) and all(isinstance(c, str) and c for c in order):
-            found = list(order)
+            found = (list(order), str(obj.get("at") or ""))
     return found
 
 
 def read_for_sizing(repo_root: Path, run_id: str, sizing_rel: str) -> list[str]:
     """Newest recorded order across ``run_id`` and every run binding ``sizing_rel``; ``[]`` when none; never raises.
+    """
+    return read_entry_for_sizing(repo_root, run_id, sizing_rel)[0]
+
+
+def read_entry_for_sizing(repo_root: Path, run_id: str, sizing_rel: str) -> tuple[list[str], str]:
+    """``(order, at)`` of the newest recorded order entry, as ``read_for_sizing`` picks it; ``([], "")`` when none; never raises.
 
     Dirs are ordered oldest stamp first (``ask-`` and ``warp-`` together, as ``credits_for_sizing``
     reads them) with ``run_id``'s own dir last; the newest dir holding an entry wins, an empty entry clears.
@@ -110,9 +122,9 @@ def read_for_sizing(repo_root: Path, run_id: str, sizing_rel: str) -> list[str]:
         own = record_dir(Path(repo_root), run_id)
         dirs = [d for _, d in candidates if d != own and _binds_sizing(d, sizing)] + [own]
         for d in reversed(dirs):
-            order = _last_order(d)
-            if order is not None:
-                return order
+            entry = _last_entry(d)
+            if entry is not None:
+                return entry
     except Exception:  # noqa: BLE001 -- unreadable records: no order
-        return []
-    return []
+        return [], ""
+    return [], ""

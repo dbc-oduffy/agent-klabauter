@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -294,6 +295,51 @@ def test_unmeasured_run_is_refused_while_a_measured_suite_booking_is_live() -> N
             assert unmeasured.wait["short"][0]["reason"] == "suite_booking_live"
 
 
+def test_declared_peak_admits_an_unmeasured_key_as_measured_and_books_it() -> None:
+    assert capacity_record.stamp(
+        {
+            "cores_logical": 16, "cores_physical": 8, "load_pct": 10.0,
+            "ram_total_mb": 65536.0, "ram_avail_mb": FREE_RAM_MB,
+            "gpus": [{"index": 0, "vram_total_mib": 24576.0, "vram_used_mib": 1024.0}],
+        }
+    )
+    declared = {"ram_mb": 22528.0, "vram_mib": 3072.0}
+    with _held("a", ["r1"], job_type="suite:new:c", declared=declared) as got:
+        assert got.admitted
+        booked = capacity_admit.read_booked()
+        assert [r["run"] for r in booked] == ["a:r1"]
+        assert booked[0]["ram_mb"] == 22528.0 and booked[0]["vram_mib"] == 3072.0
+        assert sa.UNMEASURED_RESOURCE not in str(booked)
+        assert sa.holder_for([sa.UNMEASURED_RESOURCE]) is None
+
+
+def test_no_declared_peak_stays_unmeasured_and_books_zero() -> None:
+    _stamp()
+    with _held("a", ["r1"], job_type="suite:new:c", declared=None) as got:
+        assert got.admitted
+        assert capacity_admit.read_booked()[0]["ram_mb"] == 0.0
+        assert sa.holder_for([sa.UNMEASURED_RESOURCE]) is not None
+
+
+def test_measured_peak_beats_the_declared_one() -> None:
+    _stamp()
+    _measure(ram_mb=100.0)
+    with _held("a", ["r1"], declared={"ram_mb": 22528.0}) as got:
+        assert got.admitted
+        assert capacity_admit.read_booked()[0]["ram_mb"] == 100.0
+
+
+def test_declared_peak_above_headroom_is_still_refused_and_the_resource_lock_still_excludes() -> None:
+    _stamp(ram_avail_mb=1000.0)
+    with _held("a", ["r1"], job_type="suite:new:c", declared={"ram_mb": 22528.0}) as short:
+        assert not short.admitted
+    _stamp()
+    with _held("a", ["r1"], job_type="suite:new:c", declared={"ram_mb": 100.0}) as first:
+        assert first.admitted
+        with _held("b", ["r1"], job_type="suite:new:c", declared={"ram_mb": 100.0}) as second:
+            assert not second.admitted and second.holders
+
+
 def test_stale_sample_falls_back_to_unmeasured_admission() -> None:
     _measure()
     with _held("a", ["res"]) as got:
@@ -389,3 +435,326 @@ def test_real_ram_shortfall_still_refuses_even_when_cores_are_also_short() -> No
         assert not got.admitted
         assert "ram" in [r["resource"] for r in got.wait["short"]]
         assert sa.holder_for(["cpu-res2"]) is None
+
+
+@pytest.fixture
+def foreign_pid() -> int:
+    """A live pid that is neither this process nor an ancestor, to stand in for another run's subject."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(120)"],
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        yield proc.pid
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.fixture
+def two_slots(monkeypatch: pytest.MonkeyPatch) -> int:
+    monkeypatch.setattr(sa, "scoped_slot_count", lambda: 2)
+    monkeypatch.setattr(sa, "_physical_cores", lambda: 8)
+    return 2
+
+
+def _fake_psutil(monkeypatch: pytest.MonkeyPatch, *, cores, avail_mb: float) -> None:
+    import psutil
+
+    monkeypatch.setattr(psutil, "cpu_count", lambda logical=True: cores)
+    monkeypatch.setattr(psutil, "virtual_memory", lambda: type("VM", (), {"available": avail_mb * 2**20})())
+
+
+@pytest.mark.parametrize(
+    ("cores", "avail_mb", "expected"),
+    [(8, 40000, 4), (8, 450, 3), (8, 100, 1), (1, 40000, 1), (None, 40000, max(1, (os.cpu_count() or 1) // 2))],
+)
+def test_scoped_slot_count_is_half_the_physical_cores_capped_by_150mb_each(
+    monkeypatch: pytest.MonkeyPatch, cores, avail_mb: float, expected: int
+) -> None:
+    _fake_psutil(monkeypatch, cores=cores, avail_mb=avail_mb)
+    assert sa.scoped_slot_count() == expected
+
+
+def test_scoped_slot_count_fails_closed_to_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    import psutil
+
+    def boom(*a, **k):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(psutil, "virtual_memory", boom)
+    assert sa.scoped_slot_count() == 1
+
+
+def test_n_scoped_runs_in_one_worktree_admit_together_and_the_next_is_refused(two_slots: int) -> None:
+    _stamp()
+    _measure()
+    with _held("a", ["wt"], scoped=True) as one, _held("b", ["wt"], scoped=True) as two:
+        assert one.admitted and two.admitted
+        assert {one.slot, two.slot} == {0, 1} and one.slots == two.slots == two_slots
+        with _held("c", ["wt"], scoped=True) as third:
+            assert not third.admitted
+            assert third.holders and third.holders[0]["resource"].startswith("wt#scoped")
+        assert {r["run"] for r in capacity_admit.read_booked()} == {"a:wt#scoped%d" % one.slot, "b:wt#scoped%d" % two.slot}
+    with _held("c", ["wt"], scoped=True) as after:
+        assert after.admitted
+
+
+def test_same_session_siblings_take_different_slots(two_slots: int, foreign_pid: int) -> None:
+    _stamp()
+    _measure()
+    with _held("same", ["wt"], scoped=True, pid=foreign_pid) as first:
+        assert first.admitted and first.slot == 0
+        with _held("same", ["wt"], scoped=True) as sibling:
+            assert sibling.admitted and sibling.slot == 1
+
+
+def test_a_scoped_holder_excludes_a_broad_run_and_a_broad_holder_excludes_a_scoped_run(
+    two_slots: int, foreign_pid: int
+) -> None:
+    _stamp()
+    _measure()
+    with _held("scoped", ["wt"], scoped=True, pid=foreign_pid) as holder:
+        assert holder.admitted
+        assert sa.holder_for(["wt"])["resource"] == "wt#scoped0"
+        with _held("broad", ["wt"]) as broad:
+            assert not broad.admitted and broad.holders[0]["owner"] == "scoped"
+        assert sa.holder_for(["wt"], scoped=True) is None
+    with _held("broad", ["wt"], pid=foreign_pid) as holder:
+        assert holder.admitted
+        assert sa.holder_for(["wt"], scoped=True)["resource"] == "wt"
+        with _held("scoped", ["wt"], scoped=True) as scoped:
+            assert not scoped.admitted and scoped.holders[0]["owner"] == "broad"
+        assert not [p for p in range(2) if suite_mutex.holder(path=suite_mutex.lock_path("wt#scoped%d" % p))]
+    with _held("broad", ["wt"]) as free:
+        assert free.admitted and free.slot is None
+
+
+def test_a_scoped_run_in_another_worktree_is_not_excluded(two_slots: int, foreign_pid: int) -> None:
+    _stamp()
+    _measure()
+    with _held("a", ["wt-a"], pid=foreign_pid) as broad:
+        assert broad.admitted
+        with _held("b", ["wt-b"], scoped=True) as scoped:
+            assert scoped.admitted
+
+
+def test_scoped_runs_never_serialize_on_the_unmeasured_lock_even_with_a_stale_sample(two_slots: int) -> None:
+    _measure()
+    with _held("a", ["wt"], scoped=True, job_type="suite:new:c") as one:
+        assert one.admitted
+        with _held("b", ["wt"], scoped=True, job_type="suite:new:c") as two:
+            assert two.admitted
+        assert sa.holder_for([sa.UNMEASURED_RESOURCE]) is None
+        booked = capacity_admit.read_booked()
+        assert booked and {r["ram_mb"] for r in booked} == {sa.SCOPED_RUN_RAM_MB}
+
+
+def test_scoped_run_with_no_peak_books_the_150mb_budget(two_slots: int) -> None:
+    _stamp()
+    with _held("a", ["wt"], scoped=True, job_type="suite:new:c") as got:
+        assert got.admitted
+        assert capacity_admit.read_booked()[0]["ram_mb"] == 150
+
+
+def _queue(worktree: str) -> list:
+    return suite_mutex._live_tickets(suite_mutex._queue_dir(sa.admission_queue_path(worktree)))
+
+
+def _older_ticket(worktree: str, kind: str, *, owner: str = "older", pid=None, path=None) -> str:
+    name = suite_mutex.take_ticket(
+        owner, pid=os.getpid() if pid is None else pid, path=path or sa.admission_queue_path(worktree),
+        extra={"kind": kind},
+    )
+    assert name
+    return name
+
+
+def _wait_for_tickets(worktree: str, count: int) -> None:
+    for _ in range(500):
+        if len(_queue(worktree)) >= count:
+            return
+        time.sleep(0.01)
+    raise AssertionError("queue never reached %d tickets" % count)
+
+
+def test_an_older_broad_waiter_is_admitted_before_newer_scoped_arrivals_once_the_holder_exits(
+    two_slots: int, foreign_pid: int
+) -> None:
+    import threading
+
+    _stamp()
+    _measure()
+    admitted_evt, release_evt, result = threading.Event(), threading.Event(), {}
+
+    def waiter() -> None:
+        with _held("w", ["wt"], timeout=30) as got:
+            result["admitted"] = got.admitted
+            admitted_evt.set()
+            release_evt.wait(30)
+
+    thread = threading.Thread(target=waiter)
+    with _held("h", ["wt"], scoped=True, pid=foreign_pid) as holder:
+        assert holder.admitted
+        thread.start()
+        _wait_for_tickets("wt", 1)
+        for index in range(4):
+            with _held("s%d" % index, ["wt"], scoped=True) as later:
+                assert not later.admitted
+                assert later.wait["short"][0]["resource"] == "queue"
+                assert later.wait["short"][0]["kind"] == "broad"
+    assert admitted_evt.wait(30) and result["admitted"] is True
+    release_evt.set()
+    thread.join(30)
+    records = suite_mutex.admitted_since(sa.admission_queue_path("wt"), 0)
+    assert [r["owner"] for r in records] == ["h", "w"]
+    assert _queue("wt") == []
+
+
+def test_an_older_unmeasured_waiter_holds_back_every_newer_admission_box_wide(two_slots: int) -> None:
+    _stamp()
+    _measure()
+    _older_ticket("other-wt", "unmeasured", path=sa.admission_queue_path(sa.UNMEASURED_RESOURCE))
+    for scoped in (True, False):
+        with _held("newer", ["wt"], scoped=scoped) as got:
+            assert not got.admitted
+            assert got.wait["short"][0]["kind"] == "unmeasured"
+    assert "queued behind an older unmeasured waiter older" in sa.refusal_text(got, 0)
+
+
+def test_a_signed_waiter_overtakes_older_unmeasured_waiters_in_both_queues(two_slots: int) -> None:
+    _stamp()
+    _older_ticket("wt", "unmeasured")
+    _older_ticket("other-wt", "unmeasured", path=sa.admission_queue_path(sa.UNMEASURED_RESOURCE))
+    with _held("unsigned", ["wt"], job_type="suite:new:c") as unsigned:
+        assert not unsigned.admitted and unsigned.wait["short"][0]["kind"] == "unmeasured"
+    with _held("signed", ["wt"], job_type="suite:new:c", declared={"ram_mb": 16384.0}) as signed:
+        assert signed.admitted
+
+
+def test_a_signed_waiter_still_queues_behind_older_measured_scoped_and_signed_waiters(two_slots: int) -> None:
+    _stamp()
+    for kind in ("broad", "scoped", "signed"):
+        name = _older_ticket("wt", kind)
+        with _held("signed", ["wt"], job_type="suite:new:c", declared={"ram_mb": 100.0}) as got:
+            assert not got.admitted
+            row = got.wait["short"][0]
+            assert row["kind"] == kind and row["signed"] is True
+            assert "signed G-EM slot overtakes only unmeasured-peak waiters" in sa.refusal_text(got, 0)
+        suite_mutex.drop_ticket(name, path=sa.admission_queue_path("wt"))
+
+
+def test_an_unsigned_stream_queues_behind_an_older_signed_waiter_ticket(two_slots: int) -> None:
+    _stamp()
+    _older_ticket("wt", "signed")
+    for index in range(3):
+        with _held("u%d" % index, ["wt"], job_type="suite:new:c") as got:
+            assert not got.admitted and got.wait["short"][0]["kind"] == "signed"
+
+
+def test_a_dead_older_ticket_does_not_hold_the_queue(two_slots: int) -> None:
+    _stamp()
+    _measure()
+    dead = subprocess.Popen([sys.executable, "-c", "pass"], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    dead.wait()
+    _older_ticket("wt", "broad", pid=dead.pid)
+    with _held("newer", ["wt"], scoped=True) as got:
+        assert got.admitted
+
+
+def test_scoped_backfills_an_older_scoped_waiter_only_with_surplus_free_slots(
+    two_slots: int, foreign_pid: int
+) -> None:
+    _stamp()
+    _measure()
+    _older_ticket("wt", "scoped")
+    with _held("newer", ["wt"], scoped=True) as free_slots:
+        assert free_slots.admitted
+    with _held("h", ["wt"], scoped=True, pid=foreign_pid) as busy:
+        assert busy.admitted
+        with _held("newer", ["wt"], scoped=True) as one_free_one_older:
+            assert not one_free_one_older.admitted
+            assert one_free_one_older.wait["short"][0]["kind"] == "scoped"
+
+
+def test_backfill_stops_at_the_aging_bound(two_slots: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    _stamp()
+    _measure()
+    _older_ticket("wt", "scoped")
+    monkeypatch.setattr(sa, "BACKFILL_AGING_SECS", 0.0)
+    with _held("newer", ["wt"], scoped=True) as aged:
+        assert not aged.admitted
+
+
+@pytest.mark.parametrize("kind", ["broad", "unmeasured"])
+def test_scoped_never_backfills_ahead_of_an_older_broad_or_unmeasured_waiter(two_slots: int, kind: str) -> None:
+    _stamp()
+    _measure()
+    _older_ticket("wt", kind)
+    with _held("newer", ["wt"], scoped=True) as got:
+        assert not got.admitted and got.wait["short"][0]["kind"] == kind
+
+
+def test_broad_never_backfills_ahead_of_an_older_scoped_waiter(two_slots: int) -> None:
+    _stamp()
+    _measure()
+    _older_ticket("wt", "scoped")
+    with _held("newer", ["wt"]) as got:
+        assert not got.admitted
+
+
+def test_timed_out_admission_reports_position_and_who_was_admitted_ahead(two_slots: int, foreign_pid: int) -> None:
+    import threading
+
+    _stamp()
+    _measure()
+
+    def overtaker() -> None:
+        time.sleep(0.3)
+        suite_mutex.record_admission(sa.admission_queue_path("wt"), owner="racer", pid=4242, kind="scoped")
+
+    thread = threading.Thread(target=overtaker)
+    with _held("h", ["wt"], scoped=True, pid=foreign_pid):
+        thread.start()
+        with _held("w", ["wt"], timeout=1.5) as got:
+            assert not got.admitted
+    thread.join(10)
+    assert got.queue_position == 1 and got.queue_size >= 1
+    assert [(r["owner"], r["pid"], r["kind"]) for r in got.admitted_ahead] == [("racer", 4242, "scoped")]
+    text = sa.refusal_text(got, 1.5)
+    assert "queue position 1 of" in text and "admitted ahead since queued: racer pid 4242 scoped" in text
+    assert "exit 75" in text
+    assert _queue("wt") == []
+
+
+def test_an_unticketed_nonblocking_refusal_carries_no_queue_position(two_slots: int, foreign_pid: int) -> None:
+    _stamp()
+    _measure()
+    with _held("h", ["wt"], pid=foreign_pid):
+        with _held("n", ["wt"]) as got:
+            assert not got.admitted and got.queue_position is None
+    assert "queue position" not in sa.refusal_text(got, 0)
+    assert _queue("wt") == []
+
+
+def test_an_adoptable_ticket_of_the_same_owner_is_adopted_and_keeps_its_place(two_slots: int, foreign_pid: int) -> None:
+    _stamp()
+    _measure()
+    handed = suite_mutex.take_ticket(
+        "me", adoptable=True, pid=foreign_pid, path=sa.admission_queue_path("wt"), extra={"kind": "broad"}
+    )
+    other = _older_ticket("wt", "broad", owner="other")
+    assert handed < other
+    with _held("me", ["wt"], timeout=5) as got:
+        assert got.admitted
+    assert [name for name, _ in _queue("wt")] == [other]
+
+
+def test_an_unreadable_queue_dir_degrades_to_unordered_admission(two_slots: int) -> None:
+    _stamp()
+    _measure()
+    qdir = suite_mutex._queue_dir(sa.admission_queue_path("wt"))
+    qdir.parent.mkdir(parents=True, exist_ok=True)
+    qdir.write_text("not a directory", encoding="utf-8")
+    with _held("a", ["wt"], timeout=2) as got:
+        assert got.admitted

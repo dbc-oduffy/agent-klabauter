@@ -36,7 +36,8 @@ Resolution rules and traps:
   * ``eval``, ``source`` and ``.`` can rebind anything: every reference after
     one stays unresolved.
   * A binding applies only to segments after it.
-  * ``$env:NAME`` (PowerShell) and a variable embedded in a larger token
+  * A leading ``$NAME/rest`` token takes ``NAME``'s word when it is one literal, non-``for``
+    word and ``rest`` is literal. ``$env:NAME`` (PowerShell) and any other embedded variable
     (``tests/$SUITE/``) are out of scope and never replaced.
   * Per-iteration: ``bind_literal_iterations(segment_argvs)`` returns, per
     segment, a non-empty list of argv variants. A ``for``-bound name expands to
@@ -87,6 +88,24 @@ def _bare_name(token: str) -> Optional[str]:
     if m is None:
         return None
     return m.group(1) or m.group(2)
+
+
+_PATH_PREFIX_VAR_RE = re.compile(
+    r"^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))(/[^$`*?\[{~(]*)$"
+)
+
+
+def _embedded_token(tok: str, resolved: Dict[str, tuple], idx: int) -> Optional[str]:
+    """``tok`` (``$NAME/rest`` or ``${NAME}/rest``) with the one literal word ``NAME`` is bound to,
+    else None. Only a single-word, non-``for`` binding applies: a list or a loop variable embedded
+    in a path stays unresolved."""
+    m = _PATH_PREFIX_VAR_RE.match(tok)
+    if m is None:
+        return None
+    hit = resolved.get(m.group(1) or m.group(2))
+    if hit is None or hit[0] >= idx or hit[2] or len(hit[1]) != 1:
+        return None
+    return hit[1][0] + m.group(3)
 
 
 def _peel(argv: Sequence[str]) -> tuple:
@@ -248,7 +267,7 @@ def bind_literal_operands(
             if hit is not None:
                 new.extend(hit[1])
             else:
-                new.append(tok)
+                new.append(_embedded_token(tok, resolved, idx) or tok)
         out.append(new)
     return out
 
@@ -286,7 +305,7 @@ def bind_literal_iterations(
             for tok in seg:
                 hit = _hit(resolved, tok, idx)
                 if hit is None:
-                    new.append(tok)
+                    new.append(_embedded_token(tok, resolved, idx) or tok)
                 elif iterate and hit[2]:
                     new.append(pick[_bare_name(tok)])
                 elif hit[2] and count > MAX_VARIANTS:

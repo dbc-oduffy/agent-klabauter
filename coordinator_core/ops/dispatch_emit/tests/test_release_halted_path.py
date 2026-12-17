@@ -1,4 +1,4 @@
-"""dispatch.release_halted_path: a halted run's per-path release, with a reason."""
+"""dispatch.release_halted_path: a halted or never-staged run's per-path release, with a reason."""
 
 from __future__ import annotations
 
@@ -260,16 +260,6 @@ def test_a_run_that_is_neither_halted_nor_landed_is_still_refused(tmp_path: Path
     assert _marker(root) == before
 
 
-def test_a_markerless_run_is_refused_without_the_landing_hint(tmp_path: Path) -> None:
-    root = _repo(tmp_path)
-    (record_dir(root, RUN) / "halted.json").unlink()
-
-    out = _call(root, run_id=RUN, path=HELD, reason="r")
-
-    assert out["ok"] is False and "neither halted nor landed" in out["error"]
-    assert "dropped=" not in out["error"] and "record_halted_run_landed" not in out["error"]
-
-
 def test_a_run_with_no_marker_and_a_staged_stage_is_refused(tmp_path: Path) -> None:
     root = _repo(tmp_path)
     (record_dir(root, RUN) / "halted.json").unlink()
@@ -364,3 +354,180 @@ def test_a_stop_after_plan_park_is_not_a_legacy_wait(tmp_path: Path, monkeypatch
 
     assert stage_wait.read(root, LEGACY) is None
     assert _call(root, run_id=RUN, path=LEGACY_PATH, reason="r")["park_reevaluation"] == []
+
+
+FE = f"ask-{_STAMP}-eeeeee"
+FE_PATH = "scripts/check_likeness_pipeline_exit.py"
+FE_OTHER = "scripts/other_declared.py"
+
+
+def _never_staged(tmp_path: Path):
+    """The fe7232 shape: a run dir with only its resume script files and a live-index declaration."""
+    from coordinator_core.ops.dispatch_emit import live_run_index
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True, **no_console_creationflags())
+    rdir = record_dir(tmp_path, FE)
+    rdir.mkdir(parents=True)
+    (rdir / "resume-script.workflow.mjs").write_text("// resume\n", encoding="utf-8")
+    (rdir / "resume-script.workflow.mjs.emitted.json").write_text("{}", encoding="utf-8")
+    assert live_run_index.stage(tmp_path, FE, [FE_PATH, FE_OTHER], 1.0)
+    return tmp_path
+
+
+def _footprint(root) -> list:
+    from coordinator_core.ops.dispatch_emit import live_run_index
+
+    return live_run_index._load(root, live_run_index.index_path(root))[FE]["footprint"]
+
+
+def test_a_never_staged_run_releases_one_declared_path_and_journals_it(tmp_path: Path) -> None:
+    root = _never_staged(tmp_path)
+
+    out = _call(root, run_id=FE, path=FE_PATH, reason="owner authorized", session_id="s1")
+
+    assert out == {"ok": True, "run_id": FE, "path": FE_PATH, "released": True, "reason": "owner authorized"}
+    assert _footprint(root) == [FE_OTHER]
+    journal = json.loads((record_dir(root, FE) / release_halted_path.ORPHAN_RELEASE_JOURNAL).read_text(encoding="utf-8"))
+    assert set(journal) == {FE_PATH}
+    assert journal[FE_PATH]["reason"] == "owner authorized" and journal[FE_PATH]["session"] == "s1" and journal[FE_PATH]["at"]
+
+
+def test_a_repeat_never_staged_release_echoes_the_first_reason(tmp_path: Path) -> None:
+    root = _never_staged(tmp_path)
+    _call(root, run_id=FE, path=FE_PATH, reason="first")
+
+    out = _call(root, run_id=FE, path=FE_PATH, reason="second")
+
+    assert out == {"ok": True, "run_id": FE, "path": FE_PATH, "released": False, "reason": "first"}
+    assert _footprint(root) == [FE_OTHER]
+
+
+def test_a_never_staged_run_with_a_live_fire_is_refused_and_nothing_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    root = _never_staged(tmp_path)
+    monkeypatch.setattr(run_token, "is_live", lambda _root, rid: rid == FE)
+
+    out = _call(root, run_id=FE, path=FE_PATH, reason="r")
+
+    assert out["ok"] is False and "live fire" in out["error"]
+    assert _footprint(root) == [FE_PATH, FE_OTHER]
+    assert not (record_dir(root, FE) / release_halted_path.ORPHAN_RELEASE_JOURNAL).exists()
+
+
+def test_a_never_staged_run_with_a_claimed_fire_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    root = _never_staged(tmp_path)
+    monkeypatch.setattr(run_token, "_read_rec", lambda _root, rid, **kind: {"claimed": True} if kind.get("claimed") else None)
+
+    assert _call(root, run_id=FE, path=FE_PATH, reason="r")["ok"] is False
+    assert _footprint(root) == [FE_PATH, FE_OTHER]
+
+
+def test_a_never_staged_run_is_still_refused_for_a_path_it_does_not_declare(tmp_path: Path) -> None:
+    root = _never_staged(tmp_path)
+
+    out = _call(root, run_id=FE, path="scripts/unrelated.py", reason="r")
+
+    assert out["ok"] is False and "neither halted nor landed" in out["error"]
+    assert _footprint(root) == [FE_PATH, FE_OTHER]
+
+
+def _staged_fireless(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, owner: str):
+    """The a8a776 shape: markerless, run-stage staged, a manifest declaring a path, no fire; `owner` is the liveness verdict."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.warm import live_runs, owner_liveness
+
+    root = _never_staged(tmp_path)
+    rdir = record_dir(root, FE)
+    (rdir / "run-stage.json").write_text(
+        json.dumps({"stage": "staged", "session_id": "fe7a1a9f-0000-4000-8000-000000000009"}), encoding="utf-8"
+    )
+    (rdir / "manifest.json").write_text(json.dumps({"rows": [{"id": "C1", "writes": [FE_PATH]}]}), encoding="utf-8")
+    monkeypatch.setattr(halted_run, "fire_live", lambda _root, _rid: False)
+    monkeypatch.setattr(live_runs, "_owner_live", lambda sid, memo=None: owner == "live")
+    monkeypatch.setattr(live_runs, "_owner_inputs", lambda *a, **k: ([], None))
+    monkeypatch.setattr(owner_liveness, "owner_alive", lambda **k: owner_liveness.OwnerVerdict(owner, "test"))
+    return root
+
+
+def test_a_staged_fireless_owner_dead_run_is_settled_abandoned_and_its_path_released(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _staged_fireless(tmp_path, monkeypatch, "dead")
+
+    out = _call(root, run_id=FE, path=FE_PATH, reason="dead staged run")
+
+    assert out["ok"] is True and out["released"] is True and out["path"] == FE_PATH
+    marker = json.loads((record_dir(root, FE) / "halted.json").read_text(encoding="utf-8"))
+    assert marker["status"] == "halted" and marker["halted"] == "abandoned"
+    assert marker["released_paths"][FE_PATH]["reason"] == "dead staged run"
+
+
+def test_a_staged_run_with_a_live_owner_is_still_refused_and_unmarked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = _staged_fireless(tmp_path, monkeypatch, "live")
+
+    out = _call(root, run_id=FE, path=FE_PATH, reason="r")
+
+    assert out["ok"] is False and "neither halted nor landed" in out["error"]
+    assert not (record_dir(root, FE) / "halted.json").exists()
+
+
+def _a8a776(tmp_path: Path, *, age_s: float, started_at: "str | None" = "2026-12-15T15:19:00Z", session_id: "str | None" = None):
+    """The a8a776 shape with no stubbed liveness: run-stage staged, started_at set, no fire, pid or marker.
+    `age_s` is the stage file's age; `started_at` the stage's own stamp (None omits it)."""
+    import os
+    import time
+
+    root = _never_staged(tmp_path)
+    rdir = record_dir(root, FE)
+    stage = rdir / "run-stage.json"
+    body = {"stage": "staged", **({"started_at": started_at} if started_at else {}), **({"session_id": session_id} if session_id else {})}
+    stage.write_text(json.dumps(body), encoding="utf-8")
+    (rdir / "manifest.json").write_text(json.dumps({"rows": [{"id": "C1", "writes": [FE_PATH]}]}), encoding="utf-8")
+    old = time.time() - age_s
+    os.utime(stage, (old, old))
+    return root
+
+
+def test_a_staged_markerless_run_with_no_owner_signal_is_settled_abandoned_and_released(tmp_path: Path) -> None:
+    root = _a8a776(tmp_path, age_s=2 * 24 * 3600)
+
+    out = _call(root, run_id=FE, path=FE_PATH, reason="stale staged run")
+
+    assert out["ok"] is True and out["released"] is True
+    marker = json.loads((record_dir(root, FE) / "halted.json").read_text(encoding="utf-8"))
+    assert marker["status"] == "halted" and marker["halted"] == "abandoned"
+    assert marker["released_paths"][FE_PATH]["reason"] == "stale staged run"
+
+
+@pytest.mark.parametrize("session_id", [None, "11111111-2222-4333-8444-555555555555"])
+def test_a_staged_run_with_an_old_started_at_is_settled_though_its_stage_file_is_fresh(tmp_path: Path, session_id) -> None:
+    root = _a8a776(tmp_path, age_s=0, session_id=session_id)
+
+    out = _call(root, run_id=FE, path=FE_PATH, reason="old stamp")
+
+    assert out["ok"] is True and out["released"] is True
+    marker = json.loads((record_dir(root, FE) / "halted.json").read_text(encoding="utf-8"))
+    assert marker["halted"] == "abandoned" and marker["released_paths"][FE_PATH]["reason"] == "old stamp"
+
+
+@pytest.mark.parametrize("started_at", [None, datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")])
+def test_a_freshly_staged_markerless_run_is_still_refused_and_unmarked(tmp_path: Path, started_at) -> None:
+    root = _a8a776(tmp_path, age_s=0, started_at=started_at)
+
+    out = _call(root, run_id=FE, path=FE_PATH, reason="r")
+
+    assert out["ok"] is False and "neither halted nor landed" in out["error"]
+    assert not (record_dir(root, FE) / "halted.json").exists()
+
+
+def test_a_stale_staged_run_with_a_live_token_is_still_refused_and_unmarked(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    root = _a8a776(tmp_path, age_s=2 * 24 * 3600)
+    monkeypatch.setattr(run_token, "is_live", lambda _root, _rid: True)
+
+    out = _call(root, run_id=FE, path=FE_PATH, reason="r")
+
+    assert out["ok"] is False and "neither halted nor landed" in out["error"]
+    assert not (record_dir(root, FE) / "halted.json").exists()

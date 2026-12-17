@@ -88,6 +88,31 @@ def test_a_full_reply_brief_fails_the_ceiling_for_the_other_kinds(
         _assert_brief(refusal_brief.brief(reply))
 
 
+START = f'dispatch.minted_run {{"run_id":"{RUN_ID}","action":"start"}}'
+
+
+@pytest.mark.parametrize(
+    "reply,label",
+    [
+        ({"run_id": RUN_ID, "fire_error": "emit-pending: " + "x" * 600 + f"; start the run with {START}",
+          "fire_state": "indeterminate", "next_action": f"Start the run with {START}.",
+          "fire_args": {"k": "v" * 300}}, "fire-error"),
+        ({"run_id": RUN_ID, "fire_error": "no-script: " + "y" * 300,
+          "fire": {"refused": "no-script", "reason": "z" * 300}, "fire_params": {"script_path": "p" * 300},
+          "next_action": f"Start the run with {START} once the refusal is resolved: " + "z" * 300 + "."}, "no-script"),
+    ],
+)
+def test_a_fire_error_or_nested_fire_refusal_is_projected_under_the_ceiling(reply: dict, label: str) -> None:
+    assert refusal_brief.size(reply) > 1000
+    brief = refusal_brief.brief(reply)
+    _assert_brief(brief)
+    assert brief["refused"] == label and START in brief["next"]
+
+
+def test_a_started_fire_without_an_error_is_not_a_refusal() -> None:
+    assert refusal_brief.brief({"run_id": RUN_ID, "fire": {"fire_id": "f1", "state": "running"}, "fire_error": ""}) is None
+
+
 def test_test_infra_failure_halt_is_under_the_ceiling() -> None:
     detail = "review reverify ran zero tests (collection_error): " + "ImportError " * 40
     envelope = halt_refire.refire_next_action(

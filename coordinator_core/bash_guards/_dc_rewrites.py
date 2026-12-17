@@ -60,28 +60,14 @@ from coordinator_core.bash_guards._shape_classifier import (
 
 
 # ---------------------------------------------------------------------------
-# 12-16. BX-16 -- generalising the offer-git-c rewrite seam from cd-over-git
-# to bash-over-op. DoE docs/plans/2026-07-29-windows-viability-stop-the-
-# spawn-storms.md, row BX-16.
+# 12-16. BX-16 -- rewrite seam generalised from cd-over-git to bash-over-op
+# (docs/plans/2026-07-29-windows-viability-stop-the-spawn-storms.md).
 #
-# check_offer_git_c (above) is the template: auto-rewrite when a faithful
-# translation is derivable, else deny-with-suggestion. Every check below
-# reuses that TWO-tier subset of the template (auto-rewrite / advise-with-
-# suggestion) and deliberately drops the THIRD (deny) tier: this row's own
-# scope is the rewrite VOCABULARY, not Windows deny policy -- that belongs
-# to BX-6/BX-7/BX-8's own platform-gated guards, which consume the targets
-# named here for their "did you mean" messages (AC-3/AC-4/AC-5). A check in
-# this section therefore only ever returns an auto-rewrite (allow +
-# updatedInput), an advisory (allow + additionalContext, command
-# unchanged), or None -- never `_deny`.
-#
-# Detection is tokenizer-based throughout (`_shape_classifier.classify_
-# command` for the two measured fork-tax shapes this row translates;
-# `_command_tokenizer.tokenize_full_command` directly for the two shapes
-# outside that classifier's five, sed-range and cat-heredoc) -- never regex
-# over raw command text, per the plan's "Never regex for shape detection"
-# rule. `_has_banner_marker`-style single-token scans are not needed here
-# since none of these five shapes hinge on free-text pattern matching.
+# Each check here only returns an auto-rewrite (allow + updatedInput), an
+# advisory (allow + additionalContext), or None -- never `_deny`. Detection is
+# tokenizer-based (`_shape_classifier.classify_command`;
+# `_command_tokenizer.tokenize_full_command` for sed-range and cat-heredoc),
+# never regex over raw command text.
 # ---------------------------------------------------------------------------
 
 

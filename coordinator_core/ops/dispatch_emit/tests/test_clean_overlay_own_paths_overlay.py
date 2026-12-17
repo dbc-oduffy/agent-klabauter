@@ -8,6 +8,7 @@ import sys
 import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.ops.dispatch_emit import own_delta_index as odi
 from coordinator_core.ops.dispatch_emit import review_edits
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -75,6 +76,8 @@ def incident(tmp_path, monkeypatch):
         json.dumps({"review_declared_paths": [NEW, EDITED]}), encoding="utf-8",
     )
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {NEW: "peer", EDITED: "peer", PEER_ONLY: "peer"})
+    monkeypatch.setattr(odi, "live_named", lambda _r, _id, paths: {p: ["peer"] for p in paths if p in (NEW, EDITED, PEER_ONLY)})
+    monkeypatch.setattr(odi, "live_holders", lambda *_a, **_k: {})
     monkeypatch.setattr(cov, "_own_written", lambda *_a, **_k: [])
     monkeypatch.setattr(cov, "_snapshot_scope", lambda *_a, **_k: [])
     return root
@@ -111,9 +114,10 @@ def test_a_path_only_a_halted_run_names_is_split_to_own_hunks_and_an_unnamed_pat
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
     seen = []
-    monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {})
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda _r, p, *, exclude_run_id: ("haltedRun",) if p == EDITED else ())
-    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _r, _run, paths: seen.append(list(paths)) or {p: b"own" for p in paths})
+    monkeypatch.setattr(odi, "live_named", lambda *_a, **_k: {})
+    monkeypatch.setattr(odi, "peers", lambda _r, _id, paths: {p: ["haltedRun"] for p in paths if p == EDITED})
+    monkeypatch.setattr(odi, "live_holders", lambda *_a, **_k: {})
+    monkeypatch.setattr(cov, "own_hunk_overrides", lambda _r, _run, paths, **_k: seen.append(list(paths)) or {p: b"own" for p in paths})
 
     paths, overrides = cov.own_delta(incident, RUN, [SEED])
 
@@ -121,7 +125,7 @@ def test_a_path_only_a_halted_run_names_is_split_to_own_hunks_and_an_unnamed_pat
     assert overrides == {EDITED: b"own"} and NEW in paths and NEW not in overrides
 
 
-def test_a_path_only_a_peer_declares_stays_at_head_in_the_default_export(incident):
-    probe = f"raise SystemExit(0 if {_read_expr(PEER_ONLY)} == {PEER_HEAD!r} else 3)"
+def test_a_path_only_a_peer_declares_stays_at_head_in_the_own_delta(incident):
+    paths, overrides = cov.own_delta(incident, RUN, [SEED, PEER_ONLY])
 
-    assert _export(incident, probe) == 0
+    assert PEER_ONLY in paths and overrides[PEER_ONLY] == PEER_HEAD

@@ -13,7 +13,7 @@ from coordinator_core.ops.dispatch_emit import halt_pauses, halted_run
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.warm import paused_runs as warm_paused
 
-RUN = "run-aaa111"
+RUN = "warp-aaa111"
 SIZING = "state/sizings/s.yaml"
 
 
@@ -65,15 +65,15 @@ def test_many_halted_runs_cap_the_ids_and_stay_within_the_budget(repo) -> None:
 
 
 def test_three_short_ids_are_all_named_without_a_more_suffix(repo) -> None:
-    ids = ["run-a", "run-b", "run-c"]
+    ids = ["warp-a", "warp-b", "warp-c"]
     for run_id in ids:
         _halt(repo, run_id)
     line = _run(repo, "startup")
     assert all(r in line for r in ids)
     assert "more" not in line
-    _halt(repo, "run-d")
+    _halt(repo, "warp-d")
     line = _run(repo, "startup")
-    assert "+1 more" in line and sum(r in line for r in [*ids, "run-d"]) == 3
+    assert "+1 more" in line and sum(r in line for r in [*ids, "warp-d"]) == 3
 
 
 def test_nothing_surfaced_when_no_pause_is_open(repo) -> None:
@@ -99,6 +99,20 @@ def test_unreadable_marker_still_surfaces(repo) -> None:
     rd = _halt(repo)
     (rd / halted_run.HALTED_FILE).write_text("{not json", encoding="utf-8")
     assert f"PAUSED RUNS: 1 open ({RUN})" in _run(repo, "resume")
+
+
+def test_a_run_resume_paused_refuses_is_not_advertised_in_the_block_or_the_listing(repo, monkeypatch) -> None:
+    monkeypatch.setattr(halt_pauses, "_sizing_missing", lambda root, sizing_rel: False)
+    accepted = _halt(repo)
+    refused = _halt(repo, "run-notwarp")  # resume_paused refuses a run id that is not a warp-* or ask-* run
+    assert halt_pauses.resume_gate_refusal(repo, RUN) is None
+    reason = halt_pauses.resume_gate_refusal(repo, "run-notwarp")
+    assert reason and "is not halted" in reason
+    assert halt_pauses.resume_paused({"run_id": "run-notwarp"}, repo)["error"] == reason
+    line = _run(repo, "startup")
+    assert f"({RUN})" in line and "run-notwarp" not in line
+    assert [p.run_id for p in halt_pauses.open_pauses(repo)] == [RUN]
+    assert accepted.is_dir() and refused.is_dir()
 
 
 def test_failing_pause_read_does_not_break_the_other_legs(repo, monkeypatch) -> None:

@@ -9,6 +9,12 @@ comes from the run's ``run.json``; a run without ``run-stage.json`` (legacy) is 
 Emits nothing while the vendored schema pin lacks
 ``workflow-run.schema.json``, so emit never fails validation before the pin is re-vendored.
 Ceremony runs under ``settings_home()/ceremony-runs`` follow the warp rows, ``outcome`` led by ``ceremony_verdict``.
+
+Read cost is bounded by what moved, not by corpus size. A run-dir root whose ``st_mtime_ns`` is unchanged is not rescanned
+(a create, rename or unlink of a run dir moves it); a live or recent run is ``_sig``-checked every call, so its row is never stale.
+A dormant run (terminal, older than the recent window) is re-verified only in a rotating slice of ``_DORMANT_SLICE`` run dirs per call,
+and in full whenever a root mtime moves. Stated latency bound: a dormant run revived by an in-place ``run-stage.json`` replace (no root
+mtime move) shows within ceil(run dirs / ``_DORMANT_SLICE``) calls; the same bound covers a stage file that appears in a long-stale dir.
 """
 
 from __future__ import annotations
@@ -103,7 +109,7 @@ def _project(
 # scandir) is unchanged is trusted with no file touched, because every writer replaces atomically
 # and a replace moves the dir mtime. Such a ``pending`` entry gets its file sigs on the next call.
 class _Entry:
-    __slots__ = ("sig", "stage_rec", "last", "built", "run_sig", "row", "bad", "dm", "pending")
+    __slots__ = ("sig", "stage_rec", "last", "built", "run_sig", "row", "bad", "dm", "pending", "partial")
 
     def __init__(self, sig: tuple[int, int] | None, stage_rec: dict | None, dm: int = 0) -> None:
         self.sig = sig
@@ -115,10 +121,11 @@ class _Entry:
         self.bad: dict | None = None
         self.dm = dm
         self.pending = False
+        self.partial = False  # stage_rec holds only stage/last_activity_at (snapshot-adopted); re-read before projecting
 
 
 class _RootMemo:
-    __slots__ = ("entries", "absent", "snap", "dirty", "persisted_at", "ceremony")
+    __slots__ = ("entries", "absent", "snap", "dirty", "persisted_at", "ceremony", "roots", "run_dirs", "order", "cursor")
 
     def __init__(self) -> None:
         self.entries: dict[str, _Entry] = {}
@@ -127,13 +134,23 @@ class _RootMemo:
         self.snap: dict = {}
         self.dirty = False
         self.persisted_at = 0.0
+        self.roots: list[int] | None = None  # root mtimes the cached run_dirs was scanned under; None when unstable
+        self.run_dirs: dict[str, tuple[str, int, str]] | None = None
+        self.order: list[str] = []
+        self.cursor = 0
 
 
 _MEMO: dict[str, _RootMemo] = {}
 _MEMO_MAX_ROOTS = 8
 _SNAP_REL = (".coordinator-local", "workflow-runs-index.json")
-_SNAP_VERSION = 2
+_SNAP_VERSION = 3
 _PERSIST_EVERY_S = 5.0
+_RUN_ROOTS = (RECORD_DIR_ROOT, RUN_DIR_ROOT)
+# How many dormant run dirs one call may re-verify: a slice of 512 is ~512 stats (a few ms warm), so the whole
+# corpus (~11k) cycles in ~23 calls while the call stays far under the 500 ms bar.
+_DORMANT_SLICE = 512
+# A root mtime younger than this may share a coarse-clock tick with a dir created after our scan, so it is not trusted as a gate.
+_RACY_NS = 2_000_000_000
 
 
 def _fingerprint() -> list:
@@ -141,12 +158,18 @@ def _fingerprint() -> list:
     return [_SNAP_VERSION, sig[0] if sig else 0]
 
 
-def _load_snapshot(root: Path) -> dict:
-    """Snapshot entries by run key, or ``{}`` when absent, unreadable, or built for another schema."""
+def _read_snapshot(root: Path) -> dict | None:
+    """The snapshot document, or None when absent, unreadable, or built for another schema."""
     data = _read_json(str(root.joinpath(*_SNAP_REL)))
     if not data or data.get("f") != _fingerprint() or not isinstance(data.get("e"), dict):
-        return {}
-    return data["e"]
+        return None
+    return data
+
+
+def _load_snapshot(root: Path) -> dict:
+    """Snapshot entries by run key, or ``{}`` when absent, unreadable, or built for another schema."""
+    data = _read_snapshot(root)
+    return data["e"] if data else {}
 
 
 def _persist(root: Path, memo: _RootMemo, keyed: dict[str, str]) -> None:
@@ -156,14 +179,20 @@ def _persist(root: Path, memo: _RootMemo, keyed: dict[str, str]) -> None:
     out: dict[str, list] = {k: [dm, 0] for k, dm in memo.absent.items()}
     for stage_path, ent in memo.entries.items():
         key = keyed.get(stage_path)
-        if key is None or ent.stage_rec is None:
+        if key is None:
+            continue
+        if ent.stage_rec is None:
+            out[key] = [ent.dm, 0]  # unreadable stage file: keep the dir in the snapshot's run-dir map so the root gate still sees it
             continue
         sr = ent.stage_rec
-        out[key] = [ent.dm, 1, sr.get("stage"), sr.get("last_activity_at"), ent.row, ent.bad]
+        out[key] = [
+            ent.dm, 1, sr.get("stage"), sr.get("last_activity_at"), ent.row, ent.bad,
+            list(ent.sig) if ent.sig else None, list(ent.run_sig) if ent.run_sig else None,
+        ]
     try:
         atomic_write_bytes(
             root.joinpath(*_SNAP_REL),
-            json.dumps({"f": _fingerprint(), "e": out}, separators=(",", ":")).encode("utf-8"),
+            json.dumps({"f": _fingerprint(), "r": memo.roots, "e": out}, separators=(",", ":")).encode("utf-8"),
         )
     except Exception:
         return
@@ -171,12 +200,58 @@ def _persist(root: Path, memo: _RootMemo, keyed: dict[str, str]) -> None:
     memo.persisted_at = time.monotonic()
 
 
+def _sig_of(value: object) -> tuple[int, int] | None:
+    return (value[0], value[1]) if isinstance(value, list) and len(value) == 2 else None
+
+
 def _from_snapshot(snap_row: list, dm: int) -> _Entry:
-    ent = _Entry(None, {"stage": snap_row[2], "last_activity_at": snap_row[3]}, dm)
+    ent = _Entry(_sig_of(snap_row[6]) if len(snap_row) > 6 else None, {"stage": snap_row[2], "last_activity_at": snap_row[3]}, dm)
     ent.row, ent.bad = snap_row[4], snap_row[5]
     ent.built = ent.row is not None or ent.bad is not None
+    ent.run_sig = _sig_of(snap_row[7]) if len(snap_row) > 7 else None
     ent.pending = True
+    ent.partial = True
     return ent
+
+
+def _verify_pending(ent: _Entry, stage_path: str, run_dir: str) -> _Entry | None:
+    """The snapshot-adopted entry made current when its recorded file sigs still hold, else None (re-read it)."""
+    sig = _sig(stage_path)
+    if sig is None or sig != ent.sig:
+        return None
+    if ent.built and _sig(run_dir + os.sep + "run.json") != ent.run_sig:
+        return None
+    ent.pending = False
+    return ent
+
+
+def _dormant(ent: _Entry, now: datetime) -> bool:
+    """Terminal and older than the recent window: no row, so no per-call sig check."""
+    stage = ent.stage_rec.get("stage") if ent.stage_rec else None
+    return stage not in _LIVE_STAGES and (ent.last is None or now - ent.last > _RECENT)
+
+
+def _root_mtimes(root: Path) -> list[int]:
+    out: list[int] = []
+    for rel in _RUN_ROOTS:
+        try:
+            out.append(os.stat(root / rel).st_mtime_ns)
+        except OSError:
+            out.append(-1)
+    return out
+
+
+def _dirs_from_snapshot(root: Path, entries: dict) -> dict[str, tuple[str, int, str]]:
+    """The run_dirs map rebuilt from snapshot keys (``rel/name``); the first root in ``_RUN_ROOTS`` wins a shared name."""
+    run_dirs: dict[str, tuple[str, int, str]] = {}
+    for rel in _RUN_ROOTS:
+        prefix = rel + "/"
+        for key, srow in entries.items():
+            if key.startswith(prefix):
+                name = key[len(prefix):]
+                if name not in run_dirs:
+                    run_dirs[name] = (str(root / rel / name), srow[0], key)
+    return run_dirs
 
 
 _ROSTERS: dict[str, tuple[tuple[int, int] | None, tuple[str, str | None] | None]] = {}
@@ -344,7 +419,7 @@ def run_snapshot(root: Path, run_id: str) -> tuple[dict | None, dict | None]:
             continue
         run_sig = _sig(run_dir + os.sep + "run.json")
         ent = memo.entries.get(stage_path) if memo is not None else None
-        if ent is not None and not ent.pending and ent.built and ent.sig == sig and ent.run_sig == run_sig:
+        if ent is not None and not ent.pending and not ent.partial and ent.built and ent.sig == sig and ent.run_sig == run_sig:
             return _unclaimed(ent.row), ent.stage_rec
         stage_rec = _read_json(stage_path)
         if stage_rec is None:
@@ -359,22 +434,40 @@ def collect(ctx: EmitContext) -> tuple[list[dict], list[dict]]:
         return [], []
     root = ctx.subprocess_root if ctx.subprocess_root is not None else ctx.repo_root
     now = _parse_ts(ctx.observed_at) or datetime.now(timezone.utc)
-    run_dirs: dict[str, tuple[str, int, str]] = {}
-    # An in-flight run's record sits only under scratch/warp (ask_contract.record_dir); state wins.
-    for rel in (RECORD_DIR_ROOT, RUN_DIR_ROOT):
-        try:
-            for e in os.scandir(Path(root) / rel):
-                if e.name not in run_dirs and e.is_dir():
-                    run_dirs[e.name] = (e.path, e.stat().st_mtime_ns, f"{rel}/{e.name}")
-        except OSError:
-            continue
-
+    root_p = Path(root)
     rkey = str(root)
     memo = _MEMO.get(rkey)
+    snap_doc = None
     if memo is None:
         memo = _RootMemo()
         if ctx.subprocess_root is None:
-            memo.snap = _load_snapshot(Path(root))
+            snap_doc = _read_snapshot(root_p)
+            memo.snap = snap_doc["e"] if snap_doc else {}
+    # Stat each root BEFORE its scan and record that value: a dir created in between moves the mtime past it, so the next call rescans.
+    mts = _root_mtimes(root_p)
+    stable = all(m == -1 or time.time_ns() - m > _RACY_NS for m in mts)
+    old_roots = memo.roots
+    if memo.run_dirs is not None and old_roots == mts:
+        run_dirs, order = memo.run_dirs, memo.order
+    elif snap_doc is not None and snap_doc.get("r") == mts:
+        run_dirs = _dirs_from_snapshot(root_p, snap_doc["e"])
+        order = sorted(run_dirs)
+    else:
+        run_dirs = None
+    rescan = run_dirs is None
+    if rescan:
+        run_dirs = {}
+        # An in-flight run's record sits only under scratch/warp (ask_contract.record_dir); state wins.
+        for rel in _RUN_ROOTS:
+            try:
+                for e in os.scandir(root_p / rel):
+                    if e.name not in run_dirs and e.is_dir():
+                        run_dirs[e.name] = (e.path, e.stat().st_mtime_ns, f"{rel}/{e.name}")
+            except OSError:
+                continue
+        order = sorted(run_dirs)
+    memo.run_dirs, memo.order, memo.roots = run_dirs, order, (mts if stable else None)
+
     prev, prev_absent, snap = memo.entries, memo.absent, memo.snap
     fresh: dict[str, _Entry] = {}
     absent: dict[str, int] = {}
@@ -382,29 +475,32 @@ def collect(ctx: EmitContext) -> tuple[list[dict], list[dict]]:
     records: list[dict] = []
     malformed: list[dict] = []
     changed = False
-    for run_id in sorted(run_dirs):
+    n = len(order)
+    lo = memo.cursor % n if n else 0
+    memo.cursor = (lo + _DORMANT_SLICE) % n if n else 0
+    cutoff_ns = int((now - _RECENT).timestamp() * 1e9)
+    for i, run_id in enumerate(order):
         run_dir, dm, key = run_dirs[run_id]
         stage_path = run_dir + os.sep + RUN_STAGE_FILE
+        check = rescan or (i - lo) % n < _DORMANT_SLICE
         ent = prev.get(stage_path)
         if ent is None:
-            if prev_absent.get(key) == dm:
-                absent[key] = dm
-                continue
-            srow = snap.get(key)
-            if srow is not None and srow[0] == dm:
-                if srow[1] == 0:
+            known_absent = prev_absent.get(key) == dm
+            srow = None if known_absent else snap.get(key)
+            if srow is not None and srow[0] != dm:
+                srow = None
+            if known_absent or (srow is not None and srow[1] == 0):
+                if rescan or (dm < cutoff_ns and not check) or _sig(stage_path) is None:
                     absent[key] = dm
                     continue
+            elif srow is not None:
                 ent = _from_snapshot(srow, dm)
-        if ent is not None and ent.pending and ent.dm != dm:
-            ent = None
-        elif ent is not None and ent.pending and ent is prev.get(stage_path):
-            ent.sig = _sig(stage_path)
-            ent.run_sig = _sig(run_dir + os.sep + "run.json") if ent.built else None
-            ent.pending = ent.sig is None
-            if ent.sig is None:
+        if ent is not None and ent.pending:
+            if ent.dm != dm:
                 ent = None
-        if ent is not None and not ent.pending and _sig(stage_path) != ent.sig:
+            elif check or not _dormant(ent, now):
+                ent = _verify_pending(ent, stage_path, run_dir)
+        elif ent is not None and (check or not _dormant(ent, now)) and _sig(stage_path) != ent.sig:
             ent = None
         if ent is None:
             sig = _sig(stage_path)
@@ -417,28 +513,15 @@ def collect(ctx: EmitContext) -> tuple[list[dict], list[dict]]:
         ent.dm = dm
         fresh[stage_path] = ent
         keyed[stage_path] = key
-        stage_rec = ent.stage_rec
-        if stage_rec is None:
+        if ent.stage_rec is None or _dormant(ent, now):
             continue
-        if stage_rec.get("stage") not in _LIVE_STAGES and (ent.last is None or now - ent.last > _RECENT):
-            continue
-        if ent.pending:
-            if ent.row is None and ent.bad is None:
-                ent = _Entry(_sig(stage_path), _read_json(stage_path), dm)
-                fresh[stage_path] = ent
-                stage_rec = ent.stage_rec
-                changed = True
-                if stage_rec is None:
-                    continue
-            elif ent.bad is not None:
-                malformed.append(dict(ent.bad))
-                continue
-            else:
-                records.append(dict(ent.row))
-                continue
         run_sig = _sig(run_dir + os.sep + "run.json")
         if not ent.built or ent.run_sig != run_sig:
-            ent.row, ent.bad = _project(run_id, run_dir, Path(root), stage_rec, run_sig)
+            if ent.partial:
+                ent.stage_rec, ent.partial = _read_json(stage_path), False
+                if ent.stage_rec is None:
+                    continue
+            ent.row, ent.bad = _project(run_id, run_dir, root_p, ent.stage_rec, run_sig)
             ent.run_sig, ent.built = run_sig, True
             changed = True
         if ent.bad is not None:
@@ -448,7 +531,7 @@ def collect(ctx: EmitContext) -> tuple[list[dict], list[dict]]:
     _fill_receipts(Path(root), records)
     records.extend(_ceremony_rows(memo, now))
     memo.entries, memo.absent, memo.snap = fresh, absent, {}
-    memo.dirty = memo.dirty or changed or len(fresh) + len(absent) != len(prev) + len(prev_absent)
+    memo.dirty = memo.dirty or changed or memo.roots != old_roots or len(fresh) + len(absent) != len(prev) + len(prev_absent)
     if memo.dirty and ctx.subprocess_root is None and time.monotonic() - memo.persisted_at >= _PERSIST_EVERY_S:
         _persist(Path(root), memo, keyed)
     _MEMO.pop(rkey, None)

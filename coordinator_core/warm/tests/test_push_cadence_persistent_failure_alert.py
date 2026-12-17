@@ -67,6 +67,25 @@ def test_third_failure_alerts_gem_and_owning_session_once(world) -> None:
     assert len(sent) == 2
 
 
+def test_queued_and_in_flight_sweeps_never_alert(world) -> None:
+    """A timed-out job stays queued: only a definitive "failed" sweep grows the PUSH FAILING streak."""
+    root, _, hub, sent = world
+    _session(hub, "s1", "em-one", BRANCH)
+    for _ in range(pc.PERSISTENT_FAILURE_STREAK + 2):
+        pc._note_sweep_result(root, "queued")
+        pc._note_sweep_result(root, "in_flight")
+    assert sent == []
+    assert root not in pc._backoff
+
+
+def test_queued_sweep_keeps_the_repo_due_and_the_failure_streak(world) -> None:
+    root, _, _, _ = world
+    _fail(root, 2)
+    pc._note_sweep_result(root, "queued")
+    assert root in pc._due_repos
+    assert pc._backoff[root][0] == 2
+
+
 def test_success_rearms_the_alert(world) -> None:
     root, _, _, sent = world
     _fail(root, 3)

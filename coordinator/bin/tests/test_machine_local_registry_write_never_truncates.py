@@ -101,7 +101,7 @@ def test_declared_removal_is_exempt_but_other_losses_still_refused(reg):
     text = path.read_text(encoding="utf-8")
     only_band_gone = text.replace("band = 'ue'\n", "")
     assert mod._write_registry_file(str(path), only_band_gone, False, removes=("example_retrieval_repo.band",)) == 0
-    assert "band" not in tomllib.loads(path.read_text(encoding="utf-8"))["project_rag"]
+    assert "band" not in tomllib.loads(path.read_text(encoding="utf-8"))["example_retrieval_repo"]
     before = path.read_bytes()
     both_gone = only_band_gone.replace("serve_root = '/srv/rag'\n", "")
     assert mod._write_registry_file(str(path), both_gone, False, removes=("example_retrieval_repo.band",)) != 0
@@ -112,8 +112,8 @@ def test_unset_through_the_cli_removes_only_the_named_key(reg):
     proc = _run(reg, "unset", "example_retrieval_repo.band")
     assert proc.returncode == 0, proc.stderr
     data = tomllib.loads((reg / "registry.local.toml").read_text(encoding="utf-8"))
-    assert "band" not in data["project_rag"]
-    assert data["project_rag"]["serve_root"] == "/srv/rag"
+    assert "band" not in data["example_retrieval_repo"]
+    assert data["example_retrieval_repo"]["serve_root"] == "/srv/rag"
     assert len(data["repos"]) == 40
 
 
@@ -192,7 +192,7 @@ def test_temp_file_is_fsynced_before_replace_and_directory_after(reg, monkeypatc
     assert events[:2] == ["fsync-file", "replace"]
     if os.name != "nt":
         assert events[2:] == ["fsync-dir"]
-    assert tomllib.loads(path.read_text(encoding="utf-8"))["project_rag"]["extra"] == 1
+    assert tomllib.loads(path.read_text(encoding="utf-8"))["example_retrieval_repo"]["extra"] == 1
 
 
 def test_new_file_is_created_durably(tmp_path):
@@ -214,7 +214,7 @@ def test_replace_with_matching_hash_swaps_the_file(reg, tmp_path):
     src.write_text(_registry_text() + "extra = 1\n", encoding="utf-8")
     proc = _run(reg, "replace", "--from", str(src), "--expect-sha256", _sha(target))
     assert proc.returncode == 0, proc.stderr
-    assert tomllib.loads(target.read_text(encoding="utf-8"))["project_rag"]["extra"] == 1
+    assert tomllib.loads(target.read_text(encoding="utf-8"))["example_retrieval_repo"]["extra"] == 1
 
 
 def test_replace_with_stale_hash_exits_5_and_leaves_target(reg, tmp_path):
@@ -249,4 +249,4 @@ def test_replace_dropping_a_key_is_refused_unless_removed(reg, tmp_path):
     proc = _run(reg, "replace", "--from", str(src), "--expect-sha256", _sha(target),
                 "--remove", "example_retrieval_repo.band")
     assert proc.returncode == 0, proc.stderr
-    assert "band" not in tomllib.loads(target.read_text(encoding="utf-8"))["project_rag"]
+    assert "band" not in tomllib.loads(target.read_text(encoding="utf-8"))["example_retrieval_repo"]

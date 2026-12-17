@@ -1,11 +1,14 @@
 """Replay of the FIFA Stats duplicate-research witness through the live entry points.
 
-Four printed lines, each `<case> ok` or `<case> FAIL: <why>`: `finished_research_not_halted` (a finished research run
+Seven printed lines, each `<case> ok` or `<case> FAIL: <why>`: `finished_research_not_halted` (a finished research run
 whose driver exited clean is never classified never-staged by `fire._not_landed_basis` and `failed_fire_halt.halt_unlanded_fire`
 writes no halted.json), `halted_research_sizing_from_submission` (the same run without finished.md halts with the sizing
 named by its submission.json, never null) and `closed_research_not_relaunched` (a sizing whose research trail record is on
 disk is refused by `pending_oracle.spool_refire`, while the same recovery event with no trail record is spooled) and `halt_notice_owner_routed` (a halt writer's run-stage rewrite naming a foreign session leaves both
-`notify._halt_notice` and the unlanded-ask sweep's notice step writing under the fire-intake session only). Exit 0
+`notify._halt_notice` and the unlanded-ask sweep's notice step writing under the fire-intake session only),
+`parent_ask_closed_on_research` (`halt_unlanded_fire` on a clean research fire record closes the sizing's parent ask),
+`closed_ask_no_wall_timeout` (an over-wall ask whose research run finished is never wall-halted, while an over-wall ask with no research run is) and
+`closed_ask_drain_no_wake` (`drain.run` withdraws a minted entry for that ask: no fire, mint or notice). Exit 0
 only when every case prints `ok`.
 
 Run: `python -m coordinator_core.benchmarks.research_closed_replay`. Scratch lives in a temp dir this script removes.
@@ -22,7 +25,7 @@ from typing import Any, Callable, Optional
 import pytest
 
 CASES = ("finished_research_not_halted", "halted_research_sizing_from_submission", "closed_research_not_relaunched",
-         "halt_notice_owner_routed")
+         "halt_notice_owner_routed", "parent_ask_closed_on_research", "closed_ask_no_wall_timeout", "closed_ask_drain_no_wake")
 RESEARCH_RUN = "pipeline-research-20261213T010517-40c2b9"
 CLOSED_RUN = "pipeline-research-20261212T231433-40c2b9"
 SIZING = "state/sizings/2026-12/2026-12-12-ddct-shell-mmm-verification-1752c9.yaml"
@@ -185,11 +188,116 @@ def halt_notice_owner_routed(base: Path, mp: "pytest.MonkeyPatch") -> Optional[s
     return None
 
 
+PARENT_ASK = "ask-20261212T231154-1752c9"
+PARENT_SESSION = "5e1f0000-0000-4000-8000-0000000000b2"
+
+
+def _parent_root(base: Path, mp: "pytest.MonkeyPatch", *, age_seconds: float) -> Path:
+    """A repo holding the clean research run and its sizing's live parent ask, started `age_seconds` ago, token held."""
+    import time
+    from datetime import datetime, timezone
+
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir, write_run_stage_at
+    from coordinator_core.session import touch_record
+
+    root = _repo(base)
+    _quiet_halt(mp, base)
+    (root / SIZING).parent.mkdir(parents=True, exist_ok=True)
+    (root / SIZING).write_text("deliverable_id: delivery\n", encoding="utf-8")
+    _research_run(root, RESEARCH_RUN, finished=True)
+    mp.setattr(touch_record, "session_live", lambda *_a, **_k: True)
+    rd = record_dir(root, PARENT_ASK)
+    rd.mkdir(parents=True, exist_ok=True)
+    (rd / "run.json").write_text(json.dumps({"sizing_rel": SIZING}), encoding="utf-8")
+    (rd / "manifest.json").write_text(json.dumps({"rows": [], "doc_writes": []}), encoding="utf-8")
+    run_token.mint(root, PARENT_ASK, "parent.mjs", session_id=PARENT_SESSION)
+    started = datetime.fromtimestamp(time.time() - age_seconds, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    write_run_stage_at(rd, "staged", now=started, session_id=PARENT_SESSION)
+    return root
+
+
+def _trail(root: Path) -> None:
+    """The research run's trail record, which makes `closed_research_run` name it."""
+    trail = root / "docs" / "research" / "ddct-shell-mmm-verification-1752c9" / RESEARCH_RUN
+    trail.mkdir(parents=True, exist_ok=True)
+    (trail / "trail.yaml").write_text(f"run_id: {json.dumps(RESEARCH_RUN)}\n", encoding="utf-8")
+
+
+def parent_ask_closed_on_research(base: Path, mp: "pytest.MonkeyPatch") -> Optional[str]:
+    from coordinator_core.ops.dispatch_emit import failed_fire_halt, halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+
+    root = _parent_root(base / "parent", mp, age_seconds=3600)
+    stamp = failed_fire_halt.halt_unlanded_fire(_fire_record(root))
+    marker = halted_run._read(record_dir(root, PARENT_ASK)) or {}
+    stage = (read_run_stage(root, PARENT_ASK) or {}).get("stage")
+    if stamp.get("skipped") != "research finished" or stamp.get("runs"):
+        return f"stamp={stamp!r}"
+    if marker.get("status") != "closed" or marker.get("closed", {}).get("reason") != f"research_completed: {RESEARCH_RUN}":
+        return f"parent marker={marker!r} parents_closed={stamp.get('parents_closed')!r}"
+    if stage != "halted":
+        return f"parent run-stage={stage!r}"
+    if (record_dir(root, RESEARCH_RUN) / "halted.json").exists():
+        return "the clean research run itself was halted"
+    return None
+
+
+def closed_ask_no_wall_timeout(base: Path, mp: "pytest.MonkeyPatch") -> Optional[str]:
+    from coordinator_core.ops import warp_run_deliverable as wrd
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    root = _parent_root(base / "wall", mp, age_seconds=wrd.RUN_WALL_TIMEOUT_SECONDS + 600)
+    rd = record_dir(root, PARENT_ASK)
+    control = _parent_root(base / "wall-control", mp, age_seconds=wrd.RUN_WALL_TIMEOUT_SECONDS + 600)
+    wrd._live_peer_tail(control, PARENT_ASK, PARENT_SESSION, str(control))
+    control_marker = halted_run._read(record_dir(control, PARENT_ASK)) or {}
+    if control_marker.get("halted") != "wall_timeout":
+        return f"control: an over-wall ask with no research trail was not wall-halted: {control_marker!r}"
+    _trail(root)
+    wrd._live_peer_tail(root, PARENT_ASK, PARENT_SESSION, str(root))
+    marker = halted_run._read(rd)
+    return f"wall marker written: {marker!r}" if marker else None
+
+
+def closed_ask_drain_no_wake(base: Path, mp: "pytest.MonkeyPatch") -> Optional[str]:
+    from coordinator_core.ask_spool import drain, notice, record
+
+    root = _parent_root(base / "drain", mp, age_seconds=3600)
+    _trail(root)
+    mp.setattr(drain, "_gem_session", lambda: None)
+    sid, _ = record.spool_ask(str(root), b'{"a":1}', session_id=PARENT_SESSION, tool_use_id="tu", reason="engine_unreachable")
+    path = record.claim(str(root), sid)
+    if path is None:
+        return "the spooled entry could not be claimed"
+    header, payload = record.read_entry(path)
+    drain._rewrite(path, {**header, "run_id": PARENT_ASK, "minted_here": True}, payload)
+    record.mark_minted(str(root), sid)
+    fired: list = []
+
+    def fire(_root: Path, run_id: str) -> dict:
+        fired.append(run_id)
+        return {"fire_id": "fire-1", "state": "running"}
+
+    counts = drain.run(str(root), fire=fire)
+    retired = record.read_entry(record.entry_path(str(root), sid, record.MINTED_SUFFIX))[0].get("recovery_retired")
+    notices = list(Path(notice.notices_dir(str(root))).glob("*.jsonl")) if Path(notice.notices_dir(str(root))).is_dir() else []
+    if fired or counts.get("minted") or counts.get("notified") or notices:
+        return f"fired={fired!r} counts={counts!r} notices={[p.name for p in notices]!r}"
+    if not retired:
+        return f"the minted entry was not withdrawn (counts={counts!r})"
+    return None
+
+
 _RUNNERS: dict = {
     "finished_research_not_halted": finished_research_not_halted,
     "halted_research_sizing_from_submission": halted_research_sizing_from_submission,
     "closed_research_not_relaunched": closed_research_not_relaunched,
     "halt_notice_owner_routed": halt_notice_owner_routed,
+    "parent_ask_closed_on_research": parent_ask_closed_on_research,
+    "closed_ask_no_wall_timeout": closed_ask_no_wall_timeout,
+    "closed_ask_drain_no_wake": closed_ask_drain_no_wake,
 }
 
 

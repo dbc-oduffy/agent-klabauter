@@ -64,6 +64,16 @@ def test_unsettled_commit_leg_on_a_failed_task_halts_at_commit(tmp_path: Path) -
     assert "commit leg unsettled" in marker["reason"] and "failed" in marker["reason"]
 
 
+def test_a_commit_stage_halt_is_one_terminal_marker_with_at_most_one_next_action(tmp_path: Path) -> None:
+    record_dir = _record_dir(tmp_path)
+    journal = _journal(tmp_path, [_started("commit")])
+    assert _land(record_dir, journal) is not None
+    marker = halted_run.read_strict(record_dir)
+    assert marker["next_action"]["kind"] == "refire" and "dispatch.resume_paused" not in marker["resume_command"]
+    assert "dispatch.resume_paused" not in marker["resume_command"]
+    assert not [k for k in marker if "prompt" in k.lower() or k in ("next_actions", "resume_prompts")]
+
+
 def test_failed_commit_leg_carries_its_error_in_the_reason(tmp_path: Path) -> None:
     record_dir = _record_dir(tmp_path)
     journal = _journal(tmp_path, [

@@ -914,3 +914,104 @@ def test_host_gone_raising_keeps_the_session_verdict(tmp_path: Path, monkeypatch
     assert live_runs.run_owner_holds(repo, "vibe")
     LIVE_SESSIONS.discard(MISTRAL_SID)
     assert not live_runs.run_owner_holds(repo, "vibe")
+
+
+# --- Overlap liveness: a minted run with no fire past the launch grace holds no stage-wait slot. ---
+
+
+def _minted_run(root: Path, run_id: str, stage: str, token_age_s: float) -> None:
+    """A live-owned run at `stage` whose held token was minted `token_age_s` ago."""
+    _run(root, run_id, stage, 1, token=None)
+    base = root / ".git" / "coordinator-warp-run-tokens"
+    base.mkdir(parents=True, exist_ok=True)
+    (base / f"{run_id}.json").write_text(json.dumps({"run_id": run_id, "minted_at": time.time() - token_age_s}), encoding="utf-8")
+
+
+def test_a_live_owner_does_not_hold_a_minted_run_with_no_fire_past_the_grace(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core import warp_live
+
+    repo = tmp_path / "r1"
+    monkeypatch.setattr(warp_live, "_fire_hosts_run", lambda root, run_id: False)
+    _minted_run(repo, "stale", "minted", warp_live.MINTED_RUNNER_GRACE_SECONDS + 60)
+    _minted_run(repo, "fresh", "minted", 5)
+    assert not live_runs.run_owner_holds(repo, "stale")
+    assert live_runs.run_owner_holds(repo, "fresh")
+
+
+def test_the_same_stale_minted_run_holds_with_a_registered_fire_or_a_stage_past_minted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core import warp_live
+
+    repo = tmp_path / "r1"
+    old = warp_live.MINTED_RUNNER_GRACE_SECONDS + 60
+    _minted_run(repo, "fired", "minted", old)
+    _minted_run(repo, "later", "staged", old)
+    monkeypatch.setattr(warp_live, "_fire_hosts_run", lambda root, run_id: run_id == "fired")
+    assert live_runs.run_owner_holds(repo, "fired")
+    assert live_runs.run_owner_holds(repo, "later")
+
+
+# --- Owner liveness through owner_alive: a recorded fire pid outranks the session registry; a positive pid-gone witness wins over a live session. ---
+
+
+def _fire_record(run_id: str, pid: int, birth: float | None) -> dict:
+    return {"run_id": run_id, "state": "running", "pid": pid, "pid_birth": birth, "log_path": ""}
+
+
+def _with_fire(monkeypatch: pytest.MonkeyPatch, record: dict) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    monkeypatch.setattr(halted_run, "_fire_records", lambda root: [record])
+
+
+def test_a_live_fire_pid_holds_the_run_though_the_session_registry_reads_stale(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ask_spool.record import pid_create_time
+
+    repo = tmp_path / "r1"
+    _run(repo, "long", "staged", 600, session_id="stale-sess")
+    assert not live_runs._owner_live("stale-sess")
+    _with_fire(monkeypatch, _fire_record("long", os.getpid(), pid_create_time(os.getpid())))
+    assert live_runs.run_owner_holds(repo, "long")
+    assert live_runs.run_owner_basis(repo, "long") == "pid+birth"
+
+
+def test_a_fire_pid_birth_inside_tolerance_still_holds_and_one_outside_does_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ask_spool.record import pid_create_time
+    from coordinator_core.warm import owner_liveness
+
+    repo = tmp_path / "r1"
+    _run(repo, "skew", "staged", 600, session_id="stale-sess")
+    born = pid_create_time(os.getpid())
+    _with_fire(monkeypatch, _fire_record("skew", os.getpid(), born + 2.0))
+    assert live_runs.run_owner_holds(repo, "skew")
+    _with_fire(monkeypatch, _fire_record("skew", os.getpid(), born + owner_liveness.OWNER_BIRTH_TOLERANCE_S + 60))
+    monkeypatch.setattr(owner_liveness, "_live_descendant", lambda pid: False)
+    assert not live_runs.run_owner_holds(repo, "skew")
+
+
+def test_a_positively_gone_fire_pid_does_not_hold_even_with_a_live_session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.warm import owner_liveness
+
+    repo = tmp_path / "r1"
+    _run(repo, "gone", "staged", 1)
+    monkeypatch.setattr(owner_liveness, "_pid_state", lambda pid: False)
+    monkeypatch.setattr(owner_liveness, "_live_descendant", lambda pid: False)
+    monkeypatch.setattr(live_runs, "_owner_live", lambda sid, memo=None: True)
+    _with_fire(monkeypatch, _fire_record("gone", 4_000_000, 1.0))
+    assert not live_runs.run_owner_holds(repo, "gone")
+
+
+def test_a_fresh_submission_transcript_holds_a_run_whose_session_registry_is_stale(tmp_path: Path) -> None:
+    from coordinator_core import warp_live
+
+    repo = tmp_path / "r1"
+    _run(repo, "tx", "staged", 600, session_id="stale-sess")
+    assert not live_runs.run_owner_holds(repo, "tx")
+    transcript = tmp_path / "t.jsonl"
+    transcript.write_text("{}\n", encoding="utf-8")
+    sub = warp_live._submission_path(repo, "tx")
+    sub.parent.mkdir(parents=True, exist_ok=True)
+    sub.write_text(json.dumps({"transcript_path": str(transcript)}), encoding="utf-8")
+    assert live_runs.run_owner_holds(repo, "tx")
+    old = time.time() - 4000
+    os.utime(transcript, (old, old))
+    assert not live_runs.run_owner_holds(repo, "tx")

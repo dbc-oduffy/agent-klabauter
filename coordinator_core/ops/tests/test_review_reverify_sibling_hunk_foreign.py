@@ -163,7 +163,7 @@ def test_the_uncapped_merge_applies_a_foreign_hunk_onto_head():
     own = head.replace(b"line 5\n", b"own five\n", 1)
     post = own.replace(b"line 2040\n", b"foreign 2040\n", 1)
 
-    assert apply_own_delta(own, post, head) is None
+    assert apply_own_delta(own, post, head) == head.replace(b"line 2040\n", b"foreign 2040\n", 1)
     assert rr._merge_foreign_delta(own, post, head) == head.replace(b"line 2040\n", b"foreign 2040\n", 1)
 
 

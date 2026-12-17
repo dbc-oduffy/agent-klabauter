@@ -147,7 +147,7 @@ def test_seven_aged_ids_echo_late_in_two_batches_and_each_status_reads_delivered
         await r._journal_flush()
 
         late = r.codex_pending(NAME)
-        assert late["failed"] == [] and late["pending"] == 0 and set(late["outcomes"].values()) == {pr.LATE_OUTCOME}
+        assert late["failed"] == [] and late["pending"] == 0 and set(late["outcomes"].values()) == {pr.DELIVERED_LATE_OUTCOME}
         assert len(calls) == 2  # the late echoes did not re-enqueue
         assert sorted(round(v) for v in late["late_latency_s"].values()) == [round(x) for x in LATENCIES_S]
         injected = [row for row in _rows(home) if row["event"] == "injected"]

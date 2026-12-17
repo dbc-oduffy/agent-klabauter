@@ -822,6 +822,14 @@ def test_stashed_pretool_advisories_are_injected_once_at_preinvocation(home, cap
     assert json.loads(capsys.readouterr().out) == {}
 
 
+def test_sender_re_matches_the_live_peer_header_and_reply_target_skips_workflow_notices():
+    assert pre.SENDER_RE.match("[from doe-b9 on machine-a · abc]\nhi").group(1) == "doe-b9"
+    assert pre.reply_target(None, "[from doe-b9 on machine-a · abc]\nhi") == "doe-b9"
+    assert pre.reply_target(None, "[from workflow.fire on Mac] halted") is None
+    assert pre.reply_target("workflow.fire", "halted") is None
+    assert pre.reply_target(None, "[from workflow.fire (unknown) via bridge]\nhalted") is None
+
+
 def test_preinvocation_never_delivers_another_conversations_advisory_or_fails_on_bad_stdin(home, capsys, monkeypatch):
     from coordinator_core.host_hooks.agy_adapter import stash_advisory
     stash_advisory("other-conv", "theirs")
@@ -1058,7 +1066,8 @@ def test_sessionstart_injects_repo_claude_md_from_root_and_subdir(home, tmp_path
     assert msg.index("Be concise.") < msg.index("Local rule.")
 
 
-def test_repo_conventions_read_agents_md_when_claude_md_absent(tmp_path):
+def test_repo_conventions_read_agents_md_when_claude_md_absent(tmp_path, monkeypatch):
+    monkeypatch.setattr(sess, "_trusted_workspaces", lambda: [])
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     (repo / "AGENTS.md").write_text("# Agents Standing\nUse AGENTS.\n", encoding="utf-8")
@@ -1165,19 +1174,67 @@ def test_sessionstart_registers_external_session_when_stamped_engine_root_presen
     assert sess.register_external_session(CONV, str(tmp_path), rec_file, engine_root=str(unstamped)) is False
 
 
-def test_sessionstart_alone_registers_the_roster_row_with_the_roster_name(home, tmp_path, monkeypatch):
+@pytest.mark.parametrize("cold", [False, True])
+def test_sessionstart_alone_registers_the_roster_row_with_the_roster_name(home, tmp_path, monkeypatch, capsys, cold):
     from coordinator_core.session import external_registry
     recorded = []
     monkeypatch.setattr(external_registry, "register_current", lambda p: recorded.append(p) or p)
     monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
-    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kw: FakeProc())
+    monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("spawned a pending leg process"))
+    monkeypatch.setattr(pre, "agy_ancestor_pid", os.getpid)
+    loader = sess.load_sibling
+    monkeypatch.setattr(sess, "load_sibling", lambda name: pre if name == "unimatrix-agy-hook-pretool" else loader(name))
     fake_root = tmp_path / "eng"
     (fake_root / "coordinator_core").mkdir(parents=True)
     (fake_root / "coordinator_core" / "_engine_stamp").write_text("stamp\n", encoding="utf-8")
-    assert sess.register({"conversationId": CONV, "cwd": str(tmp_path)}, os.getpid(), str(fake_root)) is True
+    payload = {"conversationId": CONV, "workspacePaths": [str(tmp_path)]}
+    if cold:
+        store = tmp_path / "unreadable-store"
+        store.mkdir()
+        (store / f"{CONV}.db").write_bytes(b"not a SQLite database")
+        monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(store))
+        payload.update(rootConversationId=CONV, parentConversationId=None)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    assert sess.main(["--engine-root", str(fake_root)]) == 0
+    out = json.loads(capsys.readouterr().out)
+    if cold:
+        # main's session_role takes no root proof from payload rootConversationId: an unreadable store never enrolls
+        messages = [s["systemMessage"]["systemMessage"] for s in out.get("injectSteps", [])]
+        assert sess.NOTE not in messages
+        assert not record_path(home).exists() and recorded == []
+        return
+    messages = out["injectSteps"]
+    assert {"systemMessage": {"systemMessage": sess.NOTE}} in messages
+    leg = json.loads(record_path(home).read_text())
+    assert (leg["mode"], leg["agy_pid"], leg["cwd"]) == ("pending", os.getpid(), str(tmp_path))
+    assert leg["agy_proc_start"]
     assert [(p["session_id"], p["provider"], p["hook_event_name"]) for p in recorded] == [(CONV, "agy", "SessionStart")]
+    assert recorded[0]["cwd"] == str(tmp_path)
     assert recorded[0]["name"].startswith("agy-")
+
+
+@pytest.mark.parametrize("native_root", [False, True])
+def test_sessionstart_refusal_does_not_enroll_an_existing_pending_leg(home, monkeypatch, native_root):
+    from _unimatrix import proc
+
+    path = record_path(home)
+    path.parent.mkdir(parents=True)
+    old = {"conversation": CONV, "mode": "pending", "cwd": str(home),
+           "agy_pid": os.getpid(), "agy_proc_start": proc.proc_start(os.getpid())}
+    path.write_text(json.dumps(old))
+    monkeypatch.delenv("ANTIGRAVITY_CSRF_TOKEN", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_LS_ADDRESS", raising=False)
+    monkeypatch.setattr(sess, "bind_peer", lambda *a: pytest.fail("published a refused peer"))
+    monkeypatch.setattr(sess, "register_external_session", lambda *a, **k: pytest.fail("published a refused session"))
+    payload = {"conversationId": CONV, "cwd": str(home)}
+    if native_root:
+        monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(home / "missing-store"))
+        monkeypatch.delenv("ANTIGRAVITY_CONVERSATION_ID", raising=False)
+        payload["rootConversationId"] = CONV
+    assert sess.register(payload, agy_pid=None) is False
+    assert json.loads(path.read_text()) == old
 
 
 # --- agy ancestor walk and workspace cwd ------------------------------------------------------
@@ -1519,3 +1576,19 @@ def test_owner_guard_refusal_is_logged_and_leaves_the_spool(home, capsys, monkey
     assert _preinvocation(monkeypatch, capsys) == {}
     assert "hook owner-refused owner-state=dead" in _log_lines(d)
     assert _spool_ids(d) == ids
+
+
+def test_a_failed_enrollment_heal_logs_a_hook_line_and_the_reply_still_returns(home, monkeypatch):
+    sess = load("unimatrix-agy-hook-sessionstart")
+
+    def boom(*a, **k):
+        raise RuntimeError("enroll broke")
+
+    monkeypatch.setattr(sess, "register_external_session", boom)
+    monkeypatch.setattr(pre, "load_sibling", lambda name: sess)
+    import _unimatrix.session_role as sr
+    monkeypatch.setattr(sr, "may_enroll", lambda host, payload: True)
+    monkeypatch.setattr(sess, "payload_cwd", lambda payload: str(home))
+    assert pre.pre_invocation_reply({"conversationId": CONV}) == {}
+    log = (home / "unimatrix" / "agy-legs" / f"{CONV}.log").read_text(encoding="utf-8")
+    assert "heal-enrollment-failed RuntimeError" in log

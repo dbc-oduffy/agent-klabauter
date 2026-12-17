@@ -63,6 +63,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 from datetime import date
 from pathlib import Path
@@ -122,6 +123,17 @@ def _sha256_lf(rel: str) -> str:
     return hashlib.sha256(_read_lf(rel).encode("utf-8")).hexdigest()
 
 
+_HTML_COMMENT = r"<!--(?:(?!-->).)*-->"
+_COMMENT_ONLY_LINE = re.compile(rf"^[ \t]*{_HTML_COMMENT}[ \t]*\n", re.DOTALL | re.MULTILINE)
+_COMMENT_SPAN = re.compile(_HTML_COMMENT, re.DOTALL)
+
+
+def strip_html_comments(text: str) -> str:
+    """Remove every `<!-- ... -->` span (single- or multi-line) from LF-normalized text; a line
+    holding only a comment is removed whole, so no blank line is left behind."""
+    return _COMMENT_SPAN.sub("", _COMMENT_ONLY_LINE.sub("", text))
+
+
 def build(today: date) -> dict:
     import yaml
 
@@ -154,7 +166,11 @@ def build(today: date) -> dict:
                 if source not in cited:
                     cited.append(source)
                 resolved.append(
-                    {"block": block, "source": source, "prose": _read_lf(source_rel)}
+                    {
+                        "block": block,
+                        "source": source,
+                        "prose": strip_html_comments(_read_lf(source_rel)),
+                    }
                 )
         entries[agent_type] = {
             "contract_blocks_resolved": resolved,

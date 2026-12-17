@@ -210,3 +210,29 @@ def test_usage_line_keys():
     key, model, usage, speed = session_cost.usage_line(row("m", "r"), 7)
     assert key == ("m", "r") and model == OPUS and speed is None
     assert session_cost.usage_line(row(None, None), 7)[0] == ("line", 7)
+
+
+def test_quiescent_subagent_window_cleared_and_orphan_tmp_swept(sess):
+    import time
+    main, cache = sess
+    sub = main.with_suffix("") / "subagents" / "agent-1.jsonl"
+    write(main, row("m1", "r1"))
+    write(sub, row("s1", "q1"))
+    adv(sess, now=1000.0)
+    files = cache_of(sess)["files"]
+    assert files["abc/subagents/agent-1.jsonl"]["window"]
+    assert files["abc.jsonl"]["window"]
+    old = cache.parent / "abc.json.111.tmp"
+    new = cache.parent / "abc.json.222.tmp"
+    other = cache.parent / "other.json.333.tmp"
+    for f in (old, new, other):
+        f.write_text("x", encoding="utf-8")
+    past = time.time() - 3600
+    os.utime(old, (past, past))
+    os.utime(other, (past, past))
+    adv(sess, now=1100.0)
+    assert cache_of(sess)["fresh_until"] == 1100.0 + session_cost._RESCAN_AFTER_SEC
+    files = cache_of(sess)["files"]
+    assert files["abc/subagents/agent-1.jsonl"]["window"] == {}
+    assert files["abc.jsonl"]["window"]
+    assert not old.exists() and new.exists() and other.exists()

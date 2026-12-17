@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 
 BIN = Path(__file__).resolve().parents[1]
+if str(BIN) not in sys.path:
+    sys.path.insert(0, str(BIN))
 _spec = importlib.util.spec_from_file_location("unimatrix_peer_codex", BIN / "unimatrix-peer-codex.py")
 pcx = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(pcx)
@@ -184,11 +186,7 @@ def test_terminal_listener_checks_exact_title_foreground_and_owned_port(monkeypa
 
 
 def test_terminal_snapshot_serializes_concurrent_callers_with_a_deadline(monkeypatch):
-    sys.path.insert(0, str(BIN))
-    try:
-        from _unimatrix import terminal_tabs
-    finally:
-        sys.path.pop(0)
+    from _unimatrix import terminal_tabs
     first_entered = threading.Event()
     release_first = threading.Event()
     second_waiting = threading.Event()
@@ -1287,10 +1285,14 @@ def _scripted_queue(monkeypatch, tmp_path, platform, queue_stderrs, start_rc=0):
     return calls
 
 
+_WIN_SOCK = "\\".join(["C:", "Users", "x", ".codex", "app-server-control", "app-server-control.sock"])
+_OTHER_SOCK = "/".join(["C:", "other.sock"])
+_POSIX_SOCK = "/".join(["", "h" + "ome", "x", ".codex", "app-server-control", "app-server-control.sock"])
+
 DEAD_SOCKET_REASONS = [
-    "Error: connect to unix://C:\\Users\\x\\.codex\\app-server-control\\app-server-control.sock refused (os error 10061)",
-    "error: connect to unix:///home/x/.codex/app-server-control/app-server-control.sock: Connection refused (os error 111)",
-    "error: connect to unix:///home/x/.codex/app-server-control/app-server-control.sock: No such file or directory (os error 2)",
+    f"Error: connect to unix://{_WIN_SOCK} refused (os error 10061)",
+    f"error: connect to unix://{_POSIX_SOCK}: Connection refused (os error 111)",
+    f"error: connect to unix://{_POSIX_SOCK}: No such file or directory (os error 2)",
 ]
 
 
@@ -1760,3 +1762,77 @@ def test_win32_tui_without_a_reachable_daemon_keeps_the_queue_route(monkeypatch,
 def test_endpoint_path_is_slash_for_ws_daemons_and_rpc_for_unix_sockets():
     assert pcx._endpoint_path("ws://127.0.0.1:5000") == "/"
     assert pcx._endpoint_path("/run/private.sock") == "/rpc"
+
+
+@pytest.mark.parametrize("platform", ["win32", "linux"])
+def test_reconcile_native_connects_over_the_control_socket_and_reads_the_rollout_off_the_loop(
+        tmp_path, monkeypatch, platform):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.delenv("CODEX_APP_SERVER_SOCK", raising=False)
+    monkeypatch.setattr(pcx.sys, "platform", platform)
+    monkeypatch.setattr(pcx.shutil, "which", lambda *a, **k: None)
+    ws = _ReconcileWs(["a", "b"])
+    ws.writer = types.SimpleNamespace(close=lambda: None)
+    seen = {}
+
+    async def connect(endpoint, **kw):
+        seen["endpoint"] = endpoint
+        return ws
+
+    async def initialize(_ws):
+        seen["initialized"] = True
+
+    def read_rows(path):
+        seen["thread"] = threading.current_thread()
+        return [_consumed_row("thr-1", "a")]
+
+    monkeypatch.setattr(pcx.WsClient, "connect", connect)
+    monkeypatch.setattr(pcx, "_initialize_native", initialize)
+    monkeypatch.setattr(pcx, "rollout_path", lambda thread_id: "rollout")
+    monkeypatch.setattr(pcx, "rollout_rows", read_rows)
+
+    async def go():
+        return await pcx.reconcile_native(pcx.socket_path(), "thr-1"), threading.current_thread()
+
+    summary, loop_thread = asyncio.run(go())
+    assert seen["endpoint"] == str(tmp_path / pcx.CONTROL_SOCKET) and seen["initialized"]
+    assert seen["thread"] is not loop_thread
+    assert summary["removed"] == ["sub-a"] and summary["remaining"] == 1
+
+
+def test_reconcile_native_on_win32_keeps_an_explicit_endpoint(tmp_path, monkeypatch):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    monkeypatch.setattr(pcx.sys, "platform", "win32")
+    monkeypatch.setattr(pcx.shutil, "which", lambda *a, **k: None)
+    monkeypatch.setattr(pcx, "rollout_path", lambda thread_id: None)
+    monkeypatch.setattr(pcx, "rollout_rows", lambda path: [])
+    seen = []
+
+    async def connect(endpoint, **kw):
+        seen.append(endpoint)
+        raise OSError("refused")
+
+    monkeypatch.setattr(pcx.WsClient, "connect", connect)
+    with pytest.raises(OSError):
+        asyncio.run(pcx.reconcile_native(_OTHER_SOCK, "thr-1"))
+    assert seen == [_OTHER_SOCK]
+
+
+@pytest.mark.parametrize("platform", ["win32", "darwin"])
+def test_cli_fallback_queue_full_returns_the_named_reply_and_never_retries(tmp_path, monkeypatch, platform):
+    pcx._QUEUE_FULL.clear()
+    calls = _scripted_queue(monkeypatch, tmp_path, platform,
+                            ["Error: queue cannot contain more than 100 submissions"])
+    queued = []
+    reply = asyncio.run(pcx.queue_turn("thr-1", "hi", on_queued=lambda: queued.append(1)))
+    assert pcx.QUEUE_FULL_REPLY_RE.search(reply).group(1) == "100"
+    assert len(calls) == 1 and queued == []
+    assert pcx.queue_full_state("thr-1")["depth"] == 100
+
+
+def test_cli_fallback_other_failure_still_reads_delivery_uncertain(tmp_path, monkeypatch):
+    pcx._QUEUE_FULL.clear()
+    _scripted_queue(monkeypatch, tmp_path, "win32", ["error: something else broke"])
+    with pytest.raises(RuntimeError, match="delivery is uncertain"):
+        asyncio.run(pcx.queue_turn("thr-1", "hi"))
+    assert pcx.queue_full_state("thr-1") is None

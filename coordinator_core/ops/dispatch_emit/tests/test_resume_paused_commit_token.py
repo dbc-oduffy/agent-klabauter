@@ -132,3 +132,39 @@ def test_a_held_token_already_bound_to_the_resume_script_is_kept(repo: Path) -> 
     held = run_token.mint(repo, RUN, _RESUME, sizing_rel=REL)
     assert run_token.escrow(repo, RUN, held)
     assert _resume(repo) == held
+
+
+def test_a_resume_with_no_bindable_token_is_refused_naming_the_token_and_resumes_nothing(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _halt(repo)
+    monkeypatch.setattr(run_token, "bind_resume_token", lambda *a, **k: None)
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["exit_code"] == 1
+    assert "runToken" not in reply.get("fire_args", {})
+    assert "no run token could be bound" in reply["error"]
+    assert not (record_dir(repo, RUN) / halted_run.RESUME_REQUESTED_FILE).exists()
+    assert (halted_run.read_strict(record_dir(repo, RUN)) or {}).get("status") == "halted"
+
+
+def test_every_exit_zero_resume_reply_carries_the_run_token(repo: Path) -> None:
+    _halt(repo)
+    reply = halt_pauses.resume_paused({"run_id": RUN}, repo)
+    assert reply["exit_code"] == 0 and reply["fire_args"]["runToken"]
+
+
+def test_workflow_fire_default_executor_forwards_args_to_fire_workflow(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core.ops.workflow_fire import authority, fire, op
+
+    seen: list = []
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal("verified-test-em", "em", {}))
+    monkeypatch.setattr(fire, "_registry_dir", lambda cwd=None: repo)
+    monkeypatch.setattr(fire, "fire_workflow", lambda *a, **kw: seen.append(kw) or {"fire_id": "f1", "state": "running"})
+    for given, expected in (({"runToken": "t"}, {"runToken": "t"}), ("not-a-dict", None), (None, None)):
+        params = {"script_path": "run.mjs", "executor": "claude", "backend": "claude"}
+        if given is not None:
+            params["args"] = given
+        op._workflow_fire(params, repo)
+        assert seen[-1]["args"] == expected

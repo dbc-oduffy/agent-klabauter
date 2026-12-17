@@ -18,7 +18,8 @@ ROUTER_DIR_NAME = "router"
 SPOOL_DIR_NAME = "held-spool"
 RECORD_SUFFIX = ".json"
 HOOKED_SUFFIX = ".hooked"
-MAX_AGE_S = 900.0  # the router inflight bound; an older row is never drained
+INFLIGHT_AGE_BOUND_S = 900.0  # mirrors the router's INFLIGHT_AGE_BOUND_S literal; the router does not import it
+MAX_AGE_S = INFLIGHT_AGE_BOUND_S  # a row older than this is never drained
 
 
 class SettingsHomeError(RuntimeError):
@@ -112,7 +113,7 @@ def has_pending(settings_home) -> bool:
 
 
 def claim(settings_home, *, thread_id=None, peer=None) -> list[HeldRecord]:
-    """Claim every pending row whose `thread_id` equals `thread_id` or whose `peer` equals `peer`, oldest first; a row older than MAX_AGE_S is left unclaimed.
+    """Claim every pending row whose `thread_id` equals `thread_id` or whose `peer` equals `peer`, oldest first; a row older than MAX_AGE_S, or lacking the `peer` field, is left unclaimed.
 
     invariant: a row is claimed by one `os.replace` to `<id>.hooked`; a concurrent claimer whose replace fails skips it, so a row is returned to at most one caller. The router later sees `<id>.hooked` and records the delivery."""
     if not thread_id and not peer:
@@ -128,7 +129,7 @@ def claim(settings_home, *, thread_id=None, peer=None) -> list[HeldRecord]:
             record = HeldRecord.from_row(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             continue
-        if record is None or (record.received and time.time() - record.received > MAX_AGE_S):
+        if record is None or not record.peer or (record.received and time.time() - record.received > MAX_AGE_S):
             continue
         if not ((thread_id and record.thread_id == thread_id) or (peer and record.peer == peer)):
             continue

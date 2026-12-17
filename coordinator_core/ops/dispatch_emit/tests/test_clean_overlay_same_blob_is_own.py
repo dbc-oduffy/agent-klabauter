@@ -9,6 +9,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import co_tenant_owner, kept_work, peer_hunk_gate, review_edits, run_write_prints
+from coordinator_core.ops.dispatch_emit import own_delta_index as odi
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
 
@@ -80,9 +81,10 @@ def repo(tmp_path, monkeypatch):
     named = {SPLIT, WHOLE, TRIM}
     monkeypatch.setattr(peer_hunk_gate, "co_declared_peer_holds", lambda *a, **k: [])
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {p: PEER for p in named})
-    monkeypatch.setattr(
-        co_tenant_owner, "peer_hunk_runs", lambda _root, path, *, exclude_run_id: (PEER,) if path in named else (),
-    )
+    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda _root, path, *, exclude_run_id: (PEER,) if path in named else ())
+    monkeypatch.setattr(odi, "live_named", lambda _r, _id, paths: {p: [PEER] for p in paths if p in named})
+    monkeypatch.setattr(odi, "peers", lambda _r, _id, paths: {p: [PEER] for p in paths if p in named})
+    monkeypatch.setattr(odi, "live_holders", lambda *_a, **_k: {})
     monkeypatch.setattr(cov, "_own_written", lambda *_a, **_k: [])
     return root
 

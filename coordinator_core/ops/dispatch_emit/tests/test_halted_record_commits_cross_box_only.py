@@ -23,7 +23,7 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 RUN_DIR = f"{RECORD_DIR_ROOT}/{RUN}"
 ENDED = "ask-20261128T000001-aaaaaa"
-LOCAL_ONLY = ("run.json", "manifest.json", "prompts/x.md", "withheld-blobs/abc123", "evicted.json", "briefs/deep/b.md")
+LOCAL_ONLY = ("run.json", "prompts/x.md", "withheld-blobs/abc123", "evicted.json", "briefs/deep/b.md")
 
 
 @pytest.fixture

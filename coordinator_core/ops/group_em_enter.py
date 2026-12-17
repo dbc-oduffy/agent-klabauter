@@ -244,6 +244,21 @@ def _leg(result: dict[str, Any], key: str, outcome: tuple[Any, Optional[str]]) -
         result[f"{key}_error"] = error
 
 
+def _resolved_peer_name(params: Any, caller_session_id: Optional[str]) -> Optional[str]:
+    """Explicit `peer_name`, else the Grok router's name for this session when that name is non-empty."""
+    given = _str_param(params, "peer_name")
+    if given:
+        return given
+    if not caller_session_id:
+        return None
+    try:
+        from coordinator_core.tui_status.fields import resolve_name
+        resolved = resolve_name("grok", [caller_session_id])
+    except Exception:  # noqa: BLE001 -- a name lookup must not fail the claim
+        return None
+    return resolved if isinstance(resolved, str) and resolved else None
+
+
 def _run_nomination(
     repo_root: str,
     caller_session_id: str,
@@ -251,6 +266,7 @@ def _run_nomination(
     operator: Optional[str] = None,
     prompt_id: Optional[str] = None,
     entry_kind: Optional[str] = None,
+    peer_name: Optional[str] = None,
 ) -> tuple[Optional[dict], Optional[str]]:
     """The nomination leg's outcome. A claim-time `NotHumanEnteredError` comes back as a
     `_Refused` error text (an evidence refusal, not an engine fault); any other exception
@@ -258,6 +274,8 @@ def _run_nomination(
     kwargs: dict[str, Any] = {"note": note, "nominated_by": operator, "prompt_id": prompt_id}
     if entry_kind is not None:
         kwargs["entry_kind"] = entry_kind
+    if peer_name:
+        kwargs["peer_name"] = peer_name
     try:
         return group_em_nomination.claim(repo_root, caller_session_id, **kwargs), None
     except group_em_nomination.NotHumanEnteredError as exc:
@@ -637,6 +655,8 @@ def _group_em_enter(params: dict, repo_root: Optional[Path] = None) -> dict:
             Defaults to the CALLING process's own `os.getcwd()` when
             omitted, matching `session.peer_roster`'s own convention.
         note, operator (str, optional) -- recorded on the nomination (`note`, `nominated_by`).
+        peer_name (str, optional) -- stored on the holder record. When absent or empty,
+            `resolve_name("grok", [caller_session_id])` supplies a non-empty name.
         prompt_id (str, required unless entry_evidence is home-start) -- the
             UserPromptExpansion payload's `prompt_id`; without it the op refuses (exit 8).
             Verified at read time against the transcript `promptId`.
@@ -711,7 +731,7 @@ def _group_em_enter(params: dict, repo_root: Optional[Path] = None) -> dict:
     nomination_outcome = (
         _run_nomination(
             target_root, caller_session_id, _str_param(params, "note"), _str_param(params, "operator"),
-            prompt_id, entry_evidence,
+            prompt_id, entry_evidence, _resolved_peer_name(params, caller_session_id),
         )
         if caller_session_id
         else (None, "no-caller-session-id")

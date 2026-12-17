@@ -1,4 +1,4 @@
-"""A land ref diverged from upstream gets an isolated-checkout remedy filtered against foreign dirty paths; the halt record never advances it."""
+"""A land ref diverged from upstream (a conflicting merge) gets an isolated-checkout remedy filtered against foreign dirty paths; the halt record never advances it."""
 
 from __future__ import annotations
 
@@ -16,7 +16,9 @@ RUN = "warp-2026-12-06-group-em-capacity-release-a6a3f9-20261208T215612-39746b"
 
 def _diverge(root: Path, base: Path, upstream_file: str = "theirs.txt") -> None:
     origin = give_upstream(root, base)
-    commit(root, "mine.txt")
+    (root / upstream_file).write_text("local clash\n", encoding="utf-8", newline="\n")
+    git(root, "add", upstream_file)
+    git(root, "-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q", "-m", "mine")
     origin_advances(root, origin, base, upstream_file)
 
 

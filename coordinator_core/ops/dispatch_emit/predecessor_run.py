@@ -36,7 +36,9 @@ def live_predecessor_run(
     """Run id of the held run whose bound sizing is the predecessor plan's `sizing_object` and which
     is live (`run_token.is_live`) or parked (has a `stage_wait` record); None when the plan names no
     sizing or no such run exists. A record with no `sizing_rel` (a raw ask not yet bound) never
-    matches. Pass `held_records` to share one `run_token.held_records(root)` read across calls."""
+    matches. A run with a landed successor (a later run of the same sizing whose stage reads `landed`)
+    never matches: it will not signal, and the wait on it is released. Pass `held_records` to share one
+    `run_token.held_records(root)` read across calls."""
     sizing = plan_sizing_object(root, plan_rel)
     if not sizing:
         return None
@@ -50,8 +52,21 @@ def live_predecessor_run(
         if run_token.normalize_sizing_rel(root, bound) != want:
             continue
         if run_token.is_live(root, run_id) or stage_wait.read(root, run_id) is not None:
+            if _landed_under_successor(root, run_id, bound):
+                continue
             return run_id
     return None
+
+
+def _landed_under_successor(root: Path, run_id: str, sizing_rel: str) -> bool:
+    """True when a later run of `sizing_rel` landed the work (or hand-landed it at HEAD): `run_id` will
+    never signal landed, so a wait on it is released. An unreadable record answers False (the wait stands)."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    try:
+        return co_tenant_owner.landed_successor(root, run_id, sizing_rel) is not None
+    except Exception:  # noqa: BLE001 -- an unreadable record keeps the wait
+        return False
 
 
 def queued_predecessor_ask(root: Path, plan_rel: str, exclude_run_id: Optional[str] = None) -> Optional[str]:

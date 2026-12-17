@@ -156,9 +156,14 @@ def floor_trailer(reason: str) -> str:
     return f"Review-Floor-Note: {' '.join(reason.split())}"
 
 
-def floor_reason(code: Sequence[str], n: int) -> Optional[str]:
-    """None when there is no code path or at least one verdict, else the floor's refusal sentence."""
-    if not code or n > 0:
+def floor_reason(code: Sequence[str], n: int, prior: int = 0) -> Optional[str]:
+    """None when there is no code path or at least one verdict, else the floor's refusal sentence.
+
+    `prior` is the verdict count a resumed run's prior run recorded (`resume_phases` reuse: review); one
+    or more stands for the review, so a code-editing resume never halts on zero fresh verdicts. The
+    carve-out is scoped to such a resume: a run with no prior verdict and zero verdicts still refuses
+    (docs/decisions/DR-grind-review-runs-after-landing.md keeps the floor refusing unreviewed code)."""
+    if not code or n > 0 or prior > 0:
         return None
     shown = ", ".join(code[:_REASON_PATHS_SHOWN])
     return f"review: 0 verdicts on a code-editing run ({shown})"

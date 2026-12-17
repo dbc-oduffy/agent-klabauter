@@ -88,6 +88,7 @@ async function agent(prompt, opts) {{
   return {{ outcome: 'committed', sha: 'sha-' + opts.label, ...(reds ? {{ fix_ids: ['fx-' + opts.label] }} : {{}}) }};
 }}
 {ask_compose._usage_limit_helper_js()}
+{ask_compose._TEST_REUSE_DECL_JS}
 {machinery}
 {gate}
 (async () => {{

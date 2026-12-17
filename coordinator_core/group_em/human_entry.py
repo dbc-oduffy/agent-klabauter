@@ -1,7 +1,8 @@
 """
 coordinator_core.group_em.human_entry -- proof that a session's Group EM entry was a human-typed
 `/group-em`, read from the session's own transcript; a Codex session's home-start is read from
-its native rollout's harness-written `session_meta` line.
+its native rollout's harness-written `session_meta` line, and a Grok session's from its native
+`summary.json`.
 
 Ported from DoE `coordinator/hooks/scripts/_group_em_human_entry.py` (same names, same return
 shape, so that copy can forward here). The transcript path is derived from the session id and
@@ -80,6 +81,8 @@ _CODEX_META_MAX_BYTES = 1 << 20
 _CODEX_ROLLOUT_RE = re.compile(
     r"^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-([A-Za-z0-9_-]{1,128})\.jsonl$"
 )
+
+_GROK_SUMMARY_MAX_BYTES = 1 << 20
 
 _Key = tuple[str, "str | None", "str | None"]
 
@@ -290,31 +293,32 @@ def _codex_start_entry(path: Path, session_id: str) -> dict | None:
 
 
 def _grok_start_entry(path: Path, session_id: str) -> dict | None:
-    """The start entry of one Grok session, from its harness-written `summary.json`. `entrypoint`
-    is `cli` only for a session with no `session_kind` (an interactive terminal session); a
-    `headless` fire or a subagent kind records `grok:<kind>`. An `info.id` that differs from the
-    requested id sets `contradiction`. None when the file is unreadable or carries no cwd."""
+    """The start entry of one Grok session, from its harness-written `summary.json`. Conversation
+    files never take part. `entrypoint` is `cli` only when the summary carries no `session_kind`
+    (Grok writes `headless`/`subagent*` for every non-interactive launch); an id disagreement sets
+    `contradiction`. None when the file is unreadable or carries no cwd."""
     try:
-        data = json.loads(path.read_bytes())
+        with path.open("rb") as handle:
+            summary = json.loads(handle.read(_GROK_SUMMARY_MAX_BYTES))
     except (OSError, ValueError):
         return None
-    info = data.get("info") if isinstance(data, dict) else None
+    info = summary.get("info") if isinstance(summary, dict) else None
     if not isinstance(info, dict):
         return None
     cwd = info.get("cwd")
     if not isinstance(cwd, str) or not cwd:
         return None
+    kind = summary.get("session_kind")
     entry = {
         "transcript": str(path),
         "uuid": info.get("id"),
-        "timestamp": data.get("created_at"),
+        "timestamp": summary.get("created_at"),
         "cwd": cwd,
         "harness": "grok",
+        "entrypoint": "cli" if kind is None else f"grok:{kind}",
     }
-    if info.get("id") != session_id:
+    if info.get("id") != session_id or path.parent.name != session_id:
         entry["contradiction"] = True
-    kind = data.get("session_kind")
-    entry["entrypoint"] = "cli" if kind is None else f"grok:{json.dumps(kind)}"
     return entry
 
 
@@ -328,9 +332,9 @@ def earliest_cwd_entry(
 
     Claude: leading `last-prompt`/`mode` lines carry no cwd; the first cwd line is the
     SessionStart attachment, and each file is read only to it. Codex: the rollout's `session_meta`
-    first line. Grok: the session's `summary.json`. Codex rollouts for one id that disagree on cwd
-    or entrypoint yield an entry with `contradiction` set. Returns
-    `{transcript, uuid, timestamp, cwd, entrypoint}`."""
+    first line. Codex rollouts for one id that disagree on cwd or entrypoint yield an entry with
+    `contradiction` set. Grok: the session's `summary.json` (`grok_root` defaults to the native
+    store under `GROK_HOME`). Returns `{transcript, uuid, timestamp, cwd, entrypoint}`."""
     candidates = [
         entry
         for entry in (_claude_cwd_entry(path) for path in _claude_transcript_paths(session_id, projects_root))
@@ -349,6 +353,11 @@ def earliest_cwd_entry(
     if len({(e["cwd"], e["entrypoint"]) for e in codex}) > 1:
         return {**codex[0], "contradiction": True}
     candidates += codex
+    candidates += [
+        entry
+        for entry in (_grok_start_entry(path, session_id) for path in grok_session_paths(session_id, grok_root))
+        if entry is not None
+    ]
     best: dict | None = None
     best_ts = float("inf")
     for entry in candidates:
@@ -422,18 +431,6 @@ def _grok_sessions_root() -> Path:
     return (Path(home) if home else Path.home() / ".grok") / "sessions"
 
 
-def grok_session_paths(session_id: str, grok_root: Path | None = None) -> list[Path]:
-    """The `summary.json` of exactly `session_id` under the native Grok store
-    (`<GROK_HOME or ~/.grok>/sessions/<quoted cwd>/<id>/summary.json`)."""
-    if not valid_session_id(session_id):
-        return []
-    root = grok_root or _grok_sessions_root()
-    try:
-        return sorted(root.glob(f"*/{session_id}/summary.json"))
-    except OSError:
-        return []
-
-
 def _codex_rollout_session_id(path: Path) -> str | None:
     match = _CODEX_ROLLOUT_RE.match(path.name)
     return match.group(1) if match else None
@@ -448,6 +445,18 @@ def codex_rollout_paths(session_id: str, codex_root: Path | None = None) -> list
     try:
         found = root.glob(f"*/*/*/rollout-*-{session_id}.jsonl")
         return sorted(p for p in found if _codex_rollout_session_id(p) == session_id)
+    except OSError:
+        return []
+
+
+def grok_session_paths(session_id: str, grok_root: Path | None = None) -> list[Path]:
+    """The Grok `summary.json` files for exactly `session_id` under the native session store
+    (`<GROK_HOME or ~/.grok>/sessions/<quoted cwd>/<session_id>/summary.json`)."""
+    if not valid_session_id(session_id):
+        return []
+    root = grok_root or _grok_sessions_root()
+    try:
+        return sorted(root.glob(f"*/{session_id}/summary.json"))
     except OSError:
         return []
 

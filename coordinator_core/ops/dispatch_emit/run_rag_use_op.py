@@ -363,6 +363,7 @@ def _receipt(params: dict, repo_root: Optional[Path]) -> dict:
     raw_labels = params.get("labels")
     labels = {str(x) for x in raw_labels} if isinstance(raw_labels, list) and raw_labels else None
     headless: dict[str, Any] = {}
+    codex_store: dict[str, str] = {}
     terminal_status: Optional[dict] = None
     terminal_error: Optional[dict] = None
     try:
@@ -404,10 +405,18 @@ def _receipt(params: dict, repo_root: Optional[Path]) -> dict:
                 reply = {"error": "transcript_unreadable", **stage_rag_gate_op.fire_unavailable(pinned, reason)}
                 _attach_terminal(reply, terminal_status, terminal_error)
                 return {**reply, "headless_evidence": headless} if headless else reply
+            store = stage_rag_gate_op.caller_store(session_id) if session_dir is None and session_id else {}
+            rollout_reason = None
+            if not rows and store:
+                row, rollout_reason = headless_transcript.read_codex_rollout(Path(store["caller_session_file"]), session_id)
+                if row is not None:
+                    rows = [{**row, "agent_type": row.get("agent_type") or stage_rag_gate_op._CODEX_WORKER_TYPE}]
+                    codex_store = store
             if not rows:
-                native = (f"session dir not located for session {session_id!r} under {run_locate.projects_root()}"
+                native = (stage_rag_gate_op._session_note(session_id, store)
                           if session_dir is None else f"no workflow run names {run_id!r}")
-                reply = _unreadable(f"{native}; {evidence.reason or 'no readable headless worker evidence'}")
+                reply = {**_unreadable(f"{native}; {rollout_reason or evidence.reason or 'no readable headless worker evidence'}"),
+                         **store}
                 _attach_terminal(reply, terminal_status, terminal_error)
                 return {**reply, "headless_evidence": headless} if headless else reply
     except Exception as exc:  # noqa: BLE001 -- unknown is never zero
@@ -421,6 +430,7 @@ def _receipt(params: dict, repo_root: Optional[Path]) -> dict:
     }
     if headless:
         out["headless_evidence"] = headless
+    out.update(codex_store)
     _attach_terminal(out, terminal_status, terminal_error)
     ue_halt = None
     if rag_use.is_ue_repo(root):

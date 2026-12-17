@@ -50,6 +50,14 @@ def _isolated_system_temp(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path / "systemp"))
 
 
+@pytest.fixture(autouse=True)
+def _repo_hosts_coordinator_state(monkeypatch):
+    """The production halt commit records process artifacts only in an onboarded repo; the fixture repo is one."""
+    from coordinator_core.ops.dispatch_emit import process_artifact_policy
+
+    monkeypatch.setattr(process_artifact_policy, "hosts_coordinator_state", lambda root: True)
+
+
 SHARED = "pkg/shared.py"
 FILLER = "".join(f"FILL_{i} = {i}\n" for i in range(12))
 HEAD_TEXT = f"A_VAL = 'a-old'\n{FILLER}B_VAL = 'b-old'\n"
@@ -172,10 +180,25 @@ def _land(root, run: str) -> dict:
     )
 
 
+def _make_live(root, run: str) -> None:
+    """`run` is live to its sibling: its token is minted and its footprint names SHARED in the live-run index."""
+    from coordinator_core.ops.dispatch_emit import live_run_writes
+
+    spec = RUNS[run]
+    path = root / _scratch(run) / "manifest.json"
+    manifest = json.loads(path.read_text(encoding="utf-8"))
+    manifest["review_declared_paths"] = [SHARED]
+    path.write_text(json.dumps(manifest), encoding="utf-8")
+    (root / _rec(run) / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    run_token.mint(root, spec["id"], f"{spec['id']}.mjs", session_id=SELF)
+    live_run_writes.index_stage(root, spec["id"], manifest)
+
+
 def _halt(root, run: str) -> dict:
     from coordinator_core.ops.dispatch_emit import terminal_commit
     from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM
 
+    _make_live(root, "B" if run == "A" else "A")
     spec = RUNS[run]
     out = terminal_commit._handler(
         {
@@ -188,7 +211,9 @@ def _halt(root, run: str) -> dict:
         },
         repo_root=root / ".git",
     )
-    assert out.get("committed") is True and not out.get("refused"), out
+    record_commit = out.get("halt_commit") or out
+    assert record_commit.get("committed") is True and not out.get("refused"), out
+    assert out.get("committed_product") is not True, out
     assert SHARED in (out.get("withheld") or {}), out
     assert (root / _rec(run) / WITHHELD_OWN_DELTA_FILE).is_file(), out
     assert (root / _rec(run) / "halted.json").is_file(), out

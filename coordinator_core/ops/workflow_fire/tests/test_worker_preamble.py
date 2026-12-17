@@ -7,7 +7,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -186,7 +186,7 @@ def test_review_runner_reaches_installed_engine_without_python_on_path(tmp_path,
     monkeypatch.delenv("PYTHONPATH", raising=False)
     monkeypatch.setenv("PATH", str(consumer))
 
-    command = worker_preamble.bind_engine_commands("python -m coordinator_core.ops.test_leg_run --help")
+    command = worker_preamble.bind_engine_commands("python -m coordinator_core.ops.test_leg_run --help", backend="codex")
     shell_args = ["-NoProfile", "-Command"] if os.name == "nt" else ["-c"]
     result = subprocess.run([shell, *shell_args, command], cwd=consumer, capture_output=True, text=True, timeout=10)
 
@@ -331,7 +331,7 @@ def host(monkeypatch, tmp_path):
 
     from coordinator_core.ops.workflow_fire import worker_preamble
 
-    monkeypatch.setattr(worker_preamble, "_engine_command_runtime", lambda: ("/py/python", Path("/eng")))
+    monkeypatch.setattr(worker_preamble, "_engine_command_runtime", lambda: ("/py/python", PurePosixPath("/eng")))
     monkeypatch.setattr(worker_preamble, "settings_home", lambda: tmp_path / "home")
 
     def set_os(name: str):
@@ -412,7 +412,7 @@ def gated(monkeypatch, tmp_path):
     from coordinator_core.ops.workflow_fire import worker_preamble
 
     repo_gate_env.clear_cache()
-    monkeypatch.setattr(worker_preamble, "_engine_command_runtime", lambda: ("/py/python", Path("/eng")))
+    monkeypatch.setattr(worker_preamble, "_engine_command_runtime", lambda: ("/py/python", PurePosixPath("/eng")))
     monkeypatch.setattr(worker_preamble, "settings_home", lambda: tmp_path / "home")
     monkeypatch.setattr(repo_gate_env, "subprocess", types.SimpleNamespace(
         run=lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=_GATE_JSON, stderr=""),
@@ -423,12 +423,15 @@ def gated(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("backend", ("codex", "claude"))
-def test_declared_repo_brief_carries_gated_interpreter_and_prepend_posix(gated, tmp_path, backend):
+def test_declared_repo_brief_carries_gated_interpreter_and_prepend_posix(gated, monkeypatch, tmp_path, backend):
+    import types
+
+    monkeypatch.setattr(gated, "os", types.SimpleNamespace(name="posix", environ=os.environ, pathsep=":"))
     root = _repo(tmp_path, "")
     out = gated.with_worker_preamble(backend, "Run `pytest tests/` now.", repo_root=root)
     joined = shlex.quote(os.pathsep.join(["/pin/a", "/pin b/c"]))
     gated_cmd = (
-        f"with-suite-mutex -- env PYTHONPATH={joined}${{PYTHONPATH:+{os.pathsep}$PYTHONPATH}} "
+        f"with-suite-mutex -- env PYTHONPATH={joined}${{PYTHONPATH:+:$PYTHONPATH}} "
         f"PIN_FLAG={shlex.quote(chr(105) + 't' + chr(39) + 's')} /py/python -m pytest"
     )
     body, block = out.split("\n\nGATE ENV. ", 1)
@@ -463,7 +466,11 @@ def test_undeclared_repo_brief_is_unchanged(gated, tmp_path, backend):
 
 
 def test_refused_gate_script_yields_one_refused_line_and_ungated_rewrite(gated, monkeypatch, tmp_path):
+    import types
+
     from coordinator_core.ops.dispatch_emit import repo_gate_env
+
+    monkeypatch.setattr(gated, "os", types.SimpleNamespace(name="posix", environ=os.environ, pathsep=":"))
 
     def refuse(*a, **k):
         raise repo_gate_env.RepoGateEnvRefused("gate_env script gate.py exited 2: boom")
@@ -488,3 +495,41 @@ def test_module_entry_point_prints_the_gate_block_for_a_declared_repo(tmp_path):
     assert declared_out.returncode == 0 and plain_out.returncode == 0, declared_out.stderr + plain_out.stderr
     assert "GATE ENV." in declared_out.stdout and "-m pytest" in declared_out.stdout and "/pin/a" in declared_out.stdout
     assert "GATE ENV" not in plain_out.stdout
+
+
+def test_shell_for_resolves_a_worker_backend_to_powershell_on_windows_unless_the_prompt_names_bash(host):
+    wp = host("nt")
+    for backend in WORKER_BACKENDS:
+        assert wp.shell_for("run it using the native shell", backend) == "powershell"
+        assert wp.shell_for(_BASH_TEXT, backend) == "posix"
+    assert wp.shell_for("run it using the native shell", "claude") == "posix"
+    assert host("posix").shell_for("run it using the native shell", "codex") == "posix"
+
+
+def _staged_test_leg_prompt(backend_text: str | None = None) -> str:
+    from coordinator_core.ops.dispatch_emit import ask_staged_prompts
+    from coordinator_core.ops.review_mint.execute_review import _test_leg_clause
+
+    prompt = backend_text or _test_leg_clause("base", "export.txt", "scratch/out.json", "D:/repo", shell="bash", run_id="r1")
+    assert "using the native shell" in prompt or "Bash call" in prompt
+    sink: dict[str, str] = {}
+    ask_staged_prompts.stage("leg", prompt, sink, record_dir="D:/rec")
+    return sink["leg"]
+
+
+def test_a_staged_execute_review_test_leg_binds_powershell_call_syntax_on_windows(host):
+    host("nt")
+    bound = _staged_test_leg_prompt()
+    assert "& '/py/python' '" in bound and "run_engine_module.py' '" in bound
+
+
+def test_a_staged_execute_review_test_leg_binds_posix_on_a_posix_host(host):
+    host("posix")
+    bound = _staged_test_leg_prompt()
+    assert "& '" not in bound and "/py/python /eng/coordinator_core/run_engine_module.py" in bound
+
+
+def test_a_staged_prompt_naming_the_bash_tool_stays_posix_on_windows(host):
+    host("nt")
+    bound = _staged_test_leg_prompt(_BASH_TEXT)
+    assert "& '" not in bound and "/py/python /eng/coordinator_core/run_engine_module.py" in bound

@@ -281,6 +281,9 @@ _EAGER_HOOK_MODULES: list[str] = [
     "coordinator_core.hooks.guard_manufactured_blocker",
     "coordinator_core.hooks.guard_turn_intent",
     "coordinator_core.hooks.guard_terminal_review",
+    "coordinator_core.hooks.claude_external_registry",
+    "coordinator_core.hooks.postuse_declaration_gate",
+    "coordinator_core.hooks.subagent_start_unreal_training_notice",
 ]
 
 

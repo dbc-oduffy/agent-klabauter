@@ -76,3 +76,34 @@ def test_sessionless_drain_keeps_the_recorded_family(script, monkeypatch: pytest
     op._fire_authorized(queued, None, authority.Principal("sess-1", "em", {}))
     assert len(seen) == 1
     assert seen[0]["backend"] == "codex"
+
+
+def _spawn_spy(monkeypatch: pytest.MonkeyPatch) -> dict:
+    from coordinator_core.ops.workflow_fire import fire, headless
+
+    seen: dict = {"start": [], "fire": []}
+    monkeypatch.setattr(authority, "require_fire_authority", lambda *a, **k: authority.Principal("sess-1", "em", {}))
+    monkeypatch.setattr(headless, "start", lambda *a, **k: seen["start"].append(k) or {"fire_id": "h"})
+    monkeypatch.setattr(fire, "fire_workflow", lambda *a, **k: seen["fire"].append(k) or {"fire_id": "n"})
+    return seen
+
+
+def test_claude_em_omitted_backend_and_executor_never_starts_codex(script, monkeypatch: pytest.MonkeyPatch) -> None:
+    _family(monkeypatch, "claude")
+    seen = _spawn_spy(monkeypatch)
+    assert op._workflow_fire({"script_path": str(script)}, None) == {"fire_id": "n"}
+    assert seen["start"] == [] and len(seen["fire"]) == 1
+
+
+def test_codex_em_omitted_backend_and_executor_fires_headless_codex(script, monkeypatch: pytest.MonkeyPatch) -> None:
+    _family(monkeypatch, "codex")
+    seen = _spawn_spy(monkeypatch)
+    assert op._workflow_fire({"script_path": str(script)}, None) == {"fire_id": "h"}
+    assert [k["backend"] for k in seen["start"]] == ["codex"] and seen["fire"] == []
+
+
+def test_unresolved_family_omitted_executor_headless_keeps_codex(script, monkeypatch: pytest.MonkeyPatch) -> None:
+    _family(monkeypatch, None)
+    seen = _spawn_spy(monkeypatch)
+    op._workflow_fire({"script_path": str(script), "executor": "headless"}, None)
+    assert [k["backend"] for k in seen["start"]] == ["codex"]

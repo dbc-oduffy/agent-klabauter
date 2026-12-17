@@ -87,7 +87,9 @@ def test_parent_observed_fast_exit_records_driver_pid_and_actual_code(tmp_path, 
     assert saved['state'] == 'exited' and saved['execution_started'] is None
     assert saved['outcome'] == outcome and saved['ended_at'] == saved['status_checked_at']
     assert saved['notify_owner_released'] and completion._pending(saved)
-    assert json.loads(receipt.read_bytes()) == {'pid': 12345, 'exit_code': exit_code}
+    written = json.loads(receipt.read_bytes())
+    assert {k: written[k] for k in ('pid', 'exit_code')} == {'pid': 12345, 'exit_code': exit_code}
+    assert written['exit_reason']['kind'] == 'external-kill'
     assert refreshed == [result['fire_id']]
 
 

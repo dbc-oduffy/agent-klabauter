@@ -84,6 +84,8 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "bump-out-of-repo-tool-write": CROSS_REPO,
     "guard-doctrine-surface-edits": DISRUPTIVE,
     "guard-doctrine-surface-bash-write": DISRUPTIVE,
+    #: Doctrine guard level is operator-only (DR-502): an agent never runs the break-glass or sets its keys.
+    "block-doctrine-guard-lowering": DISRUPTIVE,
     #: R2 (ref-only merge): the guard denies an EM or subagent update-ref of the checked-out branch to
     #: a merge commit with no `read-tree -m -u`; every other verdict it issues is subagent-only.
     "block-subagent-destructive-action": BOX_DEGRADING,
@@ -182,6 +184,7 @@ ADVISORY_BY_RULING: Dict[str, str] = {
     "submit-bug-blitz": "submission-shape check; the submit can be redone",
     "watchdog-undischarged-next-move": "watchdog nudge; no side effect",
     "background-publish": "shell hygiene or routing rule; recoverable",
+    "background-suite-mutex": "shell hygiene or routing rule; recoverable",
     "block-approval-sentinel-creation": "sentinel marker file; recreatable",
     "block-completion-monolith-write": "work-state artifact write rule; recoverable by revert",
     "block-confined-agent-write": "dispatch or agent-scope rule; recoverable by redo",
@@ -320,6 +323,9 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     _OPS + "review_mint.supersede:SupersedeRefused": MALFORMED_REQUEST,
     _OPS + "verdict_record_op:TestVerdictRefused": MALFORMED_REQUEST,
     _OPS + "tracker.push_suggestion:PushSuggestionRefused": MALFORMED_REQUEST,
+    _OPS + "dispatch_emit.repo_gate_env:RepoGateEnvRefused": MALFORMED_REQUEST,
+    _OPS + "workflow_fire.worker_mcp_config:WorkerMcpConfigRefused": MALFORMED_REQUEST,
+    _OPS + "workflow_fire.authority:EngineFireRefused": BOX_DEGRADING,
     _OPS + "diagnostics_probes:DiagnosticsRefusal": MALFORMED_REQUEST,
     _OPS + "rag_freshness:FreshnessRefusal": MALFORMED_REQUEST,
     # The terminal finalizer refuses to land an engine-authored commit when the branch or HEAD
@@ -345,6 +351,7 @@ OP_REFUSAL_CLASS: Dict[str, OpClass] = {
     # A declared gate_env script that yields no usable env, and a granted MCP server with no launch entry.
     _OPS + "dispatch_emit.repo_gate_env:RepoGateEnvRefused": MALFORMED_REQUEST,
     _OPS + "workflow_fire.worker_mcp_config:WorkerMcpConfigRefused": MALFORMED_REQUEST,
+    _OPS + "spine_dump:SpineWriteRefused": HEAD_INTEGRITY,
     _OPS + "dispatch_emit.ask_brief:EmBriefRefused": _pending("C5"),
     _OPS + "dispatch_emit.co_declared_settle:OwnHunkRefused": _pending("C11"),
     _OPS + "dispatch_emit.own_hunk_stage:OwnHunkRefused": _pending("C11"),

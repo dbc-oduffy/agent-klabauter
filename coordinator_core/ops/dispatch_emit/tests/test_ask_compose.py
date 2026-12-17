@@ -773,7 +773,7 @@ def test_a_scout_reply_without_exit_code_is_redispatched_once_then_halts_distinc
     assert script.count("label: 'size-retry'") == 1
     assert "you did not run sizing-assemble" in script
     assert script.index("label: 'size-retry'") < script.index("if (!_scoutAssembled) { _halted")
-    assert "(_assembleProven(_scoutedFirst) || _execRefused(_scoutedFirst) || _scoutRefused(_scoutedFirst) || _scoutNeedsContext(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(_noShellCall(_scoutedFirst) ? { exec_status: undefined } : {}), ...(await " in script
+    assert "(_assembleProven(_scoutedFirst) || _execRefused(_scoutedFirst) || _scoutRefused(_scoutedFirst) || _scoutNeedsContext(_scoutedFirst) || _execHalt) ? _scoutedFirst : { ..._scoutedFirst, ...(_noShellCall(_scoutedFirst) ? { exec_status: undefined } : {}), ..._unr(await " in script
     assert "_scoutHasValues(_scoutedFirst) ? (" in script
     assert script.index("const _assembleProven") < script.index("label: 'size-retry'")
     assert "if (!_scoutAssembled) { _halted" in script
@@ -1374,3 +1374,137 @@ def test_drop_unreferenced_decls_drops_an_unreferenced_one_and_keeps_a_reference
     assert drop(multi) == multi
     ledger = "A\n  const _LEDGER_PREFIX = 'x';\nB"
     assert drop(ledger) == ledger
+
+
+_AUDIT_SHA = "073ff463b"
+
+
+def test_coordination_delivery_prompt_carries_the_em_context_only_with_a_brief():
+    from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR
+
+    kw = dict(run_id=_RUN_ID, guard_js="!_halted")
+    bare = ask_compose._coordination_delivery_js("_r", "tell the peer", **kw)
+    briefed = ask_compose._coordination_delivery_js("_r", "tell the peer", em_brief=True, **kw)
+    assert EM_BRIEF_VAR not in bare
+    assert f"{EM_BRIEF_VAR} + 'Perform the requested peer message" in briefed
+
+
+def _run_delivery_block(route: str, reply, *, em_brief: bool = False) -> dict:
+    import shutil
+    import subprocess
+
+    from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR
+    from coordinator_core.win_portability import no_console_creationflags
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    block = ask_compose._coordination_delivery_js(
+        "_route", "ask the peers", run_id=_RUN_ID, guard_js="!_halted", em_brief=em_brief,
+    )
+    script = f"""
+        const {EM_BRIEF_VAR} = 'EM CONTEXT\\n';
+        const _route = {json.dumps(route)};
+        const _halted = null;
+        const _runId = {json.dumps(_RUN_ID)};
+        const prompts = [];
+        const agent = async (prompt, opts) => {{
+            prompts.push(prompt);
+            if ({json.dumps(reply)} === 'throw') throw new Error('agent died');
+            return {json.dumps(reply)};
+        }};
+        async function run() {{
+            {block}
+        }}
+        run().then(out => console.log(JSON.stringify({{out, prompts}})));
+    """
+    done = subprocess.run([node, "-e", script], capture_output=True, text=True, check=True, **no_console_creationflags())
+    return json.loads(done.stdout)
+
+
+def _entry(name: str, state: str, **extra) -> dict:
+    return {"recipient": name, "state": state, **extra}
+
+
+def test_a_held_recipient_ends_the_delivery_incomplete_naming_it():
+    out = _run_delivery_block("message", {"recipients": [_entry("a", "delivered"), _entry("b", "held")]})["out"]
+    halted = out["halted_by"]
+    assert (halted["halted"], halted["kind"], halted["route"]) == ("incomplete", "incomplete", "message")
+    assert halted["reason"] == "not delivered: b(held)"
+    assert [r["state"] for r in halted["recipients"]] == ["delivered", "held"]
+    assert "delivery_receipt" not in out
+
+
+@pytest.mark.parametrize("state", ["unregistered", "refused"])
+def test_an_unregistered_or_refused_recipient_ends_the_delivery_incomplete(state):
+    out = _run_delivery_block("peer-handoff", {"recipients": [_entry("ghost", state)]})["out"]
+    assert out["halted_by"]["kind"] == "incomplete"
+    assert out["halted_by"]["reason"] == f"not delivered: ghost({state})"
+
+
+def test_every_recipient_delivered_returns_the_joined_receipt():
+    reply = {"recipients": [_entry("a", "delivered", receipt="ok a"), _entry("b", "delivered", receipt="ok b")]}
+    out = _run_delivery_block("coordination", reply)["out"]
+    assert out["delivery_receipt"] == "a: ok a; b: ok b"
+    assert "halted_by" not in out
+
+
+@pytest.mark.parametrize("reply", [{}, {"recipients": []}, {"recipients": "a"}, {"reason": "no roster"}, "throw"])
+def test_no_recipient_list_is_a_refusal_never_vacuously_delivered(reply):
+    out = _run_delivery_block("message", reply)["out"]
+    assert out["halted_by"]["kind"] == "refusal"
+    assert "delivery_receipt" not in out
+
+
+def test_a_peer_review_without_a_reply_is_incomplete_and_a_replied_one_is_delivered():
+    waiting = {"recipients": [_entry("a", "delivered", receipt="sent", reply="lgtm"), _entry("b", "delivered", receipt="sent")]}
+    out = _run_delivery_block("peer-review", waiting)["out"]
+    assert out["halted_by"]["kind"] == "incomplete"
+    assert out["halted_by"]["reason"] == "not delivered: b(awaiting reply)"
+    replied = {"recipients": [_entry("a", "delivered", receipt="sent", reply="lgtm")]}
+    assert "delivery_receipt" in _run_delivery_block("peer-review", replied)["out"]
+
+
+def test_a_message_route_never_waits_for_a_reply():
+    out = _run_delivery_block("message", {"recipients": [_entry("a", "delivered", receipt="sent")]})
+    assert "delivery_receipt" in out["out"]
+    assert f"{ask_compose.REVIEW_REPLY_WAIT_S} seconds" not in out["prompts"][0]
+    review = _run_delivery_block("peer-review", {"recipients": [_entry("a", "delivered", reply="x")]})
+    assert f"{ask_compose.REVIEW_REPLY_WAIT_S} seconds" in review["prompts"][0]
+    assert "unimatrix-inbox" in review["prompts"][0]
+
+
+def test_the_delivery_prompt_carries_the_em_context_when_a_brief_is_set():
+    reply = {"recipients": [_entry("a", "delivered")]}
+    assert _run_delivery_block("message", reply, em_brief=True)["prompts"][0].startswith("EM CONTEXT")
+    assert "EM CONTEXT" not in _run_delivery_block("message", reply)["prompts"][0]
+
+
+def test_the_scout_call_site_delivery_leg_carries_the_em_context_with_a_brief():
+    from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR, EmBrief
+
+    brief = EmBrief(text="## EM context (not the PM's words)\nwatch the peers", source="inline", context=())
+    script = _compose(em_brief=brief)
+    start = script.index("_scoutedRaw?.delivery_route")
+    end = script.index("\n  }", start)
+    assert f"{EM_BRIEF_VAR} + 'Perform the requested peer message" in script[start:end]
+
+
+def test_incomplete_is_a_registered_halt_kind():
+    from coordinator_core.ops.dispatch_emit import halt_remedy_class
+
+    assert halt_remedy_class.HALT_REMEDY["incomplete"] == (halt_remedy_class.DECISION, None)
+    assert not halt_remedy_class.is_mechanical("incomplete")
+
+
+def test_a_composed_peer_handoff_script_emits_the_submit_em_context_sha_in_the_delivery_brief():
+    from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_VAR, EmBrief
+
+    brief = EmBrief(text=f"## EM context (not the PM's words)\naudit commits {_AUDIT_SHA}", source="inline", context=())
+    with_brief = _compose(em_brief=brief)
+    decl = next(ln for ln in with_brief.splitlines() if ln.lstrip().startswith(f"const {EM_BRIEF_VAR} ="))
+    assert _AUDIT_SHA in decl
+    assert f"{EM_BRIEF_VAR} + 'Perform the requested peer message" in with_brief
+    without = _compose()
+    assert _AUDIT_SHA not in without and EM_BRIEF_VAR not in without
+    assert "'Perform the requested peer message" in without

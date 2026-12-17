@@ -957,7 +957,87 @@ def _push_pr_non_owned_remote_setup(
     return {_CWD_OVERRIDE_KEY: str(repo)}
 
 
+def _clone_shaped_cruft_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    repo = scratch_dir / "repo"
+    (repo / ".git").mkdir(parents=True)
+    return {
+        _CMD_OVERRIDE_KEY: "cp -r repo repo-copy",
+        _CWD_OVERRIDE_KEY: str(scratch_dir),
+        **_EXECUTOR_IDENTITY,
+    }
+
+
+def _symlink_escape_bash_write_setup(scratch_dir: Path, mp: pytest.MonkeyPatch) -> Dict[str, str]:
+    import shutil
+
+    from coordinator_core.bash_guards import block_symlink_escape_bash_write as guard_mod
+
+    repo = scratch_dir / "repo"
+    (repo / ".git").mkdir(parents=True)
+    (repo / "scratch").mkdir()
+    outside = scratch_dir / "outside"
+    outside.mkdir()
+    target = outside / "python3"
+    target.write_text("py", encoding="utf-8")
+    mp.setattr(guard_mod, "_shared_roots", lambda: [])
+    mp.setattr(shutil, "which", lambda name: str(target) if name == "python3" else None)
+    return {
+        _CMD_OVERRIDE_KEY: "ln -s $(command -v python3) scratch/agy && cp /bin/bash scratch/agy",
+        _CWD_OVERRIDE_KEY: str(repo),
+    }
+
+
 CONFINEMENT_ROWS: List[CorpusRow] = [
+    CorpusRow(
+        "block-clone-shaped-cruft",
+        "block-clone-shaped-cruft-fire",
+        "cp -r <repo> <repo>-copy",
+        True,
+        _DENY,
+        False,
+        setup=_clone_shaped_cruft_setup,
+    ),
+    CorpusRow(
+        "block-clone-shaped-cruft",
+        "block-clone-shaped-cruft-control",
+        "echo hi",
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "block-symlink-escape-bash-write",
+        "block-symlink-escape-bash-write-fire",
+        "ln -s $(command -v python3) scratch/agy && cp /bin/bash scratch/agy",
+        True,
+        _DENY,
+        False,
+        setup=_symlink_escape_bash_write_setup,
+    ),
+    CorpusRow(
+        "block-symlink-escape-bash-write",
+        "block-symlink-escape-bash-write-control",
+        "echo hi",
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "refuse-unrecordable-detached-spawn",
+        "refuse-unrecordable-detached-spawn-fire",
+        "nohup $CMD &",
+        True,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "refuse-unrecordable-detached-spawn",
+        "refuse-unrecordable-detached-spawn-control",
+        "nohup sleep 1 &",
+        False,
+        _DENY,
+        False,
+    ),
     CorpusRow(
         "no-verify",
         "no-verify-fire",
@@ -1786,6 +1866,30 @@ CONFINEMENT_ROWS: List[CorpusRow] = [
         _DENY,
         False,
     ),
+    CorpusRow(
+        "block-clone-shaped-cruft",
+        "block-clone-shaped-cruft-control",
+        "git status",
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "block-symlink-escape-bash-write",
+        "block-symlink-escape-bash-write-control",
+        "git status",
+        False,
+        _DENY,
+        False,
+    ),
+    CorpusRow(
+        "refuse-unrecordable-detached-spawn",
+        "refuse-unrecordable-detached-spawn-control",
+        "git status",
+        False,
+        _DENY,
+        False,
+    ),
 ]
 
 #: Sanity invariant this module itself relies on -- every one of
@@ -1988,6 +2092,22 @@ ADVISORY_REWRITE_ROWS: List[CorpusRow] = [
         "background-publish",
         "background-publish-control",
         "grep -n x percolate-round.py",
+        False,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "background-suite-mutex",
+        "background-suite-mutex-fire",
+        "coordinator/bin/with-suite-mutex --wait",
+        True,
+        _REWRITE,
+        False,
+    ),
+    CorpusRow(
+        "background-suite-mutex",
+        "background-suite-mutex-control",
+        "grep -n x with-suite-mutex",
         False,
         _REWRITE,
         False,
@@ -2909,11 +3029,14 @@ def _wg_derived_global_doctrine_fire(scratch_dir: Path, mp: pytest.MonkeyPatch) 
     #: docs/plans/2026-08-07-install-dogfood-mechanical-residue.md, C3).
     mp.setenv("HOME", str(scratch_dir))
     mp.setenv("USERPROFILE", str(scratch_dir))
-    mp.setenv("MACHINE_LOCAL_REPOS_CONTENT_ROOT", str(scratch_dir / "authoring"))
-    # The guard speaks only on a dev install (a registered repo carrying the sentinel).
+    # The guard speaks only on a dev install with a resolvable authoring root.
     from coordinator_core.write_guards import block_derived_global_doctrine_write as guard_mod
 
     mp.setattr(guard_mod, "_is_dev_install", lambda: True)
+    mp.setattr(
+        guard_mod, "registry_get",
+        lambda key: str(scratch_dir / "authoring") if key == "repos.content_root" else None,
+    )
     return {
         "tool_name": "Write",
         "tool_input": {"file_path": str(scratch_dir / ".claude" / "CLAUDE.md"), "content": "x"},
@@ -3756,6 +3879,8 @@ WRITE_GUARD_ROWS: List[WriteGuardRow] = [
     WriteGuardRow("nudge_unattributed_process_time_figure", "control", False, _wg_benign),
     WriteGuardRow("block_dev_repo_sentinel_write", "fire", True, _wg_dev_repo_sentinel_fire),
     WriteGuardRow("block_dev_repo_sentinel_write", "control", False, _wg_benign),
+    # A recorder that never returns an envelope: no firing row exists by design.
+    WriteGuardRow("record_run_own_edit", "control", False, _wg_benign),
     WriteGuardRow("block_dev_side_mirror_wiki", "fire", True, _wg_dev_side_mirror_wiki_fire),
     WriteGuardRow("block_dev_side_mirror_wiki", "control", False, _wg_benign),
     WriteGuardRow("block_disarm_marker_sentinel_write", "fire", True, _wg_disarm_marker_fire),
@@ -5761,7 +5886,7 @@ def _fire_block_workflow_unmodeled_agent() -> Optional[Dict[str, Any]]:
 def _fire_block_workflow_unmodeled_agent_control() -> Optional[Dict[str, Any]]:
     payload = {
         "tool_name": "Workflow",
-        "tool_input": {"script": 'await agent("do the thing", {model: "sonnet"})'},
+        "tool_input": {"script": 'return await bash("true")'},
     }
     return _to_envelope_or_none(
         _run_maybe_async(_hook_block_workflow_unmodeled_agent._handler(payload))
@@ -7343,7 +7468,7 @@ HOOK_ROWS: List[HookRow] = [
     HookRow("block_workflow_unmodeled_agent", "fire-unmodeled-rewrite", True, _fire_block_workflow_unmodeled_agent),
     HookRow(
         "block_workflow_unmodeled_agent",
-        "control-modeled",
+        "control-no-agent-call",
         False,
         _fire_block_workflow_unmodeled_agent_control,
     ),

@@ -49,19 +49,22 @@ def test_no_session_id_pid_or_key_reaches_a_peer(box):
 
         async def codex(peer, text):
             seen.append(text)
-            return "ok"
+            return "the answer is 42"
 
         r = make_router(box, {"codex": codex, "agy": codex})
         s = FakeSender(str(box / "s.sock"))
         await r.start()
         try:
             post_frame(r.endpoint_of("codex-a"), frame_to(box, s.path, "em-one", "hello"))
+            post_frame(r.endpoint_of("agy-a"), frame_to(box, s.path, "em-one", "hello"))
             await asyncio.to_thread(pr.request_line, r.ctl, {"op": "send", "as": "em-one", "to": "codex-a", "text": "hi"})
-            await until(lambda: len(seen) == 2 and len(s.frames) == 1)
+            await until(lambda: len(seen) == 3 and len(s.frames) == 1)
             tokens = {"peer-codex-a", "sessionId"}
             tokens |= {str(p.pid) for p in r.faces.values()}
             for text in seen:
                 assert text.startswith("[em-one] ")
+                assert not any(t in text for t in tokens)
+            for text in s.contents():
                 assert not any(t in text for t in tokens)
         finally:
             s.close()

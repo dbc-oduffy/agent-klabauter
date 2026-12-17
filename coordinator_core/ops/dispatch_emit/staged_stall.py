@@ -612,17 +612,32 @@ def clear_recovered(
     return cleared
 
 
+#: Minimum seconds between two scans of one repo after a scan that changed nothing; the stall bound is 600 s.
+IDLE_SCAN_MIN_INTERVAL_SECS = 30.0
+_LAST_QUIET_SCAN: dict = {}
+
+
 def on_idle_tick(repos: Iterable[object], now: Optional[float] = None) -> bool:
     """Run `clear_recovered` then `halt_stalled` over each served repo; True when any run was halted or
-    cleared. Never raises."""
+    cleared. A repo whose last scan changed nothing is skipped for `IDLE_SCAN_MIN_INTERVAL_SECS`. Never raises."""
     moment = time.time() if now is None else now
     any_halted = False
     for repo in repos:
+        key = str(repo)
+        quiet_at = _LAST_QUIET_SCAN.get(key)
+        if quiet_at is not None and 0 <= moment - quiet_at < IDLE_SCAN_MIN_INTERVAL_SECS:
+            continue
         try:
-            if clear_recovered(Path(str(repo)), moment):
-                any_halted = True
-            if halt_stalled(Path(str(repo)), moment):
-                any_halted = True
+            acted = False
+            if clear_recovered(Path(key), moment):
+                acted = True
+            if halt_stalled(Path(key), moment):
+                acted = True
+            any_halted = any_halted or acted
+            if acted:
+                _LAST_QUIET_SCAN.pop(key, None)
+            else:
+                _LAST_QUIET_SCAN[key] = moment
         except Exception:  # noqa: BLE001 -- no staged-stall failure may escape the idle tick
             _log.warning("staged-stall scan failed for %s", repo, exc_info=True)
     return any_halted

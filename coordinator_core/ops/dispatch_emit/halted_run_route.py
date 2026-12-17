@@ -10,6 +10,12 @@ from pathlib import Path
 from typing import Optional
 
 ROUTE_OP = "dispatch.record_halted_run_landed"
+LAND_OP = "dispatch.land_halted_run"
+
+
+def land_line(run_id: object) -> str:
+    """The sentence naming the landing step for a halted run whose scoped tests pass."""
+    return f"If its scoped tests pass, land it: coordinator-invoke {LAND_OP} {{run_id: {run_id}}}."
 
 
 def route_line(run_id: str, sha: Optional[str] = None) -> str:
@@ -51,7 +57,9 @@ def halted_route_for(root: Path, run_id: str) -> Optional[str]:
 
 def route_suffix(root: Path, run_id: object) -> str:
     """`` <route line>`` when *run_id* names a halted run, else the empty string."""
-    return f" {route_line(run_id)}" if _halted_marker(root, run_id) is not None else ""
+    if _halted_marker(root, run_id) is None:
+        return ""
+    return f" {route_line(run_id)} {land_line(run_id)}"
 
 
 def halted_refusal(root: Path, run_id: object, missing: str) -> Optional[str]:
@@ -64,7 +72,7 @@ def halted_refusal(root: Path, run_id: object, missing: str) -> Optional[str]:
         return f"{exc.reason}: the halt marker is unreadable; no {missing} exists to land until it is repaired."
     if marker is None:
         return None
-    return f"{run_id} halted at {marker.get('halted') or 'a halt'}; no {missing} exists to land. {route_line(run_id)}"
+    return f"{run_id} halted at {marker.get('halted') or 'a halt'}; no {missing} exists to land. {route_line(run_id)} {land_line(run_id)}"
 
 
 def land_only_commit_route(root: Path, run_id: object) -> Optional[dict]:

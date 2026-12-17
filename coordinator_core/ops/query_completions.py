@@ -76,7 +76,7 @@ forwards to query-records.js.
 Usage:
   query-completions.sh [--since <date>] [--where "<expr>"]
                        [--sort <field>|-<field>]
-                       [--limit N] [--root <path>] [--unreleased]
+                       [--limit N] [--root <path>] [--fields a,b] [--unreleased]
                        [--format markdown-list|json|paths]
 
 Examples:
@@ -92,7 +92,31 @@ Default --limit is 50 when omitted; pass --limit 0 for unlimited.
 """
 
 _BARE_FLAGS = {"--unreleased"}
-_SUPPORTED_FLAGS = {"--since", "--where", "--sort", "--limit", "--format", "--root"} | _BARE_FLAGS
+_SUPPORTED_FLAGS = {"--since", "--where", "--sort", "--limit", "--format", "--root", "--fields"} | _BARE_FLAGS
+MAX_STDOUT_BYTES = 16384
+
+
+def _project(records: List[dict], fields: Optional[str]) -> List[dict]:
+    """`records` reduced to the comma-separated `fields` (an absent field is omitted); unchanged when `fields` is None."""
+    if not fields:
+        return records
+    keep = [name.strip() for name in fields.split(",") if name.strip()]
+    return [{name: record[name] for name in keep if name in record} for record in records]
+
+
+def _fit_json(records: List[dict]) -> str:
+    """The JSON array of the leading `records` that fit MAX_STDOUT_BYTES; a stderr note names the cut."""
+    shown = len(records)
+    output = json.dumps(records, indent=2)
+    while shown > 0 and len(output.encode("utf-8")) > MAX_STDOUT_BYTES:
+        shown //= 2
+        output = json.dumps(records[:shown], indent=2)
+    if shown < len(records):
+        sys.stderr.write(
+            f"query-completions: {shown} of {len(records)} records shown (cap {MAX_STDOUT_BYTES} bytes); "
+            "narrow with --limit, --where or --fields.\n"
+        )
+    return output
 _UNSUPPORTED_FLAGS = {"--older-than"}
 _VALID_FORMATS = ("markdown-list", "json", "paths")
 _DEFAULT_LIMIT = 50
@@ -193,6 +217,7 @@ def _parse_args(argv: List[str]) -> dict:
         "limit": str(_DEFAULT_LIMIT),
         "format": "markdown-list",
         "root": None,
+        "fields": None,
         "unreleased": False,
     }
     i = 0
@@ -271,7 +296,7 @@ def main(argv: List[str]) -> int:
             records = records[: opts["limit"]]
 
     if opts["format"] == "json":
-        output = json.dumps(records, indent=2)
+        output = _fit_json(_project(records, opts["fields"]))
     elif opts["format"] == "paths":
         output = "\n".join(r["path"] for r in records)
     else:

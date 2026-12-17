@@ -160,18 +160,76 @@ def _assert_notes_text_carries(notes_text, what):
     assert not re.search(r"## PM", notes_text[at:last]), what
 
 
+_JS_ESCAPES = {"n": "\n", "t": "\t", "r": "\r"}
+
+
+def _unescape_js(raw):
+    return re.sub(r"\\(.)", lambda m: _JS_ESCAPES.get(m.group(1), m.group(1)), raw)
+
+
+def _flatten_prompt_text(script, staged):
+    """The script with each pooled constant, staged-prompt read and string literal inlined and `+` joins between them closed."""
+    pool = {m.group(1): m.group(2) for m in re.finditer(r"^const (_(?:PF|BB)\w+) = (.*);$", script, re.M)}
+    token = re.compile(r"'((?:[^'\\\n]|\\.)*)'|`((?:[^`\\$]|\\.)*)`|(\w+)\('(p-[0-9a-f]+)'\)|\b(_(?:PF|BB)\w+)\b")
+    memo = {}
+
+    def value(expr):
+        return _join_tokens(expr)
+
+    def named(name):
+        if name not in memo:
+            memo[name] = None
+            memo[name] = value(pool[name]) if name in pool else None
+        return memo[name]
+
+    def _join_tokens(text):
+        out, pos, glued = [], 0, False
+        for m in token.finditer(text):
+            gap = text[pos : m.start()]
+            if m.group(1) is not None:
+                piece = _unescape_js(m.group(1))
+            elif m.group(2) is not None:
+                piece = _unescape_js(m.group(2))
+            elif m.group(4) is not None:
+                piece = staged.get(m.group(4))
+            else:
+                piece = named(m.group(5))
+            if piece is None:
+                out.append(gap + m.group(0))
+                glued = False
+            else:
+                out.append("" if glued and re.fullmatch(r"\s*\+\s*", gap) else gap)
+                out.append(piece)
+                glued = True
+            pos = m.end()
+        out.append(text[pos:])
+        return "".join(out)
+
+    return _join_tokens(re.sub(r"^const _(?:PF|BB)\w+ = .*;$", "", script, flags=re.M))
+
+
 def _fix_legs(seen, notes_path, tail):
     staged = seen["kw"].get("staged_out") or {}
+    flat = _flatten_prompt_text(seen["script"], staged)
     sentence = notes_sentence(notes_path.as_posix())
-    return {k: v for k, v in staged.items() if sentence in v and tail in v}
+    legs, at = [], flat.find(sentence)
+    while at >= 0:
+        window = flat[at : at + 600]
+        if tail in window:
+            legs.append(window)
+        at = flat.find(sentence, at + 1)
+    return legs
 
 
 def _executor_prompt(seen):
-    script = seen["script"]
-    line = next((ln for ln in script.splitlines() if "const _rowPrompt = (r) =>" in ln), None)
-    assert line is not None, "the workflow script carries no `const _rowPrompt = (r) =>` line"
+    marker = "Your brief is the file '"
+    line = next((ln for ln in seen["script"].splitlines() if marker in ln and "brief_path" in ln), None)
+    assert line is not None, "the workflow script carries no executor row-prompt definition"
+    at = line.index(marker)
+    end = line.find(");const ", at)
     staged = seen["kw"]["staged_out"]
-    return "".join(staged[i] for i in re.findall(r"_readStagedPrompt\('(p-[0-9a-f]+)'\)", line))
+    refs = re.findall(r"\('(p-[0-9a-f]+)'\)", line[: end if end >= 0 else len(line)])
+    return "".join(staged[i] for i in refs)
 
 
 def test_a_refired_halted_run_briefs_executor_and_halt_fix_legs_with_the_note(repo, monkeypatch):  # noqa: F811
@@ -189,7 +247,7 @@ def test_a_refired_halted_run_briefs_executor_and_halt_fix_legs_with_the_note(re
     assert LIVE_A not in executor and LIVE_B not in executor, "executor"
     _assert_notes_text_carries(seen["kw"]["staged_out"]["revise-notes"], "revise-notes")
     notes_path = rl.run_dir(repo, reply["run_id"]) / rl.NOTES_FILE
-    fix = _fix_legs(seen, notes_path, "Return SCOPE with `needs_paths`")
+    fix = _fix_legs(seen, notes_path, "Save captures under `scratch/halt-fix/")
     assert fix, "no halt-fix leg points at the refired run's notes file"
     _assert_carried(repo, reply["run_id"])
 

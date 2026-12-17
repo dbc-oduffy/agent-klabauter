@@ -33,6 +33,14 @@ def test_literal_keeps_non_ascii_unescaped() -> None:
     assert "café" in inj.submit_call_literal("café")
 
 
+def test_oversized_literal_instructs_verbatim_submit_without_echoing_prompt() -> None:
+    prompt = "é" * 130
+    instruction = inj.submit_call_literal(prompt)
+    assert len(instruction.encode("utf-8")) <= 300
+    assert "verbatim" in instruction
+    assert "é" not in instruction
+
+
 def test_literal_names_the_submit_skill() -> None:
     assert inj.SUBMIT_SKILL == "coordinator:engine-ask"
     assert inj.MARKER_NAME == "em-submit-injection.json"
@@ -99,6 +107,14 @@ def env(tmp_path, monkeypatch):
     return e
 
 
+def denied(result: dict) -> str:
+    """The deny reason without the provenance prefix; "" when `result` is not a deny."""
+    hso = result.get("hookSpecificOutput") or {}
+    if hso.get("permissionDecision") != "deny":
+        return ""
+    return str(hso.get("permissionDecisionReason") or "").removeprefix("[coordinator] ")
+
+
 def _assert_no_deny(result: dict) -> None:
     assert "permissionDecision" not in json.dumps(result)
     assert "deny" not in json.dumps(result).lower().replace("denied", "")
@@ -109,20 +125,7 @@ def test_prompt_injects_literal_first_line(env):
     assert first_line(out) == LITERAL
     _assert_no_deny(out)
     marker = json.loads((env.state.parent / inj.MARKER_NAME).read_text())
-    assert marker["prompt"] == PROMPT and marker["advised"] is False and marker["submitted"] is False
-
-
-def test_prompt_advisory_states_clarity_rule_after_literal(env):
-    lines = ctx(run(env.prompt())).splitlines()
-    assert lines[0].removeprefix("[coordinator] ") == LITERAL
-    assert lines[1] == inj._FOLLOW_UP
-    rule = lines[-1]
-    assert rule == inj._CLARITY_RULE
-    assert "submit it as-is, verbatim" in rule
-    assert "look around first" in rule
-    assert "as context beside it" in rule
-    assert "ask the PM" in rule
-    assert "unclear" in rule.lower()
+    assert marker["prompt"] == PROMPT and marker["submitted"] is False
 
 
 def test_headless_entrypoint_is_unattended(env):
@@ -137,40 +140,49 @@ def test_process_env_job_mode_is_read(env, monkeypatch):
     assert first_line(run(p)) == LITERAL
 
 
-def test_first_probe_advises_once_then_silent(env):
+@pytest.mark.parametrize("tool,tool_input", [
+    ("Read", {"file_path": "calc.py"}), ("Grep", {"pattern": "x"}), ("Glob", {"pattern": "*.py"}), ("Bash", {"command": "ls"}),
+])
+def test_every_pre_submit_probe_is_denied_with_the_literal(env, tool, tool_input):
     run(env.prompt())
-    first = run(env.tool("Read", {"file_path": "calc.py"}))
-    assert ctx(first).removeprefix("[coordinator] ") == (
-        "Pre-submit probe: a clear ask submits first. An unclear ask looks around first, "
-        "then submits the PM's words verbatim; if still unclear, it asks the PM before submitting. " + LITERAL
-    )
-    assert first["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
-    _assert_no_deny(first)
-    assert run(env.tool("Grep", {"pattern": "x"})) == {}
-    assert run(env.tool("Bash", {"command": "ls"})) == {}
+    for _ in range(2):
+        out = run(env.tool(tool, tool_input))
+        assert out["hookSpecificOutput"]["hookEventName"] == "PreToolUse"
+        assert denied(out) == "Pre-submit probe: submit first. " + LITERAL
+
+
+def test_probe_after_submit_is_allowed(env):
+    run(env.prompt())
+    run(env.tool("Workflow", {"name": "coordinator:engine-ask"}))
+    assert run(env.tool("Read", {"file_path": "calc.py"})) == {}
 
 
 def test_workflow_submit_marks_submitted_then_probe_silent(env):
     run(env.prompt())
     out = run(env.tool("Workflow", {"name": "coordinator:engine-ask"}))
-    assert "wait for the completion notice" in ctx(out) and "git show --stat" in ctx(out)
-    assert len(ctx(out).splitlines()) == 1
-    _assert_no_deny(out)
+    assert out == {}
     assert json.loads((env.state.parent / inj.MARKER_NAME).read_text())["submitted"] is True
     assert run(env.tool("Read", {"file_path": "calc.py"})) == {}
 
 
-def test_workflow_submit_advises_after_a_probe_advisory(env):
+def test_workflow_submit_after_a_probe_advisory_stamps_and_stays_silent(env):
     run(env.prompt())
     run(env.tool("Read", {}))
-    out = run(env.tool("Workflow", {"name": "coordinator:engine-ask"}))
-    assert "git show --stat" in ctx(out)
+    assert run(env.tool("Workflow", {"name": "coordinator:engine-ask"})) == {}
+    assert json.loads((env.state.parent / inj.MARKER_NAME).read_text())["submitted"] is True
 
 
 def test_attended_workflow_submit_gets_no_advisory(env):
     p = env.tool("Workflow", {"name": "coordinator:engine-ask"})
     p["env"] = {"COORDINATOR_JOB_MODE": "interactive"}
     assert run(p) == {}
+
+
+@pytest.mark.parametrize("mutate", [lambda e: e.update(COORDINATOR_JOB_MODE="interactive"), lambda e: e.pop("COORDINATOR_JOB_MODE")])
+def test_attended_em_prompt_injects_literal(env, mutate):
+    p = env.prompt()
+    mutate(p["env"])
+    assert first_line(run(p)) == LITERAL
 
 
 def test_non_em_role_workflow_submit_gets_no_advisory(env):
@@ -182,7 +194,7 @@ def test_non_em_role_workflow_submit_gets_no_advisory(env):
 def test_non_submit_workflow_does_not_mark(env):
     run(env.prompt())
     assert run(env.tool("Workflow", {"name": "something-else"})) == {}
-    assert "Pre-submit probe" in ctx(run(env.tool("Read", {})))
+    assert "Pre-submit probe" in denied(run(env.tool("Read", {})))
 
 
 @pytest.mark.parametrize("command", ["python -m engine_ask.submit --x", "coordinator-invoke workflow.fire {}"])
@@ -195,23 +207,15 @@ def test_bash_cli_submit_marks_submitted(env, command):
 @pytest.mark.parametrize("command", ["grep workflow.fire docs.md", "echo engine_ask.submit", "cat x | grep workflow.fire"])
 def test_bash_text_mention_of_submit_does_not_mark(env, command):
     run(env.prompt())
-    assert "Pre-submit probe" in ctx(run(env.tool("Bash", {"command": command})))
+    assert "Pre-submit probe" in denied(run(env.tool("Bash", {"command": command})))
     assert json.loads((env.state.parent / inj.MARKER_NAME).read_text())["submitted"] is False
-
-
-def test_new_prompt_clears_prior_advised_sidecars(env):
-    run(env.prompt())
-    run(env.tool("Read", {}))
-    assert list(env.state.parent.glob(inj.MARKER_NAME + ".*.advised"))
-    run(env.prompt("second ask"))
-    assert not list(env.state.parent.glob(inj.MARKER_NAME + ".*.advised"))
 
 
 def test_new_prompt_opens_a_new_turn(env):
     run(env.prompt())
     run(env.tool("Read", {}))
     run(env.prompt("second ask"))
-    assert ctx(run(env.tool("Read", {}))).endswith(inj.submit_call_literal("second ask"))
+    assert denied(run(env.tool("Read", {}))).endswith(inj.submit_call_literal("second ask"))
 
 
 @pytest.mark.parametrize(
@@ -220,10 +224,9 @@ def test_new_prompt_opens_a_new_turn(env):
         lambda p: p.update(agent_id="a1"),
         lambda p: p.update(prompt=""),
         lambda p: p.update(prompt="/compact"),
+        lambda p: p.update(prompt="  <task-notification>completed</task-notification>"),
         lambda p: p.update(prompt="WORKER ROLE: do the thing"),
         lambda p: p["env"].update(COORDINATOR_AGENT_ROLE="worker"),
-        lambda p: p["env"].update(COORDINATOR_JOB_MODE="interactive"),
-        lambda p: p["env"].pop("COORDINATOR_JOB_MODE"),
         lambda p: p["env"].update(COORDINATOR_HOOK_EM_SUBMIT_INJECTION_DISABLED="1"),
     ],
 )

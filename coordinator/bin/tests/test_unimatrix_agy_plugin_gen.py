@@ -936,13 +936,13 @@ def test_command_and_skill_with_one_name_report_the_collision_and_keep_one_copy(
     assert (out / "skills" / "real-name" / "SKILL.md").read_text(encoding="utf-8").endswith("command body\n")
 
 
-def test_other_hosts_still_drop_an_oversize_command(plugin, tmp_path: Path) -> None:
+def test_other_hosts_also_split_an_oversize_command(plugin, tmp_path: Path) -> None:
     cap = gen.load_table()["vibe"]["max_text_bytes"]
     (plugin / "commands" / "huge.md").write_bytes(b"---\ndescription: h\n---\n" + b"x" * (cap + 1))
     out = tmp_path / "out"
     report = gen.generate(plugin, out, "vibe")
-    assert ("oversize", "commands/huge.md") in _unmapped(report)
-    assert not (out / "skills" / "huge").exists()
+    assert ("oversize", "commands/huge.md") not in _unmapped(report)
+    assert (out / "skills" / "huge" / "SKILL.md").is_file()
 
 
 def _nt_shim(plugin, tmp_path, monkeypatch, files, run):
@@ -1261,3 +1261,18 @@ def test_pretooluse_script_keeps_an_explicit_agy_decision(plugin, tmp_path: Path
     rc, out, _ = _event_run(main, monkeypatch, capfd, ["--event", "PreToolUse", "--script", str(script)], event)
     assert rc == 0 and json.loads(out) == {"decision": "deny", "reason": "no rm"}
     assert _seen(tmp_path, "guard-a.py")["stdin"]["tool_input"] == {"command": "rm -rf x"}
+
+
+def test_no_projected_file_keeps_an_unexpanded_plugin_root_token(plugin, tmp_path: Path) -> None:
+    token = b"see ${CLAUDE_PLUGIN_ROOT}/x and $CLAUDE_PLUGIN_ROOT/y\n"
+    (plugin / "commands" / "tok.md").write_bytes(b"---\ndescription: T\n---\n" + token)
+    (plugin / "commands" / "big-tok.md").write_bytes(_big_command("big-tok") + token)
+    (plugin / "commands" / "manual.md").write_bytes(b"---\ndisable-model-invocation: true\n---\n" + token)
+    (plugin / "skills" / "real-dir" / "SKILL.md").write_bytes(b"---\nname: real-name\ndescription: R\n---\n" + token)
+    (plugin / "skills" / "real-dir" / "ref.md").write_bytes(token)
+    out = tmp_path / "out"
+    gen.generate(plugin, out, "agy")
+    leaks = [p.relative_to(out).as_posix() for p in out.rglob("*")
+             if p.is_file() and b"CLAUDE_PLUGIN_ROOT" in p.read_bytes()]
+    assert leaks == []
+    assert b"${PLUGIN_ROOT}/x" in (out / "skills" / "tok" / "SKILL.md").read_bytes()

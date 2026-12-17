@@ -1145,24 +1145,82 @@ def test_cwd_pinned_process_dry_run_exits_2_and_a_sibling_prefix_is_not_inside(t
 
 
 @POSIX_ONLY
-def test_cwd_pinned_process_is_read_from_one_lsof_spawn_on_darwin_and_only_for_apply(tmp_path):
-    class Run(FakeRun):
-        def __call__(self, argv, env=None, timeout=30, input=None):
-            if argv[0] == "lsof":
-                self.calls.append(list(argv))
-                return subprocess.CompletedProcess(argv, 0, f"p91\nn{ctx.old}/example-retrieval-repo\np92\nn/tmp\n", "")
-            return super().__call__(argv, env=env, timeout=timeout, input=input)
+def test_cwd_pinned_process_is_read_in_process_on_darwin_and_only_for_apply(tmp_path, monkeypatch):
+    reads: list = []
+    spawns: list = []
 
+    def fake_cwds(deadline_s=10.0, reader=None):
+        reads.append(deadline_s)
+        return {91: f"{ctx.old}/example-retrieval-repo", 92: "/tmp"}
+
+    monkeypatch.setattr(cut.proc_read, "cwds", fake_cwds)
+    monkeypatch.setattr(cut.proc_read, "spawn_abandoned", lambda argv, timeout: spawns.append(argv))
     ps = "  91 Mon Nov 30 18:49:48 2026 /bin/zsh -l\n  92 Mon Nov 30 18:49:48 2026 /bin/zsh -l\n"
-    run = Run(ps_out=ps)
-    ctx = make_ctx(tmp_path, run=run)
+    ctx = make_ctx(tmp_path, run=FakeRun(ps_out=ps))
     populate(ctx)
     cut.check(ctx)
-    assert not [c for c in run.calls if c[0] == "lsof"]
+    assert not reads
     assert cut.apply(ctx, dry_run=True) == cut.EXIT_REFUSED
-    assert len([c for c in run.calls if c[0] == "lsof"]) == 1
+    assert len(reads) == 1 and not spawns
     text = out(ctx)
     assert "RESTART pid 91" in text and "pid 92" not in text.split("RESTART", 1)[1]
+
+
+@POSIX_ONLY
+def test_darwin_cwds_fall_back_to_abandoned_lsof_when_in_process_read_is_unavailable(tmp_path, monkeypatch):
+    def unavailable(deadline_s=10.0, reader=None):
+        raise cut.proc_read.ProcReadUnavailable("psutil is not installed")
+
+    seen: list = []
+
+    def fake_spawn(argv, timeout):
+        seen.append((list(argv), timeout))
+        return "p91\nn/work/a\np92\nn/work/b\n"
+
+    monkeypatch.setattr(cut.proc_read, "cwds", unavailable)
+    monkeypatch.setattr(cut.proc_read, "spawn_abandoned", fake_spawn)
+    ctx = make_ctx(tmp_path, platform="darwin")
+    assert cut._darwin_cwds(ctx) == {91: "/work/a", 92: "/work/b"}
+    assert seen == [(["lsof", "-a", "-d", "cwd", "-Fpn"], 30)]
+
+
+@POSIX_ONLY
+def test_default_processes_degrade_when_psutil_is_absent_and_lsof_never_exits(tmp_path, monkeypatch):
+    import signal
+    import time
+
+    pidfile = tmp_path / "lsof.pids"
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    fake = bindir / "lsof"
+    fake.write_text(f'#!/bin/sh\necho $$ >> "{pidfile}"\nsleep 600 &\nexec sleep 600\n')
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.setattr(cut.proc_read, "psutil", None)
+    real_spawn = cut.proc_read.spawn_abandoned
+    budgets: list = []
+
+    def short(argv, timeout):
+        budgets.append(timeout)
+        return real_spawn(argv, 0.5)
+
+    monkeypatch.setattr(cut.proc_read, "spawn_abandoned", short)
+    ps = "  91 1 ?? Mon Nov 30 18:49:48 2026 /bin/zsh -l\n"
+    ctx = make_ctx(tmp_path, platform="darwin", run=FakeRun(ps_out=ps))
+    try:
+        t0 = time.monotonic()
+        procs = cut._default_processes(ctx, with_cwd=True)
+        assert time.monotonic() - t0 < 30
+        assert budgets == [30]
+        assert procs and all("cwd" not in p for p in procs)
+        assert "lsof unavailable" in out(ctx)
+    finally:
+        if pidfile.exists():
+            for line in pidfile.read_text().split():
+                try:
+                    os.killpg(int(line), signal.SIGKILL)
+                except (OSError, ValueError):
+                    pass
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc/<pid>/cwd")

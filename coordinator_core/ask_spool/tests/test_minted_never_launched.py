@@ -34,8 +34,8 @@ class Fire:
         return {"fire_id": f"fire-{len(self.calls)}", "state": "running"}
 
 
-def _ask(root, n=1, *, age=1000, stage="minted", script=True, session=OWNER, halted=None, sizing=None):
-    run_id = f"ask-20261120T10{n:04d}-{n:06x}"
+def _ask(root, n=1, *, age=1000, stage="minted", script=True, session=OWNER, halted=None, sizing=None, kind="ask"):
+    run_id = f"ask-20261120T10{n:04d}-{n:06x}" if kind == "ask" else f"warp-2026-12-04-thing-20261204T10{n:04d}-{n:06x}"
     rd = root / RECORD_DIR_ROOT / run_id
     rd.mkdir(parents=True, exist_ok=True)
     write_run_stage_at(rd, "minted", session_id=session)
@@ -324,3 +324,56 @@ def test_a_research_run_of_another_sizing_or_older_than_the_ask_does_not_hide_a_
     result = _drain(tmp_path, fire)
     assert fire.calls == [run_id] and result["refired"] == 1
     assert "warp_run" not in _stage(tmp_path, run_id)
+
+
+def test_a_warp_run_minted_16_minutes_ago_is_noticed_and_refired(tmp_path):
+    run_id = _ask(tmp_path, age=16 * 60, kind="warp")
+    fire = Fire()
+    result = _drain(tmp_path, fire)
+    assert run_id.startswith("warp-") and fire.calls == [run_id]
+    assert result["never_launched"] == 1 and result["refired"] == 1
+    assert any(n["run_id"] == run_id for n in _notices(tmp_path, OWNER))
+
+
+def test_a_warp_run_at_14_minutes_is_untouched(tmp_path):
+    _ask(tmp_path, age=14 * 60, kind="warp")
+    fire = Fire()
+    assert "never_launched" not in _drain(tmp_path, fire) and fire.calls == []
+
+
+def test_a_warp_run_holding_a_live_token_is_left_alone(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import abandoned_runs, run_token
+
+    run_id = _ask(tmp_path, age=1000, kind="warp")
+    monkeypatch.setattr(run_token, "held_records", lambda root: [{"run_id": run_id, "minted_at": NOW - 10}])
+    monkeypatch.setattr(abandoned_runs, "_token_active", lambda root, rec, newest, now: True)
+    fire = Fire()
+    result = _drain(tmp_path, fire)
+    assert fire.calls == [] and "never_launched" not in result
+
+
+def test_a_warp_run_with_a_run_dir_is_left_alone(tmp_path):
+    run_id = _ask(tmp_path, age=1000, kind="warp")
+    run_dir = tmp_path / RUN_DIR_ROOT / run_id
+    run_dir.mkdir(parents=True)
+    (run_dir / "briefs.md").write_text("x", encoding="utf-8")
+    fire = Fire()
+    result = _drain(tmp_path, fire)
+    assert fire.calls == [] and "never_launched" not in result
+
+
+def test_a_warp_run_with_no_script_is_closed_not_fired(tmp_path):
+    run_id = _ask(tmp_path, age=1000, kind="warp", script=False)
+    fire = Fire()
+    result = _drain(tmp_path, fire)
+    assert fire.calls == [] and result["closed"] == 1
+    assert _marker(tmp_path, run_id)["halted"] == drain.MINTED_NEVER_LAUNCHED
+
+
+def test_a_warp_run_past_the_lookback_is_closed_by_an_open_cursor_and_left_by_a_done_one(tmp_path):
+    old = _ask(tmp_path, n=1, age=drain.MINTED_SWEEP_LOOKBACK_SECONDS + 100, kind="warp")
+    result = _drain(tmp_path, Fire())
+    assert result["closed"] == 1 and _stage(tmp_path, old)["stage"] == "halted"
+    late = _ask(tmp_path, n=2, age=drain.MINTED_SWEEP_LOOKBACK_SECONDS + 100, kind="warp")
+    _drain(tmp_path, Fire())
+    assert _marker(tmp_path, late) is None  # the cursor is done: older warp dirs are left, not reaped

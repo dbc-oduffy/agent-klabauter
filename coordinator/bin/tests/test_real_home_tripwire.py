@@ -323,3 +323,4 @@ def test_real_host_home_files_cover_every_host_file():
     files = uth._real_host_home_files()
     assert {"hooks.json", "config.toml", "plugins.json", "config.json", "unimatrix-peer-doctrine.md", "authorized_keys"} <= {p.name for p in files}
     assert any(p.name == "coordinator.json" and p.parent.name == "hooks" for p in files)
+    assert any(p.name == "settings.json" and p.parent.name == "antigravity-cli" for p in files)

@@ -70,26 +70,13 @@ def test_the_run_own_override_importing_a_missing_symbol_halts_naming_it(tmp_pat
     assert caught.value.missing == "symbol"
 
 
-def test_the_overlay_can_change_a_worktree_clean_importer(tmp_path, monkeypatch):
+def test_the_override_can_change_a_worktree_clean_importer(tmp_path):
     root = _world(tmp_path)
-    monkeypatch.setattr(cov, "_prepare", lambda *a, **k: tmp_path)
     (root / IMPORTER).write_bytes(b"VALUE = 0\n")
 
+    cov._check_overlay_imports(root, [IMPORTER], run_id="run1")
     with pytest.raises(cov.CoTenantDependency, match="missing"):
-        cov._prepare_guarded(
-            root, tmp_path, "sha", None, [IMPORTER], None, {IMPORTER: OWN_MISSING_BYTES}, run_id="run1",
-        )
-
-
-def test_prepare_guarded_hands_the_overrides_to_the_import_check(tmp_path, monkeypatch):
-    root = _world(tmp_path)
-    monkeypatch.setattr(cov, "_prepare", lambda *a, **k: tmp_path)
-    overrides = {IMPORTER: RUN_BYTES}
-
-    assert cov._prepare_guarded(root, tmp_path, "sha", None, [IMPORTER], None, overrides, run_id="run1") == tmp_path
-
-    with pytest.raises(cov.CoTenantDependency, match="missing"):
-        cov._prepare_guarded(root, tmp_path, "sha", None, [IMPORTER], None, {IMPORTER: OWN_MISSING_BYTES}, run_id="run1")
+        cov._check_overlay_imports(root, [IMPORTER], run_id="run1", overrides={IMPORTER: OWN_MISSING_BYTES})
 
 
 def test_the_override_parse_adds_no_git_spawn(tmp_path, monkeypatch):

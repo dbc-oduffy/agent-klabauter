@@ -349,6 +349,64 @@ def fail_on_live_registry_write_fixture(request) -> Iterator[None]:
     yield from fail_on_registry_write(request)
 
 
+RUN_OUTPUT_ROOTS_DIRNAME = "run-output-roots"
+
+
+def run_output_root_leaks(since_ns: int, registry_dir: Optional[Path] = None) -> List[str]:
+    """Declarations in the real ``run-output-roots`` dir, written at or after
+    ``since_ns``, whose ``root`` is a pytest or system-temp path.
+
+    Attribution is by content, as for ``registry.local.toml``: a concurrent
+    session's declaration names a real repo, so only a throwaway root can be a
+    test's. A directory whose mtime predates ``since_ns`` is skipped without a
+    listing (the dir holds thousands of entries).
+    """
+    directory = Path(registry_dir or live_registry_dir()) / RUN_OUTPUT_ROOTS_DIRNAME
+    try:
+        if directory.stat().st_mtime_ns < since_ns:
+            return []
+        entries = [e for e in os.scandir(directory) if e.name.endswith(".json")]
+    except OSError:
+        return []
+    leaks: List[str] = []
+    for entry in entries:
+        try:
+            if entry.stat().st_mtime_ns < since_ns:
+                continue
+            text = Path(entry.path).read_text(encoding="utf-8")
+        except (OSError, ValueError):
+            continue
+        if _carries_throwaway_path(text):
+            leaks.append(f"{entry.name}: {text.strip()}")
+    return leaks
+
+
+def fail_on_run_output_root_leak_fixture(request) -> Iterator[None]:
+    """Autouse body: FAIL a test whose run left a throwaway-rooted declaration in
+    the REAL ``run-output-roots`` dir. Never deletes it; peers' declarations are
+    never touched."""
+    import time
+
+    before_identity = str(live_registry_dir())
+    started = time.time_ns()
+    yield
+    if str(live_registry_dir()) != before_identity:
+        return
+    leaks = run_output_root_leaks(started)
+    if leaks:
+        import pytest
+
+        pytest.fail(
+            f"{request.node.nodeid} declared a run output root in the REAL "
+            f"{RUN_OUTPUT_ROOTS_DIRNAME} dir under {before_identity}, naming a "
+            "temp path:\n  " + "\n  ".join(leaks) + "\n\n"
+            "Point MACHINE_LOCAL_REGISTRY_DIR at a tmp dir for the test AND every "
+            "subprocess it spawns (sandbox_registry_dir), or stub "
+            "declare_run_output_root. The entry has NOT been removed.",
+            pytrace=False,
+        )
+
+
 def fail_on_registry_write(request, registry_dir: Optional[Path] = None) -> Iterator[None]:
     """Generator body of the tripwire over ``registry_dir`` (default: :func:`live_registry_dir`).
 

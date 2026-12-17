@@ -17,6 +17,7 @@ COMMAND = "echo x >> CLAUDE.md"
 @pytest.fixture(autouse=True)
 def _gate_default(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("MACHINE_LOCAL_COORDINATOR_FEATURE_DOCTRINE_EDIT_GATE", raising=False)
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "strict")
     machine_profile.reset_cache()
     yield
     machine_profile.reset_cache()
@@ -37,6 +38,31 @@ def test_em_class_write_deny_names_git_dir_and_human_touch(tmp_path: Path) -> No
     reason = _reason(tmp_path)
     marker = (git_dir / SENTINEL_BASENAME).resolve().as_posix()
     assert f'! touch "{marker}"' in reason.replace("\\", "/")
+
+
+def _verdict(cwd: Path, **extra):
+    (cwd / "CLAUDE.md").write_text("# x\n", encoding="utf-8")
+    payload = {"tool_name": "Bash", "tool_input": {"command": COMMAND}, "cwd": str(cwd), **extra}
+    return envelope_of(guard.check(payload, None))["hookSpecificOutput"]
+
+
+def test_em_class_write_at_the_warn_default_is_allowed_with_an_advisory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "warn")
+    hso = _verdict(tmp_path)
+    assert hso["permissionDecision"] == "allow"
+    assert hso["additionalContext"].startswith("Advisory: ")
+
+
+@pytest.mark.parametrize("level", ["strict", "warn", "off"])
+def test_dispatched_class_write_is_denied_at_every_level(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, level: str
+) -> None:
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: level)
+    assert _verdict(tmp_path, agent_id="a1")["permissionDecision"] == "deny"
 
 
 def test_dispatched_class_write_deny_stays_without_touch(tmp_path: Path) -> None:

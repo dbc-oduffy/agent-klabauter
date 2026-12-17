@@ -411,6 +411,9 @@ def local_worker_root(tmp_path, monkeypatch):
 
     monkeypatch.setattr(headless, '_worker_engine_root', lambda: tmp_path)
     monkeypatch.setattr(sandboxed_spawn, 'caller_is_sandboxed', lambda: False)
+    from coordinator_core.ops.workflow_fire import backend_preflight
+
+    monkeypatch.setattr(backend_preflight, 'preflight', lambda backend: {'status': 'ok'})
 
 
 @pytest.mark.parametrize('pin_kind', ['matching', 'foreign', 'relative', 'unstamped'])
@@ -469,9 +472,45 @@ def test_start_records_the_requested_backend_family(tmp_path: Path, monkeypatch:
     def stop(*a):
         raise OSError('stop after record')
     monkeypatch.setattr(headless, 'stamp_fire_ownership', stop)
+    monkeypatch.setattr(headless.backend_preflight, 'preflight', lambda backend: {'status': 'ok'})
     with pytest.raises(OSError, match='stop after record'):
         headless.start(str(source), backend=backend)
     assert json.loads(next(registry.glob('*.json')).read_text())['backend'] == backend
+
+
+def _start_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    source = tmp_path / 'workflow.mjs'
+    source.write_text('export const meta={}; return {};')
+    registry = tmp_path / 'registry'
+    monkeypatch.setattr(headless.fire, '_resolve_target_repo', lambda *a: str(tmp_path))
+    monkeypatch.setattr(headless.fire, '_assert_script_under_repo_root', lambda *a: None)
+    monkeypatch.setattr(headless.fire, '_registry_dir', lambda *a: registry)
+    monkeypatch.setattr(headless.fire, '_acquire_cap_lock', lambda *a: None)
+    monkeypatch.setattr(headless.fire, '_release_cap_lock', lambda *a: None)
+    monkeypatch.setattr(headless.fire, 'count_live_fires', lambda *a, **k: 0)
+    def stop(*a):
+        raise OSError('stop after record')
+    monkeypatch.setattr(headless, 'stamp_fire_ownership', stop)
+    return source, registry
+
+
+def test_start_refuses_a_logged_out_codex_before_reserving(tmp_path, monkeypatch, local_worker_root) -> None:
+    source, registry = _start_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(headless.backend_preflight, 'preflight', lambda backend: {
+        'refused': 'auth_expired', 'backend': backend, 'detail': 'logged out'})
+    result = headless.start(str(source), backend='codex')
+    assert result == {'refused': 'auth_expired', 'backend': 'codex', 'backend_family': 'codex',
+                      'detail': 'logged out'}
+    assert not registry.exists() or not list(registry.glob('*.json'))
+
+
+def test_start_records_backend_family_and_preflight_status_on_pass(tmp_path, monkeypatch, local_worker_root) -> None:
+    source, registry = _start_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(headless.backend_preflight, 'preflight', lambda backend: {'status': 'unprobed'})
+    with pytest.raises(OSError, match='stop after record'):
+        headless.start(str(source), backend='grok')
+    value = json.loads(next(registry.glob('*.json')).read_text())
+    assert value['backend_family'] == 'grok' and value['preflight'] == 'unprobed'
 
 
 def test_start_refuses_an_unknown_backend_naming_the_set(tmp_path: Path) -> None:
@@ -1146,3 +1185,61 @@ def test_warm_reply_redial_is_one_and_only_for_a_missing_server(tmp_path, monkey
     calls = _warm_route_stubs(monkeypatch, iter([None, None]), True)
     assert headless._warm_reply('x.op', {}, str(tmp_path), tmp_path, 0.0) is None
     assert len(calls) == 1
+
+
+def test_named_start_fire_records_the_minted_run_id(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    script = owned_start.tmp / f'{RUN}.workflow.mjs'
+    script.write_text('export const meta={}; return {};')
+    seen: list = []
+    monkeypatch.setattr(run_token, 'admits', lambda repo, run, token, path: seen.append((run, token)) or True)
+    with pytest.raises(OSError, match='stop after record'):
+        headless.start(str(script), args={'repoRoot': str(owned_start.tmp), 'runToken': 'a' * 32})
+    record = json.loads(next(owned_start.registry.glob('*.json')).read_text())
+    assert record['run_id'] == RUN and seen == [(RUN, 'a' * 32)]
+
+
+def test_named_start_fire_without_an_admitted_token_stays_unbound(owned_start, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    script = owned_start.tmp / f'{RUN}.workflow.mjs'
+    script.write_text('export const meta={}; return {};')
+    monkeypatch.setattr(run_token, 'admits', lambda *a: False)
+    with pytest.raises(OSError, match='stop after record'):
+        headless.start(str(script), args={'runToken': 'a' * 32})
+    assert json.loads(next(owned_start.registry.glob('*.json')).read_text()).get('run_id') is None
+
+
+def _gate_record(tmp_path: Path, run_id=None) -> dict:
+    return {'run_id': run_id, 'fire_id': 'f1', 'script_path': 's', 'script_sha256': 'h',
+            'backend': 'claude', 'repo_root': str(tmp_path)}
+
+
+class _Reached(Exception):
+    pass
+
+
+def test_host_gate_binds_an_unbound_record_to_a_live_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    monkeypatch.setattr(run_token, 'is_live', lambda repo, run: run == RUN)
+    monkeypatch.setattr(headless, '_invoke_source', lambda *a, **k: (_ for _ in ()).throw(_Reached()))
+    record = _gate_record(tmp_path)
+    with pytest.raises(_Reached):
+        headless._host_gate({'run_id': RUN, 'require_live_token': True}, record, tmp_path, 5)
+    assert record['run_id'] == RUN
+
+
+def test_host_gate_still_refuses_non_live_mismatched_or_untokened(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    monkeypatch.setattr(run_token, 'is_live', lambda repo, run: False)
+    monkeypatch.setattr(headless, '_invoke_source', lambda *a, **k: (_ for _ in ()).throw(_Reached()))
+    with pytest.raises(ValueError, match='current live run'):
+        headless._host_gate({'run_id': RUN, 'require_live_token': True}, _gate_record(tmp_path), tmp_path, 5)
+    monkeypatch.setattr(run_token, 'is_live', lambda repo, run: True)
+    with pytest.raises(ValueError, match='current live run'):
+        headless._host_gate({'run_id': 'other', 'require_live_token': True}, _gate_record(tmp_path, RUN), tmp_path, 5)
+    with pytest.raises(ValueError, match='current live run'):
+        headless._host_gate({'run_id': RUN}, _gate_record(tmp_path), tmp_path, 5)

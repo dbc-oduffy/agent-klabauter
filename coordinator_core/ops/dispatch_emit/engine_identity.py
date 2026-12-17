@@ -28,8 +28,8 @@ FIELDS = ("run_id", "stage_id", "worker_pid", "engine_pid", "engine_root", "engi
 _AGREE = ("engine_head", "source_stamp")
 
 PROMPT_LINE = (
-    "Engine identity: `coordinator-invoke run.engine_identity '{{\"run_id\":\"{run_id}\"}}'` returns the engine "
-    "head and source stamp of the process that launched this stage."
+    "Engine identity: `coordinator-invoke run.engine_identity '{{\"run_id\":\"{run_id}\",\"stage_id\":\"{stage_id}\"}}'` "
+    "returns the engine head and source stamp of the process that launched this stage."
 )
 
 _IDENTITY: list = []
@@ -121,9 +121,10 @@ def spawn_recorder(
     return on_spawn
 
 
-def read_latest(root: Path, run_id: str) -> dict:
+def read_latest(root: Path, run_id: str, stage_id: Optional[str] = None) -> dict:
     """`{run_id, receipt, count, consistent}`: the last parseable line, how many parsed, and whether all agree
-    on `engine_head` and `source_stamp`. No line: `receipt` None, `count` 0, `consistent` False."""
+    on `engine_head` and `source_stamp`. No line: `receipt` None, `count` 0, `consistent` False.
+    A `stage_id` picks the last line of that stage as `receipt`; `count` and `consistent` stay whole-run."""
     rows: list = []
     try:
         text = _receipt_path(root, run_id).read_text(encoding="utf-8")
@@ -139,7 +140,8 @@ def read_latest(root: Path, run_id: str) -> dict:
     consistent = bool(rows) and all(
         all(row.get(key) == rows[0].get(key) for key in _AGREE) for row in rows
     )
-    return {"run_id": run_id, "receipt": rows[-1] if rows else None, "count": len(rows), "consistent": consistent}
+    own = [row for row in rows if stage_id is None or row.get("stage_id") == stage_id]
+    return {"run_id": run_id, "receipt": own[-1] if own else None, "count": len(rows), "consistent": consistent}
 
 
 @register_op(OP)
@@ -155,6 +157,7 @@ def _engine_identity(params: dict, repo_root: Optional[Any] = None) -> dict:
     if not base:
         return {"error": "repo is required"}
     try:
-        return read_latest(Path(base), run_id)
+        stage_id = (params or {}).get("stage_id")
+        return read_latest(Path(base), run_id, stage_id if isinstance(stage_id, str) and stage_id else None)
     except ValueError as exc:
         return {"error": str(exc)}

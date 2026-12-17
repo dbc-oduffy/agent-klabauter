@@ -452,7 +452,6 @@ _LEGACY_UNVERIFIED_ENTRYPOINTS = frozenset({
     "mise-prep-gate.py",
     "review-findings-ledger.py",
     "review-stamp.py",
-    "subagent-statusline.py",
     "survey-consume-gate.py",
     "sweep-terminal-sizings.py",
     "validate-code-comparison-record.py",

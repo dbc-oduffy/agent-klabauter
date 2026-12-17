@@ -172,18 +172,71 @@ def _run_view(record: dict, repo_root: Optional[Path]) -> Optional[dict]:
 
     view = run_view(Path(root), record)
     headless = _headless_view(record)
-    if headless is None:
-        return view
-    return {
-        **view,
-        "stage": headless["stage"],
-        "phase": view["phase"] or headless["phase"],
-        "terminal_outcome": view["terminal_outcome"] or headless["terminal_outcome"],
-        "observed_at": view["observed_at"] or headless["observed_at"],
-    }
+    if headless is not None:
+        view = {
+            **view,
+            "stage": headless["stage"],
+            "phase": view["phase"] or headless["phase"],
+            "terminal_outcome": view["terminal_outcome"] or headless["terminal_outcome"],
+            "observed_at": _later_stamp(view["observed_at"], headless["observed_at"]),
+        }
+    fire_key = view.get("fire_id") or record.get("fire_id")
+    if isinstance(fire_key, str):
+        view = {**view, "observed_at": _high_water_stamp(fire_key, view.get("observed_at"))}
+    return view
+
+
+_OBSERVED_HIGH_WATER: dict[str, str] = {}
+_OBSERVED_HIGH_WATER_CAP = 256
+
+
+def _high_water_stamp(fire_id: str, observed_at: Optional[str]) -> Optional[str]:
+    """The latest ``observed_at`` seen for ``fire_id`` in this process, so a later poll never reports an earlier instant."""
+    kept = _later_stamp(_OBSERVED_HIGH_WATER.get(fire_id), observed_at)
+    if kept is not None:
+        if fire_id not in _OBSERVED_HIGH_WATER and len(_OBSERVED_HIGH_WATER) >= _OBSERVED_HIGH_WATER_CAP:
+            _OBSERVED_HIGH_WATER.pop(next(iter(_OBSERVED_HIGH_WATER)))
+        _OBSERVED_HIGH_WATER[fire_id] = kept
+    return kept
+
+
+def _later_stamp(first: Optional[str], second: Optional[str]) -> Optional[str]:
+    """The later of two ISO stamps, returned as the original string; the parseable one when only one parses, None when neither is set."""
+    from datetime import datetime, timezone
+
+    def parse(value: Optional[str]) -> Optional[datetime]:
+        if not isinstance(value, str):
+            return None
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+    first_at, second_at = parse(first), parse(second)
+    if first_at is not None and second_at is not None:
+        return first if first_at >= second_at else second
+    if first_at is not None:
+        return first
+    if second_at is not None:
+        return second
+    return first or second
+
+
+def _owner_live_record(record: dict) -> dict:
+    """The record with a stored dead-owner settle retracted while the owner's PID+birth still match; unchanged otherwise.
+
+    Not persisted here: ``notify.refresh_record`` owns persistence. The verdict is probed only for a dead-owner settle.
+    """
+    from coordinator_core.ops.workflow_fire import notify
+
+    if notify._dead_owner_exit(record) and notify._headless_owner_verdict(record) == "live":
+        return notify._retract_dead_owner(record)
+    return record
 
 
 def _reply(fire_id: str, record: dict, repo_root: Optional[Path]) -> dict:
+    record = _owner_live_record(record)
     state = record.get("state")
     timeout_s, deadline_at = _deadline(record)
     sha, reason = (None, "run not exited")

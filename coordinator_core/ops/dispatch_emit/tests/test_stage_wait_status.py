@@ -129,6 +129,44 @@ def test_a_started_record_with_a_live_token_is_resumed(repo, states) -> None:
     assert _status(repo, now=1100.0)["status"] == "resumed"
 
 
+def _run_stage(repo, stage, run_id="waiter", **fields):
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    directory = record_dir(repo, run_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / "run-stage.json").write_text(json.dumps({"stage": stage, **fields}), encoding="utf-8")
+
+
+def test_a_woken_minted_run_with_a_token_but_no_fire_is_not_resumed_and_names_the_start_call(repo, states) -> None:
+    states["peer"] = ("cleared", None)
+    _started(repo)
+    run_token.mint(repo, "waiter", "scratch/warp/x.mjs")
+    _run_stage(repo, "minted")
+    reply = _status(repo, now=1100.0)
+    assert reply["status"] != "resumed"
+    assert reply["note"] == "wake spooled, not started"
+    assert "dispatch.minted_run" in reply["start_call"] and '"action":"start"' in reply["start_call"]
+    assert reply["resumed_by"] is None and reply["action"] is None
+
+
+def test_a_woken_minted_run_whose_fire_is_live_reads_resumed(repo, states) -> None:
+    states["peer"] = ("cleared", None)
+    _started(repo)
+    run_token.mint(repo, "waiter", "scratch/warp/x.mjs")
+    _run_stage(repo, "staged", staged_at=1095.0)
+    reply = _status(repo, now=1100.0)
+    assert reply["status"] == "resumed" and "note" not in reply
+
+
+def test_a_close_landed_wake_needs_no_live_fire_to_read_resumed(repo, states) -> None:
+    stage_wait.park(repo, "waiter", [{"kind": "run_landed", "ref": "peer"}], [], resume_action="close_landed", now=1000.0)
+    record = stage_wait.read(repo, "waiter")
+    record.update(started=True, resumed_by="engine", action="close_landed", sha=SHA, resumed_at=1090.0)
+    stage_wait._write(stage_wait._path(repo, "waiter"), record)
+    reply = _status(repo, now=1100.0)
+    assert reply["status"] == "resumed" and "note" not in reply
+
+
 def test_a_started_record_with_no_marker_and_no_token_is_not_resumed(repo, states) -> None:
     _started(repo)
     assert _status(repo, now=1100.0)["status"] == "waiting"

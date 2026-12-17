@@ -25,4 +25,6 @@ def sandbox_home(monkeypatch, home) -> Path:
     monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.delenv("HOMEDRIVE", raising=False)
     monkeypatch.delenv("HOMEPATH", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
+    monkeypatch.delenv("AGY_BRAIN_DIR", raising=False)
     return home

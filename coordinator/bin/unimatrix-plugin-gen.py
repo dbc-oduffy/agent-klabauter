@@ -260,6 +260,8 @@ def _command_skills(plan, plugin_root) -> None:
         out = f"skills/{name}/SKILL.md"
         head, body = _split_frontmatter(plan.rewrite(_lf(p.read_text(encoding="utf-8"))))
         head = list(head or [])
+        if (_field(head, "disable-model-invocation")[1] or "").lower() == "true":
+            continue
         i, _ = _field(head, "name")
         if i is None:
             head.insert(0, f"name: {name}")
@@ -267,7 +269,7 @@ def _command_skills(plan, plugin_root) -> None:
             head[i] = f"name: {name}"
         _ensure_description(head, body, name)
         text = _join_frontmatter(head, body)
-        if getattr(plan, "host", None) == "agy" and len(text.encode("utf-8")) > plan.cfg["max_text_bytes"]:
+        if len(text.encode("utf-8")) > plan.cfg["max_text_bytes"]:
             _put_split_skill(plan, name, text, src)
         else:
             _put_skill_md(plan, out, text, src)
@@ -350,6 +352,8 @@ def _skills(plan, plugin_root) -> None:
         text = plan.rewrite(_lf((child / "SKILL.md").read_text(encoding="utf-8")))
         head, body = _split_frontmatter(text)
         head = list(head or [])
+        if (_field(head, "disable-model-invocation")[1] or "").lower() == "true":
+            continue
         i, name = _field(head, "name")
         name = name or child.name
         if i is None:

@@ -13,22 +13,6 @@ import pytest
 
 pytestmark = [pytest.mark.complete, pytest.mark.spawns_process, pytest.mark.cadence]
 
-def _can_mint_encrypted_key() -> bool:
-    """True when the packages `unimatrix-passphrase.mint_key` serialises with import: a spec alone is not enough
-    (a stray `bcrypt` directory has a spec and no `kdf`)."""
-    try:
-        from bcrypt import kdf  # noqa: F401
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey  # noqa: F401
-    except ImportError:
-        return False
-    return True
-
-
-needs_cryptography = pytest.mark.skipif(
-    not _can_mint_encrypted_key(),
-    reason="optional cryptography/bcrypt packages not importable; encrypted key minting needs both",
-)
-
 _SRC = Path(__file__).resolve().parents[1] / "unimatrix-install.py"
 _spec = importlib.util.spec_from_file_location("unimatrix_install", _SRC)
 ui = importlib.util.module_from_spec(_spec)
@@ -58,12 +42,6 @@ def _engine(monkeypatch, tmp_path):
     (package.parent / "codex_status" / "hook.py").write_text("# capability fixture", encoding="utf-8")
     monkeypatch.setattr(ui, "resolve_engine_root", lambda: (str(root), "published-target"))
     return root
-
-
-@pytest.fixture(autouse=True)
-def _shared_item_box(monkeypatch):
-    # The box's one passphrase item is titled `unimatrix-<local_box()>`; pin the box id so item titles are fixed.
-    monkeypatch.setattr(ui._sibling("unimatrix-passphrase.py"), "_local_box", lambda: "me")
 
 
 @pytest.fixture(autouse=True)
@@ -326,29 +304,16 @@ def test_main_install_reaps_with_the_injected_ps_and_kill(monkeypatch, tmp_path)
 
 
 class _PairBox:
-    """Fake subprocess.run for --pair: ssh -G, _machine_local get and set, ssh-keygen, and the 1Password `op` CLI."""
+    """Fake subprocess.run for --pair: ssh -G, _machine_local get and set, and ssh-keygen. An `op` argv is a test failure."""
 
-    def __init__(self, store=None, op_missing=False, items=None, vault="Vault"):
+    def __init__(self, store=None):
         self.store, self.calls = dict(store or {}), []
-        self.op_missing, self.items, self.vault = op_missing, dict(items or {}), vault
-
-    def _op(self, argv, done):
-        if self.op_missing:
-            raise FileNotFoundError("op")
-        if argv[1] == "read":
-            name = argv[-1].split("/")[3]
-            return done(0, self.items[name]) if name in self.items else done(1, "", "isn't an item in the vault")
-        if argv[1:3] == ["item", "create"]:
-            title = next(a for a in argv if a.startswith("--title="))[len("--title="):]
-            self.items[title] = "generated-pass-" + title
-            return done()
-        raise AssertionError(argv)
 
     def __call__(self, argv, **kw):
         self.calls.append(list(argv))
         done = lambda rc=0, out="", err="": type("R", (), {"returncode": rc, "stdout": out, "stderr": err})()
         if argv[0] == "op":
-            return self._op(argv, done)
+            raise AssertionError(f"the mint must not call op: {argv}")
         if argv[0] == "ssh":
             return done(0, "")
         if argv[0] == "ssh-keygen" and argv[1] == "-lf":
@@ -358,8 +323,6 @@ class _PairBox:
             path.write_text("PRIVATE", encoding="utf-8")
             Path(str(path) + ".pub").write_text("ssh-ed25519 AAAAPAIRBODY unimatrix\n", encoding="utf-8")
             return done()
-        if argv[2] == "get" and argv[3] == "unimatrix.passphrase_vault":
-            return done(0, self.vault) if self.vault else done(1)
         if argv[2] == "get":
             return done(0, self.store[argv[3]]) if argv[3] in self.store else done(1)
         if argv[2] == "dump":
@@ -381,70 +344,43 @@ def _pair_home(monkeypatch, tmp_path, reader=True):
 def test_pair_mints_records_and_second_run_reads_same_key(monkeypatch, tmp_path):
     home = _pair_home(monkeypatch, tmp_path)
     box = _PairBox()
-    refs = []
-    priv, body = ui.pair_key("far-1", run=box, unencrypted=True, on_mint=refs.append)
+    minted = []
+    priv, body = ui.pair_key("far-1", run=box, on_mint=lambda: minted.append(1))
     assert priv == home / ".secrets" / "ssh" / "unimatrix-far-1" and body == "AAAAPAIRBODY"
-    assert box.store == {"unimatrix.keys.far-1": str(priv)} and refs == []
+    assert box.store == {"unimatrix.keys.far-1": str(priv)} and minted == [1]
     keygens = [c for c in box.calls if c[0] == "ssh-keygen"]
     assert len(keygens) == 1 and "-N" in keygens[0] and keygens[0][keygens[0].index("-N") + 1] == ""
     assert not [c for c in box.calls if c[0] == "op"]
-    priv2, body2 = ui.pair_key("far-1", run=box, unencrypted=True)
+    priv2, body2 = ui.pair_key("far-1", run=box, on_mint=lambda: minted.append(1))
     assert (priv2, body2) == (priv, body) and len([c for c in box.calls if c[0] == "ssh-keygen"]) == 1
+    assert minted == [1]
 
 
 def _passphrase():
     return ui._sibling("unimatrix-passphrase.py")
 
 
-@needs_cryptography
-def test_pair_default_mints_a_passphrase_encrypted_key_from_the_1password_item(monkeypatch, tmp_path):
+def test_pair_default_main_mints_an_unencrypted_key_with_no_op_call(monkeypatch, tmp_path):
     home = _pair_home(monkeypatch, tmp_path)
     box = _PairBox()
-    refs = []
-    priv, body = ui.pair_key("far-1", run=box, on_mint=refs.append)
-    assert priv == home / ".secrets" / "ssh" / "unimatrix-far-1" and _passphrase().is_encrypted(priv)
-    assert refs == ["op://Vault/unimatrix-me/password"] and box.items == {"unimatrix-me": "generated-pass-unimatrix-me"}
-    assert box.store == {"unimatrix.keys.far-1": str(priv)}
-    assert not [c for c in box.calls if c[0] == "ssh-keygen"]
-    secret = box.items["unimatrix-me"]
-    assert not [c for c in box.calls if any(secret in a for a in c)]
-    assert not [p for p in home.rglob("*") if p.is_file() and secret.encode() in p.read_bytes()]
-    first = priv.read_bytes()
-    priv2, body2 = ui.pair_key("far-1", run=box)
-    assert (priv2, body2) == (priv, body) and priv.read_bytes() == first
-
-
-def test_pair_default_with_no_op_cli_refuses_naming_the_passphrase_source(monkeypatch, tmp_path):
-    home = _pair_home(monkeypatch, tmp_path)
-    with pytest.raises(_passphrase().PassphraseSourceMissing, match="passphrase_source_missing: op CLI"):
-        ui.pair_key("far-1", run=_PairBox(op_missing=True))
-    assert not (home / ".secrets" / "ssh" / "unimatrix-far-1").exists()
     buf = io.StringIO()
-    assert ui.main(["--pair", "far-1"], out=buf, pair_run=_PairBox(op_missing=True)) == 6
-    assert "REFUSE: passphrase_source_missing: op CLI" in buf.getvalue()
+    assert ui.main(["--pair", "far-1"], out=buf, pair_run=box) == 0
+    key = home / ".secrets" / "ssh" / "unimatrix-far-1"
+    assert key.is_file() and not _passphrase().is_encrypted(key)
+    assert "minted an unencrypted private key" in buf.getvalue() and "op://" not in buf.getvalue()
+    assert not [c for c in box.calls if c[0] == "op"]
+    assert not hasattr(ui, "PASSPHRASE_SCRIPT")
 
 
-def test_pair_default_with_unset_vault_key_refuses_naming_the_key(monkeypatch, tmp_path):
+def test_unencrypted_key_flag_is_an_accepted_no_op(monkeypatch, tmp_path):
     _pair_home(monkeypatch, tmp_path)
     buf = io.StringIO()
-    assert ui.main(["--pair", "far-1"], out=buf, pair_run=_PairBox(vault="")) == 6
-    assert "REFUSE: passphrase_source_missing" in buf.getvalue() and "unimatrix.passphrase_vault" in buf.getvalue()
-
-
-def test_pair_default_with_locked_1password_refuses_typed(monkeypatch, tmp_path):
-    _pair_home(monkeypatch, tmp_path)
-
-    class Locked(_PairBox):
-        def _op(self, argv, done):
-            return done(1, "", "You are not currently signed in")
-
-    buf = io.StringIO()
-    assert ui.main(["--pair", "far-1"], out=buf, pair_run=Locked()) == 6
-    assert "REFUSE: 1password_locked" in buf.getvalue()
+    assert ui.main(["--pair", "far-1", "--unencrypted-key"], out=buf, pair_run=_PairBox()) == 0
+    assert "minted an unencrypted private key" in buf.getvalue()
 
 
 def _remint_box(home, monkeypatch):
-    box = _PairBox(items={"unimatrix-me": "old-secret"})
+    box = _PairBox()
     key = home / ".secrets" / "ssh" / "unimatrix-far-1"
     key.parent.mkdir(parents=True)
     key.write_text("OLD", encoding="utf-8")
@@ -453,72 +389,42 @@ def _remint_box(home, monkeypatch):
     return box, key
 
 
-@needs_cryptography
-def test_pair_remint_replaces_the_pair_under_the_same_shared_item(monkeypatch, tmp_path):
+def test_pair_remint_replaces_the_pair_with_an_unencrypted_key_and_no_op_call(monkeypatch, tmp_path):
     box, key = _remint_box(_pair_home(monkeypatch, tmp_path), monkeypatch)
-    refs = []
-    priv, body = ui.pair_key("far-1", run=box, remint=True, on_mint=refs.append)
-    assert priv == key and body != "OLDBODY" and _passphrase().is_encrypted(key)
-    assert box.items == {"unimatrix-me": "old-secret"}
-    assert refs == ["op://Vault/unimatrix-me/password"]
-    assert not list(key.parent.glob("*.new*"))
-    assert not [c for c in box.calls if c[0] == "op" and c[1] == "item"]
+    minted = []
+    priv, body = ui.pair_key("far-1", run=box, remint=True, on_mint=lambda: minted.append(1))
+    assert priv == key and body == "AAAAPAIRBODY" and not _passphrase().is_encrypted(key)
+    assert minted == [1] and not list(key.parent.glob("*.new*"))
+    assert not [c for c in box.calls if c[0] == "op"]
 
 
-@needs_cryptography
-def test_pair_remint_mints_the_new_key_under_the_existing_passphrase(monkeypatch, tmp_path):
-    box, key = _remint_box(_pair_home(monkeypatch, tmp_path), monkeypatch)
-    mod = _passphrase()
-    seen = []
-    real_mint = mod.mint_key
-    monkeypatch.setattr(mod, "mint_key", lambda p, c, pw: (seen.append((Path(p).name, pw, key.read_text(encoding="utf-8"))),
-                                                          real_mint(p, c, pw))[1])
-    ui.pair_key("far-1", run=box, remint=True)
-    assert seen == [("unimatrix-far-1.new", "old-secret", "OLD")]
-
-
-@needs_cryptography
-def test_two_link_keys_on_one_box_share_one_item_ref_and_create_no_per_alias_item(monkeypatch, tmp_path):
-    _pair_home(monkeypatch, tmp_path)
+def test_two_link_keys_on_one_box_mint_two_unencrypted_keys_with_no_op_call(monkeypatch, tmp_path):
+    home = _pair_home(monkeypatch, tmp_path)
     box = _PairBox()
-    refs = []
-    ui.pair_key("far-1", run=box, on_mint=refs.append)
-    ui.pair_key("far-2", run=box, on_mint=refs.append)
-    assert refs == ["op://Vault/unimatrix-me/password"] * 2
-    assert list(box.items) == ["unimatrix-me"]
-    assert len([c for c in box.calls if c[:3] == ["op", "item", "create"]]) == 1
+    ui.pair_key("far-1", run=box)
+    ui.pair_key("far-2", run=box)
+    for alias in ("far-1", "far-2"):
+        assert not _passphrase().is_encrypted(home / ".secrets" / "ssh" / f"unimatrix-{alias}")
+    assert len([c for c in box.calls if c[0] == "ssh-keygen"]) == 2
+    assert not [c for c in box.calls if c[0] == "op"]
 
 
-def test_pair_remint_failing_before_the_new_key_is_written_keeps_the_superseded_key_and_item(monkeypatch, tmp_path):
+def test_pair_remint_failing_before_the_new_key_is_written_keeps_the_superseded_key(monkeypatch, tmp_path):
     box, key = _remint_box(_pair_home(monkeypatch, tmp_path), monkeypatch)
-    mod = _passphrase()
+    real = box.__call__
 
-    def boom(p, c, pw):
-        Path(p).write_text("PARTIAL", encoding="utf-8")
-        raise RuntimeError("mint failed")
+    def keygen_fails(argv, **kw):
+        if argv[0] == "ssh-keygen" and argv[1] != "-lf":
+            Path(argv[argv.index("-f") + 1]).write_text("PARTIAL", encoding="utf-8")
+            return type("R", (), {"returncode": 1, "stdout": "", "stderr": "keygen exploded"})()
+        return real(argv, **kw)
 
-    monkeypatch.setattr(mod, "mint_key", boom)
-    with pytest.raises(RuntimeError, match="mint failed"):
-        ui.pair_key("far-1", run=box, remint=True)
-    assert key.read_text(encoding="utf-8") == "OLD" and Path(str(key) + ".pub").is_file()
-    assert box.items == {"unimatrix-me": "old-secret"} and not list(key.parent.glob("*.new*"))
-
-
-def test_pair_remint_with_locked_1password_keeps_the_superseded_key_and_item(monkeypatch, tmp_path):
-    box, key = _remint_box(_pair_home(monkeypatch, tmp_path), monkeypatch)
-    mod = _passphrase()
-
-    def locked(alias, run=None):
-        raise mod.OnePasswordLocked("1password_locked: test")
-
-    monkeypatch.setattr(mod, "ensure_item", locked)
-    with pytest.raises(mod.OnePasswordLocked):
-        ui.pair_key("far-1", run=box, remint=True)
-    assert key.read_text(encoding="utf-8") == "OLD" and Path(str(key) + ".pub").is_file()
-    assert box.items == {"unimatrix-me": "old-secret"}
+    with pytest.raises(RuntimeError, match="ssh-keygen failed: keygen exploded"):
+        ui.pair_key("far-1", run=keygen_fails, remint=True)
+    assert key.read_text(encoding="utf-8") == "OLD" and Path(str(key) + ".pub").read_text(encoding="utf-8") == "ssh-ed25519 OLDBODY c\n"
+    assert not list(key.parent.glob("*.new*"))
 
 
-@needs_cryptography
 def test_pair_remint_replaces_the_public_half_before_the_private_half(monkeypatch, tmp_path):
     box, key = _remint_box(_pair_home(monkeypatch, tmp_path), monkeypatch)
     order = []
@@ -528,33 +434,19 @@ def test_pair_remint_replaces_the_public_half_before_the_private_half(monkeypatc
     assert order == ["unimatrix-far-1.pub", "unimatrix-far-1"]
 
 
-def test_pair_default_without_cryptography_refuses_typed_and_leaves_no_key(monkeypatch, tmp_path):
-    home = _pair_home(monkeypatch, tmp_path)
-    mod = _passphrase()
-
-    def missing(p, c, pw):
-        raise ImportError("No module named 'cryptography'")
-
-    monkeypatch.setattr(mod, "mint_key", missing)
-    buf = io.StringIO()
-    assert ui.main(["--pair", "far-1"], out=buf, pair_run=_PairBox()) != 0
-    assert "cryptography" in buf.getvalue()
-    assert not (home / ".secrets" / "ssh" / "unimatrix-far-1").exists()
-
-
-@needs_cryptography
-def test_file_key_default_is_encrypted_and_remint_with_no_op_refuses(monkeypatch, tmp_path):
+def test_file_key_default_is_unencrypted_with_no_op_call_and_remint_needs_no_op(monkeypatch, tmp_path):
     home = _pair_home(monkeypatch, tmp_path)
     buf = io.StringIO()
     box = _PairBox()
     assert ui.main(["--file-key"], out=buf, pair_run=box) == 0
-    assert "passphrase: op://Vault/unimatrix-me/password" in buf.getvalue()
-    assert _passphrase().is_encrypted(home / ".secrets" / "ssh" / "unimatrix-file")
+    assert "minted an unencrypted private key" in buf.getvalue() and "op://" not in buf.getvalue()
+    assert "fingerprint: SHA256:" in buf.getvalue()
+    assert not _passphrase().is_encrypted(home / ".secrets" / "ssh" / "unimatrix-file")
     keygens = [c for c in box.calls if c[0] == "ssh-keygen"]
-    assert len(keygens) == 1 and keygens[0][1] == "-lf"
+    assert [c[1] for c in keygens] == ["-t", "-lf"]
     buf = io.StringIO()
-    assert ui.main(["--file-key", "--remint"], out=buf, pair_run=_PairBox(op_missing=True)) == 6
-    assert "REFUSE: passphrase_source_missing" in buf.getvalue()
+    assert ui.main(["--file-key", "--remint"], out=buf, pair_run=_PairBox()) == 0
+    assert "minted an unencrypted private key" in buf.getvalue()
     assert (home / ".secrets" / "ssh" / "unimatrix-file").is_file()
 
 
@@ -691,7 +583,6 @@ def test_recorded_pair_keys_empty_when_no_registry_and_refuses_without_reader(mo
         ui.recorded_pair_keys(run=_PairBox())
 
 
-@needs_cryptography
 def test_pair_sanitizes_alias_and_refuses_empty(monkeypatch, tmp_path):
     home = _pair_home(monkeypatch, tmp_path)
     priv, _ = ui.pair_key("a b/c", run=_PairBox())
@@ -718,7 +609,6 @@ def test_pair_main_prints_line_and_block_and_exits_zero(monkeypatch, tmp_path):
                and 'unimatrix-relay.py"' in l for l in text.splitlines())
 
 
-@needs_cryptography
 def test_pair_with_signer_pin_emits_request_flow_and_no_hand_edit(monkeypatch, tmp_path):
     home = _pair_home(monkeypatch, tmp_path)
     pin = home / "unimatrix" / "membership" / "signer.pub"
@@ -811,7 +701,6 @@ def test_pair_install_tries_python_when_python3_is_absent(monkeypatch, tmp_path)
     assert all("BatchMode=yes" in c for c in box.calls if c[0] == "ssh")
 
 
-@needs_cryptography
 def test_pair_dead_link_sends_nothing_and_prints_paste_instruction(monkeypatch, tmp_path):
     _pair_home(monkeypatch, tmp_path)
     for reply in ("", "relay says hello\n", "linux\t/usr/bin/python3\n"):
@@ -824,7 +713,6 @@ def test_pair_dead_link_sends_nothing_and_prints_paste_instruction(monkeypatch, 
     assert "no authorized link to x: paste the line above on the far box" in buf.getvalue()
 
 
-@needs_cryptography
 def test_pair_main_reports_added_then_present(monkeypatch, tmp_path):
     _pair_home(monkeypatch, tmp_path)
     box = _FarBox(tmp_path / "far")
@@ -835,7 +723,6 @@ def test_pair_main_reports_added_then_present(monkeypatch, tmp_path):
     assert len((tmp_path / "far" / ".ssh" / "authorized_keys").read_text(encoding="utf-8").splitlines()) == 1
 
 
-@needs_cryptography
 def test_pair_windows_admin_far_box_is_not_written(monkeypatch, tmp_path):
     _pair_home(monkeypatch, tmp_path)
     box = _PairBox()
@@ -945,7 +832,7 @@ def test_control_key_default_mints_unencrypted_and_never_touches_the_passphrase_
     fake_home = tmp_path / "userhome"
     monkeypatch.setattr(Path, "home", staticmethod(lambda: fake_home))
     buf = io.StringIO()
-    box = _PairBox(op_missing=True)
+    box = _PairBox()
     assert ui.main(["--control-key", "machine-a", "--from-cidr", "10.0.0.0/8"], out=buf, pair_run=box) == 0
     kg = [c for c in box.calls if c[0] == "ssh-keygen" and "-f" in c]
     assert kg and kg[0][kg[0].index("-N") + 1] == ""

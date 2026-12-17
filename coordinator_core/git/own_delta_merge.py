@@ -106,9 +106,9 @@ def _collide(a: _Edit, b: _Edit) -> bool:
 
 
 def too_large(pre: bytes, post: bytes, head: bytes) -> bool:
-    """True when any of the three images exceeds MAX_MERGE_LINES, the size past which no merge is attempted
+    """True when any of the three images exceeds MAX_FOLD_LINES, the size past which no merge is attempted
     (`apply_own_delta` returns None and `conflict_hunks` returns [] for it)."""
-    return any(len(x.splitlines()) > MAX_MERGE_LINES for x in (pre, post, head))
+    return any(len(x.splitlines()) > MAX_FOLD_LINES for x in (pre, post, head))
 
 
 def apply_own_delta(pre: bytes, post: bytes, head: bytes) -> Optional[bytes]:
@@ -119,7 +119,7 @@ def apply_own_delta(pre: bytes, post: bytes, head: bytes) -> Optional[bytes]:
     non-overlapping lines both apply (git would flag a conflict); an insertion strictly
     inside a head-side replaced or deleted span collides.
 
-    Cost: None before any diff when pre, post or head exceeds MAX_MERGE_LINES (a larger file's path
+    Cost: None before any diff when pre, post or head exceeds MAX_FOLD_LINES (a larger file's path
     is dropped by the caller, never merged). Worst measured input at the cap, alternating
     blank/``return`` lines, is 2000 lines at 250ms process time, under the 500ms bar.
     """
@@ -130,8 +130,11 @@ def apply_own_delta(pre: bytes, post: bytes, head: bytes) -> Optional[bytes]:
     if too_large(pre, post, head):
         return None
     base = pre.splitlines(keepends=True)
-    ours = _edits(base, post.splitlines(keepends=True))
-    theirs = _edits(base, head.splitlines(keepends=True))
+    try:
+        ours = _edits(base, post.splitlines(keepends=True))
+        theirs = _edits(base, head.splitlines(keepends=True))
+    except _OverBudget:
+        return None
     merged: List[_Edit] = list(theirs)
     for o in ours:
         if o in theirs:
@@ -157,9 +160,13 @@ def conflict_hunks(pre: bytes, post: bytes, head: bytes) -> List[dict]:
     if too_large(pre, post, head):
         return []
     base = pre.splitlines(keepends=True)
-    theirs = _edits(base, head.splitlines(keepends=True))
+    try:
+        theirs = _edits(base, head.splitlines(keepends=True))
+        ours_edits = _edits(base, post.splitlines(keepends=True))
+    except _OverBudget:
+        return []
     out: List[dict] = []
-    for o in _edits(base, post.splitlines(keepends=True)):
+    for o in ours_edits:
         if o in theirs:
             continue
         for t in theirs:

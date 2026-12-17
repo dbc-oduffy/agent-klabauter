@@ -83,6 +83,17 @@ def load_leg(plan_path: str, row_id: str, repo_root: Path) -> Optional[LiveLeg]:
     return None
 
 
+def leg_test_scope(measure_command: str) -> list[str]:
+    """The pytest positionals of `measure_command`, parsed by the suite guard's own parser; [] when it is not a pytest invocation."""
+    from coordinator_core.bash_guards.check_test_suite_invocation import _command_pytest_positionals
+
+    try:
+        argv = shlex.split(measure_command, posix=os.name != "nt")
+    except ValueError:
+        return []
+    return _command_pytest_positionals([argv])
+
+
 def slot_post(
     leg: LiveLeg,
     session_id: str,
@@ -94,7 +105,8 @@ def slot_post(
 ) -> dict:
     """Post one REQUEST for `leg`'s peak when a G-EM is live; never sleeps.
 
-    Reply: `admitted` (no grant is owed: under threshold or no live G-EM), `posted`, `reason`, `peak_mb`.
+    Reply: `admitted` (no grant is owed: under threshold or no live G-EM), `posted`, `reason`, `peak_mb`;
+    a posted reply also carries `test_scope` (the leg's pytest targets, [] when its measure command is no pytest run).
     A refused post is `admitted` False with the post's reason.
     """
     from coordinator_core.group_em import admission_post, nomination
@@ -112,23 +124,58 @@ def slot_post(
     posted = poster("REQUEST", session_id, run=run_id, directory=directory, declared_peak_mb=peak)
     if not posted.get("posted"):
         return {"admitted": False, "posted": False, "reason": f"post_failed:{posted.get('reason') or 'unknown'}", "peak_mb": peak}
-    return {"admitted": False, "posted": True, "reason": "requested", "peak_mb": peak}
+    return {
+        "admitted": False, "posted": True, "reason": "requested", "peak_mb": peak,
+        "test_scope": leg_test_scope(leg.measure_command),
+    }
 
 
 def slot_poll(
     session_id: str,
     run_id: str,
     peak_mb: float,
+    scope: Sequence[str] = (),
     *,
     directory: Optional[Path] = None,
     check: Optional[Callable[..., tuple]] = None,
+    carry: Optional[Callable[..., dict]] = None,
 ) -> dict:
-    """One `slot_grant.check_slot_grant` read: `{granted, peak_mb}`; never sleeps."""
+    """One `slot_grant.check_slot_grant` read: `{granted, peak_mb}`; never sleeps.
+
+    On a granted read the reply adds `test_grant`: the `carry_measured_test_grant` result for `scope`
+    (the leg's pytest targets), or `{granted: False, reason: "no-test-targets"}` for an empty scope, which
+    mints nothing; an ungranted read mints nothing and adds no key.
+    """
     from coordinator_core.group_em import slot_grant
 
     reader = check if check is not None else slot_grant.check_slot_grant
     granted, _record = reader(session_id, run_id, directory, peak_mb=peak_mb)
-    return {"granted": bool(granted), "peak_mb": peak_mb}
+    reply: dict = {"granted": bool(granted), "peak_mb": peak_mb}
+    if not granted:
+        return reply
+    if not scope:
+        reply["test_grant"] = {"granted": False, "reason": "no-test-targets"}
+        return reply
+    if carry is None:
+        from coordinator_core.session.measured_test_grant import carry_measured_test_grant as carry
+    reply["test_grant"] = carry(
+        list(scope), f"measured test leg of run {run_id}: G-EM slot GO", session_id=session_id
+    )
+    return reply
+
+
+def _release_test_grant(session_id: str) -> bool:
+    """Hand back a grant this stage minted and its scope sidecar (a PM or other ceremony grant stays); False when nothing was released or the module cannot."""
+    try:
+        from coordinator_core.session.grant_scope import revoke_tier_u_grant_scope
+        from coordinator_core.session.measured_test_grant import release_measured_test_grant
+
+        released = bool(release_measured_test_grant(session_id=session_id))
+        if released:
+            revoke_tier_u_grant_scope(session_id=session_id)
+        return released
+    except Exception:  # noqa: BLE001 - a release failure never masks the leg's own result
+        return False
 
 
 class SlotNotGranted(RuntimeError):
@@ -145,7 +192,7 @@ def wait_for_slot(
     sleep: Callable[[float], None] = time.sleep,
     clock: Callable[[], float] = time.monotonic,
     post: Callable[[LiveLeg, str, str], dict] = slot_post,
-    poll: Callable[[str, str, float], dict] = slot_poll,
+    poll: Callable[[str, str, float, Sequence[str]], dict] = slot_poll,
 ) -> Optional[dict]:
     """Post and poll for the slot with this stage's own timer; None once admitted, else the `live-leg-slot-wait` halt.
 
@@ -160,9 +207,10 @@ def wait_for_slot(
         if not posted.get("posted"):
             raise SlotNotGranted(str(posted.get("reason") or "post refused"))
         peak = posted["peak_mb"]
+        scope = posted.get("test_scope") or ()
         deadline = clock() + max(0.0, float(timeout_s))
         while True:
-            if poll(session_id, run_id, peak).get("granted"):
+            if poll(session_id, run_id, peak, scope).get("granted"):
                 return None
             if clock() >= deadline:
                 raise SlotNotGranted(f"no G-EM slot grant within {timeout_s:g}s")
@@ -191,6 +239,8 @@ def _tail(text: str) -> str:
 def _argv(command: str) -> list[str]:
     """`command` as an argv (no shell); a bare `python` is this interpreter, which carries `coordinator_core`."""
     parts = shlex.split(command, posix=os.name != "nt")
+    if os.name == "nt":
+        parts = [p[1:-1] if len(p) >= 2 and p[0] == p[-1] and p[0] in "\"'" else p for p in parts]
     if parts and parts[0] in ("python", "python3"):
         parts[0] = sys.executable
     return parts
@@ -300,16 +350,23 @@ def run_stage(
     *,
     wait: Callable[..., Optional[dict]] = wait_for_slot,
     run: Callable[..., dict] = run_leg,
+    release: Callable[[str], Any] = _release_test_grant,
     **wait_kw: Any,
 ) -> dict:
-    """The stage for one row: classify, take the G-EM slot, run the leg. Reply carries `status` (met|not_met|slot_wait|error)."""
+    """The stage for one row: classify, take the G-EM slot, run the leg. Reply carries `status` (met|not_met|slot_wait|error).
+
+    The measured test grant the slot GO minted is released when the stage ends, whatever its outcome.
+    """
     leg = load_leg(plan_path, row_id, tree)
     if leg is None:
         return {"status": STATUS_ERROR, "detail": f"row {row_id!r} is not a live-measure leg in {plan_path}", "row": row_id}
-    halt = wait(leg, session_id, run_id, **wait_kw)
-    if halt is not None:
-        return {**halt, "row": row_id}
-    return run(leg, plan_path, run_id, tree)
+    try:
+        halt = wait(leg, session_id, run_id, **wait_kw)
+        if halt is not None:
+            return {**halt, "row": row_id}
+        return run(leg, plan_path, run_id, tree)
+    finally:
+        release(session_id)
 
 
 @register_op(OP_NAME)
@@ -317,7 +374,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """`dispatch.live_measure`: one non-blocking slot step for a live-measure row.
 
     Params: ``verb`` (`slot-post` | `slot-poll`), ``session_id``, ``run_id``; `slot-post` also ``plan_path``
-    and ``row_id``, `slot-poll` also ``peak_mb`` (the `slot-post` reply's). Replies: see `slot_post`, `slot_poll`.
+    and ``row_id``, `slot-poll` also ``peak_mb`` and optional ``scope`` (the `slot-post` reply's `peak_mb` and `test_scope`). Replies: see `slot_post`, `slot_poll`.
     """
     verb = str(params.get("verb") or "")
     session_id, run_id = str(params.get("session_id") or ""), str(params.get("run_id") or "")
@@ -331,7 +388,10 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         peak = params.get("peak_mb")
         if isinstance(peak, bool) or not isinstance(peak, (int, float)):
             return {"error": "peak_mb is required", "exit_code": 1}
-        return slot_poll(session_id, run_id, float(peak))
+        scope = params.get("scope") or []
+        if not isinstance(scope, list) or not all(isinstance(p, str) for p in scope):
+            return {"error": "scope must be a list of strings", "exit_code": 1}
+        return slot_poll(session_id, run_id, float(peak), scope)
     return {"error": f"unknown verb {verb!r}: {VERB_SLOT_POST} | {VERB_SLOT_POLL}", "exit_code": 1}
 
 

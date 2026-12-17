@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import json
+import sys
 import tempfile
 import time
 from pathlib import Path
@@ -128,6 +129,61 @@ def _payload(command, *, agent_id=None, agent_type=None, background=False, env=N
 def _log_lines(tmp_path) -> List[dict]:
     path = tmp_path / "would-deny.jsonl"
     return [json.loads(l) for l in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+def test_would_deny_log_keeps_one_rotated_generation(tmp_path, monkeypatch):
+    path = tmp_path / "would-deny.jsonl"
+    monkeypatch.setattr(guard, "_deny_log_path", lambda: path)
+    monkeypatch.setattr(guard, "MAX_DENY_LOG_BYTES", 20)
+    for n in range(3):
+        guard._append_log({"attempt": n})
+    assert _log_lines(tmp_path) == [{"attempt": 2}]
+    assert json.loads(path.with_suffix(".jsonl.1").read_text()) == {"attempt": 1}
+
+
+_LOCK_HOLDER = """
+import sys
+from pathlib import Path
+from coordinator_core.locked_write import held_lock
+with held_lock(Path(sys.argv[1]), timeout=5, holder_label="test-holder"):
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+
+
+def _hold_log_lock_in_second_process(path):
+    import subprocess
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _LOCK_HOLDER, str(path)],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert proc.stdout.readline().strip() == "held"
+    return proc
+
+
+def test_a_contended_would_deny_log_lock_never_changes_the_verdict(host, tmp_path, capsys):
+    host.avail = 1400
+    host.rows = host.rows + [ProcRow(pid=777, ppid=1, ctime=7, name="claude.exe")]
+    leases.write_lease(
+        leases.LeaseRecord(
+            holder_pid=777, holder_ctime=7, session_pid=777, session_ctime=7,
+            heavy_class="build", admitted_at=time.time(),
+        )
+    )
+    log = tmp_path / "would-deny.jsonl"
+    holder = _hold_log_lock_in_second_process(log)
+    try:
+        assert _enveloped(guard.check)(_payload("pnpm build")) is None
+    finally:
+        holder.stdin.write("\n")
+        holder.stdin.close()
+        holder.wait(timeout=30)
+    assert not log.exists()
+    assert "failed to write would-deny log" in capsys.readouterr().err
+    assert _enveloped(guard.check)(_payload("pnpm build")) is None
+    assert [l for l in _log_lines(tmp_path) if l.get("kind") == "ram-floor-advisory"]
 
 
 def _reason(result) -> str:
@@ -718,6 +774,31 @@ class TestSessionCapLeg:
         out = _enveloped(guard.check)(_payload("pnpm build"))
         assert out is not None and "no session anchor" in _reason(out)
 
+    def test_reparented_background_caller_resolves_its_anchor_on_linux(self, host, monkeypatch):
+        from coordinator_core.bash_guards import _session_census as census
+
+        monkeypatch.setattr(census, "_reparent_fallback_enabled", lambda: True)
+        host.rows = [
+            ProcRow(pid=1, ppid=0, ctime=1, name="systemd"),
+            ProcRow(pid=100, ppid=1, ctime=10, name="claude"),
+            ProcRow(pid=CALLER.pid, ppid=1, ctime=CALLER.ctime, name="python3"),
+        ]
+        anchor = census.resolve_anchor({"pid": CALLER.pid}, host.prims, snapshot=host.rows)
+        assert anchor is not None and anchor.pid == 100
+
+    def test_heavy_launch_with_no_session_host_still_denies_on_linux(self, host, monkeypatch):
+        from coordinator_core.bash_guards import _session_census as census
+
+        monkeypatch.setattr(census, "_reparent_fallback_enabled", lambda: True)
+        host.rows = [ProcRow(pid=1, ppid=0, ctime=1, name="systemd"),
+                     ProcRow(pid=CALLER.pid, ppid=1, ctime=CALLER.ctime, name="python3")]
+        out = _enveloped(guard.check)(_payload("pnpm build", background=True))
+        assert out is not None and "no session anchor" in _reason(out)
+
+    def test_unresolvable_anchor_admits_a_light_background_launch(self, host):
+        host.rows = [CALLER]
+        assert _enveloped(guard.check)(_payload("sleep 600", background=True)) is None
+
     def test_unconfigured_cap_denies(self, host):
         del host.config[KEY_SESSION_HEAVY_CAP]
         out = _enveloped(guard.check)(_payload("pnpm build"))
@@ -914,7 +995,8 @@ class TestNoThresholdLiterals:
             for n in ast.walk(tree)
             if isinstance(n, ast.Assign)
             and any(
-                isinstance(t, ast.Name) and t.id == "_LOG_CMD_CHARS"
+                isinstance(t, ast.Name)
+                and t.id in {"_LOG_CMD_CHARS", "MAX_DENY_LOG_BYTES", "_DENY_LOG_LOCK_TIMEOUT"}
                 for t in n.targets
             )
         }

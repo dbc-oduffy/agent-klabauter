@@ -92,6 +92,16 @@ def test_discover_marketplace_dirs_missing_plugins_dir_is_empty(tmp_path):
     assert pl.discover_marketplace_dirs(str(tmp_path / "nope"), {}) == {}
 
 
+def test_discover_marketplace_dirs_uses_manifest_name_over_directory_basename(tmp_path):
+    plugins = tmp_path / "plugins"
+    mp_dir = plugins / "coordinator-claude" / ".claude-plugin"
+    mp_dir.mkdir(parents=True)
+    (mp_dir / "marketplace.json").write_text(json.dumps({"name": "agent-coordinator"}))
+    assert pl.discover_marketplace_dirs(str(plugins), {}) == {
+        "agent-coordinator": str(plugins / "coordinator-claude")
+    }
+
+
 # ---------------------------------------------------------------------------
 # unit2 -- settings.local.json build/write
 # ---------------------------------------------------------------------------
@@ -344,6 +354,61 @@ def test_prune_never_removes_coordinator_claude_entry():
     changed = pl._prune_stale_directory_entries(existing_km, {})
     assert changed is False
     assert "coordinator-claude" in existing_km
+
+
+def test_patch_known_marketplaces_rekeys_legacy_coordinator_claude_to_manifest_name(tmp_path):
+    clone = tmp_path / "clone"
+    (clone / ".claude-plugin").mkdir(parents=True)
+    (clone / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "agent-coordinator"})
+    )
+    (tmp_path / "plugins").mkdir()
+    known_mp = tmp_path / "plugins" / "known_marketplaces.json"
+    known_mp.write_text(
+        json.dumps(
+            {
+                "coordinator-claude": {
+                    "source": {"source": "directory", "path": str(clone)},
+                    "installLocation": str(clone),
+                    "lastUpdated": "2026-06-22T00:00:00.000Z",
+                }
+            }
+        )
+    )
+
+    changed, _warnings = pl.patch_known_marketplaces(
+        str(known_mp), {}, str(tmp_path / "plugins"), str(tmp_path)
+    )
+    assert changed is True
+    after = json.loads(known_mp.read_text())
+    assert "coordinator-claude" not in after
+    assert after["agent-coordinator"]["source"]["path"] == str(clone)
+
+
+def test_rekey_mismatched_known_marketplaces_repairs_existing_file_in_place(tmp_path):
+    clone = tmp_path / "clone"
+    (clone / ".claude-plugin").mkdir(parents=True)
+    (clone / ".claude-plugin" / "marketplace.json").write_text(
+        json.dumps({"name": "agent-coordinator"})
+    )
+    known_mp = tmp_path / "known_marketplaces.json"
+    known_mp.write_text(
+        json.dumps(
+            {
+                "coordinator-claude": {
+                    "source": {"source": "directory", "path": str(clone)},
+                    "installLocation": str(clone),
+                    "lastUpdated": "2026-06-22T00:00:00.000Z",
+                }
+            }
+        )
+    )
+
+    assert pl.rekey_mismatched_known_marketplaces(str(known_mp)) is True
+    after = json.loads(known_mp.read_text())
+    assert "coordinator-claude" not in after
+    assert after["agent-coordinator"]["source"]["path"] == str(clone)
+    assert pl.rekey_mismatched_known_marketplaces(str(known_mp)) is False
 
 
 # ---------------------------------------------------------------------------

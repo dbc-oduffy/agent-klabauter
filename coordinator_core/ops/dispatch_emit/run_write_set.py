@@ -76,7 +76,7 @@ def _plan_row_writes(root: Path, base: Path, manifest: dict, sizing_rel: Optiona
     """`(credited, em)` declared `writes` from one read of the run plan's spine: rows the run credited,
     and (when `with_em`) rows `em_only_act.row_is_em_performed` holds EM-owned. A non-dispatchable row
     contributes neither."""
-    credits = run_credit.read([base])
+    credits = {**run_credit.read_chain(root, base.name), **run_credit.read([base])}
     if sizing_rel:
         credits = {**run_credit.credits_for_sizing(root, sizing_rel), **credits}
     plan_rel = _plan_rel(root, manifest, sizing_rel)
@@ -164,10 +164,11 @@ def run_write_set_split(root: Path, run_id: str, own_session: str) -> tuple:
     return tuple(p for p in ordered if p not in held), held
 
 
-def run_write_set_full(root: Path, run_id: str, own_session: str) -> tuple:
+def run_write_set_full(root: Path, run_id: str, own_session: str, *, peer_held: bool = True) -> tuple:
     """`(ordered, held)`: the run's whole write set in first-seen order, peer-held paths included,
     plus `{path: [peer session ids]}` for those a live peer holds. A read-only consumer (review prep)
-    keeps every path and names the held ones. `((), {})` when the record is unreadable."""
+    keeps every path and names the held ones. `((), {})` when the record is unreadable. `peer_held=False`
+    skips the claim lookup: `held` is `{}` and only `ordered` is answered."""
     from coordinator_core.ops.dispatch_emit import run_add_writes, run_withhold
     from coordinator_core.ops.dispatch_emit.halted_run import halted_withheld
 
@@ -194,6 +195,8 @@ def run_write_set_full(root: Path, run_id: str, own_session: str) -> tuple:
         if n and n != "." and not n.startswith(_SCRATCH_PREFIX) and not has_git_part(n):
             seen.setdefault(n, None)
     ordered = list(seen)
+    if not peer_held:
+        return tuple(ordered), {}
     return tuple(ordered), _split_peer_held(root, ordered, own_session, run_id)[1]
 
 

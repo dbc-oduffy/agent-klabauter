@@ -375,6 +375,7 @@ def test_asks_item_keys_pinned() -> None:
         "ask", "source", "sender", "relayed_text", "route_preference",
         "em_rationale", "em_context", "context", "label", "after",
         "repo", "family", "writes", "stop_after", "after_run",
+        "pm_turn_ref",
     )
 
 

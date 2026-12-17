@@ -51,6 +51,7 @@ DIGEST_PREFIX = "bridge-digest-"
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _IDLE_POLL_S = 0.2
+MAX_BYTES = 1_048_576  # bridge.log.jsonl size at which it rotates to bridge.log.jsonl.1
 
 
 def inbox_path() -> Path:
@@ -83,12 +84,23 @@ def _append_line(path: Path, line: str) -> None:
             os.close(fd)
 
 
+def _append_log_line(line: str) -> None:
+    """Append `line` to bridge.log.jsonl; a log already at MAX_BYTES first moves to `bridge.log.jsonl.1`, replacing the prior one."""
+    path = log_path()
+    try:
+        if path.stat().st_size >= MAX_BYTES:
+            os.replace(path, path.with_name(path.name + ".1"))
+    except OSError:
+        pass
+    _append_line(path, line)
+
+
 def _log(event: str, msg: BridgeMessage, reason: str, cause: Optional[str] = None) -> None:
     row = {"ts": _now(), "event": event, "reason": reason, "id": msg.id,
            "from": msg.from_identity, "to": msg.to_identity}
     if cause:
         row["cause"] = cause
-    _append_line(log_path(), json.dumps(row, ensure_ascii=False, separators=(",", ":")))
+    _append_log_line(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
 
 
 def make_message(from_identity: str, to_identity: str, content: str) -> BridgeMessage:
@@ -239,7 +251,8 @@ def _hold_notice(thread_id: str, msg: BridgeMessage, text: str) -> None:
     texts.append(text)
     try:
         codex_held_spool.append(home, codex_held_spool.HeldRecord(
-            msg_id=f"{DIGEST_PREFIX}{msg.id}", sender="bridge", text="\n\n".join(texts), thread_id=thread_id, received=received))
+            msg_id=f"{DIGEST_PREFIX}{msg.id}", sender="bridge", text="\n\n".join(texts), thread_id=thread_id,
+            peer=msg.to_identity, received=received))
     except BaseException:
         for path, merged in taken:  # a failed rewrite must not lose the taken-over notices
             try:
@@ -424,7 +437,7 @@ def drain_once() -> list[Delivery]:
         try:
             msg = BridgeMessage(**json.loads(line))
         except (ValueError, TypeError):
-            _append_line(log_path(), json.dumps({"ts": _now(), "event": "malformed", "line": line[:200]}))
+            _append_log_line(json.dumps({"ts": _now(), "event": "malformed", "line": line[:200]}))
             continue
         try:
             out.append(route(msg))

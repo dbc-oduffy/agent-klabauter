@@ -69,6 +69,37 @@ def named_sources(text: str) -> list[str]:
     return found
 
 
+_DOC_PATH = r"(?:[\w.\-]+/)*[\w\-][\w.\-]*\.(?:md|rst|txt)"
+_DELIVERABLE_NAMED = re.compile(
+    rf"\b(?:writes?|updates?|produces?|creates?|adds?|generates?|emits?|saves?|authors?)\b"
+    rf"[^\n.;:!?]{{0,40}}?[`'\"(]?(?<![\w/.\-])(?P<first>{_DOC_PATH})\b"
+    rf"(?P<rest>(?:[`'\")]?\s*(?:,|\+|&|\band\b)\s*(?:the\s+)?[`'\"(]?{_DOC_PATH}\b)*)",
+    re.IGNORECASE,
+)
+_DOC_PATH_RE = re.compile(rf"(?<![\w/.\-]){_DOC_PATH}\b", re.IGNORECASE)
+_NEGATED_VERB = re.compile(r"(?:\b(?:not|never|no|without|avoid|skip|except)|n't)\W+(?:\w+\W+){0,2}$", re.IGNORECASE)
+
+
+def named_deliverables(text: str) -> list[str]:
+    """Every doc file the ask text tells the delivery to write, update or produce ("write DELIVERY.md", "update docs/CHANGELOG.md and README.md"), in order, deduplicated, as repo-relative POSIX paths; [] when it names none. An absolute, parent-escaping or URL path is never one, nor is one whose verb is negated in its clause ("do not write DELIVERY.md")."""
+    found: list[str] = []
+    text = text or ""
+    for match in _DELIVERABLE_NAMED.finditer(text):
+        clause = re.split(r"[\n.;:!?]", text[: match.start()])[-1]
+        if _NEGATED_VERB.search(clause):
+            continue
+        span = match.group("first") + match.group("rest")
+        for token in [match.group("first"), *_DOC_PATH_RE.findall(match.group("rest"))]:
+            path = token.replace("\\", "/")
+            while path.startswith("./"):
+                path = path[2:]
+            if not path or path.startswith("/") or ".." in path.split("/") or "://" in span:
+                continue
+            if path not in found:
+                found.append(path)
+    return found
+
+
 def _err(msg: str) -> dict:
     return {"exit_code": 1, "applied": False, "error": msg}
 
@@ -172,6 +203,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     sources = named_sources(record["intent"])
     if sources:
         record["research"] = {"value_class": _NAMED_SOURCES_VALUE_CLASS, "sources": sources}
+    deliverables = named_deliverables(record["intent"])
+    if deliverables:
+        record["writes"] = deliverables
     if em_brief and em_brief.strip():
         record["em_analysis"][EM_BRIEF_KEY] = em_brief.strip()
     errors = validate_frontmatter(record, _SIZING_SCHEMA_PATH)

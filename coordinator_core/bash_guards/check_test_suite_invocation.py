@@ -913,6 +913,45 @@ def _unbound_segment_argvs(
     return segments, joiners, bash_leg
 
 
+#: A PowerShell variable scope prefix; a scoped name is the same variable as the bare one.
+_PS_SCOPE = r"(?:env|script|global|local):"
+_PS_ASSIGN_NAME_RE = re.compile(
+    r"^\$(?:%s)?([A-Za-z_][A-Za-z0-9_]*)$" % _PS_SCOPE, re.IGNORECASE)
+_PS_SCOPED_REF_RE = re.compile(
+    r"\$(?:\{%s([A-Za-z_][A-Za-z0-9_]*)\}|%s([A-Za-z_][A-Za-z0-9_]*))" % (_PS_SCOPE, _PS_SCOPE),
+    re.IGNORECASE)
+
+
+def _ps_unscope_refs(token: str) -> str:
+    """``$env:NAME`` / ``${script:NAME}`` -> ``$NAME`` / ``${NAME}`` so the binder sees one name."""
+    def _sub(m: "re.Match[str]") -> str:
+        return "${%s}" % m.group(1) if m.group(1) else "$%s" % m.group(2)
+
+    return _PS_SCOPED_REF_RE.sub(_sub, token) if "$" in token else token
+
+
+def _ps_assignments_as_bash(segments: List[List[str]]) -> Tuple[List[List[str]], bool]:
+    """Rewrite PowerShell ``$NAME = "value"`` segments as ``NAME=value`` so the literal binder
+    resolves them like a bash assignment; scoped names (``$env:``, ``$script:``, ``$global:``,
+    ``$local:``, any case) bind and resolve as the bare name. Only a plain ``=`` with one value
+    token converts; an array (``,``), a subexpression or ``+=`` keeps its original tokens and
+    leaves the name unbound. Second element: whether any segment converted."""
+    out: List[List[str]] = []
+    converted = False
+    for seg in segments:
+        m = _PS_ASSIGN_NAME_RE.match(seg[0]) if len(seg) == 3 and seg[1] == "=" else None
+        if m is not None:
+            value = seg[2]
+            if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+                value = value[1:-1]
+            if "," not in value and "\n" not in value:
+                out.append(["%s=%s" % (m.group(1), value)])
+                converted = True
+                continue
+        out.append([_ps_unscope_refs(tok) for tok in seg])
+    return out, converted
+
+
 def _raw_unbound_segment_argvs(
     cmd: str, dialect: Optional[_Dialect]
 ) -> Tuple[List[List[str]], List[str], bool]:
@@ -921,7 +960,8 @@ def _raw_unbound_segment_argvs(
         segments = _resolve_segments_for_dialect(cmd, dialect, guard_name="check_test_suite_invocation")
         if segments is not None:
             kept = [_strip_redirections(seg) for seg, _pipe_before in segments if seg]
-            return kept, [""] * len(kept), False
+            kept, converted = _ps_assignments_as_bash(kept)
+            return kept, [""] * len(kept), converted
     tokens = _tokenize_full_command(cmd)
     if tokens is not None:
         out_t: List[List[str]] = []
@@ -1486,6 +1526,50 @@ def _selection_flag_note(segments_argv: Sequence[Sequence[str]]) -> str:
     return ""
 
 
+#: True while ``_check_core`` judges a command whose only unresolved pytest path sources are
+#: plain variable references nothing in the command assigns (see ``_opaque_vars_admissible``).
+_OPAQUE_VARS_ADMITTED: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "suite_guard_opaque_vars_admitted", default=False)
+
+_OPAQUE_SHAPE_RE = re.compile(r"\$\(|`|\bxargs\b|(?:^|[;&|(){}\s])(?:for|while|until)\s")
+_VAR_REF_RE = re.compile(r"\$\{?(?:%s)?([A-Za-z_][A-Za-z0-9_]*)" % _PS_SCOPE, re.IGNORECASE)
+_VAR_ASSIGN_RE = re.compile(r"(?<![\w$-])([A-Za-z_][A-Za-z0-9_]*)\+?=")
+_PS_VAR_ASSIGN_RE = re.compile(
+    r"\$(?:%s)?([A-Za-z_][A-Za-z0-9_]*)\s*\+?=(?!=)" % _PS_SCOPE, re.IGNORECASE)
+
+
+def _opaque_vars_admissible(cmd: str) -> bool:
+    """True when every unresolved ``$VAR`` in ``cmd`` is a plain reference nothing in the command
+    assigns. A loop, a substitution, ``xargs``, or a variable the command assigns yet the binder
+    could not resolve (reassigned, conditional, prefix-assigned) is ambiguous and keeps its verdict."""
+    if _OPAQUE_SHAPE_RE.search(cmd):
+        return False
+    assigned = set(_VAR_ASSIGN_RE.findall(cmd)) | set(_PS_VAR_ASSIGN_RE.findall(cmd))
+    return not any(name in assigned for name in _VAR_REF_RE.findall(cmd))
+
+
+def _has_unbounded_workers(args: Sequence[str]) -> bool:
+    """True when pytest-xdist is asked for an unbounded worker count (``-n auto``/``logical``)."""
+    for i, a in enumerate(args):
+        if a in ("-n", "--numprocesses") and i + 1 < len(args):
+            value = args[i + 1]
+        elif a.startswith("--numprocesses="):
+            value = a.split("=", 1)[1]
+        elif a.startswith("-n") and len(a) > 2 and not a.startswith("--"):
+            value = a[2:].lstrip("=")
+        else:
+            continue
+        if value in ("auto", "logical"):
+            return True
+    return False
+
+
+def _is_opaque_path(arg: str) -> bool:
+    """A positional carrying an unresolved ``$`` variable or backtick substitution; only a plain
+    variable reference counts while ``_OPAQUE_VARS_ADMITTED`` holds."""
+    return _OPAQUE_VARS_ADMITTED.get() and "$" in arg and "$(" not in arg and "`" not in arg
+
+
 def _classify_pytest(args: Sequence[str], testpaths: Sequence[str],
                      cwd: Optional[str], label: str) -> Optional[str]:
     """Is this pytest invocation suite-shaped?
@@ -1535,6 +1619,14 @@ def _classify_pytest(args: Sequence[str], testpaths: Sequence[str],
         # Positionals are importable package names, not paths: a package is a
         # directory tree, so only an explicit module::node id narrows.
         return None if any("::" in a for a in positionals) else label
+    if any(_is_opaque_path(a) for a in positionals):
+        if _has_unbounded_workers(expanded):
+            return label
+        # A path the guard cannot resolve is not proof of a broad run: judge the literal
+        # positionals only; an all-opaque run is advised in ``_check_core``, never denied here.
+        positionals = [a for a in positionals if not _is_opaque_path(a)]
+        if not positionals:
+            return None
     if positionals:
         if _STRICT_DIRS.get() and _em_dirs_over_threshold(positionals, testpaths, cwd):
             return label
@@ -1898,7 +1990,8 @@ def _scoped_alternatives_block(detected: str) -> str:
 #: embedded inside a larger literal (`tests/$SUITE/`) is a different,
 #: unaddressed shape this narrow fix does not claim to name.
 _VARIABLE_PATH_OPERAND_RE = re.compile(
-    r"^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|env:[A-Za-z_][A-Za-z0-9_]*|[A-Za-z_][A-Za-z0-9_]*)$",
+    r"^\$(?:\{[A-Za-z_][A-Za-z0-9_]*\}|(?:env|script|global|local):[A-Za-z_][A-Za-z0-9_]*"
+    r"|[A-Za-z_][A-Za-z0-9_]*)$",
     re.IGNORECASE,
 )
 
@@ -2899,7 +2992,9 @@ def _tier_t_slot_verdict(
     cmd: str,
     dialect: Optional[_Dialect],
     segments_argv: Sequence[Sequence[str]],
+    advisory: str = "",
 ) -> Any:
+    """The slot rewrite for a scoped run; ``advisory`` (the opaque-path advice) rides on its note."""
     if not any(_runner_recognized(list(argv)) for argv in segments_argv):
         return None
     from coordinator_core.guard_messages.alternative_record import ReadyCommand
@@ -2916,6 +3011,8 @@ def _tier_t_slot_verdict(
         "scoped run is cheap -- it is hundreds at once that took this box down "
         "on 2026-09-20, without any one of them being wrong."
     ) % (taken, cap, cap)
+    if advisory:
+        note += "\n\n" + advisory
 
     if len(segments_argv) == 1:
         return _allow_rewrite_record(
@@ -2932,6 +3029,8 @@ def _tier_t_slot_verdict(
         "  Slots:   %d/%d taken\n"
         "  Command: %s" % (taken, cap, cmd_safe)
     )
+    if advisory:
+        msg += "\n\n" + advisory
     return _advisory_record(
         "check-test-suite-invocation",
         msg,
@@ -3427,6 +3526,16 @@ _PYTEST_COLLECT_ONLY_FLAGS = frozenset({"--collect-only", "--co"})
 
 
 _OPAQUE_PATH_CHARS = ("$", "`")
+
+#: Advisory for a pytest path source the guard cannot resolve; the run is judged by its other
+#: shape (bare, ``-n auto``, a directory) and is not refused for the opacity alone.
+_OPAQUE_PATH_ADVISORY = (
+    "A pytest whose test paths come from %s cannot be counted by this guard, so it is allowed "
+    "unjudged on its paths. Rewrite it with the test files or node ids named literally, e.g. "
+    "`python -m pytest <tests/path/test_x.py::test_name> -q`.\n"
+    "  Command:  %s"
+)
+_OPAQUE_PATH_REWRITE = "python -m pytest <tests/path/test_x.py::test_name> -q"
 
 
 #: Short flags that always take a separate value; GNU ``-e/-i/-l`` take only an attached optional
@@ -4080,25 +4189,32 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     configured: Optional[List[ConfiguredCmd]] = None
     segments_argv: List[List[str]] = []
     dialect = _dialect_from_tool_name(payload.get("tool_name"))
-    for variants in _segment_argv_variants(cmd, dialect):
-        argv, seg_detected = _judge_variants(variants, testpaths, cwd)
-        if not argv:
-            continue
-        segments_argv.append(argv)
-        if detected is None:
-            detected = seg_detected
+    admit_token = _OPAQUE_VARS_ADMITTED.set(_opaque_vars_admissible(cmd))
+    try:
+        for variants in _segment_argv_variants(cmd, dialect):
+            argv, seg_detected = _judge_variants(variants, testpaths, cwd)
+            if not argv:
+                continue
+            segments_argv.append(argv)
+            if detected is None:
+                detected = seg_detected
+    finally:
+        _OPAQUE_VARS_ADMITTED.reset(admit_token)
 
     if detected is None:
         configured = _configured_test_cmds(repo_root)
         detected = _matches_configured_cmd(segments_argv, configured)
 
+    opaque_source: Optional[str] = None
     if detected is None:
-        opaque = _opaque_pytest_path_source(segments_argv)
-        if opaque is not None:
+        opaque_source = _opaque_pytest_path_source(segments_argv)
+        if opaque_source is not None and not (
+            _opaque_vars_admissible(cmd) and "$" in opaque_source
+        ):
             return _deny(
                 "A pytest whose test paths come from %s cannot be counted or admitted -- "
                 "this guard cannot see inside it. Name the test files or node ids "
-                "literally.\n  Command:  %s" % (opaque, _sanitize(cmd)),
+                "literally.\n  Command:  %s" % (opaque_source, _sanitize(cmd)),
                 _scoped_run_offer(), "the test path", "an uncountable test run",
             )
 
@@ -4143,11 +4259,25 @@ def _check_core(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         # `with-tier-t-slot`, which waits for one of the machine-wide K slots.
         # It never denies; the EM is unaffected (one session cannot fan out).
         if _command_wrapped_in_tier_t_slot(cmd, dialect) is False:
-            verdict = _tier_t_slot_verdict(cmd, dialect, segments_argv)
+            opaque_note = (
+                _OPAQUE_PATH_ADVISORY % (opaque_source, _sanitize(cmd))
+                if opaque_source is not None else ""
+            )
+            verdict = _tier_t_slot_verdict(cmd, dialect, segments_argv, opaque_note)
             if verdict is not None:
                 return verdict
 
     if detected is None:
+        if opaque_source is not None:
+            from coordinator_core.guard_messages.alternative_record import ReadyCommand
+
+            msg = _OPAQUE_PATH_ADVISORY % (opaque_source, _sanitize(cmd))
+            return _advisory_record(
+                "check-test-suite-invocation",
+                msg,
+                (ReadyCommand(text=_OPAQUE_PATH_REWRITE),),
+                em_text=msg,
+            )
         return None
 
     cmd_safe = _sanitize(cmd)

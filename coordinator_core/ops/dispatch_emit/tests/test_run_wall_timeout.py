@@ -139,6 +139,40 @@ def test_a_run_with_no_parseable_started_at_is_not_wall_halted(repo):
     assert _tail(repo) is True
 
 
+@pytest.mark.parametrize("status", ["closed", "superseded", "landed"])
+def test_an_over_wall_run_whose_marker_ended_it_is_not_wall_timed(repo, status):
+    peer = _run(repo, stage="staged", age=OVER)
+    (peer / "halted.json").write_text(json.dumps({"status": status}), encoding="utf-8")
+    assert wrd._past_wall_timeout(repo, RUN) is None
+
+
+def test_an_over_wall_run_with_a_merely_halted_marker_is_still_wall_timed(repo):
+    peer = _run(repo, stage="staged", age=OVER)
+    (peer / "halted.json").write_text(json.dumps({"status": "halted"}), encoding="utf-8")
+    assert wrd._past_wall_timeout(repo, RUN) is not None
+
+
+def test_an_over_wall_ask_whose_research_run_finished_after_it_started_is_not_wall_timed(repo):
+    from coordinator_core.ops.dispatch_emit.pipeline_contract import RUN_DIR_ROOT
+
+    sizing = "state/sizings/x.yaml"
+    research = "pipeline-research-20261215T010000-aaaaaa"
+    peer = _run(repo, stage="staged", age=OVER)
+    (peer / "run.json").write_text(json.dumps({"sizing_rel": sizing}), encoding="utf-8")
+    base = repo / RUN_DIR_ROOT
+    (base / research).mkdir(parents=True)
+    (base / f"{research}.workflow.mjs").write_text('"sizing": ' + json.dumps(sizing) + "\n", encoding="utf-8")
+    (base / f"{research}.workflow.mjs.emitted.json").write_text("{}", encoding="utf-8")
+    (repo / "docs" / "research" / "trail").mkdir(parents=True)
+    (repo / "docs" / "research" / "trail" / f"{research}.yaml").write_text("x: 1\n", encoding="utf-8")
+    assert wrd._past_wall_timeout(repo, RUN) is not None
+    (base / research / "finished.md").write_text("done\n", encoding="utf-8")
+    (base / research / "ledger-gate.json").write_text('{"ok": true}', encoding="utf-8")
+    assert wrd._past_wall_timeout(repo, RUN) is None
+    assert _tail(repo) is True
+    assert not (peer / "halted.json").exists()
+
+
 def _resume(peer: Path, stage: str = "staged") -> None:
     write_run_stage_at(peer, "halted")
     write_run_stage_at(peer, stage)

@@ -39,7 +39,9 @@ def orphan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]
 def _fire(root: Path, fire_id: str, state: str, pid: int = 2**30) -> None:
     registry = hub_for_common(root / ".git") / "workflow-fires"
     registry.mkdir(parents=True, exist_ok=True)
-    rec = {"fire_id": fire_id, "run_id": RUN, "state": state, "pid": pid, "reserved_at": time.time()}
+    from coordinator_core.ops.workflow_fire import fire
+
+    rec = {"fire_id": fire_id, "run_id": RUN, "state": state, "pid": pid, "pid_birth": fire._pid_birth(pid), "reserved_at": time.time()}
     (registry / f"{fire_id}.json").write_text(json.dumps(rec), encoding="utf-8")
 
 

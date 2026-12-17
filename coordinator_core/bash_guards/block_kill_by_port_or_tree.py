@@ -456,10 +456,86 @@ def _python_taint_verdict(tree: ast.AST) -> str | None:
         word = src.group(0).strip() if src else "lookup"
         return f"a kill whose pid comes from a port or name lookup ({word})"
 
+    scope_types = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.Module)
+    bindings_cache: dict[int, dict[str, list[bool]]] = {}
+
+    def scope_of(node: ast.AST) -> ast.AST:
+        cur = parents.get(id(node))
+        while cur is not None and not isinstance(cur, scope_types):
+            cur = parents.get(id(cur))
+        return cur if cur is not None else tree
+
+    def bindings(scope: ast.AST) -> dict[str, list[bool]]:
+        """Per bound key in `scope` (nested defs excluded): True for each binding that is a Popen call."""
+        got = bindings_cache.get(id(scope))
+        if got is not None:
+            return got
+        out: dict[str, list[bool]] = {}
+        if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
+            a = scope.args
+            for p in [*a.posonlyargs, *a.args, *a.kwonlyargs, a.vararg, a.kwarg]:
+                if p is not None:
+                    out.setdefault(p.arg, []).append(False)
+        todo = list(ast.iter_child_nodes(scope))
+        while todo:
+            n = todo.pop()
+            if isinstance(n, scope_types):
+                continue
+            todo.extend(ast.iter_child_nodes(n))
+            if isinstance(n, ast.Assign):
+                popen = isinstance(n.value, ast.Call) and _call_name(n.value) == "Popen"
+                for t in n.targets:
+                    for key in _target_keys(t):
+                        out.setdefault(key, []).append(popen and isinstance(t, (ast.Name, ast.Attribute)))
+            elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)):
+                val = n.value if isinstance(n, ast.AnnAssign) else None
+                popen = isinstance(val, ast.Call) and _call_name(val) == "Popen"
+                for key in _target_keys(n.target):
+                    out.setdefault(key, []).append(popen)
+            elif isinstance(n, (ast.For, ast.AsyncFor, ast.comprehension)):
+                for key in _target_keys(n.target):
+                    out.setdefault(key, []).append(False)
+            elif isinstance(n, ast.withitem) and n.optional_vars is not None:
+                popen = isinstance(n.context_expr, ast.Call) and _call_name(n.context_expr) == "Popen"
+                for key in _target_keys(n.optional_vars):
+                    out.setdefault(key, []).append(popen)
+        bindings_cache[id(scope)] = out
+        return out
+
+    def popen_bound(key: str, at: ast.AST) -> bool:
+        """True when `key` is bound only from Popen calls in the scope of `at`, or file-wide for a dotted key."""
+        local = bindings(scope_of(at)).get(key)
+        if local:
+            return all(local)
+        if "." not in key:
+            return False
+        seen: list[bool] = []
+        for s in [tree, *(n for n in nodes if isinstance(n, scope_types))]:
+            seen.extend(bindings(s).get(key, []))
+        return bool(seen) and all(seen)
+
+    def own_handle(arg: ast.AST, at: ast.AST) -> bool:
+        """The kill target is a Popen-bound handle or its .pid (through str()/int()), with no lookup in it."""
+        while isinstance(arg, ast.Call) and _call_name(arg) in ("str", "int") and len(arg.args) == 1:
+            arg = arg.args[0]
+        if _SOURCE.search(text_of(arg)):
+            return False
+        if isinstance(arg, ast.Attribute) and arg.attr == "pid":
+            arg = arg.value
+        key = _dotted(arg)
+        return key is not None and popen_bound(key, at)
+
+    def own_taskkill(site: ast.AST) -> bool:
+        """A taskkill call whose every .pid operand is a Popen-bound handle's and that holds no lookup."""
+        if _SOURCE.search(text_of(site)):
+            return False
+        pids = [s for s in ast.walk(site) if isinstance(s, ast.Attribute) and s.attr == "pid"]
+        return bool(pids) and all(own_handle(p, site) for p in pids)
+
     for n in nodes:
         if isinstance(n, ast.Call) and not owned_stop(n):
             for arg in sink_args(n):
-                if is_tainted(arg):
+                if is_tainted(arg) and not own_handle(arg, n):
                     return label(arg)
         elif isinstance(n, ast.Constant) and isinstance(n.value, str) and _PY_KILL_STRING.search(n.value):
             site: ast.AST | None = parents.get(id(n))
@@ -473,16 +549,25 @@ def _python_taint_verdict(tree: ast.AST) -> str | None:
                 continue
             if site is not None and not isinstance(site, ast.Call):
                 site = getattr(site, "value", None)
-            if site is not None and is_tainted(site):
+            if site is not None and is_tainted(site) and not own_taskkill(site):
                 return label(site)
     return None
+
+
+def _parses(text: str) -> bool:
+    try:
+        ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError):
+        return False
+    return True
 
 
 def _scan_python(text: str) -> str | None:
     for m in re.finditer(r"taskkill", text, re.I):
         rest = text[m.end():m.end() + 300].split("\n", 1)[0]
-        # Trap: `/T /PID <child>.pid` reaps the script's own Popen; only without a lookup in the file.
-        if _PY_TREE.search(rest) and not (_PY_OWN_PID.search(rest) and not _SOURCE.search(text)):
+        # Trap: `/T /PID <child>.pid` reaps the script's own Popen; the taint walk below decides it
+        # by where the pid comes from. Text that does not parse keeps the conservative file-wide rule.
+        if _PY_TREE.search(rest) and not (_PY_OWN_PID.search(rest) and _parses(text)):
             return _TREE_LABEL
         if _PY_NAME.search(rest):
             return "taskkill selecting by image name or filter"

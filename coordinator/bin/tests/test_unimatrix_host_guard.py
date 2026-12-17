@@ -873,6 +873,47 @@ def stub_shim_with_evaluation(monkeypatch, answer, evaluation):
         run=lambda host, text: answer, take_evaluation=lambda: evaluation))
 
 
+def test_codex_allow_log_retains_one_previous_generation(settings_home, monkeypatch):
+    monkeypatch.setattr(hg, "ALLOW_LOG_MAX_BYTES", 1)
+    path = settings_home / "host-hooks" / hg.ALLOW_LOG_NAME
+    for guard in ("first", "second", "third"):
+        hg._record_allow("codex", {"route": "warm", "guards_evaluated": [guard]})
+    assert json.loads(path.read_text())["guards_evaluated"] == ["third"]
+    assert json.loads(path.with_suffix(".jsonl.1").read_text())["guards_evaluated"] == ["second"]
+
+
+_ALLOW_LOCK_HOLDER = """
+import sys
+from pathlib import Path
+from coordinator_core.locked_write import held_lock
+p = Path(sys.argv[1])
+with held_lock(p, lock_dir=p.parent, timeout=5, holder_label="test-holder"):
+    print("held", flush=True)
+    sys.stdin.readline()
+"""
+
+
+def test_a_contended_allow_log_rotation_lock_still_appends_the_row(settings_home, monkeypatch):
+    monkeypatch.setattr(hg, "ALLOW_LOG_MAX_BYTES", 1)
+    path = settings_home / "host-hooks" / hg.ALLOW_LOG_NAME
+    hg._record_allow("codex", {"route": "warm", "guards_evaluated": ["first"]})
+    holder = subprocess.Popen([sys.executable, "-c", _ALLOW_LOCK_HOLDER, str(path)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    try:
+        assert holder.stdout.readline().strip() == "held"
+        hg._record_allow("codex", {"route": "warm", "guards_evaluated": ["second"]})
+    finally:
+        holder.stdin.write("\n")
+        holder.stdin.close()
+        holder.wait(timeout=30)
+    assert [json.loads(line)["guards_evaluated"] for line in path.read_text().splitlines()] == [["first"], ["second"]]
+    assert not path.with_suffix(".jsonl.1").exists()
+    hg._record_allow("codex", {"route": "warm", "guards_evaluated": ["third"]})
+    assert json.loads(path.read_text())["guards_evaluated"] == ["third"]
+    assert json.loads(path.with_suffix(".jsonl.1").read_text().splitlines()[-1])["guards_evaluated"] == ["second"]
+
+
 @pytest.mark.parametrize("answer", [{}, CODEX_ADVISORY])
 def test_codex_allow_appends_one_evaluated_allow_row(tmp_path, monkeypatch, settings_home, answer):
     stub_shim_with_evaluation(monkeypatch, answer, {"route": "warm", "guards_evaluated": []})

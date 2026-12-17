@@ -54,7 +54,7 @@ def test_six_entries_compose_fewer_batches_than_entries_and_meta_reports_it():
     assert fanout["groups"] == [["row0", "row1", "row2", "row3"], ["row4", "row5"]]
     assert len(fanout["groups"]) < fanout["units"]
     assert fanout["expectedAgents"] > len(fanout["groups"]) + _FIXED_LEGS
-    assert fanout["startupTokensPerAgent"] == fanout_cost.STARTUP_TOKENS_PER_AGENT == 54_000
+    assert fanout["startupTokensPerAgent"] == fanout_cost.STARTUP_TOKENS_PER_AGENT
     assert fanout["startupTokensTotal"] == fanout["expectedAgents"] * fanout["startupTokensPerAgent"]
     assert fanout["rowTotalTokensTotal"] == ROW_TOTAL_TOKENS * 6
 

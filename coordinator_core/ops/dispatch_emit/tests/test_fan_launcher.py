@@ -353,7 +353,7 @@ def _run_child_stage(script: str, sha, fire_args=None, repeat: bool = False, emi
         + body
         + "\n_runChild(CHILDREN[0], REPLY).then((r) => console.log(JSON.stringify([r, calls, labels])));\n"
     )
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([node, "-"], input=code, capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -379,7 +379,7 @@ def _run_chain_hop(script: str, handoff: dict, chain_path: str):
         + body
         + "\n_runChild(CHILDREN[0], FIRST).then((r) => console.log(JSON.stringify([r, prompts, calls])));\n"
     )
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([node, "-"], input=code, capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -442,7 +442,7 @@ def test_two_m_plus_children_with_a_pre_emitted_chain_script_each_end_ok_in_one_
         + "\nPromise.all([0, 1].map((i) => _runChild(CHILDREN[i], { path: " + root + " + '/scratch/warp/' + CHILDREN[i].run_id + '.workflow.mjs', run_id: CHILDREN[i].run_id, fire_args: {} })))"
         ".then((r) => console.log(JSON.stringify([r, calls, prompts])));\n"
     )
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([node, "-"], input=code, capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     results, calls, prompts = json.loads(out.stdout)
@@ -738,7 +738,7 @@ def test_a_failed_start_of_the_redirected_run_abandons_it_and_a_good_start_does_
             "const parallel = async () => [];\n" + body
             + "\n_runChild(CHILDREN[0], REPLY).then(async (r) => { await _abandonAll(); console.log(JSON.stringify([r, prompts])); });\n"
         )
-        out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+        out = subprocess.run([node, "-"], input=code, capture_output=True, text=True, timeout=30,
                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         assert out.returncode == 0, out.stderr
         return json.loads(out.stdout)
@@ -773,7 +773,7 @@ def test_a_refused_emitted_reply_starts_nothing_and_carries_the_reason(tmp_path:
         "const parallel = async (fns) => Promise.all(fns.map((f) => f()));\n" + body
         + "\n_startAll().then((r) => console.log(JSON.stringify([r, prompts])));\n"
     )
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([node, "-"], input=code, capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     results, prompts = json.loads(out.stdout)
@@ -805,7 +805,7 @@ def test_a_rerun_launcher_never_re_emits_a_refused_baked_reply_and_leaves_an_ok_
         "const parallel = async (fns) => Promise.all(fns.map((f) => f()));\n" + body
         + "\n_startAll().then((r) => console.log(JSON.stringify([r, calls, legs])));\n"
     )
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([node, "-"], input=code, capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     results, calls, legs = json.loads(out.stdout)
@@ -835,7 +835,7 @@ def test_start_all_starts_each_child_from_its_own_emitted_reply(tmp_path: Path) 
         "const parallel = async (fns) => Promise.all(fns.map((f) => f()));\n" + body
         + "\n_startAll().then((r) => console.log(JSON.stringify([r.map((x) => x.status), calls, legs])));\n"
     )
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([node, "-"], input=code, capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     statuses, calls, legs = json.loads(out.stdout)
@@ -863,7 +863,7 @@ def _settle_under_node(tmp_path: Path, workflow_js: str, pre: str = "", ids=("as
         + (f"console.log(JSON.stringify(_settleRuns({settled_js})));\n" if settled_js is not None
            else "_startAll().then((s) => console.log(JSON.stringify(_settleRuns(s))));\n")
     )
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([node, "-"], input=code, capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -915,7 +915,7 @@ def _three_ready_one_starts(tmp_path: Path, parallel_js: str) -> list:
         f"const parallel = {parallel_js};\n" + body
         + "\n_startAll().then((s) => console.log(JSON.stringify(_settleRuns(s))));\n"
     )
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([node, "-"], input=code, capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -1019,7 +1019,7 @@ def test_abandons_of_several_children_batch_into_one_leg(tmp_path: Path) -> None
         f"{json.dumps(OUTPUT_PATH_REDIRECT_KEY)}: {{ halted_run: id, to: 'scratch/warp/warp-' + id + '.workflow.mjs' }} }});\n"
         "Promise.all(CHILDREN.map((c) => _runChild(c, red(c.run_id)))).then(async () => { await _abandonAll(); console.log(JSON.stringify(legs)); });\n"
     )
-    out = subprocess.run([node, "-e", code], capture_output=True, text=True, timeout=30,
+    out = subprocess.run([node, "-"], input=code, capture_output=True, text=True, timeout=30,
                          creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     assert out.returncode == 0, out.stderr
     legs = json.loads(out.stdout)
@@ -1308,3 +1308,92 @@ def test_windows_invoke_word_keeps_dollar_and_quote_literal(monkeypatch, tmp_pat
     monkeypatch.setattr(sh, "settings_home", lambda: tmp_path / "a$b'c")
     word = fan_launcher._invoke_command("nt")
     assert word.startswith("& '") and "a$b''c" in word
+
+
+def _node_eval(script: str, expr: str):
+    import shutil
+    import subprocess
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    m = re.search(r"function _normEmitPath\(.*?\n\}\n\n.*?function _isOwnRedirect\(.*?\n\}\n\nfunction _emitRefusal\(child, e, chained\) \{.*?\n\}\n\nfunction _emitRefusalReason\(.*?\n\}\n", script, re.S)
+    assert m
+    prog = (
+        "const WARP_PREFIX='/r/scratch/warp/';const RUN_SCRIPT_SUFFIX='.workflow.mjs';"
+        + m.group(0)
+        + f"console.log(JSON.stringify({expr}));"
+    )
+    out = subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return json.loads(out.stdout)
+
+
+@pytest.mark.spawns_process
+def test_own_resume_script_path_accepted_and_resolves_to_its_run(tmp_path: Path) -> None:
+    _, script = _write(tmp_path)
+    run = "warp-2026-12-15-x-6ec4d7-20261215T060000-abcdef"
+    base = {"run_id": run, "fire_args": {}}
+    for path in (
+        f"/r/state/warp/{run}/resume-script.workflow.mjs",
+        f"state/warp/{run}/resume-script.workflow.mjs",
+        f"\\r\\\\state\\\\warp\\\\{run}\\\\resume-script.workflow.mjs",
+        f"state\\warp\\{run}\\resume-script.workflow.mjs",
+    ):
+        assert _refusal(script, run, dict(base, path=path)) is None, path
+        assert _node_eval(script, f"_pathRunId({json.dumps(path)})") == run, path
+
+
+@pytest.mark.spawns_process
+def test_resume_script_path_unsafe_or_foreign_still_refused(tmp_path: Path) -> None:
+    _, script = _write(tmp_path)
+    run = "warp-r1"
+    base = {"run_id": run, "fire_args": {}}
+    traversal = dict(base, path=f"/r/state/warp/{run}/../x/resume-script.workflow.mjs")
+    assert _refusal(script, run, traversal) == "emit reply path contains .."
+    unsafe = dict(base, path="/r/state/warp/.hidden/resume-script.workflow.mjs")
+    assert "is outside /r/scratch/warp/" in _refusal(script, run, unsafe)
+    deeper = dict(base, path=f"/r/state/warp/{run}/sub/resume-script.workflow.mjs")
+    assert "is outside /r/scratch/warp/" in _refusal(script, run, deeper)
+    other = dict(base, path="/r/state/warp/warp-other/resume-script.workflow.mjs")
+    assert "is outside /r/scratch/warp/" in _refusal(script, run, other)
+    claimed = dict(base, run_id="warp-other", path="/r/state/warp/warp-other/resume-script.workflow.mjs")
+    assert _refusal(script, run, claimed) is not None
+    elsewhere = dict(base, path=f"/r/elsewhere/warp/{run}/resume-script.workflow.mjs")
+    assert "is outside /r/scratch/warp/" in _refusal(script, run, elsewhere)
+    assert _node_eval(script, "_pathRunId('/r/elsewhere/resume-script.workflow.mjs')") == "resume-script"
+
+
+@pytest.mark.spawns_process
+def test_relative_script_path_resolves_against_the_repo_root_never_the_gitdir(tmp_path: Path) -> None:
+    _, script = _write(tmp_path)
+    assert _node_eval(script, "_normEmitPath('scratch/warp/ask-r1.workflow.mjs')") == "/r/scratch/warp/ask-r1.workflow.mjs"
+    assert _node_eval(script, "_normEmitPath('scratch\\\\warp\\\\ask-r1.workflow.mjs')") == "/r/scratch/warp/ask-r1.workflow.mjs"
+    assert ".git" not in _node_eval(script, "_normEmitPath('state/warp/ask-r1/resume-script.workflow.mjs')")
+
+
+@pytest.mark.spawns_process
+def test_start_handoff_names_a_repo_relative_script_path_absolute(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    _, script = _write(tmp_path)
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not available")
+    norm = re.search(r"function _normEmitPath\(.*?(?=\n// A size-step hand-off)", script, re.S)
+    entry = re.search(r"function _startHandoffEntry\(.*?\n\}\n", script, re.S)
+    assert norm and entry
+    prog = (
+        "const WARP_PREFIX='/r/scratch/warp/';const RUN_SCRIPT_SUFFIX='.workflow.mjs';"
+        + norm.group(0).replace("__WARP_STATE_HOME__", "'state/warp/'").replace("__RESUME_SCRIPT_FILE__", "'resume-script.workflow.mjs'")
+        + entry.group(0)
+        + "console.log(JSON.stringify(_startHandoffEntry({run_id:'warp-r1'},"
+        "{script_path:'scratch/warp/warp-6ec4d7.workflow.mjs',run_id:'warp-6ec4d7',fire_args:{a:1}})));"
+    )
+    out = subprocess.run([node, "-e", prog], capture_output=True, text=True, check=True,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    entry_out = json.loads(out.stdout)
+    assert entry_out["script_path"] == "/r/scratch/warp/warp-6ec4d7.workflow.mjs"
+    assert '"/r/scratch/warp/warp-6ec4d7.workflow.mjs"' in entry_out["reason"]
+    assert entry_out["fire_args"] == {"a": 1}

@@ -41,24 +41,40 @@ BAR_MS = 500.0
 _NOOP_CHILD = "# detached overlay stand-in: the verdict is written by the seam, never by this process\n"
 
 
-def _arm(root: Path, monkeypatch, tmp_path: Path) -> dict:
-    """Replace the resume queue dir, the detached overlay child and meter `reverify_on_mismatch`."""
-    probe: dict = {"calls": 0, "spawns": 0, "spawn_ok": None}
+def _arm(root: Path, monkeypatch, tmp_path: Path, *, overrun: bool = False) -> dict:
+    """Replace the resume queue dir, the detached overlay child and meter `reverify_on_mismatch`.
+    By default the child's green verdict lands while the step polls, so the first send lands. With
+    `overrun` the child outlives the reverify step cap (the step's sleep advances a fake clock, so the
+    cap passes without real waiting) and the first send parks; `probe["finish"]()` then writes the
+    verdict the child would have written, from the argv the spawn received."""
+    probe: dict = {"calls": 0, "spawns": 0, "spawn_ok": None, "argv": None}
     monkeypatch.setattr(land_resume, "queue_dir", lambda root=None: tmp_path / "land-resume")
     child = tmp_path / "noop_child.py"
     child.write_text(_NOOP_CHILD, encoding="utf-8")
     real_spawn = detached_spawn.spawn_detached
 
-    def spawn(repo_root, script_path, args=None, env_extra=None, site_free=False):
-        probe["spawns"] += 1
-        probe["spawn_ok"] = real_spawn(repo_root, str(child), args, env_extra, site_free)
+    def finish() -> None:
+        args = probe["argv"]
         run = args[args.index("--run-id") + 1]
         at = Path(args[args.index("--repo-root") + 1])
         record = json.loads(measured_rev_record_path(at, run).read_text(encoding="utf-8"))
         cov.write_verdict(at, run, record, cov.OverlayVerdict("green", "seam", tuple(record.get("paths") or ())))
         cov._release_inflight(at, run)
+
+    def spawn(repo_root, script_path, args=None, env_extra=None, site_free=False):
+        probe["spawns"] += 1
+        probe["spawn_ok"] = real_spawn(repo_root, str(child), args, env_extra, site_free)
+        probe["argv"] = list(args)
+        if not overrun:
+            finish()
         return probe["spawn_ok"]
 
+    probe["finish"] = finish
+    if overrun:
+        skew = {"secs": 0.0}
+        real_now = land_deadline._now
+        monkeypatch.setattr(land_deadline, "_now", lambda: real_now() + skew["secs"])
+        monkeypatch.setattr(land_deadline, "_sleep", lambda secs: skew.__setitem__("secs", skew["secs"] + secs))
     monkeypatch.setattr(detached_spawn, "spawn_detached", spawn)
     real = cov.reverify_on_mismatch
 
@@ -148,7 +164,7 @@ def run_scenario(
     """First send over a mismatch-keyed verdict, then the designed re-send through the same entry (or,
     `via_drain`, through the warm land-resume drain); `advance_base` lands an unrelated commit between the
     two (a peer landing while the overlay ran)."""
-    probe = _arm(root, monkeypatch, tmp_path)
+    probe = _arm(root, monkeypatch, tmp_path, overrun=advance_base or via_drain)
     _track_fixture(root)
     resume, token = _stage(root)
     measured = mr.measured_rev(RUN2, LANDING, repo_root=root)
@@ -163,6 +179,8 @@ def run_scenario(
     second = None
     drained: dict = {}
     if first.get("parked"):
+        assert probe["argv"] is not None, first
+        probe["finish"]()
         if advance_base:
             _write(root, "peer/unrelated.txt", "peer landed\n")
             _git(root, "add", "peer/unrelated.txt")

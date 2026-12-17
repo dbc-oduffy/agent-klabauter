@@ -136,6 +136,12 @@ def test_a_retitled_session_with_no_footer_route_leads_with_its_minted_name(tmp_
     assert line.startswith(expected) and title not in line
 
 
+def test_a_tick_writes_no_session_effort_file_and_still_renders_effort(tmp_path):
+    result = _run(_payload("sl-effort"), tmp_path)
+    assert "high" in result.stdout.decode("utf-8")
+    assert not (tmp_path / "state" / "session-effort").exists()
+
+
 def test_sidecar_lands_under_the_settings_home(tmp_path):
     _run(_payload("sl-sidecar"), tmp_path)
     record = json.loads((tmp_path / "state" / "context-window" / "sl-sidecar.json").read_text())
@@ -390,41 +396,6 @@ def test_an_overshoot_past_the_threshold_reads_above_100(tmp_path, monkeypatch):
     payload["context_window"]["used_percentage"] = 100
     figure = _gauge_figure(_run(json.dumps(payload).encode("utf-8"), tmp_path))
     assert figure > 100
-
-
-def _subagent_module(tmp_path, monkeypatch):
-    import importlib.util
-
-    spec = importlib.util.spec_from_file_location("subagent_statusline_under_test", _SCRIPT.parent / "subagent-statusline.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
-    monkeypatch.delenv("CLAUDE_CODE_AUTO_COMPACT_WINDOW", raising=False)
-    monkeypatch.setattr(module, "_SETTINGS", {})
-    return module
-
-
-def _write_sidecar(tmp_path, window_size=1000000):
-    directory = tmp_path / "state" / "context-window"
-    directory.mkdir(parents=True)
-    block = {"used_percentage": 31, "context_window_size": window_size, "current_usage": _N1_USAGE}
-    (directory / "sl-n1.json").write_text(json.dumps({"session_id": "sl-n1", "context_window": block}))
-
-
-def test_the_subagent_row_reads_against_the_sessions_observed_compaction_window(tmp_path, monkeypatch):
-    module = _subagent_module(tmp_path, monkeypatch)
-    _write_sidecar(tmp_path)
-    task = {"id": "a", "tokenCount": 124117, "contextWindowSize": 1000000}
-    figure = int(module._render_row(task, None, "sl-n1").rsplit("(", 1)[1].rstrip("%)"))
-    assert 30 <= figure <= 34
-
-
-def test_the_subagent_row_without_a_matching_session_window_keeps_the_model_window_basis(tmp_path, monkeypatch):
-    module = _subagent_module(tmp_path, monkeypatch)
-    task = {"id": "a", "tokenCount": 124117, "contextWindowSize": 1000000}
-    assert module._render_row(task, None, "sl-n1").endswith("(13%)")
-    _write_sidecar(tmp_path, window_size=200000)
-    assert module._render_row(task, None, "sl-n1").endswith("(13%)")
 
 
 def test_gauge_counts_current_usage_tokens_not_a_percentage_of_the_whole_window(tmp_path):

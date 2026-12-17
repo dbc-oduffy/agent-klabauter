@@ -122,3 +122,52 @@ def test_hygiene_miss_in_a_block_is_withheld_not_raised(monkeypatch: pytest.Monk
     assert block["stated_task"] == rev.PATH_WITHHELD
     assert block["ran"] == [rev.PATH_WITHHELD]
     check_path_hygiene(rev.render_line(block))
+
+
+_SHA = "0123456789abcdef0123456789abcdef01234567"
+
+
+def test_landed_line_names_the_full_sha_and_the_verifying_targets() -> None:
+    line = rev.landed_line(_SHA, ["tests/test_a.py", "tests/test_b.py::test_x"], "pass", 7)
+    assert line == f"landed {_SHA}; verified by tests/test_a.py, tests/test_b.py::test_x (pass, 7 run)"
+    assert _SHA in line and "\n" not in line
+
+
+def test_landed_line_with_no_targets_says_so_rather_than_omitting_the_clause() -> None:
+    assert rev.landed_line(_SHA, [], "pass", 3) == f"landed {_SHA}; verified by: no test ids recorded"
+    assert rev.landed_line(_SHA, ["", "  "], None, None) == f"landed {_SHA}; verified by: no test ids recorded"
+
+
+def test_landed_line_cuts_targets_never_the_sha_and_stays_under_its_cap() -> None:
+    targets = [f"coordinator_core/ops/dispatch_emit/tests/test_case_{n}.py" for n in range(30)]
+    line = rev.landed_line(_SHA, targets, "pass", 90)
+    assert len(line) <= rev.LANDED_LINE_CAP
+    assert line.startswith(f"landed {_SHA}; verified by coordinator_core/")
+    assert ", +" in line and line.endswith(" more (pass, 90 run)")
+    assert rev.landed_line(_SHA, ["x" * 500], "fail", 1) == f"landed {_SHA}; verified by +1 more (fail, 1 run)"
+
+
+def test_landed_line_dedupes_targets_and_reads_a_missing_sha_as_not_recorded() -> None:
+    assert rev.landed_line(None, ["t.py", "t.py"], "pass", 1) == "landed sha not recorded; verified by t.py (pass, 1 run)"
+
+
+def test_a_landed_line_in_the_ran_list_is_not_clipped_to_the_item_cap() -> None:
+    line = rev.landed_line(_SHA, ["tests/test_a.py", "tests/test_b.py"], "pass", 7)
+    assert len(line) > rev.ITEM_CAP
+    block = rev.build_validation(SIZING, ran=[line, "x" * 200])
+    assert block["ran"][0] == line
+    assert len(block["ran"][1]) <= rev.ITEM_CAP
+    assert line in rev.render_line(block)
+
+
+def test_the_landed_formats_carry_the_prefix_and_the_cap_passes_the_item_cap() -> None:
+    assert rev.LANDED_LINE_CAP > rev.ITEM_CAP
+    assert rev.LANDED_LINE.startswith(rev.LANDED_PREFIX) and rev.LANDED_NO_TEST_IDS.startswith(rev.LANDED_PREFIX)
+
+
+def test_only_a_landed_prefixed_ran_item_gets_the_landed_cap() -> None:
+    landed = "landed " + "a" * 200
+    other = "lande " + "a" * 200
+    block = rev.build_validation(SIZING, ran=[landed, other])
+    assert len(block["ran"][0]) > rev.ITEM_CAP and len(block["ran"][0]) <= rev.LANDED_LINE_CAP
+    assert len(block["ran"][1]) <= rev.ITEM_CAP

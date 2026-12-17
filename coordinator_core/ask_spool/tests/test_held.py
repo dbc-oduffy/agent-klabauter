@@ -452,3 +452,25 @@ def test_a_halted_run_does_not_release_a_run_landed_blocker(repo) -> None:
     sid = held.hold(repo, _payload(), [{"kind": "run_landed", "ref": OWNER}], session_id="s1")
     _marker(repo, status="halted", sizing_rel=SIZING, halted="some_other_halt")
     assert _state(repo, sid) == held.HELD
+
+
+def test_an_owner_does_not_outlive_the_marker_of_a_minted_run_with_no_fire_past_the_grace(tmp_path, monkeypatch) -> None:
+    import json
+    import time
+
+    from coordinator_core import warp_live
+    from coordinator_core.warm import live_runs
+
+    run_id = "warp-2026-12-15-minted-aaaaaa-20261215T000000-aaaaaa"
+    stage = tmp_path / "state" / "warp" / run_id
+    stage.mkdir(parents=True)
+    (stage / "run-stage.json").write_text(json.dumps({"stage": "minted", "session_id": "s1"}), encoding="utf-8")
+    tokens = tmp_path / ".git" / "coordinator-warp-run-tokens"
+    tokens.mkdir(parents=True)
+    old = time.time() - warp_live.MINTED_RUNNER_GRACE_SECONDS - 60
+    (tokens / f"{run_id}.json").write_text(json.dumps({"run_id": run_id, "minted_at": old}), encoding="utf-8")
+    monkeypatch.setattr(live_runs, "_owner_live", lambda sid, memo=None: True)
+    monkeypatch.setattr(warp_live, "_fire_hosts_run", lambda root, rid: False)
+    assert held.owner_outlives_marker(tmp_path, run_id) is False
+    monkeypatch.setattr(warp_live, "_fire_hosts_run", lambda root, rid: True)  # a registered fire holds again
+    assert held.owner_outlives_marker(tmp_path, run_id) is True

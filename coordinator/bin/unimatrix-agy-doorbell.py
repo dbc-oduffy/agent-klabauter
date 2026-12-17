@@ -108,9 +108,9 @@ def render(rung, conv) -> str:
         text = ""
     pre = _pretool()
     out = [text if isinstance(text, str) else ""]
-    m = pre.SENDER_RE.match(out[0])
-    if m:
-        out.append(pre.reply_hint(m.group(1)))
+    target = pre.reply_target(None, out[0])
+    if target:
+        out.append(pre.reply_hint(target))
     prefix = [pre._console_python(), str(Path(__file__).resolve()), "--conversation", conv]
     quoted = subprocess.list2cmdline(prefix) if os.name == "nt" else " ".join(shlex.quote(a) for a in prefix)
     out.append(f"Re-arm: run `{quoted}` as a background command.")

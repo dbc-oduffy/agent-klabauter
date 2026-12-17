@@ -15,6 +15,8 @@ ui = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(ui)
 
 HEADING = "## When the PM addresses you as EM"
+_registry = ui._load_host_registry()
+FOREIGN_HOSTS = [h for h in _registry.ids() if _registry.spec(h).foreign]
 
 
 @pytest.fixture
@@ -29,14 +31,19 @@ def _em_section(text):
     return text[start:end]
 
 
-@pytest.mark.parametrize("token", ["engine_ask.submit", "ask_source: pm", "fire: false", "workflow.revise", "relayed", "sizing/SKILL.md", "explicit PM direction overrides"])
+@pytest.mark.parametrize("token", ["ask_source: pm", "workflow.fire_wait", "workflow.revise", "WORKER ROLE", "live-peers/SKILL.md"])
 def test_block_carries_route_token(block, token):
     assert token in block
 
 
+@pytest.mark.parametrize("host", FOREIGN_HOSTS)
+def test_each_host_block_carries_its_own_engine_ask_submit(tmp_path, host):
+    assert "coordinator-invoke engine_ask.submit" in ui.render_peer_doctrine(tmp_path, host=host)
+
+
 def test_em_section_names_the_single_blocking_fire_wait(block):
     em = _em_section(block)
-    assert "coordinator-invoke workflow.fire_wait '{\"fire_id\": \"<fire_id>\"}'" in em
+    assert "then `workflow.fire_wait`" in em
     assert "workflow.fire_status" not in em
 
 
@@ -65,6 +72,7 @@ def _doe_template():
     return path
 
 
+@pytest.mark.xfail(reason="DoE mirror is ported once the memo peer-doctrine-launch-reference-to-live-peers lands", strict=True)
 def test_doe_mirror_of_the_template_is_byte_identical():
     doe = _doe_template()
     assert doe.read_bytes() == ui.PEER_DOCTRINE_TEMPLATE.read_bytes(), (

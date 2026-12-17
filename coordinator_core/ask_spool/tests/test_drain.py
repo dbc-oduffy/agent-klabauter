@@ -680,6 +680,79 @@ def test_a_spool_row_never_yields_to_the_run_it_already_names_or_stamped(tmp_pat
     assert not drain._is_own_run(tmp_path, "sidY", {}, run_id)
 
 
+def _resume_script_reply(script_path, **hso_extra):
+    return lambda payload: {"hookSpecificOutput": {
+        "permissionDecision": "allow", "updatedInput": {"scriptPath": script_path},
+        "permissionDecisionReason": "Engine submission: emitted resume-script.workflow.mjs this call.", **hso_extra}}
+
+
+def _recovery_payload(**args):
+    return {"session_id": "sess1", "tool_use_id": "tuR", "tool_input": {"name": "ask", "args": args}}
+
+
+def test_a_recovery_resume_script_reply_mints_the_predecessor_run(tmp_path):
+    pred = "ask-20261104T150000-aaaaaa"
+    (tmp_path / "scratch" / "warp" / pred).mkdir(parents=True)
+    script = str(tmp_path / "scratch" / "warp" / pred / "resume-script.workflow.mjs").replace("/", "\\")
+    got = drain._mint(tmp_path, {"recovery_event": {}}, _recovery_payload(), _resume_script_reply(script), set())
+    assert got == pred
+
+
+def test_a_recovery_reply_resolves_the_run_from_the_hso_run_keys(tmp_path):
+    from coordinator_core.hooks._engine_ask_gates import PREDECESSOR_RUN_KEY
+
+    pred = "ask-20261104T150000-aaaaab"
+    evaluate = _resume_script_reply("x", **{PREDECESSOR_RUN_KEY: pred})
+    assert drain._mint(tmp_path, {"recovery_event": {}}, _recovery_payload(), evaluate, set()) == pred
+
+
+def test_a_non_recovery_resume_script_reply_is_still_refused(tmp_path):
+    pred = "ask-20261104T150000-aaaaaa"
+    (tmp_path / "scratch" / "warp" / pred).mkdir(parents=True)
+    script = str(tmp_path / "scratch" / "warp" / pred / "resume-script.workflow.mjs")
+    with pytest.raises(drain._Refused, match="named no run"):
+        drain._mint(tmp_path, {}, _recovery_payload(), _resume_script_reply(script), set())
+
+
+def test_a_recovery_script_path_outside_a_run_dir_is_still_refused(tmp_path):
+    bad = [
+        str(tmp_path / "scratch" / "warp" / "ask-20261104T150000-aaaaaa" / "resume-script.workflow.mjs"),  # dir absent
+        str(tmp_path / "scratch" / "warp" / "not-a-run" / "resume-script.workflow.mjs"),
+        str(tmp_path / "scratch" / "warp" / "ask-20261104T150000-aaaaaa" / "other.workflow.mjs"),
+    ]
+    (tmp_path / "scratch" / "warp" / "not-a-run").mkdir(parents=True)
+    (tmp_path / "scratch" / "warp" / "ask-20261104T150000-aaaaaa").mkdir(parents=True)
+    for script in bad[1:]:
+        with pytest.raises(drain._Refused, match="named no run"):
+            drain._mint(tmp_path, {"recovery_event": {}}, _recovery_payload(), _resume_script_reply(script), set())
+    (tmp_path / "scratch" / "warp" / "ask-20261104T150000-aaaaaa").rmdir()
+    with pytest.raises(drain._Refused, match="named no run"):
+        drain._mint(tmp_path, {"recovery_event": {}}, _recovery_payload(), _resume_script_reply(bad[0]), set())
+
+
+def test_a_named_no_run_refusal_is_withdrawn_at_the_cap_with_the_run_and_the_engine_ask_route(tmp_path):
+    _write_sizing(tmp_path, plan=None)
+    sid = _spool_sizing(tmp_path, "tuA")
+    header, payload = record.read_entry(record.entry_path(str(tmp_path), sid))
+    drain._rewrite(record.entry_path(str(tmp_path), sid), {**header, "attempts": drain.NAMED_NO_RUN_CAP - 2}, payload)
+
+    def no_run(payload):
+        return {"hookSpecificOutput": {"permissionDecision": "allow", "updatedInput": {"scriptPath": "x"},
+                                       "permissionDecisionReason": "Submitted."}}
+
+    counts = drain.run(str(tmp_path), evaluate=no_run)
+    assert counts["failed"] == 1 and counts["withdrawn"] == 0
+    header, payload = record.read_entry(record.entry_path(str(tmp_path), sid))
+    assert header["attempts"] == drain.NAMED_NO_RUN_CAP - 1
+    drain._rewrite(record.entry_path(str(tmp_path), sid), {**header, "next_attempt_at": 0}, payload)
+    counts = drain.run(str(tmp_path), evaluate=no_run)
+    assert counts["withdrawn"] == 1 and counts["minted"] == 0
+    assert "named no run" in _withdrawn(tmp_path, sid)["withdraw_reason"]
+    final = [n for n in _notices(tmp_path) if n["status"] == "withdrawn"]
+    assert len(final) == 1 and final[0]["run_id"] == sid
+    assert "engine-ask" in final[0]["remedy"] and "{sizing: " + SIZING + "}" in final[0]["remedy"]
+
+
 def test_an_allowed_ask_naming_no_run_is_retried_and_noticed_never_withdrawn(tmp_path):
     _write_sizing(tmp_path, plan=None)
     sid = _spool_sizing(tmp_path, "tuA")
@@ -1675,3 +1748,41 @@ def test_a_non_engine_session_refire_of_a_live_owners_running_fire_is_still_refu
     assert seen.payloads[0]["session_id"] == "intruder-s"
     assert "is driven by session owner-s" in "".join(_reason(e) for e in seen.envelopes)
     assert counts["withdrawn"] == 1
+
+
+def _minted_with_fire_spec(tmp_path, backend, emit_host):
+    """A minted entry carrying a `fire` spec routed to `backend`, its root's receipt recording `emit_host`."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+
+    sid = _spool(tmp_path)
+
+    def boom(root, run_id):
+        raise RuntimeError("seed")
+
+    drain.run(str(tmp_path), evaluate=_ScriptingEngine(tmp_path), fire=boom)
+    path = record.entry_path(str(tmp_path), sid, record.MINTED_SUFFIX)
+    header, payload = record.read_entry(path)
+    for key in ("fire_failed", "fire_attempts", "next_attempt_at"):
+        header.pop(key, None)
+    drain._rewrite(path, {**header, "fire": {"backend": backend, "principal": {"session_id": "p"}}}, payload)
+    script = tmp_path / RUN_DIR_ROOT / f"{header['run_id']}.workflow.mjs"
+    script.with_name(script.name + ".emitted.json").write_text(json.dumps({"emit_host": emit_host}), encoding="utf-8")
+    return path
+
+
+def test_a_cross_host_root_is_retired_without_a_fire_and_never_re_fired(tmp_path):
+    path = _minted_with_fire_spec(tmp_path, "codex", "claude")
+    called = []
+    now = time.time()
+    drain._fire_minted(str(tmp_path), lambda r, i: called.append(i), now)
+    header, _ = record.read_entry(path)
+    assert not called and header["recovery_retired"].startswith("cross-host-root") and "claude" in header["recovery_retired"]
+    drain._fire_minted(str(tmp_path), lambda r, i: called.append(i), now + drain.MINTED_DISPATCH_DEADLINE_SECONDS / 2)
+    assert not called and "fire_attempts" not in record.read_entry(path)[0]
+
+
+def test_a_same_host_root_is_not_retired(tmp_path):
+    path = _minted_with_fire_spec(tmp_path, "codex", "codex")
+    header, payload = record.read_entry(path)
+    assert drain._retire_cross_host(tmp_path, "sid", str(path), header, payload) is False
+    assert "recovery_retired" not in record.read_entry(path)[0]

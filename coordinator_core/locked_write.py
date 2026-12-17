@@ -758,7 +758,9 @@ def _open_sidecar_bounded(
         sleep_for = 0.005
         while True:
             try:
-                fd = _os_open(str(make_dir() / filename), flags, share_delete)
+                sidecar_path = make_dir() / filename
+                box["path"] = str(sidecar_path)
+                fd = _os_open(str(sidecar_path), flags, share_delete)
                 break
             except PermissionError as exc:
                 if _FCNTL_AVAILABLE or box.get("abandoned"):
@@ -794,8 +796,10 @@ def _open_sidecar_bounded(
                 box["abandoned"] = True
                 if "denied" in box:
                     raise LockTimeout(_sidecar_denial_message(*box["denied"]))
+                named = box.get("path") or f"{filename} (directory not yet resolved)"
                 raise LockTimeout(
-                    f"Could not open coordinator lock sidecar within {wait}s (filesystem stalled)"
+                    f"Could not open coordinator lock sidecar {named} within {wait}s (filesystem stalled); "
+                    "recovery: check the volume holding it responds, then retry"
                 )
     if "err" in box:
         raise box["err"]

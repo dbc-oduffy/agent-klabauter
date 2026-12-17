@@ -349,6 +349,32 @@ def test_ask_run_halt_record_of_another_sizings_child_is_foreign(tmp_path: Path)
     assert len(since_base_overlap.find_overlaps(tmp_path, [PATH], base, run_id=_ASK, plan=PLAN)) == 1
 
 
+_PARENT_ASK = "ask-20261102T133847-486eca"
+_REFIRE_CHILD = "warp-2026-11-02-920e91-1-rea-ask-2-ghidra-ingest-20261102T140000-aaaaaa"
+_SIZING_REL = "state/sizings/2026-11-02-920e91-1-rea-ask-2-ghidra-ingest.yaml"
+
+
+def test_child_warp_refire_parent_ask_halt_record_is_own(tmp_path: Path) -> None:
+    _record_ask_run(tmp_path, _PARENT_ASK, _SIZING_REL)
+    base = _halt_record_setup(tmp_path, f"warp: record halted {_PARENT_ASK} run artifacts")
+
+    assert since_base_overlap.check(tmp_path, [PATH], base, run_id=_REFIRE_CHILD, plan=PLAN) == ([], [])
+    assert since_base_overlap.check(tmp_path, [PATH], base, run_id=_REFIRE_CHILD) == ([], [])
+
+
+def test_child_warp_parent_ask_of_another_sizing_halt_record_is_foreign(tmp_path: Path) -> None:
+    _record_ask_run(tmp_path, _PARENT_ASK, "state/sizings/2026-11-02-60ec97-2-refire-remeasures-landing-set.yaml")
+    base = _halt_record_setup(tmp_path, f"warp: record halted {_PARENT_ASK} run artifacts")
+
+    assert len(since_base_overlap.find_overlaps(tmp_path, [PATH], base, run_id=_REFIRE_CHILD, plan=PLAN)) == 1
+
+
+def test_child_warp_halted_ask_without_recorded_sizing_is_foreign(tmp_path: Path) -> None:
+    base = _halt_record_setup(tmp_path, f"warp: record halted {_PARENT_ASK} run artifacts")
+
+    assert len(since_base_overlap.find_overlaps(tmp_path, [PATH], base, run_id=_REFIRE_CHILD, plan=PLAN)) == 1
+
+
 def test_ask_run_without_recorded_sizing_has_no_child_lineage(tmp_path: Path) -> None:
     base = _halt_record_setup(tmp_path, f"warp: record halted {_CHILD} run artifacts")
 

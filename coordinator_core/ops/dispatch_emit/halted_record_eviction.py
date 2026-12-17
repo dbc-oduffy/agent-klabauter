@@ -121,6 +121,58 @@ def _withhold_run_dirt(withheld: dict, written: list, changed: set, landed: set)
             withheld[p] = RUN_DIRT_UNCOMMITTED
 
 
+#: ``withheld`` reason prefix for a staged test that imports or reads a path the halt commit withholds.
+WITHHELD_WITH_PRODUCT = "withheld-with-product"
+
+
+def _reached_withheld(root: Path, rel: str, held: set) -> Optional[str]:
+    """The first withheld path the test `rel` imports (directly or through repo-local modules, up to
+    ``HELPER_IMPORT_HOPS`` hops) or names by path in its text; None when it reaches none. A test that cannot be analysed is refused (fails closed):
+    the reason names the test itself. A test absent from the tree reaches nothing."""
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+
+    try:
+        texts: dict = {}
+        frontier, seen = [rel], {rel}
+        for _ in range(ohc.HELPER_IMPORT_HOPS + 1):
+            nxt: list = []
+            for cur in frontier:
+                if cur not in texts:
+                    texts[cur] = (root / cur).read_text(encoding="utf-8", errors="replace")
+                for dep in ohc._imported_files(root, cur, texts[cur]):
+                    if dep in held:
+                        return dep
+                    if dep not in seen:
+                        seen.add(dep)
+                        nxt.append(dep)
+            frontier = nxt
+        return ohc._named_tests(root, [rel], held, texts).get(rel)
+    except FileNotFoundError:
+        return None
+    except Exception:  # noqa: BLE001 -- a test that cannot be analysed is not landed beside a withheld product
+        return f"{rel} (unanalysable)"
+
+
+def withhold_tests_of_withheld_product(root: Path, paths: list, withheld: dict) -> None:
+    """Move from ``paths`` (in place) into ``withheld`` each staged test module whose repo-local import
+    closure or path text reaches a path already in ``withheld``, reason ``withheld-with-product: <path>``:
+    a halt commit never lands a test without the product it needs. A test reaching nothing withheld stays."""
+    from coordinator_core.ops.dispatch_emit.halt_landed_closure import is_test_module
+    from coordinator_core.ops.dispatch_emit.own_hunk_candidate import _norm
+
+    held = {_norm(p) for p in withheld}
+    if not held:
+        return
+    for p in list(paths):
+        rel = _norm(p)
+        if rel in held or not rel.endswith(".py") or not is_test_module(root, rel):
+            continue
+        product = _reached_withheld(root, rel, held)
+        if product is not None:
+            withheld[p] = f"{WITHHELD_WITH_PRODUCT}: {product}"
+            paths.remove(p)
+
+
 #: Halt kind of a verify that ran zero tests (`clean_overlay_verify.ZERO_RUN_TEST_INFRA`); never evicts.
 TEST_INFRA_HALT = "test_infra_failure"
 
@@ -282,7 +334,7 @@ def recorded_blobs(root: Path, record_dir_rel: str) -> dict:
 
 
 def _live_sibling_paths(root: Path, record_dir_rel: str) -> frozenset:
-    """Paths another live run declared (the clean mirror's peer predicate); empty when peers cannot be read."""
+    """Paths another live run declared (the verify leg's peer predicate); empty when peers cannot be read."""
     from coordinator_core.ops.dispatch_emit import review_edits
 
     try:
@@ -306,6 +358,19 @@ def _peer_held(root: Path, record_dir_rel: str, path: str, siblings: frozenset =
 
 
 def plan_tree_eviction(
+    root: Path, record_dir_rel: str, run_written: list, changed: set, write_set: list,
+    withheld: dict, paths: list, credited: Optional[set] = None, *, halt_kind: Optional[str] = None,
+) -> Optional[TreeEviction]:
+    """``_plan_tree_eviction``, then every test left in ``paths`` that reaches a withheld path is withheld
+    too (``withhold_tests_of_withheld_product``): the last landing-set edit of both halt commits."""
+    eviction = _plan_tree_eviction(
+        root, record_dir_rel, run_written, changed, write_set, withheld, paths, credited, halt_kind=halt_kind,
+    )
+    withhold_tests_of_withheld_product(root, paths, withheld)
+    return eviction
+
+
+def _plan_tree_eviction(
     root: Path, record_dir_rel: str, run_written: list, changed: set, write_set: list,
     withheld: dict, paths: list, credited: Optional[set] = None, *, halt_kind: Optional[str] = None,
 ) -> Optional[TreeEviction]:
@@ -344,7 +409,14 @@ def plan_tree_eviction(
     checked_py = [p for p in prints if p.endswith(".py")]
     broken = halt_tree_check.broken_paths(root, checked_py, write_set) if checked_py else {}
     recorded = recorded_blobs(root, record_dir_rel)
-    for p in [p for p, sha in prints.items() if recorded.get(p) == sha and p not in broken]:
+    landable = [p for p, sha in prints.items() if recorded.get(p) == sha and p not in broken]
+    parked = [p for p in prints if p not in landable]
+    if landable and parked:
+        from coordinator_core.ops.dispatch_emit import own_hunk_candidate
+
+        pulled = own_hunk_candidate.close_over(root, landable, parked, own_sources=list(prints))
+        landable = [p for p in landable if p not in pulled]
+    for p in landable:
         del prints[p]
         withheld.pop(p, None)
         paths.append(p)

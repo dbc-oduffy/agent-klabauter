@@ -308,7 +308,7 @@ def advisory_dir() -> Path:
 
 
 CLAIM_STALE_SECS = 30
-SENDER_RE = re.compile(r"\[from ([A-Za-z0-9_.@-]+) on ")
+SENDER_RE = re.compile(r"^(?:\[from ([A-Za-z0-9_.@-]+) on |\[([A-Za-z0-9_.@-]+)\] )")
 _CLAIM_SEQ = 0
 _CLAIMS = []  # claimed spool files already emitted by this process, unlinked by release_claims() after the reply is written
 _MARKERS = {}
@@ -421,6 +421,17 @@ def reply_hint(sender) -> str:
     return f"Reply to {sender}: run `{quoted} <your reply words>`"
 
 
+def reply_target(sender, text) -> str | None:
+    """The person a queued message's reply hint names, else None: workflow and bridge-relayed notices get no hint; `sender` is the row's `from`, falling back to the text's `[from X on ` header."""
+    if not isinstance(sender, str) or not re.fullmatch(r"[A-Za-z0-9_.@-]+", sender):
+        match = SENDER_RE.match(text)
+        sender = (match.group(1) or match.group(2)) if match else None
+    if (sender and sender != "workflow.fire" and "(unknown) via bridge]" not in text.partition("\n")[0]
+            and not text.startswith(f"[{sender}] ")):
+        return sender
+    return None
+
+
 def _row_id(line) -> str:
     """The safe `id` of one spool line, `-` when absent or unparseable."""
     try:
@@ -461,12 +472,9 @@ def spool_steps(conv, state=None) -> list:
                 entry["outcome"] = "skip-printed"
                 continue
             entry["outcome"] = "emitted"
-            sender = row.get("from")
-            if isinstance(sender, str) and re.fullmatch(r"[A-Za-z0-9_.@-]+", sender):
-                if not text.startswith(f"[{sender}] "):
-                    text = f"{text}\n{reply_hint(sender)}"
-            elif (m := SENDER_RE.match(text)):
-                text = f"{text}\n{reply_hint(m.group(1))}"
+            sender = reply_target(row.get("from"), text)
+            if sender:
+                text = f"{text}\n{reply_hint(sender)}"
             steps.append({"systemMessage": {"systemMessage": text}})
     return steps
 
@@ -601,7 +609,50 @@ def _deferred_enroll(payload, conv) -> None:
         pass
 
 
-def pre_invocation_reply(payload) -> dict:
+def _heal_em_enrollment(payload, engine_root=None) -> None:
+    try:
+        conv = payload.get("conversationId") if isinstance(payload, dict) else None
+        if not isinstance(conv, str) or not CONV_RE.match(conv):
+            return
+        host_row = settings_home() / "host-sessions" / "agy" / f"{conv}.json"
+        leg_path = state_dir() / f"{conv}.json"
+        leg_data = None
+        if leg_path.is_file():
+            try:
+                leg_data = json.loads(leg_path.read_text(encoding="utf-8"))
+            except Exception:
+                leg_data = None
+        leg_has_cwd = isinstance(leg_data, dict) and isinstance(leg_data.get("cwd"), str) and bool(leg_data["cwd"])
+        if host_row.is_file() and (not leg_path.is_file() or leg_has_cwd):
+            return
+        if str(HERE) not in sys.path:
+            sys.path.insert(0, str(HERE))
+        from _unimatrix.session_role import may_enroll
+        if not may_enroll("agy", payload):
+            return
+        sess = load_sibling("unimatrix-agy-hook-sessionstart")
+        cwd = sess.payload_cwd(payload)
+        if not (isinstance(cwd, str) and Path(cwd).is_absolute()):
+            return
+        if isinstance(leg_data, dict) and not leg_has_cwd and "pid" in leg_data:
+            tmp = leg_path.with_name(f"{conv}.json.{os.getpid()}.tmp")
+            try:
+                tmp.write_text(json.dumps({**leg_data, "cwd": cwd}), encoding="utf-8")
+                os.replace(tmp, leg_path)
+            except Exception:
+                tmp.unlink(missing_ok=True)
+        if not host_row.is_file():
+            if sess.register_external_session(conv, cwd, leg_path, engine_root=engine_root) and leg_path.is_file():
+                sess.bind_peer(conv, leg_path)
+    except Exception as exc:
+        try:
+            log_hook(payload.get("conversationId") if isinstance(payload, dict) else None,
+                     f"heal-enrollment-failed {type(exc).__name__}")
+        except Exception:
+            pass
+
+
+def pre_invocation_reply(payload, engine_root=None) -> dict:
     """`injectSteps` for a pending leg's queued messages, then each distinct stashed advisory for the payload's conversation, all drained; {} when none."""
     conv = payload.get("conversationId") if isinstance(payload, dict) else None
     if not isinstance(conv, str) or not CONV_RE.match(conv):
@@ -611,6 +662,7 @@ def pre_invocation_reply(payload) -> dict:
         log_hook(conv, f"child-refused {conv}")
         return {}
     _deferred_enroll(payload, conv)
+    _heal_em_enrollment(payload, engine_root)
     headless_steps = []
     if os.environ.get("COORDINATOR_ALLOW_HEADLESS_EM_TOKEN", "").strip():
         marker = advisory_dir() / f"{conv}.headless-em-noted"
@@ -734,7 +786,7 @@ def _pre_invocation_main() -> int:
         from contextlib import nullcontext
         lock = nullcontext()
     with lock:
-        out = pre_invocation_reply(payload)
+        out = pre_invocation_reply(payload, engine_root_arg(sys.argv[1:]))
         body = json.dumps(out)
         try:
             print(body, flush=True)

@@ -46,7 +46,7 @@ def test_default_script_hoists_the_hook_and_the_guard_calls_it() -> None:
     assert script.count("await _alreadyDeliveredClose()") == 1
     assert "in_run: true" in _hook(script) and ROUTE_OP in _hook(script)
     assert "return { halted:" not in script
-    assert f"_halted = {{ halted: '{NO_SLICES_HALT}'" in _guard(script)
+    assert f"'{NO_SLICES_HALT}'" in _guard(script) and "_halted = { halted: _prepHead" in _guard(script)
 
 
 def test_landed_close_skips_the_review_floor_halt_and_the_terminal_commit() -> None:

@@ -27,6 +27,7 @@ from coordinator_core._settings_home import settings_home
 
 _LEDGER_DIR_RELPATH = ("state", "agent-process-ledger")
 _CLOCK_SLACK_S = 1.0
+MAX_BYTES = 1_048_576  # newest ledger bytes a read keeps
 _SAFE_NAME_RE = re.compile(r"[^A-Za-z0-9._-]")
 
 
@@ -73,7 +74,13 @@ def record_agent_command(session_id: str, agent_id: str, command: str) -> None:
 def _read_rows(session_id: str, agent_id: str) -> List[dict]:
     """Return this agent's well-formed ledger rows; a missing file or torn row yields none."""
     try:
-        text = ledger_path(session_id).read_text(encoding="utf-8", errors="replace")
+        with ledger_path(session_id).open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - MAX_BYTES))
+            data = handle.read()
+        if size > MAX_BYTES:
+            data = data.partition(b"\n")[2]
+        text = data.decode("utf-8", errors="replace")
     except OSError:
         return []
     rows: List[dict] = []

@@ -73,6 +73,7 @@ def test_vibe_argv_and_last_assistant_reply(tmp_path, stub):
     call, = seen
     prompt = str(tmp_path / "art" / "prompt.txt")
     assert call["argv"] == ["/bin/vibe", "--prompt-file", prompt, "--output", "streaming", "--auto-approve", "--trust",
+                            "--output-dir", str(tmp_path / "art" / "vibe-export"),
                             *reduction("mistral", "code"), "--model", "zai-glm-5-3", "--thinking", "high"]
     assert "--enabled-tools" in call["argv"]
     assert call["stdin"] == ""

@@ -108,7 +108,7 @@ def test_a_scope_over_an_unowned_path_adds_the_row_widens_and_runs_the_fix_leg_a
         {
             HALT_FIX_LABEL: [_scope(_EXTRA), _done(_OWN, _EXTRA)],
             _ADMIT: [{"applied": True}],
-            HALT_REVERIFY_LABEL: [{"test": _red(status_after="pass"), "slices": []}],
+            HALT_REVERIFY_LABEL: [{"test": _red(status_after="pass", tests_run=1), "slices": []}],
         }
     )
 
@@ -119,6 +119,45 @@ def test_a_scope_over_an_unowned_path_adds_the_row_widens_and_runs_the_fix_leg_a
     assert f'"writes":["{_EXTRA}"]' in admit and '"id":"scope-1"' in admit and '"register_rows":["R1"]' in admit
     assert _EXTRA in out["calls"][2]["prompt"]
     assert out["halted"] is None
+
+
+def test_the_admit_task_carries_a_body_built_from_the_gaps_and_the_fix_reason():
+    out = _drive(
+        {
+            HALT_FIX_LABEL: [_scope(_EXTRA), _done(_OWN, _EXTRA)],
+            _ADMIT: [{"applied": True}],
+            HALT_REVERIFY_LABEL: [{"test": _red(status_after="pass", tests_run=1), "slices": []}],
+        }
+    )
+    admit = out["calls"][1]["prompt"]
+    assert '"body":"Self-correction scope admit. Gaps: ' in admit
+    assert f"{_OWNED}" in admit.split('"body":', 1)[1].split('","change_kind"', 1)[0]
+    assert "needs a file" in admit
+
+
+def test_the_footprint_widens_only_with_the_paths_the_reply_kept():
+    dropped_path = "pkg/gone.py"
+    out = _drive(
+        {
+            HALT_FIX_LABEL: [_scope(_EXTRA, dropped_path), _done(_OWN, _EXTRA)],
+            _ADMIT: [{"applied": True, "kept": [_EXTRA], "dropped": {"nonexistent": [dropped_path]}}],
+            HALT_REVERIFY_LABEL: [{"test": _red(status_after="pass", tests_run=1), "slices": []}],
+        }
+    )
+    assert _labels(out) == [HALT_FIX_LABEL, _ADMIT, HALT_FIX_LABEL, HALT_REVERIFY_LABEL]
+    refix = out["calls"][2]["prompt"]
+    assert _EXTRA in refix and dropped_path not in refix
+
+
+def test_a_reply_that_kept_nothing_is_not_an_admit():
+    out = _drive(
+        {
+            HALT_FIX_LABEL: [_scope(_EXTRA)],
+            _ADMIT: [{"applied": True, "kept": [], "dropped": {"excluded": [_EXTRA]}}],
+        }
+    )
+    assert _labels(out) == [HALT_FIX_LABEL, _ADMIT]
+    assert out["halted"]["self_correction"]["status"] == "scope"
 
 
 def test_a_refusal_naming_a_live_owner_halts_naming_the_run_and_the_path():
@@ -169,5 +208,6 @@ def test_a_scope_with_no_needed_path_is_a_direction_call_and_runs_no_admit_leg()
 def test_the_composed_script_carries_the_scope_admit_leg_on_the_plan_agent():
     script = _compose(**_JUDGE_KW)
 
-    assert f"label: '{_ADMIT}'" in script
+    assert f"label:'{_ADMIT}'" in script
+    assert "body:admitBody" in script
     assert "admit_run_id" in script

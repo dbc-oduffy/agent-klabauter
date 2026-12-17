@@ -1,7 +1,7 @@
 """Does slow reach-claims judging leave `dispatch.land_run` its later verify steps, and does a parked land
 resume at its stop instead of re-judging.
 
-Two rows, each measured over one `dispatch.land_run` of a product landing whose delivery note carries
+Three rows, each measured over one `dispatch.land_run` of a product landing whose delivery note carries
 reach claims and whose clean-overlay verdict reads `mismatch`, so the land reaches
 `clean_overlay_verify.REVERIFY_STEP`. The scenarios live in `benchmarks/tests/test_land_reach_share_probe.py`
 and run in a pytest child so the test fixtures and their isolation apply; the judge's
@@ -13,8 +13,11 @@ slowness is a substituted `land_deadline._now`, so nothing sleeps.
   resume      `first_send_parked` the first send parked at the reverify step; `judge_runs_on_resend`
               `judge_reach_claims` calls made while the parked land was re-sent through the land-resume drain;
               `reached_parked_leg` the re-sent land entered the reverify step again
+  ac2d2e_profile  the run-ac2d2e leg profile (2.0s spent before the judge, 1.4s inside it) on a reviewed
+              green landing: `judge_cap_secs` the judge step's bound at entry (None when it never ran);
+              `halted_at` the leg the land halted at (None when it committed); `committed` the land committed
 
-One JSON object, `{"slow_judge": {...}, "resume": {...}}`. Process time and counts only; wall clock is
+One JSON object, `{"slow_judge": {...}, "resume": {...}, "ac2d2e_profile": {...}}`. Process time and counts only; wall clock is
 never a figure. Exits 1 when a scenario wrote no row.
 
     python coordinator_core/benchmarks/land_reach_share_probe.py [--json]
@@ -44,12 +47,13 @@ ROW_SELECTOR = "probe_row"
 ROW_FIELDS = {
     "slow_judge": ("reverify_entered_left_secs", "halt_spent_by", "reach_owed"),
     "resume": ("first_send_parked", "judge_runs_on_resend", "reached_parked_leg"),
+    "ac2d2e_profile": ("judge_cap_secs", "halted_at", "committed"),
 }
 TIMEOUT_SECS = 300
 
 
 def check_rows(rows: dict) -> dict:
-    """`rows` when it carries exactly the two rows with exactly their fields; `ValueError` otherwise."""
+    """`rows` when it carries exactly the three rows with exactly their fields; `ValueError` otherwise."""
     if not isinstance(rows, dict) or set(rows) != set(ROW_FIELDS):
         raise ValueError(f"rows must be {sorted(ROW_FIELDS)}, got {sorted(rows) if isinstance(rows, dict) else rows!r}")
     for name, fields in ROW_FIELDS.items():
@@ -60,7 +64,7 @@ def check_rows(rows: dict) -> dict:
 
 
 def run_probe(repo: Path = _REPO) -> dict:
-    """The two measured rows; `RuntimeError` when the pytest child wrote none or an incomplete set."""
+    """The three measured rows; `RuntimeError` when the pytest child wrote none or an incomplete set."""
     with tempfile.TemporaryDirectory(prefix="land-reach-share-") as tmp, fixture_settings_home(tmp):
         out = Path(tmp) / "rows.json"
         selection = [TEST_FILE]

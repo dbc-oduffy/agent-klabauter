@@ -21,6 +21,18 @@ def conformance_main() -> int:
     return 0
 
 
+def _claim_grok_seat(payload: object) -> None:
+    """Run the home autoclaim for one Grok payload. A failure leaves the line to print."""
+    if not isinstance(payload, dict):
+        return
+    try:
+        from coordinator_core.hooks.group_em_home_autoclaim import compute_context
+
+        compute_context(payload)
+    except Exception:  # noqa: BLE001 - a claim failure must not blank the status line
+        return
+
+
 def main(argv: list[str]) -> int:
     if not argv:
         return conformance_main()
@@ -30,6 +42,11 @@ def main(argv: list[str]) -> int:
     family = argv[0] if argv[0] in FAMILIES else "claude"
     try:
         payload = json.loads(sys.stdin.read())
+    except (ValueError, OSError):
+        payload = None
+    if argv[0] == "grok":
+        _claim_grok_seat(payload)
+    try:
         text = renderer(payload) if renderer and isinstance(payload, dict) else render(StatusModel(), family=family)
     except (ValueError, OSError):
         text = render(StatusModel(), family=family)

@@ -884,22 +884,6 @@ def test_empty_prep_reasks_never_cover_errored_refused_or_whole_diff_preps():
         assert not str(result.get("halted", "")).startswith(EMPTY_PREP_HALT)
 
 
-_INCOMPLETE_PREP = {"product_files": 3, "slices": None}
-
-
-def test_incomplete_prep_reply_is_asked_again_once_and_recovers():
-    result = _run_prep_block_with_replies([_INCOMPLETE_PREP, _PARTITIONED_PREP])
-    assert "halted" not in result and "error" not in result
-    assert result["slices"] == _PARTITIONED_PREP["slices"] and result["calls"] == 2
-
-
-def test_incomplete_prep_reply_is_asked_again_only_once():
-    result = _run_prep_block_with_replies([_INCOMPLETE_PREP])
-    assert result["calls"] == 2
-    assert result["halted"].startswith(NO_SLICES_HALT)
-    assert "prep reply incomplete" in result["halted"]
-
-
 def test_prep_prompt_says_single_reviewer_ok_returns_one_whole_diff_slice():
     _, phases = _compose()
     assert "return exactly ONE slice spanning every product file" in phases[0][1]
@@ -2320,6 +2304,74 @@ def test_an_op_entry_with_no_carrier_relays_on_its_own_leg_and_refuse_unfolded_l
 
 
 def test_an_op_entry_with_a_judgment_carrier_folds_and_emits_no_relay_leg():
+    from coordinator_core.ops.dispatch_emit import leg_register
+
     script = _op_wave(carrier=True)
-    assert "coordinator:op-relay" not in script
+    assert script.count("agentType: 'coordinator:op-relay'") == 1
+    assert script.index("agentType: 'coordinator:op-relay'") > script.index("setTimeout")
     assert "op_replies" in script
+    for workflow in ("ask", "emit", "grind", "review"):
+        assert leg_register.refuse_unfolded_legs(workflow, script) == []
+
+
+def _run_halt_js(reply):
+    import shutil
+    import subprocess
+
+    from coordinator_core.ops.review_mint.execute_review import _test_leg_indeterminate_halt_js
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    script = (
+        f"const _w = [{json.dumps(reply)}];\n"
+        "(async () => { const _go = async () => { "
+        + _test_leg_indeterminate_halt_js("_w[0]", "warp-run-1")
+        + " return 'continued'; }; console.log(JSON.stringify(await _go())); })();"
+    )
+    out = subprocess.run(
+        [node, "-"], input=script, capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    return json.loads(out.stdout)
+
+
+@pytest.mark.parametrize("reply", [
+    {"state": "unknowable"},
+    {"state": "not_received", "test_leg": {"state": "not_run"}},
+    {"status": "not_run"},
+    {"state": "finished", "test_leg": {"state": "not_run"}},
+])
+def test_an_unknowable_or_not_run_test_leg_reply_halts_the_review_resumably(reply):
+    from coordinator_core.ops.dispatch_emit import halt_refire
+
+    out = _run_halt_js(reply)
+    assert out["halted"].startswith("test-leg-indeterminate")
+    assert halt_refire.is_exit_next_action(out["next_action"])
+    assert out["next_action"]["call"] == "coordinator-invoke dispatch.land_halted_run '{\"run_id\":\"warp-run-1\"}'"
+
+
+@pytest.mark.parametrize("reply", [
+    {"verdict": "PASS", "state": "unknowable"},
+    {"status": "test-leg-running"},
+    {"state": "finished", "test_leg": {"verdict": "PASS"}},
+    None,
+])
+def test_a_test_leg_reply_with_a_verdict_or_still_running_does_not_halt(reply):
+    assert _run_halt_js(reply) == "continued"
+
+
+def test_the_composed_wave_carries_the_indeterminate_halt_only_with_a_run_key():
+    import dataclasses
+
+    review = _ratio_review()
+    op = dataclasses.replace(review.review_wave[0], agent_type="dispatch.test_leg", op="dispatch.test_leg", model=None, effort=None, per="run")
+    review = dataclasses.replace(review, review_wave=[*review.review_wave, op])
+
+    def _script(**kw):
+        return "\n".join(js for _, js in compose_execute_review(
+            review, stage_schemas=_STAGE_SCHEMAS, plan_path="docs/plans/example.md", run_base_sha="a" * 40,
+            declared_paths=["x.py"], executor_rows=9, **kw))
+
+    assert "test-leg-indeterminate" in _script(run_key="warp-run-1")
+    assert "test-leg-indeterminate" not in _script()

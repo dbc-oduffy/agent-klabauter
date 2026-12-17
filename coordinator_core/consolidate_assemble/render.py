@@ -10,6 +10,7 @@ from typing import Any, Mapping
 WIDTH = 100
 COMMIT_CAP = 10
 PATH_CAP = 15
+MAX_STDOUT = 16384
 
 
 def _ascii(text: Any) -> str:
@@ -162,7 +163,7 @@ def summarize(decision_object: Mapping[str, Any]) -> dict[str, Any]:
             out["missing_evidence"] = _missing_text(p)
         return out
 
-    return {
+    summary = {
         "summary": True,
         "preflight": {
             "current_branch": pre.get("current_branch"),
@@ -189,6 +190,21 @@ def summarize(decision_object: Mapping[str, Any]) -> dict[str, Any]:
         "judgment_points": [_point(p) for p in points],
         "next_move": decision_object.get("next_move"),
     }
+    return _fit_stdout(summary)
+
+
+def _fit_stdout(summary: dict[str, Any]) -> dict[str, Any]:
+    """`summary` with its directive and judgment-point lists halved until its JSON fits in MAX_STDOUT bytes.
+
+    `counts` keeps the full totals; `truncated` names the lists that were cut and how many entries each kept.
+    """
+    kept = {key: len(summary[key]) for key in ("directives", "judgment_points")}
+    while len(json.dumps(summary).encode("utf-8")) > MAX_STDOUT and any(kept.values()):
+        widest = max(kept, key=kept.get)
+        kept[widest] //= 2
+        summary[widest] = summary[widest][: kept[widest]]
+        summary["truncated"] = dict(kept)
+    return summary
 
 
 def render_report(decision_object: Mapping[str, Any]) -> str:

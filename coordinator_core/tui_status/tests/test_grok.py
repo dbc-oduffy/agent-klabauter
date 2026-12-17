@@ -4,7 +4,9 @@ import json
 
 from coordinator_core.session import host_session_registry
 from coordinator_core.ops.workflow_fire.session_runs import SessionRun
+from coordinator_core.group_em import nomination
 from coordinator_core.tui_status import fields, grok, session_status
+from coordinator_core.tui_status.model import GROUP_EM_GLYPH
 from pathlib import Path
 import pytest
 
@@ -255,6 +257,63 @@ def test_session_model_carries_name_run_model_and_effort(tmp_path, monkeypatch) 
     assert (status.name, status.model, status.effort, status.context_pct, status.usd) == (
         "grok-one", "grok-4.7", "high", None, None)
     assert grok.session_model("s1").model is None
+
+
+def _hold(monkeypatch: pytest.MonkeyPatch, record):
+    def read(cwd, directory=None, now=None):
+        if record == "error":
+            raise OSError("unreadable holder")
+        return record
+    monkeypatch.setattr(nomination, "read_authoritative", read)
+
+
+def test_holder_session_prints_the_group_em_glyph(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    peers(tmp_path, monkeypatch, [{"vendor": "grok", "target": "s1", "name": "grok-one"}])
+    _hold(monkeypatch, {"session_id": "s1"})
+    payload = {"session_id": "s1", "cwd": str(tmp_path),
+               "context_window": {"remaining_percentage": 60, "auto_compact_threshold_percent": 80},
+               "cost": {"total_cost_usd": 1.5}}
+
+    status = grok.to_model(payload)
+    out = grok.line(payload)
+
+    assert status.group_em is True
+    assert out.startswith(GROUP_EM_GLYPH)
+    assert "50% ctx" in out
+    assert "~$1.50" in out
+
+    monkeypatch.setattr(grok, "terminal_columns", lambda: 30)
+    narrow = grok.line(payload)
+    assert narrow.startswith(GROUP_EM_GLYPH)
+    assert fields._columns(narrow) <= 30
+
+
+def test_another_sessions_holder_record_omits_the_glyph(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    peers(tmp_path, monkeypatch, [{"vendor": "grok", "target": "s1", "name": "grok-one"}])
+    _hold(monkeypatch, {"session_id": "someone-else"})
+    payload = {"session_id": "s1", "cwd": str(tmp_path),
+               "context_window": {"remaining_percentage": 60, "auto_compact_threshold_percent": 80},
+               "cost": {"total_cost_usd": 1.5}}
+
+    assert grok.to_model(payload).group_em is False
+    out = grok.line(payload)
+    assert GROUP_EM_GLYPH not in out
+    assert "50% ctx" in out and "~$1.50" in out
+
+
+def test_missing_cwd_or_read_error_leaves_group_em_false(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    peers(tmp_path, monkeypatch, [])
+    payload = {"session_id": "s1",
+               "context_window": {"remaining_percentage": 60, "auto_compact_threshold_percent": 80},
+               "cost": {"total_cost_usd": 1.5}}
+    assert grok.to_model(payload).group_em is False
+    assert GROUP_EM_GLYPH not in grok.line(payload)
+
+    _hold(monkeypatch, "error")
+    broken = {**payload, "cwd": str(tmp_path)}
+    assert grok.to_model(broken).group_em is False
+    assert GROUP_EM_GLYPH not in grok.line(broken)
+    assert grok.line({}) == "unknown · unknown · wf idle"
 
 
 def test_reference_model_round_trips_the_shared_reference() -> None:

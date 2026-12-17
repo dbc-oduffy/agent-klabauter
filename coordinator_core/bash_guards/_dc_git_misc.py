@@ -98,41 +98,15 @@ from coordinator_core.bash_guards.block_subagent_destructive_action import (
 # 1. check_no_verify -- block-no-verify.sh
 # ---------------------------------------------------------------------------
 
-#: Catastrophic-backtracking fix, second cause (2026-08-05, same corpus):
-#: the previous single-regex `_BYPASS_RE` put an unbounded `.*` between
-#: `git\s+` and the literal flag alternation -- `git\s+(.*\s)?(flag-alts)`
-#: -- so on a segment with a `git` head but no bypass flag, the engine tries
-#: every possible split of `.*` before concluding no match, and `re.search`
-#: repeats that whole O(n) probe at every segment-boundary candidate
-#: (`^`/`&&`/`||`/`;`/`|`) in the text, compounding to superlinear cost.
-#: Restructured into two BOUNDED regexes run in sequence rather than one
-#: combined pattern: `_BYPASS_HEAD_RE` locates the leftmost git-invocation
-#: head (anchor + prefix + `git\s+`, no `.*`, atomic prefix as above --
-#: linear), then `_BYPASS_MARKER_RE` -- itself free of unbounded
-#: quantifiers, just three literal alternatives each with bounded `\s+`/
-#: `\s*` -- searches ONLY the text from that head's end onward for a
-#: marker preceded by whitespace. Checking the LEFTMOST head only is
-#: sufficient, not merely convenient: for any later head H2, the region
-#: after H2 is a subset of the region after the leftmost head H1 (H2 occurs
-#: later in the string), so "a marker exists after H1" is implied by "a
-#: marker exists after H2" -- if the marker search from H1 fails, it would
-#: fail from every later head too, and if it succeeds, the leftmost head
-#: alone already witnesses the match `_BYPASS_RE.search` is asking for.
-#: `_BypassRe.search` below reproduces the original combined pattern's
-#: match-or-None contract so every existing call site (`bool(_BYPASS_RE.
-#: search(...))`) is unchanged.
-#:
-#: Semantics preserved exactly (this is a deliberately OVER-inclusive
-#: fail-closed fallback, reached only when the command could not be
-#: tokenized -- over-matching is the safe direction here, under-matching is
-#: not): a match still means "a git invocation head exists at a segment
-#: boundary, and one of the three bypass markers appears at or after that
-#: head, preceded by whitespace". The literal `in`-check pre-filter is a
-#: speed short-circuit for the (overwhelmingly common) case where none of
-#: the three markers appear anywhere in the text at all -- it is NOT relied
-#: on for correctness when a marker IS present (an embedded `--no-verify`
-#: still gets the full bounded head+marker scan, which stays linear
-#: regardless of payload size).
+#: Two BOUNDED regexes run in sequence (no unbounded `.*`, linear):
+#: `_BYPASS_HEAD_RE` locates the leftmost git-invocation head, then
+#: `_BYPASS_MARKER_RE` searches only the text after that head for a marker
+#: preceded by whitespace. The leftmost head alone suffices: any later
+#: head's tail is a subset of the leftmost head's tail. `_BypassRe.search`
+#: keeps the match-or-None contract of the original combined pattern. This
+#: is a deliberately OVER-inclusive fail-closed fallback, reached only when
+#: the command could not be tokenized. The literal `in` pre-filter is a speed
+#: short-circuit only; a present marker still gets the full head+marker scan.
 _BYPASS_HEAD_RE = re.compile(r"(^|&&|\|\||;|\|)\s*" + _BYPASS_PREFIX + r"git\s+")
 _BYPASS_MARKER_RE = re.compile(
     r"(?:^|\s)(?:-c\s+commit\.gpgsign\s*=\s*false|--no-verify|--no-gpg-sign)"
@@ -709,23 +683,14 @@ def _seg_forcing_form_scan_text(seg: str) -> str:
     return seg
 
 
-#: ALLOWLIST (deliberately, not a denylist) of ordinary POSIX-ish utility
-#: heads that are positionally CONFIRMED to never themselves launch `git` --
-#: none of these execs argv it's handed, spawns a subprocess, or interprets
-#: further shell/script text, so once one of these sits at command position,
-#: nothing later in the segment (a path, a pattern, a message) can still
-#: turn into a `git push --force`. Covers the P2/P3 shapes exactly: `test -f
-#: .../push-failures.log`, `rm -f push.log`, `grep -f patterns-push.txt`.
-#: An unrecognized head (anything NOT in this set, including a wrapper,
-#: shell, or scripting interpreter, or plain unfamiliarity) stays AMBIGUOUS
-#: -- see `_seg_confirmed_not_git_invocation`'s own docstring for why this
-#: must be an allowlist, not "everything except a known-dangerous set": a
-#: scripted spawn like `subprocess.run(['git', 'push', ..., '--force'])`
-#: (kept visible by `_strip_heredoc_bodies_for_prose_scan`'s spawn-indicator
-#: check) has a head token that is neither `git` nor any recognizable
-#: wrapper/interpreter word either -- a denylist would wrongly call that
-#: "confirmed safe" and skip the fallback scan that is this shape's ONLY
-#: remaining detection path.
+#: ALLOWLIST (never a denylist) of utility heads confirmed to never launch
+#: `git`: none execs its argv, spawns a subprocess, or interprets script
+#: text (`test -f .../push-failures.log`, `rm -f push.log`, `grep -f
+#: patterns-push.txt`). Any other head stays AMBIGUOUS -- see
+#: `_seg_confirmed_not_git_invocation`: a scripted spawn like
+#: `subprocess.run(['git', 'push', ..., '--force'])` has a head that is
+#: neither `git` nor a known wrapper, and a denylist would skip the fallback
+#: scan that is that shape's only detection path.
 _CHECK2_SAFE_NONSPAWNING_HEADS = frozenset({
     "test", "[", "[[", "true", "false", "echo", "printf",
     "cat", "ls", "stat", "wc", "head", "tail", "grep", "rm", "cp", "mv",
@@ -1743,26 +1708,11 @@ def _normalize_windows_git_path_head(cmd: str) -> str:
 #: Same argv0-HEAD-position anchor as `_WINDOWS_GIT_PATH_HEAD_RE`, but the
 #: leading path component is OPTIONAL and the trailing `git(?:\.exe)?` is
 #: the entire match target -- collapses ANY head-position git invocation
-#: (bare `git.exe`/`GIT.EXE`, a no-space POSIX path `/usr/bin/git.exe`, or a
-#: spaced Windows path `C:\Program Files\Git\bin\git.exe`) down to the bare
-#: literal `git`, case-folded. Review: code-reviewer -- Finding 3 (P2,
-#: 2026-07-28): `check_destructive_git_revert`'s own verb-resolution
-#: (`_gr_is_revert_segment`/`_GR_BASE_RE`) requires a LITERAL `git` token
-#: immediately followed by known flags/whitespace -- `_command_really_
-#: invokes`'s Windows-exe corroboration (added same diff) is only ever
-#: reached from INSIDE the `stash` verb branch, which `_gr_is_revert_segment`
-#: never enters for `git.exe`/`GIT.EXE`/a Windows-path git.exe spelling in
-#: the first place, since `_GR_BASE_RE` has no `.exe`-suffix or spaced-path
-#: awareness at all. Confirmed live (2026-07-28, this fix): pre-fix,
-#: `check_destructive_git_revert("git.exe -C <repo> stash")` returned
-#: `None` (silent allow) against a repo with real uncommitted peer work --
-#: `_command_really_invokes`'s own passing unit tests never exercised the
-#: real entrypoint, exactly the "tests pass on an unwired guard" failure
-#: mode this session exists to eliminate. Fix: normalize the whole `cmd` to
-#: its canonical bare-`git` spelling BEFORE segment-splitting/verb
-#: resolution runs, so `_GR_BASE_RE`'s literal `git` match (and every
-#: downstream `checkout`/`restore`/`reset`/`stash` verb walk) sees the same
-#: text it already handles for a POSIX `git` invocation.
+#: (bare `git.exe`/`GIT.EXE`, `/usr/bin/git.exe`, or a spaced Windows path)
+#: to the bare literal `git`, case-folded. `_GR_BASE_RE` requires a LITERAL
+#: `git` token, so without this `check_destructive_git_revert("git.exe -C
+#: <repo> stash")` silently allowed; the whole `cmd` is normalized BEFORE
+#: segment-splitting/verb resolution so every verb walk sees POSIX spelling.
 _GIT_EXE_HEAD_TO_BARE_RE = re.compile(
     r"(?P<sep>\A|[;&|\n])(?P<ws>\s*)(?P<q>[\"']?)"
     r"(?:(?:[A-Za-z]:)?[\\/](?:[^\\/\r\n]+?[\\/])*)?git(?:\.exe)?"

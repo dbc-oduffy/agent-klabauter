@@ -656,6 +656,7 @@ def landed_unmarked(env, monkeypatch):
     from coordinator_core import warp_live
     from coordinator_core.hooks import flag_em_poll_in_flight as fl
 
+    (root / "state" / "warp" / "run-1").mkdir(parents=True, exist_ok=True)
     monkeypatch.setattr(xb, "touched_s_or_larger", lambda sid, repo_root: False)
     monkeypatch.setattr(fl, "session_workflow_run_ids", lambda sid: ["run-1"])
     monkeypatch.setattr(warp_live, "live_run_for_session", lambda *a, **k: None)

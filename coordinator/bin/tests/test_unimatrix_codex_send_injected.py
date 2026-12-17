@@ -56,6 +56,14 @@ async def _spin(n=40):
         await asyncio.sleep(0)
 
 
+async def _finish_unechoed(r):
+    """Await the router's tasks once the adapter has returned; an unechoed item's age watch outlives it by design, so cancel only that."""
+    for t in list(r.tasks):
+        if t.get_coro().__qualname__.endswith("_age_watch"):
+            t.cancel()
+    await asyncio.wait_for(asyncio.gather(*r.tasks, return_exceptions=True), BOUND_S)
+
+
 def _log(tmp_path):
     return (tmp_path / "unimatrix-peer-router.log").read_text(encoding="utf-8")
 
@@ -128,7 +136,7 @@ def test_a_send_while_the_first_item_is_unechoed_is_still_held_with_the_pending_
         assert held["ok"] is True and held["held"] is True and held["pending"] == 2
         gate.set()
         assert (await asyncio.wait_for(first, BOUND_S))["ok"] is True
-        await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
+        await _finish_unechoed(r)
 
     asyncio.run(go())
 
@@ -176,7 +184,7 @@ def test_an_adapter_that_only_queues_and_never_echoes_returns_queued_at_once(tmp
         assert re.fullmatch(r"[0-9a-f]{12}", out["msg_id"])
         assert "injected" not in out and "reply" not in out
         gate.set()
-        await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
+        await _finish_unechoed(r)
 
     asyncio.run(go())
 

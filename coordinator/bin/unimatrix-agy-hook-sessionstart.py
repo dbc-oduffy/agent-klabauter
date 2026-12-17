@@ -63,6 +63,17 @@ def payload_cwd(payload) -> "str | None":
     for cand in (first, payload.get("cwd")):
         if isinstance(cand, str) and cand and not under_config_home(cand):
             return cand
+    conv = payload.get("conversationId")
+    if isinstance(conv, str) and conv:
+        try:
+            if str(HERE) not in sys.path:
+                sys.path.insert(0, str(HERE))
+            from _unimatrix.session_role import agy_workspace_cwd
+            found = agy_workspace_cwd(conv)
+            if isinstance(found, str) and found and not under_config_home(found):
+                return found
+        except Exception:
+            pass
     return None
 
 
@@ -192,8 +203,8 @@ def register(payload, agy_pid=_LOOK_UP_PID, engine_root=None) -> bool:
     registered = isinstance(conv, str) and bool(launch.CONV_RE.match(conv)) and (state / f"{conv}.json").is_file()
     if registered:
         record_path = state / f"{conv}.json"
-        bind_peer(conv, record_path, payload)
         register_external_session(conv, cwd, record_path, engine_root=engine_root)
+        bind_peer(conv, record_path, payload)
     return registered
 
 
@@ -264,6 +275,20 @@ def register_external_session(conv, cwd, record, engine_root=None) -> bool:
         return False
 
 
+def _registered_agy_name(conv, settings_dir: Path) -> "str | None":
+    if not isinstance(conv, str) or not conv or "/" in conv or "\\" in conv or ".." in conv:
+        return None
+    try:
+        row = json.loads((Path(settings_dir) / "host-sessions" / VENDOR / f"{conv}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    if (isinstance(row, dict) and row.get("provider") == VENDOR
+            and row.get("address_version") == 1 and "ended_at" not in row
+            and isinstance(row.get("name"), str) and row["name"]):
+        return row["name"]
+    return None
+
+
 def bind_peer(conv, record, payload=None) -> "str | None":
     """Upsert this conversation into peers.json as an agy peer, named as the router names a leg record.
 
@@ -272,8 +297,9 @@ def bind_peer(conv, record, payload=None) -> "str | None":
     """
     try:
         router = load_sibling("unimatrix-peer-router")
+        roster = load_sibling("unimatrix-roster")
         cwd = json.loads(record.read_text(encoding="utf-8")).get("cwd")
-        name = router.readable_peer_name(VENDOR, conv, cwd)
+        name = _registered_agy_name(conv, roster.settings_home()) or router.readable_peer_name(VENDOR, conv, cwd)
         hook = load_sibling("unimatrix-codex-hook-sessionstart")
         if str(HERE) not in sys.path:
             sys.path.insert(0, str(HERE))

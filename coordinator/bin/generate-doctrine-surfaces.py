@@ -67,7 +67,7 @@ import difflib
 import json
 import os
 import sys
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 
 
@@ -91,16 +91,40 @@ MANIFEST_BASENAME = "doctrine-surfaces.json"
 #: AGENTS.md is absent) by a hook; the path-directed resolver has no way to
 #: discover that relationship on its own, so `_aliases` supplies it. Do not add
 #: entries the path-directed resolver already handles by walking the tree.
-GLOBAL_SOURCE_NAMES = ("AGENTS.md", "CLAUDE.md")
+DOCTRINE_SOURCE = "global-doctrine/AGENTS.md"
+GLOBAL_SOURCE_NAMES = (PurePosixPath(DOCTRINE_SOURCE).name, "CLAUDE.md")
 GLOBAL_ALIAS_KEY = "~/.claude/CLAUDE.md"
+#: Hosts whose rendered global doctrine is a file: Claude's CLAUDE.md, and the AGENTS.md-class slot of
+#: every other file-slot host. No host is privileged: each renders from DOCTRINE_SOURCE.
+RENDERED_HOSTS = ("claude", "codex", "agy", "mistral", "muse", "grok")
 
 
 def _global_source(repo_root: Path) -> str | None:
     """Repo-relative path of the global doctrine source file (AGENTS.md first), or None."""
+    base = PurePosixPath(DOCTRINE_SOURCE).parent
     for name in GLOBAL_SOURCE_NAMES:
-        if (repo_root / "global-doctrine" / name).is_file():
-            return f"global-doctrine/{name}"
+        if (repo_root / base / name).is_file():
+            return (base / name).as_posix()
     return None
+
+
+def host_rendered_paths(repo_root: Path, env: dict | None = None) -> dict[str, tuple[Path, str]]:
+    """Map each RENDERED_HOSTS id to (rendered global-doctrine path, repo-relative source).
+
+    The rendered path resolves through the host registry (Claude: its CLAUDE.md under the registry home;
+    every other host: `host_doctrine_slots.slot_path`); the source is `_global_source` (DOCTRINE_SOURCE,
+    else the legacy CLAUDE.md beside it), identical for every host."""
+    from coordinator_core.install import host_doctrine_slots, host_registry
+
+    source = _global_source(repo_root) or DOCTRINE_SOURCE
+    rendered = {}
+    for host in RENDERED_HOSTS:
+        if host == "claude":
+            path = host_registry.home(host_registry.spec(host), env) / "CLAUDE.md"
+        else:
+            path = host_doctrine_slots.slot_path(host, env=env)
+        rendered[host] = (path, source)
+    return rendered
 
 
 def _aliases(repo_root: Path) -> dict:

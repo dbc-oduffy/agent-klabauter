@@ -20,6 +20,8 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
+
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
 _BIN_DIR = Path(__file__).resolve().parent.parent
@@ -38,11 +40,15 @@ def _git(root: Path, *args: str) -> subprocess.CompletedProcess:
 
 
 def _init_git_repo(root: Path) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    _git(root, "init", "-b", "main")
-    _git(root, "config", "user.email", "publish-dest-restore-test@agent-klabauter.test")
-    _git(root, "config", "user.name", "Publish Dest Restore Test")
-    _git(root, "config", "commit.gpgsign", "false")
+    init_repo_from_template(
+        root,
+        branch="main",
+        config={
+            "user.email": "publish-dest-restore-test@agent-klabauter.test",
+            "user.name": "Publish Dest Restore Test",
+            "commit.gpgsign": "false",
+        },
+    )
 
 
 def _porcelain(root: Path) -> str:

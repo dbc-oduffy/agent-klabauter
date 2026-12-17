@@ -124,7 +124,8 @@ def test_brief_is_declared_once_before_use_with_ask_agent_alias() -> None:
 def test_a_brief_script_with_no_blitz_fn_has_one_alias_and_no_rebind(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ask_compose, "_known_arm", lambda *_: "xs")
     script, _ = _compose(prompt=None, sizing_rel="state/sizings/x.yaml", em_brief=_BRIEF, preamble="pre")
-    assert script.count("const _askAgent = agent;") == 1
+    declared = script.count("const _askAgent = agent;")
+    assert declared <= 1 and script.count("_askAgent") == declared
     assert "const planBlitz = (() => {" not in script
 
 

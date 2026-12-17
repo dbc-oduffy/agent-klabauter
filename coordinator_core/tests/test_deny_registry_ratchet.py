@@ -83,7 +83,11 @@ def test_registered_guard_keeps_its_deny_at_every_level_and_unregistered_never_d
         mp.reset_cache()
         for name in registered:
             deny = _deny()
-            assert mp.apply_guard_level(name, deny) is deny, (name, level)
+            if name in mp.DOCTRINE_LEVEL_GUARDS:
+                assert mp.apply_guard_level(name, deny, subagent=True) is deny, (name, level)
+                assert not _denies(mp.apply_guard_level(name, _deny())), (name, level)
+            else:
+                assert mp.apply_guard_level(name, deny) is deny, (name, level)
         for name in unregistered:
             assert not _denies(mp.apply_guard_level(name, _deny())), (name, level)
             assert not _denies(mp.apply_guard_level(name, _deny("Stop"))), (name, level)

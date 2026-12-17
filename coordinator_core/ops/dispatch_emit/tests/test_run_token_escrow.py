@@ -211,3 +211,26 @@ def test_halt_commit_gate_admits_only_the_landing_committed_halt_write(tmp_path)
     noise = git("rev-parse", "HEAD").strip()
     assert noise != landed["sha"]
     assert not headless._verified_halt_commit(tmp_path, params, before, {"committed": True, "sha": noise})
+
+
+def test_dependents_unstarted_halt_token_admitted(tmp_path: Path) -> None:
+    """A halted run's own token is admitted whichever of the run's two engine scripts the halt commit names; another run's script and a foreign token are refused."""
+    from coordinator_core.ops.dispatch_emit import land_run_halt
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, record_dir
+    from coordinator_core.ops.dispatch_emit.run_script import RESUME_SCRIPT_FILE
+
+    repo = _repo(tmp_path)
+    run_id = "ask-20261215T000000-abcdef"
+    scratch = f"{RUN_DIR_ROOT}/{run_id}.workflow.mjs"
+    resume = (record_dir(repo, run_id) / RESUME_SCRIPT_FILE).relative_to(repo).as_posix()
+    other = f"{RUN_DIR_ROOT}/ask-20261215T000001-fedcba.workflow.mjs"
+    token = run_token.mint(repo, run_id, scratch)
+    foreign = run_token.mint(repo, "ask-20261215T000002-111111", other)
+
+    assert run_token.halt_own_token(repo, run_id, token, scratch)
+    assert run_token.halt_own_token(repo, run_id, token, resume)
+    assert not run_token.halt_own_token(repo, run_id, token, other)
+    assert not run_token.halt_own_token(repo, run_id, foreign, resume)
+    halted = {"halted": "dependents_unstarted", "reason": "dependents held"}
+    reply = land_run_halt.land(repo, repo, {"run_id": run_id, "run_token": foreign, "script_path": resume, "halted_by": halted})
+    assert reply.get("refused") == "run-token"

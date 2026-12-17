@@ -50,6 +50,10 @@ Negative spec:
   - A pm item matching no session turn is also accepted when the top-level `baton` (a path under the
     repo) carries its text and that baton's `origin_session` pm_turns log holds it as the PM's own words;
     caller text and baton prose alone never qualify.
+  - A pm item may instead cite `pm_turn_ref: {session_id, turn}`: it is accepted as pm only when that
+    session's recorded turn holds `ask` byte-for-byte (sha256 of the UTF-8 bytes). A cited item that does
+    not verify is stamped relayed, never refused and never read against the baton or this session's turns;
+    an uncited pm item keeps the rules above. The cited session's log is only read, never marked.
   - Does NOT call the `sizing.intake_mint` handler (it refuses a second mint for one PM turn).
   - Does NOT spawn a process (no git). Records are staged under STAGING_REL and published by rename once
     all are written, so a fan-out cut off mid-write leaves nothing under the sizings or parent homes.
@@ -58,6 +62,8 @@ Negative spec:
 
 from __future__ import annotations
 
+import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -115,6 +121,8 @@ _SLUG_MAX = 40
 ASK_PARENT_KEY = "ask_parent"
 RELAYED_TEXT_KEY = "relayed_text"
 RELAYED_FROM_KEY = "relayed_sender"
+PM_TURN_REF_KEY = "pm_turn_ref"
+PM_TURN_REF_UNVERIFIED_KEY = "pm_turn_ref_unverified"
 PREDECESSOR_RUN_KEY = "predecessor_run"
 CARRIED_NOTES_KEY = "carried_notes"
 
@@ -192,6 +200,18 @@ def _run_known(root: Path, run_id: str) -> bool:
         return False
 
 
+def _pm_turn_ref(item: Mapping, where: str) -> Optional[tuple[str, int]]:
+    """(session_id, turn) of an asks item's `pm_turn_ref`; None when absent. A ref that is not an object
+    holding a safe-id string `session_id` and an int `turn` is refused."""
+    ref = item.get("pm_turn_ref")
+    if ref is None:
+        return None
+    sid, turn = ref.get("session_id") if isinstance(ref, Mapping) else None, ref.get("turn") if isinstance(ref, Mapping) else None
+    if not isinstance(sid, str) or not safe_id(sid) or isinstance(turn, bool) or not isinstance(turn, int):
+        raise _Refused(f"{where}: pm_turn_ref must be {{session_id: <safe session id>, turn: <int>}}")
+    return sid, turn
+
+
 def _read_slices(
     params: Mapping, fan_out: bool = False, root: Optional[Path] = None
 ) -> tuple[list[contract.AskSlice], Optional[str]]:
@@ -223,6 +243,8 @@ def _read_slices(
         ask = item.get("ask")
         if not isinstance(ask, str) or not ask.strip():
             raise _Refused(f"{where}: ask must be a non-empty string")
+        if asks is not None:
+            _pm_turn_ref(item, where)
         label = item.get("label")
         if label is not None and not isinstance(label, str):
             raise _Refused(f"{where}: label must be a string")
@@ -517,6 +539,24 @@ def _baton_origin_turns(params: Mapping, worktree: Path, cwd: str) -> tuple[str,
     return body, turns
 
 
+def _cited_turn_verbatim(ask: str, ref: tuple[str, int], cwd: str) -> Optional[dict]:
+    """The PM verbatim row for `ask` when the cited session's turn `ref[1]` stores it byte-for-byte
+    (sha256 over UTF-8 bytes); None for an unknown session or turn or any drift. Reads the log, never writes it."""
+    sid, turn = ref
+    log = baton_pm_turns.log_path(sid, cwd)
+    if log is None:
+        return None
+    if not log.is_file():
+        log = baton_pm_turns.archived_log_path(sid, cwd) or log
+    if not log.is_file():
+        return None
+    want = hashlib.sha256(ask.encode("utf-8")).hexdigest()
+    for entry in baton_pm_turns._load(log):
+        if entry["turn"] == turn and hashlib.sha256(entry["prompt"].encode("utf-8")).hexdigest() == want:
+            return {"text": ask, "ts": entry.get("ts"), "source_session": sid, "turn_sha256": want}
+    return None
+
+
 def _baton_proven_verbatim(ask: str, body: str, origin_turns: list[dict]) -> Optional[dict]:
     """The PM verbatim row for an `ask` the baton body carries and an origin-session turn holds as its own
     words; None otherwise. The row has no `turn` index: that numbers the origin log, not this session's."""
@@ -569,7 +609,7 @@ def _slice_record(
     sender: Optional[str] = None, relayed_text: Optional[str] = None,
     route_pref: Optional[RoutePreference] = None,
     context: tuple[Optional[str], tuple[str, ...]] = (None, ()),
-    stop_after: Optional[str] = None,
+    stop_after: Optional[str] = None, cite_note: Optional[str] = None,
     sized: Optional[Mapping] = None, deliverable_id: Optional[str] = None,
     repo_root: Optional[Path] = None, family: str = "",
     blockers: Sequence[tuple[str, str]] = (),
@@ -598,11 +638,16 @@ def _slice_record(
         analysis[RELAYED_TEXT_KEY] = relayed_text or sl.ask
         if sender:
             analysis[RELAYED_FROM_KEY] = sender
+        if cite_note:
+            analysis[PM_TURN_REF_UNVERIFIED_KEY] = f"pm_turn_ref unverified: {cite_note}"
     else:
         record["pm_verbatims"] = [
             {k: v for k, v in (("text", t.get("text", t.get("prompt"))), ("turn", t.get("turn")), ("ts", t.get("ts"))) if v is not None}
             for t in turns
         ]
+        cited_row = next((t for t in turns if t.get("turn_sha256")), None)
+        if cited_row:
+            record["em_analysis"][PM_TURN_REF_KEY] = f"{cited_row['source_session']} sha256:{cited_row['turn_sha256']}"
     record["em_analysis"][ASK_PARENT_KEY] = marker
     prose_block, context_paths = context
     if prose_block:
@@ -1382,7 +1427,18 @@ def _fanout(
     pm_items = [i for i, sl in enumerate(slices) if sl.source == ASK_SOURCE_PM]
     parent_turns, recorded = _verbatim_turns(parent_doc, sid, log_cwd) if parent_rel is not None or pm_items else ([], [])
     baton_read: Optional[tuple[str, list[dict]]] = None
+    cited: dict[int, dict] = {}
+    unverified: dict[int, str] = {}
     for i in pm_items:
+        ref = _pm_turn_ref(params["asks"][i], f"asks[{i}]") if params.get("asks") is not None else None
+        if ref is not None:
+            row = _cited_turn_verbatim(params["asks"][i]["ask"], ref, str(log_cwd))
+            if row is not None:
+                cited[i] = row
+            else:
+                unverified[i] = f"session {ref[0]} turn {ref[1]} does not hold this text byte-for-byte"
+                slices[i] = dataclasses.replace(slices[i], source=ASK_SOURCE_RELAYED)
+            continue
         if not parent_turns and not _slice_turns(slices[i], recorded):
             if baton_read is None:
                 baton_read = _baton_origin_turns(params, worktree, str(log_cwd))
@@ -1436,7 +1492,7 @@ def _fanout(
     appended = {
         i: _split_pm_ask(sl.ask, recorded)[1]
         for i, sl in enumerate(slices)
-        if sl.source == ASK_SOURCE_PM and not parent_turns
+        if sl.source == ASK_SOURCE_PM and not parent_turns and i not in cited
     }
     contexts = _context_fields(params, len(slices), appended)
     stop_afters = _stop_after_fields(params, len(slices))
@@ -1457,7 +1513,8 @@ def _fanout(
         )
         record = _slice_record(
             sl, name=f"{sl.label}"[:60],
-            turns=parent_turns or _slice_turns(sl, recorded),
+            turns=parent_turns or ([cited[i]] if i in cited else _slice_turns(sl, recorded)),
+            cite_note=unverified.get(i),
             marker=contract.ask_parent_marker(parent_id, run_ids[i]),
             today=today, parent_rows=parent_rows, sources=sources,
             sender=relay[i][0], relayed_text=relay[i][1], route_pref=route_prefs[i],

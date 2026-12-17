@@ -449,6 +449,70 @@ def read_land_intent(journal_dir: Any, key: str) -> Optional[dict]:
     return record if isinstance(record, dict) else None
 
 
+_TERMINAL_SUFFIX = ".terminal.json"
+_TERMINAL_VERDICT_KEYS = ("sha", "base", "attempt_id", "committed_shas")
+
+
+def land_identity(land: Any) -> Optional[dict]:
+    """The facts that name which landing a safe_commit land record describes (phase, sha, base,
+    attempt id, committed shas). A persisted terminal result is read back only while the live
+    record still carries this identity, so a worker's later write supersedes it. None for a
+    non-record."""
+    if not isinstance(land, dict):
+        return None
+    return {
+        "phase": land.get("phase"),
+        "sha": land.get("sha"),
+        "base": land.get("base"),
+        "attempt_id": land.get("attempt_id"),
+        "committed_shas": sorted(str(s) for s in (land.get("committed_shas") or [])),
+    }
+
+
+def record_terminal(
+    journal_dir: Any, key: str, land: dict, verdict: dict, method: Optional[str] = None
+) -> bool:
+    """Persist `key`'s definite safe_commit verdict (`committed` + sha, or `not_committed` once
+    every writer ended) with the identity of the land record it was resolved from, so a later poll
+    or a restarted engine reads the same answer. Retry eligibility is never stored: it is checked at
+    read time. Skipped (False) when the live record has since moved off `land`'s identity, so stale
+    evidence never overwrites a newer landing. `method` (the op's name) is kept so a restarted engine
+    can still print the exact re-run. Never raises."""
+    name = verdict.get("verdict")
+    if name not in (LAND_VERDICT_COMMITTED, LAND_VERDICT_NOT_COMMITTED):
+        return False
+    if name == LAND_VERDICT_COMMITTED and not verdict.get("sha"):
+        return False
+    identity = land_identity(land)
+    path = _write_path(journal_dir, key, _TERMINAL_SUFFIX)
+    if path is None or identity is None or land_identity(read_land_intent(journal_dir, key)) != identity:
+        return False
+    entry = {
+        "identity": identity,
+        "verdict": {"verdict": name, **{k: verdict[k] for k in _TERMINAL_VERDICT_KEYS if verdict.get(k) is not None}},
+    }
+    if method:
+        entry["method"] = method
+    return _write_json(journal_dir, path, entry)
+
+
+def read_terminal(journal_dir: Any, key: str, land: Any) -> Optional[dict]:
+    """The verdict persisted for `key` by `record_terminal`, only while its identity still equals
+    `land`'s; else None. Never raises."""
+    entry = _read_json(journal_dir, key, _TERMINAL_SUFFIX)
+    if not isinstance(entry, dict) or entry.get("identity") != land_identity(land):
+        return None
+    verdict = entry.get("verdict")
+    if not isinstance(verdict, dict) or verdict.get("verdict") not in (
+        LAND_VERDICT_COMMITTED,
+        LAND_VERDICT_NOT_COMMITTED,
+    ):
+        return None
+    if isinstance(entry.get("method"), str):
+        return {**verdict, "method": entry["method"]}
+    return verdict
+
+
 _INTENT_SUFFIX = ".intent.json"
 _RESOLUTION_SUFFIX = ".resolution.json"
 RESOLUTION_LANDED = "landed"
@@ -533,10 +597,13 @@ def record_pool_intent(
     digest: Optional[str] = None,
     request_id: Any = None,
     session_id: Optional[str] = None,
+    subject: Optional[dict] = None,
 ) -> bool:
     """Durably write `key`'s pool intent (`<key>.intent.json`) BEFORE its op is submitted to the
     pool, by one exclusive `os.link`: the op's name, params digest, request id, owner session id, the
-    writing engine's pid and start time, the repo root and the repo's `HEAD` then. An existing
+    writing engine's pid and start time, the repo root and the repo's `HEAD` then, and the optional
+    `subject` dict (what the op is about, e.g. a test leg's plan_path and run_base_sha; omitted
+    from the record when None, so older intents stay readable). An existing
     intent is kept, so a healed re-submit never moves the recorded `head`. Stdlib-only, never
     raises; True when an intent now exists."""
     path = _write_path(journal_dir, key, _INTENT_SUFFIX)
@@ -545,22 +612,20 @@ def record_pool_intent(
     if _entry_exists(journal_dir, key, _INTENT_SUFFIX):
         return True
     pid = os.getpid()
-    return _write_json(
-        journal_dir,
-        path,
-        {
-            "method": method,
-            "params_digest": digest,
-            "request_id": request_id if isinstance(request_id, (str, int)) and not isinstance(request_id, bool) else None,
-            "session_id": session_id if isinstance(session_id, str) and session_id else None,
-            "pid": pid,
-            "pid_start": pid_start_time(pid),
-            "repo_root": os.fspath(repo_root) if repo_root is not None else None,
-            "head": head,
-            "ts": time.time(),
-        },
-        exclusive=True,
-    )
+    record = {
+        "method": method,
+        "params_digest": digest,
+        "request_id": request_id if isinstance(request_id, (str, int)) and not isinstance(request_id, bool) else None,
+        "session_id": session_id if isinstance(session_id, str) and session_id else None,
+        "pid": pid,
+        "pid_start": pid_start_time(pid),
+        "repo_root": os.fspath(repo_root) if repo_root is not None else None,
+        "head": head,
+        "ts": time.time(),
+    }
+    if isinstance(subject, dict):
+        record["subject"] = subject
+    return _write_json(journal_dir, path, record, exclusive=True)
 
 
 def read_pool_intent(journal_dir: Any, key: str) -> Optional[dict]:
@@ -868,6 +933,12 @@ def _sweep_legacy(base: str, entry: "os.DirEntry[str]", cutoff: float) -> bool:
     else:
         os.replace(entry.path, target)
     return True
+
+
+def _repo_present(land: dict) -> bool:
+    """True when the land record's repo still exists, so its exact re-run can be reproduced."""
+    root = land.get("repo_root")
+    return isinstance(root, str) and bool(root) and os.path.isdir(root)
 
 
 class AckStore:
@@ -1402,7 +1473,12 @@ class AckStore:
                     ended = probe() is True
                 except Exception:  # An unreadable writer probe leaves the attempt open.
                     pass
-        if ended and resolver is not None:
+        persisted = read_terminal(self._journal_dir, key, land) if self._journal_dir else None
+        if persisted is not None:
+            # A persisted result implies every writer had ended; its method survives an engine restart.
+            verdict, ended = persisted, True
+            land = {**land, "method": persisted.get("method") or land.get("method")}
+        elif ended and resolver is not None:
             try:
                 resolved = resolver(land)
             except Exception:  # noqa: BLE001 -- a resolver that cannot answer is inconclusive
@@ -1413,10 +1489,14 @@ class AckStore:
                 or resolved.get("verdict") == LAND_VERDICT_INCONCLUSIVE
             ):
                 verdict = resolved
+                if self._journal_dir:
+                    with self._lock:
+                        method = self._records.get(key, {}).get("method")
+                    record_terminal(self._journal_dir, key, land, resolved, method)
         name = verdict["verdict"]
         command = (
             self._retry_command(key, land)
-            if name == LAND_VERDICT_NOT_COMMITTED and not verdict.get("committed_shas")
+            if name == LAND_VERDICT_NOT_COMMITTED and not verdict.get("committed_shas") and _repo_present(land)
             else None
         )
         gate = retry_gate(verdict, ended, command)

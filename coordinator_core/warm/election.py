@@ -550,6 +550,17 @@ def _process_start_epoch(pid: int) -> Optional[int]:
         return None
 
 
+_HEADLESS_WORKER_MODULE = "coordinator_core.ops.workflow_fire.headless"
+
+
+def _is_headless_worker(proc) -> bool:
+    """True when ``proc`` runs the headless workflow worker module: it outlives a retired server."""
+    try:
+        return _HEADLESS_WORKER_MODULE in proc.cmdline()
+    except Exception:  # noqa: BLE001 -- an unreadable cmdline is classified by _pool_victims
+        return False
+
+
 def _terminate_process_tree(pid: int, *, start_epoch: Optional[int] = None) -> bool:
     import psutil
 
@@ -560,7 +571,8 @@ def _terminate_process_tree(pid: int, *, start_epoch: Optional[int] = None) -> b
         born = root.create_time()
         if start_epoch is not None and abs(int(born) - start_epoch) > _START_EPOCH_TOLERANCE_SECS:
             return False
-        children, _ = _pool_victims(root.children(recursive=True), root)
+        descendants = [c for c in root.children(recursive=True) if not _is_headless_worker(c)]
+        children, _ = _pool_victims(descendants, root)
     except psutil.Error:
         return False
     signalled = []

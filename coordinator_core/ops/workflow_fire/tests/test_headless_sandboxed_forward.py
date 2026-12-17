@@ -20,6 +20,7 @@ def rig(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
         raise AssertionError("worker must not be Popen'd from here")
 
     monkeypatch.setattr(headless.subprocess, "Popen", no_popen)
+    monkeypatch.setattr(headless.backend_preflight, "preflight", lambda _b: {"status": "ok"})
     return script, repo
 
 

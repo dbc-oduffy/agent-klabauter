@@ -114,6 +114,7 @@ import asyncio
 import datetime
 import json
 import os
+import posixpath
 import re
 from collections.abc import Iterable
 from functools import partial
@@ -121,6 +122,7 @@ from html.parser import HTMLParser
 from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Optional
+from urllib.parse import unquote
 
 from coordinator_core.git import commit_walk
 from coordinator_core.git.commit import (
@@ -324,6 +326,9 @@ def _resolve_outputs(
         if segment_dirs and not segment_files:
             return [], f"no output files under any segment dir of {str(scratch)!r}: {segment_dirs!r}"
         found.extend(segment_files)
+        nested = scratch / "outputs"
+        if "outputs" not in segment_dirs and nested.is_dir():
+            found.extend(sorted(p for p in nested.iterdir() if p.is_file()))
         if not found:
             return [], f"no output files directly under {str(scratch)!r}"
         return found, None
@@ -368,6 +373,102 @@ def _archived_bytes(src: Path, roots: list[tuple[str, str]]) -> bytes:
     except UnicodeDecodeError:
         return data
     return relativize_text(text, roots).encode("utf-8")
+
+
+_MD_INLINE_LINK_RE = re.compile(
+    r"\]\(\s*(?P<target><[^>\n]*>|[^()\s]*(?:\([^()\s]*\)[^()\s]*)*)(?P<title>\s+(?:\"[^\"]*\"|'[^']*'))?\s*\)"
+)
+_MD_REF_DEF_RE = re.compile(r"^(?P<head>\s{0,3}\[[^\]\n]+\]:[ \t]*)(?P<target><[^>\n]*>|\S+)")
+_MD_FENCE_RE = re.compile(r"^\s{0,3}(?:```|~~~)")
+_URL_SCHEME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+
+
+def _link_path(target: str) -> Optional[tuple[str, str, bool]]:
+    """Split a Markdown link target into (path, "#fragment or ?query" suffix, angle-bracketed), or None
+    when it is not a relative file link (empty, anchor-only, scheme URL, absolute or network path)."""
+    angled = target.startswith("<") and target.endswith(">")
+    raw = target[1:-1] if angled else target
+    cut = min((i for i in (raw.find("#"), raw.find("?")) if i >= 0), default=len(raw))
+    path, suffix = raw[:cut], raw[cut:]
+    if not path or _URL_SCHEME_RE.match(path) or path.startswith(("/", "\\")):
+        return None
+    return path, suffix, angled
+
+
+def _link_resolved(file_rel: str, path: str) -> str:
+    """Posix path of the link `path` as written in `file_rel`, normalised against that file's folder."""
+    return posixpath.normpath(posixpath.join(posixpath.dirname(file_rel), unquote(path)))
+
+
+def _link_text(path: str) -> str:
+    return path.replace("%", "%25").replace(" ", "%20").replace("(", "%28").replace(")", "%29")
+
+
+def _map_markdown_links(text: str, mapper) -> str:
+    """Apply `mapper(target) -> target` to every inline and reference-definition link target outside
+    fenced code blocks."""
+    out: list[str] = []
+    fenced = False
+    for line in text.splitlines(keepends=True):
+        if _MD_FENCE_RE.match(line):
+            fenced = not fenced
+        elif not fenced:
+            ref = _MD_REF_DEF_RE.match(line)
+            if ref:
+                line = line[: ref.start("target")] + mapper(ref.group("target")) + line[ref.end("target"):]
+            line = _MD_INLINE_LINK_RE.sub(
+                lambda m: m.group(0)[: m.start("target") - m.start()]
+                + mapper(m.group("target"))
+                + m.group(0)[m.end("target") - m.start():],
+                line,
+            )
+        out.append(line)
+    return "".join(out)
+
+
+def _rewrite_archive_links(
+    pairs: list[tuple[Path, Path]], payload: dict[Path, bytes], scratch: Path, dest_dir: Path
+) -> list[dict]:
+    """Rewrite, in place in `payload`, each relative Markdown link between archived .md files to its
+    target's archived location, then return every relative link in the archived .md files that still
+    does not resolve (a flag for the caller, never a refusal)."""
+    moved = {src.relative_to(scratch).as_posix(): dst.relative_to(dest_dir).as_posix() for src, dst in pairs}
+    archived = set(moved.values())
+    broken: list[dict] = []
+    for src, dst in pairs:
+        if dst.suffix.lower() != ".md":
+            continue
+        try:
+            text = payload[dst].decode("utf-8")
+        except UnicodeDecodeError:
+            continue
+        src_rel = src.relative_to(scratch).as_posix()
+        dst_rel = dst.relative_to(dest_dir).as_posix()
+
+        def rewrite(target: str) -> str:
+            parts = _link_path(target)
+            if parts is None:
+                return target
+            path, suffix, angled = parts
+            new_rel = moved.get(_link_resolved(src_rel, path))
+            if new_rel is None:
+                return target
+            fresh = _link_text(posixpath.relpath(new_rel, posixpath.dirname(dst_rel) or "."))
+            return f"<{fresh}{suffix}>" if angled else fresh + suffix
+
+        text = _map_markdown_links(text, rewrite)
+
+        def check(target: str) -> str:
+            parts = _link_path(target)
+            if parts is not None:
+                resolved = _link_resolved(dst_rel, parts[0])
+                if resolved not in archived and not (dest_dir / resolved).exists():
+                    broken.append({"file": dst_rel, "link": parts[0]})
+            return target
+
+        _map_markdown_links(text, check)
+        payload[dst] = text.encode("utf-8")
+    return broken
 
 
 def _sizing_audience(sizing_path: Path) -> object:
@@ -781,6 +882,7 @@ def _close_archived(
         (str(worktree), ""),
     ]
     payload = {dst: _archived_bytes(src, roots) for src, dst in pairs}
+    broken_links = _rewrite_archive_links(pairs, payload, scratch, dest_dir)
     rel_paths = [] if local else [dst.relative_to(worktree).as_posix() for _, dst in pairs]
     if split is not None and not local:
         required = sorted({layout.child_for(rel) for rel in meta["required_outputs"]})
@@ -975,6 +1077,8 @@ def _close_archived(
     }
     if peer_files:
         shared["peer_files"] = peer_files
+    if broken_links:
+        shared["broken_links"] = broken_links
     if spike_verdict:
         shared["exit_route"] = {"verdict": spike_verdict, "next": _SPIKE_NEXT[spike_verdict]}
     if split is not None:

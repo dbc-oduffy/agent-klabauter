@@ -70,6 +70,96 @@ def test_batching_runs_one_pytest_per_leg_never_one_per_test(tmp_path, monkeypat
     assert sum(len(c) for c in calls) == 45
 
 
+def _three_legs() -> list[str]:
+    return [f"tests/t{i}.py" for i in range(30)]
+
+
+def _write_done(env, ids, outcome="passed"):
+    from coordinator_core.testing.leg_reporter import RESULTS_ENV
+
+    with open(env[RESULTS_ENV], "w", encoding="utf-8") as fh:
+        for i in ids:
+            fh.write(json.dumps({"k": "done", "id": i, "outcome": outcome, "dur": 0.1}) + "\n")
+
+
+def test_concurrent_legs_get_their_own_results_path_and_never_touch_os_environ(tmp_path, monkeypatch):
+    import os
+    import threading
+
+    from coordinator_core.testing.leg_reporter import RESULTS_ENV
+
+    monkeypatch.delenv(RESULTS_ENV, raising=False)
+    seen: list[str] = []
+    gate = threading.Barrier(3, timeout=20)
+    environ_during: list = []
+
+    def fake(targets, cwd, seconds, env=None):
+        seen.append(env[RESULTS_ENV])
+        gate.wait()  # all three legs are in flight at once
+        environ_during.append(os.environ.get(RESULTS_ENV))
+        _write_done(env, [f"{t}::test_a" for t in targets])
+        return 0, [f"{len(targets)} passed in 0.1s"]
+
+    rc, lines, info = leg_batch.run_legs(_three_legs(), str(tmp_path), fake, lambda: 500.0, 540.0, tmp_path / "s")
+    assert rc == 0 and info["legs"] == 3
+    assert len(set(seen)) == 3
+    assert environ_during == [None, None, None] and RESULTS_ENV not in os.environ
+    assert [(b["index"], b["rc"], b["passed"], b["failed"], b["timed_out"]) for b in info["batches"]] == [
+        (0, 0, 12, 0, False), (1, 0, 12, 0, False), (2, 0, 6, 0, False)]
+    assert lines[-1] == "30 passed, 0 failed in 0s"
+
+
+def test_an_over_long_first_batch_does_not_starve_batches_two_and_three_concurrent(tmp_path):
+    def fake(targets, cwd, seconds, env=None):
+        if "tests/t0.py" in targets:
+            raise subprocess.TimeoutExpired("pytest", seconds)
+        _write_done(env, [f"{t}::test_a" for t in targets])
+        return 0, ["ok"]
+
+    with pytest.raises(leg_batch.LegTimeout) as caught:
+        leg_batch.run_legs(_three_legs(), str(tmp_path), fake, lambda: 500.0, 540.0, tmp_path / "s")
+    credit = caught.value.credit
+    batches = credit["batches"]
+    assert [b["timed_out"] for b in batches] == [True, False, False]
+    assert [b["passed"] for b in batches] == [0, 12, 6]
+    assert len(credit["done"]) == 18
+    fields = leg_batch.credit_fields(credit)
+    assert fields["tests_run"] == 18 and fields["batches"] == batches
+    assert set(fields["unrun_targets"]) == {f"tests/t{i}.py" for i in range(12)}
+
+
+def test_without_env_support_legs_run_in_turn_each_held_to_its_share_and_all_run(tmp_path):
+    shares: list[float] = []
+    calls: list[str] = []
+
+    def legacy(targets, cwd, seconds):
+        import os
+
+        from coordinator_core.testing.leg_reporter import RESULTS_ENV
+
+        calls.append(targets[0])
+        shares.append(seconds)
+        if targets[0] == "tests/t0.py":
+            raise subprocess.TimeoutExpired("pytest", seconds)
+        _write_done({RESULTS_ENV: os.environ[RESULTS_ENV]}, [f"{t}::test_a" for t in targets])
+        return 0, ["ok"]
+
+    with pytest.raises(leg_batch.LegTimeout) as caught:
+        leg_batch.run_legs(_three_legs(), str(tmp_path), legacy, lambda: 500.0, 540.0, tmp_path / "s")
+    assert calls == ["tests/t0.py", "tests/t12.py", "tests/t24.py"]
+    assert shares == [180.0, 180.0, 180.0]
+    assert [(b["timed_out"], b["passed"]) for b in caught.value.credit["batches"]] == [(True, 0), (False, 12), (False, 6)]
+
+
+def test_worker_count_is_bounded_by_the_leg_count_and_the_box_cap(monkeypatch):
+    from coordinator_core.install import derive_worker_cap
+
+    monkeypatch.setattr(derive_worker_cap, "derive_cap", lambda: 2)
+    assert leg_batch.worker_cap(3) == 2 and leg_batch.worker_cap(1) == 1
+    monkeypatch.setattr(derive_worker_cap, "derive_cap", lambda: 0)
+    assert leg_batch.worker_cap(5) == 1
+
+
 def test_a_timeout_credits_every_finished_test_and_names_the_slow_file(tmp_path):
     root = _repo(tmp_path, {
         "test_fast.py": """

@@ -205,11 +205,11 @@ def _git(repo: Path, args: Sequence[str], data: Optional[bytes] = None) -> "subp
     return subprocess.run(["git", "-C", str(repo), *args], input=data, capture_output=True, **no_console_creationflags())
 
 
-def _scratch_root() -> Optional[Path]:
-    from coordinator_core import machine_resolver
+def _scratch_root() -> Path:
+    """`paths.scratch_root`, else the managed Temp root: a box without the key still runs its test leg."""
+    from coordinator_core import temp_layout
 
-    raw = machine_resolver.registry_get(run_delta.SCRATCH_KEY)
-    return Path(raw) if raw else None
+    return temp_layout.scratch_root()
 
 
 def _job_dir(scratch: Path, job: str) -> Path:
@@ -230,8 +230,6 @@ def remote_run(params: dict, repo_root: Optional[Path] = None) -> dict:
     if run_delta._digest(head, patch, files) != digest:
         return {"ok": False, "reason": "digest_mismatch"}
     scratch = _scratch_root()
-    if scratch is None:
-        return {"ok": False, "reason": f"settings-key-missing: {run_delta.SCRATCH_KEY}"}
     repo = Path(repo_root) if repo_root else Path(os.getcwd())
     if _git(repo, ["cat-file", "-e", f"{head}^{{commit}}"]).returncode != 0:
         packed = params.get("git_bundle_b64")
@@ -257,8 +255,27 @@ def _spawn_detached(argv: list, jdir: Path) -> int:
     """Start `argv` outliving this process (cwd `jdir`, output to `jdir/wrap.log`); its pid."""
     extra = {"start_new_session": True} if os.name != "nt" else {}
     with open(jdir / "wrap.log", "wb") as log:
-        proc = subprocess.Popen(argv, cwd=str(jdir), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                                env=_engine_env(), **extra, **no_console_creationflags())
+        if os.name == "nt":
+            base = no_console_creationflags()
+            group = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x200)
+            breakaway = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+
+            def _flags(bits: int) -> dict:
+                kw = dict(base)
+                kw["creationflags"] = int(base.get("creationflags", 0)) | bits
+                return kw
+
+            try:
+                proc = subprocess.Popen(argv, cwd=str(jdir), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                        env=_engine_env(), **_flags(group | breakaway))
+            except OSError as exc:
+                log.write(f"breakaway from job refused ({exc}); spawned without it, so this leg dies with its worker\n".encode())
+                log.flush()
+                proc = subprocess.Popen(argv, cwd=str(jdir), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                        env=_engine_env(), **_flags(group))
+        else:
+            proc = subprocess.Popen(argv, cwd=str(jdir), stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                                    env=_engine_env(), **extra, **no_console_creationflags())
     return proc.pid
 
 
@@ -316,8 +333,6 @@ def remote_poll(params: dict, repo_root: Optional[Path] = None) -> dict:
     scratch = _scratch_root()
     if not isinstance(job, str) or not _JOB.fullmatch(job):
         return {"ok": False, "reason": "bad_params"}
-    if scratch is None:
-        return {"ok": False, "reason": f"settings-key-missing: {run_delta.SCRATCH_KEY}"}
     jdir = _job_dir(scratch, job)
     if not jdir.is_dir():
         return {"ok": False, "reason": "unknown_job"}

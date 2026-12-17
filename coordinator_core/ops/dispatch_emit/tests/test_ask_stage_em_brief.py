@@ -37,3 +37,13 @@ def test_no_em_brief_leaves_the_brief_without_the_section(repo):  # noqa: F811
     m = stage(repo, run_id="eb2", sizing_rel=SIZING_REL, writes=["pkg/a.py"])
     brief = (repo / m.rows[0].brief_path).read_text(encoding="utf-8")
     assert "EM diagnosis" not in brief
+
+
+def test_an_xs_staged_row_brief_omits_the_shared_prompt_head(repo):  # noqa: F811
+    from coordinator_core.ops.dispatch_emit.emit import _ROW_PROMPT_HEAD
+
+    _sizing(repo, {"em_brief": _DIAG})
+    m = stage(repo, run_id="eb3", sizing_rel=SIZING_REL, writes=["pkg/a.py"])
+    brief = (repo / m.rows[0].brief_path).read_text(encoding="utf-8")
+    assert _ROW_PROMPT_HEAD not in brief
+    assert _DIAG in brief

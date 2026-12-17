@@ -56,7 +56,7 @@ def _put(repo, route="roadmap", xl_exit=None, mode="pm", tshirt="XL"):
 def _compose(repo, **over):
     kw = dict(
         repo_root=repo.as_posix(), prompt=None, sizing_rel=REL, run_id="r1", session_id=None,
-        wrap_stage=lambda t: (_PB, ["Plan"]), plan_blitz_text="stub", roadmap_blitz_text=_RB,
+        wrap_stage=lambda t, **_kw: (_PB, ["Plan"]), plan_blitz_text="stub", roadmap_blitz_text=_RB,
         plan_blitz_args={"x": 1}, **REVIEW_KW,
     )
     kw.update(over)

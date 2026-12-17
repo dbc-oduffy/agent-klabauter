@@ -12,8 +12,8 @@ from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_xs_minimal_script
 _LABEL_RE = re.compile(r"label: '([^']+)'")
 
 
-def test_the_kept_leg_set_is_only_the_stage_read() -> None:
-    assert ask_compose._XS_KEPT_LEGS == frozenset({"blitz-stage-read"})
+def test_the_kept_leg_set_is_the_stage_read_the_ledger_replan_and_the_halt_commit() -> None:
+    assert ask_compose._XS_KEPT_LEGS == frozenset({"blitz-stage-read", "ledger-replan", "halt-commit"})
 
 
 def test_agent_emits_the_kept_leg_and_stubs_others_under_xs_minimal() -> None:
@@ -40,6 +40,7 @@ def test_the_composed_xs_script_dispatches_stage_read_and_stubs_the_rest(monkeyp
     script = _compose(monkeypatch, "xs")
     live = [ln for ln in script.splitlines() if re.search(r"(?<![\w.])agent\(", ln) and "const _xsNoAgent" not in ln]
     labels = {m for ln in live for m in _LABEL_RE.findall(ln) if not m.startswith("work:")}
-    assert labels <= {"blitz-stage-read"}, labels
+    assert labels <= {"blitz-stage-read", "ledger-replan", "halt-commit", "review:coordinator:code-reviewer"}, labels
+    assert {"blitz-stage-read", "ledger-replan", "halt-commit"} <= labels
     assert "_xsNoAgent(" in script
     assert "the XS minimal route dispatches only its executor" in script

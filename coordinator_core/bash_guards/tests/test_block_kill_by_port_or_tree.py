@@ -567,6 +567,63 @@ def test_a_python_kill_of_a_spawned_child_beside_an_unfed_lookup_is_allowed(tmp_
     assert denied("python spawned.py", tmp_path) is None
 
 
+def test_a_tree_kill_of_an_own_popen_child_beside_a_read_only_name_check_is_allowed(tmp_path):
+    body = (
+        "import subprocess, psutil\n"
+        "def another_editor_running():\n"
+        "    return any(p.name() == 'editor.exe' for p in psutil.process_iter())\n"
+        "proc = subprocess.Popen(['editor'])\n"
+        "if another_editor_running():\n"
+        "    print('busy')\n"
+        "subprocess.run(['taskkill', '/F', '/T', '/PID', str(proc.pid)])\n"
+    )
+    _write(tmp_path, "pilot_a.py", body)
+    assert denied("python pilot_a.py", tmp_path) is None
+
+
+def test_terminate_of_an_own_popen_child_beside_a_process_iter_loop_in_another_function_is_allowed(tmp_path):
+    body = (
+        "import subprocess, psutil\n"
+        "def editor_running():\n"
+        "    for proc in psutil.process_iter(['name']):\n"
+        "        if proc.info['name'] == 'editor.exe':\n"
+        "            return True\n"
+        "    return False\n"
+        "def run():\n"
+        "    proc = subprocess.Popen(['editor'])\n"
+        "    try:\n"
+        "        proc.wait(timeout=5)\n"
+        "    except subprocess.TimeoutExpired:\n"
+        "        proc.terminate()\n"
+        "        proc.kill()\n"
+        "if not editor_running():\n"
+        "    run()\n"
+    )
+    _write(tmp_path, "pilot_b.py", body)
+    assert denied("python pilot_b.py", tmp_path) is None
+
+
+@pytest.mark.parametrize("name,body", [
+    ("iter_terminate_fn.py",
+     "import subprocess, psutil\n"
+     "def run():\n    proc = subprocess.Popen(['x'])\n    proc.wait()\n"
+     "def reap():\n    for proc in psutil.process_iter():\n        proc.terminate()\n"),
+    ("iter_tree.py",
+     "import subprocess, psutil\nproc = subprocess.Popen(['x'])\n"
+     "for p in psutil.process_iter():\n"
+     "    subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)])\n"),
+    ("rebound.py",
+     "import os, subprocess, psutil\nproc = subprocess.Popen(['x'])\n"
+     "proc = psutil.net_connections()[0]\nos.kill(proc.pid, 9)\n"),
+    ("unparsable_tree.py",
+     "import subprocess, psutil\nlist(psutil.process_iter()\nproc = subprocess.Popen(['x'])\n"
+     "subprocess.run(['taskkill', '/T', '/PID', str(proc.pid)])\n"),
+])
+def test_a_lookup_pid_reaching_a_kill_denies_beside_an_own_popen_child(tmp_path, name, body):
+    _write(tmp_path, name, body)
+    assert denied(f"python {name}", tmp_path)
+
+
 def test_the_deny_reason_names_the_lookup_that_feeds_the_kill(tmp_path):
     body = (
         "import os, psutil\n"

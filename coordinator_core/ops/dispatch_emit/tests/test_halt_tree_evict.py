@@ -277,6 +277,25 @@ def test_restore_own_delta_writes_nothing_over_a_tree_that_holds_the_recorded_by
     assert (repo / "t.py").read_bytes() == parked
 
 
+@pytest.mark.parametrize("bytes_match", [True, False])
+def test_restore_own_delta_counts_a_no_own_delta_path_holding_the_evicted_blob_as_already_restored(
+    tmp_path: Path, bytes_match: bool
+) -> None:
+    repo, rec, _ = _evicted_world(tmp_path)
+    _declare(repo, RUN, ["t.py"])
+    (repo / "t.py").write_bytes(b"a = 2\n")
+    hte.evict(repo, rec, ["t.py"])
+    if not bytes_match:
+        (repo / "t.py").write_bytes(b"a = 3\n")
+
+    result = hte.restore_own_delta(repo, rec, RUN)["t.py"]
+
+    if bytes_match:
+        assert result == {"status": "already-restored"}
+    else:
+        assert result["status"] == "skipped"
+
+
 def test_restore_own_delta_supersedes_a_snapshot_the_run_itself_edited_past(tmp_path: Path) -> None:
     from coordinator_core.ops.dispatch_emit import own_edit_journal
 

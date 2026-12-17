@@ -141,6 +141,9 @@ def test_resumed_run_holds_no_footprint_but_stays_live_to_session_readers(repo) 
     _submit(repo, "r1")
     live_run_writes.index_stage(repo, "r1", {"rows": [{"writes": ["a.py"]}]})
     _mark(repo, "r1", "resumed")
+    (warp_live._ask_record_dir(repo, "r1") / "run-stage.json").write_text(
+        json.dumps({"stage": "staged"}), encoding="utf-8"
+    )
     assert live_run_writes.live_footprints(repo, exclude_run_id=None) == {}
     assert warp_live.live_run_for_session(repo, "s") == "r1"
 
@@ -155,6 +158,42 @@ def test_halted_run_holds_no_footprint_and_keeps_its_record(repo) -> None:
     assert set(got) == {"live"}
     assert live_run_writes.overlaps(["chain/__main__.py"], got) == {"live": ["chain/__main__.py"]}
     assert (warp_live._ask_record_dir(repo, "h1") / warp_live._HALTED_FILE).is_file()
+
+
+def _stage_file(root, run_id, stage="staged") -> None:
+    d = root / "state" / "warp" / run_id
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "run-stage.json").write_text(json.dumps({"stage": stage, "session_id": "s"}), encoding="utf-8")
+
+
+def test_closed_marker_over_a_staged_run_stage_releases_the_footprint(repo) -> None:
+    for rid in ("cancelled", "live"):
+        run_token.mint(repo, rid, SCRIPT, session_id="s")
+        _stage(repo, rid, rows=[["a.py"]])
+        _stage_file(repo, rid, "staged")
+    _mark(repo, "cancelled", "closed")
+    assert set(live_run_writes.live_footprints(repo, exclude_run_id=None)) == {"live"}
+
+
+def test_owner_dead_run_is_absent_and_owner_unknown_run_is_present(repo, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.warm import live_runs
+
+    verdicts = {"dead1": "dead", "unk1": "unknown", "live1": "live"}
+    for rid in verdicts:
+        run_token.mint(repo, rid, SCRIPT, session_id="s")
+        _stage(repo, rid, rows=[[f"{rid}.py"]])
+        _stage_file(repo, rid, "staged")
+    monkeypatch.setattr(live_runs, "_never_started", lambda *a, **k: False)
+    monkeypatch.setattr(live_runs, "_minted_without_fire_past_grace", lambda *a, **k: False)
+    monkeypatch.setattr(live_runs, "_owner_state", lambda root, run_id, data: (verdicts[run_id], "b"))
+    got = live_run_writes.live_footprints(repo, exclude_run_id=None)
+    assert set(got) == {"unk1", "live1"}
+    assert got["unk1"] == frozenset({"unk1.py"})
+
+
+def test_unconsumed_token_only_run_with_no_stage_file_is_still_held(repo) -> None:
+    run_token.mint(repo, "t1", SCRIPT, session_id="s")
+    assert live_run_writes.live_footprints(repo, exclude_run_id=None) == {"t1": None}
 
 
 def test_prune_drops_a_launched_row_whose_owner_exited_and_keeps_a_live_owner(repo, monkeypatch: pytest.MonkeyPatch) -> None:

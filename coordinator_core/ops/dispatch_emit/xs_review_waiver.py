@@ -1,4 +1,4 @@
-"""The conditions under which an XS run owes no separate review agent, as Python predicates, plus the two measured inputs (diff lines, falsifier ran)."""
+"""The retired XS review waiver (an XS or S run always keeps its one code-reviewer), plus the two measured inputs (diff lines, falsifier ran)."""
 
 from __future__ import annotations
 
@@ -8,9 +8,8 @@ from typing import Any, Optional
 
 from coordinator_core.git.run import run_git
 from coordinator_core.ops.dispatch_emit import xs_diff_budget
-from coordinator_core.ops.dispatch_emit.xs_scout_values import SENSITIVE_PATH
 
-#: Largest changed-line count (added + removed) an XS run may carry and still skip the review agent.
+#: The diff bound the retired waiver used; no decision reads it now.
 MAX_XS_DIFF_LINES = 40
 
 #: Test-leg statuses on which the scoped tests passed on the run's sha.
@@ -26,19 +25,9 @@ def xs_review_waived(
     falsifier_ran: bool,
     xs_tail: bool = False,
 ) -> bool:
-    """True only when every condition holds: the sizing declares XS, the diff is measured and at most
-    `MAX_XS_DIFF_LINES`, no touched path is a hook, guard, install, security, doctrine, agent-prompt, skill or
-    contract surface, a scoped test covers the change, and the exit-criterion falsifier ran. An unmeasured diff
-    (None) never waives."""
-    return bool(
-        declared_xs
-        and not xs_tail
-        and changed_lines is not None
-        and changed_lines <= MAX_XS_DIFF_LINES
-        and scoped_test_targets
-        and falsifier_ran
-        and not any(SENSITIVE_PATH.search(str(p).replace("\\", "/")) for p in code_paths)
-    )
+    """Always False: an XS or S run keeps exactly one code-reviewer, whatever its test colour or diff size
+    (`SMALL_ARM_CODE_REVIEWERS`). The parameters stay so a caller of the retired decision still binds."""
+    return False
 
 
 def xs_diff_changed_lines(repo_root: str | Path, paths: Sequence[str]) -> Optional[int]:

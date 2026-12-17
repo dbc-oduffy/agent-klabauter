@@ -189,7 +189,7 @@ def _owner_gone_witness(monkeypatch):
     """Positive death witness: the stage names an owning session and the liveness probe reads it dead."""
     from coordinator_core.warm import live_runs
 
-    monkeypatch.setattr(live_runs, "_owner_live", lambda session_id: False)
+    monkeypatch.setattr(live_runs, "_owner_live", lambda session_id, memo=None: False)
 
 
 def test_start_refuses_a_staged_or_past_minted_run(tmp_path):
@@ -210,12 +210,41 @@ def test_abandon_accepts_a_quiescent_staged_run_whose_owner_is_admitted_and_gone
     assert halted_run._read(rdir)["halted"] == "abandoned"
 
 
+def _a8a776_stage(rdir):
+    (rdir / "run-stage.json").write_text(json.dumps({"stage": "staged", "started_at": "2026-12-15T15:19:00Z"}), encoding="utf-8")
+
+
+def test_abandon_dry_run_admits_a_markerless_staged_fireless_run_without_stubbed_liveness(tmp_path):
+    rdir = _repo(tmp_path, stage="staged")
+    _a8a776_stage(rdir)
+    out = _call(tmp_path, "abandon", dry_run=True)
+    assert out["ok"] is True and out["refusal"] is None
+    assert not (rdir / halted_run.HALTED_FILE).exists()
+
+
+def test_abandon_writes_the_marker_for_a_markerless_staged_fireless_run(tmp_path, monkeypatch):
+    rdir = _repo(tmp_path, stage="staged")
+    _a8a776_stage(rdir)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": []})
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is True and out["refusal"] is None
+    assert halted_run._read(rdir)["halted"] == "abandoned"
+
+
+def test_abandon_dry_run_still_refuses_that_shape_while_a_fire_is_live(tmp_path, monkeypatch):
+    rdir = _repo(tmp_path, stage="staged")
+    _a8a776_stage(rdir)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: True)
+    out = _call(tmp_path, "abandon", dry_run=True)
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+
+
 def test_abandon_refuses_a_staged_run_whose_owner_is_live(tmp_path, monkeypatch):
     from coordinator_core.warm import live_runs
 
     rdir = _repo(tmp_path, stage="staged")
     _owned_stage(rdir)
-    monkeypatch.setattr(live_runs, "_owner_live", lambda session_id: True)
+    monkeypatch.setattr(live_runs, "_owner_live", lambda session_id, memo=None: True)
     monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
     out = _call(tmp_path, "abandon")
     assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
@@ -487,6 +516,7 @@ def test_abandon_proceeds_past_a_dead_terminal_or_foreign_child(tmp_path, monkey
     assert _call(tmp_path, "abandon", dry_run=True)["ok"] is True
     stage_file.write_text(json.dumps({"stage": "executing", "session_id": "s"}), encoding="utf-8")
     (tmp_path / "state" / "warp" / CHILD / "run.json").write_text(json.dumps({"chain_parent": "ask-other-abcdef"}), encoding="utf-8")
+    minted_run._CHAIN_PARENT_CACHE.clear()
     assert _call(tmp_path, "abandon")["ok"] is True
 
 
@@ -820,3 +850,113 @@ def test_a_past_minted_refusal_names_the_working_call(tmp_path, monkeypatch):
     out = _call(tmp_path, "start")
     command = run_exit.working_exit(tmp_path, RUN)["command"]
     assert command and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED) and command in out["refusal"]
+
+
+def _record_emit_host(tmp_path, host):
+    """Write the run script's receipt recording ``host`` as its emitter, stamped with the running engine."""
+    receipt = tmp_path / "scratch" / "warp" / f"{RUN}.workflow.mjs.emitted.json"
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+    receipt.write_text(json.dumps({"sha256": "x", "emit_host": host, "engine_sha": halt_resume_record.engine_sha()}), encoding="utf-8")
+
+
+def test_a_claude_emitted_root_started_from_a_codex_host_refuses_naming_the_host_and_native_call(tmp_path, monkeypatch):
+    _repo(tmp_path)
+    _record_emit_host(tmp_path, "claude")
+    monkeypatch.setattr(minted_run, "running_host", lambda: "codex")
+    out = _call(tmp_path, "start")
+    assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_CROSS_HOST)
+    assert "claude" in out["refusal"] and "Workflow({scriptPath:" in out["refusal"] and RUN in out["refusal"]
+    assert not out.get("script_path") and not out.get("fire_args")
+
+
+def test_a_codex_emitted_root_started_from_a_claude_host_names_the_invoke_call(tmp_path, monkeypatch):
+    _repo(tmp_path)
+    _record_emit_host(tmp_path, "codex")
+    monkeypatch.setattr(minted_run, "running_host", lambda: "claude")
+    out = _call(tmp_path, "start")
+    assert out["ok"] is False and f"coordinator-invoke {minted_run.OP_NAME}" in out["refusal"] and "codex" in out["refusal"]
+
+
+def test_a_same_host_start_still_returns_its_launcher(tmp_path, monkeypatch):
+    _repo(tmp_path)
+    _record_emit_host(tmp_path, "claude")
+    monkeypatch.setattr(minted_run, "running_host", lambda: "claude")
+    out = _call(tmp_path, "start")
+    assert out["ok"] is True and out["script_path"]
+
+
+@pytest.mark.parametrize("emitted,running", [(None, "codex"), ("claude", None)])
+def test_a_root_or_caller_with_no_known_host_keeps_todays_start(tmp_path, monkeypatch, emitted, running):
+    _repo(tmp_path)
+    if emitted:
+        _record_emit_host(tmp_path, emitted)
+    monkeypatch.setattr(minted_run, "running_host", lambda: running)
+    assert _call(tmp_path, "start")["ok"] is True
+
+
+def _never_fired_run(tmp_path, age_s, stage="staged"):
+    from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+    rdir = _repo(tmp_path, stage=stage)
+    halted_run.write_halt_marker(rdir, halted="criterion_not_met", sizing_rel="state/sizings/x.yaml", run_base_sha="a" * 40)
+    halted_run.mark_resumed(rdir)
+    launcher = f"resume-{RUN}-abc123"
+    (rdir / halt_resume_record.REFIRE_PENDING_FILE).write_text(
+        json.dumps({"script_path": f"scratch/warp/{launcher}.workflow.mjs", "launched_at": time.time() - age_s, "kind": "launcher"}) + "\n",
+        encoding="utf-8",
+    )
+    return rdir, launcher
+
+
+def test_start_admits_a_halt_marked_run_whose_launcher_never_fired_and_names_the_launcher(tmp_path, monkeypatch):
+    from coordinator_core import warp_live
+
+    _, launcher = _never_fired_run(tmp_path, warp_live.UNLAUNCHED_GRACE_SECONDS + 60)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    out = _call(tmp_path, "start")
+    assert out["ok"] is True and out["refusal"] is None
+    assert out["note"] == f"launcher_never_fired {launcher}"
+
+
+def test_start_still_refuses_a_halt_marked_run_whose_launcher_has_a_live_fire(tmp_path, monkeypatch):
+    from coordinator_core import warp_live
+
+    _never_fired_run(tmp_path, warp_live.UNLAUNCHED_GRACE_SECONDS + 60)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: True)
+    assert _call(tmp_path, "start")["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+
+
+def test_start_still_refuses_a_halt_marked_run_whose_launcher_is_inside_its_grace(tmp_path, monkeypatch):
+    _never_fired_run(tmp_path, 5)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    assert _call(tmp_path, "start")["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+
+
+def _park_launcher(tmp_path, rel):
+    rdir = tmp_path / "state" / "warp" / RUN
+    (tmp_path / rel).write_text("// resume\n", encoding="utf-8")
+    (rdir / "refire-pending.json").write_text(
+        json.dumps({"script_path": rel, "kind": "launcher", "launched_at": time.time()}) + "\n", encoding="utf-8")
+
+
+def test_start_args_names_the_resume_workflow_file_of_a_never_fired_launcher(tmp_path, monkeypatch):
+    _repo(tmp_path)
+    rel = f"scratch/warp/resume-{RUN}-a1b2c3.workflow.mjs"
+    _park_launcher(tmp_path, rel)
+    monkeypatch.setattr(minted_run, "_never_fired_launcher", lambda root, run_id: "resume-launcher")
+    assert minted_run.start_args(tmp_path, RUN)["script_path"] == rel
+
+
+def test_start_args_keeps_the_run_script_when_the_launcher_is_not_never_fired(tmp_path, monkeypatch):
+    _repo(tmp_path)
+    _park_launcher(tmp_path, f"scratch/warp/resume-{RUN}-a1b2c3.workflow.mjs")
+    monkeypatch.setattr(minted_run, "_never_fired_launcher", lambda root, run_id: None)
+    assert minted_run.start_args(tmp_path, RUN)["script_path"] == f"scratch/warp/{RUN}.workflow.mjs"
+
+
+def test_start_args_keeps_the_run_script_for_a_launcher_naming_another_run(tmp_path, monkeypatch):
+    _repo(tmp_path)
+    _park_launcher(tmp_path, "scratch/warp/resume-ask-20261102T120000-other-a1b2c3.workflow.mjs")
+    monkeypatch.setattr(minted_run, "_never_fired_launcher", lambda root, run_id: "resume-launcher")
+    assert minted_run.start_args(tmp_path, RUN)["script_path"] == f"scratch/warp/{RUN}.workflow.mjs"

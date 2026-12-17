@@ -1338,12 +1338,15 @@ def send_mux(stdin, stdout):
     return _serve_send_mux(stdin, stdout, signal.alarm)
 
 
+SEND_MUX_IDLE_WATCHDOG_SECONDS = 120
+
+
 def _serve_send_mux(stdin, stdout, arm):
     """One SSH forced command, with the normal named send checks on every request."""
     from _unimatrix.off_switch import is_off
 
     while True:
-        arm(120)
+        arm(SEND_MUX_IDLE_WATCHDOG_SECONDS)
         try:
             line = stdin.readline(512 * 1024 + 1)
         finally:
@@ -1779,6 +1782,9 @@ def pipe_handler(emit) -> "callable":
     return handle
 
 
+STALE_MARK = "unimatrixStale"  # external-constraint: unimatrix-roster.py STALE_FIELD
+
+
 class Mirror:
     """One registered inbox name: its bound socket and the registry files it owns."""
 
@@ -1787,12 +1793,21 @@ class Mirror:
         self.entry_path, self.key_path = entry_path, key_path
         self.entry = entry
 
-    def refresh_far_liveness(self, now):
-        """Re-stamp the entry file by atomic replace when its stamp is older than LEASE_SECONDS / 2."""
+    def refresh_far_liveness(self, now) -> None:
+        """Re-stamp the entry file by atomic replace when its stamp is older than LEASE_SECONDS / 2.
+
+        invariant: a `unimatrixStale` mark the roster wrote on disk is carried, never erased (erasing it
+        made the roster re-mark and re-log every flagged face on every pass)."""
         field = _core_module("protocol").FAR_LIVE_AT_FIELD
         if self.entry is None or now - self.entry.get(field, 0) <= LEASE_SECONDS / 2:
             return
         stamped = {**self.entry, field: now}
+        try:
+            with open(self.entry_path, encoding="utf-8") as fh:
+                if json.load(fh).get(STALE_MARK) is True:
+                    stamped[STALE_MARK] = True
+        except (OSError, ValueError, AttributeError):
+            pass
         tmp = self.entry_path + ".tmp"
         try:
             with open(tmp, "w", encoding="utf-8", newline="\n") as fh:

@@ -14,6 +14,15 @@ pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 _BLANK_EXIT_1 = {**_FULL, "exec_status": "ran", "exit_code": 1, "stdout": "", "stderr": ""}
 
 
+@pytest.fixture(autouse=True)
+def _literal_script_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The harness slices the composed script by literal text, so it must not be minified past the size ceiling."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
+
 def _engine(exit_code: int, stderr: str, stdout: str = "") -> str:
     return (
         f"return {{ exit_code: {exit_code}, stdout: {stdout!r}, stderr: {stderr!r}, "
@@ -26,6 +35,8 @@ def test_a_blank_non_zero_scout_exit_reaches_the_host_op_and_detail_is_its_stder
     assert [o["op"] for o in out["ops"]] == [OP_SIZING_ASSEMBLE_SCOUTED]
     assert "sizing-assemble failed (exit 1)" in out["halted"]["reason"]
     assert out["halted"]["detail"] == "sizing_assemble: relayed ask file unreadable"
+    next_action = out["halted"]["next_action"]
+    assert isinstance(next_action, str) and next_action.lower().count("resubmit") == 1
 
 
 def test_op_stderr_outranks_the_scout_model_halt_reason(tmp_path: Path) -> None:

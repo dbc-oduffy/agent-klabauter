@@ -63,7 +63,7 @@ def test_clause_prefers_the_regate_pull_over_the_first_pull():
 @pytest.mark.parametrize("in_run_commit", [False, True])
 def test_next_action_prefers_the_repin_action(in_run_commit):
     script = _compose(in_run_commit=in_run_commit)
-    assert "_halted?.next_action?.kind === 'repin_register' ? _halted.next_action :" in script
+    assert "['repin_register', " in script and "].includes(_halted?.next_action?.kind) ? _halted.next_action :" in script
 
 
 def test_scripts_pass_run_checks_and_fit_the_byte_cap():

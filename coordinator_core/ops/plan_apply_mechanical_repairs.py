@@ -48,6 +48,7 @@ from coordinator_core.ops._premise_repair import (
 )
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.ops.plan_repin_register import _frontmatter
+from coordinator_core.ops.spine_dump import assert_spine_parses, dump_spine_rows
 from coordinator_core.session import record_homes
 
 _PARAMS = frozenset({"plan", "repairs"})
@@ -152,9 +153,8 @@ def _add_falsifier(text: str, repair: dict) -> str:
     while f"F{n}" in taken:
         n += 1
     _sizing, claimed_ids = rr.plan_claims(_frontmatter(text) or "")
-    dumped = yaml.safe_dump(
-        [falsifier_task(anchor, claim, f"F{n}", list(claimed_ids)[:1])],
-        default_flow_style=False, sort_keys=False, allow_unicode=True, width=10**6,
+    dumped = dump_spine_rows(
+        [falsifier_task(anchor, claim, f"F{n}", list(claimed_ids)[:1])]
     ).rstrip("\n")
     first = next((ln for ln in lines[start:end] if ln.strip()), "")
     pad = " " * (len(first) - len(first.lstrip(" ")))
@@ -163,6 +163,7 @@ def _add_falsifier(text: str, repair: dict) -> str:
     while at > start and not lines[at - 1].strip():
         at -= 1
     lines[at:at] = block
+    assert_spine_parses("\n".join(lines[start : end + len(block)]))
     return "\n".join(lines)
 
 

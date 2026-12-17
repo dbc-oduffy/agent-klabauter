@@ -43,7 +43,8 @@ def test_forced_step_overrun_is_named_with_its_delta(clock) -> None:
     assert {"process_time_ms", "spawns", "cap_secs"} <= set(row)
 
 
-def test_halt_reply_carries_the_receipt_after_the_scope_unwinds(clock) -> None:
+def test_halt_reply_carries_the_receipt_after_the_scope_unwinds(clock, monkeypatch) -> None:
+    monkeypatch.setattr(land_deadline, "_cpu", clock)
     with pytest.raises(land_deadline.LandDeadlineExceeded) as raised:
         with land_deadline.scope(budget_secs=1.0):
             land_deadline.check("land_run.slow")
@@ -70,6 +71,93 @@ def test_the_named_step_is_the_one_that_overran_not_a_cheaper_neighbour(clock) -
         "step": "b.slow", "cap_secs": pytest.approx(1.0), "measured_secs": pytest.approx(4.0),
         "delta_secs": pytest.approx(3.0),
     }
+
+
+def test_an_owed_judge_overrun_is_not_a_later_halts_overrun_step(clock) -> None:
+    judge = "reach_claims_tree.judge_reach_claims"
+    with pytest.raises(land_deadline.LandDeadlineExceeded) as raised:
+        with land_deadline.scope(budget_secs=10.0):
+            land_deadline.check("land_run.script_read")
+            with land_deadline.step(judge, cap_secs=1.0):
+                clock.now += 1.4
+            with land_deadline.step("clean_overlay_verify.reverify_on_mismatch", cap_secs=0.5):
+                clock.now += 0.9
+                land_deadline.step_check()
+    receipt = land_deadline.parked_fields(raised.value)
+    judge_row = next(r for r in receipt["leg_receipt"] if r["leg"] == judge)
+    assert judge_row["over_by_secs"] == pytest.approx(0.4)
+    assert receipt["overrun"]["step"] == "clean_overlay_verify.reverify_on_mismatch"
+
+
+def test_a_later_halt_never_names_an_owed_judge_as_spent_by(clock) -> None:
+    judge = "reach_claims_tree.judge_reach_claims"
+    with pytest.raises(land_deadline.LandDeadlineExceeded) as raised:
+        with land_deadline.scope(budget_secs=10.0):
+            land_deadline.check("land_run.script_read")
+            clock.now += 0.2
+            with pytest.raises(land_deadline.LandDeadlineExceeded):
+                with land_deadline.step(judge, cap_secs=1.0):
+                    clock.now += 1.4
+                    land_deadline.step_check()
+            with land_deadline.step(land_deadline.REVERIFY_LEG, cap_secs=0.5):
+                clock.now += 0.6
+                land_deadline.step_check()
+    fields = land_deadline.parked_fields(raised.value)
+    assert raised.value.leg == land_deadline.REVERIFY_LEG
+    assert fields["spent_by"] != judge
+    assert f"spent by {judge}" not in fields["error"]
+
+
+def test_a_halt_in_the_judge_step_itself_still_names_it(clock) -> None:
+    judge = "reach_claims_tree.judge_reach_claims"
+    with pytest.raises(land_deadline.LandDeadlineExceeded) as raised:
+        with land_deadline.scope(budget_secs=10.0):
+            with land_deadline.step(judge, cap_secs=1.0):
+                clock.now += 1.4
+                land_deadline.step_check()
+    assert land_deadline.parked_fields(raised.value)["overrun"]["step"] == judge
+
+
+def test_a_land_that_spent_3_4s_before_the_judge_keeps_the_judge_and_reverify_a_floor_and_commits(clock) -> None:
+    from coordinator_core.ops.dispatch_emit import reach_claims_tree
+
+    judge = reach_claims_tree.GREP_STEP
+    with land_deadline.scope(budget_secs=10.0):
+        land_deadline.check("land_run.script_read")
+        clock.now += 2.0
+        land_deadline.mark("land_run.receipts")
+        clock.now += 0.0
+        with land_deadline.step(judge, reach_claims_tree._judge_share_secs()) as judge_secs:
+            assert judge_secs is not None and judge_secs >= 1.0
+            clock.now += 1.4
+            land_deadline.step_check()
+        land_deadline.check("land_run.integrity")
+        with land_deadline.step(land_deadline.REVERIFY_LEG, cap_secs=8.0) as reverify_secs:
+            assert reverify_secs is not None and reverify_secs >= land_deadline.REVERIFY_RESERVE_SECS
+            clock.now += 0.5
+            land_deadline.step_check()
+        land_deadline.check("land_run.commit")
+
+
+def test_a_land_past_the_budget_before_the_judge_still_commits_when_the_judge_breach_is_owed(clock) -> None:
+    from coordinator_core.ops.dispatch_emit import reach_claims_tree
+
+    judge = reach_claims_tree.GREP_STEP
+    with land_deadline.scope(budget_secs=10.0):
+        land_deadline.check("land_run.script_read")
+        clock.now += 9.0
+        land_deadline.mark("land_run.receipts")
+        share = reach_claims_tree._judge_share_secs()
+        assert share >= 1.0
+        with pytest.raises(land_deadline.LandDeadlineExceeded) as owed:
+            with land_deadline.step(judge, share):
+                clock.now += share + 0.4
+                land_deadline.step_check()
+        assert owed.value.leg == judge
+        land_deadline.check("land_run.integrity")
+        with land_deadline.step(land_deadline.REVERIFY_LEG, cap_secs=8.0) as reverify_secs:
+            assert reverify_secs is not None and reverify_secs > 0.0
+        land_deadline.check("land_run.commit")
 
 
 def test_a_test_gate_using_the_whole_window_leaves_reverify_its_step(clock, monkeypatch) -> None:

@@ -1753,6 +1753,28 @@ def _claude_home() -> Path:
     return Path(base) / ".claude"
 
 
+def _read_manifest_name(path: Path, default: str) -> str:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return default
+    if isinstance(data, dict):
+        name = data.get("name")
+        if isinstance(name, str) and name.strip():
+            return name.strip()
+    return default
+
+
+def _coordinator_marketplace_identity(plugin_root: Path) -> tuple[str, str]:
+    marketplace_name = _read_manifest_name(
+        plugin_root / ".claude-plugin" / "marketplace.json", "agent-coordinator"
+    )
+    plugin_name = _read_manifest_name(
+        plugin_root / ".claude-plugin" / "plugin.json", "coordinator"
+    )
+    return marketplace_name, plugin_name
+
+
 def register_plugin_settings() -> None:
     """Write `$CLAUDE_HOME/settings.json` (or `$HOME/.claude/settings.json`)
     so the coordinator plugin is registered before Claude Code launches in
@@ -1803,10 +1825,17 @@ def register_plugin_settings() -> None:
         settings = {}
 
     marketplace_path = CLONES["coordinator-claude"]["dest"]
-    settings.setdefault("extraKnownMarketplaces", {})["coordinator-claude"] = {
+    mp_name, plugin_name = _coordinator_marketplace_identity(Path(marketplace_path))
+    extra_mkts = settings.setdefault("extraKnownMarketplaces", {})
+    if mp_name != "coordinator-claude":
+        extra_mkts.pop("coordinator-claude", None)
+    extra_mkts[mp_name] = {
         "source": {"source": "directory", "path": marketplace_path}
     }
-    settings.setdefault("enabledPlugins", {})["coordinator@coordinator-claude"] = True
+    enabled = settings.setdefault("enabledPlugins", {})
+    if mp_name != "coordinator-claude":
+        enabled.pop(f"{plugin_name}@coordinator-claude", None)
+    enabled[f"{plugin_name}@{mp_name}"] = True
     env_block = settings.setdefault("env", {})
     env_block["COORDINATOR_PROBE_CANARY"] = "1"
     # The install lands in a non-default settings home, and this process' own
@@ -1822,6 +1851,18 @@ def register_plugin_settings() -> None:
     settings[AUTO_COMPACT_WINDOW_SETTING] = CLOUD_AUTO_COMPACT_WINDOW_TOKENS
 
     _atomic_write_json(settings_path, settings)
+
+    known_mp_path = claude_home / "plugins" / "known_marketplaces.json"
+    if known_mp_path.is_file() and mp_name != "coordinator-claude":
+        try:
+            km = json.loads(known_mp_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            km = None
+        if isinstance(km, dict) and "coordinator-claude" in km:
+            old_entry = km.pop("coordinator-claude")
+            if mp_name not in km and isinstance(old_entry, dict):
+                km[mp_name] = old_entry
+            _atomic_write_json(known_mp_path, km)
 
 
 #: The coordinator plugin's settings-env checker, relative to its clone. Its
@@ -1884,11 +1925,12 @@ def verify_plugin_settings(report: Report) -> None:
         report.plugin_settings = result
         return
 
-    marketplace = settings.get("extraKnownMarketplaces", {}).get("coordinator-claude", {})
+    mp_name, plugin_name = _coordinator_marketplace_identity(Path(CLONES["coordinator-claude"]["dest"]))
+    marketplace = settings.get("extraKnownMarketplaces", {}).get(mp_name, {})
     marketplace_path = marketplace.get("source", {}).get("path")
     result["marketplace_registered"] = marketplace_path is not None
     result["marketplace_path"] = marketplace_path
-    result["plugin_enabled"] = bool(settings.get("enabledPlugins", {}).get("coordinator@coordinator-claude"))
+    result["plugin_enabled"] = bool(settings.get("enabledPlugins", {}).get(f"{plugin_name}@{mp_name}"))
     result["probe_canary_seeded"] = bool(settings.get("env", {}).get("COORDINATOR_PROBE_CANARY"))
     result["auto_compact_window_env"] = settings.get("env", {}).get(AUTO_COMPACT_WINDOW_ENV)
     result["auto_compact_window_setting"] = settings.get(AUTO_COMPACT_WINDOW_SETTING)

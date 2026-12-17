@@ -15,7 +15,9 @@ Wire params:
                                 absolute path to that reviewer's findings sidecar. A WARN or
                                 BLOCKED review is clear only when that sidecar carries a
                                 ``findings_ledger:`` stamp and every row is ``verified: true``
-                                with status absent or ``applied``.
+                                with status absent or ``applied``. An ``APPROVED_AFTER_FIX``
+                                review is clear only with a non-empty ``applied_findings`` (alias
+                                ``appliedFindings``) list or such a ledger; bare, it blocks.
     base_ref (str, optional) — git ref or sha every anchor check reads in place of the working
                                tree (precedence: a git-grep stage's own ref > a claim's
                                ``baseline_ref`` > this). Absent, the newest ``base_ref.json`` run
@@ -123,6 +125,8 @@ _CLEAR_VERDICTS = frozenset(
     }
 )
 _LEDGER_VERDICTS = frozenset({"warn", "blocked"})
+# A plan reviewer that applied every blocking finding itself; clears only with its applied list.
+APPROVED_AFTER_FIX = "APPROVED_AFTER_FIX"
 _PREP_VERDICTS_COMPUTED = frozenset({"PREPPED", "NOT-PREPPED"})
 _INSTRUCTION_MAX = 1000
 _LIVE_DISPOSITIONS = frozenset({"open", "coded"})
@@ -189,6 +193,20 @@ def _rows_clear(read: Optional[tuple]) -> bool:
 def _ledger_verdict(review: dict) -> bool:
     verdict = review.get("verdict")
     return isinstance(verdict, str) and verdict.strip().lower() in _LEDGER_VERDICTS
+
+
+def _approved_after_fix(review: dict, read: Optional[tuple]) -> bool:
+    """APPROVED_AFTER_FIX with an inline applied list holding a non-blank string, or a stamped all-applied ledger."""
+    verdict = review.get("verdict")
+    if not isinstance(verdict, str) or verdict.strip().upper() != APPROVED_AFTER_FIX:
+        return False
+    if read is not None:
+        return _rows_clear(read)
+    for key in ("applied_findings", "appliedFindings"):
+        applied = review.get(key)
+        if isinstance(applied, list) and any(isinstance(x, str) and x.strip() for x in applied):
+            return True
+    return False
 
 
 def _ledger_clear(review: dict, repo_root: Optional[Path]) -> bool:
@@ -634,7 +652,7 @@ def readiness_verdict(
                 "(answered_by: {kind: fix-row, row: <id>}); a PM decision lands as a fix row "
                 "or a ruled_out disposition; a disclosure or ruling file does not clear it",
             ))
-        if _clear(review.get("verdict")):
+        if _clear(review.get("verdict")) or _approved_after_fix(review, read):
             continue
         if _ledger_verdict(review) and _rows_clear(read):
             continue

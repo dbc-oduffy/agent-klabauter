@@ -466,6 +466,7 @@ ASKS_ITEM_KEYS: tuple[str, ...] = (
     "writes",
     "stop_after",
     "after_run",
+    "pm_turn_ref",
 )
 
 AFTER_RUN_KEY = "after_run"

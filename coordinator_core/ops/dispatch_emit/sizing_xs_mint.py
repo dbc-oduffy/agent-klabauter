@@ -78,8 +78,19 @@ def recorded_xs_writes(repo_root: Path, sizing_rel: str) -> list[str]:
             if isinstance(row, Mapping) and row.get("id") == XS_ROW_ID:
                 writes = [w for w in row.get("writes") or () if isinstance(w, str) and w]
                 if writes:
-                    return writes
+                    return _overlap_only(Path(repo_root), writes)
     return []
+
+
+def _overlap_only(repo_root: Path, writes: list[str]) -> list[str]:
+    """Recorded writes narrowed to the live merge's overlap, so a refire never reinherits clean incoming paths;
+    `[]` when the merge leaves none or git cannot answer."""
+    from coordinator_core.ops.dispatch_emit.merge_ask_scope import MergeOverlapEmpty, merge_overlap_writes
+
+    try:
+        return merge_overlap_writes(repo_root, writes)
+    except (MergeOverlapEmpty, RuntimeError):
+        return []
 
 
 def _landed_work_closure_key(gate: Mapping, sizing: Mapping, stem: str, gid: str) -> dict:

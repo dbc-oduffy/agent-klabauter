@@ -163,6 +163,74 @@ def _md_files(session_dir: str) -> list:
     return out
 
 
+#: The share-root child keyed by plan/run slug, not session id: no dead owning session exists for it.
+_DISPATCH_REPORTS = "dispatch-reports"
+
+
+def _all_files(root_dir: str) -> list:
+    """Every regular file under `root_dir`, recursively, as `(path, mtime)` sorted; symlinks are never followed."""
+    out = []
+    stack = [root_dir]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            out.append((entry.path, entry.stat(follow_symlinks=False).st_mtime))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    out.sort()
+    return out
+
+
+def _is_status_retained(path: str) -> bool:
+    """A `.md` sidecar whose `status:` is blocked/thrashing; any other file is never opened."""
+    return path.endswith(".md") and fm_field(path, "status").lower() in _STATUS_NEVER_REAP
+
+
+def _dispatch_report_groups(files: list, dispatch_dir: str) -> list:
+    """Group `files` by the dispatch-reports subdir holding them; a file directly under the dir is its own group."""
+    groups: dict = {}
+    for f, mtime in files:
+        rel = os.path.relpath(f, dispatch_dir)
+        head = rel.split(os.sep, 1)[0] if os.sep in rel else rel
+        groups.setdefault(head, []).append((f, mtime))
+    return [groups[k] for k in sorted(groups)]
+
+
+def _owner_dir(path: str, roots: list) -> str:
+    """The share-root child (session dir or dispatch-reports) holding `path`, '' when under no root."""
+    for root in roots:
+        rel = os.path.relpath(path, root)
+        if not rel.startswith(os.pardir):
+            return os.path.join(root, rel.split(os.sep, 1)[0])
+    return ""
+
+
+def prune_empty_dirs(removed: list, roots: list) -> int:
+    """Remove each now-empty directory above a removed file, up to (never including) its share-root child.
+
+    Returns the number of directories removed; a non-empty or unremovable directory ends that walk."""
+    pruned = 0
+    for f in removed:
+        owner = _owner_dir(f, roots)
+        current = os.path.dirname(f)
+        while owner and current != owner and current.startswith(owner + os.sep):
+            try:
+                os.rmdir(current)
+            except OSError:
+                break
+            pruned += 1
+            current = os.path.dirname(current)
+    return pruned
+
+
 def classify_sidecars(
     share_dirs: list,
     session_live: Callable,
@@ -171,7 +239,7 @@ def classify_sidecars(
     now: float,
     age_floor_days: int,
     limit: Optional[int] = None,
-):
+) -> tuple:
     """The reap decision: `(to_reap, preserved_live, preserved_status, preserved_too_young)`.
 
     Pure over the filesystem and the injected `session_live` predicate — no git, no
@@ -191,21 +259,30 @@ def classify_sidecars(
             if session_id in _NON_SESSION_DIR_NAMES or not is_dir:
                 continue
 
-            files = _md_files(session_dir)
-            if session_live(session_id, cwd=repo_root):
+            files = _all_files(session_dir)
+            if session_id == _DISPATCH_REPORTS:
+                groups = _dispatch_report_groups(files, session_dir)
+            elif session_live(session_id, cwd=repo_root):
                 preserved_live_session += len(files)
                 continue
+            else:
+                groups = [[fm] for fm in files]
 
-            for f, mtime in files:
-                if max(0.0, (now - mtime) / 86400.0) < age_floor_days:
-                    preserved_too_young += 1
+            for group in groups:
+                newest = max(m for _, m in group)
+                if session_id == _DISPATCH_REPORTS and max(0.0, (now - newest) / 86400.0) < age_floor_days:
+                    preserved_too_young += len(group)
                     continue
-                if fm_field(f, "status").lower() in _STATUS_NEVER_REAP:
-                    preserved_status += 1
-                    continue
-                to_reap.append(f)
-                if limit is not None and len(to_reap) >= limit:
-                    return to_reap, preserved_live_session, preserved_status, preserved_too_young
+                for f, mtime in group:
+                    if session_id != _DISPATCH_REPORTS and max(0.0, (now - mtime) / 86400.0) < age_floor_days:
+                        preserved_too_young += 1
+                        continue
+                    if _is_status_retained(f):
+                        preserved_status += 1
+                        continue
+                    to_reap.append(f)
+                    if limit is not None and len(to_reap) >= limit:
+                        return to_reap, preserved_live_session, preserved_status, preserved_too_young
 
     return to_reap, preserved_live_session, preserved_status, preserved_too_young
 
@@ -277,15 +354,18 @@ def reap_untracked_if_due(
     from coordinator_core.review_trail.sweep_tombstone import record_swept
 
     by_session: dict = {}
+    removed: list = []
     for f in to_reap:
         try:
             os.remove(f)
         except OSError:
             continue
-        by_session.setdefault(os.path.basename(os.path.dirname(f)), []).append(os.path.relpath(f, repo_root))
+        removed.append(f)
+        by_session.setdefault(os.path.basename(_owner_dir(f, [root])), []).append(os.path.relpath(f, repo_root))
     for sid, rels in by_session.items():
         record_swept(repo_root, sid, rels, "sidecar_reap", now)
-    return sum(len(rels) for rels in by_session.values())
+    prune_empty_dirs(removed, [root])
+    return len(removed)
 
 
 def reap_stale_sidecars(
@@ -359,7 +439,7 @@ def reap_stale_sidecars(
     def _tombstone(files: list) -> None:
         by_session: dict = {}
         for f in files:
-            by_session.setdefault(os.path.basename(os.path.dirname(f)), []).append(rel_by_file[f])
+            by_session.setdefault(os.path.basename(_owner_dir(f, share_dirs)), []).append(rel_by_file[f])
         for sid, rels in by_session.items():
             record_swept(repo_root, sid, rels, "sidecar_reap", time.time())
 
@@ -371,6 +451,7 @@ def reap_stale_sidecars(
         else:
             _tombstone([f])
         print(f"reaped {f} (untracked, plain rm)", file=out)
+    prune_empty_dirs(untracked_to_reap, share_dirs)
 
     if tracked_to_reap:
         tracked_rel = [os.path.relpath(f, repo_root) for f in tracked_to_reap]
@@ -413,6 +494,7 @@ def reap_stale_sidecars(
                 pass
         for f in tracked_to_reap:
             print(f"reaped {f}", file=out)
+        prune_empty_dirs(tracked_to_reap, share_dirs)
 
     print(f"{len(to_reap)} stale subagent-share sidecar(s) reaped", file=out)
     if preserved_live_session:

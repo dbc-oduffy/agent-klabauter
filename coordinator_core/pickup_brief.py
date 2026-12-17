@@ -596,6 +596,36 @@ def _plans_with_frontmatter_id(repo_root: Path, bare_id: str) -> list[Path]:
     return hits
 
 
+_HANDOFF_ID_RE = re.compile(r"hnd-([a-z0-9][a-z0-9-]*?)-[0-9a-z]{4,}")
+_HANDOFF_DIRS = ("state/handoffs", "archive/handoffs")
+
+
+def _handoffs_with_handoff_id(repo_root: Path, bare_id: str) -> tuple[list[Path], list[Path]]:
+    """(live, archive) handoffs whose frontmatter `handoff_id` equals `bare_id`.
+    Narrowed by filename to the id's title slug, then confirmed on the head."""
+    m = _HANDOFF_ID_RE.fullmatch(bare_id)
+    if m is None:
+        return [], []
+    slug = m.group(1)
+    pattern = re.compile(r"^handoff_id:\s*[\"']?%s[\"']?\s*$" % re.escape(bare_id), re.MULTILINE)
+    found: list[list[Path]] = []
+    for rel_dir in _HANDOFF_DIRS:
+        hits: list[Path] = []
+        base = repo_root / rel_dir
+        if base.is_dir():
+            for candidate in sorted(base.rglob(f"*{slug}*.md")):
+                try:
+                    with open(candidate, "rb") as fh:
+                        head = fh.read(_PLAN_ID_HEAD_BYTES).decode("utf-8", "replace")
+                except OSError:
+                    continue
+                end = head.find("\n---", 3)
+                if head.startswith("---") and pattern.search(head if end == -1 else head[:end]):
+                    hits.append(candidate)
+        found.append(hits)
+    return found[0], found[1]
+
+
 def _fallback_search(repo_root: Path, dirs: tuple[str, ...], basename: str) -> list[Path]:
     hits: list[Path] = []
     for d in dirs:
@@ -917,6 +947,17 @@ def resolve_artifact(artifact_path: str, repo_root: Path) -> dict[str, Any]:
                     "passed": artifact_path,
                     "resolved": rel_id(plan_hits[0], repo_root),
                 }
+
+    if total == 0 and basename == _raw_artifact_path and basename.startswith("hnd-"):
+        tried = list(tried) + [f"frontmatter handoff_id == {basename!r} in {'/'.join(_HANDOFF_DIRS)}"]
+        live_hits, archive_hits = _handoffs_with_handoff_id(repo_root, basename)
+        total = len(live_hits) + len(archive_hits)
+        if total == 1:
+            plan_id_resolution = {
+                "passed": artifact_path,
+                "resolved": rel_id((live_hits or archive_hits)[0], repo_root),
+                "via": "handoff frontmatter handoff_id",
+            }
 
     # Revision tier: a commit SHA citing the artifact's delivery commit. Last
     # tier, so a real path/basename/slug never spawns git.
@@ -4280,7 +4321,7 @@ def _emit(decision_object: dict[str, Any], exit_code: int) -> BriefResult:
             **decision_object,
             "narration": (
                 f"Passed id '{plan_id_resolution['passed']}' named no file — resolved via a "
-                f"plan frontmatter id -> '{plan_id_resolution['resolved']}'. "
+                f"{plan_id_resolution.get('via', 'plan frontmatter id')} -> '{plan_id_resolution['resolved']}'. "
             ) + (decision_object.get("narration") or ""),
         }
 

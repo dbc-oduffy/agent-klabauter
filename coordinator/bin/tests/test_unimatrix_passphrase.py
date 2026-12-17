@@ -1,4 +1,4 @@
-"""Tests for unimatrix-passphrase.py: the 1Password source, askpass feed, encrypted mint and agent load."""
+"""Tests for unimatrix-passphrase.py: the 1Password source, askpass feed and the load of an existing encrypted key."""
 import importlib.util
 import io
 import struct
@@ -131,24 +131,9 @@ def test_read_passphrase_puts_value_only_in_return(home):
     assert all(SECRET not in " ".join(c) for c, _ in op.calls)
 
 
-def test_ensure_item_present_does_not_create(home):
-    op = FakeOp(item_exists=True)
-    assert pp.ensure_item("x", op) == "op://Vault/unimatrix-x/password"
-    assert not [c for c, _ in op.calls if c[:3] == ["op", "item", "create"]]
-
-
-def test_ensure_item_absent_creates_with_generated_password_not_argv_value(home):
-    op = FakeOp(item_exists=False)
-    ref = pp.ensure_item("x", op)
-    create = [c for c, _ in op.calls if c[:3] == ["op", "item", "create"]][0]
-    assert ref == "op://Vault/unimatrix-x/password"
-    assert any(a.startswith("--generate-password") for a in create)
-    assert "--title=unimatrix-x" in create and "--vault=Vault" in create
-
-
-def test_ensure_item_locked_raises(home):
-    with pytest.raises(pp.OnePasswordLocked):
-        pp.ensure_item("x", FakeOp(signed_in=False))
+def test_mint_side_is_gone_from_the_library():
+    assert not hasattr(pp, "ensure_item") and not hasattr(pp, "mint_key")
+    assert pp.ensure_agent and pp.read_passphrase and pp.agent_add and pp.askpass_main
 
 
 def test_shared_item_has_no_per_alias_delete():
@@ -183,44 +168,32 @@ def test_askpass_main_locked_exits_nonzero_without_value(monkeypatch, home):
     assert out.getvalue() == ""
 
 
-def test_mint_key_writes_encrypted_key_and_pub(tmp_path):
-    priv = tmp_path / "ssh" / "unimatrix-far"
-    line = pp.mint_key(priv, "unimatrix", SECRET)
+def _encrypted_key(priv, comment="unimatrix"):
+    """An encrypted OpenSSH ed25519 key at `priv` plus its `.pub`: the shape a pre-change mint left on disk."""
+    import pytest
+    pytest.importorskip("cryptography")
+    from cryptography.hazmat.primitives import serialization as ser
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    priv = Path(priv)
+    key = Ed25519PrivateKey.generate()
+    pem = key.private_bytes(ser.Encoding.PEM, ser.PrivateFormat.OpenSSH,
+                            ser.BestAvailableEncryption(SECRET.encode("utf-8")))
+    line = key.public_key().public_bytes(ser.Encoding.OpenSSH, ser.PublicFormat.OpenSSH).decode("ascii")
+    priv.parent.mkdir(parents=True, exist_ok=True)
+    priv.write_bytes(pem)
+    Path(str(priv) + ".pub").write_text(f"{line} {comment}\n", encoding="ascii")
+    return priv
+
+
+def test_existing_encrypted_key_reads_as_encrypted_and_decrypts_with_its_passphrase(tmp_path):
+    priv = _encrypted_key(tmp_path / "ssh" / "unimatrix-far")
     assert pp.is_encrypted(priv)
-    assert line.startswith("ssh-ed25519 ") and line.endswith(" unimatrix")
-    assert (tmp_path / "ssh" / "unimatrix-far.pub").read_text().strip() == line
     assert SECRET.encode() not in priv.read_bytes()
+    assert pp.public_fingerprint(str(priv) + ".pub").startswith("SHA256:")
     from cryptography.hazmat.primitives import serialization as ser
     with pytest.raises(TypeError):
         ser.load_ssh_private_key(priv.read_bytes(), None)
     ser.load_ssh_private_key(priv.read_bytes(), SECRET.encode())
-    with pytest.raises(ValueError):
-        ser.load_ssh_private_key(priv.read_bytes(), b"wrong")
-
-
-def test_mint_key_never_overwrites_and_refuses_empty(tmp_path):
-    priv = tmp_path / "k"
-    pp.mint_key(priv, "c", SECRET)
-    with pytest.raises(RuntimeError, match="never overwritten"):
-        pp.mint_key(priv, "c", SECRET)
-    with pytest.raises(RuntimeError, match="empty passphrase"):
-        pp.mint_key(tmp_path / "k2", "c", "")
-
-
-def test_minted_key_reads_back_with_ssh_keygen(tmp_path):
-    import shutil
-    if not shutil.which("ssh-keygen"):
-        pytest.skip("no ssh-keygen")
-    priv = tmp_path / "k"
-    line = pp.mint_key(priv, "c", SECRET)
-    r = subprocess.run(["ssh-keygen", "-lf", str(priv) + ".pub"], capture_output=True, text=True)
-    assert r.returncode == 0 and pp.public_fingerprint(str(priv) + ".pub") in r.stdout
-    assert line.split()[1] in (tmp_path / "k.pub").read_text()
-    empty = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", str(priv)], capture_output=True, text=True)
-    right = subprocess.run(["ssh-keygen", "-y", "-P", SECRET, "-f", str(priv)], capture_output=True, text=True)
-    if sys.platform == "win32":
-        assert empty.returncode != 0 and "incorrect passphrase" in empty.stderr
-        assert right.stdout.split()[1] == line.split()[1]
 
 
 def test_is_encrypted_false_for_plain_key_and_missing_file(tmp_path):
@@ -234,8 +207,7 @@ def test_is_encrypted_false_for_plain_key_and_missing_file(tmp_path):
 
 
 def test_agent_add_sends_add_identity_and_accepts_success(tmp_path):
-    priv = tmp_path / "unimatrix-far"
-    pp.mint_key(priv, "unimatrix", SECRET)
+    priv = _encrypted_key(tmp_path / "unimatrix-far")
     sent = []
 
     class Pipe(io.BytesIO):
@@ -257,8 +229,7 @@ def test_agent_add_sends_add_identity_and_accepts_success(tmp_path):
 
 
 def test_agent_add_refusal_raises(tmp_path):
-    priv = tmp_path / "k"
-    pp.mint_key(priv, "c", SECRET)
+    priv = _encrypted_key(tmp_path / "k", "c")
 
     class Pipe(io.BytesIO):
         def __enter__(self):
@@ -287,9 +258,7 @@ class Router:
 
 
 def _minted(home, alias="far"):
-    priv = home / ".secrets" / "ssh" / f"unimatrix-{alias}"
-    pp.mint_key(priv, "unimatrix", SECRET)
-    return priv
+    return _encrypted_key(home / ".secrets" / "ssh" / f"unimatrix-{alias}")
 
 
 def test_ensure_agent_unencrypted_key(home, tmp_path):

@@ -1275,6 +1275,26 @@ def test_who_claims_path_touch_row_and_run_row_both_listed(
     assert lines[1] == f"peer-sid\tlive\trun run-1\t{_cli._RUN_DECLARATION_KIND}\tyes"
 
 
+def test_who_claims_path_run_row_prints_dead_when_every_producer_is_dead(
+    stub_import_claim_index_module, stub_import_liveness_module,
+    stub_import_harness_registry_module, stub_live_run_holders, monkeypatch, capsys,
+):
+    stub_import_claim_index_module(_StubClaimIndex(lookup=lambda paths, cwd=None: {}))
+    stub_import_liveness_module(_StubLiveness(session_live=lambda sid, cwd=None: True))
+    stub_import_harness_registry_module(_StubHarnessRegistry())
+    stub_live_run_holders(lambda path, cwd: [("t", "run-dead", "s1"), ("t", "run-alive", "s2")])
+    monkeypatch.setattr(_cli, "_run_producers_dead", lambda run_id, cwd: run_id == "run-dead")
+    assert _cli.main(["who-claims-path", "some/path.txt"]) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert f"s1\tdead\trun run-dead\t{_cli._RUN_DECLARATION_KIND}\tyes" in lines
+    assert f"s2\tlive\trun run-alive\t{_cli._RUN_DECLARATION_KIND}\tyes" in lines
+
+
+def test_run_producers_dead_fails_closed_on_a_read_error(monkeypatch):
+    monkeypatch.setattr(_cli, "_dispatch_import", lambda name: (_ for _ in ()).throw(RuntimeError("no engine")))
+    assert _cli._run_producers_dead("run-x", None) is False
+
+
 def test_who_claims_path_unreadable_run_declaration_is_indeterminate_not_unclaimed(
     stub_import_claim_index_module, stub_import_liveness_module, stub_live_run_holders, capsys
 ):
@@ -1356,7 +1376,7 @@ def test_who_claims_path_rung1_recorded_name_wins_over_live_registry(
             lookup=lambda paths, cwd=None: _LookupResultStub(
                 {p: ["sess-a"] for p in paths},
                 None,
-                recorded_name={"some/path.txt": {"sess-a": "agent-klabauter-57"}},
+                recorded_name={"some/path.txt": {"sess-a": "project-agent-klabauter-57"}},
                 edit_ts={"some/path.txt": {"sess-a": ts}},
             )
         )
@@ -1428,7 +1448,7 @@ def test_who_claims_path_rung1_absent_falls_to_rung2_live_registry(
     stub_import_liveness_module(_StubLiveness(session_live=lambda sid, cwd=None: True))
     stub_import_harness_registry_module(
         _StubHarnessRegistry(
-            lookup=lambda sid: _StubRegistryRecord("agent-klabauter-99")
+            lookup=lambda sid: _StubRegistryRecord("project-agent-klabauter-99")
             if sid == "sess-b"
             else None
         )

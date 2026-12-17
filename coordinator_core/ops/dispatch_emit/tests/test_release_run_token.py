@@ -109,12 +109,16 @@ def _run_dir(repo, run_id: str = "ask-1", stage: str = "staged") -> Path:
     return rec
 
 
-def _patch_idle(monkeypatch, *, fire: bool = False, owner: bool = False) -> None:
+def _patch_idle(monkeypatch, *, fire: bool = False, owner: "bool | None" = False) -> None:
+    """owner True is a live verdict, False a positively dead one, None an unknown (no-signal) owner."""
     from coordinator_core.ops.dispatch_emit import halted_run
-    from coordinator_core.warm import live_runs
+    from coordinator_core.warm import live_runs, owner_liveness
 
+    state = "unknown" if owner is None else ("live" if owner else "dead")
     monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: fire)
-    monkeypatch.setattr(live_runs, "_owner_live", lambda sid, memo=None: owner)
+    monkeypatch.setattr(live_runs, "_owner_live", lambda sid, memo=None: bool(owner))
+    monkeypatch.setattr(live_runs, "_owner_inputs", lambda *a, **k: ([], None))
+    monkeypatch.setattr(owner_liveness, "owner_alive", lambda **k: owner_liveness.OwnerVerdict(state, "test"))
 
 
 def test_release_of_stopped_run_writes_abandoned_marker_and_halted_release_accepts(tmp_path: Path, monkeypatch) -> None:
@@ -130,6 +134,50 @@ def test_release_of_stopped_run_writes_abandoned_marker_and_halted_release_accep
     assert marker["status"] == halted_run.STATUS_HALTED and marker["halted"] == "abandoned"
     out = release_halted_path.release_path(repo, "ask-1", "x/y.txt", "r")
     assert "neither halted nor landed" not in out.get("error", "")
+
+
+def test_release_of_unknown_owner_run_writes_no_marker(tmp_path: Path, monkeypatch) -> None:
+    repo = _repo(tmp_path)
+    rec = _run_dir(repo)
+    _mint(repo)
+    _patch_idle(monkeypatch, owner=None)
+    reply = release_run_token._handler({"run_id": "ask-1"}, repo_root=repo)
+    assert reply["released"] is True and reply["abandoned_marked"] is False
+    assert not (rec / "halted.json").exists()
+
+
+def test_release_with_nothing_to_release_still_marks_a_dead_owner_run_abandoned(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    repo = _repo(tmp_path)
+    rec = _run_dir(repo)
+    _patch_idle(monkeypatch)
+    reply = release_run_token._handler({"run_id": "ask-1"}, repo_root=repo)
+    assert reply["released"] is False and reply["abandoned_marked"] is True
+    assert halted_run.read_strict(rec)["halted"] == "abandoned"
+
+
+def test_release_with_nothing_to_release_marks_the_a8a776_shape_through_the_production_predicate(tmp_path: Path) -> None:
+    """No stubbed liveness: staged, an old started_at, no session, fire, token or marker."""
+    import json
+
+    repo = _repo(tmp_path)
+    rec = repo / "state" / "warp" / "ask-1"
+    rec.mkdir(parents=True)
+    (rec / "run-stage.json").write_text(json.dumps({"stage": "staged", "started_at": "2026-12-15T15:19:00Z"}), encoding="utf-8")
+    reply = release_run_token._handler({"run_id": "ask-1"}, repo_root=repo)
+    assert reply["released"] is False and reply["abandoned_marked"] is True
+    assert json.loads((rec / "halted.json").read_text(encoding="utf-8"))["halted"] == "abandoned"
+
+
+@pytest.mark.parametrize("fire,owner", [(True, False), (False, True)])
+def test_release_with_nothing_to_release_leaves_a_live_run_unmarked(tmp_path: Path, monkeypatch, fire: bool, owner: bool) -> None:
+    repo = _repo(tmp_path)
+    rec = _run_dir(repo)
+    _patch_idle(monkeypatch, fire=fire, owner=owner)
+    reply = release_run_token._handler({"run_id": "ask-1"}, repo_root=repo)
+    assert reply["abandoned_marked"] is False
+    assert not (rec / "halted.json").exists()
 
 
 @pytest.mark.parametrize("fire,owner", [(True, False), (False, True)])

@@ -113,6 +113,50 @@ def test_codex_gate_reask_keeps_a_single_blank_and_never_gains_the_url(rig):
     assert receipt["applied"] == ["-c", "mcp_servers={}"]
 
 
+PLANNER = {"agentType": "coordinator:plan-author"}
+
+
+@pytest.fixture
+def policy(rig, monkeypatch, tmp_path):
+    path = tmp_path / "worker-policy.json"
+    path.write_text(json.dumps({":root": "read"}), encoding="utf-8")
+    monkeypatch.setenv("COORDINATOR_CODEX_WORKER_POLICY_FILE", str(path))
+    monkeypatch.delenv("PROJECT_RAG_HTTP_HOST", raising=False)
+    monkeypatch.delenv("PROJECT_RAG_HTTP_PORT", raising=False)
+    return path
+
+
+def test_policy_restricted_planner_gets_the_example_retrieval_repo_url_after_the_blank(rig, policy):
+    argv = _run(rig, "codex", PLANNER)["argv"]
+    blank = argv.index("mcp_servers={}")
+    url = argv.index("mcp_servers.project-rag.url=" + json.dumps("http://127.0.0.1:8767/mcp"))
+    assert blank < url < len(argv) - 1 and argv[-1] == "-" and argv[url - 1] == "-c"
+
+
+def test_policy_restricted_planner_url_follows_the_example_retrieval_repo_env(rig, policy, monkeypatch):
+    monkeypatch.setenv("PROJECT_RAG_HTTP_PORT", "9123")
+    argv = _run(rig, "codex", PLANNER)["argv"]
+    assert "mcp_servers.project-rag.url=" + json.dumps("http://127.0.0.1:9123/mcp") in argv
+
+
+def test_policy_restricted_executor_argv_is_unchanged(rig, policy):
+    argv = _run(rig, "codex", {"agentType": "coordinator:executor"})["argv"]
+    assert argv.count("mcp_servers={}") == 1
+    assert not any(part.startswith("mcp_servers.project-rag") for part in argv)
+
+
+def test_read_only_planner_gets_the_example_retrieval_repo_url(rig):
+    argv = _run(rig, "codex", {**PLANNER, "read_only": True})["argv"]
+    assert argv.count("mcp_servers={}") == 1
+    assert any(part.startswith("mcp_servers.project-rag.url=") for part in argv)
+
+
+def test_planner_with_mcp_isolation_keeps_only_the_private_url(rig, policy):
+    argv = _run(rig, "codex", PLANNER, mcp_isolation=SPEC)["argv"]
+    urls = [part for part in argv if part.startswith("mcp_servers.project-rag")]
+    assert urls == ["mcp_servers.project-rag.url=" + json.dumps(SPEC["example_retrieval_repo_url"])]
+
+
 @pytest.mark.parametrize("backend", ["grok", "agy", "muse", "mistral"])
 def test_family_backend_fails_closed_before_any_spawn(rig, backend):
     with pytest.raises(workflow.AgentFailed, match=f"mcp_isolation is not supported on the {backend} backend"):

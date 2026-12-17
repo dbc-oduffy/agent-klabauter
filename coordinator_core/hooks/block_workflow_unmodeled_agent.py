@@ -662,6 +662,8 @@ def pin_agent_tiers(
             cursor = at
         parts.append(script[cursor:])
         script = "".join(parts)
+    if not edits and AGENT_TIER_FN not in script:
+        return script, 0
     head = f"\nfunction {AGENT_TIER_FN}(o){{const t=(o&&typeof o==='object')?o:{{}};"
     if forced is not None:
         forced_tier = _CLAUDE_ALIAS_TIER.get(forced, DEFAULT_AGENT_TIER)

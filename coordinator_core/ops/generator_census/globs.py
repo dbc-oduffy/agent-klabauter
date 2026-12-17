@@ -32,10 +32,11 @@ def _literal_prefix(pattern: str) -> str:
 
 
 class PathMatcher:
-    """Matcher over a tracked path set. `paths` need not be sorted or unique."""
+    """Matcher over a tracked path set. `paths` need not be sorted or unique unless `presorted`, which
+    takes a sorted, duplicate-free sequence as is."""
 
-    def __init__(self, paths: Iterable[str]) -> None:
-        self._paths: list[str] = sorted(set(paths))
+    def __init__(self, paths: Iterable[str], *, presorted: bool = False) -> None:
+        self._paths: Sequence[str] = paths if presorted else sorted(set(paths))  # type: ignore[assignment]
 
     def candidates(self, pattern: str) -> Sequence[str]:
         prefix = _literal_prefix(pattern)

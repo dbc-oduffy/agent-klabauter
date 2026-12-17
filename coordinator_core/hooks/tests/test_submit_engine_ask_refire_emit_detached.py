@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -53,7 +54,7 @@ def test_minted_overrun_of_the_default_emit_hands_the_run_to_a_detached_child(re
     handed: list = []
     monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append((root, params, run_id)) or True)
     env = _overrun(repo, monkeypatch)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
     assert RUN in json.dumps(env) and mod._MINTED_OP in json.dumps(env)
     assert [(h[0], h[2]) for h in handed] == [(repo, RUN)]
     assert real.REL in json.dumps(handed[0][1], default=str)
@@ -63,7 +64,7 @@ def test_a_caller_supplied_emit_is_never_handed_off(repo, monkeypatch):
     handed: list = []
     monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: handed.append(run_id) or True)
     env = _overrun(repo, monkeypatch, emit=True)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
     assert handed == []
 
 
@@ -93,7 +94,7 @@ def test_without_a_seam_the_default_hand_off_spawns_one_detached_child(repo, mon
 def test_a_hand_off_that_did_not_start_is_disclosed_in_the_answer(repo, monkeypatch):
     monkeypatch.setattr(mod, "_EMIT_HAND_OFF", lambda root, params, run_id: False)
     env = _overrun(repo, monkeypatch)
-    assert env["hookSpecificOutput"]["permissionDecision"] == "deny", env
+    assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
     assert "hand-off" in json.dumps(env) and "did not start" in json.dumps(env)
 
 
@@ -106,6 +107,7 @@ def test_hand_off_spills_the_params_and_spawns_the_child_with_the_hook_pid(tmp_p
     (root, script, args, kwargs), = calls
     assert root == str(tmp_path) and Path(script).name == "detached_emit.py" and Path(script).is_file()
     assert args[:3] == [str(tmp_path), RUN, str(os.getpid())]
+    assert float(args[4]) == minted_run.process_birth(os.getpid())
     spilled = json.loads(Path(args[3]).read_text(encoding="utf-8"))
     assert spilled["preminted_run_id"] == RUN and spilled["ask"] == "x" and spilled["target_root"] == tmp_path.as_posix()
     assert Path(args[3]).parent == tmp_path / "scratch" / "warp" and Path(args[3]).name.startswith("defer-params-")
@@ -212,3 +214,14 @@ def test_a_hook_that_never_exits_is_a_recorded_failure_at_the_cap(child_root, mo
     ) == 1
     assert calls == []
     assert "still held the emit" in (child_root / "state" / "housekeeping-failures.log").read_text(encoding="utf-8")
+
+
+def test_a_child_with_no_holder_identity_emits_at_once_without_the_cap_wait(child_root):
+    started = time.monotonic()
+
+    def emit(params, root):
+        _script(root)
+        return {"run_id": RUN}
+
+    assert detached_emit.run(child_root, RUN, 0, _params_file(child_root), emit=emit, wait_cap_s=30.0, poll_s=0.05) == 0
+    assert time.monotonic() - started < 5.0

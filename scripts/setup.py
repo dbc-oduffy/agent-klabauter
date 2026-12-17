@@ -4287,6 +4287,58 @@ def repair_status_lines(agent_klabauter_root_resolved: Path) -> None:
         print(f"OK   [statusline] {result.detail} -> live plugin (next session)")
 
 
+def repair_known_marketplaces_keys(agent_klabauter_root_resolved: Path) -> None:
+    if os.environ.get("COORDINATOR_DISABLE_MACHINE_MUTATION", "").strip() not in ("", "0"):
+        return
+    try:
+        if str(agent_klabauter_root_resolved) not in sys.path:
+            sys.path.insert(0, str(agent_klabauter_root_resolved))
+        from coordinator_core._settings_home import claude_config_dir
+        from coordinator_core.hooks.platform_localize import rekey_mismatched_known_marketplaces
+
+        known_mp_path = claude_config_dir() / "plugins" / "known_marketplaces.json"
+        if rekey_mismatched_known_marketplaces(str(known_mp_path)):
+            print("OK   [marketplaces] re-keyed legacy directory marketplace entry to match marketplace.json")
+            _note_change("marketplaces", "re-keyed legacy directory marketplace entry to match marketplace.json")
+    except Exception as exc:
+        print(f"WARN [marketplaces] known_marketplaces repair skipped ({type(exc).__name__}: {exc})")
+
+
+def repair_agy_status_line(agent_klabauter_root_resolved: Path) -> None:
+    if (
+        os.environ.get("COORDINATOR_DISABLE_MACHINE_MUTATION", "").strip() not in ("", "0")
+        or os.environ.get("UNIMATRIX_TEST_HOME", "").strip() not in ("", "0")
+    ):
+        return
+    try:
+        import importlib.util
+
+        script = agent_klabauter_root_resolved / "coordinator" / "bin" / "unimatrix-install.py"
+        if not script.is_file():
+            return
+        spec = importlib.util.spec_from_file_location("_setup_unimatrix_install", script)
+        if spec is None or spec.loader is None:
+            return
+        ui = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = ui
+        spec.loader.exec_module(ui)
+        agy_settings = ui.agy_settings_path()
+        if not agy_settings.is_file():
+            return
+        doc = json.loads(agy_settings.read_text(encoding="utf-8") or "{}")
+        if not isinstance(doc, dict):
+            return
+        if not ui._status_command_ours(doc.get("statusLine"), "agy"):
+            return
+        st = ui.seed_host_status_line(agy_settings, "agy")
+        al = ui.seed_agy_allow_rule(agy_settings)
+        if st in ("updated", "created") or al in ("updated", "created"):
+            print(f"OK   [agy-statusline] {agy_settings} (statusLine={st}, allow={al})")
+            _note_change("agy-statusline", f"{agy_settings}: statusLine={st}, allow={al}")
+    except Exception as exc:
+        print(f"WARN [agy-statusline] repair skipped ({type(exc).__name__}: {exc})")
+
+
 def apply_settings_manifest_env(repo_root: Path, agent_klabauter_root_resolved: Path, args: Args) -> bool:
     """Write the settings manifest's all-machines env values into
     `settings.json` via `<plugin-root>/bin/check-settings-env.py --apply`.
@@ -6704,6 +6756,8 @@ def main(argv: list[str]) -> int:
         install_warm_door(repo_root, agent_klabauter_root_resolved, args)
         register_live_plugin_root(repo_root, agent_klabauter_root_resolved, args)
         repair_status_lines(agent_klabauter_root_resolved)
+        repair_known_marketplaces_keys(agent_klabauter_root_resolved)
+        repair_agy_status_line(agent_klabauter_root_resolved)
         adopt_and_link_homes(repo_root, args)
         refresh_group_em_home(repo_root, args)
         apply_runtime_gitignore(repo_root, args)

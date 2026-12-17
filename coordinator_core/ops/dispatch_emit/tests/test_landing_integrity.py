@@ -557,6 +557,30 @@ def test_fresh_pass_naming_the_invariant_clears_it(tmp_path, monkeypatch):
     assert li.retest_remedy(spent, [node]) in owed.detail
 
 
+def test_credited_review_leg_at_same_blobs_owes_nothing_and_a_miss_stays_owed(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import landing_verdict_reuse as lvr
+
+    node = "pkg/tests/test_inv.py::test_invariant"
+    monkeypatch.setattr(li, "landing_invariant_nodes", lambda *a, **k: [node])
+    monkeypatch.setattr(li, "fresh_targeted_verdict", lambda *a, **k: None)
+    seen = []
+
+    def _hit(root, run_id, nodes, landed):
+        seen.append((run_id, list(nodes), list(landed)))
+        return list(nodes), []
+
+    monkeypatch.setattr(lvr, "reused_nodes", _hit)
+    unrun: list = []
+    assert li.invariant_findings(tmp_path, ["x.py"], "r1", {}, None, unrun) == [] and unrun == []
+    assert seen == [("r1", [node], ["x.py"])]
+    monkeypatch.setattr(lvr, "reused_nodes", lambda root, run_id, nodes, landed: ([], list(nodes)))
+    assert li.invariant_findings(tmp_path, ["x.py"], "r1", {}, None, unrun) == [] and unrun == [node]
+    monkeypatch.setattr(lvr, "reused_nodes", lambda *a: (_ for _ in ()).throw(OSError("x")))
+    unrun.clear()
+    li.invariant_findings(tmp_path, ["x.py"], "r1", {}, None, unrun)
+    assert unrun == [node]
+
+
 def test_a_red_invariant_still_refuses_targeted_tests_failed(tmp_path, monkeypatch):
     from coordinator_core.ops.dispatch_emit.landing_targeted_tests import RETEST_ATTEMPTS_PARAM
 
@@ -1034,7 +1058,9 @@ def _verdict_for(tmp_path, record, *, verdict="green", seeds=("t/test_a.py",), t
     from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 
     _measured_with_peer(tmp_path, "r1", record)
-    cov.write_verdict(tmp_path, "r1", record, cov.OverlayVerdict(verdict, "tail", tuple(seeds), timed_out))
+    cov.write_verdict(tmp_path, "r1", record, cov.OverlayVerdict(
+        verdict, "tail", tuple(seeds), timed_out, argv=("python -m pytest " + " ".join(seeds),),
+    ))
     if key is not None:
         path = cov.verdict_path(tmp_path, "r1")
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -1119,14 +1145,13 @@ def test_green_test_leg_without_a_named_cause_says_what_was_read(tmp_path):
 
 
 @pytest.mark.parametrize("leg", [
-    None,
     {"status": "fail", "tests_run": 23, "failing": ["t.py::test_x"]},
+    {"status": "fail", "tests_run": 23},
     {"status": "pass", "tests_run": 23, "failing": ["t.py::test_x"]},
 ])
-def test_forced_rc_failure_still_refuses_without_a_green_test_leg(tmp_path, leg):
+def test_forced_rc_failure_still_refuses_against_a_red_test_leg(tmp_path, leg):
     root = _repo(tmp_path)
-    if leg is not None:
-        _write_leg(root, **leg)
+    _write_leg(root, **leg)
     findings, check = li.landing_test_gate(root, {"targeted_tests": _FORCED_FLOOR}, "r1")
     assert check == li.ZERO_FAIL_CHECK and findings[0].reason == li.ZERO_FAIL_UNATTRIBUTED
     assert findings[0].forced_exit_cause == "session guard forced the exit"

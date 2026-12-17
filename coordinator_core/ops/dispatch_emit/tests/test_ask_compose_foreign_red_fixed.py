@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -10,7 +11,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import ask_compose
 from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED
-from coordinator_core.ops.dispatch_emit.self_correction import HALT_FIX_LABEL, HALT_REVERIFY_LABEL, SELF_CORRECTION_CAP
+from coordinator_core.ops.dispatch_emit.self_correction import HALT_FIX_LABEL, HALT_REVERIFY_LABEL
 from coordinator_core.win_portability import no_console_creationflags
 
 from . import test_ask_compose_halt_self_correction as _base
@@ -114,14 +115,14 @@ def test_a_held_test_whose_red_clears_on_retest_never_waits():
     assert out["halted"] is None
 
 
-def test_an_own_red_past_the_attempt_bound_is_a_retest_green_pause_whose_text_names_no_em_step():
+def test_an_own_red_that_stops_progressing_is_a_retest_green_pause_whose_text_names_no_em_step():
     swap = [_measured(_red(f"{_OWN_TEST}::test_{n}")) for n in "bc"]
     out = _drive(
         reverify=_red(_OWNED),
         replies={HALT_FIX_LABEL: [_done(_OWN), _done(_OWN)], HALT_REVERIFY_LABEL: swap},
     )
 
-    assert _labels(out).count(HALT_FIX_LABEL) == SELF_CORRECTION_CAP
+    assert _labels(out).count(HALT_FIX_LABEL) == 3
     assert out["halted"]["halted"] == "review_blocked" and out["halted"]["blocker"] == "failing_test"
     assert CAUSE_CLEARED["review_blocked-failing_test"] == "retest-green"
     text = json.dumps(out["halted"]["next_action"]).lower()
@@ -133,8 +134,9 @@ def test_the_composed_ledger_check_runs_an_executor_leg_for_each_engine_runnable
 
     assert "owed-run" in script
     assert "'em-performed'" in script.replace('"em-performed"', "'em-performed'")
-    assert "verb: 'em-discharge'" in script
-    assert "'operator'" not in script.split("_owedRunIds = []", 1)[1].split("_owedNamed", 1)[0]
+    assert re.search(r"verb:\s*'em-discharge'", script)
+    owed_span = re.split(r"_owedRunIds\s*=\s*\[\]", script, maxsplit=1)[1].split("_owedNamed", 1)[0]
+    assert "'operator'" not in owed_span
 
 
 def test_the_composed_script_with_the_owed_run_leg_parses():

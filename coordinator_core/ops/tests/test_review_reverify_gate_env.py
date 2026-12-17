@@ -1,4 +1,4 @@
-"""review.reverify's foreign-only leg and the baseline measure run pytest under the repo's declared gate env."""
+"""review.reverify's foreign-only leg runs pytest in the working tree under the repo's declared gate env."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import review_reverify as rr
-from coordinator_core.ops import reverify_base_measure as rbm
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
 from coordinator_core.ops.dispatch_emit import repo_gate_env
 
@@ -95,28 +94,3 @@ def test_pytest_env_without_root_is_unchanged_and_with_root_carries_the_pin(tmp_
     assert gated["PYTHONPATH"].split(":" if sys.platform != "win32" else ";")[0] == str(repo / "pin")
 
 
-def test_base_measure_runs_the_baseline_under_a_declared_gate_env(tmp_path):
-    repo, sha = _repo(tmp_path, declare=True)
-    red, green, err = rbm.measure_ids(sha, [NODE], str(repo))
-    assert (err, red, green) == (None, set(), {NODE})
-
-
-def test_base_measure_without_the_key_measures_the_pinned_import_red(tmp_path):
-    repo, sha = _repo(tmp_path, declare=False)
-    red, green, err = rbm.measure_ids(sha, [NODE], str(repo))
-    assert (err, red, green) == (None, {NODE}, set())
-
-
-def test_a_failing_gate_script_leaves_the_base_measures_unmeasured_not_raising(tmp_path, monkeypatch):
-    repo, sha = _repo(tmp_path, declare=True, script="import sys\nsys.exit(4)\n")
-    monkeypatch.setattr(cov, "_advance", lambda *a, **k: 0)
-    monkeypatch.setattr(cov, "_mirror_closure", lambda mroot: None)
-    monkeypatch.setattr(cov, "_pytest_argv", lambda *a, **k: ["pytest"])
-    dest, mroot = tmp_path / "dest", tmp_path / "mroot"
-    assert cov._collection_failing_at_base(dest, mroot, repo, "run-1", sha, [TEST_FILE], None) == frozenset()
-    assert cov._base_failing_body(dest, mroot, repo, "run-2", sha, [NODE], None) == frozenset()
-
-
-def test_base_measure_reports_failed_when_the_gate_script_fails(tmp_path):
-    repo, sha = _repo(tmp_path, declare=True, script="import sys\nsys.exit(4)\n")
-    assert rbm._run(sha, [NODE], str(repo))[:2] == ("failed", None)

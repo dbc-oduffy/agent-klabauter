@@ -44,16 +44,12 @@ def _import_module() -> ModuleType:
 def main(argv: list[str]) -> int:
     try:
         mod = _import_module()
-    except RuntimeError as exc:
+    except (RuntimeError, ImportError) as exc:
+        import lib  # noqa: F401 — bootstraps coordinator/bin/lib onto sys.path
+        import engine_failure
+
         print(
-            f"learn-lessons-reconcile-candidates-batch: AGENT_KLABAUTER_ROOT resolution failed: {exc}",
-            file=sys.stderr,
-        )
-        return _TRANSPORT_FAIL
-    except ImportError as exc:
-        print(
-            "learn-lessons-reconcile-candidates-batch: "
-            f"coordinator_core.learn_lessons_assemble.batch not importable: {exc}",
+            engine_failure.message("learn-lessons-reconcile-candidates-batch", exc, effect=engine_failure.EFFECT_NOT_RUN),
             file=sys.stderr,
         )
         return _TRANSPORT_FAIL

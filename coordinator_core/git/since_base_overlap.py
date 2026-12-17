@@ -341,8 +341,9 @@ def check(
     ``SINCE_BASE_OVERLAP``; notes carry finding-free markers (``walk-capped``, ``unreadable:<path>``)
     the caller surfaces. ``run_id`` is accepted for the pinned signature; a commit whose subject
     ``ask_contract.halted_run_id`` parses to ``run_id`` or to a run id of the same sizing lineage
-    (``ask_contract.run_lineage``: a refire's predecessor; for an ``ask-`` run, the lineage of the sizing
-    its ``state/warp/<run_id>/run.json`` names, so a child warp run's halt record is own), or whose
+    (``ask_contract.run_lineage``: a refire's predecessor; for an ``ask-`` run, caller or halted, the
+    lineage of the sizing its ``state/warp/<run_id>/run.json`` names, so a child warp run's halt record
+    and a parent ask's halt record are each own), or whose
     ``Halt-Plan`` trailer names ``plan`` (an earlier run id of the same plan), is the caller's own halt
     record. ``plan`` narrows the own-commit test to this run's plan."""
     from coordinator_core.ops.dispatch_emit.landing_integrity import SINCE_BASE_OVERLAP, Finding
@@ -372,6 +373,13 @@ def check(
     lineage = run_lineage(run_id) or _ask_sizing_lineage(root, run_id)
     halt_plan_re = re.compile(r"^" + re.escape(HALT_PLAN_TRAILER) + r":[ \t]*(\S+)[ \t]*$", re.M)
     own_cache: List[set] = []
+    halted_lineages: Dict[str, Optional[str]] = {}
+
+    def halted_lineage(halted: str) -> Optional[str]:
+        """Sizing lineage of a halted run id: a warp run's own, or an ``ask-`` run's via its run.json."""
+        if halted not in halted_lineages:
+            halted_lineages[halted] = run_lineage(halted) or _ask_sizing_lineage(root, halted)
+        return halted_lineages[halted]
 
     def own_commits() -> set:
         """The run's own commits, computed once on the first path that reaches the version walk."""
@@ -395,7 +403,7 @@ def check(
             if (
                 is_own
                 or (run_id is not None and halted == run_id)
-                or (lineage is not None and halted is not None and run_lineage(halted) == lineage)
+                or (lineage is not None and halted is not None and halted_lineage(halted) == lineage)
                 or (plan is not None and _halt_names_plan(message, plan, halt_plan_re))
             ):
                 own.add(sha)

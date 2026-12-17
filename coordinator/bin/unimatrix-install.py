@@ -120,6 +120,7 @@ VENDORED_SCRIPTS = (
     "unimatrix-codex-launch.py",
     "unimatrix-peer-agy.py",
     "unimatrix-peer-grok.py",
+    "unimatrix-grok-session-claim.py",
     "unimatrix-agy-leg.py",
     "unimatrix-agy-doorbell.py",
     "unimatrix-agy-sidecar.py",
@@ -153,7 +154,6 @@ VENDORED_SCRIPTS = (
 )
 
 AUTOLINK_SCRIPT = "unimatrix-autolink.py"
-PASSPHRASE_SCRIPT = "unimatrix-passphrase.py"
 _SCRIPT_REF = re.compile(r"unimatrix-[a-z0-9-]+\.py")
 
 AGY_HOOK_KEY = "unimatrix-agy-leg"
@@ -187,12 +187,12 @@ PLUGIN_GEN_SCRIPT = "unimatrix-plugin-gen.py"
 AGY_PLUGIN_TREE_DIR = "agy-plugin"
 # trap: Codex wraps every hook in `pwsh -NoProfile -Command` (~0.5s CPU each); a ".*" tool matcher paid that on every tool call box-wide (2026-12-15).
 CODEX_SHELL_MATCHER = "Bash|shell|exec_command|apply_patch|Edit|Write|spawn_agent|Agent"
-CODEX_POST_TOOL_MATCHER = "close_agent|multi_agent_v1close_agent|mcp__project-rag__.*"
+CODEX_POST_TOOL_MATCHER = "close_agent|multi_agent_v1close_agent|mcp__project[-_]rag__.*"
 GROK_TOOL_MATCHER = ("Bash|bash|shell|run_command|run_shell_command|"
                      "Edit|Write|MultiEdit|NotebookEdit|edit_file|write_file|"
                      "run_terminal_command|run_terminal_cmd|Shell|search_replace|hashline_edit|"
                      "StrReplace|EditNotebook|Delete|write|"
-                     "read_file|spawn_subagent")
+                     "spawn_subagent")
 MUSE_TOOL_MATCHER = "bash|write_file|edit_file|apply_patch|spawn_agent|subagent|subagent_spawn|send_session_message|list_peer_sessions"
 VIBE_TOOL_MATCHER = "re:bash|write_file|edit|agents\\.spawn"
 GROK_HOOKS_FILE = "coordinator.json"
@@ -255,7 +255,8 @@ VIBE_SESSIONSTART_SCRIPT = "unimatrix-vibe-hook-sessionstart.py"
 VIBE_WAKE_SCRIPT = "unimatrix-peer-vibe.py"
 VIBE_BOOT = "unimatrix-vibe-hook-boot.py"
 STATUS_COPY_SCRIPTS = ("statusline-copy.py", "statusline-copy.cmd")
-OPTIONAL_SCRIPTS = ("unimatrix-send.py", MUSE_DRAIN, MUSE_COORDINATOR, VIBE_DRAIN, VIBE_WAKE_SCRIPT, VIBE_BOOT, *STATUS_COPY_SCRIPTS)
+CODEX_HELD_DRAIN = "unimatrix-codex-held-drain.py"
+OPTIONAL_SCRIPTS = ("unimatrix-send.py", MUSE_DRAIN, CODEX_HELD_DRAIN, MUSE_COORDINATOR, VIBE_DRAIN, VIBE_WAKE_SCRIPT, VIBE_BOOT, *STATUS_COPY_SCRIPTS)
 SEND_SCRIPT = "unimatrix-send.py"
 
 PEER_DOCTRINE_TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "unimatrix" / "peer-doctrine.md"
@@ -829,17 +830,25 @@ def _hook_interpreter(check=False) -> str:
     return forced_command_interpreter()
 
 
-def authorized_keys_line(dest_dir, interpreter=None, key_body="<key-body>", file_peer=None):
+def far_path_join(plat) -> "collections.abc.Callable[..., str]":
+    """The path join of the far box's platform: ntpath for `win32`, posixpath otherwise (never the host's)."""
+    return ntpath.join if plat == "win32" else posixpath.join
+
+
+def authorized_keys_line(dest_dir, interpreter=None, key_body="<key-body>", file_peer=None, plat=None, from_cidrs=None) -> str:
     """Paste-ready `restrict,command=...` authorized_keys line; `key_body` defaults to the <key-body> placeholder.
     A path with a space is quoted inside the command and each inner quote escaped for sshd.
     `file_peer` (the calling box) makes it the file key's line: the separate unimatrix-file-relay.py
-    forced command with a fixed `--peer <box>`."""
+    forced command with a fixed `--peer <box>`. `plat` is the far box's `sys.platform` (default: this host's);
+    it picks the path module that joins the script onto `dest_dir`. `from_cidrs` prefixes `from="<cidrs>",`."""
     interp = interpreter or forced_command_interpreter()
     script = "unimatrix-file-relay.py" if file_peer is not None else "unimatrix-relay.py"
-    parts = [f'\\"{p}\\"' if " " in p else p for p in (interp, str(Path(dest_dir) / script))]
+    join = far_path_join(plat or sys.platform)
+    parts = [f'\\"{p}\\"' if " " in p else p for p in (interp, join(str(dest_dir), script))]
     if file_peer is not None:
         parts += ["--peer", file_peer]
-    return f'restrict,command="{" ".join(parts)}" ssh-ed25519 {key_body} unimatrix'
+    pin = f'from="{",".join(from_cidrs)}",' if from_cidrs else ""
+    return f'{pin}restrict,command="{" ".join(parts)}" ssh-ed25519 {key_body} unimatrix'
 
 
 def control_authorized_keys_line(key_body, from_cidrs):
@@ -872,14 +881,13 @@ def _pub_body(pub_path):
     return fields[1]
 
 
-def _mint(priv, comment, run, unencrypted, remint, on_mint=None):
-    """Mint the key at `priv`: passphrase-encrypted with the box's shared 1Password item (`unimatrix-<box>`, created
-    when absent, never per key and never deleted or retitled here) unless `unencrypted` (then the plain `-N ""`
-    ssh-keygen mint). A `remint` writes the new key to a sibling path first and replaces the superseded files only
-    after it exists; a failure before the replace leaves the superseded key untouched. PassphraseSourceMissing /
-    OnePasswordLocked propagate."""
+def _mint(priv, comment, run, remint, on_mint=None) -> None:
+    """Mint an unencrypted ed25519 key at `priv` with `ssh-keygen -N ""`; `on_mint()` runs once the key is in place.
+    A `remint` writes the new key to a sibling path first and replaces the superseded files only after it exists
+    (public half first, private half last); a failure before the replace leaves the superseded key untouched.
+    Windows: OpenSSH ssh-keygen writes the private key owner-only, so no icacls call is made here (external
+    constraint: the ACL is set by ssh-keygen, not this script)."""
     roster = _sibling("unimatrix-roster.py")
-    mod = _sibling(PASSPHRASE_SCRIPT)
     target = Path(str(priv) + ".new") if remint else priv
     side = [target, Path(str(target) + ".pub")]
     if remint:
@@ -887,23 +895,10 @@ def _mint(priv, comment, run, unencrypted, remint, on_mint=None):
             stale.unlink(missing_ok=True)
     priv.parent.mkdir(parents=True, exist_ok=True)
     try:
-        if not unencrypted:
-            passphrase = mod.read_passphrase(mod.ensure_item(None, run), run)
-            try:
-                mod.mint_key(target, comment, passphrase)
-            except Exception as exc:
-                # cryptography raises UnsupportedAlgorithm, not ImportError, when bcrypt (its OpenSSH
-                # key-encryption backend) is absent.
-                if not isinstance(exc, ImportError) and type(exc).__name__ != "UnsupportedAlgorithm":
-                    raise
-                raise RuntimeError(f"minting an encrypted key needs the `cryptography` and `bcrypt` packages ({exc}); "
-                                   f"run `{sys.executable} -m pip install cryptography bcrypt`, or pass "
-                                   f"--unencrypted-key") from exc
-        else:
-            kg = run(["ssh-keygen", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(target)],
-                     capture_output=True, text=True, timeout=30, creationflags=roster.no_window())
-            if kg.returncode or not target.is_file():
-                raise RuntimeError(f"ssh-keygen failed: {(kg.stderr or kg.stdout or '').strip()[:200]}")
+        kg = run(["ssh-keygen", "-t", "ed25519", "-N", "", "-C", comment, "-f", str(target)],
+                 capture_output=True, text=True, timeout=30, creationflags=roster.no_window())
+        if kg.returncode or not target.is_file():
+            raise RuntimeError(f"ssh-keygen failed: {(kg.stderr or kg.stdout or '').strip()[:200]}")
     except BaseException:
         if remint:
             for stale in side:
@@ -912,20 +907,18 @@ def _mint(priv, comment, run, unencrypted, remint, on_mint=None):
     if remint:
         for part in reversed(side):
             os.replace(part, priv if part == side[0] else Path(str(priv) + ".pub"))
-    if not unencrypted and on_mint:
-        on_mint(mod.op_ref(None, run))
+    if on_mint:
+        on_mint()
 
 
-def pair_key(alias, run=subprocess.run, unencrypted=False, remint=False, on_mint=None, adopt_only=False):
+def pair_key(alias, run=subprocess.run, remint=False, on_mint=None, adopt_only=False) -> tuple:
     """Return (private key path, public key body) for this box's pair with `alias`. Reads the key autolink's
     resolve_key finds when it is alias-specific and present; otherwise mints (or adopts an unrecorded file at)
     <settings home>/.secrets/ssh/unimatrix-<alias> and records unimatrix.keys.<alias>. Never overwrites a key
-    except under `remint`, which replaces the old pair and keeps the box's shared 1Password item.
-    The mint is passphrase-encrypted with the item's passphrase (`on_mint(ref)` receives the op reference) unless `unencrypted`.
+    except under `remint`, which replaces the old pair. The mint is unencrypted; `on_mint()` runs after a mint.
     `adopt_only` returns the found key and otherwise raises RuntimeError naming the alias: it never mints, never
     writes the machine-local record, and refuses `remint` (ValueError).
-    RuntimeError when the alias reduces to nothing, the mint fails, or the machine-local record cannot be made;
-    PassphraseSourceMissing / OnePasswordLocked (RuntimeError) when the passphrase source cannot be reached."""
+    RuntimeError when the alias reduces to nothing, the mint fails, or the machine-local record cannot be made."""
     if adopt_only and remint:
         raise ValueError("adopt_only and remint are mutually exclusive")
     autolink, roster = _sibling(AUTOLINK_SCRIPT), _sibling("unimatrix-roster.py")
@@ -947,7 +940,7 @@ def pair_key(alias, run=subprocess.run, unencrypted=False, remint=False, on_mint
         if not reader.is_file():
             raise RuntimeError(f"{reader} is missing; an unrecorded pair key would not be found next run")
         if remint or not priv.is_file():
-            _mint(priv, "unimatrix", run, unencrypted, remint, on_mint)
+            _mint(priv, "unimatrix", run, remint, on_mint)
         rec = _machine_local_run(run, [_console_python(), str(reader), "set", f"{autolink.KEYS_PREFIX}{alias}", str(priv)])
         if rec.returncode:
             raise RuntimeError(f"recording {autolink.KEYS_PREFIX}{alias} failed: "
@@ -996,18 +989,16 @@ def recorded_pair_keys(run=subprocess.run, peers=None):
 FILE_KEY_NAME = "unimatrix-file"
 
 
-def file_key(run=subprocess.run, unencrypted=False, remint=False, on_mint=None):
+def file_key(run=subprocess.run, remint=False, on_mint=None) -> tuple:
     """(private key path, public key line, fingerprint) of this box's file-transfer key, minted at
     <settings home>/.secrets/ssh/unimatrix-file when absent; never overwrites (bar `remint`, which replaces the old
-    pair and keeps the box's shared 1Password item) and never touches the relay key. The mint is passphrase-encrypted unless
-    `unencrypted` (`on_mint(ref)` receives the op reference).
-    RuntimeError when the mint fails or the minted key does not read back as ssh-ed25519;
-    PassphraseSourceMissing / OnePasswordLocked (RuntimeError) when the passphrase source cannot be reached."""
+    pair) and never touches the relay key. The mint is unencrypted; `on_mint()` runs after a mint.
+    RuntimeError when the mint fails or the minted key does not read back as ssh-ed25519."""
     roster = _sibling("unimatrix-roster.py")
     priv = roster.settings_home() / ".secrets" / "ssh" / FILE_KEY_NAME
     pub = Path(str(priv) + ".pub")
     if remint or not priv.is_file():
-        _mint(priv, "unimatrix-file", run, unencrypted, remint, on_mint)
+        _mint(priv, "unimatrix-file", run, remint, on_mint)
     if not pub.is_file():
         raise RuntimeError(f"{pub} is missing; cannot read the public key of {priv}")
     body = _pub_body(pub)
@@ -1021,7 +1012,7 @@ def file_key(run=subprocess.run, unencrypted=False, remint=False, on_mint=None):
 CONTROL_ALIAS_PREFIX = "unimatrix-control-"
 
 
-def control_key(box, run=subprocess.run, remint=False):
+def control_key(box, run=subprocess.run, remint=False) -> tuple:
     """(private key path, public key body) of this box's control key for far box `box`, minted at
     ~/.ssh/unimatrix_control_<box> when absent; never overwrites (bar `remint`) and never touches the relay or file key.
     The mint is always unencrypted: the launch path is `ssh -i` under BatchMode with no agent, so it cannot answer a
@@ -1031,7 +1022,7 @@ def control_key(box, run=subprocess.run, remint=False):
         raise RuntimeError(f"box {box!r} has no usable characters for a key file name")
     priv = Path.home() / ".ssh" / f"unimatrix_control_{safe}"
     if remint or not priv.is_file():
-        _mint(priv, "unimatrix-control", run, True, remint)
+        _mint(priv, "unimatrix-control", run, remint)
     pub = Path(str(priv) + ".pub")
     if not pub.is_file():
         raise RuntimeError(f"{pub} is missing; cannot read the public key of {priv}")
@@ -1081,7 +1072,12 @@ _PROBE_PROGRAM = (
     "import os, sys\n"
     "h = os.environ.get('COORDINATOR_SETTINGS_HOME')\n"
     "b = os.path.expanduser('~')\n"
-    "h = h or os.path.join(b, '.agent-coordinator-settings')\n"
+    "new, old = os.path.join(b, '.agent-coordinator-settings'), os.path.join(b, '.coordinator-claude-settings')\n"
+    "n = lambda p: os.path.normcase(os.path.normpath(p))\n"
+    "if h:\n"
+    "    h = new if os.path.exists(new) and n(h) == n(old) else h\n"
+    "else:\n"
+    "    h = old if os.path.exists(old) and not os.path.exists(new) else new\n"
     "print(sys.platform, sys.executable, h, sep='\\t')\n")
 
 _APPEND_PROGRAM = '''import os, sys
@@ -1197,11 +1193,13 @@ def control_from_cidrs(explicit):
     return cidrs
 
 
-def install_over_link(alias, body, run=subprocess.run, control=False, from_cidrs=None):
+def install_over_link(alias, body, run=subprocess.run, control=False, from_cidrs=None, file_peer=None) -> "tuple[str, str | None]":
     """Append the pair's authorized_keys line on the far box over an already-authorized BatchMode link.
     Returns (status, line): status is added | present | admin | no-link | failed; `line` is the line with the far
-    box's own interpreter and relay directory (None for no-link); `control` makes it the control key's full-admin
-    `from_cidrs`-pinned line and records the probed far invocation for the control client.
+    box's own interpreter and relay directory, joined with the far platform's path module (None for no-link);
+    `control` makes it the control key's full-admin `from_cidrs`-pinned line and records the probed far invocation
+    for the control client. A relay or file-key (`file_peer`) line carries `from=` from `from_cidrs`, else this
+    box's verified membership `from_cidrs`, else none.
     Never prompts, never sudo, never the relay key."""
     far = probe_far(alias, run)
     if far is None:
@@ -1211,8 +1209,14 @@ def install_over_link(alias, body, run=subprocess.run, control=False, from_cidrs
         write_control_far_record(alias, py, plat, interp, home, run)
         line = control_authorized_keys_line(body, from_cidrs)
     else:
-        join = ntpath.join if plat == "win32" else posixpath.join
-        line = authorized_keys_line(join(home, "unimatrix"), interp, body)
+        try:
+            pin = control_from_cidrs(from_cidrs)
+        except (ValueError, OSError):
+            if from_cidrs:
+                raise
+            pin = None
+        line = authorized_keys_line(far_path_join(plat)(home, "unimatrix"), interp, body, file_peer=file_peer,
+                                    plat=plat, from_cidrs=pin)
     try:
         r = _ssh_batch(alias, py, _APPEND_PROGRAM.format(body=body, line=line), run)
     except (OSError, subprocess.SubprocessError):
@@ -1623,7 +1627,7 @@ def _hook_group(dest_dir, script_name, matcher=None, args=(), interpreter=None, 
 
 
 def agy_hook_entry(dest_dir, engine_root=None, interpreter=None) -> dict:
-    """Our hooks.json value: PreToolUse, PostToolUse, SessionStart, PreInvocation, and Stop hooks running installed scripts.
+    """Our hooks.json value: PreToolUse, SessionStart, PreInvocation, and Stop hooks running installed scripts.
 
     agy groups only tool events (PreToolUse, PostToolUse) under matcher/hooks; non-tool events
     (SessionStart, PreInvocation, Stop) take bare handlers, and agy rejects the whole file
@@ -1636,8 +1640,6 @@ def agy_hook_entry(dest_dir, engine_root=None, interpreter=None) -> dict:
     cs = os.name == "nt"
     return {
         "PreToolUse": [_hook_group(dest_dir, AGY_HOOK_SCRIPT, AGY_TOOL_MATCHER, eng, py, cmd_safe=cs)],
-        "PostToolUse": [_hook_group(dest_dir, AGY_HOOK_SCRIPT, AGY_TOOL_MATCHER, ("--event", "PostToolUse", *eng), py,
-                                    cmd_safe=cs)],
         "SessionStart": [_hook_handler(dest_dir, AGY_SESSIONSTART_SCRIPT, *eng, interpreter=py, cmd_safe=cs)],
         "PreInvocation": [_hook_handler(dest_dir, AGY_HOOK_SCRIPT, "--event", "PreInvocation", interpreter=py,
                                         cmd_safe=cs)],
@@ -2864,6 +2866,60 @@ def _refresh_grok_status_script(script: Path) -> bool:
     return True
 
 
+def _norm_prefix(path) -> str:
+    return re.sub(r"/{2,}", "/", os.path.abspath(os.fspath(path)).replace("\\", "/")).rstrip("/").lower()
+
+
+def _is_temp_dir_root(path) -> bool:
+    roots = [
+        tempfile.gettempdir(),
+        os.path.realpath(tempfile.gettempdir()),
+        "/tmp",
+        "/private/tmp",
+        "/var/folders",
+        "/private/var/folders",
+    ]
+    for var in ("TMPDIR", "TEMP", "TMP"):
+        val = os.environ.get(var)
+        if val:
+            roots.extend((val, os.path.realpath(val)))
+    candidates = (_norm_prefix(path), _norm_prefix(os.path.realpath(os.fspath(path))))
+    for root in roots:
+        r = _norm_prefix(root)
+        if r and any(c == r or c.startswith(r + "/") for c in candidates):
+            return True
+    return False
+
+
+def _is_ephemeral_temp_path(path) -> bool:
+    if _is_temp_dir_root(path):
+        return True
+    home_env = os.environ.get("HOME")
+    if home_env and _is_temp_dir_root(home_env):
+        candidates = (_norm_prefix(path), _norm_prefix(os.path.realpath(os.fspath(path))))
+        for hr in (home_env, os.path.realpath(home_env)):
+            r = _norm_prefix(hr)
+            if r and any(c == r or c.startswith(r + "/") for c in candidates):
+                return True
+    return False
+
+
+def _refuse_ephemeral_settings_into_real_config(config_path: Path) -> None:
+    if _is_ephemeral_temp_path(config_path):
+        return
+    sh = settings_home()
+    candidates = (_norm_prefix(config_path), _norm_prefix(os.path.realpath(os.fspath(config_path))))
+    sh_roots = (_norm_prefix(sh), _norm_prefix(os.path.realpath(os.fspath(sh))))
+    inside_settings = any(r and (c == r or c.startswith(r + "/")) for c in candidates for r in sh_roots)
+    if not inside_settings and _is_ephemeral_temp_path(sh):
+        raise RuntimeError(
+            f"refusing to write ephemeral settings-home path ({sh}) into non-ephemeral host config {config_path}"
+        )
+    refused = _machine_mutation_refusal(config_path, "host config write")
+    if refused:
+        raise RuntimeError(refused)
+
+
 def seed_host_status_line(config_path, host, *, uninstall=False) -> str:
     """Own only the agy `statusLine` / Grok `[ui.status_line]` value; restore only while it remains our exact value.
 
@@ -2871,6 +2927,8 @@ def seed_host_status_line(config_path, host, *, uninstall=False) -> str:
     edited since is repaired structurally. A status line the user set is never overwritten.
     """
     path = Path(config_path)
+    if not uninstall:
+        _refuse_ephemeral_settings_into_real_config(path)
     state_path = path.with_name(f".coordinator-status-line-{host}.json")
     text = path.read_bytes().decode("utf-8") if path.exists() else None
     command = _tui_status_command(host, path.parent)
@@ -3021,6 +3079,18 @@ AGY_TOOL_PERMISSION_KEY = "toolPermission"
 AGY_BYPASS_VALUE = "always-proceed"
 
 
+def _is_coordinator_owned_agy_allow_entry(entry: str) -> bool:
+    if not isinstance(entry, str) or not (entry.startswith("command(") and entry.endswith(")")):
+        return False
+    inner = entry[len("command("):-1].strip().replace("\\", "/")
+    m = re.match(r'^[\'"]?.+?/bin/coordinator-invoke(?:\.(?:exe|cmd))?[\'"]?\s+(\S+)$', inner)
+    if m and m.group(1) in AGY_ENGINE_OPS:
+        return True
+    if re.match(r'^[\'"]?.+?/bin/coordinator-safe-commit(?:\.(?:exe|cmd))?[\'"]?$', inner):
+        return True
+    return bool(re.match(r'^.+/unimatrix-send\.py[\'"]?$', inner))
+
+
 def seed_agy_allow_rule(config_path, *, uninstall=False, rule=None, rules=None) -> str:
     """Own coordinator entries in agy's `permissions.allow`, so a headless `agy --print` can run coordinator doors.
 
@@ -3030,13 +3100,15 @@ def seed_agy_allow_rule(config_path, *, uninstall=False, rule=None, rules=None) 
     `toolPermission: always-proceed` value is removed and its prior value kept in the ownership record
     for uninstall to restore.
     """
+    path = Path(config_path)
+    if not uninstall:
+        _refuse_ephemeral_settings_into_real_config(path)
     if rules is not None:
         target_rules = list(dict.fromkeys(rules))
     elif rule is not None:
         target_rules = [rule]
     else:
         target_rules = agy_absolute_allow_rules()
-    path = Path(config_path)
     state_path = path.with_name(".coordinator-allow-rule-agy.json")
     prior_state = _host_status_state(state_path) if state_path.exists() else None
     prior_managed = []
@@ -3097,13 +3169,16 @@ def seed_agy_allow_rule(config_path, *, uninstall=False, rule=None, rules=None) 
     allow = perms.setdefault("allow", [])
     if not isinstance(allow, list):
         raise ValueError("agy settings permissions.allow must be a list")
-    stale = state_path.exists() and any(r in allow for r in owned_set if r not in target_set)
+    dynamic_owned = {r for r in allow if _is_coordinator_owned_agy_allow_entry(r)}
+    owned_set.update(dynamic_owned)
+    prune_set = owned_set if state_path.exists() else dynamic_owned
+    stale = any(r in allow for r in prune_set if r not in target_set)
     missing_rules = any(r not in allow for r in target_rules)
     bypass = data.get(AGY_TOOL_PERMISSION_KEY) == AGY_BYPASS_VALUE
     if not missing_rules and not stale and not bypass:
         return "present"
     if stale:
-        allow[:] = [r for r in allow if r not in owned_set or r in target_set]
+        allow[:] = [r for r in allow if r not in prune_set or r in target_set]
     for r in target_rules:
         if r not in allow:
             allow.append(r)
@@ -4008,6 +4083,7 @@ def _pid_alive(pid):
 
 
 DAEMON_SCRIPTS = ("unimatrix-roster.py", "unimatrix-peer-router.py", "warm/supervisor.py")
+LEGACY_SETTINGS_DIRNAME = ".coordinator-claude-settings"
 
 
 def _daemon_script(command):
@@ -4024,8 +4100,8 @@ def _daemon_script(command):
     return None
 
 
-def select_orphan_daemons(rows, keep_pids=(), exists=os.path.exists, is_serve=None):
-    """Pids of our daemons (roster, peer router, warm supervisor) whose script file is gone.
+def select_orphan_daemons(rows, keep_pids=(), exists=os.path.exists, is_serve=None) -> list:
+    """Pids of our daemons (roster, peer router, warm supervisor) whose script file is gone or sits under the legacy settings home.
 
     invariant: selection is by the script path in argv[1] only; never by port, parent or process tree, and a
     serve-lineage command is never a target."""
@@ -4035,7 +4111,7 @@ def select_orphan_daemons(rows, keep_pids=(), exists=os.path.exists, is_serve=No
         if found is None or pid in keep_pids or (is_serve and is_serve(cmd)):
             continue
         path = found[0]
-        if not exists(path):
+        if not exists(path) or LEGACY_SETTINGS_DIRNAME in path.replace("\\", "/").split("/"):
             out.append(pid)
     return out
 
@@ -4115,13 +4191,22 @@ def _peer_doctrine_template(plugin_root=None, *, optional=False) -> "Path | None
     return None if optional and template is not None and not template.is_file() else template
 
 
-def render_peer_doctrine(dest_dir, template=None, skills_root=None) -> str:
+_HOST_SECTION = re.compile(r"^<!-- host:(?P<id>[a-z0-9_-]+) -->\n(?P<text>.*?)^<!-- /host -->\n?", re.DOTALL | re.MULTILINE)
+
+
+def _filter_host_sections(body, host) -> str:
+    """Keep untagged text plus the `<!-- host:<id> -->` ... `<!-- /host -->` sections of `host`; strip every tag."""
+    return _HOST_SECTION.sub(lambda m: m.group("text") if m.group("id") == host else "", body)
+
+
+def render_peer_doctrine(dest_dir, template=None, skills_root=None, host=None) -> str:
     """Return the managed block: the doctrine template with {SEND}, {INVOKE} and {SKILLS_ROOT} bound.
 
     {SKILLS_ROOT} is the installed plugin skills tree (the module SKILLS_ROOT when `skills_root` is None).
+    `host` is a host_registry id: its tagged template sections are kept, every other host's dropped; None keeps common text only.
 
     invariant: {SEND} names the pinned hook interpreter, read-only, never the caller's, so every caller renders the same bytes."""
-    body = Path(template or PEER_DOCTRINE_TEMPLATE).read_text(encoding="utf-8").strip("\n")
+    body = _filter_host_sections(Path(template or PEER_DOCTRINE_TEMPLATE).read_text(encoding="utf-8"), host).strip("\n")
     body = body.replace("{SEND}", _hook_command(dest_dir, SEND_SCRIPT, interpreter=forced_command_interpreter())).replace("{INVOKE}", _quote_argv([invoke_launcher_path()])).replace("{SKILLS_ROOT}", str(Path(skills_root or SKILLS_ROOT)))
     return f"{DOCTRINE_BEGIN}\n{body}\n{DOCTRINE_END}\n"
 
@@ -4293,6 +4378,15 @@ def _content_root_pointer():
     return value, [os.path.join(d, n) for n in names for d in dirs]
 
 
+def _doctrine_file(base) -> "Path | None":
+    """The doctrine source under `<base>/global-doctrine/`: the seed's SOURCE_NAMES order (AGENTS.md, then legacy CLAUDE.md); None when neither is a file."""
+    for name in _seed().SOURCE_NAMES:
+        cand = Path(base) / "global-doctrine" / name
+        if cand.is_file():
+            return cand
+    return None
+
+
 def resolve_doctrine(plugin_root=None) -> tuple:
     """Return (root or None, rung, detail): where global-doctrine/ resolved, which rung, what was read.
 
@@ -4302,17 +4396,17 @@ def resolve_doctrine(plugin_root=None) -> tuple:
     names the pointer files read and the beside-install candidates.
     """
     pointer, pointer_files = ("", []) if plugin_root else _content_root_pointer()
-    if pointer and (Path(pointer) / "global-doctrine" / "CLAUDE.md").is_file():
+    if pointer and _doctrine_file(pointer):
         return Path(pointer), "DoE root pointer", pointer
-    if pointer and (Path(pointer) / "templates" / "global-doctrine" / "CLAUDE.md").is_file():
+    if pointer and _doctrine_file(Path(pointer) / "templates"):
         return Path(pointer) / "templates", "published root pointer", pointer
     base = Path(plugin_root) if plugin_root else PLUGIN_ROOT
     for root in (base.parent, base, base.parent / "templates", base / "templates"):
-        if (root / "global-doctrine" / "CLAUDE.md").is_file():
+        if _doctrine_file(root):
             return root, "beside install" if not plugin_root else "--plugin-root", str(root)
     if plugin_root:
         return None, None, f"--plugin-root named, pointer not consulted; searched beside {base}"
-    state = f"pointer value '{pointer}' has no global-doctrine/CLAUDE.md" if pointer else "no pointer value"
+    state = f"pointer value '{pointer}' has no global-doctrine/AGENTS.md and no global-doctrine/CLAUDE.md" if pointer else "no pointer value"
     return None, None, (f"{state}; pointer files read: {', '.join(pointer_files)}; "
                         f"also searched beside {base}")
 
@@ -4357,7 +4451,7 @@ def _source_from_root(root, origin) -> "EnrollSource | None":
     if not (skills / "live-peers" / "SKILL.md").is_file() or not template.is_file():
         return None
     for cand in (root.parent, root, root.parent / "templates", root / "templates"):
-        if (cand / "global-doctrine" / "CLAUDE.md").is_file():
+        if _doctrine_file(cand):
             return EnrollSource(root, skills, cand, template, origin)
     return None
 
@@ -4402,7 +4496,7 @@ def _enroll_source(host, plugin_root=None, dest=None) -> "EnrollSource":
         if found is None:
             raise EnrollSourceUnresolved(
                 f"named root {explicit} lacks skills/live-peers/SKILL.md, templates/unimatrix/peer-doctrine.md "
-                f"or global-doctrine/CLAUDE.md (or templates/global-doctrine/CLAUDE.md)")
+                f"or global-doctrine/AGENTS.md or CLAUDE.md (or under templates/global-doctrine/)")
         return found
     searched = []
     pointer, pointer_files = _content_root_pointer()
@@ -4629,7 +4723,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
         source = _chosen_enroll_source("Codex", "codex", plugin_root, dest, out)
         if source is None:
             return 7
-        peer_block = render_peer_doctrine(dest, source.template, source.skills)
+        peer_block = render_peer_doctrine(dest, source.template, source.skills, host="codex")
         if check:
             doctrine = _seed().seed_block(codex_rules_path(), peer_block, DOCTRINE_BEGIN, DOCTRINE_END, check=True)
             status = {"present": "current", "updated": "stale", "added": "missing", "created": "missing"}[doctrine]
@@ -4753,7 +4847,7 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
             print("Agy runtime: native plugin registration not effective", file=out)
             return 7
         seed_agy_sidecar(agy_sidecars_dir(), dest)
-        seed_peer_doctrine(agy_rules_path(), render_peer_doctrine(dest, source.template, source.skills))
+        seed_peer_doctrine(agy_rules_path(), render_peer_doctrine(dest, source.template, source.skills, host="agy"))
         missing = _seed_standing_doctrine(
             out, False, True, None, agy_rules_path(),
             None, hp.with_name("skills.json"),
@@ -4822,7 +4916,7 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
             return _grok_missing(out, "plugin source unresolved",
                                  "pass --plugin-root <coordinator checkout> or run: machine-local set repos.agent_klabauter <published klabauter root>")
         plugin_root, skills_root = str(source.root), source.skills
-        peer_block = render_peer_doctrine(dest, source.template, skills_root)
+        peer_block = render_peer_doctrine(dest, source.template, skills_root, host="grok")
         if check:
             plugin = host_install_grok.reconcile_plugin(Path(plugin_root), check=True)
             print(f"Grok runtime: plugin {plugin.status}" + "".join(f"; {note}" for note in plugin.notes), file=out)
@@ -4885,7 +4979,7 @@ def _engine_install_module(root, name) -> types.ModuleType:
 def _enrollment_peer_rules(host, dest, source) -> tuple:
     """(rules file, peer-doctrine block) for a host whose rules file is `<host home>/AGENTS.md`, rendered from `source`."""
     registry = _load_host_registry()
-    return registry.home(registry.spec(host)) / "AGENTS.md", render_peer_doctrine(dest, source.template, source.skills)
+    return registry.home(registry.spec(host)) / "AGENTS.md", render_peer_doctrine(dest, source.template, source.skills, host=host)
 
 
 def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_root, apply_host, seed_hooks) -> int:
@@ -5243,9 +5337,9 @@ def _reproject_preflight(plugin_root, skills_dir, rules_path, link_ops) -> dict:
     root, _rung, detail = resolve_doctrine(plugin_root)
     if root is None:
         raise OSError(f"global-doctrine/ not found: {detail}")
-    for rel in ("CLAUDE.md", "rules/rules.md"):
-        (Path(root) / "global-doctrine" / rel).read_bytes()
-    peer_block = render_peer_doctrine(settings_home() / "unimatrix", _peer_doctrine_template(plugin_root, optional=True), skills_root)
+    (_doctrine_file(root) or Path(root) / "global-doctrine" / _seed().SOURCE_NAMES[0]).read_bytes()
+    (Path(root) / "global-doctrine" / "rules/rules.md").read_bytes()
+    peer_block = render_peer_doctrine(settings_home() / "unimatrix", _peer_doctrine_template(plugin_root, optional=True), skills_root, host="codex")
     seed_blocks = [(seed.DOCTRINE_BEGIN, seed.DOCTRINE_END), (DOCTRINE_BEGIN, DOCTRINE_END)]
     names = [dest_root / n for n in sorted(live)] + [dest_root / n for n in stale]
     lock = dest_root.with_name(f".{dest_root.name}.unimatrix-skill.lock")
@@ -5509,13 +5603,12 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     ap.add_argument("--control-key", metavar="BOX", help="mint or read the control key for a far box "
                     "(~/.ssh/unimatrix_control_<BOX>) and print its authorized_keys line and the "
                     f"{CONTROL_ALIAS_PREFIX}<BOX> ssh config block; the line is a full-admin key pinned by from=")
-    ap.add_argument("--from-cidr", metavar="CIDR", action="append", help="with --control-key: a from= address range "
+    ap.add_argument("--from-cidr", metavar="CIDR", action="append", help="with --control-key, --pair or --file-key --pair: a from= address range "
                     "for the far box to admit (repeatable); default this box's verified membership from_cidrs")
-    ap.add_argument("--unencrypted-key", action="store_true", help="with --pair, --file-key or --control-key: mint the private key "
-                    "without a passphrase (for boxes with no 1Password); the default mint is passphrase-encrypted, except "
-                    "--control-key, which is always unencrypted (the launch path has no agent)")
-    ap.add_argument("--remint", action="store_true", help="with --pair, --file-key or --control-key: delete the existing private "
-                    "key and its .pub, then mint anew under the box's shared 1Password passphrase item")
+    ap.add_argument("--unencrypted-key", action="store_true", help="accepted for compatibility and ignored: every mint "
+                    "(--pair, --file-key, --control-key) is now unencrypted by default")
+    ap.add_argument("--remint", action="store_true", help="with --pair, --file-key or --control-key: replace the existing "
+                    "private key and its .pub with a newly minted unencrypted pair")
     ap.add_argument("--plugin-root", metavar="DIR", help="seed Codex and agy doctrine and skills from this plugin "
                     "root (doctrine in DIR.parent or DIR, skills in DIR/skills) instead of this script's own location")
     ap.add_argument("--out", metavar="DIR", help="write the agy plugin tree (translated plugin source) into DIR; "
@@ -5617,14 +5710,29 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         return 0 if report["agent"] == "bounced" else 6
     if args.file_key:
         try:
-            priv, pub_line, fp = file_key(run=pair_run or subprocess.run, unencrypted=args.unencrypted_key,
-                                          remint=args.remint, on_mint=lambda ref: print(
-                                              f"minted a passphrase-encrypted private key\npassphrase: {ref}", file=out))
+            priv, pub_line, fp = file_key(run=pair_run or subprocess.run, remint=args.remint,
+                                          on_mint=lambda: print("minted an unencrypted private key", file=out))
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
             print(f"REFUSE: {exc}", file=out)
             return 6
         print(f"file key: {priv}\nfingerprint: {fp}\n"
               f"file_pub (give to the membership signer; verify the fingerprint there): {pub_line}", file=out)
+        if args.pair is not None:
+            try:
+                file_peer = _sibling("unimatrix-peer-contract.py").local_box()
+                status, line = install_over_link(args.pair, pub_line.split()[1], run=pair_run or subprocess.run,
+                                                 from_cidrs=args.from_cidr, file_peer=file_peer)
+            except (ValueError, OSError, subprocess.SubprocessError) as exc:
+                print(f"REFUSE: {exc}", file=out)
+                return 6
+            if status == "no-link":
+                print(f"no authorized link to {args.pair}: paste the file-key line (peer {file_peer}) on the far "
+                      f"box after probing its interpreter and relay directory", file=out)
+            elif status in ("failed", "admin"):
+                print(f"file-key line not installed on {args.pair} ({status}); paste on the far box:\n{line}", file=out)
+            else:
+                print(f"file-key authorized_keys line {'already present' if status == 'present' else 'added'} on "
+                      f"{args.pair}; line:\n{line}", file=out)
         return 0
     if args.control_key is not None:
         try:
@@ -5655,9 +5763,8 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         return 0
     if args.pair is not None:
         try:
-            priv, body = pair_key(args.pair, run=pair_run or subprocess.run, unencrypted=args.unencrypted_key,
-                                  remint=args.remint, on_mint=lambda ref: print(
-                                      f"minted a passphrase-encrypted private key\npassphrase: {ref}", file=out))
+            priv, body = pair_key(args.pair, run=pair_run or subprocess.run, remint=args.remint,
+                                  on_mint=lambda: print("minted an unencrypted private key", file=out))
         except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
             print(f"REFUSE: {exc}", file=out)
             return 6
@@ -5672,8 +5779,16 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
         print(render_ssh_config_block(args.pair, priv), file=out)
         print(f"authorized_keys line for the far box (interpreter and path are placeholders: {FAR_INTERPRETER} "
               f"and {FAR_DEST_DIR}; replace with the far box's absolute ones):", file=out)
-        print(authorized_keys_line(FAR_DEST_DIR, FAR_INTERPRETER, body), file=out)
-        status, line = install_over_link(args.pair, body, run=pair_run or subprocess.run)
+        try:
+            preview_pin = control_from_cidrs(args.from_cidr)
+        except (ValueError, OSError):
+            if args.from_cidr:
+                print(f"REFUSE: bad --from-cidr {args.from_cidr}", file=out)
+                return 6
+            preview_pin = None
+        print(authorized_keys_line(FAR_DEST_DIR, FAR_INTERPRETER, body, plat="linux",
+                                  from_cidrs=preview_pin), file=out)
+        status, line = install_over_link(args.pair, body, run=pair_run or subprocess.run, from_cidrs=args.from_cidr)
         if status == "no-link":
             print(f"no authorized link to {args.pair}: paste the line above on the far box", file=out)
         elif status == "failed":
@@ -5949,7 +6064,8 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     print(f"authorized_keys line for the far side (paste verbatim, fill <key-body>): "
           f"{authorized_keys_line(dest)}", file=out)
     print(f"authorized_keys line for the far side's file key (fill <key-body> and <box>, this box's name): "
-          f"{authorized_keys_line(dest, file_peer='<box>')}", file=out)
+          f"{authorized_keys_line(dest, file_peer='<box>', from_cidrs=[FROM_CIDRS_PLACEHOLDER])} "
+          f"(or `--file-key --pair <ALIAS>` installs it over the link with the far platform's paths)", file=out)
     print(f"authorized_keys line for the far side's control key (full admin; fill <key-body> and {FROM_CIDRS_PLACEHOLDER}): "
           f"{control_authorized_keys_line('<key-body>', [FROM_CIDRS_PLACEHOLDER])}", file=out)
     hp = Path(hooks_path) if hooks_path else agy_hooks_path()
@@ -6088,20 +6204,21 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
             missing.append("agy sidecar enable key")
             print(f"WARN: agy sidecar not enabled: {exc}", file=out)
     try:
-        block = render_peer_doctrine(dest, _peer_doctrine_template(args.plugin_root, optional=True), skills_root)
+        template = _peer_doctrine_template(args.plugin_root, optional=True)
+        blocks = {h: render_peer_doctrine(dest, template, skills_root, host=h) for h in ("codex", "agy", "grok")}
     except (OSError, ValueError) as exc:
-        block = None
+        blocks = None
         print(f"WARN: peer doctrine not installed: {exc}", file=out)
     for label, rp in {"codex": codex_rp, "agy": agy_rp, "grok": grok_rp}.items():
         if not want.get(label):
             continue
         try:
-            if block is None:
+            if blocks is None:
                 raise OSError("peer doctrine template unreadable")
-            print(f"{label} peer doctrine {seed_peer_doctrine(rp, block)} in {rp}", file=out)
+            print(f"{label} peer doctrine {seed_peer_doctrine(rp, blocks[label])} in {rp}", file=out)
         except (OSError, ValueError) as exc:
             missing.append(f"{label} peer doctrine")
-            if block is not None:
+            if blocks is not None:
                 print(f"WARN: {label} peer doctrine not installed: {exc}", file=out)
     if want_codex:
         try:

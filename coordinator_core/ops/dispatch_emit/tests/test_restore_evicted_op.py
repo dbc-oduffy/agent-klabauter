@@ -1,4 +1,6 @@
 """Registration and resume ordering for the fenced restore operation."""
+import re
+
 import pytest
 
 from coordinator_core.ipc import CallerFacingValidationError
@@ -166,7 +168,7 @@ def test_the_relay_schema_types_paths_as_an_object_and_refused_and_error_as_stri
 
 def test_resume_restores_before_the_first_worktree_leg():
     script = _compose(restore_evicted_run=True)
-    assert script.index("await engineOp('dispatch.restore_evicted'") < script.index("label: 'size'")
+    assert script.index("await engineOp('dispatch.restore_evicted'") < re.search(r"label:\s*'size'", script).start()
     assert "label: 'restore-evicted'" not in script
     assert "dispatch.restore_evicted" not in _compose()
 
@@ -183,3 +185,32 @@ def test_resume_shapes_restore_before_first_phase_and_halt_on_refusal(shape):
     assert "label: 'restore-evicted'" not in script
     halt = script.index(f"return {{ halted: '{HALT_REFUSAL}', kind: '{HALT_REFUSAL}', reason: 'restore-evicted: '")
     assert restore < script.index("_restore.refused") < halt < script.index("phase('")
+
+
+def test_an_outside_own_evicted_set_whose_blobs_all_equal_settles_already_restored_not_the_refusal(tmp_path):
+    from coordinator_core.ops.dispatch_emit.halt_tree_evict import restore_own_delta
+    from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+    from coordinator_core.ops.dispatch_emit.tests.test_halt_tree_evict import RUN
+
+    repo, state_rec, index = _op_world(tmp_path, declare=(), own_deltas=False)
+    withheld = b"a = 1\nfrom x import undefined_name\n"
+    for rel in ("t.py", "u.py"):
+        assert index[rel]["blob"] == blob_sha(withheld)
+        (repo / rel).write_bytes(withheld)
+
+    assert restore_own_delta(repo, state_rec, RUN) == {
+        "t.py": {"status": "already-restored"}, "u.py": {"status": "already-restored"}}
+    out = _handler({"run_id": RUN}, repo)
+
+    assert "refused" not in out
+    assert {p: v["status"] for p, v in out["paths"].items()} == {"t.py": "already-restored", "u.py": "already-restored"}
+
+
+def test_an_outside_own_evicted_path_not_holding_its_evicted_blob_still_refuses(tmp_path):
+    from coordinator_core.ops.dispatch_emit.tests.test_halt_tree_evict import RUN
+
+    repo, _state_rec, _index = _op_world(tmp_path, declare=(), own_deltas=False)
+
+    out = _handler({"run_id": RUN}, repo)
+
+    assert out["refused"].startswith("restore-evicted-nothing-restored")

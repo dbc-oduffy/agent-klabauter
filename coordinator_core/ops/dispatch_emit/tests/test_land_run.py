@@ -622,6 +622,9 @@ def test_land_flags_a_diverged_land_ref_in_the_reply_and_commits_on_the_local_ti
     assert "1 ahead of and 2 behind" in flag["verdict"] and flag["upstream"] in flag["verdict"]
     assert flag["remedy"]
     assert ub.git(product_repo, "log", "-1", "--format=%s", "HEAD~1") == "local-0"
+    assert ub.git(product_repo, "show", "HEAD:src/a.py") == "a = 1"
+    assert (product_repo / "o0").read_text(encoding="utf-8") == "local clash\n"
+    assert not (product_repo / "o1").exists()
 
 
 @pytest.mark.spawns_process

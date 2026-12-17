@@ -21,8 +21,11 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from coordinator_core import warp_live
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
 from coordinator_core.git.run import run_git
+from coordinator_core.ops.dispatch_emit import run_token
+from coordinator_core.session import core as session_core
 
 SELF = "tsb-self"
 SCRIPT = "scratch/warp/x.mjs"
@@ -44,9 +47,6 @@ def _write(repo: Path, rel: str, text: str = "x\n") -> None:
 
 
 def _stopped_run(repo: Path, transcripts: Path) -> str:
-    from coordinator_core import warp_live
-    from coordinator_core.ops.dispatch_emit import run_token
-
     stamp = datetime.fromtimestamp(time.time() - 60, tz=timezone.utc).strftime("%Y%m%dT%H%M%S")
     run_id = f"ask-{stamp}-{uuid.uuid4().hex[:6]}"
     launch = {
@@ -80,9 +80,6 @@ def terminal_params(repo: Path) -> dict:
 def build_fixture(parent: Path) -> tuple[Path, dict]:
     """A fresh repo under `parent` with RUNS stopped runs and one pending terminal-shape landing;
     returns the repo root and the commit_v2 params."""
-    from coordinator_core import warp_live
-    from coordinator_core.session import core as session_core
-
     base = parent / uuid.uuid4().hex[:12]
     managed = base / "managed"
     legacy = base / "legacy"

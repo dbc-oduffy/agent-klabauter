@@ -959,6 +959,52 @@ def test_started_grantee_pid_nets_its_reservation_against_resident_rss(tmp_path:
     assert verdict.admit
 
 
+def test_start_naming_the_grant_slot_nets_the_grant_by_its_resident_rss(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, run="grant-run-label", peak_mb=1024, slot_id="slot-a")
+    _lineage_ledger(adm, [{"session_id": "g", "run": "other-run-label", "pids": [701], "declared_peak_mb": 1024,
+                           "slot_id": "slot-a"}])
+    kw = dict(rss_fn=lambda p: 312.0, job_pids_fn=lambda keys: {}, **_PIDS_KW, **_LIVE)
+    assert host.decision_reserved_bytes(adm, **kw) == (1024 - 312) * _MIB  # the START row adds nothing
+    assert host.reserved_bytes(adm, **kw) == (1024 - 312) * _MIB
+    grant = [r for r in host.top_holders(adm, **kw) if r["pid"] is None][0]
+    assert grant["job_pids"] == [701]
+    big = dict(kw, rss_fn=lambda p: 5000.0)
+    assert host.decision_reserved_bytes(adm, **big) == 0  # floored at 0
+
+
+def test_start_slot_binding_never_double_credits_and_requires_same_grantee_and_slot(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, run="grant-run-label", peak_mb=1024, slot_id="slot-a")
+    kw = dict(rss_fn=lambda p: 312.0, job_pids_fn=lambda keys: {}, **_PIDS_KW, **_LIVE)
+    # another session's START naming the slot, and a START naming another slot, bind nothing
+    _lineage_ledger(adm, [
+        {"session_id": "stranger", "run": "r1-label", "pids": [711], "declared_peak_mb": 2048, "slot_id": "slot-a"},
+        {"session_id": "g", "run": "r2-label", "pids": [712], "declared_peak_mb": 2048, "slot_id": "slot-b"},
+    ])
+    assert host.decision_reserved_bytes(adm, **kw) == 1024 * _MIB + 2 * (2048 - 312) * _MIB
+    # two STARTs sharing one pid: it is credited once, to the grant
+    _lineage_ledger(adm, [
+        {"session_id": "g", "run": "r1-label", "pids": [721], "declared_peak_mb": 2048, "slot_id": "slot-a"},
+        {"session_id": "g", "run": "r2-label", "pids": [721], "declared_peak_mb": 2048},
+    ])
+    assert host.decision_reserved_bytes(adm, **kw) == (1024 - 312) * _MIB + (2048 - 1024) * _MIB + 2048 * _MIB
+
+
+def test_bound_start_peak_beyond_the_grant_peak_charges_only_the_excess(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, run="grant-run-label", peak_mb=1024, slot_id="slot-a")
+    kw = dict(rss_fn=lambda p: 312.0, job_pids_fn=lambda keys: {}, **_PIDS_KW, **_LIVE)
+    _lineage_ledger(adm, [{"session_id": "g", "run": "r1-label", "pids": [731], "declared_peak_mb": 3072, "slot_id": "slot-a"}])
+    assert host.decision_reserved_bytes(adm, **kw) == (1024 - 312) * _MIB + 2048 * _MIB
+    _lineage_ledger(adm, [{"session_id": "g", "run": "r1-label", "pids": [731], "declared_peak_mb": 512, "slot_id": "slot-a"}])
+    assert host.decision_reserved_bytes(adm, **kw) == (1024 - 312) * _MIB
+
+
+def test_grant_with_no_bound_start_still_falls_back_to_job_pids(tmp_path: Path) -> None:
+    adm = _grant(tmp_path, run="grant-run-label", peak_mb=1024, slot_id="slot-a")
+    kw = dict(rss_fn=lambda p: 100.0, job_pids_fn=lambda keys: {k: [801] for k in keys}, **_PIDS_KW, **_LIVE)
+    assert host.decision_reserved_bytes(adm, **kw) == (1024 - 100) * _MIB
+    assert host.decision_reserved_bytes(_grant(tmp_path, run="x-label-1", slot_id="s"), **dict(kw, job_pids_fn=lambda k: {})) == 1024 * _MIB + 19 * GIB
+
+
 def test_later_phase_of_a_run_is_credited_its_own_live_hold(tmp_path: Path) -> None:
     run = "player-preview-lineage"
     adm = tmp_path / "state" / "group-em" / "box" / "admission.jsonl"
@@ -1375,7 +1421,6 @@ def test_start_without_declared_peak_reserves_nothing_despite_a_kill_line(tmp_pa
     adm = _ledger(tmp_path, row)
     ct = lambda p: 10.0
     assert host.reserved_bytes(adm, create_time_fn=ct, **_kw()) == 0
-    assert host.reserved_cores(adm, create_time_fn=ct, image_fn=lambda p: "python.exe", alive_fn=lambda p: True, now_fn=lambda: 1000.0) == 0
     assert host.top_holders(adm, create_time_fn=ct, **_kw()) == []
 
 

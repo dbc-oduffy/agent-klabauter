@@ -26,7 +26,7 @@ from __future__ import annotations
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional, TypeVar
 
 from coordinator_core.telemetry import spawn_counter
 
@@ -35,6 +35,9 @@ LAND_BUDGET_SECS = 10.0
 
 #: Wall seconds the superseded-run scan may spend: optional credit discovery, never a land budget.
 SUPERSEDED_SCAN_SECS = 2.0
+
+#: Steps whose breach the land records as owed and commits past (`reach_gate`): never a later halt's overrun.
+OWED_STEPS = frozenset({"reach_claims_tree.judge_reach_claims"})
 
 #: Legs run under `excepted()`: their time is not the land budget's, so a halt never names one as `spent_by`.
 UNCHARGED_LEGS = frozenset({"land_run.superseded_scan"})
@@ -68,6 +71,11 @@ SCOPE_LEG = "land_deadline.scope_entry"
 
 #: Monotonic clock seam; tests substitute a fake clock so nothing sleeps.
 _now = time.monotonic
+
+#: Sleep seam for `wait_in_step`; tests substitute one that advances their fake clock.
+_sleep = time.sleep
+
+T = TypeVar("T")
 
 #: Per-thread CPU clock seam for a leg's `process_time_ms`; children's CPU is invisible to it, which
 #: is why `spawns` is recorded beside it. Tests substitute a fake.
@@ -173,8 +181,13 @@ class LandDeadlineExceeded(BaseException):
     @property
     def spent_by(self) -> str:
         """The started leg with the largest own process plus child CPU, the one that spent the budget;
-        wall `elapsed_secs` only breaks a tie (it measures peer load). Empty with no legs."""
-        spenders = [e for e in self.legs if e.get("elapsed_secs") is not None and e["leg"] not in UNCHARGED_LEGS]
+        wall `elapsed_secs` only breaks a tie (it measures peer load). An `OWED_STEPS` leg is a spender only when
+        it is the halt's own leg: its breach is recorded owed and the land commits past it. Empty with no legs."""
+        spenders = [
+            e for e in self.legs
+            if e.get("elapsed_secs") is not None and e["leg"] not in UNCHARGED_LEGS
+            and (e["leg"] not in OWED_STEPS or e["leg"] == self.leg)
+        ]
         return max(spenders, key=_spend_key)["leg"] if spenders else ""
 
 
@@ -376,6 +389,23 @@ def step_remaining() -> Optional[float]:
     return None if held is None else max(0.0, held[1] - _now())
 
 
+def wait_in_step(probe: Callable[[], Optional[T]], interval_secs: float = 0.1) -> Optional[T]:
+    """Poll `probe` until it returns a non-None value, sleeping `min(interval_secs, step_remaining())`
+    between calls; None once the innermost step has no time left. Outside a step (or an unbounded one)
+    `probe` runs once and its result is returned."""
+    remaining = step_remaining()
+    if remaining is None:
+        return probe()
+    while True:
+        result = probe()
+        if result is not None:
+            return result
+        remaining = step_remaining()
+        if remaining is None or remaining <= 0.0:
+            return None
+        _sleep(min(interval_secs, remaining))
+
+
 def step_check() -> None:
     """Raise `LandDeadlineExceeded(step name, step=True)` once the innermost step's deadline has
     passed; a no-op outside a step. Called between a blocking primitive's bounded waits."""
@@ -464,7 +494,10 @@ def leg_receipt(now: Optional[float] = None) -> list:
 
 def _overrun(rows: list, exc: LandDeadlineExceeded) -> dict:
     """Report a breached step cap or the costliest leg. Scope entry also reports CPU and spawns."""
-    over = [r for r in rows if r["over_by_secs"] > 0.0 and r["leg"] not in UNCHARGED_LEGS]
+    over = [
+        r for r in rows
+        if r["over_by_secs"] > 0.0 and r["leg"] not in UNCHARGED_LEGS and (r["leg"] not in OWED_STEPS or r["leg"] == exc.leg)
+    ]
     if over:
         top = max(over, key=lambda r: r["over_by_secs"])
         return {"step": top["leg"], "cap_secs": top["cap_secs"], "measured_secs": top["elapsed_secs"],
@@ -492,7 +525,10 @@ def is_gate_leg(leg: str) -> bool:
 def budget_defect(exc: LandDeadlineExceeded) -> Optional[dict]:
     """`{gate, measured_secs, budget_secs, caller_left_secs}` when a land gate spent this halt's budget,
     else None. The gate is the halt's overrun step (the capped step furthest past its cap, else `spent_by`);
-    `caller_left_secs` is the dispatcher's remaining window now (None when unbound)."""
+    `caller_left_secs` is the dispatcher's remaining window now (None when unbound). A park of the
+    `REVERIFY_LEG` step on its own cap is a designed park, never a gate spend: None."""
+    if exc.step and exc.leg == REVERIFY_LEG and exc.bound_by == BOUND_STEP:
+        return None
     rows = exc.receipt if exc.receipt is not None else _receipt_from_legs(exc.legs)
     overrun = _overrun(rows, exc)
     gate = overrun.get("step") or ""
@@ -668,12 +704,49 @@ def leg_costs() -> list:
     return _legs_elapsed(_now())
 
 
-def halt_reply(exc: LandDeadlineExceeded) -> dict:
+def hand_land_remedy(run_id: str, paths: list) -> dict:
+    """The single call that lands `run_id`'s `paths` by hand: `{op, params: {run_id, paths, message}}`."""
+    from coordinator_core.ops.ceremony.hand_land import OP_NAME as HAND_LAND_OP
+
+    return {
+        "op": HAND_LAND_OP,
+        "params": {"run_id": run_id, "paths": list(paths),
+                   "message": f"land {run_id} by hand after repeated land-budget-defect"},
+    }
+
+
+def _repeat_defect_remedy(defect: Optional[dict], root: object, run_id: object, paths: object) -> Optional[dict]:
+    """The `hand_land_remedy` when this halt is a budget defect and the run's newest recorded attempt was
+    one too (the current halt is not recorded yet); None otherwise, or without a root, run id or paths."""
+    if defect is None or root is None or not isinstance(run_id, str) or not run_id:
+        return None
+    named = [p for p in (paths or ()) if isinstance(p, str) and p]
+    if not named:
+        return None
+    from pathlib import Path
+
+    from coordinator_core.ops.dispatch_emit import land_leg_record
+
+    if land_leg_record.prior_budget_defect_halts(Path(root), run_id) < 1:
+        return None
+    return hand_land_remedy(run_id, named)
+
+
+def halt_reply(
+    exc: LandDeadlineExceeded, root: object = None, run_id: object = None, paths: object = None,
+) -> dict:
     """The named halt a deadline-ended landing answers: nothing committed, safe to re-fire. A halt a land
     gate (`GATE_LEGS`) spent the budget of answers `budget_defect` and an error starting
-    `land-budget-defect:`; `refused` stays `REFUSED`."""
+    `land-budget-defect:`; `refused` stays `REFUSED`. With `root`, `run_id` and non-empty `paths`, a
+    defect halt that follows a recorded defect halt of the same run names `ceremony.hand_land` in its
+    error and in `remedy` instead of "Re-fire the landing."."""
     receipt = receipt_fields(exc)
     defect = budget_defect(exc)
+    remedy = _repeat_defect_remedy(defect, root, run_id, paths)
+    tail = (
+        f"Re-firing cannot fix this; land by hand: {remedy['op']} {{run_id, paths, message}}"
+        if remedy is not None else "Re-fire the landing."
+    )
     return {
         "committed": False,
         "sha": None,
@@ -681,9 +754,10 @@ def halt_reply(exc: LandDeadlineExceeded) -> dict:
             f"{_defect_prefix(defect)}"
             f"land-deadline: leg {exc.leg} did not start inside the land_run budget"
             f"{_overrun_phrase(receipt['overrun'])}; "
-            "nothing committed, nothing verified past that leg. Re-fire the landing."
+            f"nothing committed, nothing verified past that leg. {tail}"
         ),
         **({} if defect is None else {"budget_defect": defect}),
+        **({} if remedy is None else {"remedy": remedy}),
         **receipt,
         "refused": REFUSED,
         "leg": exc.leg,

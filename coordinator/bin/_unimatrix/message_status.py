@@ -21,13 +21,14 @@ SETTINGS_HOME_KEY = "COORDINATOR_SETTINGS_HOME"
 RANK = observed_state.RANK
 CODEX_EVENT_STATE = {
     "enqueued": "queued", "held": "queued", "injected": "queued",
-    "harvested": "replied", "failed": "not_handed",
+    "harvested": "replied", "failed": "not_handed", "delivered-hook": "queued",
 }
 
 ROUTER_LOG = "unimatrix-peer-router.log"
 ROUTER_LOG_TAIL_BYTES = 8 * 1024 * 1024  # a --status read looks back this far, never at the whole log
 ROUTER_SENT_EVENT = "SENT"  # `<ts> SENT <peer> -> <to> <msg_id>`: the router posted the frame; the msg id is the last token, not parts[3]
 ROUTER_LOG_EVENT_STATE = {"HANDED-ON-SEND": "handed", "INJECTED": "queued", "HARVESTED": "queued"}
+ROUTER_DELIVERED_EVENTS = ("INJECTED", "HARVESTED")  # router-log events that prove the peer received the text; `describe` reads them delivered, never `not seen`
 
 AGED_PREFIX = "inflight-aged"  # router AGED_OUTCOME: a held row carrying it is pending past the age bound, not a failure
 LATE_PREFIX = "queued-late"  # router LATE_OUTCOME: an echo row carrying it landed after the age bound
@@ -40,6 +41,7 @@ CODEX_STAGE_WORDS = {  # `{peer}` is filled by describe from the row's peer; onl
     "aged": "waiting for {peer}'s next turn, pending past the router's age bound, no echo yet; not a failure, a later echo moves it on",
     "echoed": "echoed into the Codex session at the leg's turn",
     "late": "echoed into the Codex session at a later turn, after the router's age bound",
+    "drained": "drained by {peer}'s PostToolUse hook into the model's turn, the receiver's own receipt not yet observed",
     "harvested-not-forwarded": "the peer answered but its reply was not forwarded to you",
 }
 
@@ -275,6 +277,8 @@ def codex_stage(row) -> "str | None":
         return "harvested-not-forwarded" if row.get("forwarded") is False else None
     if event == "failed":
         return "expired" if outcome == HELD_EXPIRED_RESTART else "lost"
+    if event == "delivered-hook":
+        return "drained"
     if event == "held":
         return "aged" if outcome.startswith(AGED_PREFIX) else "held"
     if event == "injected":
@@ -300,6 +304,8 @@ def describe(result) -> str:
         return f"handed to {detail.get('to')} by the router (SENT), seen not observable from this box"
     if state == "handed":
         return "handed to a session on this box, seen not observable"
+    if state == "queued" and result.get("route") == "router-log" and detail.get("event") in ROUTER_DELIVERED_EVENTS:
+        return f"delivered to {detail.get('peer') or 'the target'} by the router ({detail['event']}), seen not observable from this box"
     base = observed_state.render(state, result.get("route"))
     stage = codex_stage(result.get("detail")) if state in ("queued", "not_handed") and result.get("route") == "codex" else None
     client_id = detail.get("client_message_id") if result.get("route") == "codex" else None

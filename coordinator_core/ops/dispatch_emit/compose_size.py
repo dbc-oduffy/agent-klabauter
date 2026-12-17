@@ -14,6 +14,7 @@ def component_sizes(parts: Mapping[str, str]) -> list[tuple[str, int]]:
     return sorted(((name, len(text.encode("utf-8"))) for name, text in parts.items()), key=lambda p: (-p[1], p[0]))
 
 
+WRITES_COMPONENT_NAME = "carried writes list"
 POOL_NAME = "other body lines"
 POOL_SOURCE_PREFIX = POOL_NAME + ": "
 _FUNCTION_LINE = re.compile(r"(?:async )?function\b|(?:const|let) \w+ = (?:async )?\(?[\w, ]*\)? =>")
@@ -54,6 +55,10 @@ def cap_refusal(total: int, cap: int, components: Sequence[tuple[str, int]]) -> 
         return head
     name, n = max(whole, key=lambda c: c[1])
     out = f"{head}; largest inlined component {name} ({n} bytes)"
+    if name == WRITES_COMPONENT_NAME:
+        out += "; split: narrow writes to the merge overlap"
+    else:
+        out += f"; split: {-(-total // cap)} parts, moving {name} out first"
     sources = sorted((c for c in components if c[0].startswith(POOL_SOURCE_PREFIX)), key=lambda c: -c[1])
     if name == POOL_NAME and sources:
         out += "; by source: " + ", ".join(f"{s[len(POOL_SOURCE_PREFIX):]} ({b} bytes)" for s, b in sources)

@@ -116,10 +116,9 @@ def test_a_declared_product_path_no_landed_row_declares_is_not_nothing_new():
         ({**_INCOMPLETE, "verdict": "PARTITION-MANDATORY"}, "prep verdict: PARTITION-MANDATORY"),
         ({**_INCOMPLETE, "error": "freeze failed"}, "prep error: freeze failed"),
         ({**_INCOMPLETE, "foreign_claims": [{"path": "p.py"}]}, "prep reply incomplete: no verdict or error"),
-        ({**_INCOMPLETE, "product_files": 3}, "prep reply incomplete: no verdict or error"),
     ],
 )
-def test_a_reply_with_a_verdict_error_peer_claim_or_product_files_still_halts_without_nothing_new(reply, cause):
+def test_a_reply_with_a_verdict_error_or_peer_claim_still_halts_without_nothing_new(reply, cause):
     landed = _incident("run_68f93d")["landed"]
     patch = "(r, n) => ({ prep: { ..." + json.dumps(reply) + ", seq: n } })"
     result = _run_in_wave(_FULL, _ROWS, landed=landed, patch=patch)

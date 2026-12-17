@@ -25,7 +25,7 @@ def test_resume_phase_matches_python_for_every_kind(tmp_path: Path) -> None:
         "let _runId='r', _sizingRel='s';\nlet _halted;\n"
         + js
         + f"\nfor (const k of {json.dumps(KINDS)}) {{"
-        "_halted={halted:k}; _refireNextAction(); console.log(JSON.stringify(_halted.next_action.resume));}"
+        "_halted={halted:k}; _refireNextAction(); console.log(JSON.stringify(_halted.next_action ? _halted.next_action.resume : null));}"
     )
     f = tmp_path / "t.js"
     f.write_text(script)
@@ -34,6 +34,9 @@ def test_resume_phase_matches_python_for_every_kind(tmp_path: Path) -> None:
     ).stdout.splitlines()
     assert len(out) == len(KINDS)
     for kind, line in zip(KINDS, out):
+        if kind in hr.ENVELOPE_EXEMPT_KINDS:
+            assert json.loads(line) is None, kind
+            continue
         py = hr.refire_next_action(call="CALL", run_id="r", sizing="s", halted=kind)["resume"]
         assert json.loads(line) == py, kind
     assert "phase" not in json.loads(out[-1]) and "phase" not in json.loads(out[-2])

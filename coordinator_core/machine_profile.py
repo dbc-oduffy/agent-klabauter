@@ -244,6 +244,25 @@ def guard_level(guard_name: str) -> str:
 #: every unregistered guard to ``log``, so no default can raise one to a deny.
 GUARD_DEFAULT_LEVEL: Dict[str, str] = {}
 
+#: The two floor guards an operator may lower, per guard, for a non-subagent caller.
+DOCTRINE_LEVEL_GUARDS = frozenset({"guard-doctrine-surface-edits", "guard-doctrine-surface-bash-write"})
+
+
+def doctrine_guard_level(name: str) -> str:
+    """The operator's level for a doctrine guard: only its own per-guard key, else ``warn``.
+
+    The global ``coordinator.guard_level`` is not read, so a blanket change never moves doctrine.
+    """
+    key = name.replace("_", "-")
+    slot = _slot()
+    memo = "doctrine-level:" + key
+    cached = slot.get(memo)
+    if cached is None:
+        cached = _explicit(LEVEL_KEY + "." + key, LEVELS) or "warn"
+        slot[memo] = cached
+    return cached
+
+
 #: Derived views of ``deny_registry``: the guards whose deny ``apply_guard_level``
 #: returns unchanged. The registry is the only place to add one.
 FLOOR_GUARDS = frozenset(deny_registry.GUARD_DENY_CLASS)
@@ -334,7 +353,12 @@ def apply_guard_level(
         return deny_envelope
     name = guard_name.replace("_", "-")
     level = resolved_level(name, subagent=subagent)
-    if level == "floor":
+    doctrine_level = ""
+    if name in DOCTRINE_LEVEL_GUARDS and not subagent:
+        doctrine_level = doctrine_guard_level(name)
+        if doctrine_level == "off":
+            return None
+    if level == "floor" and doctrine_level != "warn":
         return _record_level(deny_envelope, level)
     sid = session_id or (once[1] if once else "")
     where = cwd or (once[0] if once else None)

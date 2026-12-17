@@ -68,6 +68,12 @@ def _export(root):
     ])
 
 
+def _typed(capsys):
+    lines = [ln for ln in capsys.readouterr().err.splitlines() if ln.startswith("co_tenant_dependency: ")]
+    assert len(lines) == 1
+    return json.loads(lines[0].split(": ", 1)[1])
+
+
 def _live_owner(root):
     run_token.mint(root, WAITER, "w.mjs", marker=True, session_id="waiter-sess")
     run_token.mint(root, OWNER, "o.mjs", marker=True, session_id="owner-sess")

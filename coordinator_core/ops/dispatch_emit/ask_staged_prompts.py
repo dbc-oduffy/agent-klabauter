@@ -7,10 +7,16 @@ receives the same text through Read. Composition stays pure: nothing here touche
 
 Trap: a run is staged only when every escape in it is one this module decodes; any other escape
 leaves the run inline rather than guessing its text.
+
+Compose authority: `publish_bodies` is the one writer of staged bodies (emit in op.py, compose_only and
+resume recompose in halt_resume_build.py) and `verify` the one reader gate (ask_gate, ask_stage); both
+serialise under one per-prompts-dir lock. Recovery: a run refused for a changed body recovers by the
+halt-resume recompose, which republishes the review bodies as a newly attested body and manifest.
 """
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import re
@@ -24,6 +30,8 @@ from coordinator_core.ops.workflow_scaffold import _js_string_literal
 
 #: Directory under the record dir that holds staged prompt bodies.
 PROMPTS_DIR = "prompts"
+#: The backend a staged body is bound for: a worker with no Bash tool, so "native shell" is PowerShell on nt.
+STAGED_BACKEND = "codex"
 #: Smallest decoded run (UTF-8 bytes) staged by path: every static body at or above it leaves the script.
 MIN_STAGE_BYTES = 200
 
@@ -46,7 +54,7 @@ def stage(name: str, text: str, sink: dict[str, str], *, record_dir: str) -> str
     committed composer keeps the portable `python -m coordinator_core...` form, but the agent reading
     the file may not have that `python` or an importable `coordinator_core`.
     """
-    _record_prompt(name, bind_engine_commands(text), sink)
+    _record_prompt(name, bind_engine_commands(text, backend=STAGED_BACKEND), sink)
     return _js_string_literal(f"Read {record_dir}/{PROMPTS_DIR}/{name}{_PROMPT_TAIL}")
 
 
@@ -84,9 +92,124 @@ def write_manifest(prompts_dir, manifest: dict[str, str]) -> None:
     import json
     from pathlib import Path
 
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
     target = Path(prompts_dir)
     target.mkdir(parents=True, exist_ok=True)
-    (target / MANIFEST_FILE).write_text(json.dumps(manifest, sort_keys=True), encoding="utf-8", newline="\n")
+    atomic_write_bytes(target / MANIFEST_FILE, json.dumps(manifest, sort_keys=True).encode("utf-8"))
+
+
+def publish_bodies(prompts_dir, bodies: dict[str, str], write=None) -> dict[str, str]:
+    """Write every body in ``bodies`` as `<prompts_dir>/<name>.md`, then atomically replace `MANIFEST_FILE` with
+    the merged map; returns it. The one writer of staged bodies: no caller writes a `.md` there directly.
+
+    ``write(path, data: bytes)`` writes one body (default `atomic_write_bytes`). Bodies land before the manifest,
+    so a reader sees the old (bodies, manifest) or the new. The merge keeps a prior entry only for a name not in
+    ``bodies`` whose file still hashes to it, so no entry outlives a rewritten or vanished body; an unreadable
+    prior manifest is dropped, not trusted. A write that raises before the manifest lands restores every body it
+    already replaced (best effort) and re-raises, so a failed publish never leaves new bodies under the old manifest.
+    """
+    from pathlib import Path
+
+    from coordinator_core.atomic_replace import atomic_write_bytes
+
+    put = write or atomic_write_bytes
+    target = Path(prompts_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    with _publish_lock(target):
+        undo: list[tuple[Path, bytes | None]] = []
+        try:
+            for name, text in bodies.items():
+                path = target / f"{name}.md"
+                try:
+                    undo.append((path, path.read_bytes()))
+                except OSError:
+                    undo.append((path, None))
+                put(path, text.encode("utf-8"))
+            try:
+                prior = _read_manifest(target) or {}
+            except StagedBodyRefused:
+                prior = {}
+            merged: dict[str, str] = {}
+            for name, sha in prior.items():
+                if name in bodies:
+                    continue
+                try:
+                    if hashlib.sha256((target / f"{name}.md").read_bytes()).hexdigest() == sha:
+                        merged[name] = sha
+                except OSError:
+                    continue
+            merged.update(manifest_of(bodies))
+            write_manifest(target, merged)
+        except BaseException:
+            for path, old in reversed(undo):
+                try:
+                    if old is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        atomic_write_bytes(path, old)
+                except OSError:
+                    pass
+            raise
+    return merged
+
+
+#: Seconds `publish_bodies` and `verify` wait for the per-prompts-dir lock (DR-344 brightline: at most 0.5).
+PUBLISH_LOCK_TIMEOUT_S = 0.5
+
+
+def _publish_lock(prompts) -> "contextlib.AbstractContextManager[None]":
+    """Exclusive per-prompts-dir lock (`held_lock` on `<prompts>/manifest.json`, default per-machine namespace).
+
+    Non-reentrant: never call `publish_bodies` or `verify` while holding it. Raises `LockTimeout` on contention."""
+    from pathlib import Path
+
+    from coordinator_core.locked_write import held_lock
+
+    return held_lock(
+        Path(prompts) / MANIFEST_FILE, timeout=PUBLISH_LOCK_TIMEOUT_S, holder_label="ask_staged_prompts"
+    )
+
+
+#: Seconds `verify` waits before its one re-read of a manifest a body mismatched, so an engine republish in flight lands.
+SETTLE_S = 0.25
+
+
+def _settle() -> None:
+    import time
+
+    time.sleep(SETTLE_S)
+
+
+def _read_manifest(prompts) -> dict[str, str] | None:
+    """The parsed ``prompts/manifest.json``; None when absent; refuses as `MANIFEST_FILE` when unreadable or malformed."""
+    import json
+
+    try:
+        raw = (prompts / MANIFEST_FILE).read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise StagedBodyRefused(MANIFEST_FILE, "changed") from None
+    try:
+        manifest = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise StagedBodyRefused(MANIFEST_FILE, "changed") from None
+    if not isinstance(manifest, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in manifest.items()):
+        raise StagedBodyRefused(MANIFEST_FILE, "changed")
+    if not manifest and any(prompts.glob("*.md")):
+        raise StagedBodyRefused(MANIFEST_FILE, "changed")
+    return manifest
+
+
+def _check_bodies(prompts, manifest: dict[str, str]) -> None:
+    for name in sorted(manifest):
+        try:
+            data = (prompts / f"{name}.md").read_bytes()
+        except OSError:
+            raise StagedBodyRefused(name, "missing") from None
+        if hashlib.sha256(data).hexdigest() != manifest[name]:
+            raise StagedBodyRefused(name, "changed")
 
 
 def verify(record_dir) -> None:
@@ -96,28 +219,47 @@ def verify(record_dir) -> None:
     manifest that is unreadable, not a flat name -> sha map, or empty beside staged `.md` bodies is refused as
     name `MANIFEST_FILE`, kind `changed`. No manifest at all is not checked (the emit route writes none).
     A hash pass over the manifest only: no git, no directory-wide read of bodies the manifest does not name.
+
+    The manifest read and hash pass run under the same per-prompts-dir lock `publish_bodies` holds across its
+    bodies and manifest, so a reader only sees a finished (bodies, manifest) pair; a mismatch under the lock is
+    a real tamper and is raised at once, with no settle wait. Only when the lock cannot be had within
+    `PUBLISH_LOCK_TIMEOUT_S` (`LockTimeout`) does verify fall back to the settle path: a refusal is confirmed
+    once, after `SETTLE_S` the manifest is re-read and every body checked afresh against it, so an engine
+    republish in flight between the reads passes; a mismatch that survives the re-read is raised.
+    The manifest is published by one atomic replace (`write_manifest`), so a re-read never sees half of one.
     """
-    import json
     from pathlib import Path
+
+    from coordinator_core.locked_write import LockTimeout
 
     prompts = Path(record_dir) / PROMPTS_DIR
     try:
-        manifest = json.loads((prompts / MANIFEST_FILE).read_bytes().decode("utf-8"))
-    except FileNotFoundError:
+        with _publish_lock(prompts):
+            manifest = _read_manifest(prompts)
+            if manifest is None:
+                return  # a run whose staging wrote no manifest (the emit route) has nothing hash-bound to check
+            _check_bodies(prompts, manifest)
+            return
+    except LockTimeout:
+        pass
+    _verify_settled(prompts)
+
+
+def _verify_settled(prompts) -> None:
+    """The lock-free read / settle / re-read pass, used only when the publish lock times out."""
+    manifest = _read_manifest(prompts)
+    if manifest is None:
         return  # a run whose staging wrote no manifest (the emit route) has nothing hash-bound to check
-    except (OSError, ValueError):
-        raise StagedBodyRefused(MANIFEST_FILE, "changed") from None
-    if not isinstance(manifest, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in manifest.items()):
-        raise StagedBodyRefused(MANIFEST_FILE, "changed")
-    if not manifest and any(prompts.glob("*.md")):
-        raise StagedBodyRefused(MANIFEST_FILE, "changed")
-    for name in sorted(manifest):
-        try:
-            data = (prompts / f"{name}.md").read_bytes()
-        except OSError:
-            raise StagedBodyRefused(name, "missing") from None
-        if hashlib.sha256(data).hexdigest() != manifest[name]:
-            raise StagedBodyRefused(name, "changed")
+    try:
+        _check_bodies(prompts, manifest)
+        return
+    except StagedBodyRefused as first:
+        refusal = first
+    _settle()
+    manifest = _read_manifest(prompts)
+    if manifest is None:
+        raise refusal
+    _check_bodies(prompts, manifest)
 
 
 def main(argv: list[str]) -> int:
@@ -146,7 +288,7 @@ def compact_staging(sink: dict[str, str], record_dir: str) -> tuple[Stager, str]
             return _js_string_literal(text)  # the reader's own pieces: staging them makes it call itself
         name = names.get(text)
         if name is None:
-            body = bind_engine_commands(text)
+            body = bind_engine_commands(text, backend=STAGED_BACKEND)
             name = "p-" + hashlib.sha256(body.encode("utf-8")).hexdigest()[:16]
             _record_prompt(name, body, sink)
             names[text] = name
@@ -258,7 +400,7 @@ def bind_script_literals(js: str) -> str:
         if not needs_binding(text):
             continue
         out.append(js[last : run[0][0]])
-        out.append(_js_string_literal(bind_engine_commands(text)))
+        out.append(_js_string_literal(bind_engine_commands(text, backend=STAGED_BACKEND)))
         last = run[-1][1]
     out.append(js[last:])
     return "".join(out)

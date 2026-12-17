@@ -521,7 +521,7 @@ def measured_rev(run_id: str, paths: Sequence[str], repo_root: Path | str | None
                 continue
             reason = unattributable.get(p) or "unreadable"
             unattributable[p] = reason
-            if _journal_records_write(root, run_id, p):
+            if p in declared_set or _journal_records_write(root, run_id, p):
                 continue
             if head_entry is None:
                 absent_at_head[p] = _ABSENT

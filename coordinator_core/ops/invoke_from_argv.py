@@ -955,7 +955,11 @@ def _invoke_from_argv(params: dict, repo_root: Optional[Path] = None) -> dict:
     if entrypoint is not None:
         return _run_entrypoint(entrypoint, argv, cwd, stdin or "")
 
-    from coordinator_core.invoke.__main__ import _dispatch_argv
+    from coordinator_core.invoke.__main__ import FULL_REPLY_FLAG, _dispatch_argv, _project_refusal_stdout
 
-    stdout, stderr, exit_code = _dispatch_argv(argv, cwd, allow_warm=False)
+    dispatch_argv = [a for a in argv if a != FULL_REPLY_FLAG]
+    full_reply = len(dispatch_argv) != len(argv)
+    stdout, stderr, exit_code = _dispatch_argv(dispatch_argv, cwd, allow_warm=False)
+    if stdout and not full_reply:
+        stdout = _project_refusal_stdout(stdout, dispatch_argv, cwd)
     return {"stdout": stdout, "stderr": stderr, "exit_code": exit_code}

@@ -220,98 +220,138 @@ def test_an_empty_path_set_derives_nothing(repo: Path) -> None:
     assert _derive(repo) == {}
 
 
-PEER = "ask-20261210T000001-bbbbbb"
+PEER_RUN = "ask-20261210T000001-bbbbbb"
 
 
-def _derive_declared(root: Path, *paths: str) -> dict:
-    return own_delta_live.derive_own_delta(root, RUN, list(paths), declared=list(paths))
-
-
-def _manifest(root: Path, **doc) -> None:
-    _put(root, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps(doc).encode())
-
-
-def _blob(root: Path, data: bytes) -> str:
-    return write_object(resolve_git_common_dir(root), b"blob", data)
-
-
-def test_a_declared_path_present_at_base_derives_the_base_to_worktree_hunk(repo: Path) -> None:
-    _put(repo, SHARED, _text({8: "OWN"}))
-
-    got = _derive_declared(repo, SHARED)[SHARED]
-
-    assert (got.source, got.image, got.reason) == (own_delta_live.SOURCE_BASE_DIFF, _text({8: "OWN"}), "")
-
-
-def test_the_same_path_without_declared_still_names_no_own_delta(repo: Path) -> None:
-    _put(repo, SHARED, _text({8: "OWN"}))
-
-    got = _derive(repo, SHARED)[SHARED]
-
-    assert got.image is None and got.source != own_delta_live.SOURCE_BASE_DIFF
-
-
-def test_a_declared_paths_crlf_worktree_derives_the_lf_image(repo: Path) -> None:
-    _put(repo, SHARED, _text({8: "OWN"}).replace(b"\n", b"\r\n"))
-
-    got = _derive_declared(repo, SHARED)[SHARED]
-
-    assert (got.source, got.image) == (own_delta_live.SOURCE_BASE_DIFF, _text({8: "OWN"}))
-
-
-def test_a_peer_claimed_span_is_absent_from_the_base_diff_image(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.fixture
+def peers(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_pauses
 
-    (repo / RECORD_DIR_ROOT / PEER).mkdir(parents=True)
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda r, path, *, exclude_run_id: (PEER,))
+    (repo / RECORD_DIR_ROOT / PEER_RUN).mkdir(parents=True)
+    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda r, path, *, exclude_run_id: (PEER_RUN,))
     monkeypatch.setattr(halt_pauses, "paused_runs", lambda r: {})
-    own_edit_journal.append(record_dir(repo, PEER), SHARED, "edit", "line2", "PEER")
-    _put(repo, SHARED, _text({2: "PEER", 8: "OWN"}))
-
-    got = _derive_declared(repo, SHARED)[SHARED]
-
-    assert (got.source, got.image) == (own_delta_live.SOURCE_BASE_DIFF, _text({8: "OWN"}))
+    return repo
 
 
-def test_a_resumed_legs_baseline_equal_to_the_worktree_still_derives_the_earlier_hunk(repo: Path) -> None:
-    worktree = _text({8: "OWN"})
-    _put(repo, SHARED, worktree)
-    _manifest(repo, write_baseline={SHARED: _blob(repo, worktree)})
-
-    declared = _derive_declared(repo, SHARED)[SHARED]
-    undeclared = _derive(repo, SHARED)[SHARED]
-
-    assert (declared.source, declared.image) == (own_delta_live.SOURCE_BASE_DIFF, worktree)
-    assert undeclared.image == _text()
+def _declared(root: Path) -> dict:
+    return own_delta_live.derive_own_delta(root, RUN, [SHARED], declared=[SHARED])
 
 
-def test_dirt_the_path_carried_when_the_chain_began_is_absent_from_the_base_diff_image(repo: Path) -> None:
-    dirt = _blob(repo, _text({2: "DIRT"}))
-    _manifest(repo, write_baseline={SHARED: dirt}, foreign_at_baseline={SHARED: dirt})
-    _put(repo, SHARED, _text({2: "DIRT"}))
-    untouched = _derive_declared(repo, SHARED)[SHARED]
-    _put(repo, SHARED, _text({2: "DIRT", 8: "OWN"}))
+def test_a_declared_path_keeps_an_unjournaled_import_hunk_above_a_journaled_hunk(peers: Path) -> None:
+    _put(peers, SHARED, _text({2: "import tempfile", 8: "OWN"}))
+    _journal(peers, SHARED, "edit", "line8", "OWN")
 
-    written = _derive_declared(repo, SHARED)[SHARED]
+    got = _declared(peers)[SHARED]
 
-    assert untouched.source != own_delta_live.SOURCE_BASE_DIFF and b"DIRT" not in (untouched.image or b"")
-    assert (written.source, written.image) == (own_delta_live.SOURCE_BASE_DIFF, _text({8: "OWN"}))
+    assert got.source == own_delta_live.SOURCE_JOURNAL
+    assert got.image == _text({2: "import tempfile", 8: "OWN"})
+    assert _derive(peers, SHARED)[SHARED].image == _text({8: "OWN"})
 
 
-def test_an_unreadable_chain_start_record_refuses_the_base_diff_image(repo: Path) -> None:
-    _put(repo, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", b"{not json")
-    _put(repo, SHARED, _text({8: "OWN"}))
+def test_a_declared_path_keeps_a_bash_written_main_hunk_over_heads_body(peers: Path) -> None:
+    _put(peers, SHARED, _text({3: "ROUTED", 5: "ROUTED2", 8: "OWN"}))
+    _journal(peers, SHARED, "edit", "line8", "OWN")
 
-    got = _derive_declared(repo, SHARED)[SHARED]
-
-    assert got.image is None and "first stage record" in got.reason
+    assert _declared(peers)[SHARED].image == _text({3: "ROUTED", 5: "ROUTED2", 8: "OWN"})
 
 
-def test_a_head_that_moved_past_the_run_base_keeps_its_change_and_adds_only_the_run_hunk(repo: Path) -> None:
-    _put(repo, SHARED, _text({5: "COMMITTED"}))
-    _commit(repo, "peer lands a change elsewhere in the file")
-    _put(repo, SHARED, _text({5: "COMMITTED", 8: "OWN"}))
+def test_a_declared_path_still_excludes_an_unjournaled_hunk_a_peer_journal_claims(peers: Path) -> None:
+    _put(peers, SHARED, _text({2: "PEER", 4: "import tempfile", 8: "OWN"}))
+    _journal(peers, SHARED, "edit", "line8", "OWN")
+    own_edit_journal.append(record_dir(peers, PEER_RUN), SHARED, "edit", "line2", "PEER")
 
-    got = _derive_declared(repo, SHARED)[SHARED]
+    got = _declared(peers)[SHARED]
 
-    assert (got.source, got.image) == (own_delta_live.SOURCE_BASE_DIFF, _text({5: "COMMITTED", 8: "OWN"}))
+    assert got.image == _text({4: "import tempfile", 8: "OWN"})
+
+
+def test_a_declared_path_refuses_when_a_peer_claim_is_unreadable(peers: Path) -> None:
+    _put(peers, SHARED, _text({2: "import tempfile", 8: "OWN"}))
+    _journal(peers, SHARED, "edit", "line8", "OWN")
+    (record_dir(peers, PEER_RUN) / own_edit_journal.journal_path(record_dir(peers, PEER_RUN)).name).write_text("not json\n")
+
+    got = _declared(peers)[SHARED]
+
+    assert got.image is None
+    assert PEER_RUN in got.reason and "unreadable" in got.reason
+
+
+def test_a_declared_path_with_no_journal_or_baseline_is_its_worktree_image_minus_peer_hunks(peers: Path) -> None:
+    _put(peers, SHARED, _text({2: "PEER", 6: "BASHED"}))
+    own_edit_journal.append(record_dir(peers, PEER_RUN), SHARED, "edit", "line2", "PEER")
+
+    got = _declared(peers)[SHARED]
+
+    assert (got.source, got.image) == (own_delta_live.SOURCE_FLOOR, _text({6: "BASHED"}))
+    assert _derive(peers, SHARED)[SHARED].image is None
+
+
+def test_a_declared_path_whose_baseline_equals_head_takes_the_floor(peers: Path) -> None:
+    sha = write_object(resolve_git_common_dir(peers), b"blob", _text())
+    _put(peers, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps({"write_baseline": {SHARED: sha}}).encode())
+    _put(peers, SHARED, _text({6: "BASHED"}))
+
+    assert _declared(peers)[SHARED].image == _text({6: "BASHED"})
+    assert _derive(peers, SHARED)[SHARED].image is None
+
+
+def test_a_declared_floor_refuses_over_an_unreadable_peer_claim(peers: Path) -> None:
+    _put(peers, SHARED, _text({6: "BASHED"}))
+    jpath = own_edit_journal.journal_path(record_dir(peers, PEER_RUN))
+    jpath.write_text("not json\n")
+
+    got = _declared(peers)[SHARED]
+
+    assert got.image is None and PEER_RUN in got.reason
+
+
+def test_a_declared_whole_file_write_journal_keeps_its_current_rule(peers: Path) -> None:
+    _journal(peers, SHARED, "write", "", _text({8: "OWN"}).decode())
+    _put(peers, SHARED, _text({3: "UNJOURNALED", 8: "OWN"}))
+
+    assert _declared(peers)[SHARED].image == _text({8: "OWN"})
+
+
+def _blob_bytes(root: Path, sha: str) -> bytes:
+    """The bytes of blob ``sha`` in ``root``'s object store."""
+    return read_object(resolve_git_common_dir(root), sha)[1]
+
+
+def test_peer_trimmed_blobs_is_the_own_image_where_a_peer_hunk_rides_the_worktree(peers: Path) -> None:
+    _put(peers, SHARED, _text({2: "PEER", 6: "BASHED"}))
+    own_edit_journal.append(record_dir(peers, PEER_RUN), SHARED, "edit", "line2", "PEER")
+
+    got = own_delta_live.peer_trimmed_blobs(peers, RUN, [SHARED], [SHARED])
+
+    assert set(got) == {SHARED}
+    assert _blob_bytes(peers, got[SHARED]) == _text({6: "BASHED"})
+    assert own_delta_live.peer_trimmed_blobs(peers, RUN, [SHARED], []) == {}
+
+
+def test_peer_trimmed_splits_names_the_claiming_peer_and_its_lines(peers: Path) -> None:
+    _put(peers, SHARED, _text({2: "PEER", 6: "BASHED"}))
+    own_edit_journal.append(record_dir(peers, PEER_RUN), SHARED, "edit", "line2", "PEER")
+
+    got = own_delta_live.peer_trimmed_splits(peers, RUN, [SHARED], [SHARED])
+
+    assert set(got) == {SHARED}
+    assert got[SHARED]["owner"] == PEER_RUN and got[SHARED]["lines"] == "2-2"
+    assert _blob_bytes(peers, got[SHARED]["blob"]) == _text({6: "BASHED"})
+    assert own_delta_live.peer_trimmed_splits(peers, RUN, [SHARED], []) == {}
+
+
+def test_peer_trimmed_blobs_names_nothing_when_the_image_is_the_worktree(peers: Path) -> None:
+    _put(peers, SHARED, _text({6: "BASHED"}))
+    _put(peers, NEW, b"a = 1\n")
+
+    assert own_delta_live.peer_trimmed_blobs(peers, RUN, [SHARED, NEW], [SHARED, NEW]) == {}
+
+
+def test_declared_paths_reads_the_runs_whole_write_set_and_own_blob_defaults_to_it(peers: Path) -> None:
+    _put(peers, f"{RECORD_DIR_ROOT}/{RUN}/manifest.json", json.dumps({"review_declared_paths": [SHARED]}).encode())
+    _put(peers, SHARED, _text({2: "PEER", 6: "BASHED"}))
+    own_edit_journal.append(record_dir(peers, PEER_RUN), SHARED, "edit", "line2", "PEER")
+
+    assert own_delta_live.declared_paths(peers, RUN) == {SHARED}
+    assert _blob_bytes(peers, own_delta_live.own_blob(peers, RUN, SHARED)) == _text({6: "BASHED"})
+    assert own_delta_live.declared_paths(peers, "ask-20261210T999999-nonexist") == frozenset()

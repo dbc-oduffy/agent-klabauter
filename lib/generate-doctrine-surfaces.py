@@ -122,7 +122,7 @@ def _walk_wiki_dir(wiki_dir: Path) -> list[Path]:
     sibling body files inside that directory are not separately listed as
     top-level guides. Any other directory, at any depth, lists every `.md`
     file it directly contains except the generated `_index.md` navigation
-    page, which is not a doctrine surface."""
+    page and its `_index-<prefix>.md` shards, which are not doctrine surfaces."""
     found: list[Path] = []
     for dirpath, _dirnames, filenames in os.walk(wiki_dir):
         d = Path(dirpath)
@@ -130,9 +130,14 @@ def _walk_wiki_dir(wiki_dir: Path) -> list[Path]:
             found.append(d / "README.md")
             continue
         found.extend(
-            d / f for f in sorted(filenames) if f.endswith(".md") and f != "_index.md"
+            d / f for f in sorted(filenames) if f.endswith(".md") and not _is_nav_index(f)
         )
     return found
+
+
+def _is_nav_index(name: str) -> bool:
+    """True for the generated `_index.md` navigation page and its `_index-<prefix>.md` shards."""
+    return name == "_index.md" or (name.startswith("_index-") and name.endswith(".md"))
 
 
 def compute_surfaces(repo_root: Path) -> list[str]:
@@ -208,8 +213,8 @@ def main(argv: list[str]) -> int:
     try:
         for host, entry in host_doctrine_paths(repo_root).items():
             print(f"{host}: {entry['path']} <- {entry['source']}")
-    except ImportError as exc:
-        print(f"generate-doctrine-surfaces: host paths not listed, engine not importable: {exc}", file=sys.stderr)
+    except ImportError:
+        print("generate-doctrine-surfaces: host paths not listed; the engine is not importable", file=sys.stderr)
     return 0
 
 

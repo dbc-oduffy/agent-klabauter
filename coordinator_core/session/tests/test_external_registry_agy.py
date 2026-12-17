@@ -72,10 +72,10 @@ def test_agy_register_lookup_snapshot_harness_and_unregister(tmp_path: Path, mon
     cwd = tmp_path / "DoE-claude"
     cwd.mkdir()
 
-    # Register Agy with router-provided name
+    # Register Agy with fleet-shaped preferred name
     agy_parents = [proc("zsh"), proc("agy", ["agy"], pid=301)]
     monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(parents=lambda: agy_parents))
-    agy_name = "agy-coordinator-content-repo-f75cc21303-on-machine-b"
+    agy_name = "fleet-claude-agy-04-hostb"
     agy_rec = registry.register_current({
         "session_id": SID_AGY,
         "cwd": str(cwd),
@@ -127,6 +127,7 @@ def test_agy_without_preferred_name_allocates_sequence_address(tmp_path: Path, m
     monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: True)
     monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
     monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(parents=lambda: [proc("agy", ["agy"], pid=401)]))
+    monkeypatch.setattr(registry.socket, "gethostname", lambda: "Machine-b.local")
     cwd = tmp_path / "agent-klabauter"
     cwd.mkdir()
     rec = registry.register_current({
@@ -136,7 +137,48 @@ def test_agy_without_preferred_name_allocates_sequence_address(tmp_path: Path, m
         "hook_event_name": "SessionStart",
         "source": "startup",
     })
-    assert re.fullmatch(r"agent-klabauter-agy-[a-z0-9-]+-[1-9][0-9]*", rec["name"])
+    assert registry._AGY_FLEET_ADDRESS.fullmatch(rec["name"]) is not None
+    assert rec["name"] == "agent-klabauter-agy-01-machine-b"
+
+
+def test_agy_mint_ignores_router_or_legacy_payload_name_and_advances_legacy_sequence(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import json
+    import psutil
+
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.setattr(core, "stable_pid_alive", lambda *a, **k: True)
+    monkeypatch.setattr(core, "ensure_session", lambda *a, **k: None)
+    monkeypatch.setattr(psutil, "Process", lambda pid: SimpleNamespace(parents=lambda: [proc("agy", ["agy"], pid=401)]))
+    monkeypatch.setattr(registry.socket, "gethostname", lambda: "Machine-b.local")
+    folder = tmp_path / "host-sessions" / "agy"
+    folder.mkdir(parents=True)
+    (folder / "5f30ae34-9999-4080-8d72-e61aaac0cedb.json").write_text(
+        json.dumps({"name": "agent-klabauter-agy-mac-mini-7"}), encoding="utf-8")
+    (folder / "5f30ae34-8888-4080-8d72-e61aaac0cedb.json").write_text(
+        json.dumps({"name": "agent-klabauter-agy-03-mac-mini-7"}), encoding="utf-8")
+    cwd = tmp_path / "agent-klabauter"
+    cwd.mkdir()
+    rec = registry.register_current({
+        "session_id": SID_AGY,
+        "cwd": str(cwd),
+        "provider": "agy",
+        "name": "agy-session-69964664ef-on-machine-b",
+        "hook_event_name": "SessionStart",
+        "source": "startup",
+    })
+    assert rec["name"] == "agent-klabauter-agy-08-machine-b"
+
+    # Retained legacy row keeps its existing name on re-register rather than renaming mid-session.
+    sid_legacy = "5f30ae34-7777-4080-8d72-e61aaac0cedb"
+    legacy_name = "agy-agent-klabauter-69964664ef-on-machine-b"
+    (folder / f"{sid_legacy}.json").write_text(json.dumps({
+        "address_version": 1, "schema_version": 1, "provider": "agy", "session_id": sid_legacy,
+        "name": legacy_name, "box": "Machine-b.local"}), encoding="utf-8")
+    kept = registry.register_current({
+        "session_id": sid_legacy, "cwd": str(cwd), "provider": "agy",
+        "hook_event_name": "SessionStart", "source": "startup"})
+    assert kept["name"] == legacy_name
 
 
 _LAUNCHES = {

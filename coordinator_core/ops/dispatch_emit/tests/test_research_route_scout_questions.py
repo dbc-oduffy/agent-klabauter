@@ -4,6 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+import yaml
 
 from coordinator_core.ops.dispatch_emit import op as op_module
 from coordinator_core.ops.dispatch_emit.pipeline_contract import PipelineEmitRefused
@@ -89,10 +90,108 @@ def test_bad_target_is_refused_naming_the_question(repo):
         _setup(repo, scout_questions=bad)
 
 
+_REVISE_ANCHOR = "revision@2026-12-16T14:00:00Z from peer-1"
+
+
+def _sizing_with_register(repo, question_requirements=None, **research):
+    block = {"value_class": "scouts", "appetite": "medium", "questions": ["Alpha?", "Beta?"], **research}
+    if question_requirements is not None:
+        block["question_requirements"] = question_requirements
+    (repo / "state" / "sizings").mkdir(parents=True, exist_ok=True)
+    (repo / "state" / "sizings" / "s.yaml").write_text(
+        yaml.safe_dump({
+            "research": block,
+            "requirement_register": {"rows": [
+                {"id": "R1", "source_text": "ask words", "anchor": "relayed"},
+                {"id": "R2", "source_text": "added by revise", "anchor": _REVISE_ANCHOR},
+            ]},
+        }),
+        encoding="utf-8",
+    )
+    return "state/sizings/s.yaml"
+
+
+def _from_sizing(repo, rel, **params):
+    return op_module._research_route_setup(params, repo, rel, None)[0]
+
+
+def test_from_sizing_lists_every_mapped_requirement_with_revision_question_and_owner(repo):
+    rel = _sizing_with_register(repo, [{"question": 1, "requirements": ["R1"]}, {"question": 2, "requirements": ["R2"]}])
+    ctx = _from_sizing(repo, rel)
+    ask = (repo / ctx["brief"]).read_text(encoding="utf-8")
+    assert "## Requirement coverage" in ask
+    assert "- R2 | 2026-12-16T14:00:00Z | question 2 | beta | finding: pending | gap: none" in ask
+    assert "- R1 | - | question 1 | alpha | finding: pending | gap: none" in ask
+
+
+def test_synthesis_is_told_to_close_each_coverage_row_with_evidence_or_a_gap(repo):
+    rel = _sizing_with_register(repo, [{"question": 1, "requirements": ["R1", "R2"]}])
+    ask = (repo / _from_sizing(repo, rel)["brief"]).read_text(encoding="utf-8")
+    assert "`evidence: <path#anchor>` or `unresolved gap: <why>`" in ask
+    assert ask.index("unresolved gap: <why>") < ask.index("\n## Requirement coverage\n")
+
+
+def test_an_unmapped_requirement_refuses_naming_it_before_any_run_is_minted(repo):
+    rel = _sizing_with_register(repo, [{"question": 1, "requirements": ["R1"]}])
+    with pytest.raises(PipelineEmitRefused) as refused:
+        _from_sizing(repo, rel)
+    text = "\n".join(refused.value.reasons)
+    assert "R2: added by revise" in text and "R1:" not in text
+    assert "--research-question-requirement" in text
+    assert not (repo / "scratch").exists()
+
+
+def test_a_sizing_with_no_question_mapping_refuses_every_row(repo):
+    with pytest.raises(PipelineEmitRefused) as refused:
+        _from_sizing(repo, _sizing_with_register(repo))
+    text = "\n".join(refused.value.reasons)
+    assert "R1: ask words" in text and "R2: added by revise" in text
+
+
+def test_a_live_revise_note_is_a_requirement_row_and_needs_a_question(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
+    monkeypatch.setattr(ledger, "_run_of_sizing", lambda p, root: ({"run_id": "ask-1"}, None))
+    note = {"id": "N1", "note": "carry Q1 too", "at": "2026-12-16T14:18:48Z", "run": "ask-1", "retracted": None}
+    gone = {"id": "N2", "note": "withdrawn one", "at": "2026-12-16T14:19:48Z", "run": "ask-1", "retracted": {"reason": "x"}}
+    monkeypatch.setattr(ledger, "carried_notes", lambda root, run_id: [note, gone])
+    both = [{"question": 1, "requirements": ["R1", "R2"]}]
+    rel = _sizing_with_register(repo, both)
+    with pytest.raises(PipelineEmitRefused) as refused:
+        _from_sizing(repo, rel)
+    text = "\n".join(refused.value.reasons)
+    assert "ask-1:N1: carry Q1 too" in text and "ask-1:N2" not in text
+    rel = _sizing_with_register(repo, [{"question": 2, "requirements": ["R1", "R2", "ask-1:N1"]}])
+    ask = (repo / _from_sizing(repo, rel)["brief"]).read_text(encoding="utf-8")
+    assert "- ask-1:N1 | ask-1:N1 | question 2 | beta | finding: pending | gap: none" in ask
+
+
+def test_a_mapping_that_names_no_question_or_no_row_is_refused(repo):
+    with pytest.raises(PipelineEmitRefused, match="not one of the 2 emitted questions"):
+        _from_sizing(repo, _sizing_with_register(repo, [{"question": 3, "requirements": ["R1"]}]))
+    with pytest.raises(PipelineEmitRefused, match="R404"):
+        _from_sizing(repo, _sizing_with_register(repo, [{"question": 1, "requirements": ["R404"]}]))
+
+
+def test_given_questions_replacing_the_sizings_are_refused_naming_both(repo):
+    rel = _sizing_with_register(repo, [{"question": 1, "requirements": ["R1", "R2"]}])
+    with pytest.raises(PipelineEmitRefused, match=r"lists\.questions .* research\.question_requirements"):
+        _from_sizing(repo, rel, lists={"questions": ["Other?"]})
+
+
+def test_a_sizing_without_recorded_requirements_emits_no_coverage_section(repo):
+    (repo / "state" / "sizings").mkdir(parents=True, exist_ok=True)
+    (repo / "state" / "sizings" / "plain.yaml").write_text(
+        yaml.safe_dump({"research": {"value_class": "scouts", "appetite": "medium", "questions": ["Alpha?"]}}), encoding="utf-8"
+    )
+    ask = (repo / _from_sizing(repo, "state/sizings/plain.yaml")["brief"]).read_text(encoding="utf-8")
+    assert "Requirement coverage" not in ask
+
+
 def test_unroutable_ue_question_is_skipped_and_reported_in_the_shape(repo, monkeypatch):
     from coordinator_core.ops.dispatch_emit import research_emit
 
     monkeypatch.setattr(research_emit._ue_route, "route_for", lambda root, **k: "UE repo research cannot route: x declares no pre-planning provider")
     ctx = _setup(repo, scout_questions=[*_QS, {"text": "ue?", "target": "unreal", "need": "optional"}])
-    assert [s["question"] for s in ctx["shape"]["skipped_targets"]] == [1, 4]
-    assert len(ctx["shape"]["scout_targets"]) == 2
+    assert [s["question"] for s in ctx["shape"]["skipped_targets"]] == [4]
+    assert len(ctx["shape"]["scout_targets"]) == 3

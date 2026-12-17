@@ -741,9 +741,14 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
         "coordinator_core/ops/dispatch_emit/sibling_status.py",
         ("_handler",),
     ),
-    "dispatch.run_terminality": (
-        "coordinator_core/ops/dispatch_emit/run_terminality.py",
+    # Enrolled 2026-12-15: each measures an EMPTY function-granular reachable spawn set.
+    "dispatch.research_belt_commission_mark": (
+        "coordinator_core/ops/dispatch_emit/research_belt_commission_mark_op.py",
         ("_handler",),
+    ),
+    "workflow.cancelled_check": (
+        "coordinator_core/ops/dispatch_emit/run_cancel.py",
+        ("_cancelled_check_handler",),
     ),
     "rea_ledger.write": (
         "coordinator_core/ops/rea_ledger_write.py",
@@ -2316,6 +2321,10 @@ _BUDGETED_ENTRYPOINTS: dict[str, tuple[str, tuple[str, ...]]] = {
     ),
     "dispatch.stage_wait_status": (
         "coordinator_core/ops/dispatch_emit/stage_wait_status.py",
+        ("_handler",),
+    ),
+    "dispatch.test_result_reuse": (
+        "coordinator_core/ops/dispatch_emit/test_result_reuse.py",
         ("_handler",),
     ),
     "groupem.admission_spool_read": (
@@ -4375,7 +4384,10 @@ _CLUSTER_D5_OPEN_DISPOSITION: dict[str, tuple[tuple[str, str, str, int], ...]] =
         ("coordinator_core/ops/workflow_fire/fire.py", "_shim_plugin_dir", "<dynamic>", 0),
         ("coordinator_core/ops/workflow_fire/fire.py", "fire_workflow", "<dynamic>", 0),
     ),
-    "workflow.fire_status": (),
+    "workflow.fire_status": (
+        ("coordinator_core/ops/workflow_fire/fire.py", "_shim_plugin_dir", "<dynamic>", 0),
+        ("coordinator_core/ops/workflow_fire/fire.py", "fire_workflow", "<dynamic>", 0),
+    ),
 }
 
 
@@ -4436,9 +4448,10 @@ def test_cluster_d5_open_disposition_matches_live_measurement():
     # 34 -> 33: `ceremony.update_docs_scan` retired (replaced by `ceremony.update_docs_worklist`).
     # 33 -> 28 on 2026-12-09: `goal.append`, `goal.close_day`, `goal.close_day_apply`, `sizings.summary` and
     # `workflow_runs.list` no longer reach resolvers.py::resolve_coordinator_root.
-    assert total_pairs == 28, (
+    # 28 -> 30 on 2026-12-15: `workflow.fire_status` reaches `fire.py::_shim_plugin_dir` and `fire_workflow`.
+    assert total_pairs == 30, (
         f"_CLUSTER_D5_OPEN_DISPOSITION now totals {total_pairs} (op, site) pairs, not the "
-        "28 measured 2026-12-09 after the five resolve_coordinator_root rows emptied; 33 measured after ceremony.update_docs_scan retired; 34 measured after distill.scope went spawn-free; 35 measured 2026-11-09 after workflow.fire and workflow.fire_status stopped reaching _pid_alive; 37 measured 2026-10-28 after active_reference_guard_many joined the two distill rows; 35 measured 2026-10-24 after sizings.summary and workflow_runs.list registered; 33 measured 2026-10-22 after handoff.archive_transition stopped reaching its D5 site; 34 measured 2026-10-12 after f10d5c0233 put the batched files_citing prefetch on distill.apply_disposal and distill.assemble_disposal_manifest; 32 measured 2026-10-03 (see the comment above); 33 measured 2026-10-02 after handoff.columns' D5 site moved onto run_git; 34 left after changelog.upsert_reviewed and a since-retired completion op stopped reaching "
+        "30 measured 2026-12-15 after workflow.fire_status began reaching fire.py::_shim_plugin_dir and fire_workflow; 28 measured 2026-12-09 after the five resolve_coordinator_root rows emptied; 33 measured after ceremony.update_docs_scan retired; 34 measured after distill.scope went spawn-free; 35 measured 2026-11-09 after workflow.fire and workflow.fire_status stopped reaching _pid_alive; 37 measured 2026-10-28 after active_reference_guard_many joined the two distill rows; 35 measured 2026-10-24 after sizings.summary and workflow_runs.list registered; 33 measured 2026-10-22 after handoff.archive_transition stopped reaching its D5 site; 34 measured 2026-10-12 after f10d5c0233 put the batched files_citing prefetch on distill.apply_disposal and distill.assemble_disposal_manifest; 32 measured 2026-10-03 (see the comment above); 33 measured 2026-10-02 after handoff.columns' D5 site moved onto run_git; 34 left after changelog.upsert_reviewed and a since-retired completion op stopped reaching "
         "their D5 sites (was 38 after the 2026-08-30 rot sweep dropped handoff.reconcile_close_terminal's "
         "single pair -- the op is deleted from the tree and absent from ops/_registry_map.py, "
         "so its row could only ever read a missing file. 39 - 1 = 38. Update this constant "
@@ -8666,11 +8679,12 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # and `_halt_unlanded` -> `halt_unlanded_fire` (4280462870: the terminal commit, push, detached resume build);
     # reach-only static ceiling, not execution evidence. The chained start is NOT among them.
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
-    "workflow.fire_status": 12,
+    # 12 -> 16, 2026-12-15: reach of `fire.py::_shim_plugin_dir` and `fire_workflow` (see _CLUSTER_D5_OPEN_DISPOSITION).
+    "workflow.fire_status": 16,
     # `fire_wait` reaches `git/run.py::run_git` once, only after the record reads `exited` with no landing sha.
     # 1 -> 13, 2026-12-08: same `fire_status` reach (`wait._workflow_fire_wait` calls `fire_status`) plus `wait._commit_sha`.
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
-    "workflow.fire_wait": 12,
+    "workflow.fire_wait": 16,
     # Newly live ops measured at their reachable-site counts when first pinned.
     "ci.run_commenting_sweep": 1,
     # close.background's legs run lazy imports and a detached launch the static walk does not
@@ -8832,7 +8846,13 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # dispatch.test_leg: one reachable git site (`_committed_at`, committer time of run_base_sha); constant per call.
     # 1 -> 3, 2026-12-09: `_matches_head` adds two git reads (ordinals 0 and 1) beside `_committed_at`.
     # 3 -> 1, 2026-12-12: re-measured reach-only static ceiling.
-    "dispatch.test_leg": 1,
+    # 1 -> 2, 2026-12-15: re-measured reach-only static ceiling.
+    "dispatch.test_leg": 2,
+    # Pinned 2026-12-15 at measured reach-only ceilings: run_terminality reaches `run_git` via
+    # `halted_run.reconcile_terminal_fire_stage`; stage_selected_rows reaches six sites; checkout_inventory one.
+    "dispatch.run_terminality": 1,
+    "dispatch.stage_selected_rows": 6,
+    "fleet.checkout_inventory": 1,
     # Enrolled 2026-11-16: plan-checkpoint close, pinned at its measured reachable count.
     "dispatch.close_plan_checkpoints": 1,
     # Enrolled 2026-12-13 at their measured reach-only static counts (each newly registered op).
@@ -8860,6 +8880,7 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     # Reach-only static count, measured 2026-12-14: `land_halted_run` composes `land_remainder.land`; the four
     # reached sites are `run_git`, `_run_sites`, `closing_check_passes` and `rerun_wired_check`. A ceiling.
     "dispatch.land_halted_run": 4,
+    "dispatch.adopt_orphaned_run": 1,
     # Two reach-only sites through `commit_paths` (`rollback_check._git`, `detect_rollback` stays False);
     # the op executes 0 spawns (land_credited_profile, C1: `commit_paths` 0 spawns at both scales).
     "dispatch.land_credited": 1,
@@ -8901,7 +8922,9 @@ _STATIC_SPAWN_COUNT_PINS: dict[str, int] = {
     "groupem.job_ledger": 1,
     "groupem.job_ledger_local": 1,
     # 13 -> 12, 2026-12-12: re-measured reach-only static ceiling.
-    "headless.execute": 12,
+    "headless.execute": 16,
+    "groupem.roll_call": 1,
+    "groupem.roll_call_start": 1,
     "push.state": 1,
     "research.promote_out": 1,
     "warp.consumed_cleanup": 6,

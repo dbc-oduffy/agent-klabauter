@@ -192,7 +192,7 @@ def test_the_send_cli_takes_sid_and_refuses_it_beside_to(monkeypatch, capsys):
     sent = []
     monkeypatch.setattr(send, "_router", lambda: type("R", (), {
         "endpoint_path": staticmethod(lambda *a: "ctl"), "ROUTER_ENDPOINT_SEED": 0})())
-    monkeypatch.setattr(send, "_send_one", lambda r, ctl, to, text: sent.append((to, text)) or 0)
+    monkeypatch.setattr(send, "_send_one", lambda r, ctl, to, text, *_: sent.append((to, text)) or 0)
     assert send.main(["--sid", SID_A, "hello"]) == 0 and sent == [(f"sid:{SID_A}", "hello")]
     with pytest.raises(SystemExit):
         send.main(["--sid", SID_A, "--to", "x", "hello"])

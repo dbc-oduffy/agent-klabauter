@@ -15,6 +15,7 @@ from coordinator_core.ops.dispatch_emit import (
     review_floor,
     credit_gate,
     pre_halt_credit,
+    preexisting_blocker,
 )
 from coordinator_core.ops.dispatch_emit.land_run import (
     _unclosed_halt_gaps,
@@ -780,6 +781,17 @@ def _credit_evidence_discharges(worktree_root: Path, plan_rel: Optional[str], re
     return {**result, "pass": not kept, "failures": kept}
 
 
+def _parked_row_ids(worktree_root: Path, run_dir: Path) -> list:
+    """Row ids ``workflow.revise park_rows`` holds for this run's resumed chain: held owners a
+    ``not_met`` row's ``withheld_by`` may name. Empty when the run id is unusable; never raises."""
+    from coordinator_core.ops.dispatch_emit import run_park_rows
+
+    try:
+        return list(run_park_rows.read_chain(worktree_root, run_dir.name))
+    except (ValueError, OSError):
+        return []
+
+
 def _ledger_gate(
     worktree_root: Path, run_dir: Path, verdict: object, manifest_path: Optional[Path] = None,
     gated: Optional[Sequence[str]] = None, operator: Optional[dict] = None,
@@ -819,7 +831,7 @@ def _ledger_gate(
     held_refusal = held_revision_refusal(worktree_root, ledger, run_dir)
     if held_refusal is not None:
         return held_refusal, ledger, []
-    manifest_gated = list(gated or ())
+    manifest_gated = [*(gated or ()), *_parked_row_ids(worktree_root, run_dir)]
     gated = [*manifest_gated, *recovery_reasons]
     if not isinstance(verdict, dict):
         return _error(
@@ -1003,16 +1015,18 @@ def _partial_chunks(
 
 def _regradable_chunks(
     worktree_root: Path, request: CommitRequest, incomplete: set, inline_review: dict,
-    report_cache: dict,
+    report_cache: dict, run_id: Optional[str] = None,
 ) -> dict:
-    """``{chunk id: gate-blocker text}`` for executor-PARTIAL chunks the run's own review
-    clears: the report carries a ``gate-blocker: outside-footprint`` line (the row's build
-    gate went red only from errors outside its footprint), every declared and own-prefix
-    file sits in ``prep.slice_files``, and the review passed. Prose that merely resembles
-    the cause does not qualify; a chunk with no files never does."""
+    """``{chunk id: gate-blocker text}`` for executor-PARTIAL chunks carrying a
+    ``gate-blocker: outside-footprint`` line (the row's build gate went red only from errors outside its
+    footprint).
+
+    With the review passed, such a chunk is credited when its declared and own-prefix files all sit in
+    ``prep.slice_files``. With the review not
+    passed, a non-BLOCKED chunk is credited only when every node id the blocker names is red at HEAD by recorded
+    evidence (``preexisting_blocker.red_at_head``, which reads ``run_id``'s overlay verdict and EM rulings when
+    given). Prose that merely resembles the cause does not qualify; a chunk with no files never does."""
     reviewed = _reviewed_files_if_passed(inline_review)
-    if reviewed is None:
-        return {}
     out: dict = {}
     for chunk in request.chunks:
         if chunk.id not in incomplete or not chunk.report:
@@ -1027,8 +1041,14 @@ def _regradable_chunks(
         if prefix_files is None:
             continue
         files = set(chunk.paths) | set(prefix_files)
-        if files and files <= reviewed:
-            out[chunk.id] = f"outside-footprint{blocker[1].rstrip()}"[:_UNDONE_CAP]
+        if reviewed is not None:
+            if files and files <= reviewed:
+                out[chunk.id] = f"outside-footprint{blocker[1].rstrip()}"[:_UNDONE_CAP]
+            continue
+        if not _BLOCKED_REPORT_RE.search(text):
+            red = preexisting_blocker.red_at_head(worktree_root, run_id, blocker[1])
+            if red:
+                out[chunk.id] = red[:_UNDONE_CAP]
     return out
 
 
@@ -1295,6 +1315,85 @@ def _own_evidence_append_chunks(
         if text is not None and _is_delivered_report(text):
             out.add(chunk.id)
     return out
+
+
+def _configured_root_product_ids(worktree_root: Path, request: CommitRequest, candidate_ids: set) -> set:
+    """Ids among ``candidate_ids`` whose plan row declares ``runtime_writes`` that all resolve under a
+    configured out-of-tree root (``paths.scratch_root`` / ``stores.<name>.path``). An unset root, a
+    refused entry, a row without runtime writes or an unreadable plan yields no id."""
+    if not request.plan_path or not candidate_ids:
+        return set()
+    from coordinator_core.frontmatter.body_blocks import LocateStatus
+    from coordinator_core.ops.dispatch_emit import runtime_writes
+    from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo
+
+    text = _read_rel(worktree_root, request.plan_path)
+    if text is None:
+        return set()
+    loaded = load_rows_memo(text)
+    if loaded.status is not LocateStatus.LOCATED:
+        return set()
+    try:
+        roots = runtime_writes.configured_roots()
+    except Exception:
+        return set()
+    if not roots:
+        return set()
+    out: set = set()
+    for raw in loaded.rows:
+        rid = raw.get("id") if isinstance(raw, dict) else None
+        if rid not in candidate_ids or not raw.get("runtime_writes"):
+            continue
+        try:
+            entries = runtime_writes.parse(rid, raw.get("runtime_writes"))
+            if entries and runtime_writes.resolve(rid, entries, roots=roots):
+                out.add(rid)
+        except runtime_writes.RuntimeWriteError:
+            continue
+    return out
+
+
+def _configured_root_evidence_chunks(
+    worktree_root: Path, request: CommitRequest, stranded_ids: set, changed: Optional[set],
+    landing: Optional[set] = None,
+) -> set:
+    """Stranded chunk ids whose report is DONE, whose product sits under a configured out-of-tree root
+    and whose tracked evidence file has landed (changed and in ``landing`` when given, or tracked and
+    unchanged). ``changed`` None credits nothing."""
+    if changed is None:
+        return set()
+    delivered = {
+        c.id for c in request.chunks
+        if c.id in stranded_ids and c.paths and c.report
+        and (text := _read_rel(worktree_root, c.report)) is not None and _is_delivered_report(text)
+    }
+    in_root = _configured_root_product_ids(worktree_root, request, delivered)
+    declared = {c.id: list(c.paths) for c in request.chunks if c.id in in_root}
+    unchanged = sorted({p for ps in declared.values() for p in ps} - changed)
+    tracked: set = set()
+    if unchanged:
+        listed = run_git(
+            ["-C", str(worktree_root), "--no-optional-locks", "ls-files", "-z", "--",
+             *[f":(literal){p}" for p in unchanged]],
+            binary=True,
+        )
+        if not listed.ok:
+            return set()
+        tracked = {e.decode("utf-8", "surrogateescape") for e in listed.stdout_bytes.split(b"\0") if e}
+    return set(credit_gate.configured_root_evidence_ids(declared, in_root, changed, landing, tracked))
+
+
+def _configured_root_evidence_regrades(
+    worktree_root: Path, request: CommitRequest, incomplete: set, snapshot: Optional[_Snapshot],
+) -> dict:
+    """``{chunk id: evidence}`` regrading incomplete chunks `_configured_root_evidence_chunks` credits."""
+    if not incomplete:
+        return {}
+    paths = sorted({p for c in request.chunks if c.id in incomplete for p in c.paths})
+    ids = _configured_root_evidence_chunks(
+        worktree_root, request, incomplete, _changed(snapshot, worktree_root, paths) if paths else set(),
+    )
+    return {cid: "credited: configured-root product, evidence file landed"[:_UNDONE_CAP] for cid in sorted(ids)}
 
 
 def _changed_paths(worktree_root: Path, paths: list, against: Optional[str] = None) -> Optional[set]:

@@ -40,7 +40,7 @@ def test_the_hand_off_spill_and_its_spawn_argv_name_the_same_absolute_root_from_
 
     assert sea._hand_off_emit(Path(os.path.relpath(repo)), {"ask_brief": "x"}, "run-1") is True
 
-    spill = Path(seen["args"][-1])
+    spill = Path(seen["args"][3])
     assert spill.is_absolute() and spill.is_file()
     assert spill.parent == Path(os.path.abspath(repo)) / "scratch" / "warp"
     assert Path(seen["args"][0]) == Path(os.path.abspath(repo))

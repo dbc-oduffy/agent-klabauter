@@ -49,6 +49,10 @@ ASK_FILE = "ask.md"
 BRIEF_FILE = "brief.md"
 _CONTEXT_HEADING = "## Context files"
 _OUTPUT_PREFIX = "Output paths:"
+COVERAGE_BINDING = (
+    "Requirement coverage: the synthesis closes each row of the `## Requirement coverage` section, keeping "
+    "its id and revision id, with `evidence: <path#anchor>` or `unresolved gap: <why>`."
+)
 _ROSTER_HEADING = "## Notebooks roster"
 MAX_SLUG_LEN = 48
 DIGEST_LEN = 6
@@ -600,10 +604,13 @@ def write_ask(
     research: Mapping | None = None,
     intent: str = "",
     not_researched: str = "",
+    coverage: str = "",
 ) -> str:
     """Write `<root>/<scratch_rel>/ask.md` and return its repo-relative POSIX path.
 
-    A non-blank `not_researched` (`not_researched_block`) is appended as the file's last section.
+    A non-blank `coverage` (`research_requirement_map.coverage_block`) is appended after the
+    questions, before `not_researched`. A non-blank `not_researched` (`not_researched_block`) is
+    appended as the file's last section.
 
     A non-blank `intent` (the slice sizing's own) replaces `ask`, so the file carries the slice's
     intent and questions, never a parent run's ask.
@@ -645,6 +652,8 @@ def write_ask(
                 lines = _target_lines(q)
                 sections.append(f"\n\n## {slug}\n\n" + "".join(f"{line}\n" for line in lines) + ("\n" if lines else "") + q["text"].strip())
             text = head + "".join(sections) + "\n"
+    if coverage:
+        text = text.rstrip("\n") + "\n\n" + coverage.rstrip("\n") + "\n"
     if not_researched:
         text = text.rstrip("\n") + "\n\n" + not_researched
     rel = f"{scratch_rel.rstrip('/')}/{ASK_FILE}"
@@ -693,8 +702,29 @@ def bind_context(root: Path, scratch_rel: str, brief_rel: str, context: Sequence
     return rel
 
 
-def bind_output_paths(root: Path, scratch_rel: str, brief_rel: str) -> str:
+def bind_coverage(root: Path, scratch_rel: str, brief_rel: str, coverage: str) -> str:
+    """Put the `## Requirement coverage` block in the brief members read; return its path.
+
+    An ask or brief file under `scratch_rel` gains the block in place; any other brief (a sizing)
+    is never edited: `<scratch>/brief.md` points at it and carries the block. A blank `coverage`
+    changes nothing."""
+    if not coverage:
+        return brief_rel
+    base = scratch_rel.rstrip("/")
+    own = {f"{base}/{ASK_FILE}", f"{base}/{BRIEF_FILE}"}
+    rel = brief_rel if brief_rel in own else f"{base}/{BRIEF_FILE}"
+    target = root / rel
+    head = target.read_text(encoding="utf-8").rstrip("\n") if brief_rel in own else f"The brief is `{brief_rel}`; read it first."
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(head + "\n\n" + coverage.rstrip("\n") + "\n", encoding="utf-8", newline="\n")
+    return rel
+
+
+def bind_output_paths(root: Path, scratch_rel: str, brief_rel: str, coverage: bool = False) -> str:
     """State this run's `output_path` and `advisory_path` in the brief members read; return its path.
+
+    With `coverage`, the section also tells the synthesis to close each `## Requirement coverage`
+    row with `evidence: <path#anchor>` or `unresolved gap: <why>`, keeping its revision id.
 
     The web scope template defaults the synthesis to `<run dir>/synthesis.md`, the run dir being
     the parent of the scratch dir: right for a `docs/research` workdir, `scratch/warp/` (shared by
@@ -704,12 +734,16 @@ def bind_output_paths(root: Path, scratch_rel: str, brief_rel: str) -> str:
     edited: `<scratch>/brief.md` points at it and carries the section.
     """
     base = scratch_rel.rstrip("/")
-    if base.split("/")[:2] == ["docs", "research"]:
+    section = ""
+    if base.split("/")[:2] != ["docs", "research"]:
+        section = (
+            f"{_OUTPUT_PREFIX} Unless this request names another output path, the run writes its final "
+            f"document to `{base}/synthesis.md` and its advisory to `{base}/outputs/advisory.md`.\n"
+        )
+    if coverage:
+        section += COVERAGE_BINDING + "\n"
+    if not section:
         return brief_rel
-    section = (
-        f"{_OUTPUT_PREFIX} Unless this request names another output path, the run writes its final "
-        f"document to `{base}/synthesis.md` and its advisory to `{base}/outputs/advisory.md`.\n"
-    )
     own = {f"{base}/{ASK_FILE}", f"{base}/{BRIEF_FILE}"}
     target = root / (brief_rel if brief_rel in own else f"{base}/{BRIEF_FILE}")
     if brief_rel in own:

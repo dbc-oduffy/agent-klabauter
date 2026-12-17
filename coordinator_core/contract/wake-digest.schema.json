@@ -591,7 +591,7 @@
     "falsifier_integrity_result": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["verdict", "tells", "contamination", "body"],
+      "required": ["verdict", "tells"],
       "properties": {
         "verdict": { "type": "string", "enum": ["SOUND", "BROKEN", "UNREVIEWABLE"] },
         "tells": {
@@ -599,16 +599,13 @@
           "items": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["tell", "status", "note"],
+            "required": ["tell", "status"],
             "properties": {
               "tell": { "type": "string" },
-              "status": { "type": "string" },
-              "note": { "type": "string" }
+              "status": { "type": "string" }
             }
           }
-        },
-        "contamination": { "type": "string" },
-        "body": { "type": "string" }
+        }
       }
     }
   }

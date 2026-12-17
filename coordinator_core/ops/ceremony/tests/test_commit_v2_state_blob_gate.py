@@ -119,6 +119,46 @@ def test_binary_outside_state_is_accepted(repo) -> None:
     assert result["committed"] is True, result
 
 
+_RUN = "warp-2026-12-11-halt-blob-sample"
+
+
+def test_halt_commit_with_400kb_withheld_file_lands_no_blob_and_passes_gate(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict
+    from coordinator_core.ops.dispatch_emit.halted_run_close_commit import commit_close_records
+    from coordinator_core.ops.state_commit_policy import state_blob_violations
+
+    big = b"x" * (400 * 1024)
+    _write(repo, "src/big.txt", big)
+    record_dir = repo / "state" / "warp" / _RUN
+    halt_tree_evict.evict(repo, record_dir, ["src/big.txt"])
+    _write(repo, f"state/warp/{_RUN}/halted.json", b'{"status": "halted"}\n')
+    withheld = list((record_dir / halt_tree_evict.BLOBS_DIR).iterdir())
+    assert len(withheld) == 1 and withheld[0].stat().st_size > STATE_BLOB_MAX_BYTES
+
+    result = commit_close_records(repo, _RUN, record_dir, "halt record\n", closed=False)
+    assert "records_commit_error" not in result, result
+
+    tracked = _git(["ls-tree", "-r", "--name-only", "HEAD"], repo).splitlines()
+    assert f"state/warp/{_RUN}/halted.json" in tracked
+    assert not [p for p in tracked if "withheld-blobs" in p or p.endswith("evicted.json")]
+    state_tracked = [p for p in tracked if p.startswith(f"state/warp/{_RUN}/")]
+    assert state_blob_violations(state_tracked, lambda p: (repo / p).read_bytes()) == []
+
+
+def test_withheld_blob_path_is_not_a_cross_box_record_but_oversize_one_is_refused(repo) -> None:
+    from coordinator_core.ops.state_commit_policy import is_cross_box_record
+
+    rel = f"state/warp/{_RUN}/withheld-blobs/f4ac95ae37"
+    assert is_cross_box_record(rel) is False
+    assert is_cross_box_record(f"state/warp/{_RUN}/halted.json") is True
+    _write(repo, rel, b"a" * (400 * 1024))
+    before = _head(repo)
+    result = _commit(repo, rel)
+    assert result["committed"] is False, result
+    assert "state_blob_gate" in result["error"]
+    assert _head(repo) == before
+
+
 def test_deleting_a_tracked_binary_state_blob_is_accepted(repo) -> None:
     (repo / "state/warp/w/old.bin").unlink()
     result = _commit(repo, "state/warp/w/old.bin", deleted=True)

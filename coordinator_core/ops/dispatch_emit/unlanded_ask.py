@@ -108,7 +108,9 @@ _REASON_MAX = 300
 _NO_REASON = "no reason recorded"
 
 #: Process-time seconds one tick spends evaluating candidates before it stops and resumes at its cursor next tick.
-TICK_CPU_BUDGET_S = 2.0
+#: trap: the warm engine ticks every recorded repo on one GIL; 2.0s per repo (~17 repos) held over half the GIL and
+#: timed out every mutating op box-wide (2026-12-16). The cursor resumes, so a smaller slice only slows the drain.
+TICK_CPU_BUDGET_S = 0.2
 
 #: Seconds the registry snapshot (and its lock-holder enumeration) is shared by a tick and the next.
 REGISTRY_TTL_S = 90.0
@@ -148,12 +150,15 @@ _sizing_cache: dict = {}
 _entry_cache: dict = {}
 _cursor: dict = {}
 _baton_memo: dict = {}
+_land_verdicts: dict = {}
 
 
 def reset() -> None:
     """Drop every in-memory cache and tick stamp; the next tick reloads state from disk."""
     _cursor.clear()
     _baton_memo.clear()
+    _land_verdicts.clear()
+    _research_memo.clear()
     _last_tick.clear()
     _repos.clear()
     _sizing_cache.clear()
@@ -210,6 +215,8 @@ class _Repo:
         self.refused: dict = state.get("refused") or {}
         self._dirty_runs = False
         self._dirty_state = False
+        self.dir_sig: Optional[tuple] = None
+        self.seen_names: tuple = ()
         for entry in self.notified.values():
             if not isinstance(entry, dict):
                 continue
@@ -304,19 +311,29 @@ def _scan(repo: _Repo, now: float) -> None:
     for young non-terminal runs whose run-stage stat changed, and drop vanished dirs with their sent notices and settled stamps."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
 
+    bases = ((repo.root / RECORD_DIR_ROOT, "m"), (repo.root / RUN_DIR_ROOT, "sm"))
+    sig = tuple(_mtime_ns(base) for base, _ in bases)
     seen: dict = {}
-    for base, slot in ((repo.root / RECORD_DIR_ROOT, "m"), (repo.root / RUN_DIR_ROOT, "sm")):
-        try:
-            with os.scandir(base) as it:
-                for entry in it:
-                    try:
-                        if not entry.is_dir() or not safe_id(entry.name):
+    if repo.dir_sig == sig:
+        for name in repo.seen_names:
+            for base, slot in bases:
+                mtime = _mtime_ns(base / name)
+                if mtime:
+                    seen.setdefault(name, {})[slot] = mtime
+    else:
+        for base, slot in bases:
+            try:
+                with os.scandir(base) as it:
+                    for entry in it:
+                        try:
+                            if not entry.is_dir() or not safe_id(entry.name):
+                                continue
+                            seen.setdefault(entry.name, {})[slot] = entry.stat().st_mtime_ns
+                        except OSError:
                             continue
-                        seen.setdefault(entry.name, {})[slot] = entry.stat().st_mtime_ns
-                    except OSError:
-                        continue
-        except OSError:
-            continue
+            except OSError:
+                continue
+        repo.dir_sig, repo.seen_names = sig, tuple(seen)
     stale = [name for name in repo.runs if name not in seen]
     for name in stale:
         del repo.runs[name]
@@ -468,15 +485,23 @@ def _alias_sizing(repo: "_Repo", run_id: str) -> Optional[str]:
 
 
 _sizing_landed_cache: dict = {}
+_research_memo: dict = {}
 
 
 def _research_run_of(root: Path, run_id: str, sizing: str, info: dict) -> Optional[str]:
     """The `pipeline-research-<stamp>` run emitted from the sizing, stamped no earlier than `run_id`; file reads only."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import _ask_research_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT, _ask_research_run
 
     stamp = run_id[4:] if run_id.startswith("ask-") else _stamp_of(run_id)
+    sig = _mtime_ns(Path(root) / RUN_DIR_ROOT)
     for rel in dict.fromkeys((sizing, info.get("rel") or sizing)):
-        research = _ask_research_run(root, stamp, rel)
+        memo_key = (str(root), stamp, rel)
+        hit = _research_memo.get(memo_key)
+        if hit is not None and hit[0] == sig:
+            research = hit[1]
+        else:
+            research = _ask_research_run(root, stamp, rel)
+            _research_memo[memo_key] = (sig, research)
         if research:
             return research
     return None
@@ -1106,6 +1131,7 @@ def _notify(repo: _Repo, now: float) -> list:
     pending_gem = []
     old_taken = 0
     wakes = old_wakes = 0
+    started = _cpu_clock()
     for key, entry in sorted(repo.notified.items(), key=lambda kv: (_last_sent(kv[1]), kv[1].get("ended", 0.0))):
         if entry.get("cause") == "budget-spent" or now <= entry.get("send_after", 0):
             continue
@@ -1127,7 +1153,13 @@ def _notify(repo: _Repo, now: float) -> list:
             if not target:
                 entry[stamp] = -1.0
                 repo.touch_state()
-            elif wakes < WAKES_PER_TICK and not (old and old_wakes >= OLD_LINES_PER_TICK):
+            # trap: each wake routes through the bridge's session-registry snapshot; unbudgeted, 20 wakes x 17 repos
+            # held the warm GIL for seconds and timed out peers' ops. An unsent leg stays None and goes next tick.
+            elif (
+                wakes < WAKES_PER_TICK
+                and not (old and old_wakes >= OLD_LINES_PER_TICK)
+                and _cpu_clock() - started < TICK_CPU_BUDGET_S
+            ):
                 wakes += 1
                 old_wakes += 1 if old else 0
                 sent = _wake(str(target), entry)
@@ -1297,7 +1329,11 @@ def _enqueue_notice(
         "run": run_id, "cause": cause, "halted": halted, "line": line, "ses": submitter,
         "own": owner if owner != submitter else None, "wake": None, "own_at": None,
         "ended": _ended_at(summary), "sub": None, "gem": None, "since": since or _ended_at(summary),
-        "call": _resume_call(None if cause == "no-sizing" else summary.get("sz"), run_id, summary.get("hk")), "rem": 0,
+        "call": (
+            "none needed; the queued successor fire resumes it" if cause == "refired"
+            else _resume_call(None if cause == "no-sizing" else summary.get("sz"), run_id, summary.get("hk"))
+        ),
+        "rem": 0,
     }
     repo.touch_state()
 
@@ -1432,17 +1468,44 @@ def _cause_open(main: Path, entry: dict, summary: dict, flags: dict) -> Optional
     return False
 
 
+def _land_verdict(main: Path, run_id: str):
+    """The land ref's `upstream_behind.Verdict` for `run_id`, read once per tick through the state-keyed memo; None when the check could not answer."""
+    from coordinator_core.ops.dispatch_emit import upstream_behind
+
+    memo_key = (str(main), run_id)
+    if memo_key in _land_verdicts:
+        return _land_verdicts[memo_key]
+    try:
+        verdict = upstream_behind.check_cached(main, run_id)
+    except Exception:  # noqa: BLE001 -- an unanswerable check never suppresses a refire
+        verdict = None
+    _land_verdicts[memo_key] = verdict
+    return verdict
+
+
 def _land_ref_state(main: Path, run_id: str) -> str:
     """`diverged`, `unknown` (the check could not answer) or `clear`: the land ref's state against its upstream now."""
     from coordinator_core.ops.dispatch_emit import upstream_behind
 
-    try:
-        state = upstream_behind.check(main, run_id).state
-    except Exception:  # noqa: BLE001 -- an unanswerable check never suppresses a refire
+    verdict = _land_verdict(main, run_id)
+    if verdict is None:
         return "unknown"
-    if state == upstream_behind.DIVERGED:
+    if verdict.state == upstream_behind.DIVERGED:
         return "diverged"
-    return "unknown" if state == upstream_behind.UNKNOWN else "clear"
+    return "unknown" if verdict.state == upstream_behind.UNKNOWN else "clear"
+
+
+def _stored_diverged(main: Path, run_id: str, sstate: dict) -> Optional[dict]:
+    """The `suppressed` record when it was taken for `run_id` at the land ref's current state key; else None (the remedy is recomputed)."""
+    from coordinator_core.ops.dispatch_emit import upstream_behind
+
+    stored = sstate.get("suppressed")
+    if not (isinstance(stored, dict) and stored.get("run") == run_id and stored.get("state_key") and stored.get("reason")):
+        return None
+    key = upstream_behind.state_key(main)
+    if key is None or list(key) != list(stored["state_key"]):
+        return None
+    return stored
 
 
 def _diverged_halt_suppressed(
@@ -1450,23 +1513,35 @@ def _diverged_halt_suppressed(
     summary: dict, now: float,
 ) -> bool:
     """True when `run_id` halted on a diverged land ref and the land ref is still diverged: the refire is withheld, the
-    reason is recorded on the sizing's queue record (`suppressed`) and a `diverged-ref` notice names the reconcile
-    route. A halt of another kind, or a land ref no longer diverged, is False and refires as before."""
+    reason is recorded on the sizing's queue record (`suppressed`, with its remedy and the state key it was taken at)
+    and a `diverged-ref` notice names the reconcile route. While the state key is unchanged the stored verdict and
+    remedy are reused and nothing is probed. A halt of another kind, or a land ref no longer diverged, is False and
+    refires as before."""
     if not _DIVERGED_HALT.search(f"{halted} {text}"):
-        return False
-    if _land_ref_state(main, run_id) != "diverged":
-        if sstate.pop("suppressed", None) is not None:
-            repo.touch_state()
         return False
     from coordinator_core.ops.dispatch_emit import upstream_behind
 
-    verdict = upstream_behind.check(main, run_id)
-    route = ((verdict.remedy or {}).get("next_action")) or "reconcile the land ref in the run's isolated checkout"
-    reason = (
-        f"land ref {verdict.ahead or '?'} ahead of and {verdict.behind or '?'} behind {verdict.upstream or 'its upstream'}"
-        f"; no automatic refire until it is reconciled in the run's isolated checkout"
-    )
+    stored = _stored_diverged(main, run_id, sstate)
+    if stored is not None:
+        reason = stored["reason"]
+        route = ((stored.get("remedy") or {}).get("next_action")) or "reconcile the land ref in the run's isolated checkout"
+    else:
+        verdict = _land_verdict(main, run_id)
+        if verdict is None or verdict.state != upstream_behind.DIVERGED:
+            if sstate.pop("suppressed", None) is not None:
+                repo.touch_state()
+            return False
+        route = ((verdict.remedy or {}).get("next_action")) or "reconcile the land ref in the run's isolated checkout"
+        reason = (
+            f"land ref {verdict.ahead or '?'} ahead of and {verdict.behind or '?'} behind {verdict.upstream or 'its upstream'}"
+            f"; no automatic refire until it is reconciled in the run's isolated checkout"
+        )
     record = {"run": run_id, "cause": DIVERGED_REF_CAUSE, "reason": reason}
+    if stored is None:
+        key = upstream_behind.state_key(main)
+        record = {**record, "remedy": verdict.remedy or {}, "state_key": list(key) if key else None}
+    else:
+        record = {**record, "remedy": stored.get("remedy") or {}, "state_key": stored["state_key"]}
     if sstate.get("suppressed") != {**record, "at": (sstate.get("suppressed") or {}).get("at", now)}:
         sstate["suppressed"] = {**record, "at": now}
         repo.touch_state()
@@ -1626,11 +1701,13 @@ def _tick(root: Path, now: float) -> list:
     from coordinator_core.session import liveness
 
     _baton_memo.clear()
+    _land_verdicts.clear()
     try:
         with liveness.registry_snapshot_ttl(REGISTRY_TTL_S):
             return _tick_body(root, now)
     finally:
         _baton_memo.clear()
+        _land_verdicts.clear()
 
 
 def _tick_body(root: Path, now: float) -> list:
@@ -1797,6 +1874,8 @@ def _tick_body(root: Path, now: float) -> list:
         if _diverged_halt_suppressed(repo, main, stem, run_id, sizing, sstate, halted, text, summary, now):
             actions.append({"action": "suppressed", "run_id": run_id, "sizing": sizing, "reason": DIVERGED_REF_CAUSE})
             continue
+        if _DIVERGED_HALT.search(f"{halted} {text}") and _land_ref_state(main, run_id) == "clear":
+            text = f"halted {halted}: the land ref was re-read live at this fire and is no longer diverged"
         if sizing in sizings_spooled:
             continue
         info = _sizing_info(main, sizing) or {}
@@ -1814,6 +1893,17 @@ def _tick_body(root: Path, now: float) -> list:
                 )
                 _enqueue_notice(repo, f"{stem}|{run_id}|landed-not-closed", stem, run_id, "landed-not-closed", "unlanded_ask_landed_not_closed", line, summary)
                 continue
+        if kind == "halted" and halted == "research":
+            if research:
+                repo.settled[run_id] = "research-continuation-linked"
+                repo.touch_state()
+                continue
+            line = _pause_line(stem, run_id, halted, text, "its research continuation fire")
+            notice_key = f"{stem}|{run_id}|pause"
+            _enqueue_notice(repo, notice_key, stem, run_id, "pause", "unlanded_ask_pause", line, summary)
+            _record_wait_status(repo, notice_key, halted, sizing, "research-continuation-fire", "dispatch",
+                                (record_dir(main, run_id) / _HALTED_FILE).as_posix())
+            continue
         old = now - ended > OLD_AFTER_S
         plan = info.get("plan")
         notice_key = f"{stem}|{run_id}|gate"
@@ -1884,6 +1974,15 @@ def _tick_body(root: Path, now: float) -> list:
                 witness = stage_wait.recovery_witness(main, run_id, stage_wait.recovery_blockers(wait))
                 if witness is None:
                     continue
+        refusal = _recorded_refusal(main, run_id, now)
+        if refusal:
+            line = (
+                f"ask {stem} run {run_id} ended without landing ({text}); its resume was refused ({refusal}) and "
+                "no successor fire started."
+            )
+            _enqueue_notice(repo, f"{stem}|{run_id}|refused", stem, run_id, "refused", "unlanded_ask_refused", line, summary)
+            repo.notified[f"{stem}|{run_id}|refused"]["call"] = _resume_call(None, run_id)
+            continue
         attempt = int(sstate.get("attempts") or 0) + 1
         witness = witness or ({"kind": "external_gate_cleared", "ref": info["plan"], "run_id": run_id,
                                "gates": sorted(set(required_gates))} if gate_cleared
@@ -1932,6 +2031,24 @@ def _tick_body(root: Path, now: float) -> list:
     actions += _notify(repo, now) if repo.notified else []
     repo.save()
     return actions
+
+
+def _recorded_refusal(root: Path, run_id: str, now: float) -> Optional[str]:
+    """The refusal reason when the run's `resume.json` records a `SizingFireRefused` halt still inside its retry
+    backoff (a refire now is refused again, so no successor can start); None otherwise or when unreadable."""
+    from coordinator_core.ops.dispatch_emit import halt_resume_record as hrr
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        record = hrr.read(record_dir(root, run_id), hrr.JSON_READ_DEADLINE_MS)
+        if not isinstance(record, dict):
+            return None
+        halt = (record.get("gate_verdict") or {}).get("halt") or {}
+        if halt.get("kind") != "SizingFireRefused" or not hrr.in_backoff(record, now):
+            return None
+        return f"SizingFireRefused: {halt.get('reason') or 'no reason recorded'}"[:300]
+    except (OSError, ValueError, AttributeError):
+        return None
 
 
 def _reconcile_refused_refires(repo: _Repo, root: Path, active: set) -> dict:

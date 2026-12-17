@@ -6,6 +6,7 @@ Import-light by contract: the review-stamp mint imports this module, so it must 
 from __future__ import annotations
 
 import re
+import uuid
 from pathlib import Path
 from typing import Dict, Mapping, Optional
 
@@ -91,6 +92,18 @@ def _resolve(repo_root: Path, sidecar_path: object) -> Path:
     return p if p.is_absolute() else Path(repo_root) / p
 
 
+MINTED_SIDECAR_DIR = Path(".coordinator-local") / "test-verdict"
+
+
+def _mint_sidecar(repo_root: Path) -> Path:
+    """A fresh unverdicted test-runner sidecar for a result that names none (`test_leg_run`'s own
+    output carries no `sidecar_path`); the verdict then lands through the same refusals as any sidecar."""
+    path = Path(repo_root) / MINTED_SIDECAR_DIR / f"test-leg-{uuid.uuid4().hex[:12]}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(b"---\nagent_type: coordinator:test-runner\nstatus: complete\ntarget_plan: null\n---\n")
+    return path
+
+
 def _load(path: Path):
     try:
         raw = path.read_bytes().decode("utf-8")
@@ -151,11 +164,15 @@ def record_test_verdict(
     plan_path: Optional[str] = None,
     agent_type: Optional[str] = None,
 ) -> Path:
-    """Derive the verdict from `result` and write it once into `result["sidecar_path"]`; returns
+    """Derive the verdict from `result` and write it once into `result["sidecar_path"]` (a result
+    with no `sidecar_path` key gets a freshly minted sidecar under `MINTED_SIDECAR_DIR`); returns
     the absolute sidecar path. Refuses a sidecar that is absent, frontmatter-less, already
     verdicted, or owned by a non-test-runner agent_type other than the passed one."""
     verdict = derive_verdict(result)
-    path = _resolve(repo_root, result.get("sidecar_path"))
+    if "sidecar_path" in result:
+        path = _resolve(repo_root, result.get("sidecar_path"))
+    else:
+        path = _mint_sidecar(repo_root)
     norm, crlf, split, fm, base = _load(path)
     if "test_verdict" in fm:
         raise TestVerdictRefused(f"sidecar already carries test_verdict: {path}")

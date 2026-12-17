@@ -372,7 +372,7 @@ def _transport() -> object:
 
 
 def _holder_pid(path: Path) -> str:
-    """Best-effort pid of a live lock owner: a pid written in the lock, else lsof where it exists, else 'unknown'."""
+    """Best-effort pid of a live lock owner: a pid written in the lock, else an in-process open-files read (a detached, abandoned lsof only if that is unavailable), else 'unknown'."""
     try:
         text = Path(path).read_text(encoding="ascii", errors="ignore").strip()
         if sys.platform != "win32" and text.isdigit() and int(text) != os.getpid():
@@ -380,16 +380,20 @@ def _holder_pid(path: Path) -> str:
             return text
     except (OSError, ValueError):
         pass
-    if sys.platform != "win32" and shutil.which("lsof"):
-        import subprocess
-        try:
-            out = subprocess.run(["lsof", "-t", "--", str(path)], capture_output=True, text=True, timeout=3).stdout
-            pids = [p for p in out.split() if p.isdigit() and int(p) != os.getpid()]
-            if pids:
-                return pids[0]
-        except (OSError, subprocess.SubprocessError):
-            pass
-    return "unknown"
+    if sys.platform == "win32":
+        return "unknown"
+    try:
+        from coordinator_core import proc_read
+    except ImportError:
+        return "unknown"
+    try:
+        pids = [str(p) for p in proc_read.holders(str(path), 3) if p != os.getpid()]
+    except proc_read.ProcReadUnavailable:
+        out = proc_read.spawn_abandoned(["lsof", "-t", "--", str(path)], 3) if shutil.which("lsof") else None
+        if out is None:
+            return "unknown (lsof unavailable)"
+        pids = [p for p in (out or "").split() if p.isdigit() and int(p) != os.getpid()]
+    return pids[0] if pids else "unknown"
 
 
 class _WinLockOps:

@@ -65,6 +65,8 @@ def _run(
         stubs += "const _hostGateOwner = () => false;\n"
     if "_gateHeldRetry" in block:
         stubs += "const _gateHeldRetry = async (call) => call();\n"
+    if "_hostGateOwner" in block:
+        stubs += "const _hostGateOwner = () => false;\n"
     if "_chainParamsQ" in block:
         stubs += "const _chainParamsQ = () => '{}';\n"
     prog = (

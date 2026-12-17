@@ -472,11 +472,28 @@ def test_rules_sentinel_admit_names_the_expiry_and_that_nothing_needs_removing(
 def test_without_a_sentinel_the_claude_md_edit_is_denied(
     two_roots, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from coordinator_core import machine_profile
+
     _doe, repo = two_roots
     (repo / "CLAUDE.md").write_text("x", encoding="utf-8")
     monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): False)
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "strict")
     result = guard.check(_admit_payload(repo / "CLAUDE.md", repo))
     assert result["hookSpecificOutput"].get("permissionDecision") == "deny"
+
+
+def test_without_a_sentinel_the_claude_md_edit_at_the_warn_default_is_an_advisory(
+    two_roots, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from coordinator_core import machine_profile
+
+    _doe, repo = two_roots
+    (repo / "CLAUDE.md").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(guard, "sentinel_present", lambda cwd, targets=(): False)
+    monkeypatch.setattr(machine_profile, "doctrine_guard_level", lambda name: "warn")
+    hso = guard.check(_admit_payload(repo / "CLAUDE.md", repo))["hookSpecificOutput"]
+    assert hso["permissionDecision"] == "allow"
+    assert hso["additionalContext"].startswith("Advisory: ")
 
 
 def test_project_type_only_local_config_write_is_quiet(two_roots) -> None:

@@ -20,6 +20,7 @@ from coordinator_core.ops.dispatch_emit import (
     clean_overlay_verify as cov,
     stranded_sibling,
     co_tenant_owner,
+    own_delta_index as odi,
     peer_hunk_gate,
     review_edits,
     run_write_prints,
@@ -96,6 +97,9 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {SHARED: RUN_A})
     monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: (RUN_A,))
     monkeypatch.setattr(co_tenant_owner, "owner_of", lambda *_a, **_k: {"run_id": RUN_A, "state": "live"})
+    monkeypatch.setattr(odi, "live_named", lambda _r, _id, paths: {p: [RUN_A] for p in paths if p == SHARED})
+    monkeypatch.setattr(odi, "peers", lambda _r, _id, paths: {p: [RUN_A] for p in paths if p == SHARED})
+    monkeypatch.setattr(odi, "live_holders", lambda _r, _id, paths: {p: RUN_A for p in paths if p == SHARED})
     monkeypatch.setattr(cov, "_own_written", lambda *_a, **_k: [])
     return root
 

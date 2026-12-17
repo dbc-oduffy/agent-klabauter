@@ -9,8 +9,10 @@ price_table only; no subprocess; never raises to the caller.
 
 from __future__ import annotations
 
+import glob
 import json
 import os
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -20,6 +22,7 @@ from coordinator_core.usage.price_table import TOKEN_FIELDS, estimate_usd
 _DEDUPE_WINDOW = 32
 BYTE_BUDGET = 4 * 1024 * 1024
 _RESCAN_AFTER_SEC = 10.0
+_ORPHAN_TMP_AFTER_SEC = 300.0
 
 _CACHE_VERSION = 1
 
@@ -85,11 +88,27 @@ def _load_cache(cache_path: Path, session_id: str) -> dict[str, Any]:
     return data
 
 
-def _write_cache(cache_path: Path, record: dict[str, Any]) -> None:
+def _write_cache(cache_path: Path, record: dict[str, Any], sweep: bool = True) -> None:
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = cache_path.with_name(f"{cache_path.name}.{os.getpid()}.tmp")
     tmp.write_text(json.dumps(record, separators=(",", ":")), encoding="utf-8")
     os.replace(tmp, cache_path)
+    if sweep:
+        _sweep_orphan_tmp(cache_path)
+
+
+def _sweep_orphan_tmp(cache_path: Path) -> None:
+    """Unlink sibling `{name}.*.tmp` files older than _ORPHAN_TMP_AFTER_SEC; never probes pid liveness."""
+    cutoff = time.time() - _ORPHAN_TMP_AFTER_SEC
+    try:
+        for orphan in cache_path.parent.glob(f"{glob.escape(cache_path.name)}.*.tmp"):
+            try:
+                if orphan.stat().st_mtime < cutoff:
+                    orphan.unlink()
+            except OSError:
+                continue
+    except OSError:
+        return
 
 
 def _price(model: Any, usage: dict, speed: Optional[str]) -> tuple[float, int]:
@@ -188,6 +207,9 @@ def advance(transcript_path: str, cache_path: Path, *, now: float, byte_budget: 
                 _reset(cache, entry)
                 dirty = True
             if size <= entry["offset"]:
+                if rel != main.name and entry["window"]:
+                    entry["window"] = {}
+                    dirty = True
                 continue
             want = size - entry["offset"]
             if remaining < want:
@@ -214,7 +236,7 @@ def advance(transcript_path: str, cache_path: Path, *, now: float, byte_budget: 
             dirty = True
         cache["complete"] = complete
         if dirty:
-            _write_cache(cache_path, cache)
+            _write_cache(cache_path, cache, sweep=rescan)
         return _summary(cache)
     except (OSError, ValueError, KeyError, TypeError):
         return result

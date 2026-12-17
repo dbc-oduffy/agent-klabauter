@@ -224,6 +224,11 @@ def test_ue_call_passes_and_non_ue_repo_never_gets_the_ue_verdict(env, monkeypat
     assert "halted_by" not in env()
 
 
+def _verdict(out):
+    assert "halted_by" not in out
+    return out["ue_retrieval"]["flag"]
+
+
 def test_friction_row_for_the_run_halts_check_failed_and_others_are_ignored(env, monkeypatch):
     _ue(env, monkeypatch)
     env.add("a1", "scout-A", ["mcp__project-rag__project_engine_symbol_source"])
@@ -231,10 +236,10 @@ def test_friction_row_for_the_run_halts_check_failed_and_others_are_ignored(env,
               {"kind": "something_else", "agent_id": "a1"})
     assert "halted_by" not in env()
     _friction(env, {"kind": "retrieval_check_failed", "agent_id": "a1"})
-    hb = env()["halted_by"]
+    hb = _verdict(env())
     assert hb["halted"] == rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED and hb["friction_count"] == 1
     _friction(env, {"kind": "retrieval_check_failed", "session_id": SESSION})
-    assert env()["halted_by"]["halted"] == rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED
+    assert _verdict(env())["halted"] == rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED
 
 
 def test_outage_phrase_in_final_report_halts_and_plain_text_does_not(env, monkeypatch):
@@ -253,19 +258,19 @@ def test_outage_phrase_in_final_report_halts_and_plain_text_does_not(env, monkey
         _report(env, "a1", "Done.\n" + benign)
         assert "halted_by" not in env(), benign
     _report(env, "a1", "Done.\nThe project-rag server was unreachable for the whole run")
-    hb = env()["halted_by"]
+    hb = _verdict(env())
     assert hb["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
     assert "unreachable" in hb["reports"][0] and hb["reports"][0].startswith("scout-A:")
     for stated in ("project-rag is down", "project-rag outage: every call timed out"):
         _report(env, "a1", "Done.\n" + stated)
-        assert env()["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED, stated
+        assert _verdict(env())["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED, stated
 
 
 def test_recovery_word_in_a_later_clause_does_not_clear_an_outage(env, monkeypatch):
     _ue(env, monkeypatch)
     env.add("a1", "scout-A", ["mcp__project-rag__project_engine_symbol_source"])
     _report(env, "a1", "Done.\nproject-rag was down; fine, used grep instead")
-    assert env()["halted_by"]["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
+    assert _verdict(env())["halted"] == rag_use.HALT_PROJECT_RAG_OUTAGE_REPORTED
 
 
 def test_ue_run_with_no_worker_rows_is_unreadable_never_a_pass(env, monkeypatch):
@@ -281,7 +286,7 @@ def test_friction_outranks_outage_and_ue_verdict_outranks_the_unused_halt(env, m
     env.add("a1", "scout-A", ["Grep"])
     _report(env, "a1", "project-rag is down")
     _friction(env, {"kind": "retrieval_check_failed", "agent_id": "a1"})
-    assert env()["halted_by"]["halted"] == rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED
+    assert _verdict(env())["halted"] == rag_use.HALT_UE_RETRIEVAL_CHECK_FAILED
 
 
 def _metrics(env, *rows):
@@ -322,8 +327,9 @@ def test_friction_denies_are_counted_per_agent_in_the_breakdown(env, monkeypatch
     _ue(env, monkeypatch)
     env.add("a1", "rev", ["mcp__project-rag__project_engine_symbol_source"], agent_type="coordinator:plan-reviewer")
     _friction(env, {"kind": "retrieval_check_failed", "agent_id": "a1"})
-    hb = env()["halted_by"]
-    assert hb["by_phase"]["review"]["denies"] == 1 and hb["agents"][0]["denies"] == 1
+    out = env()
+    hb = _verdict(out)
+    assert out["ue_retrieval"]["by_phase"]["review"]["denies"] == 1 and hb["agents"][0]["denies"] == 1
 
 
 def test_ue_halted_by_validates_against_the_vendored_wake_digest_schema(env, monkeypatch):
@@ -334,8 +340,9 @@ def test_ue_halted_by_validates_against_the_vendored_wake_digest_schema(env, mon
     _ue(env, monkeypatch)
     env.add("a1", "rev", ["Grep"], agent_type="coordinator:plan-reviewer")
     _friction(env, {"kind": "retrieval_check_failed", "agent_id": "a1"})
-    hb = env()["halted_by"]
-    assert "by_phase" in hb
+    out = env()
+    hb = _verdict(out)
+    assert "by_phase" in out["ue_retrieval"]
     sub = wake_digest.load_doe_schema()["properties"]["halted_by"]
     assert list(jsonschema.Draft202012Validator(sub).iter_errors(hb)) == []
     assert list(jsonschema.Draft202012Validator(sub).iter_errors({**hb, "bogus": 1}))
@@ -764,3 +771,63 @@ def test_an_unreadable_run_is_marked_gate_not_evaluated(env, monkeypatch):
 
     assert out["error"] == "transcript_unreadable"
     assert out["gate_evaluated"] is False
+
+
+CODEX_SESSION = "01a262fb-3c4d-4e5f-8a9b-0c1d2e3f4a5b"
+# Split so the publish transform leaves the tool name the rollout reader matches unrewritten.
+_RAG_EXEC = "const r = await tools.mcp__project" + "_rag__project_symbol({symbol_name:'X'});"
+
+
+def _codex_rollout(env, monkeypatch, text, session_id=CODEX_SESSION):
+    """A Codex store under tmp_path holding one rollout for `session_id`; no headless fire evidence exists."""
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    home = env.tmp / "codex-home"
+    day = home / "sessions" / "2026" / "12" / "11"
+    day.mkdir(parents=True)
+    (day / f"rollout-2026-12-11T10-00-00-{session_id}.jsonl").write_text(text, encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
+
+
+def _rollout_text(session_id, execs):
+    item = lambda payload: {"timestamp": "t", "type": "response_item", "payload": payload}
+    lines = [{"type": "session_meta", "payload": {"id": session_id, "source": {"subagent": {"thread_spawn": {}}}}}]
+    for i, src in enumerate(execs):
+        lines += [item({"type": "custom_tool_call", "call_id": f"e{i}", "name": "exec", "input": src}),
+                  item({"type": "custom_tool_call_output", "call_id": f"e{i}", "output": "{}"})]
+    return "".join(json.dumps(x) + "\n" for x in lines)
+
+
+def test_a_codex_caller_with_a_readable_rollout_gets_a_receipt_not_transcript_unreadable(env, monkeypatch):
+    _codex_rollout(env, monkeypatch, _rollout_text(CODEX_SESSION, [_RAG_EXEC, "ls"]))
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert "error" not in out and "gate_evaluated" not in out
+    assert out["caller_store"] == "codex"
+    assert out["rag_use"]["totals"]["rag_calls"] == 1
+    assert [a["agent_id"] for a in out["rag_use"]["agents"]] == [CODEX_SESSION]
+    assert "halted_by" not in out
+
+
+def test_a_codex_caller_whose_rollout_is_unreadable_names_the_codex_store_and_stays_unevaluated(env, monkeypatch):
+    _codex_rollout(env, monkeypatch, "{not json\n")
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["error"] == "transcript_unreadable" and out["gate_evaluated"] is False
+    assert out["caller_store"] == "codex" and "Codex session" in out["reason"] and "Codex rollout unreadable" in out["reason"]
+    assert "halted_by" not in out
+
+
+def test_a_session_in_neither_store_names_both_stores_in_the_unreadable_reason(env, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import headless_transcript
+
+    monkeypatch.setenv("CODEX_HOME", str(env.tmp / "empty-codex"))
+    _fire_reader(monkeypatch, headless_transcript.HeadlessEvidence(None, None, (), "no matching headless fire"))
+
+    out = env(session_id=CODEX_SESSION)
+
+    assert out["error"] == "transcript_unreadable" and out["gate_evaluated"] is False
+    assert "Codex session store" in out["reason"] and "caller_store" not in out

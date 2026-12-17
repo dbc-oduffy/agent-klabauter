@@ -917,3 +917,17 @@ def test_model_falls_back_to_codex_config_when_rollout_has_none(tmp_path, monkey
 def test_observed_rollout_model_beats_the_config_model(tmp_path, monkeypatch):
     value = _effort_snapshot(tmp_path, monkeypatch, config='model = "gpt-config"\n')
     assert value["model"] == "gpt-6.1-sol"
+
+
+def test_native_title_shortens_a_long_name_before_dropping_model_and_effort():
+    from coordinator_core.codex_status.hook import status_title
+
+    alias = "claude-unreal-holode-codex-machine-a-238"
+    value = {"alias": alias, "model": "gpt-6.3-astra", "effort": "high",
+             "context_percent": 14, "context_percent_basis": "window", "usd": 37.82,
+             "priced_events": 1, "backlog_complete": True, "coverage": {"subagents": False}}
+    title = status_title(value)
+    assert " · gpt-6.3-astra · high · 14% win · ~$37.82+" in title
+    assert title.startswith(alias[:20]) and len(title) <= NATIVE_TITLE_COLUMNS
+    short = status_title({**value, "alias": "codex-238"})
+    assert short.startswith("codex-238 · gpt-6.3-astra · high · 14% win · ~$37.82+")

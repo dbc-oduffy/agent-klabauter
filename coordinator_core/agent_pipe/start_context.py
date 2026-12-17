@@ -65,7 +65,9 @@ _CODEX_NO_REPO_DOC = ("-c", "project_doc_max_bytes=0")
 _GROK_BASE = ("--disable-web-search",)
 _GROK_NO_RULES = ("--rules", "none")
 
-_MUSE_BASE = ("--disable-web-tools",)
+_MUSE_BASE = ("--disable-web-tools", "--no-foreign-personal-context")
+#: Not a measured start-context saving: keeps a stage worker's run out of the operator's muse session log.
+MUSE_ISOLATION = ("--no-session-log",)
 
 _VIBE_TOOLS = ("bash", "read_file", "write_file", "edit", "search_replace", "re:^project_rag.*")
 _VIBE_CODE = tuple(tok for tool in _VIBE_TOOLS for tok in ("--enabled-tools", tool))

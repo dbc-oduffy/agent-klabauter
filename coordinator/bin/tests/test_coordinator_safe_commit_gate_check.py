@@ -113,6 +113,26 @@ def test_a_removal_that_dangles_an_importer_is_refused_and_nothing_mutates(repo,
     assert _snapshot(repo) == before
 
 
+def test_an_unreadable_head_passes_with_an_advisory_and_exits_zero(repo, run_cli, monkeypatch):
+    from coordinator_core.ops.ceremony import commit_gates
+
+    def unreadable(*_a, **_k):
+        raise commit_gates._HeadReadError("forced")
+
+    monkeypatch.setattr(commit_gates, "_head_py_matching", unreadable)
+    _write(repo, "pkg/b.py", "def keep():\n    return 1\n\n\ndef spare():\n    return 3\n")
+    _write(repo, "docs/a.md", "a2\n")
+    _write(repo, "docs/c.md", "c2\n")
+    before = _snapshot(repo)
+
+    code, err = run_cli(["pkg/b.py", "docs/a.md", "docs/c.md"])
+
+    assert code == 0, err
+    assert "import_closure_gate: advisory: HEAD could not be read (forced)" in err
+    assert "GATES PASSED" in err and "GATES REFUSED" not in err
+    assert _snapshot(repo) == before
+
+
 def test_a_valid_removal_prints_gates_passed_and_nothing_mutates(repo, run_cli):
     _write(repo, "pkg/b.py", "def keep():\n    return 1\n\n\ndef used():\n    return 2\n")
     _write(repo, "docs/a.md", "a2\n")

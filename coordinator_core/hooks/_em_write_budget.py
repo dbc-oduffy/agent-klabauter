@@ -440,7 +440,7 @@ def _is_unexpanded_or_run_log(parts: list[str]) -> bool:
     variable = r"\$(?:[a-zA-Z_]\w*|\{[a-zA-Z_]\w*\})"
     if any(re.match(variable, part, re.ASCII) for part in parts if part.startswith("$")):
         return True
-    return len(parts) > 4 and parts[:2] in (["state", "warp"], ["scratch", "warp"]) and parts[3] == "logs"
+    return len(parts) > 4 and parts[:2] in (record_homes.home_rel("warp").split("/"), ["scratch", "warp"]) and parts[3] == "logs"
 
 
 def _is_scratch_or_tmp(file_path: str) -> bool:

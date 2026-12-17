@@ -75,7 +75,11 @@ def capture(tmp_path, vendor, sessions, peers=None):
 def deliver(router, path, frame):
     """Send `frame` to the `dest` peer through `path`, the production handler for that route."""
     if path == "inbound":
-        assert run(router._dispatch({"op": "inbound", "peer": "dest", "frame": frame}))["ok"]
+        async def settle():
+            reply = await router._dispatch({"op": "inbound", "peer": "dest", "frame": frame})
+            await asyncio.gather(*list(router.tasks))
+            return reply
+        assert run(settle())["ok"]
     elif path == "face":
         run(router.handle_inbound("dest", frame))
     elif path == "pending":
@@ -253,21 +257,42 @@ def test_transport_forward_of_a_claiming_sender_is_unverified_relayed(face) -> N
     router, sent, socks, _ = face
     run(router.handle_transport_inbound("t", pc.build_frame(socks["group-em-c1"], "group-em-c1", "granted")))
     assert sent[0]["senderRole"] == {"role": "group-em", "status": "unverified", "box": pc.local_box(),
-                                     "reason": "relayed_by_transport_face"}
+                                     "reason": "relayed_by_transport_face", "hint": sr.VERIFY_HINT}
+    assert "[Unimatrix sender role: unverified (relayed_by_transport_face); to verify group-em standing" in \
+        sent[0]["message"]["content"]
     header = sent[0]["message"]["content"].partition(">")[0]
     assert 'from-role="group-em"' in header and 'role-status="unverified"' in header
     assert 'role-reason="relayed_by_transport_face"' in header
     assert sent[0]["message"]["content"].endswith("[forwarded message from group-em-c1] granted\n</cross-session-message>")
 
 
-def test_transport_forward_of_a_row_holding_the_role_is_unverified_relayed(face) -> None:
+def test_transport_forward_of_a_row_holding_the_role_is_verified(face) -> None:
     router, sent, socks, sessions = face
     (sessions / "row2.json").write_text(json.dumps(
         {"name": "ops-1", "pid": os.getpid(), "messagingSocketPath": socks["ops-1"], "startedAt": 1,
          sr.ROLE_FIELD: "group-em"}))
     router.transport_targets["t"] = "ops-1"
     run(router.handle_transport_inbound("t", pc.build_frame(socks["ops-1"], "ops-1", "granted")))
-    assert [f["senderRole"]["reason"] for f in sent] == ["relayed_by_transport_face"]
+    assert [f["senderRole"]["status"] for f in sent] == ["verified"]
+    header = sent[0]["message"]["content"].partition(">")[0]
+    assert 'role-status="verified"' in header and "role-reason" not in header
+    assert "verify group-em standing" not in sent[0]["message"]["content"]
+
+
+def test_transport_forward_naming_a_holders_socket_that_is_not_the_face_peer_is_unverified(face) -> None:
+    router, sent, socks, sessions = face
+    (sessions / "row2.json").write_text(json.dumps(
+        {"name": "ops-1", "pid": os.getpid(), "messagingSocketPath": socks["ops-1"], "startedAt": 1,
+         sr.ROLE_FIELD: "group-em"}))
+    run(router.handle_transport_inbound(
+        "t", pc.build_frame(socks["ops-1"], "ops-1", "granted", to_name="example-stats-repo-0d")))
+    assert [f["senderRole"]["status"] for f in sent] == ["unverified"]
+
+
+def test_relayed_role_with_a_dead_pid_holder_is_unverified_with_the_hint() -> None:
+    rows = [{"name": "ops-1", "pid": 2 ** 22 + 12345, "messagingSocketPath": "/s/ops.sock", sr.ROLE_FIELD: "group-em"}]
+    verdict = pr.relayed_role("ops-1", "/s/ops.sock", rows, "b")
+    assert verdict["status"] == "unverified" and verdict["hint"] == sr.VERIFY_HINT
 
 
 def test_transport_forward_of_a_plain_sender_carries_no_role(face) -> None:
@@ -281,7 +306,18 @@ def test_relayed_role_claims_or_holds() -> None:
     assert pr.relayed_role("group-em-3", "", [], "b")["reason"] == "relayed_by_transport_face"
     assert pr.relayed_role("group-em-assistant-3", "", [], "b") is None
     assert pr.relayed_role("ops-1", "/s/ops.sock", rows, "b")["status"] == "unverified"
-    assert pr.relayed_role("ops-1", "", rows, "b")["status"] == "unverified"
+    assert pr.relayed_role("ops-1", "", rows, "b")["hint"] == sr.VERIFY_HINT
+    live = [{**rows[0], "pid": os.getpid()}]
+    assert pr.relayed_role("ops-1", "/s/ops.sock", live, "b") == {
+        "role": "group-em", "status": "verified", "reason": "roster", "box": "b"}
+    assert pr.relayed_role("ops-1", "", live, "b")["status"] == "unverified"
+    assert pr.relayed_role("group-em-3", "/s/ops.sock", live, "b")["status"] == "verified"
+    mirror = [{**live[0], "unimatrixMirror": True}]
+    assert pr.relayed_role("ops-1", "/s/ops.sock", mirror, "b")["status"] == "unverified"
+    far = [{**live[0], "unimatrixRemote": "x", "unimatrixFarSeen": int(time.time() * 1000)}]
+    assert pr.relayed_role("ops-1", "/s/ops.sock", far, "b")["status"] == "verified"
+    far[0]["unimatrixFarSeen"] = 1
+    assert pr.relayed_role("ops-1", "/s/ops.sock", far, "b")["status"] == "unverified"
     assert pr.relayed_role("ops-2", "/s/other.sock", rows, "b") is None
 
 

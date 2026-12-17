@@ -40,7 +40,7 @@ from __future__ import annotations
 
 import struct
 from pathlib import Path
-from typing import Collection, Dict, NamedTuple, Optional, Sequence, Union
+from typing import Collection, Dict, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 from coordinator_core.git.git_objects import _retry_transient_read
 from coordinator_core.git.git_dir import resolve_git_dir
@@ -655,6 +655,74 @@ def _parse_index_bytes(
             break
 
     return entries
+
+
+def parse_index_names_and_scoped_identity(
+    repo: Union[str, Path], scope_prefixes: Tuple[str, ...], scope_suffix: str
+) -> Tuple[List[str], Dict[str, IndexIdentity]]:
+    """ONE walk of `.git/index`: every stage-0 path in index order, plus the identity of the paths
+    that start with one of `scope_prefixes` and end with `scope_suffix`.
+
+    Identity fields are built only for in-scope entries, so a tree dominated by out-of-scope paths
+    pays the name decode alone. Refusals match `parse_index_identity`.
+    """
+    index_path = resolve_git_dir(repo) / "index"
+    raw = _read_index_bytes_with_retry(index_path)
+    if raw is None:
+        return [], {}
+    version, entry_count = _check_header(raw, index_path)
+    prefixes_b = tuple(p.encode("utf-8", "surrogateescape") for p in scope_prefixes)
+    suffix_b = scope_suffix.encode("utf-8", "surrogateescape")
+    names: List[str] = []
+    scoped: Dict[str, IndexIdentity] = {}
+    unpack_h = struct.Struct(">H").unpack_from
+    total = len(raw)
+    offset = 12
+    append_name = names.append
+    for _ in range(entry_count):
+        entry_start = offset
+        if offset + _ENTRY_FIXED_LEN > total:
+            raise IndexParseError(f"{index_path}: truncated entry at offset {offset}")
+        flags = unpack_h(raw, offset + 60)[0]
+        offset += _ENTRY_FIXED_LEN
+        if flags & 0x4000:
+            if version < 3:
+                raise IndexParseError(f"{index_path}: extended-flags bit set on a v{version} index")
+            if offset + 2 > total:
+                raise IndexParseError(f"{index_path}: truncated extended flags at {offset}")
+            offset += 2
+        if flags & 0x3000:
+            raise IndexParseError(
+                f"{index_path}: entry at offset {entry_start} is unmerged (stage {(flags >> 12) & 0x3}); "
+                "a conflicted path must never read as staged"
+            )
+        name_len = flags & 0x0FFF
+        if name_len == 0x0FFF:
+            try:
+                nul = raw.index(b"\x00", offset)
+            except ValueError as exc:
+                raise IndexParseError(f"{index_path}: unterminated name at offset {offset}") from exc
+            name_len = nul - offset
+        else:
+            nul = offset + name_len
+            if nul >= total or raw[nul] != 0 or b"\x00" in raw[offset:nul]:
+                raise IndexParseError(
+                    f"{index_path}: name-length mismatch at offset {entry_start} (flags said {name_len})"
+                )
+        name = raw[offset:nul]
+        offset = entry_start + ((nul + 1 - entry_start + 7) & ~7)
+        path = name.decode("utf-8", "surrogateescape")
+        append_name(path)
+        if name.endswith(suffix_b) and name.startswith(prefixes_b):
+            mtime_sec, mtime_nsec = struct.unpack_from(">II", raw, entry_start + 8)
+            scoped[path] = IndexIdentity(
+                mode=struct.unpack_from(">I", raw, entry_start + 24)[0],
+                sha=raw[entry_start + 40 : entry_start + 60].hex(),
+                size=struct.unpack_from(">I", raw, entry_start + 36)[0],
+                mtime=mtime_sec,
+                mtime_nsec=mtime_nsec,
+            )
+    return names, scoped
 
 
 def scoped_status(repo: Union[str, Path], paths: Sequence[str]) -> Dict[str, str]:

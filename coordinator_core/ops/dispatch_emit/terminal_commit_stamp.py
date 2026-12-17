@@ -7,6 +7,7 @@ import re
 from pathlib import Path
 from typing import Optional
 from coordinator_core.session.claimed_write import replace_text
+from coordinator_core.ops.spine_dump import SpineWriteRefused
 from coordinator_core.ops.dispatch_emit.plan_row_coding import (
     yaml_load as _yaml_load,
     close_memo_rows_delivered as _close_memo_rows_delivered,
@@ -199,21 +200,25 @@ def _stamp_coded_commit(
         original = _read_rel(worktree_root, plan_rel)
         if original is None:
             continue
-        noop_ids = set(noop_rows.get(plan_rel, ())) - set(source_rows.get(plan_rel, ()))
-        updated, flipped = _flip_rows_coded(
-            original, set(source_rows.get(plan_rel, ())) | noop_ids, sha,
-            {rid: _NOOP_DETAIL for rid in noop_ids},
-        )
-        for csha, by_plan in sorted(checkpoint_rows.items()):
-            if plan_rel in by_plan:
-                updated, more = _flip_rows_coded(updated, set(by_plan[plan_rel]), csha)
+        try:
+            noop_ids = set(noop_rows.get(plan_rel, ())) - set(source_rows.get(plan_rel, ()))
+            updated, flipped = _flip_rows_coded(
+                original, set(source_rows.get(plan_rel, ())) | noop_ids, sha,
+                {rid: _NOOP_DETAIL for rid in noop_ids},
+            )
+            for csha, by_plan in sorted(checkpoint_rows.items()):
+                if plan_rel in by_plan:
+                    updated, more = _flip_rows_coded(updated, set(by_plan[plan_rel]), csha)
+                    flipped = sorted(set(flipped) | set(more))
+            for rid, shas in sorted(outside_rows.get(plan_rel, {}).items()):
+                updated, more = _flip_rows_coded(updated, {rid}, shas[0], {rid: _outside_landing_detail(shas)})
                 flipped = sorted(set(flipped) | set(more))
-        for rid, shas in sorted(outside_rows.get(plan_rel, {}).items()):
-            updated, more = _flip_rows_coded(updated, {rid}, shas[0], {rid: _outside_landing_detail(shas)})
-            flipped = sorted(set(flipped) | set(more))
-        if plan_rel in memo_closes:
-            updated, more = _close_memo_rows_delivered(updated, memo_closes[plan_rel])
-            flipped = sorted(set(flipped) | set(more))
+            if plan_rel in memo_closes:
+                updated, more = _close_memo_rows_delivered(updated, memo_closes[plan_rel])
+                flipped = sorted(set(flipped) | set(more))
+        except SpineWriteRefused as exc:
+            restore()
+            return {"coded_stamp_error": f"{plan_rel}: stamped spine refused: {exc}"}
         if not flipped:
             continue
         invalid = check_plan_tasks_source(updated)

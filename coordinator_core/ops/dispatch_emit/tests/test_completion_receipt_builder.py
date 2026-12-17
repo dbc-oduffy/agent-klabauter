@@ -291,3 +291,65 @@ def test_write_run_receipts_writes_then_cleans_up_on_failure(tmp_path: Path) -> 
         cr.write_run_receipts(tmp_path, [first, (bad_fm, "x")])
     assert not (tmp_path / first[0]["prose_ref"]).exists()
     assert all((tmp_path / p).is_file() for p in paths)
+
+
+def _ledger(tmp_path: Path, rows: list) -> Path:
+    path = tmp_path / "dispatched-agents.txt"
+    path.write_text("".join("\t".join(r) + "\n" for r in rows), encoding="utf-8", newline="\n")
+    return path
+
+
+_XL_ROWS = [
+    ("a1", "claude-sonnet-5-5", "coordinator:plan-author", "1796953923"),
+    ("a2", "sonnet", "coordinator:plan-author", "1796953924"),
+    ("a3", "opus", "coordinator:staff-eng", "1796953925"),
+    ("a4", "sonnet", "coordinator:premise-checker", "1796953926"),
+    ("a5", "unknown", "coordinator:executor", "1796953927"),
+]
+
+
+def test_leg_split_groups_the_ledger_by_type_and_tier(tmp_path: Path) -> None:
+    legs = cr._leg_split(_ledger(tmp_path, _XL_ROWS + [("a6", "opus", "")]))
+    assert legs == [
+        {"agent_type": "coordinator:executor", "tier": "unknown", "count": 1},
+        {"agent_type": "coordinator:plan-author", "tier": "sonnet", "count": 2},
+        {"agent_type": "coordinator:premise-checker", "tier": "sonnet", "count": 1},
+        {"agent_type": "coordinator:staff-eng", "tier": "opus", "count": 1},
+    ]
+    assert cr._leg_split(tmp_path / "absent.txt") is None
+    assert cr._leg_split(None) is None
+
+
+def test_xl_receipt_carries_loe_legs_and_validates(tmp_path: Path, monkeypatch) -> None:
+    _plan_repo(tmp_path)
+    _write(tmp_path, "state/sizings/s.yaml", 'estimate:\n  tshirt: XL\nbaton: "state/handoffs/sized.md"\n')
+    _baton(tmp_path, "claimed.md", DLV_A, "hnd-claimed-111111")
+    monkeypatch.setattr(cr, "_agents_file", lambda root, sid: _ledger(tmp_path, _XL_ROWS))
+    built = _build(tmp_path, _plan_request(), done=["C1"])
+    fm = built[0][0]
+    assert fm["loe"]["estimated"] == "XL"
+    assert {(g["agent_type"], g["tier"], g["count"]) for g in fm["loe"]["legs"]} >= {
+        ("coordinator:plan-author", "sonnet", 2),
+        ("coordinator:staff-eng", "opus", 1),
+        ("coordinator:premise-checker", "sonnet", 1),
+    }
+    assert validate(fm) == []
+
+
+def test_xl_receipt_with_a_malformed_leg_is_refused_by_the_schema(tmp_path: Path, monkeypatch) -> None:
+    _plan_repo(tmp_path)
+    _write(tmp_path, "state/sizings/s.yaml", 'estimate:\n  tshirt: XL\nbaton: "state/handoffs/sized.md"\n')
+    _baton(tmp_path, "claimed.md", DLV_A, "hnd-claimed-111111")
+    monkeypatch.setattr(cr, "_agents_file", lambda root, sid: _ledger(tmp_path, _XL_ROWS))
+    fm = _build(tmp_path, _plan_request(), done=["C1"])[0][0]
+    bad = dict(fm, loe=dict(fm["loe"], legs=[{"agent_type": "x", "tier": "opus", "count": 0}]))
+    assert validate(bad) != []
+
+
+def test_m_receipt_carries_no_legs_key(tmp_path: Path, monkeypatch) -> None:
+    _plan_repo(tmp_path)
+    _baton(tmp_path, "claimed.md", DLV_A, "hnd-claimed-111111")
+    monkeypatch.setattr(cr, "_agents_file", lambda root, sid: _ledger(tmp_path, _XL_ROWS))
+    fm = _build(tmp_path, _plan_request(), done=["C1"])[0][0]
+    assert fm["loe"]["estimated"] == "M"
+    assert "legs" not in fm["loe"]

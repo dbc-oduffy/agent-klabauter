@@ -459,6 +459,14 @@ const _isBaselineRed = (id, err) =>
     return _SAT_CLAIM_RE.test(raw) && !_SAT_REFUSAL_RE.test(raw);
   };
   const _DEP_BLOCKED_RE = /(?:^"?|\n|\\n)\s*[*_`]{0,2}BLOCKED[*_`]{0,2}:|(?:^"?|\n|\\n)[ \t>#-]*[*_`]{0,2}[Ss]tatus[*_`]{0,2}[ \t]*:[ \t]*[*_`]{0,2}[ \t]*BLOCKED\b|<exit-status>BLOCKED<\/exit-status>/;
+  const _ZC_CHANGED_RE = /\b(?:(?:files?|paths?)[ -]changed|changed(?: files?)?|edits?(?: made)?|changes(?: made)?)\b[ :=]{1,3}(?:0|zero|none)\b|\b(?:0|zero|no) (?:files?|paths?|edits?|changes)(?: (?:changed|made))?\b|\bno (?:files? )?(?:were )?(?:changed|edited|modified)\b|\bnothing (?:was )?(?:changed|edited)\b/i;
+  const _ZC_PASS_RE = /\b[1-9]\d* (?:tests? )?passed\b|\btests?\b[^\n]{0,60}\b(?:pass(?:ed|es|ing)?|green)\b|\b(?:pass(?:ed|es|ing)?|green)\b[^\n]{0,40}\btests?\b/i;
+  const _ZC_REFUSAL_RE = /\b[1-9]\d* (?:failed|failing|errors?)\b|\b(?:tests?|checks?) (?:still )?(?:fail(?:ed|s|ing)?|(?:is |are )?red)\b|\bfail(?:ed|ing) tests?\b|\bstill (?:owed|red|failing)\b|\b(?:not|never)\b[^\n]{0,20}\bpass|\bnot run\b|\bno tests?\b/i;
+  function _zeroChangePassedOf(t) {
+    if (!_DEP_PARTIAL_RE.test(t) || _DEP_BLOCKED_RE.test(t)) return false;
+    const s = String(t).replace(/\\n/g, '\n');
+    return _ZC_CHANGED_RE.test(s) && _ZC_PASS_RE.test(s) && !_ZC_REFUSAL_RE.test(s);
+  }
   const _GATE_OWED_RE = /(?:^"?|\n|\\n)(?:[ >#-]|\\t)*[*_`]{0,2}gate-blocker[*_`]{0,2}(?:[ ]|\\t)*:(?:[ ]|\\t)*[*_`]{0,2}(?:[ ]|\\t)*(outside\-footprint|guard\-denied|needs\-dependent)\b((?:[^"\\\n]|\\[^n])*)/i;
   const _CHECKPOINT_RE = /(?:^"?|\n|\\n)\s*[*_`]{0,2}CHECKPOINT[*_`]{0,2}:\s*`?([^\s`"*\\]+)/;
   const _BG_REFUSAL_RE = /(?:(?:parent\s+bg|background)\s+session\s+hasn(?:['\u2018\u2019]|\\+u2019|\\+u2018|\\+u0027|\\+')t\s+isolated|(?:^"?|\n|\\n)BG-ISOLATION-REFUSED:[ \t]*(?!\\n)[^\s])/i;
@@ -702,6 +710,7 @@ const _isBaselineRed = (id, err) =>
       if (_o && await _owedDischarged(_o, id, _rowIdOf.get(deps[i]))) continue;
       if (r != null && Object.hasOwn(_acceptPartial, _rowIdOf.get(deps[i])) && _DEP_PARTIAL_RE.test(t) && !_DEP_BLOCKED_RE.test(t)) continue;
       if (r != null && _DEP_PARTIAL_RE.test(t) && !_DEP_BLOCKED_RE.test(t) && _fpRemainderElsewhere(t, _rowIdOf.get(deps[i]))) continue;
+      if (r != null && _zeroChangePassedOf(t)) continue;
       if (r != null && (Object.hasOwn(_satisfiedSeed, _rowIdOf.get(deps[i])) || _satisfiedReply(r))) continue;
       if (r == null || _DEP_NON_DONE_RE.test(t) || (!settled && !_DEP_ANY_STATUS_RE.test(t) && _trVerdictOf(t) !== 'pass')) {
         return _rowIdOf.get(deps[i]) || '?';
@@ -838,7 +847,7 @@ const _isBaselineRed = (id, err) =>
     const _hd = _headOf(_text);
     const _owedMeas = _owedMeasurementOf(_hd);
     if (_owedMeas) { _owedMeasurements[id] = _owedMeas; log(id + ': owed measurement recorded: ' + _owedMeas); }
-    if (/(?:^"?|\n|\\n)\s*[*_`]{0,2}(?:PARTIAL|BLOCKED)[*_`]{0,2}:|(?:^"?|\n|\\n)[ \t>#-]*[*_`]{0,2}[Ss]tatus[*_`]{0,2}[ \t]*:[ \t]*[*_`]{0,2}[ \t]*(?:PARTIAL|BLOCKED)\b|<exit-status>(?:PARTIAL|BLOCKED)<\/exit-status>/.test(_hd) || (_pytestLegOwed(_hd) && !/(?:^"?|\n|\\n)\s*[*_`]{0,2}BLOCKED[*_`]{0,2}:|(?:^"?|\n|\\n)[ \t>#-]*[*_`]{0,2}[Ss]tatus[*_`]{0,2}[ \t]*:[ \t]*[*_`]{0,2}[ \t]*BLOCKED\b|<exit-status>BLOCKED<\/exit-status>/.test(_hd))) {
+    if ((/(?:^"?|\n|\\n)\s*[*_`]{0,2}(?:PARTIAL|BLOCKED)[*_`]{0,2}:|(?:^"?|\n|\\n)[ \t>#-]*[*_`]{0,2}[Ss]tatus[*_`]{0,2}[ \t]*:[ \t]*[*_`]{0,2}[ \t]*(?:PARTIAL|BLOCKED)\b|<exit-status>(?:PARTIAL|BLOCKED)<\/exit-status>/.test(_hd) || (_pytestLegOwed(_hd) && !/(?:^"?|\n|\\n)\s*[*_`]{0,2}BLOCKED[*_`]{0,2}:|(?:^"?|\n|\\n)[ \t>#-]*[*_`]{0,2}[Ss]tatus[*_`]{0,2}[ \t]*:[ \t]*[*_`]{0,2}[ \t]*BLOCKED\b|<exit-status>BLOCKED<\/exit-status>/.test(_hd))) && !_zeroChangePassedOf(_hd)) {
       const _owed = _gateOwedBookedOf(_hd, id);
       if (_owed) { _gateOwed[id] = _owed; }
       else if (_owedMeas) { }
@@ -870,12 +879,11 @@ const _isBaselineRed = (id, err) =>
     if (_rowFailed || (/(?:^|\n|\\n)[*_]{0,2}STOP-RULE-FIRED[*_]{0,2}:\s*(?![*_`]*(?:[Nn]one|[Nn]\/[Aa]|[Nn]o)(?:[*_`.]*\s*(?:$|\n|\\n|"|<)|[*_`]*\.[*_`]*\s))\S/.test(_hd) && !/(?:^|\n|\\n)[*_]{0,2}ROW-LOCAL-BLOCK[*_]{0,2}:\s*(?![*_`]*(?:[Nn]one|[Nn]\/[Aa]|[Nn]o)(?:[*_`.]*\s*(?:$|\n|\\n|"|<)|[*_`]*\.[*_`]*\s))\S/.test(_hd))) {
       _stoppedBy.push(id);
       _stoppedText[id] = _text;
-      const _haltWhy = _rowFailed ? _rowFailReason : id;
-      if (plan) {
+      if (_rowFailed && plan) {
         _haltedPlans.add(plan);
-        if (!_haltedPlanReasons.has(plan)) _haltedPlanReasons.set(plan, _haltWhy);
-      } else if (!(_halted && typeof _halted === 'object')) {
-        _halted = _haltWhy;
+        if (!_haltedPlanReasons.has(plan)) _haltedPlanReasons.set(plan, _rowFailReason);
+      } else if (_rowFailed && !(_halted && typeof _halted === 'object')) {
+        _halted = _rowFailReason;
       }
     }
     if (incomplete && _BG_REFUSAL_RE.test(_text)) {
@@ -979,6 +987,15 @@ const _isBaselineRed = (id, err) =>
 
   let _falsifierResult = null;
 
+  for (const _sid of _stoppedBy) {
+    const _sp = _rowPlan[_sid];
+    if (_sp) {
+      _haltedPlans.add(_sp);
+      if (!_haltedPlanReasons.has(_sp)) _haltedPlanReasons.set(_sp, _sid);
+    } else if (!_halted) {
+      _halted = _sid;
+    }
+  }
   if (!_halted) { const _r = _heldDependentsReason(); if (_r) { _halted = _r; _haltedByHold = true; } }
 
   if (_haltedByHold && typeof _halted === 'string' && typeof _runId === 'string') {

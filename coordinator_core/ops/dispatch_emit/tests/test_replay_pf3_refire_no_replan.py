@@ -82,3 +82,21 @@ def test_refire_under_a_new_run_id_carries_every_predecessor_note(repo):  # noqa
     )
     rl.start(repo, new, resumed_from=prev)
     assert gate(repo, REL, run_id=new).resume_ledger["revise_notes"] == notes
+
+
+def test_executing_status_counts_as_review_evidence(repo):  # noqa: F811
+    _plan(repo)
+    _prior_run(repo)
+    path = repo / PLAN_REL
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("run_id: fixture", "run_id: fixture\nstatus: executing"), encoding="utf-8")
+    assert _resume(repo) is not None
+
+
+def test_draft_status_with_a_prior_run_and_no_receipt_is_not_adopted(repo):  # noqa: F811
+    _plan(repo)
+    _prior_run(repo)
+    path = repo / PLAN_REL
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace("run_id: fixture", "run_id: fixture\nstatus: draft"), encoding="utf-8")
+    assert _resume(repo) is None

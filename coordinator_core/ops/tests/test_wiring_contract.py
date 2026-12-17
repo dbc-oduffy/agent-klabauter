@@ -179,6 +179,29 @@ def test_register_coverage_row_with_empty_writes_claims_nothing_built(tmp_path: 
     assert _coverage(tmp_path, spine, ids=("R1",)) == "register: R1 not_built (writes-absent)"
 
 
+def test_register_coverage_discharged_em_run_empty_writes_counts_built(tmp_path: Path) -> None:
+    spine = [{"id": "C1", "writes": [], "em_run": True, "register_rows": ["R1"]}]
+    assert wc.register_coverage_refusal(spine, [{"id": "R1"}], tmp_path, discharged=["C1"]) is None
+
+
+@pytest.mark.parametrize(
+    "row, discharged",
+    [
+        ({"id": "C1", "writes": [], "em_run": True}, []),
+        ({"id": "C1", "writes": [], "em_run": True}, ["C2"]),
+        ({"id": "C1", "writes": [], "em_run": False}, ["C1"]),
+        ({"id": "C1", "writes": [], "register_rows": ["R1"]}, ["C1"]),
+        ({"id": "C1", "writes": ["gone.py"], "em_run": True}, ["C1"]),
+    ],
+)
+def test_register_coverage_still_refuses_without_every_discharge_condition(
+    tmp_path: Path, row: dict, discharged: list
+) -> None:
+    spine = [{**row, "register_rows": ["R1"]}]
+    got = wc.register_coverage_refusal(spine, [{"id": "R1"}], tmp_path, discharged=discharged)
+    assert got == "register: R1 not_built (writes-absent)"
+
+
 def test_register_coverage_ruled_out_row_and_wont_do_claimant(tmp_path: Path) -> None:
     (tmp_path / "a.py").write_text("")
     spine = [{"id": "C1", "writes": ["a.py"], "register_rows": ["R2"], "disposition": "wont_do"}]

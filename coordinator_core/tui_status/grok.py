@@ -9,8 +9,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from coordinator_core.tui_status.agy import usd_or_none
-from coordinator_core.tui_status.fields import clean_model_effort, resolve_name, terminal_columns
-from coordinator_core.tui_status.model import REFERENCE, StatusModel, render
+from coordinator_core.tui_status.fields import SEPARATOR, clean_model_effort, resolve_name, terminal_columns
+from coordinator_core.tui_status.model import BADGE_COLUMNS, GROUP_EM_GLYPH, REFERENCE, StatusModel, render
 
 if TYPE_CHECKING:
     from coordinator_core.tui_status.session_status import SessionStatusStore
@@ -98,11 +98,29 @@ def _workflow_run(session_id: object):
 _UNSET: Any = object()
 
 
+def _holds_group_em(payload: dict) -> bool:
+    """True only when the authoritative holder for this payload's cwd is this payload's session.
+
+    A missing cwd, a missing session id, or a read error is false.
+    """
+    cwd = payload.get("cwd")
+    session_id = payload.get("session_id")
+    if not isinstance(cwd, str) or not cwd or not isinstance(session_id, str) or not session_id:
+        return False
+    try:
+        from coordinator_core.group_em.nomination import read_authoritative
+        record = read_authoritative(cwd)
+    except Exception:  # noqa: BLE001 - a holder read must not blank the status line
+        return False
+    return isinstance(record, dict) and record.get("session_id") == session_id
+
+
 def to_model(payload: dict, *, name: Any = _UNSET, run: Any = _UNSET, extras: tuple[str, ...] = ()) -> StatusModel:
     """Build the `StatusModel` for one Grok statusLine payload.
 
     `name` and `run` default to the router-published name and the session store's run for this
     payload; a caller may pass them to supply facts the native payload cannot carry.
+    `group_em` is true only when `read_authoritative` for `cwd` names this `session_id`.
     """
     window = payload.get("context_window")
     window = window if isinstance(window, dict) else {}
@@ -134,7 +152,7 @@ def to_model(payload: dict, *, name: Any = _UNSET, run: Any = _UNSET, extras: tu
                                            effort or facts.get("reasoning_effort"))
     return StatusModel(name=name, context_pct=pct, context_basis=basis, usd=usd, run=run,
                        model=model, effort=effort, extras=extras,
-                       group_em=_holds_seat(payload.get("session_id")))
+                       group_em=_holds_group_em(payload) or _holds_seat(payload.get("session_id")))
 
 
 def _holds_seat(session_id: object) -> bool:
@@ -211,9 +229,17 @@ def session_model(session_id: str) -> StatusModel:
 
 
 def line(payload: dict) -> str:
-    """The status line for one Grok statusLine payload."""
+    """The status line for one Grok statusLine payload.
+
+    The seat glyph leads the unstyled line when this session holds the Group EM seat.
+    Absent context and cost stay the `unknown` slots.
+    """
     status = to_model(payload)
-    return render(status, family="grok", columns=terminal_columns(), styled=status.group_em)
+    reserve = BADGE_COLUMNS if status.group_em else 0
+    text = render(status, family="grok", columns=terminal_columns(), reserve=reserve)
+    if not status.group_em:
+        return text
+    return f"{GROUP_EM_GLYPH}{SEPARATOR}{text}"
 
 
 def render_line(status: StatusModel, columns: int | None = None, reserve: int = 0) -> str:

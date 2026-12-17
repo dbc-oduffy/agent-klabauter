@@ -1,4 +1,4 @@
-"""A subagent may `git clone` anywhere (git refuses an occupied destination itself); hook, gitdir and program-running options stay refused."""
+"""A subagent may not clone a local repository, however it spells the source or destination; a network clone of an absent destination still passes."""
 
 from __future__ import annotations
 
@@ -38,9 +38,6 @@ def _p(path):
     return str(path).replace("\\", "/")
 
 
-CLONE = "git clone --shared -n . scratch/c0-base/c"
-
-
 def _git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
 
@@ -56,25 +53,15 @@ def source(tmp_path):
     return src
 
 
-def test_real_clone_into_empty_dir_outside_scratch_passes_and_runs(repo, source, tmp_path):
-    dest = tmp_path / "out" / "empty"
-    dest.mkdir(parents=True)
-    cmd = f"git clone {_p(source)} {_p(dest)}"
-    assert _run(cmd, repo) is None
-    subprocess.run(cmd, shell=True, check=True, capture_output=True)
-    assert (dest / "a.txt").read_text() == "a"
-
-
-def test_real_clone_into_absent_dir_outside_scratch_passes_and_runs(repo, source, tmp_path):
-    dest = tmp_path / "out" / "absent"
-    cmd = f"git clone {_p(source)} {_p(dest)}"
-    assert _run(cmd, repo) is None
-    subprocess.run(cmd, shell=True, check=True, capture_output=True)
-    assert (dest / "a.txt").exists()
-
-
-def test_relative_absent_dest_outside_scratch_passes(repo, source):
-    assert _run(f"git clone {_p(source)} fresh", repo) is None
+def test_real_local_source_clone_is_denied_into_any_destination(repo, source, tmp_path):
+    empty = tmp_path / "out" / "empty"
+    empty.mkdir(parents=True)
+    absent = tmp_path / "out" / "absent"
+    for dest in (empty, absent):
+        result = _run(f"git clone {_p(source)} {_p(dest)}", repo)
+        assert result is not None
+        assert "git clone (of a local repository)" in result.summary
+    assert _run(f"git clone {_p(source)} fresh", repo) is not None
 
 
 @pytest.mark.parametrize("opt", ["--template=/x", "--separate-git-dir=/x/g", "-u /x", "--upload-pack=/x", "-c core.hooksPath=/x"])
@@ -85,9 +72,6 @@ def test_refused_options_stay_refused_for_an_empty_dest(repo, source, tmp_path, 
 
 
 @pytest.mark.parametrize("spelling", ["F:/dev/example-game-repo/clones/x", "F:\\dev\\example-game-repo\\clones\\x", "'F:\\dev\\x'"])
-def test_drive_letter_dest_is_absolute_not_joined_onto_cwd(repo, source, spelling):
-    assert _run(f"git clone {_p(source)} {spelling}", repo) is None
+def test_drive_letter_dest_does_not_hide_a_local_source(repo, source, spelling):
+    assert _run(f"git clone {_p(source)} {spelling}", repo) is not None
     assert "F:" not in {entry.name for entry in repo.iterdir()}
-
-
-URL = "https://example.invalid/x/y.git"

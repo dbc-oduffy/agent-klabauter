@@ -372,6 +372,12 @@ from coordinator_core.ipc import register_op
 from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
 from coordinator_core.module_load_lock import held_during_load
 from coordinator_core.ops._path_guard import contained_path
+from coordinator_core.ops.spine_dump import (
+    SpineWriteRefused,
+    assert_spine_parses,
+    dump_spine_rows,
+    splice_spine,
+)
 from coordinator_core.ops.fleet._common import main_worktree_root
 from coordinator_core.session import output_tree_layout, record_homes
 from coordinator_core.wire_paths import rel_id
@@ -563,63 +569,31 @@ def _untouched_invalid_warnings(untouched_invalid: list) -> list:
     ]
 
 
-class _PlanTasksDumper(yaml.SafeDumper):
-    """SafeDumper subclass carrying the literal-block-scalar `str` representer
-    below. A SUBCLASS, never `yaml.SafeDumper` itself (2026-08-21 fix,
-    row-body-flattening defect) — the engine process is warm and long-lived,
-    and every other op that dumps YAML via the module-level `SafeDumper`
-    shares that same class object; registering a representer on it directly
-    would leak this literal-style choice into every other op's dump calls,
-    not only this one's.
-    """
-
-
-def _plan_tasks_str_representer(dumper: yaml.Dumper, data: str):
-    """Emit any multi-line string (a row's `body:` field, chiefly) as a
-    literal block scalar (`|`) instead of PyYAML's default double-quoted
-    single line with embedded `\\n` escapes (2026-08-21 fix).
-
-    Before this fix, `_dump_rows` re-serialized every row in the spine on
-    EVERY mutation (F1's accepted normalization loss), and PyYAML's default
-    `str` representer picks double-quoted style for any string containing a
-    literal newline. On a multi-paragraph `body:` field that meant a single
-    stamp/resolve call touching one row flattened every OTHER untouched
-    row's `body` into one very long double-quoted line — observed on a real
-    17-row plan as a 297-insertion/629-deletion diff for a one-row edit.
-    Content was never lost (the flattened form round-trips through
-    `safe_load` byte-for-byte-equivalent), but it destroyed line-level
-    diffing and made a 3,000-character row body unreadable as one line —
-    exactly the failure mode this representer exists to remove.
-
-    Falls through to PyYAML's own default scalar style (whichever it picks
-    — plain, single-, or double-quoted) for any string with no embedded
-    newline, so this only ever changes MULTI-LINE strings, never single-line
-    field values. A string containing a newline AND trailing whitespace on
-    some line cannot round-trip as `style='|'` (PyYAML falls back to quoted
-    form itself in that case) — this representer does not special-case that,
-    it relies on PyYAML's own fallback rather than stripping content to
-    force a style.
-    """
-    if "\n" in data:
-        return dumper.represent_scalar("tag:yaml.org,2002:str", data, style="|")
-    return dumper.represent_scalar("tag:yaml.org,2002:str", data)
-
-
-_PlanTasksDumper.add_representer(str, _plan_tasks_str_representer)
-# A spine row is read on its own (per-row harvest, wave checkpoints), so an
-# anchor shared across rows strands every alias outside the anchoring row.
-_PlanTasksDumper.ignore_aliases = lambda self, data: True
+class SpineWriteAborted(MutateAbort, SpineWriteRefused):
+    """A refused spine splice raised inside a `locked_rmw` mutate: aborts the write like any
+    MutateAbort (file untouched, op returns its error) and stays a SpineWriteRefused."""
 
 
 def _dump_rows(rows: list) -> str:
-    return yaml.dump(
-        rows,
-        Dumper=_PlanTasksDumper,
-        sort_keys=False,
-        default_flow_style=False,
-        allow_unicode=True,
-        width=4096,
-    )
+    """Delegate to the one spine dumper (`spine_dump.dump_spine_rows`)."""
+    return dump_spine_rows(rows)
+
+
+def _splice_body(old_text: str, span: tuple, new_body: str) -> str:
+    """`old_text` with `span` replaced by `new_body`, refusing a body that does not safe_load."""
+    try:
+        return splice_spine(old_text, span, new_body)
+    except SpineWriteRefused as exc:
+        raise SpineWriteAborted(str(exc)) from exc
+
+
+def _gate_body(body: str) -> str:
+    """`body` unchanged once it safe_loads as a list of mappings, else a SpineWriteAborted."""
+    try:
+        assert_spine_parses(body)
+    except SpineWriteRefused as exc:
+        raise SpineWriteAborted(str(exc)) from exc
+    return body
 
 
 class _StringKeyLoader(yaml.SafeLoader):
@@ -791,23 +765,91 @@ def _normalise_depends_on(task: dict) -> tuple:
     return {**task, "depends_on": out}, None
 
 
-def _live_peer_claims(worktree: Path, admit_run_id: str, task: dict) -> Optional[dict]:
-    """The refusal reply when another live run's manifest claims a path in `task["writes"]`, else None.
+def _live_peer_claims(worktree: Path, admit_run_id: str, writes: list) -> dict:
+    """`{path: {run_id: stage}}` of the `writes` another live run's manifest claims.
     A claimant at stage `landed` or `halted` holds nothing."""
     from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
 
-    writes = [w for w in (task.get("writes") or []) if isinstance(w, str)] if isinstance(task.get("writes"), list) else []
+    writes = [w for w in writes if isinstance(w, str)]
     claimants = hrc.claimant_runs(worktree, admit_run_id, writes)
     terminal = hrc.terminal_only_claimed(claimants, writes)
-    live = {p: owners for p, owners in claimants.items() if p not in terminal}
-    if not live:
-        return None
-    detail = "; ".join(
-        f"{p}: {run} ({stage or 'no stage'})" for p, owners in sorted(live.items()) for run, stage in sorted(owners.items())
-    )
-    reply = _err(f"add-task: paths claimed by a live run, not admitted for {admit_run_id}: {detail}")
-    reply["owners"] = live
-    return reply
+    return {p: owners for p, owners in claimants.items() if p not in terminal}
+
+
+def _admit_exclusions(worktree: Path, admit_run_id: str) -> tuple:
+    """`(excluded paths, error)`: the paths the run's sizing ask text and its live EM revise notes rule out.
+    Any unresolvable or unreadable source yields an error and no paths (fail closed)."""
+    from coordinator_core.ops.dispatch_emit import run_notes
+    from coordinator_core.ops.dispatch_emit.adopt_predecessor_work import _sizing_of
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.ask_exclusions import excluded_paths
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import NOTES_FILE
+
+    try:
+        home = record_dir(worktree, admit_run_id)
+    except ValueError as exc:
+        return (), f"add-task: cannot resolve the record dir of {admit_run_id}: {exc}"
+    rel = _sizing_of(home)
+    if not rel:
+        return (), f"add-task: {admit_run_id} records no sizing, so its exclusions cannot be read"
+    try:
+        root = worktree.resolve()
+        sizing_path = (root / rel).resolve()
+        sizing_path.relative_to(root)
+        sizing = yaml.safe_load(sizing_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return (), f"add-task: the sizing {rel} of {admit_run_id} is unreadable: {exc}"
+    if not isinstance(sizing, dict):
+        return (), f"add-task: the sizing {rel} of {admit_run_id} is not a mapping"
+    excluded = list(excluded_paths(sizing))
+    for entry in run_notes.live(run_notes.entries(home / NOTES_FILE, admit_run_id)):
+        excluded.extend(excluded_paths({"intent": entry["note"]}))
+    return tuple(dict.fromkeys(excluded)), None
+
+
+def _admit_filter(worktree: Path, admit_run_id: str, task: dict) -> tuple:
+    """`(task, kept_and_dropped, refusal)`: an admitted row's `writes` less the paths that do not exist under
+    the worktree, that the run's ask or live EM notes exclude, or that a live peer run holds. `surface`
+    becomes the first kept write. Nothing kept refuses naming each dropped path and its reason."""
+    from coordinator_core.ops.dispatch_emit.ask_exclusions import is_excluded
+
+    body = task.get("body")
+    if not (isinstance(body, str) and body.strip()):
+        return task, None, _err("add-task: an admitted row needs a body")
+    excluded, error = _admit_exclusions(worktree, admit_run_id)
+    if error:
+        return task, None, _err(error)
+    raw = task.get("writes")
+    writes = [w for w in raw if isinstance(w, str)] if isinstance(raw, list) else []
+    root = worktree.resolve()
+
+    def exists(rel: str) -> bool:
+        try:
+            target = (root / rel).resolve()
+            target.relative_to(root)
+            return target.exists()
+        except (OSError, ValueError):
+            return False
+
+    nonexistent = [w for w in writes if not exists(w)]
+    present = [w for w in writes if w not in nonexistent]
+    dropped_excluded = [w for w in present if is_excluded(w, excluded)]
+    allowed = [w for w in present if w not in dropped_excluded]
+    held = _live_peer_claims(worktree, admit_run_id, allowed)
+    kept = [w for w in allowed if w not in held]
+    dropped = {"nonexistent": nonexistent, "held": held, "excluded": dropped_excluded}
+    if not kept:
+        reasons = [f"{p}: nonexistent" for p in nonexistent] + [f"{p}: excluded by the ask or an EM note" for p in dropped_excluded]
+        reasons += [
+            f"{p}: claimed by a live run " + ", ".join(f"{run} ({stage or 'no stage'})" for run, stage in sorted(owners.items()))
+            for p, owners in sorted(held.items())
+        ]
+        reply = _err(f"add-task: no write left to admit for {admit_run_id}: " + "; ".join(reasons or ["writes empty"]))
+        reply["dropped"] = dropped
+        if held:
+            reply["owners"] = held
+        return task, None, reply
+    return {**task, "writes": kept, "surface": kept[0]}, {"kept": kept, "dropped": dropped}, None
 
 
 def _add_task(
@@ -828,8 +870,9 @@ def _add_task(
     task, bad_edge = _normalise_depends_on(task)
     if bad_edge:
         return bad_edge
+    admitted: Optional[dict] = None
     if isinstance(admit_run_id, str) and admit_run_id:
-        refusal = _live_peer_claims(worktree, admit_run_id, task)
+        task, admitted, refusal = _admit_filter(worktree, admit_run_id, task)
         if refusal:
             return refusal
 
@@ -857,7 +900,7 @@ def _add_task(
                 )
             except MutateAbort as exc:
                 raise MutateAbort(f"add-task: {exc.args[0] if exc.args else exc}") from exc
-            body_yaml = _dump_rows(new_rows)
+            body_yaml = _gate_body(_dump_rows(new_rows))
             if _has_tasks_heading(old_text):
                 new_text = _synthesize_fence_under_heading(old_text, body_yaml)
             else:
@@ -889,8 +932,7 @@ def _add_task(
             raise MutateAbort(f"add-task: {exc.args[0] if exc.args else exc}") from exc
 
         body_yaml = _dump_rows(new_rows)
-        start, end = result.span
-        new_text = old_text[:start] + body_yaml + old_text[end:]
+        new_text = _splice_body(old_text, result.span, body_yaml)
         _state["applied"] = True
         _state["message"] = f"add-task: added task {task['id']!r}"
         if order_notes:
@@ -910,7 +952,12 @@ def _add_task(
     if _state["applied"] and isinstance(admit_run_id, str) and admit_run_id:
         _record_admitted_writes(worktree, admit_run_id, task)
 
-    return _ok(_state["applied"], _state["message"], warnings=_state["warnings"])
+    reply = _ok(_state["applied"], _state["message"], warnings=_state["warnings"])
+    if admitted:
+        reply.update(admitted)
+        if admitted["dropped"]["held"]:
+            reply["owners"] = admitted["dropped"]["held"]
+    return reply
 
 
 def _record_admitted_writes(worktree: Path, admit_run_id: str, task: dict) -> None:
@@ -969,8 +1016,7 @@ def _remove_tasks(plan_path: str, ids: list, worktree: Path, repo_root: Path, *,
                     )
         if not survivors:
             raise MutateAbort("remove-tasks: removal would leave a spine with no rows")
-        start, end = result.span
-        return old_text[:start] + _patch_body(result.body, original_rows, survivors) + old_text[end:]
+        return _splice_body(old_text, result.span, _patch_body(result.body, original_rows, survivors))
 
     crlf = _uses_crlf(path)
 
@@ -1124,8 +1170,7 @@ def _stamp(plan_path: str, updates: list, worktree: Path, repo_root: Path) -> di
             raise MutateAbort(f"stamp: {exc.args[0] if exc.args else exc}") from exc
 
         body_yaml = _dump_rows(rows)
-        start, end = result.span
-        new_text = old_text[:start] + body_yaml + old_text[end:]
+        new_text = _splice_body(old_text, result.span, body_yaml)
         _state["applied"] = True
         _state["message"] = f"stamp: updated {len(stamped_ids)} task(s): {stamped_ids}"
         _state["warnings"] = _untouched_invalid_warnings(untouched_invalid)
@@ -1195,11 +1240,10 @@ def _reopen(plan_path: str, task_id: str, detail: str, worktree: Path, repo_root
         except MutateAbort as exc:
             raise MutateAbort(f"reopen: {exc.args[0] if exc.args else exc}") from exc
 
-        start, end = result.span
         _state["applied"] = True
         _state["message"] = f"reopen: {task_id} coded -> open"
         _state["warnings"] = _untouched_invalid_warnings(untouched_invalid)
-        return old_text[:start] + _patch_body(result.body, original_rows, rows) + old_text[end:]
+        return _splice_body(old_text, result.span, _patch_body(result.body, original_rows, rows))
 
     try:
         locked_rmw(path, mutate, repo_root=repo_root)
@@ -1353,11 +1397,10 @@ def _depends_on(
         except MutateAbort as exc:
             raise MutateAbort(f"depends-on: {exc.args[0] if exc.args else exc}") from exc
 
-        start, end = result.span
         _state["applied"] = True
         _state["message"] = f"depends-on: {action} {task_id!r} -> {chunk!r}"
         _state["warnings"] = _untouched_invalid_warnings(untouched_invalid)
-        return old_text[:start] + _patch_body(result.body, original_rows, rows) + old_text[end:]
+        return _splice_body(old_text, result.span, _patch_body(result.body, original_rows, rows))
 
     try:
         locked_rmw(path, mutate, repo_root=repo_root)
@@ -1425,6 +1468,21 @@ def has_recorded_evidence(plan_file: Path) -> bool:
     return bool(read_row_evidence(plan_file)) or bool(read_criterion_evidence(plan_file))
 
 
+def _em_run_sha_stamp(plan_text: str, row_id: str, root: Path) -> dict:
+    """`{head_sha, upstream_sha}` for an EM-run row (null when git cannot say); `{}` for any other row. Never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import sync_anchor
+        from coordinator_core.ops.dispatch_emit.em_leg_met import _is_em_leg
+        from coordinator_core.ops.plan_tasks_render import load_rows
+
+        row = next((r for r in load_rows(plan_text).rows if r.get("id") == row_id), None)
+        if row is None or not _is_em_leg(row):
+            return {}
+        return {"head_sha": sync_anchor.head_sha(root), "upstream_sha": sync_anchor.upstream_sha(root)}
+    except Exception:
+        return {}
+
+
 def _evidence_append(
     plan_path: str, row_id: str, text: str, worktree: Path, repo_root: Path
 ) -> dict:
@@ -1465,6 +1523,7 @@ def _evidence_append(
         "recorded_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "text": text,
     }
+    entry.update(_em_run_sha_stamp(plan_text, row_id, worktree))
 
     def mutate(old_text: str) -> str:
         try:
@@ -2156,8 +2215,7 @@ def _clear_gate(
                 )
             except MutateAbort as exc:
                 raise MutateAbort(f"clear-gate: {exc.args[0] if exc.args else exc}") from exc
-            start, end = result.span
-            new_text = old_text[:start] + _patch_body(result.body, original_rows, rows) + old_text[end:]
+            new_text = _splice_body(old_text, result.span, _patch_body(result.body, original_rows, rows))
             _state["warnings"] = _untouched_invalid_warnings(untouched_invalid)
         else:
             start, end, indent, item = fm_hits[0]
@@ -3212,8 +3270,7 @@ def _resolve(
 
         # spine as ACTUALLY mutated+repositioned above, before any
         # exists to prevent). Retained as a DEFENSIVE invariant assertion,
-        mutated_start, mutated_end = result.span
-        mutated_text = old_text[:mutated_start] + _patch_body(result.body, original_rows, rows) + old_text[mutated_end:]
+        mutated_text = _splice_body(old_text, result.span, _patch_body(result.body, original_rows, rows))
         mutated_ordering_error = check_plan_tasks_ordering(mutated_text)
         if mutated_ordering_error is not None:
             raise MutateAbort(
@@ -3278,8 +3335,7 @@ def _resolve(
         _state["warnings"] = delivered_warnings + _untouched_invalid_warnings(untouched_invalid)
 
         body_yaml = _patch_body(result.body, original_rows, rows)
-        start, end = result.span
-        new_text = _clear_frontmatter_gates(old_text[:start] + body_yaml + old_text[end:], evidence_by_row)
+        new_text = _clear_frontmatter_gates(_splice_body(old_text, result.span, body_yaml), evidence_by_row)
 
         _state["all_resolved"] = all(
             _plan_tasks_row_disposition(row) != "open"

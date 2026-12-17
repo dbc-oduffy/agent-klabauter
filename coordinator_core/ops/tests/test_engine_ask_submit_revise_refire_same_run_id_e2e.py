@@ -60,6 +60,10 @@ def stubs(monkeypatch: pytest.MonkeyPatch):
     envelopes: list = []
 
     def mint(params, root):
+        if str(params.get("launcher_id", "")).startswith("resume-") and not params.get("fresh"):
+            script = Path(root) / "emitted.js"
+            script.write_text("// resumed\n", encoding="utf-8")
+            return {"path": str(script), "run_id": HALTED_ID, "fire_args": {}}
         minted.append(params)
         (Path(root) / RECORD_DIR_ROOT / MINTED_ID).mkdir(parents=True, exist_ok=True)
         script = Path(root) / "emitted.js"
@@ -89,7 +93,7 @@ def root(tmp_path: Path, stubs: tuple) -> Path:
     (repo / PLAN_REL).write_text(_PLAN, encoding="utf-8", newline="\n")
     doc = {
         "schema": "sizing-object", "name": "refire fixture", "intent": "revise then refire", "plan": PLAN_REL,
-        "estimate": {"tshirt": "M", "provisional": True}, "route": "dispatch", "detents": [],
+        "estimate": {"tshirt": "M", "provisional": True}, "route": "plan", "detents": [],
         "fork": None, "xl_exit": None, "status": "sized",
         "premise": {"provenance": "not-applicable", "evidence": "fixture"},
         "deliverable_id": "dlv-order-abc123", "interaction_mode": "pm",

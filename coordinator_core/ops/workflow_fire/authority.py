@@ -324,36 +324,161 @@ def assigned_script_delegation(script_path: str, expected: str | None,
         return False, 'assigned script delegation evidence is unreadable or invalid'
 
 
-def own_run_chain_emit_delegation(run_id: object, repo_root: object, caller_env: dict) -> tuple[bool, str]:
-    """True when a workflow-agent caller holds its own active assigned fire for `run_id` and no child of that run exists.
+def _record_run_id(record: dict) -> str | None:
+    """The run a fire record targets: `run_id`, else `emitted_root.run_id`, else the `<id>.workflow.mjs` basename."""
+    value = record.get('run_id')
+    if isinstance(value, str) and value:
+        return value
+    emitted = record.get('emitted_root')
+    if isinstance(emitted, dict) and isinstance(emitted.get('run_id'), str) and emitted['run_id']:
+        return emitted['run_id']
+    for container in (record, emitted):
+        if isinstance(container, dict) and isinstance(container.get('script_path'), str):
+            name = container['script_path'].replace('\\', '/').rsplit('/', 1)[-1]
+            if name.endswith('.workflow.mjs') and len(name) > len('.workflow.mjs'):
+                return name[:-len('.workflow.mjs')]
+    return None
 
-    Reuses `assigned_script_delegation` on each fire record naming the run (digest, receipt token, active
-    state, owner equal to the caller's parent session); creates no token, role or record. Fails closed.
+
+def _caller_active_run_ids(root: Path, env: dict) -> set[str]:
+    """Run ids of the caller's own active assigned fires among the registry's newest records.
+
+    Cheap record filters (state, owning session) run before `assigned_script_delegation` reads any file."""
+    import os
+
+    from coordinator_core.ops.dispatch_emit import staged_stall
+
+    owner = env.get('COORDINATOR_PARENT_SESSION_ID')
+    registry = fire._registry_dir(str(root))
+    listed = []
+    with os.scandir(registry) as it:
+        for entry in it:
+            if entry.name.endswith('.json') and entry.is_file():
+                stat = entry.stat()
+                listed.append((stat.st_mtime, entry.path, (stat.st_mtime_ns, stat.st_size)))
+    listed.sort(reverse=True)
+    runs: set[str] = set()
+    for _, rec_path, sig in listed[:staged_stall.MAX_FIRE_RECORDS]:
+        record = staged_stall._fire_record(rec_path, sig)
+        if not isinstance(record, dict) or record.get('state') not in ('pending', 'running'):
+            continue
+        if record.get('caller_session_id') != owner:
+            continue
+        found = _record_run_id(record)
+        script, digest = record.get('script_path'), record.get('sha256')
+        if found and isinstance(script, str) and Path(script).is_absolute() and assigned_script_delegation(
+                script, digest, env, cwd=str(root))[0]:
+            runs.add(found)
+    return runs
+
+
+def resolve_own_run_chain_emit(run_id: object, repo_root: object,
+                               caller_env: dict) -> tuple[bool, str, str | None, Path | None]:
+    """`(admitted, reason, run_id, root)` for a workflow-agent chain emit of the caller's own run.
+
+    A named `run_id` must be one the caller holds an active assigned fire for. An omitted `run_id` is derived
+    from the caller's own active assigned fires: exactly one distinct run is used; none or several refuse.
+    Reuses `assigned_script_delegation`; creates no token, role or record. Fails closed; `run_id` and `root`
+    are None on a refusal that precedes their resolution.
     """
-    if not isinstance(run_id, str) or not run_id or not isinstance(repo_root, (str, Path)):
-        return False, 'chain emit has no run id or repository'
     env = caller_env or {}
     if env.get('COORDINATOR_AGENT_ROLE') != 'workflow-agent' or not env.get('COORDINATOR_PARENT_SESSION_ID'):
-        return False, 'chain emit caller is not a workflow agent with a parent session'
+        return False, 'chain emit caller is not a workflow agent with a parent session', None, None
+    if not isinstance(repo_root, (str, Path)):
+        return False, 'chain emit has no repository', None, None
+    if run_id is not None and run_id != '' and not isinstance(run_id, str):
+        return False, 'chain emit run id is not a string', None, None
     try:
         from coordinator_core.ops.dispatch_emit.minted_run import chained_child
-        from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
+        from coordinator_core.ops.dispatch_emit.staged_stall import MAX_FIRE_RECORDS, fire_records_for_run
 
         from coordinator_core.git.repo_root import git_common_dir
         from coordinator_core.lifecycle import main_worktree_root
 
         common = git_common_dir(str(repo_root))
         root = Path(main_worktree_root(Path(common))) if common else Path(repo_root)
-        if chained_child(root, run_id) is not None:
-            return False, 'run already has a chained child'
-        for _, record in fire_records_for_run(root, run_id):
+        if isinstance(run_id, str) and run_id:
+            target = run_id
+        else:
+            owned = _caller_active_run_ids(root, env)
+            if not owned:
+                return False, ('caller holds no active assigned fire for this run '
+                               f'(newest {MAX_FIRE_RECORDS} fire records checked)'), None, root
+            if len(owned) > 1:
+                return False, 'caller owns several active runs; name run_id', None, root
+            target = next(iter(owned))
+        if chained_child(root, target) is not None:
+            return False, 'run already has a chained child', target, root
+        for _, record in fire_records_for_run(root, target):
             script, digest = record.get('script_path'), record.get('sha256')
             if isinstance(script, str) and Path(script).is_absolute() and assigned_script_delegation(
                     script, digest, env, cwd=str(root))[0]:
-                return True, 'own-run assigned fire verified'
+                return True, 'own-run assigned fire verified', target, root
     except (OSError, ValueError, TypeError, AttributeError, ImportError, KeyError, LookupError):
-        return False, 'own-run chain emit evidence is unreadable or invalid'
-    return False, 'caller holds no active assigned fire for this run'
+        return False, 'own-run chain emit evidence is unreadable or invalid', None, None
+    return False, 'caller holds no active assigned fire for this run', target, root
+
+
+def resolve_own_launcher_child_emit(run_id: object, repo_root: object, caller_env: dict) -> tuple[bool, str]:
+    """`(admitted, reason)` for a workflow-agent launcher-child emit naming `run_id`.
+
+    Admitted only when the caller's parent session holds an active, verified assigned fire of a
+    `scratch/warp/<parent_id>.launcher.workflow.mjs` script whose CHILDREN literal names `run_id`, and
+    `run_id`'s run token is live. Creates no token, role or record; fails closed.
+    """
+    env = caller_env or {}
+    if env.get('COORDINATOR_AGENT_ROLE') != 'workflow-agent' or not env.get('COORDINATOR_PARENT_SESSION_ID'):
+        return False, 'launcher-child emit caller is not a workflow agent with a parent session'
+    if not isinstance(run_id, str) or not run_id or not isinstance(repo_root, (str, Path)):
+        return False, 'launcher-child emit names no run or repository'
+    try:
+        import os
+
+        from coordinator_core.git.repo_root import git_common_dir
+        from coordinator_core.lifecycle import main_worktree_root
+        from coordinator_core.ops.dispatch_emit import run_token, staged_stall
+        from coordinator_core.ops.dispatch_emit.fan_launcher import launcher_rel
+
+        common = git_common_dir(str(repo_root))
+        root = Path(main_worktree_root(Path(common))) if common else Path(repo_root)
+        if not run_token.is_live(root, run_id):
+            return False, 'launcher-child run token is not live'
+        owner = env['COORDINATOR_PARENT_SESSION_ID']
+        listed = []
+        with os.scandir(fire._registry_dir(str(root))) as it:
+            for entry in it:
+                if entry.name.endswith('.json') and entry.is_file():
+                    stat = entry.stat()
+                    listed.append((stat.st_mtime, entry.path, (stat.st_mtime_ns, stat.st_size)))
+        listed.sort(reverse=True)
+        suffix = '.launcher.workflow.mjs'
+        for _, rec_path, sig in listed[:staged_stall.MAX_FIRE_RECORDS]:
+            record = staged_stall._fire_record(rec_path, sig)
+            if not isinstance(record, dict) or record.get('state') not in ('pending', 'running'):
+                continue
+            if record.get('caller_session_id') != owner:
+                continue
+            script, digest = record.get('script_path'), record.get('sha256')
+            if not isinstance(script, str) or not Path(script).is_absolute():
+                continue
+            name = Path(script).name
+            parent_id = name[:-len(suffix)] if name.endswith(suffix) else ''
+            if not parent_id or Path(script).resolve() != (root / launcher_rel(parent_id)).resolve():
+                continue
+            if not assigned_script_delegation(script, digest, env, cwd=str(root))[0]:
+                continue
+            match = re.search(r'^const CHILDREN = (.*);$', Path(script).read_text(encoding='utf-8'), re.M)
+            children = json.loads(match.group(1)) if match else []
+            if any(isinstance(c, dict) and c.get('run_id') == run_id for c in children):
+                return True, 'own-run launcher child verified'
+    except (OSError, ValueError, TypeError, AttributeError, ImportError, KeyError, LookupError):
+        return False, 'launcher-child emit evidence is unreadable or invalid'
+    return False, 'caller holds no active launcher fire naming this run'
+
+
+def own_run_chain_emit_delegation(run_id: object, repo_root: object, caller_env: dict) -> tuple[bool, str]:
+    """True when a workflow-agent caller holds its own active assigned fire for `run_id` (derived when omitted) and no child of that run exists."""
+    return resolve_own_run_chain_emit(run_id, repo_root, caller_env)[:2]
 
 
 if __name__ == '__main__':

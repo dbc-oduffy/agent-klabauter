@@ -46,6 +46,7 @@ EVALUATED_ALLOW_GUARDS = frozenset({"block-noncanonical-branch-creation"})
 DEFAULT_BUDGET_SECS = 0.5
 DEGRADE_LOG_NAME = "host-guard-degrades.jsonl"
 ALLOW_LOG_NAME = "host-guard-allows.jsonl"
+ALLOW_LOG_MAX_BYTES = 1_000_000
 CLASSIFY_WALL_SECS = 0.25
 
 
@@ -226,7 +227,7 @@ def _record_allow(host, evaluation, answer=None) -> None:
     `evaluation` is the shim's take_evaluation() result; absent or malformed (an engine without the accessor) is
     route "unreported" with no guards. `answer` classifies the row: a Codex deny is kind "evaluated-deny", an
     advisory verdict "advisory", else "allow". Read by tests/test_host_guard_cold_process_budget.py. One row per
-    Codex verdict, never rotated: deleting the file resets it."""
+    Codex verdict, with one previous log generation retained."""
     try:
         route, guards, verdicts, chain, backstop_class = "unreported", [], [], None, None
         if (isinstance(evaluation, dict) and evaluation.get("route") in ("warm", "cold")
@@ -245,6 +246,16 @@ def _record_allow(host, evaluation, answer=None) -> None:
                "kind": "evaluated-deny" if verdict == "deny" else "evaluated-allow", "verdict": verdict,
                "route": route, "guards_evaluated": guards, "verdicts": verdicts, "chain": chain,
                "backstop_class": backstop_class}
+        with contextlib.suppress(OSError, TimeoutError, ImportError):
+            if path.stat().st_size >= ALLOW_LOG_MAX_BYTES:
+                from coordinator_core.locked_write import LockTimeout, held_lock
+
+                try:
+                    with held_lock(path, lock_dir=path.parent, timeout=0.05, holder_label="host-guard-allows"):
+                        if path.stat().st_size >= ALLOW_LOG_MAX_BYTES:
+                            path.replace(path.with_suffix(".jsonl.1"))
+                except LockTimeout:
+                    pass
         _append_record(path, rec)
     except Exception:
         pass

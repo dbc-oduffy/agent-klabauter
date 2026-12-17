@@ -131,6 +131,23 @@ def test_a_failing_gate_refuses_and_nothing_lands(tmp_path: Path, monkeypatch, g
     assert _head(repo) == before, "gate refused but the commit landed anyway"
 
 
+def test_a_passing_import_closure_advisory_is_forwarded_and_the_commit_lands(tmp_path: Path, monkeypatch):
+    repo = _init_repo(tmp_path)
+    rel = _edit(repo)
+    note = "import_closure_gate: advisory: HEAD could not be read (synthetic)"
+    monkeypatch.setattr(
+        commit_v2, "import_closure_gate",
+        lambda *a, **k: GateOutcome(passed=True, skipped=False, diagnostics=[note]),
+    )
+    before = _head(repo)
+
+    result = _call(repo, {"paths": [rel], "message": "advisory\n"})
+
+    assert result["committed"] is True, result
+    assert _head(repo) != before
+    assert note in result.get("warnings", []), result
+
+
 def test_empty_gate_scope_skips_the_gates(tmp_path: Path, monkeypatch):
     """No in-scope paths means no gate call at all, not a gate call with an
     empty set -- `commit_paths` owns the empty-pathspec refusal and says so

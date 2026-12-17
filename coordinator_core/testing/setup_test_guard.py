@@ -71,6 +71,8 @@ def isolate_settings_home(request, tmp_path_factory, *, repoint_home: bool = Fal
     if "coordinator_core" in Path(str(request.node.path)).parts:
         mp = pytest.MonkeyPatch()
         mp.delenv("CLAUDE_CONFIG_DIR", raising=False)  # trap: its quarantine repoints HOME but not CLAUDE_CONFIG_DIR, which claude_dir() reads first
+        mp.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
+        mp.delenv("AGY_BRAIN_DIR", raising=False)
         try:
             yield
         finally:

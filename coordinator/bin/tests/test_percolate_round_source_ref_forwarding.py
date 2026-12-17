@@ -89,3 +89,66 @@ def test_a_ref_held_by_the_checkout_is_forwarded_as_the_clone_sha(rnd, tmp_path,
     [(clone, forwarded)] = ran
     assert clone.name == shipped
     assert _forwarded_refs(forwarded)[-1] == shipped
+
+
+def _in_clone_main(rnd, repo: Path, source_dir: Path, monkeypatch, ref: str, publisher: str):
+    import contextlib
+
+    cc = rnd._commit_clone_module()
+    monkeypatch.setattr(rnd, "_REPO_ROOT", repo)
+    monkeypatch.setattr(rnd, "_live_repo_root", lambda: repo)
+    monkeypatch.setattr(rnd, "_bootstrap_engine", lambda: None)
+    monkeypatch.setattr(rnd, "_resolve_percolate_root", lambda override: "root")
+    monkeypatch.setattr(rnd, "_branch0_gate", lambda target, root, *a: str(source_dir))
+    monkeypatch.setattr(rnd, "_publisher_head", lambda: publisher)
+    monkeypatch.setattr(cc, "is_commit_clone", lambda root: True)
+    staged: list[bool] = []
+
+    class _Acct:
+        @staticmethod
+        @contextlib.contextmanager
+        def tee_round_log(root, target):
+            yield
+
+    monkeypatch.setattr(rnd, "_phase_accounting", lambda: _Acct)
+    real_build = rnd._build_parser
+
+    def _build():
+        parser = real_build()
+        real_parse = parser.parse_args
+
+        def _parse(argv=None):
+            ns = real_parse(argv)
+            ns.func = lambda a: staged.append(True) or 0
+            return ns
+
+        parser.parse_args = _parse
+        return parser
+
+    monkeypatch.setattr(rnd, "_build_parser", _build)
+    rc = rnd.main(["agent-coordinator", "--source-ref", ref, "--invocation-authorized"])
+    return rc, staged
+
+
+def test_a_target_repo_ref_reaches_staging_inside_the_clone(rnd, tmp_path, monkeypatch):
+    repo, head = _repo_with_commit(tmp_path / "agent-klabauter", "agent-klabauter")
+    source_dir, target_sha = _repo_with_commit(tmp_path / "target", "target")
+    rc, staged = _in_clone_main(rnd, repo, source_dir, monkeypatch, target_sha, head)
+    assert (rc, staged) == (0, [True])
+
+
+def test_a_agent_klabauter_ref_that_is_not_the_publisher_clone_still_refuses(rnd, tmp_path, monkeypatch):
+    repo, shipped = _repo_with_commit(tmp_path / "agent-klabauter", "agent-klabauter")
+    (repo / "coordinator" / "bin" / "percolate-round.py").write_text("# later\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "later")
+    later = _git(repo, "rev-parse", "HEAD")
+    source_dir, _ = _repo_with_commit(tmp_path / "target", "target")
+    rc, staged = _in_clone_main(rnd, repo, source_dir, monkeypatch, shipped, later)
+    assert (rc, staged) == (1, [])
+
+
+def test_a_ref_held_by_neither_repo_still_refuses(rnd, tmp_path, monkeypatch):
+    repo, head = _repo_with_commit(tmp_path / "agent-klabauter", "agent-klabauter")
+    source_dir, _ = _repo_with_commit(tmp_path / "target", "target")
+    rc, staged = _in_clone_main(rnd, repo, source_dir, monkeypatch, "f" * 40, head)
+    assert (rc, staged) == (1, [])

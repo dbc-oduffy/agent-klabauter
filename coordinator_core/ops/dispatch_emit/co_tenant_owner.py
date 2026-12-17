@@ -14,7 +14,7 @@ import re
 from pathlib import Path, PurePosixPath
 from typing import Callable, Mapping, Optional
 
-from coordinator_core.ops.dispatch_emit import ask_contract, co_tenant_cycle, co_tenant_kept, halted_run, halted_withheld_index, live_run_index, live_run_writes, run_lineage, run_token, stage_wait, staged_stall
+from coordinator_core.ops.dispatch_emit import ask_contract, closure_recovery, co_tenant_cycle, co_tenant_kept, halted_run, halted_withheld_index, live_run_index, live_run_writes, run_lineage, run_token, stage_wait, staged_stall
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
 PARKED = "co-tenant-wait"
@@ -124,6 +124,8 @@ def _recent_heartbeat(root: Path, run_id: str) -> bool:
     stage = ask_contract.read_run_stage(root, run_id) or {}
     if stage.get("stage") in ("staged", "minted"):
         return True
+    if stage.get("last_activity_at") is None and isinstance(stage.get("stage"), str) and stage["stage"] not in ("halted", "landed"):
+        return True
     try:
         last = datetime.fromisoformat(str(stage.get("last_activity_at")).strip().replace("Z", "+00:00"))
     except ValueError:
@@ -142,6 +144,30 @@ def holder_liveness(root: Path, run_id: str, *, fresh: bool = False) -> str:
     from coordinator_core.git import call_io_scope
 
     return call_io_scope.memo("holder-liveness", f"{root}\0{run_id}", lambda: _probe_liveness(root, run_id))
+
+
+def producers_dead(root: Path, run_id: str) -> bool:
+    """True only when every producer evidence of `run_id` is provably dead: no executing workflow or fire, no recent heartbeat, and death positively proven for the token's producer (the record's `launcher_pid` gone, or with no `launcher_pid` the record's `session_id` owner exited). A held token with no halt marker is not evidence of life here, so this reads a TaskStop-killed run as dead where `holder_liveness` reads it `LIVE`. No recorded pid and no session, or any read failure: False (absent proof is never dead)."""
+    try:
+        if _workflow_executing(root, run_id) or _recent_heartbeat(root, run_id):
+            return False
+        record = run_token._read_rec(root, run_id)
+        if not isinstance(record, dict):
+            return False
+        pid = record.get("launcher_pid")
+        if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0:
+            from coordinator_core.session.core import pid_alive
+
+            return not pid_alive(pid)
+        session = record.get("session_id")
+        if isinstance(session, str) and session:
+            from coordinator_core import warp_live
+
+            minted = record.get("minted_at")
+            return bool(warp_live._owner_exited(session, float(minted) if isinstance(minted, (int, float)) else None))
+        return False
+    except Exception:  # noqa: BLE001 -- an unreadable record proves nothing dead
+        return False
 
 
 def _probe_liveness(root: Path, run_id: str) -> str:
@@ -253,7 +279,7 @@ def _later_runs(root: Path, run_id: str, sizing_rel: object) -> list:
     return [name for _stamp, name in sorted(out)]
 
 
-def _landed_successor(root: Path, run_id: str, sizing_rel: object) -> Optional[str]:
+def landed_successor(root: Path, run_id: str, sizing_rel: object) -> Optional[str]:
     """A later run of `run_id`'s sizing whose run-stage reads `landed`, or reads `halted` with its work landed
     at HEAD (`work_landed_at_head`: a hand-landed run), else None. One stage read per later run."""
     for name in _later_runs(root, run_id, sizing_rel):
@@ -290,8 +316,11 @@ class _PathSet:
             self._ancestors = frozenset(a for m in self.members for a in live_run_writes._ancestors_s(m))
         return self._ancestors
 
-    def names(self, path: str) -> bool:
-        return path in self.members or path in self.ancestors or any(a in self.members for a in live_run_writes._ancestors_s(path))
+    def names(self, path: str, parents: Optional[tuple] = None) -> bool:
+        """`parents` is `path`'s `_ancestors_s` tuple when the caller asks many sets about one path."""
+        if path in self.members or path in self.ancestors:
+            return True
+        return any(a in self.members for a in (live_run_writes._ancestors_s(path) if parents is None else parents))
 
 
 class _PeerState:
@@ -300,15 +329,25 @@ class _PeerState:
     def __init__(self, root: Path, exclude_run_id: str) -> None:
         self.root = root
         self.exclude = exclude_run_id
-        self.live = {rid: _PathSet(fp) for rid, fp in _live_footprints(root, exclude_run_id).items() if fp is not None}
+        footprints = _live_footprints(root, exclude_run_id)
+        self.live = {rid: _PathSet(fp) for rid, fp in footprints.items() if fp is not None}
         self.halted = [
             (rid, _PathSet(entry.paths), _PathSet((*entry.paths, *entry.declared)))
             for rid, entry in halted_withheld_index.entries(root).items()
             if rid != exclude_run_id
         ]
+        self.resumed = {
+            rid: _PathSet(fp) for rid, fp in _resumed_footprints(root, exclude_run_id, footprints).items() if fp is not None
+        }
         self._kept: dict = {}
         self._alive: dict = {}
         self._kin: dict = {}
+        self._landed: dict = {}
+
+    def landed(self, rid: str) -> bool:
+        if rid not in self._landed:
+            self._landed[rid] = closure_recovery.run_landed_sha(self.root, rid) is not None
+        return self._landed[rid]
 
     def kept(self, rid: str) -> _PathSet:
         if rid not in self._kept:
@@ -329,16 +368,18 @@ class _PeerState:
 
 
 def peer_hunk_runs(root: Path, path: str, *, exclude_run_id: str) -> tuple:
-    """Other runs (live footprint, halted withheld or kept paths) whose records name `path`, chain kin dropped; attribution only, never a hold. Inside an open `call_io_scope` the live footprints, halted index, kept sets and kin are read once per landing, not per path."""
+    """Other runs (live footprint, resumed and unlanded footprint, halted withheld or kept paths) whose records name `path`, chain kin dropped; attribution only, never a hold. Inside an open `call_io_scope` the live footprints, halted index, kept sets and kin are read once per landing, not per path."""
     from coordinator_core.git import call_io_scope
 
     root = Path(root)
     path = _norm(path)
     state = call_io_scope.memo("peer-hunk-state", f"{root}\0{exclude_run_id}", lambda: _snapshotted(root, lambda: _PeerState(root, exclude_run_id)))
-    named = {rid for rid, held in state.live.items() if rid != exclude_run_id and held.names(path) and state.alive(rid)}
+    up = tuple(live_run_writes._ancestors_s(path))
+    named = {rid for rid, held in state.live.items() if rid != exclude_run_id and held.names(path, up) and state.alive(rid)}
     for rid, withheld, declared in state.halted:
-        if declared.names(path) and (withheld.names(path) or state.kept(rid).names(path)):
+        if declared.names(path, up) and (withheld.names(path, up) or state.kept(rid).names(path, up)):
             named.add(rid)
+    named |= {rid for rid, held in state.resumed.items() if held.names(path) and state.alive(rid) and not state.landed(rid)}
     kin = state.kin_of(named)
     return tuple(sorted(rid for rid in named if rid not in kin))
 
@@ -368,7 +409,7 @@ def _owner_of(root: Path, path: str, exclude_run_id: str, include_waiting: bool)
     candidates = [rid for rid in candidates if not _run_withholds_path(root, rid, path)]
     kin = run_lineage.chain_kin(root, exclude_run_id, candidates)
     for rid in candidates:
-        if rid not in kin:
+        if rid not in kin and not _unfired_orphan(root, rid):
             if _halted_marker(root, rid) is not None and holder_liveness(root, rid) == INDETERMINATE:
                 return {"run_id": rid, "state": INDETERMINATE}
             return {"run_id": rid, "state": "live"}
@@ -385,6 +426,15 @@ def _run_withholds_path(root: Path, run_id: str, path: str) -> bool:
     except Exception:  # noqa: BLE001 -- an unreadable withhold list keeps the hold
         return False
     return not live_run_writes.without_withheld([path], withheld)
+
+
+def _unfired_orphan(root: Path, run_id: str) -> bool:
+    """True for a live token that never fired past `blocker_check.UNFIRED_ORPHAN_BOUND_S`: it holds no path."""
+    import time
+
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    return blocker_check.unfired_orphan(root, run_id, time.time())
 
 
 def _park_behind(root: Path, run_id: str, owner: str, exc) -> bool:
@@ -595,7 +645,17 @@ def claimant_states(root: Path, run_ids) -> list:
 
 
 def foreign_untracked(root: Path, run_id: str, paths, *, own=()) -> dict:
-    """`{path: {"owner": run id, "state": "live" | "parked", "cause": CAUSE_FOREIGN_UNTRACKED | CAUSE_FOREIGN_UNTRACKED_PARKED}}` for each of `paths` (node ids cut at `::`) that no git index tracks, that another run claims (own-edits journal, write prints or live/resumed manifest footprint) and that `run_id` never touched (its own journal, write prints and `own`). A claimant is `parked` when `holder_liveness` reads it `NOT_LIVE` (parked, halted or abandoned), else `live`; one live claimant makes the path `live`. {} when HEAD's index or the run records cannot be read: nothing is then excluded. In-process reads only."""
+    """`{path: {"owner": run id, "state": "live" | "parked", "cause": CAUSE_FOREIGN_UNTRACKED | CAUSE_FOREIGN_UNTRACKED_PARKED}}` for each of `paths` (node ids cut at `::`) that no git index tracks, that another run claims (own-edits journal, write prints or live/resumed manifest footprint) and that `run_id` never touched (its own journal, write prints and `own`). A claimant is `parked` when `holder_liveness` reads it `NOT_LIVE` (parked, halted or abandoned), else `live`; one live claimant makes the path `live`. {} when HEAD's index or the run records cannot be read: nothing is then excluded. In-process reads only. Opens a `call_io_scope` of its own when the caller has none, so the claim index and each holder's liveness are read once per scan, not once per path."""
+    from coordinator_core.git import call_io_scope
+
+    if call_io_scope.scope_open():
+        return _foreign_untracked(root, run_id, paths, own=own)
+    with call_io_scope.call_io_scope():
+        return _foreign_untracked(root, run_id, paths, own=own)
+
+
+def _foreign_untracked(root: Path, run_id: str, paths, *, own=()) -> dict:
+    """The scan itself; `foreign_untracked` calls it inside a `call_io_scope`."""
     from coordinator_core.git import call_io_scope
     from coordinator_core.ops.dispatch_emit import test_reach
 

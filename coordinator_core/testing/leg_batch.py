@@ -11,12 +11,14 @@ none recorded, legs split by file count.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
 import os
 import re
 import shutil
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -146,53 +148,106 @@ def _record(cwd: str, durations: dict[str, float], spent: dict[str, float], in_f
     _save_durations(cwd, merged)
 
 
+def _accepts_env(fn: Callable) -> bool:
+    """True when `fn` takes a per-child `env` keyword (or `**kwargs`): only such a leg function can run
+    concurrently, because its results path then travels per child rather than through `os.environ`."""
+    try:
+        params = inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
+    return "env" in params or any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params.values())
+
+
+def worker_cap(n_legs: int) -> int:
+    """Concurrent legs: at most the leg count and the box's test-worker cap (`derive_worker_cap`, else half the
+    cores); never unbounded, never below 1."""
+    try:
+        from coordinator_core.install import derive_worker_cap
+
+        box = int(derive_worker_cap.derive_cap())
+    except Exception:  # noqa: BLE001
+        box = (os.cpu_count() or 2) // 2
+    return max(1, min(n_legs, box))
+
+
 def run_legs(targets: Sequence[str], cwd: str, pytest_fn: Callable, remaining: Callable[[], float],
              cap_s: float, scratch: Path) -> tuple[int, list[str], dict]:
-    """Run `targets` as sequential legs through `pytest_fn(leg_targets, cwd, seconds_left)`; (rc, lines, info).
+    """Run `targets` as legs through `pytest_fn(leg_targets, cwd, seconds_left[, env=])`; (rc, lines, info).
 
-    `info`: `slow` (over-cap files the plan excluded) and `legs` (count run). One leg returns pytest's own
-    output untouched. A deadline expiry raises `LegTimeout` with `credit` for everything that finished."""
+    A `pytest_fn` taking `env` runs the legs concurrently (`worker_cap` workers), each with its own results
+    file passed in that `env`, never through `os.environ`. One without it runs them one after another, each
+    held to `cap_s / len(legs)`, so an over-long leg cannot starve the rest. Either way a leg that hits its
+    deadline is recorded `timed_out` and the others still run.
+
+    `info`: `slow` (over-cap files the plan excluded), `legs` (count run) and `batches` (per leg: index,
+    targets, rc, passed, failed, timed_out). One leg returns pytest's own output untouched. When any leg
+    timed out, `LegTimeout` is raised with `credit` for everything that finished, `batches` included."""
     durations = load_durations(cwd)
     legs, slow = plan_legs(targets, durations, cap_s)
     scratch.mkdir(parents=True, exist_ok=True)
-    outs: list[tuple[int, list[str]]] = []
-    all_done: list[dict] = []
-    spent: dict[str, float] = {}
-    any_collected = False
+    concurrent = len(legs) > 1 and _accepts_env(pytest_fn)
+    share = cap_s / len(legs) if legs else cap_s
     prior = os.environ.get(RESULTS_ENV)
+    paths = [scratch / f"leg-{n}.jsonl" for n in range(len(legs))]
+
+    def one(n: int) -> tuple[int, list[str], subprocess.TimeoutExpired | None]:
+        paths[n].unlink(missing_ok=True)
+        seconds = remaining() if concurrent or len(legs) == 1 else min(remaining(), share)
+        try:
+            if _accepts_env(pytest_fn):
+                rc, lines = pytest_fn(legs[n], cwd, seconds, env={**os.environ, RESULTS_ENV: str(paths[n])})
+            else:
+                os.environ[RESULTS_ENV] = str(paths[n])
+                rc, lines = pytest_fn(legs[n], cwd, seconds)
+        except subprocess.TimeoutExpired as exc:
+            return 124, [], exc
+        return rc, lines, None
+
     try:
-        for n, leg in enumerate(legs):
-            path = scratch / f"leg-{n}.jsonl"
-            path.unlink(missing_ok=True)
-            os.environ[RESULTS_ENV] = str(path)
-            try:
-                rc, lines = pytest_fn(leg, cwd, remaining())
-            except subprocess.TimeoutExpired as exc:
-                t = _tally_events(read_events(path), time.time())
-                all_done.extend(t["done"])
-                spent.update(t["spent"])
-                _record(cwd, durations, spent, t["in_flight"])
-                unfinished_files = {file_of(i) for i in t["unfinished"]}
-                unrun = [x for x in leg if not t["collected"] or file_of(x) in unfinished_files]
-                unrun += [x for later in legs[n + 1:] for x in later]
-                flying = [{"file": t["in_flight"], "seconds": round(spent[t["in_flight"]], 1)}] if t["in_flight"] else []
-                err = LegTimeout(exc.cmd, exc.timeout)
-                err.credit = {"done": all_done, "unrun": unrun, "slow": [*slow, *flying],
-                              "collected": any_collected or t["collected"]}
-                raise err from exc
-            t = _tally_events(read_events(path), time.time())
-            any_collected = any_collected or t["collected"]
-            all_done.extend(t["done"])
-            spent.update(t["spent"])
-            outs.append((rc, lines))
+        if concurrent:
+            with ThreadPoolExecutor(max_workers=worker_cap(len(legs))) as pool:
+                results = list(pool.map(one, range(len(legs))))
+        else:
+            results = [one(n) for n in range(len(legs))]
     finally:
         if prior is None:
             os.environ.pop(RESULTS_ENV, None)
         else:
             os.environ[RESULTS_ENV] = prior
+    try:
+        all_done: list[dict] = []
+        spent: dict[str, float] = {}
+        any_collected = False
+        batches: list[dict] = []
+        unrun: list[str] = []
+        flying: list[dict] = []
+        first_timeout: subprocess.TimeoutExpired | None = None
+        for n, (rc, _lines, exc) in enumerate(results):
+            t = _tally_events(read_events(paths[n]), time.time())
+            any_collected = any_collected or t["collected"]
+            all_done.extend(t["done"])
+            spent.update(t["spent"])
+            batches.append({"index": n, "targets": list(legs[n]), "rc": rc,
+                            "passed": sum(1 for e in t["done"] if e["outcome"] == "passed"),
+                            "failed": sum(1 for e in t["done"] if e["outcome"] == "failed"),
+                            "timed_out": exc is not None})
+            if exc is not None:
+                first_timeout = first_timeout or exc
+                unfinished_files = {file_of(i) for i in t["unfinished"]}
+                unrun += [x for x in legs[n] if not t["collected"] or file_of(x) in unfinished_files]
+                if t["in_flight"]:
+                    flying.append({"file": t["in_flight"], "seconds": round(spent[t["in_flight"]], 1)})
+    finally:
         shutil.rmtree(scratch, ignore_errors=True)
+    if first_timeout is not None:
+        _record(cwd, durations, spent, flying[0]["file"] if flying else None)
+        err = LegTimeout(first_timeout.cmd, first_timeout.timeout)
+        err.credit = {"done": all_done, "unrun": unrun, "slow": [*slow, *flying], "collected": any_collected,
+                      "batches": batches}
+        raise err from first_timeout
     _record(cwd, durations, spent, None)
-    info = {"slow": slow, "legs": len(legs)}
+    info = {"slow": slow, "legs": len(legs), "batches": batches}
+    outs = [(rc, lines) for rc, lines, _ in results]
     if not outs:
         return 5, [], info
     if len(outs) == 1:
@@ -217,4 +272,5 @@ def credit_fields(credit: dict) -> dict:
                            for e in failed],
         "unrun_targets": list(dict.fromkeys(credit["unrun"])),
         "slow_targets": credit["slow"],
+        "batches": credit.get("batches", []),
     }

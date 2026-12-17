@@ -1008,6 +1008,14 @@ def resume_mint(receipt: Path, expected: str, cwd: Path, *, receipt_sha256: str 
                     if receipt_sha256 is None:
                         raise ValueError("pin the original submit reply with --receipt-sha256 to retain its dispatch settings")
                     params[key] = issued[key]
+        if not args.get("runToken"):
+            from coordinator_core.ops.dispatch_emit import minted_run
+
+            token = minted_run._start_token(repo, run_id, script.relative_to(repo).as_posix())
+            if not token:
+                raise ValueError(f"run {run_id} has no bindable run token (claimed or spent); "
+                                 f"refresh it: dispatch.minted_run {{\"run_id\":\"{run_id}\",\"action\":\"refresh\"}}")
+            params["args"] = {**args, "runToken": token}
         principal = require_fire_authority(str(script), expected, cwd=str(repo), native=True, backend=recorded)
         if principal.role != "em" or not principal.session_id:
             if principal.grant_verified:

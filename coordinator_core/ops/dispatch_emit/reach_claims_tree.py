@@ -43,9 +43,9 @@ GREP_STEP = "reach_claims_tree.judge_reach_claims"
 GREP_STEP_SECS = 5.0
 
 # Wall seconds the whole judge (index read, landing scans, grep, closure walks) may take inside a land
-# scope; the outer `GREP_STEP` step is also cut to the budget left minus `REVERIFY_STEP_SECS`.
-# invariant: JUDGE_SHARE_SECS + REVERIFY_STEP_SECS <= LAND_BUDGET_SECS, so a full share leaves the
-# later reverify step its whole cap.
+# scope; the outer `GREP_STEP` step is also cut to the hard deadline left minus `REVERIFY_RESERVE_SECS`.
+# invariant: JUDGE_SHARE_SECS + REVERIFY_RESERVE_SECS <= LAND_BUDGET_SECS + RESERVE_SECS, so a full
+# share leaves the reverify step its reserve tail; the judge breach is owed, never the halt.
 JUDGE_SHARE_SECS = 2.0
 
 # How many import hops from X's definition files a claim is traced before it is undecidable:
@@ -64,6 +64,9 @@ _PY_MARKERS = (b"getattr(", b"importlib", b"__import__")
 _JS_DYNAMIC = re.compile(rb"(?:\bimport|\brequire)\s*\(\s*[^'\"\s)]")
 _PY_FROM = re.compile(r"^[ \t]*from[ \t]+(\.*)([\w.]*)[ \t]+import[ \t]+(\([^)]*\)|[^\n]*)", re.M)
 _PY_IMPORT = re.compile(r"^[ \t]*import[ \t]+([\w.]+(?:[ \t]+as[ \t]+\w+)?(?:[ \t]*,[ \t]*[\w.]+(?:[ \t]+as[ \t]+\w+)?)*)", re.M)
+_AS_SPLIT = re.compile(r"\s+as\s+")
+_COMMENT = re.compile(r"#[^\n]*")
+_WORD_ONLY = re.compile(r"\w+")
 _JS_SPEC = re.compile(rb"""(?:\bfrom|\bimport|\brequire\s*\(|\bimport\s*\()\s*['"]([^'"]+)['"]""")
 _RS_MOD = re.compile(rb"^\s*(?:pub\s+)?(?:mod\s+\w+\s*;|use\s+(?:crate|super|self)::)", re.M)
 _DEF_PREFIX = r"(?:def|class|function\*?|const|let|var|interface|type|enum|fn|struct|trait)"
@@ -86,8 +89,18 @@ def _norm(p: str) -> str:
     return p
 
 
+#: Substrings every `_TEST_RE` match contains: a path with none of them is production without running
+#: the regex, which dominates a whole-index filter.
+_TEST_HINTS = ("test", "spec", "fixture", "node_modules")
+
+
 def _prod(p: str) -> bool:
-    return p.endswith(_CODE_EXT) and not _TEST_RE.search(p)
+    if not p.endswith(_CODE_EXT):
+        return False
+    for h in _TEST_HINTS:
+        if h in p:
+            return not _TEST_RE.search(p)
+    return True
 
 
 def _has_word(b: bytes, word: bytes) -> bool:
@@ -245,8 +258,8 @@ class _Tree:
 
         for m in _PY_FROM.finditer(text):
             dots, mod, rest = m.group(1), m.group(2), m.group(3)
-            names = [re.split(r"\s+as\s+", n.strip())[0] for n in re.sub(r"#[^\n]*", "", rest.strip("() \t\n")).replace("\n", " ").split(",")]
-            names = [n for n in names if re.fullmatch(r"\w+", n)]
+            names = [_AS_SPLIT.split(n.strip())[0] for n in _COMMENT.sub("", rest.strip("() \t\n")).replace("\n", " ").split(",")]
+            names = [n for n in names if _WORD_ONLY.fullmatch(n)]
             parts = [p for p in mod.split(".") if p]
             if dots:
                 up = os.path.dirname(rel)
@@ -271,7 +284,7 @@ class _Tree:
                 absolute(parts, names)
         for m in _PY_IMPORT.finditer(text):
             for item in m.group(1).split(","):
-                parts = [p for p in re.split(r"\s+as\s+", item.strip())[0].split(".") if p]
+                parts = [p for p in _AS_SPLIT.split(item.strip())[0].split(".") if p]
                 if parts:
                     absolute(parts, [])
         return targets, unresolved
@@ -434,18 +447,20 @@ def judge_reach_claims(
     if not land_deadline.leg_costs():
         return _judge_tree(root, claims, **kw)
     with land_deadline.step(GREP_STEP, _judge_share_secs()):
-        return _judge_tree(root, claims, **kw)
+        verdicts = _judge_tree(root, claims, **kw)
+        land_deadline.step_check()
+        return verdicts
 
 
 def _judge_share_secs() -> float:
-    """Seconds the whole judge may take: `JUDGE_SHARE_SECS`, less when the land budget left minus
-    the reverify step's cap is smaller (never negative)."""
-    from coordinator_core.ops.dispatch_emit.clean_overlay_verify import REVERIFY_STEP_SECS
-
-    deadline = land_deadline._DEADLINE.get()
-    if deadline is None or deadline == float("inf"):
+    """Seconds the whole judge may take: `JUDGE_SHARE_SECS`, less when the hard deadline left minus
+    `REVERIFY_RESERVE_SECS` is smaller (never negative), so legs spent before the judge leave it
+    1.0s or more whenever that room is at least 1.0s."""
+    hard = land_deadline._HARD.get()
+    if hard is None or hard == float("inf"):
         return JUDGE_SHARE_SECS
-    return max(0.0, min(JUDGE_SHARE_SECS, deadline - land_deadline._now() - REVERIFY_STEP_SECS))
+    room = hard - land_deadline._now() - land_deadline.REVERIFY_RESERVE_SECS
+    return max(0.0, min(JUDGE_SHARE_SECS, room))
 
 
 def _judge_tree(
@@ -474,7 +489,8 @@ class _TreeFiles:
     """The production files of the landed tree: (index | landing) - deleted, withheld paths at HEAD.
 
     Membership of a landing, deleted or withheld path is answered without the index; any other path
-    reads the index paths once (`read_index_paths`, no per-entry objects) on first need. The full
+    reads the index paths once (`read_index_paths`, no per-entry objects, kept to code extensions so
+    the test-file filter never runs over the whole index) on first need. The full
     set (`all`) is built only for the directory set and the file count, so a landing whose claims
     resolve from the landing/withheld definers alone never touches the index.
     """
@@ -493,7 +509,7 @@ class _TreeFiles:
             try:
                 from coordinator_core.git.git_state import read_index_paths
 
-                self._indexed = read_index_paths(self.root)
+                self._indexed = frozenset(p for p in read_index_paths(self.root) if p.endswith(_CODE_EXT))
             except Exception as exc:
                 raise _IndexUnreadable(type(exc).__name__) from exc
         return self._indexed
@@ -560,6 +576,7 @@ def _judge_tree_files(
             head = None
     files = _TreeFiles(root, landing, deleted, withheld_only, head)
     tree = _Tree(root, files, withheld_only, head)
+    land_deadline.step_check()
 
     # A claim whose target is a scratch/sidecar write target the landed tree does not track is not
     # a tree-reach claim; judging it would only false-refuse, so it gets an `advisory` verdict.

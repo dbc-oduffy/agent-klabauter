@@ -166,6 +166,17 @@ def test_halted_run_is_terminal_and_not_resumable(tmp_path: Path, record) -> Non
     _expect_unknown_liveness(_call(tmp_path))
 
 
+def test_literal_abandoned_halt_is_terminal_and_the_read_only_classifier_skips_the_stage_stamp(
+    tmp_path: Path, record, monkeypatch
+) -> None:
+    _halt(record, halted="abandoned")
+    _expect_unknown_liveness(_call(tmp_path))
+    monkeypatch.setattr(halted_run, "reconcile_terminal_fire_stage", lambda *a, **k: pytest.fail("wrote"))
+    marker = {"status": "halted", "halted": "abandoned"}
+    reply = op.classify_marker(tmp_path, "r1", marker, reconcile=False)
+    assert reply["terminal"] is True and reply["resumable"] is False
+
+
 def test_usage_limit_halt_is_terminal_and_resumable(tmp_path: Path, record) -> None:
     _halt(record, halted="usage_limit")
     _expect_unknown_liveness(_call(tmp_path), resumable=True)

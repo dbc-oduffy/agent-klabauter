@@ -12,6 +12,7 @@ from coordinator_core.session_hub_path import hub_for_common
 import pytest
 
 from coordinator_core.claim_state import ClaimState
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
 
 # Declared, not excused: this file spawns a real git process because the properties
 # under test are real merge-base/log/commit-trailer plumbing (session-id resolution
@@ -51,14 +52,10 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess:
 
 def _init_repo_with_history(tmp_path: Path) -> Path:
     origin = tmp_path / "origin.git"
-    origin.mkdir()
-    _git(origin, "init", "--bare", "-q")
+    init_repo_from_template(origin, bare=True)
 
     work = tmp_path / "work"
-    work.mkdir()
-    _git(work, "init", "-q")
-    _git(work, "config", "user.email", "test@example.com")
-    _git(work, "config", "user.name", "Test")
+    init_repo_from_template(work, config={"user.email": "test@example.com", "user.name": "Test"})
     (work / "README.md").write_text("hello\n")
     _git(work, "add", "README.md")
     _git(work, "commit", "-q", "-m", "initial")
@@ -745,7 +742,7 @@ class TestLedgerFirstClaimStateMigration(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            _git(repo, "init", "-q")
+            init_repo_from_template(repo)
             archive_dir = repo / "archive" / "handoffs"
             archive_dir.mkdir(parents=True)
             handoff = archive_dir / "2026-08-07_desynced.md"
@@ -769,7 +766,7 @@ class TestLedgerFirstClaimStateMigration(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            _git(repo, "init", "-q")
+            init_repo_from_template(repo)
             archive_dir = repo / "archive" / "handoffs"
             archive_dir.mkdir(parents=True)
             handoff = archive_dir / "2026-08-07_foreign.md"
@@ -793,7 +790,7 @@ class TestLedgerFirstClaimStateMigration(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             repo = Path(tmp)
-            _git(repo, "init", "-q")
+            init_repo_from_template(repo)
             archive_dir = repo / "archive" / "handoffs"
             archive_dir.mkdir(parents=True)
             handoff = archive_dir / "2026-08-07_own.md"

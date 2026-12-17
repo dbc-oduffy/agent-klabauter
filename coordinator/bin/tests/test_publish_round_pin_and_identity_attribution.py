@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from coordinator_core.testing.git_template import git_template_session, init_repo_from_template  # noqa: F401
+
 pytestmark = [
     pytest.mark.spawns_process,
     pytest.mark.cadence,
@@ -39,10 +41,7 @@ def _git(*args, cwd):
 
 
 def _init_repo(path: Path) -> None:
-    path.mkdir(parents=True, exist_ok=True)
-    _git("init", "-q", cwd=path)
-    _git("config", "user.email", "test@example.com", cwd=path)
-    _git("config", "user.name", "Test", cwd=path)
+    init_repo_from_template(path, config={"user.email": "test@example.com", "user.name": "Test"})
 
 
 def _commit_all(path: Path, message: str) -> str:

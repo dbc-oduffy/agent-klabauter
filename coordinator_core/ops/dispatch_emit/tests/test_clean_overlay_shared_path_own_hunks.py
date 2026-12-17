@@ -9,6 +9,7 @@ import pytest
 
 from coordinator_core.git import checkpoint_hunks
 from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
+from coordinator_core.ops.dispatch_emit import own_delta_index as odi
 from coordinator_core.ops.dispatch_emit import peer_hunk_gate, review_edits, run_write_prints
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.win_portability import no_console_creationflags
@@ -68,6 +69,8 @@ def mm_repo(tmp_path, monkeypatch):
     assert _git(root, "status", "--porcelain", "--", SHARED).startswith("MM"), "the path must carry staged and unstaged hunks"
     monkeypatch.setattr(peer_hunk_gate, "co_declared_peer_holds", lambda *a, **k: [])
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {SHARED: "peer-run"})
+    monkeypatch.setattr(odi, "live_named", lambda _r, _id, paths: {p: ["peer-run"] for p in paths if p == SHARED})
+    monkeypatch.setattr(odi, "live_holders", lambda *_a, **_k: {})
     monkeypatch.setattr(cov, "_own_written", lambda *_a, **_k: [])
     return root
 
@@ -146,7 +149,9 @@ def test_a_live_sibling_s_hunk_stays_out_of_the_verdict_tree_and_the_exclusion_n
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
     monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: ("peer-run",))
+    monkeypatch.setattr(odi, "peers", lambda _r, _id, paths: {p: ["peer-run"] for p in paths if p == SHARED})
     monkeypatch.setattr(co_tenant_owner, "owner_of", lambda *_a, **_k: {"run_id": "peer-run", "state": "live"})
+    monkeypatch.setattr(odi, "live_holders", lambda _r, _id, paths: {p: "peer-run" for p in paths if p == SHARED})
 
     paths, overrides, excluded = cov.own_delta_detail(mm_repo, RUN, [SHARED])
 
@@ -159,6 +164,7 @@ def test_a_halted_peer_s_hunk_is_cut_and_the_exclusion_names_its_holder(mm_repo,
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
     monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: ("peer-run",))
+    monkeypatch.setattr(odi, "peers", lambda _r, _id, paths: {p: ["peer-run"] for p in paths if p == SHARED})
     monkeypatch.setattr(co_tenant_owner, "owner_of", lambda *_a, **_k: {"run_id": None, "state": None})
 
     _paths, overrides, excluded = cov.own_delta_detail(mm_repo, RUN, [SHARED])

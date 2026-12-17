@@ -337,7 +337,8 @@ _NON_JUDGMENT: dict[tuple[str, str], tuple[Disposition, str]] = {
     ("ask", "verify"): (
         Disposition.FOLD,
         "fold condition: the engine pre-rule decides the ledger fields and --select-tests picks the tests; "
-        "when nothing is owed the whole leg is skipped; otherwise the agent stays",
+        "when nothing is owed the whole leg is skipped; an XS zero-doc run takes its verdict from dispatch.xs_verify_verdict "
+        "over the haiku verify-tests leg's evidence and never spawns the agent; otherwise the agent stays",
     ),
     ("ask", "blitz-stage-read"): (Disposition.FLOOR, "stage op relay: plan-blitz readyOp-miss, stage-recover re-ask and roadmap staged-from-disk, none with a judgment agent to carry it"),
     ("ask", "commit"): (Disposition.FLOOR, _COMMIT_FLOOR),

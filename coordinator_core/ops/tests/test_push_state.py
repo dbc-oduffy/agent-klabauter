@@ -113,6 +113,46 @@ def test_retrying_reads_loaded_cadence_state(repo: Path, monkeypatch: pytest.Mon
     assert out["line"] == "pending: 1 commit, retrying"
 
 
+def test_queued_job_reads_as_retrying_with_its_last_stderr(repo: Path) -> None:
+    from coordinator_core.warm import push_background as pb
+
+    head = _commit(repo, "b.txt")
+    pb._write_job(repo, {"state": "queued", "sha": head, "last_stderr": "git push: timed out"})
+    out = ps.push_state(repo)
+    assert out["retrying"] is True
+    assert out["last_error"] == "git push: timed out"
+    assert out["line"] == "pending: 1 commit, retrying, last error git push: timed out"
+
+
+def test_running_job_reads_as_retrying(repo: Path) -> None:
+    """A running push job bound to HEAD reads as retrying."""
+    from coordinator_core.warm import push_background as pb
+
+    head = _commit(repo, "b.txt")
+    pb._write_job(repo, {"state": "running", "sha": head})
+    assert ps.push_state(repo)["retrying"] is True
+
+
+@pytest.mark.parametrize("state", ["pushed", "failed", "launching"])
+def test_finished_or_unstarted_job_is_not_retrying(repo: Path, state: str) -> None:
+    from coordinator_core.warm import push_background as pb
+
+    head = _commit(repo, "b.txt")
+    pb._write_job(repo, {"state": state, "sha": head})
+    assert ps.push_state(repo)["retrying"] is False
+
+
+def test_job_bound_to_an_older_sha_is_not_retrying(repo: Path) -> None:
+    from coordinator_core.warm import push_background as pb
+
+    old = _git(repo, "rev-parse", "HEAD")
+    _commit(repo, "b.txt")
+    pb._write_job(repo, {"state": "queued", "sha": old, "last_stderr": "stale"})
+    out = ps.push_state(repo)
+    assert out["retrying"] is False
+    assert out["last_error"] is None
+
+
 @pytest.mark.parametrize("branch", ["main", "feature/x"])
 def test_main_and_non_work_branch_are_not_auto_pushed(repo: Path, spawns: list, branch: str) -> None:
     _git(repo, "checkout", "-q", "-b", branch)

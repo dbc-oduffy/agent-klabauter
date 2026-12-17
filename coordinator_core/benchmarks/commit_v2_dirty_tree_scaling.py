@@ -38,10 +38,11 @@ import sys
 import threading
 import time
 import traceback
+import types
 import uuid
 from collections import Counter
 from pathlib import Path
-from typing import Generator, Optional
+from typing import Callable, Generator, Optional
 from unittest.mock import patch
 
 from coordinator_core.benchmarks import declare_benchmark_origin, fixture_settings_home
@@ -351,6 +352,50 @@ class Profiler:
         }
 
 
+def parsed_path(frame: types.FrameType) -> str:
+    """The repo path the gate is parsing at `frame`: its `importer` local (HEAD importer scan), else `rel`."""
+    for name in ("importer", "rel"):
+        value = frame.f_locals.get(name)
+        if isinstance(value, str):
+            return value
+    return "<unknown>"
+
+
+class GateProbe:
+    """Process ms, spawns and the parsed path set of `import_closure_gate`, measured inside the gate call only."""
+
+    def __init__(self) -> None:
+        self.active = False
+        self.calls = 0
+        self.process_ms = 0.0
+        self.spawns = 0
+        self.parsed: list[str] = []
+
+    def wrap(self, gate: Callable[..., object], profiler: "Profiler") -> Callable[..., object]:
+        def probed(*args, **kwargs) -> object:
+            before = profiler._now()
+            self.active = True
+            try:
+                return gate(*args, **kwargs)
+            finally:
+                self.active = False
+                after = profiler._now()
+                self.calls += 1
+                self.process_ms += after[1] - before[1]
+                self.spawns += after[2] - before[2]
+
+        return probed
+
+    def report(self) -> dict:
+        return {
+            "calls": self.calls,
+            "process_ms": round(self.process_ms, 2),
+            "spawns": self.spawns,
+            "parsed_paths": sorted(set(self.parsed)),
+            "parse_calls": len(self.parsed),
+        }
+
+
 def measure(
     parent: Path, label: str, untracked: int, modified: int, packed_py: int, v7_shape: bool,
     sample: bool, **fixture_options,
@@ -385,15 +430,22 @@ def measure(
     from coordinator_core.ops.ceremony import commit_gates
 
     candidates = []
-    for_read = []
     parser_calls = 0
     parse = commit_gates.ast.parse
     removed_name_scan = commit_gates._removed_names_dangling.__code__
+    parse_cached = commit_gates._parse_cached.__code__
+
+    gate_probe = GateProbe()
 
     def count_parse(*args, **kwargs) -> ast.AST:
         nonlocal parser_calls
-        if sys._getframe(1).f_code is removed_name_scan:
+        caller = sys._getframe(1)
+        if caller.f_code is parse_cached and caller.f_back is not None:
+            caller = caller.f_back
+        if caller.f_code is removed_name_scan:
             parser_calls += 1
+        if gate_probe.active:
+            gate_probe.parsed.append(parsed_path(caller))
         return parse(*args, **kwargs)
 
     def trace_call(owner, name, phase, counts=None) -> contextlib.AbstractContextManager:
@@ -416,12 +468,13 @@ def measure(
         try:
             with contextlib.ExitStack() as instrumentation:
                 instrumentation.enter_context(patch.object(commit_gates.ast, "parse", count_parse))
+                instrumentation.enter_context(patch.object(
+                    commit_v2, "import_closure_gate", gate_probe.wrap(commit_v2.import_closure_gate, profiler)))
                 for owner, name, phase, counts in (
                     (commit_v2.session_claim_index, "lookup", "peer_claim_lookup", None),
                     (commit_v2, "_ignored_untracked", "ignored_untracked", None),
                     (commit_v2, "_expand_untracked_dirs", "expand_untracked_dirs", None),
                     (commit_gates, "_head_py_matching", "grep_importer_candidates", candidates),
-                    (commit_gates, "_read_head_blobs", "batch_head_blobs", for_read),
                 ):
                     if hasattr(owner, name):
                         instrumentation.enter_context(trace_call(owner, name, phase, counts))
@@ -445,8 +498,9 @@ def measure(
         "tree": {"untracked": untracked, "modified": modified, "status_lines": dirty, "packed_py_blobs": packed_py, "v7_shape": v7_shape,
                  "head_tree": _git(repo, "rev-parse", f"{head_before}^{{tree}}").strip(), "delta_blobs": fx["delta_blobs"]},
         "pathspec": params["paths"],
-        "importer_work": {"grep_candidates": candidates, "batch_blob_counts": for_read,
+        "importer_work": {"grep_candidates": candidates,
                           "removed_name_parser_calls": parser_calls},
+        "gates": {"import_closure_gate": gate_probe.report()},
         "fixture_build_secs": build_secs,
         "committed": committed,
         "sha": head_after if head_after != head_before else None,
@@ -548,7 +602,7 @@ def run(args: argparse.Namespace) -> dict:
     finally:
         if not args.keep:
             shutil.rmtree(base, ignore_errors=True)
-    return {"control": control, "example-game-repo": big, "scaling": scaling(big, control),
+    return {"control": control, "example-game-repo": big, "gates": big["gates"], "scaling": scaling(big, control),
             "comparisons": comparisons, "scratch": str(base) if args.keep else None}
 
 
@@ -569,6 +623,8 @@ def format_table(result: dict) -> str:
             lines.append(f"  dominant: {dom['phase']} process_ms={dom['process_ms']} wall_ms={dom['wall_ms']} spawns={dom['spawns']}")
             for s in dom["top_stacks"]:
                 lines.append(f"    {s['samples']:5d}x {s['stack']}")
+    g = result["gates"]["import_closure_gate"]
+    lines.append(f"import_closure_gate: process_ms={g['process_ms']} spawns={g['spawns']} parsed={len(g['parsed_paths'])} {g['parsed_paths']}")
     s = result["scaling"]
     lines.append(f"scaling: d_process_ms={s['d_process_ms']} d_spawns={s['d_spawns']} ratio={s['process_ratio']} most_tree_scaled={s['most_tree_scaled_phase']}")
     return "\n".join(lines)

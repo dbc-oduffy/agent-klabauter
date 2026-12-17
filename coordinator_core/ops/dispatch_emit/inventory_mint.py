@@ -143,6 +143,7 @@ import yaml
 
 from coordinator_core.frontmatter.body_blocks import LocateStatus
 from coordinator_core.ops.plan_tasks_render import load_rows
+from coordinator_core.ops.spine_dump import assert_spine_parses, dump_spine_rows
 from coordinator_core.ops.read_frontmatter_field import read_frontmatter_field
 from coordinator_core.ops.dispatch_emit.done_unlanded import DONE_LAND as _DONE_LAND
 from coordinator_core.ops.dispatch_emit.done_unlanded import DONE_NOOP as _DONE_NOOP
@@ -1902,31 +1903,9 @@ def mint_rows(
     return minted
 
 
-class _LiteralBlockDumper(yaml.SafeDumper):
-    """`yaml.SafeDumper` that renders any multi-line string in literal
-    block style (`|`) -- matches the hand-authored `body:` fields in prior
-    art (`state/mise-inventory/*.spine.md`), and is what
-    `body_blocks.locate_fenced_block` / `yaml.safe_load` round-trip
-    identically to a single-line-style string, so this is presentation
-    only, never a semantic choice."""
-
-
-def _represent_str(dumper: yaml.Dumper, data: str):
-    style = "|" if "\n" in data else None
-    return dumper.represent_scalar("tag:yaml.org,2002:str", data, style=style)
-
-
-_LiteralBlockDumper.add_representer(str, _represent_str)
-
-
 def _dump_rows(rows: List[dict]) -> str:
-    return yaml.dump(
-        rows,
-        Dumper=_LiteralBlockDumper,
-        sort_keys=False,
-        default_flow_style=False,
-        allow_unicode=True,
-    )
+    """Delegate to the one spine dumper (`spine_dump.dump_spine_rows`)."""
+    return dump_spine_rows(rows)
 
 
 def _inherited_deliverable_id(inventory_path: Path, record_text: str) -> Optional[str]:
@@ -2859,6 +2838,9 @@ def mint_spine(
     if part is not None:
         frontmatter_lines += [f"part_index: {part[0]}", f"part_count: {part[1]}"]
 
+    spine_body = _dump_rows(rows)
+    assert_spine_parses(spine_body)
+
     spine_text = (
         "---\n"
         + "\n".join(frontmatter_lines)
@@ -2869,7 +2851,7 @@ def mint_spine(
         + "Coordination facts belong in the inventory record.\n\n"
         + "## Tasks\n\n"
         + "```yaml plan-tasks\n"
-        + _dump_rows(rows)
+        + spine_body
         + "```\n"
     )
 

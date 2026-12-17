@@ -454,6 +454,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     "hooks.guard_family_stage_prompt_preamble": OpClass.MUTATING,
     "hooks.example_retrieval_repo_detect": OpClass.MUTATING,
     "hooks.claude_host_session_registry": OpClass.MUTATING,
+    "hooks.claude_external_registry": OpClass.MUTATING,  # Writes/removes the session row in the machine-local external registry.
+    "hooks.postuse_declaration_gate": OpClass.COMPUTE_ONLY,  # Reads the edited file and HEAD, runs the declaration scan and ty; writes nothing.
+    "hooks.subagent_start_unreal_training_notice": OpClass.COMPUTE_ONLY,  # Reads coordinator.local.md and the addon path; returns a context line, writes nothing.
     "hooks.session_start_group_em_autoenter": OpClass.MUTATING,
     "hooks.session_start_thread_caps": OpClass.MUTATING,
     "hooks.userpromptexpansion_dispatch": OpClass.MUTATING,
@@ -2570,6 +2573,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # processes); writes only through those doors (ops/dispatch_emit/fire_next_sibling.py).
     "dispatch.fire_next_sibling": OpClass.MUTATING,
     "dispatch.stage_wait_status": OpClass.COMPUTE_ONLY,
+    # dispatch.test_result_reuse — COMPUTE_ONLY: reads one run's reuse store, its overlay files and HEAD;
+    # writes no file and spawns no process (ops/dispatch_emit/test_result_reuse.py).
+    "dispatch.test_result_reuse": OpClass.COMPUTE_ONLY,
     # dispatch.xs_verify_verdict — COMPUTE_ONLY: derives the XS review-waiver and verify fast-path verdicts from its
     # params; writes no file and spawns no process (ops/dispatch_emit/xs_verify_verdict.py).
     "dispatch.xs_verify_verdict": OpClass.COMPUTE_ONLY,
@@ -2607,6 +2613,10 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # dispatch.stage_selected_rows — MUTATING like dispatch.ask_stage: stages only the named rows of an approved plan under the run's
     # record dir and stamps the write fence into its manifest (ops/dispatch_emit/stage_selected_rows_op.py).
     "dispatch.stage_selected_rows": OpClass.MUTATING,
+    # dispatch.restore_stage_ancestry — MUTATING: rewrites a run record's manifest.json, run-stage.json and stage-receipt.json
+    # from its retained Stage ancestry or a content-addressed stage store (ops/dispatch_emit/stage_ancestry_restore_op.py).
+    # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
+    "dispatch.restore_stage_ancestry": OpClass.MUTATING,
     # dispatch.emit_status — COMPUTE_ONLY: stats one run's emit liveness record and script and reads its recorded refusal;
     # removes no record and records no refusal (ops/dispatch_emit/emit_status.py).
     "dispatch.emit_status": OpClass.COMPUTE_ONLY,

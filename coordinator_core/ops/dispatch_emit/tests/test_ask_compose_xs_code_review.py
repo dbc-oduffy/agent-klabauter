@@ -36,7 +36,8 @@ def _script(monkeypatch) -> str:
 
 def test_review_block_runs_when_code_review_owed(monkeypatch: pytest.MonkeyPatch) -> None:
     script = _script(monkeypatch)
-    assert "const _codeReviewOwed = (_manifest?.review_code_paths ?? []).length > 0 && !_xsWaived;" in script
+    assert "const _codeReviewOwed = (_manifest?.review_code_paths ?? []).length > 0;" in script
+    assert "_xsWaived" not in script
     assert script.index("const _codeReviewOwed") < script.index(_GATE)
     assert "_gate.arm !== 'xs' && !_xsTail && !_noReviewPaths) {\n  phase('Review wave');" not in script
 

@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from coordinator_core import git_ancestry
 from coordinator_core.locked_write import LockTimeout, MutateAbort, locked_rmw
+from coordinator_core.ops.spine_dump import SpineWriteRefused
 from coordinator_core.roadmap import blitz_land, gate_v2
 from coordinator_core.roadmap import plan_gate as pg
 from coordinator_core.roadmap.baton_rows_landed import rows_landed
@@ -149,7 +150,11 @@ def backfill(
             continue
         credit = full.get(plan_path, {})
         if credit:
-            text, flipped = _credit(text, credit)
+            try:
+                text, flipped = _credit(text, credit)
+            except SpineWriteRefused as exc:
+                refused[plan_path] = f"stamped spine refused: {exc}"
+                continue
             missed = sorted(set(credit) - flipped)
             if missed:
                 refused.update({
@@ -213,7 +218,10 @@ def _apply(root, repo_root, reply, proposals, full, flipped_by_plan, bad) -> Dic
         old_text = _read(root, plan_path, raw=True)
         if old_text is None:
             return fail(plan_path, "plan unreadable; nothing written")
-        new_text, _done = _credit(old_text, full[plan_path])
+        try:
+            new_text, _done = _credit(old_text, full[plan_path])
+        except SpineWriteRefused as exc:
+            return fail(plan_path, f"stamped spine refused: {exc}; nothing written")
         if check_plan_tasks_source(new_text) is not None and check_plan_tasks_source(old_text) is None:
             return fail(plan_path, "stamped spine fails schema; nothing written")
         originals[plan_path] = old_text

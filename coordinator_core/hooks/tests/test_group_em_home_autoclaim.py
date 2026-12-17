@@ -8,7 +8,9 @@ import pytest
 
 from coordinator_core.group_em import nomination
 from coordinator_core.hooks import group_em_home_autoclaim as m
+from coordinator_core.ipc import get_op_handler
 from coordinator_core.ops import group_em_enter as gee
+from coordinator_core.tui_status import fields
 from pathlib import Path
 
 SID = "11111111-2222-3333-4444-555555555555"
@@ -136,6 +138,7 @@ def test_refuted_transcript_refusal_is_reported_and_writes_nothing(env, tmp_path
 def test_op_call_carries_payload_session_and_only_home_start_evidence(env, monkeypatch: pytest.MonkeyPatch) -> None:
     _config, home = env
     monkeypatch.setenv("CLAUDE_SESSION_ID", "ambient-session-id")
+    monkeypatch.setattr(fields, "resolve_name", lambda vendor, ids: None)
     calls = []
 
     def spy(op, params, repo_root=None):
@@ -149,6 +152,55 @@ def test_op_call_carries_payload_session_and_only_home_start_evidence(env, monke
     assert calls == [("groupem.enter", {
         "repo_root": str(home), "caller_session_id": SID, "entry_evidence": "home-start",
     })]
+
+
+def test_resolved_peer_name_is_passed_and_stored(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, home = env
+    _transcript(config, home)
+    monkeypatch.setattr(fields, "resolve_name", lambda vendor, ids: "grok-alpha")
+
+    out = get_op_handler("hooks.group_em_home_autoclaim")(_payload(home))
+
+    record = nomination.read_record(str(home.resolve()))
+    assert record["peer_name"] == "grok-alpha"
+    assert "Group EM ACTIVE" in _context(out)
+
+
+def test_unresolved_peer_name_is_omitted_from_the_claim(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, home = env
+    _transcript(config, home)
+    monkeypatch.setattr(fields, "resolve_name", lambda vendor, ids: "")
+
+    get_op_handler("hooks.group_em_home_autoclaim")(_payload(home))
+
+    assert nomination.read_record(str(home.resolve()))["peer_name"] is None
+
+
+def test_second_call_does_not_rewrite_when_already_held(env, monkeypatch: pytest.MonkeyPatch) -> None:
+    config, home = env
+    _transcript(config, home)
+    monkeypatch.setattr(fields, "resolve_name", lambda vendor, ids: "grok-alpha")
+    writes = {"n": 0}
+    real_write = nomination._write_claim
+
+    def counting(repo_root, record, directory=None):
+        writes["n"] += 1
+        return real_write(repo_root, record, directory)
+
+    monkeypatch.setattr(nomination, "_write_claim", counting)
+
+    first = get_op_handler("hooks.group_em_home_autoclaim")(_payload(home))
+    assert writes["n"] == 1
+    assert "Group EM ACTIVE" in _context(first)
+    assert nomination.read_record(str(home.resolve()))["peer_name"] == "grok-alpha"
+
+    second = get_op_handler("hooks.group_em_home_autoclaim")(_payload(home))
+
+    assert writes["n"] == 1
+    second_context = _context(second)
+    assert "already held" in second_context
+    assert "ARM NOW" not in second_context
+    assert "Roster:" not in second_context
 
 
 def test_engine_failure_degrades_to_silence(env, monkeypatch: pytest.MonkeyPatch) -> None:

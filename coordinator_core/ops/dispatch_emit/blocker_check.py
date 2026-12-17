@@ -8,7 +8,7 @@ import time
 from pathlib import Path, PurePosixPath
 from typing import Any, Mapping, NamedTuple, Optional
 
-from coordinator_core.ops.dispatch_emit import co_tenant_owner, halted_run, pending_oracle, run_token, stage_wait
+from coordinator_core.ops.dispatch_emit import ask_contract, co_tenant_owner, halted_run, pending_oracle, run_token, stage_wait
 from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALT_DEPENDENTS_UNSTARTED,
     RECORD_DIR_ROOT,
@@ -131,6 +131,17 @@ def orphan_fires_terminal(root: Path, run_id: str) -> bool:
         return False
 
 
+def _never_launched(root: Path, owner: str) -> bool:
+    """True when the run's stage record is a bare `minted` (no `plan_started_at`, no `phase`) and no workflow executes; False on any unreadable source."""
+    try:
+        stage = ask_contract.read_run_stage(root, owner) or {}
+        if stage.get("stage") != "minted" or stage.get("plan_started_at") or "phase" in stage:
+            return False
+        return not co_tenant_owner._workflow_executing(root, owner)
+    except Exception:  # noqa: BLE001 -- an unreadable source is no evidence of death
+        return False
+
+
 def _with_undriven(verdict: Verdict) -> Verdict:
     mtime = verdict.payload.get("marker_mtime")
     if verdict.state != LIVE or not isinstance(mtime, (int, float)):
@@ -139,6 +150,55 @@ def _with_undriven(verdict: Verdict) -> Verdict:
 
 
 _FOLLOW_MAX = 4
+
+UNFIRED_ORPHAN_BOUND_S: float = 600.0
+
+
+def _unfired_orphan(root: Path, owner: str, now: float) -> bool:
+    """True for a live token minted over `UNFIRED_ORPHAN_BOUND_S` ago whose run never fired: no executing workflow, no halt marker, no run-stage record. Any read failure is False (stays live)."""
+    try:
+        minted = run_token.minted_at(root, owner)
+        if minted is None or now - minted <= UNFIRED_ORPHAN_BOUND_S:
+            return False
+        if ask_contract.read_run_stage(root, owner) is not None:
+            return False
+        if halted_run.read_strict(record_dir(root, owner)) is not None:
+            return False
+        return not co_tenant_owner._workflow_executing(root, owner)
+    except Exception:  # noqa: BLE001 -- an unreadable source never kills a holder
+        return False
+
+
+unfired_orphan = _unfired_orphan
+
+
+def _spooled_behind_waiter(root: Path, owner: str) -> bool:
+    """True when `owner` has no executing workflow and its only continuation is a refire held in the ask spool behind a run whose stage-wait parks on `owner`: a circular wait. Any read failure is False (stays live)."""
+    try:
+        from coordinator_core.ask_spool import held
+
+        behind_runs = held.waiting_runs(root).get(owner, ())
+        if not behind_runs or co_tenant_owner._workflow_executing(root, owner):
+            return False
+        return any(owner in ((stage_wait.read(root, behind) or {}).get("blockers") or ()) for behind in behind_runs)
+    except Exception:  # noqa: BLE001 -- an unreadable source never kills a holder
+        return False
+
+
+#: Halt kinds that park a run for a resume, so the waiter holds them live although `dispatch.run_terminality` calls an undriven halt terminal.
+_HELD_PAUSES = ("commit", "ledger_check")
+
+
+def _marker_dead(root: Path, owner: str, marker: dict) -> bool:
+    """True when `dispatch.run_terminality`'s read-only classifier calls the marker terminal and not resumable, and it is no held pause (`_HELD_PAUSES`) and a halted one withheld nothing. A live driver, a resumable halt or any withheld work keeps it live."""
+    from coordinator_core.ops.dispatch_emit import run_terminality
+
+    reply = run_terminality.classify_marker(root, owner, marker, reconcile=False)
+    if not reply["terminal"] or reply["resumable"]:
+        return False
+    if marker.get("status") != halted_run.STATUS_HALTED:
+        return True
+    return marker.get("halted") not in _HELD_PAUSES and not halted_run._withheld_of(marker)
 
 
 def _run_end(root: Path, owner: str, home: Optional[Path] = None, _depth: int = 0) -> Verdict:
@@ -154,7 +214,11 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None, _depth: int = 
         gone = _host_dead_basis(root, owner) if live else None
         if gone is not None:
             live = False
-        elif live and (_never_fired(root, owner) or orphan_fires_terminal(root, owner)):
+        if live and gone is None and _unfired_orphan(root, owner, time.time()):
+            return Verdict(DEAD, {"basis": "unfired-orphan"})
+        if live and gone is None and _spooled_behind_waiter(root, owner):
+            return Verdict(DEAD, {"basis": "spooled-behind-waiter"})
+        if live and (_never_fired(root, owner) or orphan_fires_terminal(root, owner)):
             # trap: a token minted long ago with no fire record, no owner-session launch and no run-stage
             # heartbeat is the positive artifact fact "never fired", not a recency verdict on a run that
             # started (docs/decisions/2026-12-02-a-positive-host-gone-witness-is-a-death-verdict.md,
@@ -169,6 +233,8 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None, _depth: int = 
         return Verdict(LIVE, {})
     if marker is None:
         if gone is not None:
+            if _never_launched(root, owner):
+                return Verdict(DEAD, {"basis": "dead-submitter-orphan", "session_id": gone[0]})
             return Verdict(CLEARED, {"basis": gone[1], "session_id": gone[0]})
         return Verdict(CLEARED, {})
     status = marker.get("status")
@@ -178,7 +244,7 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None, _depth: int = 
         # the newest later run of the sizing, else an entry behind it never wakes.
         later = [] if token_live or _depth >= _FOLLOW_MAX else co_tenant_owner._later_runs(root, owner, sizing_rel)
         return _run_end(root, later[-1], home, _depth + 1) if later else Verdict(PENDING, {})
-    if status == halted_run.STATUS_SUPERSEDED and co_tenant_owner._landed_successor(root, owner, sizing_rel):
+    if status == halted_run.STATUS_SUPERSEDED and co_tenant_owner.landed_successor(root, owner, sizing_rel):
         return Verdict(CLEARED, {})
     if status not in (halted_run.STATUS_HALTED, halted_run.STATUS_SUPERSEDED):
         return Verdict(CLEARED, {})
@@ -193,13 +259,39 @@ def _run_end(root: Path, owner: str, home: Optional[Path] = None, _depth: int = 
     payload = {"halted": halt, "sizing_rel": sizing_rel, "marker_mtime": mtime}
     if gone is not None:
         payload["host_gone"] = True
-    dead = status == halted_run.STATUS_SUPERSEDED or halt in (HALT_DEPENDENTS_UNSTARTED, _HALT_CANCELLED)
+    dead = not (token_live and status == halted_run.STATUS_HALTED) and _marker_dead(root, owner, marker)
+    if dead and halt == "abandoned_at_minted":
+        payload["basis"] = "abandoned-at-minted"
     verdict = Verdict(DEAD if dead else LIVE, payload)
-    if not token_live and status == halted_run.STATUS_HALTED and rdir.parent.as_posix().endswith(RECORD_DIR_ROOT):
+    if dead and not token_live and status == halted_run.STATUS_HALTED \
+            and rdir.parent.as_posix().endswith(RECORD_DIR_ROOT):
         if len(_VERDICTS) >= _VERDICTS_MAX:
             _VERDICTS.clear()
         _VERDICTS[key] = ((_stat_sig(live_path), _stat_sig(marker_path)), marker_path, verdict)
     return _with_undriven(verdict)
+
+
+def run_terminal(root: Path, run_id: str) -> bool:
+    """True when the run's `halted.json` shows it ended and will not land its footprint: a terminal status
+    (landed, superseded, closed: `halted_run.payload_is_terminal`), or a halt of kind cancelled,
+    `abandoned_at_minted` or `criterion_not_met` with no live fire. A token inside its TTL does not
+    make it live. False on no marker or any unreadable source: an unknown is never a death verdict."""
+    try:
+        from coordinator_core.ops.warp_run_deliverable import ABANDONED_AT_MINTED
+
+        marker = halted_run.read_strict(record_dir(root, run_id))
+        if marker is None:
+            return False
+        if halted_run.payload_is_terminal(marker):
+            return True
+        kinds = (_HALT_CANCELLED, ABANDONED_AT_MINTED, "criterion_not_met")
+        return (
+            marker.get("status") == halted_run.STATUS_HALTED
+            and marker.get("halted") in kinds
+            and not halted_run.fire_live(root, run_id)
+        )
+    except Exception:  # noqa: BLE001 -- an unreadable marker keeps the run a blocker
+        return False
 
 
 def _run_landed(root: Path, run_id: str) -> Verdict:

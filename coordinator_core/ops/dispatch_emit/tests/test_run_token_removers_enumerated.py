@@ -33,6 +33,8 @@ _ALLOWED: dict[tuple[str, str], tuple[int, str]] = {
         3, "unlaunched run refused at submission, the emit of this call's own run failed, or a stale unlaunched run of the same sizing is retired"),
     ("hooks/submit_engine_ask.py", "_runner_less_run"): (
         1, "token of the sizing whose run dir never landed, past the mint grace (never launched)"),
+    ("ops/dispatch_emit/ask_stage.py", "_reclaim_dead_producer_hits"): (
+        1, "stage blocker whose every producer is provably dead (co_tenant_owner.producers_dead)"),
     ("ops/dispatch_emit/abandoned_runs.py", "_handler"): (
         1, "reaped idle run with no live holder (abandoned)"),
     ("ops/dispatch_emit/op.py", "_abandon_run"): (

@@ -86,6 +86,41 @@ def test_superseding_names_an_existing_id(tmp_path):
     assert [x["id"] for x in _call(common, verb="list", status="accepted")["rulings"]] == ["rl-new"]
 
 
+def test_supersede_flips_in_place_and_keeps_other_fields(tmp_path):
+    common = _repo(tmp_path)
+    _call(common, verb="append", ruling=_r("rl-old", enforcement="a/test.py", recorded="2026-11-01"))
+    _call(common, verb="append", ruling=_r("rl-new", recorded="2026-12-01"))
+    reply = _call(common, verb="supersede", id="rl-old", superseded_by="rl-new", pm_turn="run x anchor 3")
+    assert reply["applied"] == ["rl-old"] and reply["refused"] == []
+    assert reply["pm_turn"] == "run x anchor 3"
+    old = {x["id"]: x for x in _call(common, verb="list")["rulings"]}["rl-old"]
+    assert old["status"] == "superseded" and old["superseded_by"] == "rl-new"
+    assert old["enforcement"] == "a/test.py" and old["text"] == "This is a private repo."
+    assert old["recorded"] == "2026-11-01" and old["pm_turn"] == "state/sizings/x.yaml R2"
+
+
+def test_supersede_refusals_name_the_id_and_leave_files_untouched(tmp_path):
+    common = _repo(tmp_path)
+    _call(common, verb="append", ruling=_r("rl-old"))
+    _call(common, verb="append", ruling=_r("rl-new"))
+    path = tmp_path / "state/pm-rulings/rl-old.yaml"
+    before = path.read_bytes()
+    cases = [
+        (dict(id="zz-absent", superseded_by="rl-new", pm_turn="p"), "zz-absent"),
+        (dict(id="rl-old", superseded_by="zz-absent-2", pm_turn="p"), "absent"),
+        (dict(id="rl-old", superseded_by="rl-old", pm_turn="p"), "itself"),
+        (dict(id="rl-old", superseded_by="rl-new", pm_turn="  "), "pm_turn"),
+    ]
+    for params, needle in cases:
+        reply = _call(common, verb="supersede", **params)
+        assert reply["applied"] == [], params
+        assert needle in reply["refused"][0]["reason"] or needle == reply["refused"][0]["id"], params
+    assert path.read_bytes() == before
+    _call(common, verb="supersede", id="rl-old", superseded_by="rl-new", pm_turn="p")
+    again = _call(common, verb="supersede", id="rl-old", superseded_by="rl-new", pm_turn="p")
+    assert again["applied"] == [] and "already superseded" in again["refused"][0]["reason"]
+
+
 def test_list_names_an_unreadable_file_instead_of_dropping_it(tmp_path):
     common = _repo(tmp_path)
     d = tmp_path / "state/pm-rulings"

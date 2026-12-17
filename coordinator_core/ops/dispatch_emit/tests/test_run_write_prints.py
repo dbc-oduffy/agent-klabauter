@@ -40,6 +40,33 @@ def test_record_merges_and_latest_write_wins(tmp_path: Path) -> None:
     }
 
 
+def test_record_appends_a_written_own_delta_entry_per_present_path(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import own_delta_index
+
+    (tmp_path / "a.txt").write_bytes(b"one\n")
+
+    run_write_prints.record(tmp_path, RUN, ["a.txt", "gone.txt"])
+
+    got = own_delta_index.read(record_dir(tmp_path, RUN))
+    assert not got.unread
+    assert [(e.kind, e.blob) for e in got.entries_by_path["a.txt"]] == [("written", kept_work.blob_sha(b"one\n"))]
+    assert "gone.txt" not in got.entries_by_path
+
+
+def test_record_still_prints_when_the_index_append_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import own_delta_index
+
+    def boom(*_a, **_k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(own_delta_index, "append", boom)
+    (tmp_path / "a.txt").write_bytes(b"one\n")
+
+    run_write_prints.record(tmp_path, RUN, ["a.txt"])
+
+    assert run_write_prints.read(tmp_path, RUN) == {"a.txt": kept_work.blob_sha(b"one\n")}
+
+
 def test_unreadable_record_reads_none_and_is_replaced(tmp_path: Path) -> None:
     (tmp_path / "a.txt").write_bytes(b"one\n")
     run_write_prints.record(tmp_path, RUN, ["a.txt"])

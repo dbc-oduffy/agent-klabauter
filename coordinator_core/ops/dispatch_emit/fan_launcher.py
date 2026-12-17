@@ -26,6 +26,7 @@ from coordinator_core.ops.dispatch_emit.nested_run_contract import (
     staged_twin_rel,
 )
 from coordinator_core.ops.dispatch_emit.reply_sidecar import READER_ROOT
+from coordinator_core.ops.dispatch_emit.run_script import RESUME_SCRIPT_FILE
 from coordinator_core.session import claimed_write, record_homes
 from coordinator_core.warp_fire import fire_command
 
@@ -173,6 +174,14 @@ function _runDirScript(p) {
   return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(run) ? WARP_PREFIX + run + RUN_SCRIPT_SUFFIX : p;
 }
 
+// A normalized path <repo>/state/warp/<run>/resume-script.workflow.mjs is the resumed run's own script: returns <run> for a safe run segment, else ''. Never a basename run id.
+function _resumeScriptRun(p) {
+  const dir = WARP_PREFIX.slice(0, -'scratch/warp/'.length) + __WARP_STATE_HOME__;
+  if (p.slice(0, dir.length).toLowerCase() !== dir.toLowerCase()) return '';
+  const parts = p.slice(dir.length).split('/');
+  return (parts.length === 2 && parts[1] === __RESUME_SCRIPT_FILE__ && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(parts[0])) ? parts[0] : '';
+}
+
 // A size-step hand-off can name its handoffs record (state/handoffs/**/*.md) as path; the run it started is the run_id beside it, whose script sits under scratch/warp/.
 function _handoffScript(e) {
   if (!e || typeof e.path !== 'string' || e.path === '' || _pathRunId(e.path) !== '') return e;
@@ -186,7 +195,10 @@ function _handoffScript(e) {
 // Trap: a relaying agent mis-copies run_id (the ask's own id); the script path's basename is the run id, so never read the relayed one.
 function _pathRunId(p) {
   if (typeof p !== 'string') return '';
-  const b = _normEmitPath(p).split('/').pop();
+  const n = _normEmitPath(p);
+  const resumed = _resumeScriptRun(n);
+  if (resumed !== '') return resumed;
+  const b = n.split('/').pop();
   return (b.endsWith(RUN_SCRIPT_SUFFIX) && b.indexOf('.staged-') === -1) ? b.slice(0, b.length - RUN_SCRIPT_SUFFIX.length) : '';
 }
 
@@ -239,7 +251,9 @@ function _emitRefusalReason(child, e, chained) {
   if (typeof e.path !== 'string' || e.path === '') return 'emit reply path is not a non-empty string';
   const p = _normEmitPath(e.path);
   if (p.split('/').indexOf('..') !== -1) return 'emit reply path contains ..';
-  if (p.slice(0, WARP_PREFIX.length).toLowerCase() !== WARP_PREFIX.toLowerCase()) {
+  const resumeRun = _resumeScriptRun(p);
+  const ownResume = resumeRun !== '' && (resumeRun === child.run_id);
+  if (!ownResume && p.slice(0, WARP_PREFIX.length).toLowerCase() !== WARP_PREFIX.toLowerCase()) {
     return 'emit reply path ' + p + ' is outside ' + WARP_PREFIX;
   }
   if (e.fire_args === null || typeof e.fire_args !== 'object') return 'emit reply carries no fire_args';
@@ -295,11 +309,13 @@ function _startHandoffOf(result) {
 function _startHandoffEntry(child, h) {
   const fireArgs = (h.fire_args !== null && typeof h.fire_args === 'object') ? h.fire_args : {};
   const runId = (typeof h.run_id === 'string' && h.run_id !== '') ? h.run_id : child.run_id;
+  // Trap: a repo-relative script_path handed to a top-level Workflow call resolves against the gitdir on Windows; name it absolute.
+  const scriptPath = _normEmitPath(h.script_path);
   return {
     run_id: child.run_id,
     status: 'not_started',
-    reason: 'start leg handed back: run ' + runId + ' holds its own stage reader; start it top-level with Workflow({scriptPath: ' + JSON.stringify(h.script_path) + ', args: ' + JSON.stringify(fireArgs) + '})',
-    script_path: h.script_path,
+    reason: 'start leg handed back: run ' + runId + ' holds its own stage reader; start it top-level with Workflow({scriptPath: ' + JSON.stringify(scriptPath) + ', args: ' + JSON.stringify(fireArgs) + '})',
+    script_path: scriptPath,
     fire_args: fireArgs,
   };
 }
@@ -362,7 +378,8 @@ async function _startLoopRun(child, firstPath, state, leg) {
     if (!base.endsWith(RUN_SCRIPT_SUFFIX) || base.length === RUN_SCRIPT_SUFFIX.length || base.indexOf('.staged-') !== -1) {
       return { run_id: child.run_id, status: 'failed', error: 'stage resume path is not a run script: ' + firstPath };
     }
-    const stem = _writerRunId(handle, base.slice(0, base.length - RUN_SCRIPT_SUFFIX.length));
+    const resumedRun = _resumeScriptRun(firstPath);
+    const stem = _writerRunId(handle, resumedRun !== '' ? resumedRun : base.slice(0, base.length - RUN_SCRIPT_SUFFIX.length));
     const named = _replyTwinRel(pending, stem);
     let twinRel = named;
     if (named === null) {
@@ -627,6 +644,7 @@ def _render(root: Path, parent_id: str, children: Sequence[LaunchChild], emitted
         "__TWIN_MIDDLE__": lit(middle),
         "__TWIN_SUFFIX__": lit(suffix),
         "__RUN_SCRIPT_SUFFIX__": lit(RUN_SCRIPT_SUFFIX),
+        "__RESUME_SCRIPT_FILE__": lit(RESUME_SCRIPT_FILE),
         "__WARP_STATE_HOME__": lit(_home_prefix("warp")),
         "__HANDOFFS_STATE_HOME__": lit(_home_prefix("handoffs")),
     }

@@ -26,7 +26,7 @@ import re
 import sys
 import threading
 from pathlib import Path, PurePosixPath
-from typing import Optional
+from typing import Optional, Tuple
 
 from coordinator_core.atomic_replace import atomic_write_bytes
 from coordinator_core.git import call_io_scope
@@ -40,7 +40,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     parked_waits_on_reason,
     HALT_CITATION_UNBACKED, HALT_DEPENDENTS_UNSTARTED, HALT_DESIGN_REVIEW, HALT_EXEC_REFUSED, HALT_MISALIGNED,
     HALT_NO_DISPATCHABLE_EXECUTOR, HALT_RESEARCH, HALT_RESEARCH_BELT, HALT_REVIEW_BLOCKED, HALT_REVIEWER_UNREADY,
-    HALT_SPLIT, HALT_SCOUT_NO_SHELL_CALL,
+    HALT_SPLIT, HALT_SCOUT_NO_SHELL_CALL, with_lineage_stop_after,
 )
 from coordinator_core.ops.dispatch_emit.rag_use import RESTORE_MESSAGE
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
@@ -160,6 +160,17 @@ def _record_sizing(record_dir: Path) -> Optional[str]:
     return None
 
 
+def _next_action_sizing(record_dir: Path, next_action: object) -> Optional[str]:
+    """The sizing a halt's own `next_action` envelope names (`resume.sizing`), only when that file is present
+    under the repo root; None otherwise."""
+    resume = next_action.get("resume") if isinstance(next_action, dict) else None
+    named = resume.get("sizing") if isinstance(resume, dict) else None
+    if not isinstance(named, str) or not named:
+        return None
+    root = _root_of(Path(record_dir))
+    return _norm(named) if root is None or (root / named).is_file() else None
+
+
 def _with_sizing(record_dir: Path, data: dict, prior: Optional[dict] = None) -> dict:
     """`data` with a missing `sizing_rel` filled from `prior` (the marker already on disk), else the run's own
     record; `data` itself when it holds one, is not a halted or resumed marker, or no source names a sizing."""
@@ -201,6 +212,35 @@ def read_strict(record_dir: Path) -> Optional[dict]:
     return _with_sizing(Path(record_dir), data)
 
 
+def payload_is_terminal(marker: dict) -> bool:
+    """True when a `halted.json` payload has a terminal status (landed, superseded, closed) or records an accepted EM abandon
+    (current or in its `history`); an empty or non-dict payload is not terminal.
+
+    A halted `abandoned` marker with another reason (a multi-ask child) is not terminal and keeps its refire."""
+    from coordinator_core.ops.dispatch_emit import abandoned_runs
+    from coordinator_core.ops.dispatch_emit.minted_run import ABANDON_REASON
+
+    if not isinstance(marker, dict):
+        return False
+    if marker.get("status") in (STATUS_LANDED, STATUS_SUPERSEDED, STATUS_CLOSED):
+        return True
+    history = marker.get(HALT_HISTORY_FIELD)
+    entries = [marker, *(h for h in history if isinstance(h, dict))] if isinstance(history, list) else [marker]
+    return any(
+        e.get("halted") == abandoned_runs.HALTED_KIND and e.get(HALT_REASON_FIELD, e.get("reason")) == ABANDON_REASON
+        for e in entries
+    )
+
+
+def marker_is_terminal(record_dir: Path) -> bool:
+    """True when `record_dir`'s `halted.json` is terminal (`payload_is_terminal`); an absent or unreadable marker is False."""
+    try:
+        data = json.loads((Path(record_dir) / HALTED_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return payload_is_terminal(data) if isinstance(data, dict) else False
+
+
 def resumed_marker_is_wedged(record_dir: Path, root: Optional[Path] = None) -> bool:
     """True when the run's stage is `halted` (a resume that never moved it) and neither a live headless fire nor a live
     owning session holds the run: its `resumed` marker contradicts the stage and nothing is running. Trap: an
@@ -213,10 +253,42 @@ def resumed_marker_is_wedged(record_dir: Path, root: Optional[Path] = None) -> b
     root = Path(root) if root is not None else rd.parents[2]
     stage = read_run_stage(root, rd.name) or {}
     if stage.get("stage") in ("staged", "executing") and not stage.get("fire_id"):
-        return refire_unattached(rd, root)
+        return refire_unattached(rd, root) or self_resumed_never_fired(rd, root)
     if stage.get("stage") != "halted":
         return False
     return not fire_live(root, rd.name) and not run_owner_holds(root, rd.name)
+
+
+def self_resumed_never_fired(record_dir: Path, root: Optional[Path] = None) -> bool:
+    """True when a `resumed` marker has nothing behind it: the run's stage is `staged`/`executing` with no `fire_id`,
+    no live fire hosts it, no run whose `resumed_from` chain reaches it launched (`_successor_launched`), and the
+    marker has stood past `warp_live.MINTED_RUNNER_GRACE_SECONDS` so a refire about to fire is not read as dead.
+    The run resumed itself and nothing ran. A live owning session alone is no runner, so it is not consulted. Trap:
+    an unreadable fire registry or run record reads as a live fire or a launched successor (False)."""
+    import time
+
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    rd = Path(record_dir)
+    root = Path(root) if root is not None else rd.parents[2]
+    marker = _read(rd)
+    if marker is None or marker.get("status") != STATUS_RESUMED:
+        return False
+    stage = read_run_stage(root, rd.name) or {}
+    if stage.get("stage") not in ("staged", "executing") or stage.get("fire_id"):
+        return False
+    try:
+        if time.time() - (rd / HALTED_FILE).stat().st_mtime <= warp_live.MINTED_RUNNER_GRACE_SECONDS:
+            return False
+    except OSError:
+        return False
+    if fire_live(root, rd.name):
+        return False
+    sizing = marker.get("sizing_rel") or _recorded_sizing(rd) or _token_sizing(root, rd.name)
+    if not isinstance(sizing, str) or not sizing:
+        return False
+    return not _successor_launched(root, rd.name, sizing)[0]
 
 
 def reconcile_terminal_fire_stage(record_dir: Path, root: Optional[Path] = None) -> bool:
@@ -258,6 +330,91 @@ def refire_unattached(record_dir: Path, root: Optional[Path] = None) -> bool:
     if launcher is None:
         return False
     return not fire_live(root, rd.name, since=launcher["launched_at"]) and not run_owner_holds(root, rd.name)
+
+
+def _successor_launched(root: Path, run_id: str, sizing_rel: str) -> tuple:
+    """True when a run whose `resumed_from` chain reaches `run_id` is past stage `minted` or hosted by a live fire.
+    Candidates are the sizing's `warp-<stem>-*` runs and the `ask-*` runs minted after `run_id`. A successor still
+    at `minted` with no fire never launched. Unreadable records read as launched (unknown holds).
+    Returns `(launched, stranded)`: whether any successor launched, and the count still at `minted`, fireless and
+    older than `warp_live.MINTED_RUNNER_GRACE_SECONDS`."""
+    import time
+    from pathlib import PurePosixPath
+
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit.ask_contract import RUN_STAGE_FILE, read_run_stage
+
+    base = root / RECORD_DIR_ROOT
+    stranded = 0
+    prefix = f"warp-{PurePosixPath(_norm(sizing_rel)).stem}-"
+    try:
+        names = [
+            e.name for e in os.scandir(base)
+            if e.is_dir() and e.name != run_id and (e.name.startswith(prefix) or (e.name.startswith("ask-") and e.name > run_id))
+        ]
+    except OSError:
+        return True, 0
+    for name in names:
+        try:
+            if not _resumes(base, name, run_id):
+                continue
+            stage = (read_run_stage(root, name) or {}).get("stage")
+            if stage not in (None, "minted") or fire_live(root, name):
+                return True, 0
+            stamped = (base / name / RUN_STAGE_FILE).stat().st_mtime
+            stranded += time.time() - stamped > warp_live.MINTED_RUNNER_GRACE_SECONDS
+        except (OSError, ValueError):
+            return True, 0
+    return False, stranded
+
+
+def reconcile_phantom_resumed(record_dir: Path, root: Optional[Path] = None) -> bool:
+    """Rewrite a phantom `resumed` marker `halted` with its sizing, so the run is resumable again. Phantom means the
+    marker reads `resumed`, no fire hosts the run, no successor launched, and either the run's stage is still `minted`
+    with no launch since the marker (`warp_live.run_has_no_runner`) or a successor it resumed stands stranded at
+    `minted` past the launch grace. `sizing_rel` comes from the marker, else the run.json, manifest or token. True
+    when the marker was rewritten. Never writes `requirements.md` or notes; never raises OSError."""
+    from coordinator_core import warp_live
+
+    rd = Path(record_dir)
+    root = Path(root) if root is not None else rd.parents[2]
+    try:
+        marker = _read(rd)
+        if marker is None or marker.get("status") != STATUS_RESUMED or fire_live(root, rd.name):
+            return False
+        sizing = marker.get("sizing_rel") or _recorded_sizing(rd) or _token_sizing(root, rd.name)
+        if not isinstance(sizing, str) or not sizing:
+            return False
+        launched, stranded = _successor_launched(root, rd.name, sizing)
+        if launched or not (stranded or warp_live.run_has_no_runner(root, rd.name)):
+            return False
+        mark_halted(rd, sizing, {**marker, "sizing_rel": _norm(sizing)})
+    except OSError:
+        return False
+    return True
+
+
+def _recorded_sizing(rd: Path) -> Optional[str]:
+    """The `sizing_rel` the run's `run.json`, else its `manifest.json`, names; None when neither does."""
+    for name in ("run.json", "manifest.json"):
+        try:
+            data = json.loads((rd / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        rel = data.get("sizing_rel") if isinstance(data, dict) else None
+        if isinstance(rel, str) and rel:
+            return rel
+    return None
+
+
+def _token_sizing(root: Path, run_id: str) -> Optional[str]:
+    """The sizing the run's token record names, else None."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    for record in run_token.held_records(root):
+        if record.get("run_id") == run_id and isinstance(record.get("sizing_rel"), str):
+            return record["sizing_rel"]
+    return None
 
 
 def rollback_refused_refire(record_dir: Path, root: Optional[Path] = None, tool_use_id: Optional[str] = None) -> bool:
@@ -1015,6 +1172,7 @@ def write_halt_marker(
     only when 40-hex; next_action only when `halt_refire.is_refire_next_action` or `is_exit_next_action` accepts it), so other halts' markers are unchanged.
     `refused_paths` (a landing refusal's differing paths) lands as `refused_paths: [{path, measured, landing}]`, every path kept (`refused_path_entries`).
     """
+    sizing_rel = sizing_rel or _next_action_sizing(Path(record_dir), next_action)
     payload = {
         "status": STATUS_HALTED,
         "halted": halted,
@@ -1066,7 +1224,11 @@ def write_halt_marker(
         )
         if is_refire_next_action(relay_refire):
             next_action, accepted = relay_refire, True
+    if not accepted and (terminal_refire := terminal_refire_next_action(halted, Path(record_dir).name, sizing_rel)):
+        next_action, accepted = terminal_refire, True
     if accepted:
+        if halted != HALT_PARKED:
+            next_action = with_lineage_stop_after(_root_or_parent(Path(record_dir)), Path(record_dir).name, next_action)
         payload[HALT_NEXT_ACTION_FIELD] = next_action
     run_base_sha = _earliest_run_base(Path(record_dir), run_base_sha)
     if run_base_sha:
@@ -1076,7 +1238,8 @@ def write_halt_marker(
 
     payload[HALT_RESUME_COMMAND_FIELD] = recovery_command_for(
         _root_or_parent(Path(record_dir)), Path(record_dir).name,
-        sizing_rel or _record_sizing(Path(record_dir)), plan_rel,
+        sizing_rel or _record_sizing(Path(record_dir)), plan_rel, halted=halted,
+        next_action=payload.get(HALT_NEXT_ACTION_FIELD),
     )
     payload[HALT_REASON_FIELD] = _reason_with_no_token_recovery(
         payload.get(HALT_REASON_FIELD), payload[HALT_RESUME_COMMAND_FIELD]
@@ -1454,6 +1617,51 @@ def bound_sizing_rel(repo_root: Path, run_id: str) -> Optional[str]:
     rdir = Path(repo_root) / RECORD_DIR_ROOT / run_id
     bound = (_read(rdir) or {}).get("sizing_rel") or (rl.read_run(rdir) or {}).get("sizing_rel")
     return _norm(bound) if isinstance(bound, str) and bound else None
+
+
+def halt_referenced_sizings(root: Path) -> frozenset:
+    """Repo-relative sizings (`/`-separated) named by a live (status halted) `halted.json` under `<root>/<RECORD_DIR_ROOT>`.
+    A resumed, landed, superseded or closed marker names none. An unreadable marker contributes its run's
+    `run.json` `sizing_rel` (fail-closed: a sweep keeps what it cannot clear). Never raises."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
+
+    named: set = set()
+    try:
+        with os.scandir(Path(root) / RECORD_DIR_ROOT) as it:
+            dirs = [Path(e.path) for e in it if e.is_dir()]
+    except OSError:
+        return frozenset()
+    for rdir in dirs:
+        if not (rdir / HALTED_FILE).is_file():
+            continue
+        try:
+            marker = read_strict(rdir)
+        except ValueError:
+            marker = None
+        if marker is not None and marker.get("status") != STATUS_HALTED:
+            continue
+        rel = (marker or rl.read_run(rdir) or {}).get("sizing_rel")
+        if isinstance(rel, str) and rel:
+            named.add(_norm(rel))
+    return frozenset(named)
+
+
+def missing_sizing_route(root: Path, run_id: str, sizing_rel: str) -> str:
+    """The refusal text for a halted run whose sizing is gone: names the sizing, says the run cannot be refired,
+    re-emitted or revised, and names the recovery (a new ask that supersedes the run: `engine_ask.submit`
+    `supersedes` replaces the held run and marks it superseded). Carries the run's recorded ask path when present."""
+    from coordinator_core.ops.dispatch_emit import halt_pauses
+
+    text = (
+        f"sizing {_norm(sizing_rel)} is missing (not on disk, not in the sizings archive): run {run_id} cannot be "
+        f"refired, re-emitted or revised. Recovery: submit a new ask linked to this run "
+        f'(coordinator-invoke engine_ask.submit with the recorded ask and `supersedes: "{run_id}"`).'
+    )
+    try:
+        record = halt_pauses._ask_record(Path(root), run_id)
+    except Exception:
+        record = None
+    return f"{text} Recorded ask ({record[2]}): {record[0]}." if record else text
 
 
 def _is_shell(run_dir: Path) -> bool:
@@ -1887,6 +2095,16 @@ def record_withheld(record_dir: Path, withheld: dict) -> bool:
     return True
 
 
+def record_tests_not_landed(record_dir: Path, tests_not_landed: dict) -> bool:
+    """Stamp ``tests_not_landed`` (``{test path: reason}``) on a ``halted`` marker: run-owned tests that import
+    landed product and stayed out of the landing; False and no write when none or the marker is absent or not halted."""
+    marker = _read(Path(record_dir))
+    if not tests_not_landed or marker is None or marker.get("status") != STATUS_HALTED:
+        return False
+    _write(Path(record_dir), {**marker, "tests_not_landed": dict(sorted(tests_not_landed.items()))}, mirror=False)
+    return True
+
+
 def record_resume_stage(record_dir: Path, stage: dict) -> bool:
     """Stamp ``next_action.resume.stage`` (the kept.json pointer) on a ``halted`` marker whose
     ``next_action`` is a refire envelope; False and no write otherwise."""
@@ -1990,7 +2208,8 @@ def mark_halted(record_dir: Path, sizing_rel: str, marker: Optional[dict] = None
 
         payload[HALT_RESUME_COMMAND_FIELD] = recovery_command_for(
             _root_or_parent(record_dir), record_dir.name, payload.get("sizing_rel") or norm,
-            payload.get(HALT_PLAN_FIELD),
+            payload.get(HALT_PLAN_FIELD), halted=payload.get("halted"),
+            next_action=payload.get(HALT_NEXT_ACTION_FIELD),
         )
     _write(record_dir, payload)
     _index_call("add_run", record_dir, halted_withheld(record_dir), sizing_rel=norm)
@@ -2044,6 +2263,21 @@ def mark_retracted(record_dir: Path, reason: str) -> bool:
     return True
 
 
+SUPERSEDED_BASIS_FIELD = "superseded_basis"
+
+
+def supersede_abandoned_reap(record_dir: Path, basis: str) -> bool:
+    """Rewrite a `halted` marker of kind `abandoned` as `resumed` carrying `basis` under `SUPERSEDED_BASIS_FIELD`:
+    the reap was contradicted by a live owner. False and no write for any other marker. Like `mark_retracted`,
+    the live-run row is kept (the owner is live) and the halted index drops the run."""
+    marker = _read(Path(record_dir))
+    if marker is None or marker.get("status") != STATUS_HALTED or marker.get("halted") != "abandoned":
+        return False
+    _write(Path(record_dir), {**marker, "status": STATUS_RESUMED, SUPERSEDED_BASIS_FIELD: basis})
+    _index_call("remove_run", record_dir)
+    return True
+
+
 HALT_FIRE_ENDED = "fire_ended"
 _MAX_FIRE_RECORDS = 64
 
@@ -2066,14 +2300,8 @@ def fire_record_matches_run(record: object, run_id: str) -> bool:
     return False
 
 
-def fire_live(repo_root: Path, run_id: str, since: Optional[float] = None) -> bool:
-    """True when a headless fire record naming `run_id` is pending or running with a live driver pid.
-
-    `since` (epoch seconds) skips records reserved before it, so only a fire started after that moment counts;
-    a record with no numeric `reserved_at` is kept (unknown). Only a `since` call judges through
-    `fire_record_attached`; without it the pid-alive check applies.
-    One registry listing, at most `_MAX_FIRE_RECORDS` small reads; a registry that cannot be read counts as
-    live (unknown is never a verdict that strands a run). Never spawns."""
+def _fire_records(repo_root: Path) -> "list | bool | None":
+    """The newest `_MAX_FIRE_RECORDS` readable fire records, newest first; None when the registry is absent, True when it cannot be listed. Read fresh on every call."""
     from coordinator_core.session_hub_path import hub_for_common
 
     try:
@@ -2083,22 +2311,60 @@ def fire_live(repo_root: Path, run_id: str, since: Optional[float] = None) -> bo
                 ((e.stat().st_mtime, e.path) for e in it if e.name.endswith(".json") and e.is_file()), reverse=True
             )
     except FileNotFoundError:
-        return False
+        return None
     except OSError:
         return True
-    for _, path in entries[:_MAX_FIRE_RECORDS]:
-        try:
-            record = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
+    out = []
+    for mtime, path in entries[:_MAX_FIRE_RECORDS]:
+        record = _read_fire_record(path, mtime)
+        if record is not None:
+            out.append(record)
+    return out
+
+
+_FIRE_RECORD_CACHE: dict = {}
+
+
+def _read_fire_record(path: str, mtime: float) -> Optional[dict]:
+    """The parsed fire record at `path`, re-read only when its mtime or size moved; the dict is shared, so a caller never mutates it. None when unreadable."""
+    try:
+        size = os.stat(path).st_size
+    except OSError:
+        return None
+    key = (mtime, size)
+    cached = _FIRE_RECORD_CACHE.get(path)
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    try:
+        parsed = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if len(_FIRE_RECORD_CACHE) >= 4 * _MAX_FIRE_RECORDS:
+        _FIRE_RECORD_CACHE.clear()
+    _FIRE_RECORD_CACHE[path] = (key, parsed)
+    return parsed
+
+
+def fire_live(repo_root: Path, run_id: str, since: Optional[float] = None) -> bool:
+    """True when a headless fire record naming `run_id` is pending or running with a live driver pid.
+
+    `since` (epoch seconds) skips records reserved before it, so only a fire started after that moment counts;
+    a record with no numeric `reserved_at` is kept (unknown). Every record is judged through
+    `fire_record_attached`.
+    One registry listing, at most `_MAX_FIRE_RECORDS` small reads (the listing is read once per open `call_io_scope`); a registry that cannot be read counts as
+    live (unknown is never a verdict that strands a run). Never spawns."""
+    from coordinator_core.git import call_io_scope
+
+    records = call_io_scope.memo("fire-records", str(repo_root), lambda: _fire_records(repo_root))
+    if records is None:
+        return False
+    if records is True:
+        return True
+    for record in records:
         if not fire_record_matches_run(record, run_id):
             continue
         if since is None:
-            from coordinator_core.ops.workflow_fire.fire import _pid_alive
-
-            if record.get("state") in ("pending", "running") and (
-                record.get("state") == "pending" or _pid_alive(record.get("pid"))
-            ):
+            if fire_record_attached(record):
                 return True
             continue
         reserved = record.get("reserved_at")
@@ -2182,6 +2448,28 @@ def fire_record_attached(record: dict) -> bool:
     return fresh.get("state") in ("pending", "running")
 
 
+def halt_is_resumable(halted: object) -> bool:
+    """True only for the halt kind a workflow resume can progress (`usage_limit`); the one rule shared by
+    `dispatch.run_terminality` (`resumable`) and the halt marker's recovery (`halt_recovery_is_refire`)."""
+    from coordinator_core.ops.dispatch_emit.halt_refire import HALT_USAGE_LIMIT
+
+    return halted == HALT_USAGE_LIMIT
+
+
+def halt_recovery_is_refire(halted: object) -> bool:
+    """True for a named halt kind `halt_is_resumable` rejects: its recovery is a refire, never `dispatch.resume_paused`.
+    A marker with no kind keeps the legacy resume command."""
+    return isinstance(halted, str) and bool(halted) and not halt_is_resumable(halted)
+
+
+def terminal_refire_next_action(halted: object, run_id: str, sizing_rel: object) -> Optional[dict]:
+    """The engine-ask refire envelope for a sized halt whose kind is not resumable (`halt_recovery_is_refire`),
+    else None: its recovery is a refire, never `dispatch.resume_paused`."""
+    if not halt_recovery_is_refire(halted) or not isinstance(sizing_rel, str) or not sizing_rel:
+        return None
+    return refire_next_action_for(halted, run_id=run_id, sizing_rel=_norm(sizing_rel), detail=halt_reason_for(halted))
+
+
 def rehalt_if_resumer_dead(repo_root: Path, run_id: str, reason: str) -> bool:
     """Rewrite a `resumed` marker as `halted` (`fire_ended`) when no live fire executes the run; False and no
     write otherwise.
@@ -2198,7 +2486,12 @@ def rehalt_if_resumer_dead(repo_root: Path, run_id: str, reason: str) -> bool:
         return False
     sizing_rel = marker.get("sizing_rel") if isinstance(marker.get("sizing_rel"), str) else None
     earlier = {k: v for k, v in marker.items() if k != HALT_NEXT_ACTION_FIELD}
-    _write(rd, {**earlier, "status": STATUS_HALTED, "halted": HALT_FIRE_ENDED, HALT_REASON_FIELD: reason[:500]})
+    rehalted = {**earlier, "status": STATUS_HALTED, "halted": HALT_FIRE_ENDED, HALT_REASON_FIELD: reason[:500]}
+    refire = terminal_refire_next_action(HALT_FIRE_ENDED, run_id, sizing_rel)
+    if refire is not None:
+        rehalted[HALT_NEXT_ACTION_FIELD] = refire
+        rehalted[HALT_RESUME_COMMAND_FIELD] = refire["call"]
+    _write(rd, rehalted)
     _index_call("add_run", rd, halted_withheld(rd), sizing_rel=sizing_rel)
     stamp_run_stage_at(rd, "halted")
     if sizing_rel:
@@ -2220,6 +2513,21 @@ def mark_superseded(record_dir: Path, expected: dict, evidence: dict, dispositio
     _write(Path(record_dir), updated)
     _live_index_drop(record_dir)
     _record_judge(record_dir)
+    return True
+
+
+def restore_superseded_halt(record_dir: Path) -> bool:
+    """Rewrite a `superseded` marker as `halted`, moving its evidence under `VOIDED_SUPERSEDE_FIELD`, and index the
+    run again; False and no write when the marker is absent, unreadable, names no sizing, or is not `superseded`.
+    The caller proves no successor holds the run: this helper checks only the marker."""
+    rd = Path(record_dir)
+    marker = _read(rd)
+    if marker is None or marker.get("status") != STATUS_SUPERSEDED or not isinstance(marker.get("sizing_rel"), str):
+        return False
+    restored = {k: v for k, v in marker.items() if k != SUPERSEDED_EVIDENCE_FIELD}
+    restored.update({"status": STATUS_HALTED, VOIDED_SUPERSEDE_FIELD: marker.get(SUPERSEDED_EVIDENCE_FIELD)})
+    _write(rd, restored)
+    _index_call("add_run", rd, halted_withheld(rd), sizing_rel=marker["sizing_rel"])
     return True
 
 
@@ -2624,10 +2932,11 @@ def named_halt_sizing(root: Path, named_id: str, call=None) -> "tuple[Optional[s
 
 
 def named_effective_stop_after(rd: Path, call_value: object) -> Optional[str]:
-    """The stop-after a submit naming the run at `rd` runs under: the call's own value, else `plan` when the
-    run's stop-after marker is still live, else None. The one derivation the hook echo and the op preflight share."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import stop_after_plan_live
+    """The stop-after a submit naming the run at `rd` runs under: the call's own value (the EM's clear), else
+    `plan` when the run or an ancestor in its lineage holds a live stop-after marker, else None. The one
+    derivation the hook echo and the op preflight share."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import lineage_stop_after
 
     if isinstance(call_value, str) and call_value:
         return call_value
-    return STOP_AFTER_PLAN if stop_after_plan_live(rd) else None
+    return lineage_stop_after(_root_or_parent(rd), rd.name)

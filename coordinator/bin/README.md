@@ -34,6 +34,10 @@ skills tree, `coordinator-content-repo/coordinator/skills/`, not this repo):
   declared consumers only and never deletes an orphan block. See
   `docs/wiki/snippet-sync-registry.md`
 
+- `coordinator-invoke dispatch.land_halted_run '{"run_id": "<run>"}'` — the
+  landing step a halted run's refusal names when its scoped tests pass;
+  `dispatch.record_halted_run_landed` records work that already landed
+
 An earlier investigation concluded these were vestigial (54 of 54, no
 consumer outside the assembler); that reading is REFUTED — the probe
 filtered out `.md` files, which is exactly where the second consumer is

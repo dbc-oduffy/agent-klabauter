@@ -18,7 +18,7 @@ import sys
 import threading
 import time
 from contextlib import AbstractContextManager, ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Generator, Optional, Sequence
 
@@ -26,8 +26,9 @@ from coordinator_core.group_em import capacity_admit, capacity_record, job_peaks
 from coordinator_core.testing import suite_mutex
 
 __all__ = [
-    "Admission", "RESOURCE_CLASSES", "class_resources", "held", "holder_for", "holder_text", "job_type",
-    "refusal_text", "resource_key", "resource_key_at_root",
+    "Admission", "BACKFILL_AGING_SECS", "RESOURCE_CLASSES", "admission_queue_path", "class_resources", "held",
+    "holder_for", "holder_text", "job_type", "queue_tail", "refusal_text", "resource_key", "resource_key_at_root",
+    "scoped_slot_count",
 ]
 
 RESOURCE_CLASSES = ("editor", "gpu")
@@ -41,6 +42,57 @@ _BACKOFF_MAX_S = 5.0
 # The unmeasured fallback books a zero-peak row; this sample only lets that row through decide().
 _UNMEASURED_RAM_MB = 1e15
 _UNMEASURED_DECLARED = {"ram_mb": 0.0}
+SCOPED_RUN_RAM_MB = 150
+_SCOPED_INFIX = "#scoped"
+_ADMISSION_INFIX = "#admission"
+# A scoped arrival may overtake older scoped waiters only while the oldest of them has waited less than this.
+BACKFILL_AGING_SECS = 120.0
+
+
+def _physical_cores() -> int:
+    """Physical core count (logical, then 1, when unreadable)."""
+    try:
+        import psutil
+
+        return int(psutil.cpu_count(logical=False) or os.cpu_count() or 1)
+    except Exception:  # contract: an unreadable box reads as one core
+        return 1
+
+
+def scoped_slot_count() -> int:
+    """How many named-file runs fit now: ``max(1, min(physical_cores // 2, available_MB // 150))``.
+
+    Read live from ``psutil`` on every call; any failure reads as 1 (today's exclusive behaviour).
+    """
+    try:
+        import psutil
+
+        cores = _physical_cores()
+        by_ram = int(psutil.virtual_memory().available / 2**20 // SCOPED_RUN_RAM_MB)
+        return max(1, min(cores // 2, by_ram))
+    except Exception:  # contract: fail closed to one slot, never crash
+        return 1
+
+
+def _slot_resource(worktree: str, index: int) -> str:
+    return "%s%s%d" % (worktree, _SCOPED_INFIX, index)
+
+
+def _live_foreign_holder(resource: str) -> Optional[dict]:
+    """The live holder of ``resource`` unless it is this process or one of its ancestors."""
+    current = suite_mutex.holder(path=suite_mutex.lock_path(resource))
+    if current is None or suite_mutex._holder_is_self_or_ancestor(int(current.get("pid") or 0)):
+        return None
+    return {**current, "resource": resource, "legacy": False}
+
+
+def _foreign_scoped_holder(worktree: str) -> Optional[dict]:
+    """A live scoped-slot holder of ``worktree`` (any index a count N can reach) that is not this run's own."""
+    for index in range(max(1, _physical_cores() // 2)):
+        found = _live_foreign_holder(_slot_resource(worktree, index))
+        if found is not None:
+            return found
+    return None
 
 
 @dataclass(frozen=True)
@@ -51,12 +103,27 @@ class Admission:
     ``wait`` is None when admitted; when the run was refused on measured headroom it is
     ``{short, headroom, peak_basis, box_id}`` where ``short`` holds the ``capacity_admit`` rows
     (``{resource, need, free}`` or a ``{resource: "measurement", reason}`` row). ``holders`` lists
-    the live holder records (``suite_mutex.holder`` shape) that blocked the run, else empty.
+    the live holder records (``suite_mutex.holder`` shape) that blocked the run, else empty. An
+    admitted scoped run carries ``slot`` (its index) and ``slots`` (the count N it was admitted
+    under); both stay None for a broad run. A refused run that waited on a queue ticket carries
+    ``queue_position`` (1-based rank among the live tickets of its worktree admission queue),
+    ``queue_size`` (how many live tickets that queue held) and ``admitted_ahead`` (the
+    ``{owner, pid, kind, admitted_at}`` records admitted since its ticket was taken).
     """
 
     admitted: bool
     wait: Optional[dict] = None
     holders: list = field(default_factory=list)
+    slot: Optional[int] = None
+    slots: Optional[int] = None
+    queue_position: Optional[int] = None
+    queue_size: Optional[int] = None
+    admitted_ahead: list = field(default_factory=list)
+
+
+def admission_queue_path(worktree: str) -> Path:
+    """The lock path whose ticket queue orders every suite admission of ``worktree``."""
+    return suite_mutex.lock_path(worktree + _ADMISSION_INFIX)
 
 
 def _normalise(path: "str | os.PathLike[str]") -> str:
@@ -140,13 +207,35 @@ def holder_text(current: dict) -> str:
     )
 
 
+def queue_tail(position: int, size: Optional[int], ahead: Sequence[dict]) -> str:
+    """``queue position N of M; admitted ahead since queued: owner pid P kind, ...`` (``none`` when empty)."""
+    named = ", ".join(
+        "%s pid %s %s" % (rec.get("owner", "?"), rec.get("pid", "?"), rec.get("kind", "?")) for rec in ahead
+    ) or "none"
+    return "queue position %d of %d; admitted ahead since queued: %s" % (position, size or position, named)
+
+
 def refusal_text(admission: "Admission", wait_secs: float) -> str:
-    """The exit-75 refusal line: the blocking holder, else the short measured axes."""
+    """The exit-75 refusal line: the blocking holder, else the older queued waiter, else the short measured axes.
+
+    A run that held a queue ticket appends ``; queue position N of M; admitted ahead since queued: ...``.
+    """
     tail = "waited %ds; suite not run (exit %d)" % (int(wait_secs), suite_mutex.EX_TEMPFAIL)
+    if admission.queue_position is not None:
+        tail += "; " + queue_tail(admission.queue_position, admission.queue_size, admission.admitted_ahead)
     if admission.holders:
         holder = admission.holders[0]
         return "[REFUSED] suite mutex held by %s (%s); %s" % (holder.get("owner", "unknown"), holder_text(holder), tail)
     short = (admission.wait or {}).get("short") or []
+    older = next((row for row in short if row.get("resource") == "queue"), None)
+    if older is not None:
+        boundary = (
+            "; a signed G-EM slot overtakes only unmeasured-peak waiters, never measured, scoped or signed ones"
+            if older.get("signed") else ""
+        )
+        return "[REFUSED] queued behind an older %s waiter %s (pid %s); %s%s" % (
+            older.get("kind", "?"), older.get("owner", "?"), older.get("pid", "?"), tail, boundary
+        )
     names = ", ".join(str(row.get("resource", "?")) for row in short) or "unknown"
     detail = "; ".join(
         "%s: need %s, free %s" % (row.get("resource", "?"), row.get("need", "?"), row.get("free", "?"))
@@ -157,21 +246,40 @@ def refusal_text(admission: "Admission", wait_secs: float) -> str:
     return "[REFUSED] box headroom short on %s; %s%s" % (names, tail, " [%s]" % detail if detail else "")
 
 
-def holder_for(resources: Sequence[str]) -> Optional[dict]:
-    """Any live holder of one of ``resources``, or of the legacy machine-wide lock; None when free.
+def holder_for(resources: Sequence[str], *, scoped: bool = False) -> Optional[dict]:
+    """Any live holder that would block a run of ``resources``, or of the legacy machine-wide lock; None when free.
 
     The record is the ``suite_mutex.holder`` shape (``owner``, ``pid``, ``cmd``, ...) plus
     ``resource`` (the held resource, None for the legacy lock) and ``legacy`` (True only for the
-    legacy lock). The legacy holder is checked first. Never raises.
+    legacy lock). The legacy holder is checked first. A broad run (``scoped`` False) is blocked by
+    any holder of ``resources`` or of a scoped slot of the worktree (``resources[0]``); a scoped
+    run is blocked by the worktree lock, any other resource, or every slot being held. Never raises.
     """
     try:
         legacy = suite_mutex.legacy_blocker()
         if legacy is not None:
             return {**legacy, "resource": None, "legacy": True}
+        worktree = resources[0] if resources else None
         for resource in sorted(set(resources)):
             current = suite_mutex.holder(path=suite_mutex.lock_path(resource))
             if current is not None:
                 return {**current, "resource": resource, "legacy": False}
+        if worktree is None:
+            return None
+        if scoped:
+            busy = None
+            for index in range(scoped_slot_count()):
+                slot = _slot_resource(worktree, index)
+                current = suite_mutex.holder(path=suite_mutex.lock_path(slot))
+                if current is None:
+                    return None
+                busy = {**current, "resource": slot, "legacy": False}
+            return busy
+        for index in range(max(1, _physical_cores() // 2)):
+            slot = _slot_resource(worktree, index)
+            current = suite_mutex.holder(path=suite_mutex.lock_path(slot))
+            if current is not None:
+                return {**current, "resource": slot, "legacy": False}
     except Exception:  # contract: never raise
         return None
     return None
@@ -253,16 +361,21 @@ def _is_measured(sample: dict, peak: Optional[dict], declared: Optional[dict]) -
 
 
 def _admit(
-    run: str, job_type: str, owner: str, pid: int, declared: Optional[dict], sample: dict, peak: Optional[dict]
+    run: str, job_type: str, owner: str, pid: int, declared: Optional[dict], sample: dict, peak: Optional[dict],
+    scoped: bool = False,
 ) -> tuple[bool, dict]:
-    """One admit attempt; ``(granted, wait_row)``. Granted only on a recorded grant row."""
+    """One admit attempt; ``(granted, wait_row)``. Granted only on a recorded grant row.
+
+    A scoped run never refuses on another suite booking; with no fresh sample it books its declared
+    peak against a neutral sample.
+    """
     try:
         if _is_measured(sample, peak, declared):
             reply = capacity_admit.admit(
                 run, job_type, sample, peak, declared=declared, pid=pid, owner_sid=owner
             )
         else:
-            other = _other_suite_booking(run)
+            other = None if scoped else _other_suite_booking(run)
             if other is not None:
                 return False, {
                     "short": [{"resource": "unmeasured", "reason": "suite_booking_live", "run": other.get("run")}],
@@ -272,7 +385,8 @@ def _admit(
                 }
             synthetic = {"box_id": sample.get("box_id"), "ram_avail_mb": _UNMEASURED_RAM_MB}
             reply = capacity_admit.admit(
-                run, job_type, synthetic, None, declared=_UNMEASURED_DECLARED, pid=pid, owner_sid=owner
+                run, job_type, synthetic, None, declared=declared if scoped else _UNMEASURED_DECLARED,
+                pid=pid, owner_sid=owner,
             )
     except Exception:  # contract: a failed admission is a shortage, never a grant
         return False, _short_row("ledger_unavailable")
@@ -306,6 +420,107 @@ def _log_cores(run: str, reply: dict) -> None:
         pass
 
 
+class _Queues:
+    """This run's places in the worktree admission queue and, for an unmeasured broad run, the unmeasured queue.
+
+    One ticket per queue is held for the whole wait and dropped on admit, timeout or error. Every
+    attempt consults both queues through ``blocker`` before any lock is taken. An unreadable queue
+    dir reads as empty, so admission degrades to an unordered retry, never a crash.
+    """
+
+    def __init__(self, owner: str, pid: int, worktree: str, kind: str, scoped: bool, ticketed: bool) -> None:
+        self.owner, self.pid, self.kind, self.scoped = owner, pid, kind, scoped
+        self.wt_path: Optional[Path] = admission_queue_path(worktree) if worktree else None
+        self.um_path = admission_queue_path(UNMEASURED_RESOURCE)
+        self.wt_ticket: Optional[str] = None
+        self.um_ticket: Optional[str] = None
+        if self.wt_path is not None:
+            qdir = suite_mutex._queue_dir(self.wt_path)
+            self.wt_ticket = suite_mutex._adopt_ticket(qdir, suite_mutex._live_tickets(qdir), owner)
+            if self.wt_ticket is None and ticketed:
+                self.wt_ticket = suite_mutex.take_ticket(owner, pid=pid, path=self.wt_path, extra={"kind": kind})
+        if ticketed and kind == "unmeasured":
+            self.um_ticket = suite_mutex.take_ticket(owner, pid=pid, path=self.um_path, extra={"kind": kind})
+        self.taken_at = time.time()
+        if self.wt_ticket is not None:
+            self.taken_at = suite_mutex._ticket_time_secs(self.wt_ticket)
+
+    def _older(self, path: Path, ticket: Optional[str]) -> list:
+        live = suite_mutex._live_tickets(suite_mutex._queue_dir(path))
+        return [(n, m) for n, m in live if ticket is None or n < ticket]
+
+    def _backfill_ok(self, older: list, worktree: str) -> bool:
+        """A scoped run may overtake only scoped waiters, with surplus free slots, inside the aging bound."""
+        if not self.scoped or any((m or {}).get("kind") != "scoped" for _, m in older):
+            return False
+        if time.time() - suite_mutex._ticket_time_secs(older[0][0]) >= BACKFILL_AGING_SECS:
+            return False
+        return self._free_slots_for(worktree) > len(older)
+
+    def _free_slots_for(self, worktree: str) -> int:
+        return sum(
+            1 for i in range(scoped_slot_count())
+            if suite_mutex.holder(path=suite_mutex.lock_path(_slot_resource(worktree, i))) is None
+        )
+
+    def blocker(self, worktree: str) -> Optional[dict]:
+        """The older live ticket this attempt may not overtake, as a wait row, else None (``_may_go``)."""
+        checks = []
+        if self.wt_path is not None:
+            checks.append((self.wt_path, self.wt_ticket, True))
+        if self.kind != "signed":
+            checks.append((self.um_path, self.um_ticket, False))
+        for path, ticket, backfill in checks:
+            older = self._older(path, ticket)
+            if self.kind == "signed":
+                older = [(n, m) for n, m in older if (m or {}).get("kind") != "unmeasured"]
+            if not older or (backfill and self._backfill_ok(older, worktree)):
+                continue
+            name, meta = older[0]
+            meta = meta or {}
+            return {
+                "short": [{
+                    "resource": "queue", "reason": "older_waiter", "owner": meta.get("owner", "?"),
+                    "pid": meta.get("pid", "?"), "kind": meta.get("kind", "broad"),
+                    "signed": self.kind == "signed",
+                }],
+                "headroom": {}, "peak_basis": None, "box_id": None,
+            }
+        return None
+
+    def drop(self) -> None:
+        if self.wt_ticket is not None and self.wt_path is not None:
+            suite_mutex.drop_ticket(self.wt_ticket, path=self.wt_path)
+        if self.um_ticket is not None:
+            suite_mutex.drop_ticket(self.um_ticket, path=self.um_path)
+        self.wt_ticket = self.um_ticket = None
+
+    def admitted(self) -> None:
+        """Append the admitted records, drop the tickets, and prune records past the wait window."""
+        held_um = self.um_ticket is not None
+        ticket = self.wt_ticket
+        self.drop()
+        if self.wt_path is not None:
+            suite_mutex.record_admission(self.wt_path, owner=self.owner, pid=self.pid, kind=self.kind, ticket=ticket)
+            suite_mutex.admitted_since(self.wt_path, time.time())
+        if held_um:
+            suite_mutex.record_admission(self.um_path, owner=self.owner, pid=self.pid, kind=self.kind, ticket=ticket)
+            suite_mutex.admitted_since(self.um_path, time.time())
+
+    def diagnose(self, outcome: Admission) -> Admission:
+        """``outcome`` with this run's queue position and the runs admitted ahead of its ticket."""
+        if self.wt_ticket is None or self.wt_path is None:
+            return outcome
+        live = suite_mutex._live_tickets(suite_mutex._queue_dir(self.wt_path))
+        names = [n for n, _ in live]
+        position = names.index(self.wt_ticket) + 1 if self.wt_ticket in names else len(names) + 1
+        ahead = [
+            {k: rec.get(k) for k in ("owner", "pid", "kind", "admitted_at")}
+            for rec in suite_mutex.admitted_since(self.wt_path, self.taken_at)
+        ]
+        return replace(outcome, queue_position=position, queue_size=max(len(names), position), admitted_ahead=ahead)
+
+
 @contextmanager
 def _held(
     owner: str,
@@ -316,8 +531,53 @@ def _held(
     pid: int,
     timeout: float,
     declared: Optional[dict],
+    scoped: bool = False,
+) -> Generator[Admission]:
+    scoped = scoped and bool(resources)
+    worktree = resources[0] if resources else ""
+    ticketed = timeout > 0
+    kind = "scoped" if scoped else "broad"
+    queues: Optional[_Queues] = None
+    try:
+        if not scoped and _has_axes(declared):
+            kind = "signed"
+        elif not scoped and ticketed:
+            try:
+                if not _is_measured(_local_sample(), job_peaks.peak(job_type), declared):
+                    kind = "unmeasured"
+            except Exception:  # contract: an unreadable sample reads as a measured (broad) run
+                pass
+        queues = _Queues(owner, pid, worktree, kind, scoped, ticketed)
+        with _attempts(
+            owner, cmd, resources=resources, job_type=job_type, pid=pid, timeout=timeout, declared=declared,
+            scoped=scoped, queues=queues,
+        ) as outcome:
+            result = outcome if outcome.admitted else queues.diagnose(outcome)
+            queues.drop()
+            yield result
+    finally:
+        if queues is not None:
+            queues.drop()
+
+
+@contextmanager
+def _attempts(
+    owner: str,
+    cmd: str,
+    *,
+    resources: Sequence[str],
+    job_type: str,
+    pid: int,
+    timeout: float,
+    declared: Optional[dict],
+    scoped: bool,
+    queues: _Queues,
 ) -> Generator[Admission]:
     names = sorted({r for r in resources})
+    scoped = scoped and bool(resources)
+    worktree = resources[0] if resources else ""
+    if scoped and not _has_axes(declared):
+        declared = {"ram_mb": SCOPED_RUN_RAM_MB}
     run = "%s:%s" % (owner, names[0] if names else "")
     deadline = time.monotonic() + max(0.0, timeout)
     interval = _BACKOFF_INITIAL_S
@@ -339,11 +599,47 @@ def _held(
             _backoff(remaining)
             continue
 
+        queued = queues.blocker(worktree)
+        if queued is not None:
+            outcome = Admission(admitted=False, wait=queued)
+            if remaining <= 0:
+                break
+            _backoff(remaining)
+            continue
+
         sample = _local_sample()
         peak = job_peaks.peak(job_type)
-        order = sorted({*names, *(() if _is_measured(sample, peak, declared) else (UNMEASURED_RESOURCE,))})
         attempt = ExitStack()
         blocked: Optional[str] = None
+        slot_index: Optional[int] = None
+        slots: Optional[int] = None
+        if scoped:
+            slots = scoped_slot_count()
+            busy: Optional[dict] = None
+            for index in range(slots):
+                slot = _slot_resource(worktree, index)
+                got = attempt.enter_context(
+                    suite_mutex.held(
+                        owner, cmd, 0.0, pid=pid, path=suite_mutex.lock_path(slot), track_pid=pid
+                    )
+                )
+                if got:
+                    slot_index = index
+                    run = "%s:%s" % (owner, slot)
+                    break
+                busy = suite_mutex.holder(path=suite_mutex.lock_path(slot)) or busy
+                busy = {**busy, "resource": slot, "legacy": False} if busy else None
+            if slot_index is None:
+                attempt.close()
+                outcome = Admission(admitted=False, holders=[busy] if busy else [])
+                remaining = max(0.0, deadline - time.monotonic())
+                if remaining <= 0:
+                    break
+                _backoff(remaining)
+                continue
+            order = sorted(set(names) - {worktree})
+        else:
+            order = sorted({*names, *(() if _is_measured(sample, peak, declared) else (UNMEASURED_RESOURCE,))})
         for resource in order:
             got = attempt.enter_context(
                 suite_mutex.held(
@@ -367,15 +663,28 @@ def _held(
             )
             break
 
+        # Lock-then-check: a scoped slot and the worktree lock are never both held by different runs.
+        if worktree:
+            foreign = _live_foreign_holder(worktree) if scoped else _foreign_scoped_holder(worktree)
+            if foreign is not None:
+                attempt.close()
+                outcome = Admission(admitted=False, holders=[foreign])
+                remaining = max(0.0, deadline - time.monotonic())
+                if remaining <= 0:
+                    break
+                _backoff(remaining)
+                continue
+
         # A legacy holder may have appeared while the locks were taken.
         legacy = suite_mutex.legacy_blocker()
         if legacy is not None and legacy.get("owner") != owner:
             attempt.close()
             continue
 
-        granted, wait = _admit(run, job_type, owner, pid, declared, sample, peak)
+        granted, wait = _admit(run, job_type, owner, pid, declared, sample, peak, scoped)
         if granted:
             stack = attempt
+            queues.admitted()
             break
         attempt.close()
         outcome = Admission(admitted=False, wait=wait)
@@ -391,7 +700,7 @@ def _held(
     sampler = _PeakSampler(pid)
     sampler.start()
     try:
-        yield Admission(admitted=True)
+        yield Admission(admitted=True, slot=slot_index, slots=slots)
     finally:
         peak_ram_mb = sampler.stop()
         stack.close()
@@ -408,6 +717,7 @@ def held(
     pid: int,
     timeout: float = 0.0,
     declared: Optional[dict] = None,
+    scoped: bool = False,
 ) -> AbstractContextManager[Admission]:
     """Context manager admitting ``owner``'s run of ``cmd`` on measured headroom and locking ``resources``.
 
@@ -420,7 +730,25 @@ def held(
     suite booking is live. On exit the locks are released in reverse and the subject tree's peak
     resident memory is recorded under ``job_type``; the booking lapses once ``pid`` is gone. Never
     admitted unless both the booking and the locks are held.
+
+    ``scoped=True`` (a run naming only existing test files) swaps the worktree lock
+    (``resources[0]``) for the first free of ``scoped_slot_count()`` counted slot locks of that
+    worktree, probed without waiting and re-probed with backoff while all are busy; it never takes
+    the unmeasured lock, never refuses on another suite booking, and books ``declared`` or 150 MB
+    when no peak exists. A scoped run is admitted only while no other run holds the worktree lock,
+    and a broad run (the default) only while no other run holds a scoped slot.
+
+    A ``timeout`` above 0 takes one ticket in the worktree admission queue (and, for an unmeasured
+    broad run, the unmeasured queue) for the whole wait; an attempt goes only when no older live
+    ticket is ahead of it, except that a scoped run backfills ahead of older scoped waiters while
+    free slots exceed them and the oldest has waited under ``BACKFILL_AGING_SECS``. A refused run
+    reports ``queue_position`` and ``admitted_ahead``.
+
+    A broad run whose ``declared`` carries a peak (a G-EM-signed slot grant) queues as ``signed``:
+    it overtakes older ``unmeasured`` waiters in both queues, and stays behind every older
+    measured, scoped or signed waiter. The peak must still fit ``capacity_admit``.
     """
     return _held(
-        owner, cmd, resources=resources, job_type=job_type, pid=pid, timeout=timeout, declared=declared
+        owner, cmd, resources=resources, job_type=job_type, pid=pid, timeout=timeout, declared=declared,
+        scoped=scoped,
     )

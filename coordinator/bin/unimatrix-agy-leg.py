@@ -92,7 +92,7 @@ def send(text):
     last = None
     for base in base_urls():
         req = urllib.request.Request(base.rstrip("/") + METHOD, data=body, method="POST", headers={
-            "Content-Type": "application/json", "x-codeium-csrf-token": token})
+            "Content-Type": "application/json", "x-codeium-csrf-token": token, "x-antigravity-csrf-token": token})
         try:
             with urllib.request.urlopen(req, timeout=30) as r:
                 resp = {"ok": True, "status": r.status, "base": base, "body": r.read(2000).decode("utf-8", "replace")}

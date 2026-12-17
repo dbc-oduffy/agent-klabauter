@@ -2021,11 +2021,16 @@ def _code_rows_from_checkpoints(
 
     from coordinator_core.frontmatter.schema_validate import check_plan_tasks_source
     from coordinator_core.ops.dispatch_emit.plan_row_coding import flip_rows_coded
+    from coordinator_core.ops.spine_dump import SpineWriteRefused
 
     updated = text
     coded: dict[str, list[str]] = {}
     for sha, ids in walk.landed.items():
-        updated, flipped = flip_rows_coded(updated, set(ids), sha)
+        try:
+            updated, flipped = flip_rows_coded(updated, set(ids), sha)
+        except SpineWriteRefused as refused:
+            print(f"spine refused, no rows coded: {refused}", file=sys.stderr)
+            return text, {}, walk_info
         if flipped:
             coded[sha] = sorted(flipped)
     if not coded:
@@ -3043,8 +3048,7 @@ def stamp_premise_closes(plan_path: Path, closes: dict, root: Path) -> list[str]
         ptm._validate_all(
             rows, governed=is_governed_plan(fm), touched_ids=set(stamped), plan_created=fm.get("created"),
         )
-        start, end = located.span
-        return old_text[:start] + ptm._patch_body(located.body, original, rows) + old_text[end:]
+        return ptm._splice_body(old_text, located.span, ptm._patch_body(located.body, original, rows))
 
     locked_rmw(Path(plan_path), mutate, repo_root=Path(root))
     return stamped

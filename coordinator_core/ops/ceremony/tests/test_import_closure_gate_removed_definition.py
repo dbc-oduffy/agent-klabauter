@@ -100,8 +100,27 @@ def test_an_unreadable_head_tree_refuses_with_the_undecided_diagnostic(tmp_path,
     root = _repo(tmp_path, head)
     monkeypatch.setattr(commit_gates, "_head_py_matching", unreadable)
     out = _gate(root, {**head, "pkg/x.py": LANDED_X}, ["pkg/x.py"])
+    assert out.passed
+    assert any("import_closure_gate: advisory: HEAD could not be read" in d and "tree gone" in d for d in out.diagnostics), out.diagnostics
+
+
+def test_a_deadline_exceeded_before_the_importer_parses_passes_with_an_advisory(tmp_path, monkeypatch):
+    from coordinator_core.ops.ceremony import commit_gates
+
+    head = _head("from pkg.x import name\n")
+    root = _repo(tmp_path, head)
+    monkeypatch.setattr(commit_gates, "_IMPORT_CLOSURE_DEADLINE_SECONDS", -1.0)
+    out = _gate(root, {**head, "pkg/x.py": LANDED_X}, ["pkg/x.py"])
+    assert out.passed
+    assert len(out.diagnostics) == 1 and out.diagnostics[0].startswith("import_closure_gate: advisory: deadline"), out.diagnostics
+
+
+def test_a_genuine_dangling_import_stays_refused_with_the_default_deadline(tmp_path):
+    head = _head("from pkg.x import name\n")
+    root = _repo(tmp_path, head)
+    out = _gate(root, {**head, "pkg/x.py": LANDED_X}, ["pkg/x.py"])
     assert not out.passed
-    assert any("could not be read" in d and "tree gone" in d for d in out.diagnostics), out.diagnostics
+    assert not any("advisory" in d for d in out.diagnostics), out.diagnostics
 
 
 def test_the_importer_landing_in_the_same_commit_without_the_import_passes(tmp_path):

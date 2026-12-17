@@ -105,14 +105,16 @@ def test_a_kept_path_whose_hunk_collides_with_head_is_named_unlandable(repo) -> 
     assert KEPT not in doc["paths"]
 
 
-def test_a_kept_path_without_a_baseline_records_nothing(repo) -> None:
+def test_a_kept_path_without_a_baseline_records_no_delta_and_is_named_excluded(repo) -> None:
     _kept_run(repo, pre=_text({}), tree=_text({8: "OWN"}))
     _put(repo, f"{RECORD}/manifest.json", json.dumps({"rows": [], "write_baseline": {}}).encode("utf-8"))
 
     paths = _record_directly(repo)
 
-    assert paths == []
-    assert not (repo / RECORD / halt_refire.WITHHELD_OWN_DELTA_FILE).exists()
+    assert paths == [f"{RECORD}/{halt_refire.WITHHELD_OWN_DELTA_FILE}"]
+    doc = _recorded(repo)
+    assert doc["paths"] == {}
+    assert doc["excluded"] == {KEPT: "unattributed-to-run"}
 
 
 def test_the_halted_record_commit_records_the_kept_path_own_delta(repo) -> None:

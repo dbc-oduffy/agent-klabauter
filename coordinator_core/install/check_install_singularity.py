@@ -231,7 +231,10 @@ def _registry_live_path(_claude_base: Optional[str]) -> str:
     re-introduce a hand-rolled TOML read here; route through
     ``machine_resolver.registry_get``.
     """
-    return machine_resolver.registry_get("plugin.mirrors.coordinator-claude.live_path") or ""
+    try:
+        return machine_resolver.registry_get("plugin.mirrors.coordinator-claude.live_path") or ""
+    except ValueError:
+        return ""
 
 
 def _registry_venv_pin(_claude_base: Optional[str]) -> str:
@@ -239,7 +242,10 @@ def _registry_venv_pin(_claude_base: Optional[str]) -> str:
     registry (``machine_resolver.registry_get``). See ``_registry_live_path``
     negative-spec — same two defects (wrong dir, `.local`-only) applied here
     before this fix."""
-    return machine_resolver.registry_get("coordinator.python") or ""
+    try:
+        return machine_resolver.registry_get("coordinator.python") or ""
+    except ValueError:
+        return ""
 
 
 def _read_json(path: str) -> Optional[dict]:
@@ -255,13 +261,18 @@ def _read_json(path: str) -> Optional[dict]:
 def _settings_coordinator_path(file_path: str) -> str:
     """Read coordinator-claude marketplace path from a settings JSON file
     (settings.json or settings.local.json).
-    Path is at: extraKnownMarketplaces["coordinator-claude"]["source"]["path"].
+    Path is at: extraKnownMarketplaces["agent-coordinator"|"coordinator-claude"]["source"]["path"].
     Returns empty string on any failure."""
     data = _read_json(file_path)
     if data is None:
         return ""
     mkts = data.get("extraKnownMarketplaces", {})
-    entry = mkts.get("coordinator-claude", {}) if isinstance(mkts, dict) else {}
+    if isinstance(mkts, dict):
+        entry = mkts.get("agent-coordinator")
+        if not isinstance(entry, dict):
+            entry = mkts.get("coordinator-claude", {})
+    else:
+        entry = {}
     if not isinstance(entry, dict):
         return ""
     src = entry.get("source", {})
@@ -273,12 +284,14 @@ def _settings_coordinator_path(file_path: str) -> str:
 
 def _known_marketplaces_coordinator_path(file_path: str) -> str:
     """Read coordinator-claude marketplace path from known_marketplaces.json.
-    Path is at: ["coordinator-claude"]["source"]["path"].
+    Path is at: ["agent-coordinator"|"coordinator-claude"]["source"]["path"].
     Returns empty string on any failure."""
     data = _read_json(file_path)
     if data is None:
         return ""
-    entry = data.get("coordinator-claude", {})
+    entry = data.get("agent-coordinator")
+    if not isinstance(entry, dict):
+        entry = data.get("coordinator-claude", {})
     if not isinstance(entry, dict):
         return ""
     src = entry.get("source", {})
