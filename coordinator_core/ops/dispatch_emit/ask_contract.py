@@ -2308,11 +2308,18 @@ def stamp_run_fire(
 
     Sets `fire_id` and `registration_generation` (dropped when None, so a prior owner's token never
     labels this fire). True when it wrote. False, nothing written, for an unsafe run id, an absent or
-    malformed record, or a halted/landed one: a terminal stage belongs to a superseded attempt.
+    malformed record, or a halted/landed one: a terminal stage belongs to a superseded attempt. The one
+    exception: a halted stage whose halt is a stale detached-emit failure with its script standing is
+    superseded (`halted_run.supersede_detached_emit_halt`) and bound as `staged`.
     Never raises."""
     try:
         path = record_dir(repo_root, run_id) / RUN_STAGE_FILE
         data = _read_json_object(path)
+        if data and fire_id and data.get("stage") == "halted":
+            from coordinator_core.ops.dispatch_emit import halted_run
+
+            if halted_run.supersede_detached_emit_halt(repo_root, run_id, fire_id):
+                data["stage"] = "staged"
         if not data or data.get("stage") in _HEARTBEAT_TERMINAL or not fire_id:
             return False
         data["fire_id"] = fire_id

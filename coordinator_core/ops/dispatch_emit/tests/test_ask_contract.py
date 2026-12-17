@@ -322,7 +322,16 @@ def test_research_target_refusal_marker_matches_the_refusal_and_not_other_failur
     assert not rx.search("sizing-assemble: --exit-criterion names a suite tier")
 
 
-def test_a_research_target_refusal_halts_with_the_refusal_and_a_remedy_naming_the_forms() -> None:
+@pytest.fixture
+def _literal_ask_script(monkeypatch):
+    """The composed ask script stays readable text (not minified) for the tests that read its literal source."""
+    from coordinator_core.ops.dispatch_emit import ask_compose, emit
+
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 10**9)
+    monkeypatch.setattr(ask_compose, "_OVERFLOW_TEXT_BYTES", 10**9)
+
+
+def test_a_research_target_refusal_halts_with_the_refusal_and_a_remedy_naming_the_forms(_literal_ask_script) -> None:
     from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
     from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 
@@ -525,6 +534,18 @@ def test_stamp_run_fire_refuses_absent_unsafe_and_terminal_stages(tmp_path: Path
     assert _stage_file(tmp_path, "run-h").read_bytes() == before
 
 
+def test_stamp_run_fire_leaves_a_run_failed_halt_of_another_origin_halted(tmp_path: Path) -> None:
+    from coordinator_core.ops.dispatch_emit import emit_failure, halted_run
+
+    c.write_run_stage_at(c.record_dir(tmp_path, "run-x"), "minted", session_id="s")
+    script = tmp_path / c.RUN_DIR_ROOT / "run-x.workflow.mjs"
+    script.parent.mkdir(parents=True)
+    script.write_text("// s\n", encoding="utf-8")
+    assert emit_failure.record(tmp_path, "run-x", sizing_rel=None, refusal="emit-failed: boom", session_id=None)
+    assert c.stamp_run_fire(tmp_path, "run-x", "f1", "g1") is False
+    assert halted_run._read(c.record_dir(tmp_path, "run-x"))["status"] == halted_run.STATUS_HALTED
+
+
 def test_resume_restamp_over_a_halted_stage_drops_the_superseded_fire_binding(tmp_path: Path) -> None:
     c.write_run_stage_at(c.record_dir(tmp_path, "run-r"), "minted", session_id="s")
     c.stamp_run_fire(tmp_path, "run-r", "f1", "g1")
@@ -696,7 +717,7 @@ def test_the_composed_helper_carries_the_contracts_satisfied_patterns() -> None:
     assert claim in helper and refusal in helper
 
 
-def test_a_research_target_refusal_halt_resumes_from_its_scout_values_without_the_scout(tmp_path) -> None:
+def test_a_research_target_refusal_halt_resumes_from_its_scout_values_without_the_scout(tmp_path, _literal_ask_script) -> None:
     import re
     import shutil
     import subprocess
@@ -713,10 +734,9 @@ def test_a_research_target_refusal_halt_resumes_from_its_scout_values_without_th
             "let _halted = null, _writes = [], _gated = [], _sizingRel = null;\n"
             "const _runId = 'run-1', REPO_ROOT = '/r', _SESSION_ID = null, _crossRepoApproved = false;\n"
             "const _agentDefsClause = () => ''; const _agentHead = () => ''; const _agentRead = () => ''; "
-            "const _briefPrecedenceTail = '';\nconst phase = () => {};\nconst _hostGateOwner = () => false; const _ragGate = async () => {};\n"
-            f"const args = {args_js};\nconst _refireCmd = () => 'REFIRE';\n"
+            "const _briefPrecedenceTail = '';\nconst phase = () => {};\nconst _ragGate = async () => {};\n"
+            f"const args = {args_js};\n"
             + m._prelude(m._compose())
-            + "".join(f"const {n} = {{}};\n" for n in sorted(set(re.findall(r"_SJ\d+", m._span(m._compose())))))
             + "\nlet _ragBlock = '';\n"
             f"const _replies = {json.dumps(replies)};\nconst _calls = [];\n"
             "const agent = async (p, o) => { _calls.push(o.label); return _replies.shift(); };\n"

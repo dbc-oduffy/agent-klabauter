@@ -62,6 +62,9 @@ def _stale_reason(root: Path, run_dir: Path, withheld: "list[str]") -> Optional[
     for rel in withheld:
         if not (root / rel).is_file():
             continue
+        # invariant: the scoped leg stamps code only, so an unstamped docs/ or state/ record is not test drift.
+        if rel not in blobs and rel.replace("\\", "/").startswith(("docs/", "state/")):
+            continue
         if blobs.get(rel) != commit.checkin_blob_sha(root, rel):
             drifted.append(rel)
     return ("the tested blobs differ from the working tree (or were never tested): " + ", ".join(drifted)) if drifted else None

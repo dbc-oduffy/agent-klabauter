@@ -21,6 +21,8 @@ def _is_memo_send_row(raw: dict) -> bool:
     """
     if raw.get("kind") in ("memo-send", "memo_send"):
         return True
+    if is_inbound_disposition_row(raw):
+        return False
     paths = [raw.get("surface"), *(raw.get("writes") or ())]
     from coordinator_core.session.machinery_paths import LEGACY_MEMO_OUTBOX_RELDIR, MEMO_OUTBOX_RELDIR
 
@@ -92,6 +94,36 @@ def _is_receiver_inbox_surface(raw: dict) -> bool:
     return False
 
 
+def is_inbound_disposition_row(raw: dict) -> bool:
+    """Does this row resolve an inbound memo rather than send an outbound one?
+
+    True when the row names the receiver inbox (a ``state/cross-repo/inbox`` surface or
+    ``writes_under``, or an inbox memo file in ``writes``), carries an inbound reference (a
+    ``receipt:`` that is not a ``memo-outbox/sent/<slug>.md`` path, or an inbox memo file in
+    ``writes``), and shows no outbound evidence: not ``kind: memo-send``, no ``memo_to``, no
+    memo-outbox path on ``surface``/``writes``/``writes_under``, no sent-receipt ``receipt:``
+    or ``disposition_ref``. Pure: no I/O, and independent of ``memo_row_slug``."""
+    if raw.get("kind") in ("memo-send", "memo_send") or raw.get("memo_to"):
+        return False
+    from coordinator_core.ops.dispatch_emit.source_memo_ref import inbox_memo_refs
+    from coordinator_core.session.machinery_paths import LEGACY_MEMO_OUTBOX_RELDIR, MEMO_OUTBOX_RELDIR
+
+    receipt = raw.get("receipt")
+    if memo_receipt_slug(receipt) or memo_receipt_slug(raw.get("disposition_ref")):
+        return False
+    writes = [p for p in (raw.get("writes") or ()) if isinstance(p, str)]
+    for p in (raw.get("surface"), *writes, *(raw.get("writes_under") or ())):
+        if isinstance(p, str):
+            posix = p.replace("\\", "/").strip("/")
+            if any(f"/{d}/" in f"/{posix}/" for d in (MEMO_OUTBOX_RELDIR, LEGACY_MEMO_OUTBOX_RELDIR)):
+                return False
+    norm_writes = [p.strip().replace("\\", "/") for p in writes]
+    inbox_writes = [p for p in norm_writes if inbox_memo_refs(p) == (p,)]
+    if not (_is_receiver_inbox_surface(raw) or inbox_writes):
+        return False
+    return bool(inbox_writes) or (isinstance(receipt, str) and bool(receipt.strip()))
+
+
 def inbound_close_path(raw: dict) -> Optional[str]:
     """The one repo-relative ``state/cross-repo/inbox/<name>.md`` path that every non-empty
     ``surface`` and ``writes`` entry is exactly, for a row naming no memo slug; else ``None``.
@@ -154,6 +186,8 @@ def memo_row_slug(raw: dict) -> Optional[str]:
     """
     from coordinator_core.ops.fleet.memo_wire import memo_outbox_topic
 
+    if is_inbound_disposition_row(raw):
+        return None
     receipt = raw.get("receipt")
     if isinstance(receipt, str) and receipt.strip():
         leaf = receipt.strip().replace("\\", "/").rsplit("/", 1)[-1]

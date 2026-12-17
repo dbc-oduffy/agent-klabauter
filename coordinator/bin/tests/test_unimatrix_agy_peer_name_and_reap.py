@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -35,6 +36,20 @@ def user(tmp_path, monkeypatch):
     (settings / "unimatrix" / "agy-legs").mkdir(parents=True)
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(settings))
     return home
+
+
+@pytest.fixture
+def em_conversation(tmp_path, monkeypatch):
+    conversations = tmp_path / "conversations"
+    conversations.mkdir()
+    monkeypatch.setenv("UNIMATRIX_AGY_CONVERSATIONS_DIR", str(conversations))
+    con = sqlite3.connect(conversations / f"{CONV}.db")
+    try:
+        con.execute("CREATE TABLE gen_metadata (idx INTEGER, data BLOB)")
+        con.execute("INSERT INTO gen_metadata VALUES (0, ?)", (b"\x0a\x03model",))
+        con.commit()
+    finally:
+        con.close()
 
 
 def legs(tmp_path):
@@ -75,7 +90,7 @@ def test_config_home_prefix_is_a_path_boundary(user):
     assert sess.payload_cwd({"cwd": str(sibling)}) == str(sibling)
 
 
-def test_peer_is_named_from_the_workspace_repo_not_the_config_dir(user, tmp_path):
+def test_peer_is_named_from_the_workspace_repo_not_the_config_dir(user, tmp_path, em_conversation):
     repo = user / "projrepo"
     (repo / ".git").mkdir(parents=True)
     ws = repo / "scratch" / "agy-proof"
@@ -89,7 +104,9 @@ def test_peer_is_named_from_the_workspace_repo_not_the_config_dir(user, tmp_path
     assert len(names) == 1 and names[0].startswith("agy-projrepo-") and "config" not in names[0]
 
 
-def test_registration_reaps_dead_replaced_and_unbacked_agy_rows_and_keeps_the_live_one(user, tmp_path):
+def test_registration_reaps_dead_replaced_and_unbacked_agy_rows_and_keeps_the_live_one(
+    user, tmp_path, em_conversation
+):
     gone, dead, reused, other = "gone-conv", "dead-conv", "reused-conv", "live-other"
     write_leg(tmp_path, dead, pid=dead_pid(), procStart="x")
     write_leg(tmp_path, reused, pid=os.getpid(), procStart="not-this-process-start")
@@ -111,12 +128,19 @@ def test_registration_reaps_dead_replaced_and_unbacked_agy_rows_and_keeps_the_li
     assert any(r.get("target") == CONV for r in rows)
 
 
-def test_the_row_just_bound_survives_even_when_its_leg_pid_is_dead(user, tmp_path):
+def test_the_row_just_bound_survives_even_when_its_leg_pid_is_dead(user, tmp_path, em_conversation):
     write_leg(tmp_path, CONV, pid=dead_pid(), cwd=str(user))
     sess.bind_peer(CONV, legs(tmp_path) / f"{CONV}.json")
     rows = json.loads(peers_file(tmp_path).read_text())
     rows = rows["peers"] if isinstance(rows, dict) else rows
     assert [r["target"] for r in rows] == [CONV]
+
+
+def test_bind_peer_refuses_a_child_even_with_top_level_store_evidence(user, tmp_path, em_conversation):
+    write_leg(tmp_path, CONV, pid=os.getpid(), cwd=str(user))
+    status = sess.bind_peer(CONV, legs(tmp_path) / f"{CONV}.json", {"conversationId": CONV, "agentId": "child"})
+    assert status == "not-em"
+    assert not peers_file(tmp_path).exists()
 
 
 def test_register_without_a_sidecar_module_starts_the_pending_leg(user, tmp_path, monkeypatch):

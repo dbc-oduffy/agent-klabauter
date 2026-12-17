@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, ask_roadmap, ask_staged_prompts, emit, prompt_fragments
+from coordinator_core.ops.dispatch_emit import (
+    ask_compose,
+    ask_compose_split,
+    ask_phase_children,
+    ask_plan_blitz,
+    ask_roadmap,
+    ask_staged_prompts,
+    emit,
+    prompt_fragments,
+)
 from coordinator_core.ops.dispatch_emit.ask_staged_prompts import compact_staging
 from coordinator_core.warm.caller_context import resolve_caller_context
 
@@ -207,3 +219,111 @@ def test_cap_below_the_spill_tiers_reach_refuses_with_spill_wording(_production_
     assert "1000-byte cap" in str(exc.value)
     assert str(exc.value).endswith(ask_compose.SPILL_TIER_SUFFIX)
     assert sink == {}
+
+
+_NODE = shutil.which("node")
+_RECORD = "state/warp/run-1"
+_RUNNER = (
+    "const fs=require('fs');const AF=Object.getPrototypeOf(async function(){}).constructor;"
+    "const strip=(t)=>t.replace(/^export const meta/m,'const meta');"
+    "globalThis.workflow=async({scriptPath,args})=>new AF('args',strip(fs.readFileSync(scriptPath,'utf8')))(args);"
+    "new AF('args',strip(fs.readFileSync(process.argv[1],'utf8')))(JSON.parse(process.argv[2])).then((r)=>console.log(r));"
+)
+
+
+def _flow_script(statements: int = 6, pad: int = 20_000) -> str:
+    """A script with prefix state and helper, ``statements`` padded tail statements, an early-return wrapper and a final return."""
+    body = [
+        "export const meta = { name: 'x' };",
+        "let _acc = 0;",
+        "const _tag = 'ok';",
+        "function _bump(n) { return n + 1; }",
+    ]
+    body += [f"_acc = _bump(_acc) + '{'p' * pad}'.length * 0 + {i};" for i in range(statements)]
+    body += ["if (_acc > 3) { const _inner = _acc * 2; _acc = _inner; }"]
+    body += ["return JSON.stringify({ acc: _acc, tag: _tag, args: typeof args });"]
+    return "\n".join(body) + "\n"
+
+
+def _run(path: Path, args: dict) -> str:
+    done = subprocess.run(
+        [_NODE, "-e", _RUNNER, str(path), json.dumps(args)], capture_output=True, text=True, timeout=60,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def test_split_over_cap_children_fit_the_ceiling_and_the_parent_fits_the_cap(monkeypatch):
+    monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 40_000)
+    script = _flow_script()
+    result = ask_compose_split.split_over_cap(script, {}, _RECORD, repo_root="/r", cap=60_000)
+
+    assert len(result.parent.encode("utf-8")) <= 60_000 < len(script.encode("utf-8"))
+    assert len(result.children) >= 2
+    assert all(len(t.encode("utf-8")) <= 40_000 for t in result.children.values())
+    assert all(k.startswith(f"{_RECORD}/phases/") for k in result.children)
+    assert "_runPhaseChildren(_PHASE_MANIFEST" in result.parent
+
+
+@pytest.mark.skipif(_NODE is None, reason="node is not installed")
+def test_split_script_returns_what_the_whole_script_returns(monkeypatch, tmp_path):
+    monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 40_000)
+    script = _flow_script()
+    result = ask_compose_split.split_over_cap(script, {}, _RECORD, repo_root=tmp_path.as_posix(), cap=60_000)
+    (tmp_path / "whole.mjs").write_text(script, encoding="utf-8")
+    (tmp_path / "parent.mjs").write_text(result.parent, encoding="utf-8")
+    for rel, text in result.children.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+    whole = _run(tmp_path / "whole.mjs", {"repo_root": tmp_path.as_posix()})
+    split = _run(tmp_path / "parent.mjs", {"repo_root": tmp_path.as_posix()})
+
+    assert json.loads(whole)["acc"] == 42 and split == whole
+
+
+def test_a_script_reading_a_staged_prompt_the_sink_lacks_is_refused():
+    with pytest.raises(ask_compose_split.SplitRefused, match="p-gone"):
+        ask_compose_split.split_over_cap("const t = _readStagedPrompt('p-gone');\n", {}, _RECORD, cap=100)
+
+
+def test_one_statement_over_the_child_ceiling_refuses(monkeypatch):
+    monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 12_000)
+    with pytest.raises(ask_compose_split.SplitRefused, match="child ceiling"):
+        ask_compose_split.split_over_cap(_flow_script(statements=4, pad=20_000), {}, _RECORD, repo_root="/r", cap=40_000)
+
+
+def test_the_final_tier_files_children_in_the_sink_and_returns_the_parent(monkeypatch):
+    monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 40_000)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 60_000)
+    script = _flow_script()
+
+    @ask_compose._overflow_tier
+    def compose(*, staged_out, run_id, repo_root):
+        staged_out["kept"] = "body"
+        raise ask_compose._OverCap("composed ask script is over the cap", None, script)
+
+    sink: dict = {}
+    parent = compose(staged_out=sink, run_id="run-1", repo_root="/r")
+
+    assert "_runPhaseChildren(_PHASE_MANIFEST" in parent
+    assert sink["kept"] == "body" and sum("/phases/" in k for k in sink) >= 2
+    assert ask_compose._SPILL.get() is False and ask_compose._DEGRADED.get() is False
+
+
+def test_the_final_tier_refuses_with_an_untouched_sink_when_no_split_fits(monkeypatch):
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 200)
+
+    @ask_compose._overflow_tier
+    def compose(*, staged_out, run_id, repo_root):
+        staged_out["kept"] = "body"
+        raise ask_compose._OverCap("composed ask script is over the cap", None, _flow_script())
+
+    sink = {"existing": "keep"}
+    with pytest.raises(ask_compose._OverCap) as exc:
+        compose(staged_out=sink, run_id="run-1", repo_root="/r")
+
+    assert str(exc.value).endswith(ask_compose.SPILL_TIER_SUFFIX) and "split refused" in str(exc.value)
+    assert sink == {"existing": "keep"}

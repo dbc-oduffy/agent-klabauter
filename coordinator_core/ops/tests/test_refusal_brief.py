@@ -75,3 +75,14 @@ def test_multibyte_text_is_measured_in_utf8_bytes():
 def test_oversized_next_and_record_are_still_under_the_ceiling():
     out = brief({"refused": "x", "reason": "r", "next_action": "go " * 400}, record="p/" * 300)
     assert size(out) <= CEILING_BYTES
+
+
+def test_split_halt_next_is_the_fire_next_sibling_call_ahead_of_next_action():
+    reply = {"halted": "split", "reason": "r", "split": {"parent_id": "parent-aa11"}, "next_action": "Refire it."}
+    assert brief(reply)["next"] == 'dispatch.fire_next_sibling {"parent_id":"parent-aa11"}'
+    nested = {"halted_by": {"halted": "split", "split": {"parent_id": "p2"}}}
+    assert brief(nested)["next"] == 'dispatch.fire_next_sibling {"parent_id":"p2"}'
+
+
+def test_non_split_halt_next_is_unchanged():
+    assert brief({"halted": "x", "split": {}, "next_action": "Refire it."})["next"] == "Refire it."

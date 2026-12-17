@@ -156,9 +156,9 @@ def test_main_on_windows_inherits_the_console_with_one_model_and_the_env_set(mon
     assert cc.main(["--coordinator", "--yolo", "--cd", "/w"]) == 7
     assert calls["execv"] == []
     (argv, kw), = calls["call"]
-    assert argv[:4] == ["codex-bin", "-c", CONCURRENCY, BYPASS]
+    assert argv[:6] == ["codex-bin", "-c", CONCURRENCY, "-c", 'model_reasoning_effort="medium"', BYPASS]
     assert argv.count(BYPASS) == 1 and "--coordinator" not in argv
-    assert argv.count("-c") == 1
+    assert argv.count("-c") == 2
     assert argv.count("--model") == 1
     assert argv[argv.index("--model") + 1] == resolve("codex", 3)[1]
     assert os.environ[EXPECTED_ENV] == resolve("codex", 3)[1]
@@ -191,7 +191,7 @@ def test_main_on_posix_execs_codex_with_one_model_and_the_env_set(monkeypatch):
     assert calls["call"] == []
     (path, argv), = calls["execv"]
     assert path == "codex-bin"
-    assert argv[:4] == ["codex-bin", "-c", CONCURRENCY, BYPASS]
+    assert argv[:6] == ["codex-bin", "-c", CONCURRENCY, "-c", 'model_reasoning_effort="medium"', BYPASS]
     assert argv.count("--model") == 1
     assert os.environ[EXPECTED_ENV] == resolve("codex", 3)[1]
 

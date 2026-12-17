@@ -339,7 +339,9 @@ def test_native_title_keeps_telemetry_when_workflow_label_does_not_fit(monkeypat
         required += "+"
     with_label = f"{required} · wf ask-123abc C3"
     monkeypatch.setattr(hook, "NATIVE_TITLE_COLUMNS", _columns(with_label) - 1)
-    assert hook.status_title(snapshot) == required
+    # A shared render that still shows the workflow label keeps it and gives up context instead.
+    shortened = f"{required.replace(' · 28% win', '')} · wf ask-123abc C3"
+    assert hook.status_title(snapshot) == (required if partial else shortened)
 
     monkeypatch.setattr(hook, "NATIVE_TITLE_COLUMNS", _columns(with_label))
     assert hook.status_title(snapshot) == with_label
@@ -470,7 +472,7 @@ def test_current_session_workflow_is_shown_with_alias_and_coverage_mark(tmp_path
     run = {"run_id": "ask-20261203T232242-f5e729", "stage": "review", "terminal_outcome": None, "fire_id": "f", "exit_code": None}
     monkeypatch.setattr(hook, "current_workflow", lambda sid: run if sid == SID else None)
     title = _handled_title(tmp_path, monkeypatch, coverage={"subagents": False, "workflows": True})
-    assert title.startswith("actual-route · ") and f"~$1.23{PARTIAL_MARK}" in title
+    assert title.startswith("actual-route · ") and " · ~$1.23+" in title
     assert title.endswith(" · wf ask-f5e729 review")
     monkeypatch.setattr(hook, "current_workflow", lambda sid: {**run, "terminal_outcome": "failed", "exit_code": 1})
     assert " · wf ask-f5e729 failed exit 1" in _handled_title(tmp_path, monkeypatch)

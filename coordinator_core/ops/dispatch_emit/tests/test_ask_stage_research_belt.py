@@ -179,9 +179,6 @@ def test_plan_stage_uses_declared_writes_and_carries_pending_commissions(tmp_pat
     assert pending["research_belt"]["verdict"] == "research_leg", pending
     assert pending["research_belt"]["gap_ids"] == ["tools/G1"]
     assert not (record / "manifest.json").exists()
-    unanswered = ask_stage._handler({**params, "research_belt_answers": True}, repo_root=tmp_path)
-    assert unanswered["research_belt"]["cause"] == "knowledge_gap", unanswered
-    assert not (record / "manifest.json").exists()
 
     answer = record / "pre-planning" / "research-leg" / "tools__G1.json"
     answer.parent.mkdir(exist_ok=True)
@@ -237,7 +234,7 @@ def test_plan_stage_honours_a_not_needed_mark_only_when_the_plan_does_not_name_t
 @pytest.mark.parametrize("field,value", [
     ("resumed_from", "belt-parent"), ("adopted_from", ["belt-parent"]), ("supersedes", "belt-parent"),
 ])
-def test_plan_stage_reissues_a_commission_its_lineage_parent_issued_and_never_answered(
+def test_plan_stage_reissues_a_commission_its_lineage_parent_issued_and_never_answered_then_stages_it_flagged(
     tmp_path, stage_belt, field, value,
 ):
     declaration, policy = stage_belt
@@ -278,16 +275,72 @@ def test_plan_stage_reissues_a_commission_its_lineage_parent_issued_and_never_an
     assert list(json.loads((answers / "issued.json").read_text(encoding="utf-8"))) == ["tools/G1"]
     assert not (record / "manifest.json").exists()
 
-    halted = ask_stage._handler({**params, "research_belt_answers": True}, repo_root=tmp_path)
-    assert halted["research_belt"]["cause"] == "knowledge_gap", halted
-    assert halted["research_belt"]["next_action"], halted
-    assert "research_belt_answers=true" in halted["research_belt"]["next_action"]
-    assert not (record / "manifest.json").exists()
+    flagged = ask_stage._handler({**params, "research_belt_answers": True}, repo_root=tmp_path)
+    assert "error" not in flagged and "manifest_handle" in flagged, flagged
+    belt = flagged["research_belt"]
+    assert belt["verdict"] == "ok" and [u["id"] for u in belt["unanswered"]] == ["tools/G1"], flagged
+    assert "research_belt_answers=true" in belt["next_action"]
+    assert (record / "manifest.json").exists()
 
-    (answers / "tools__G1.json").write_text(json.dumps({
+
+def _commission_stage(tmp_path, stage_belt):
+    declaration, policy = stage_belt
+    declaration.write_text(json.dumps({**policy, "output_contract": "json-and-basis"}), encoding="utf-8")
+    plan = tmp_path / PLAN_REL
+    plan.parent.mkdir(parents=True)
+    plan.write_text(PLAN, encoding="utf-8")
+    record = record_dir(tmp_path, "belt-stage")
+    output = record / "pre-planning" / "tools"
+    output.mkdir(parents=True)
+    (output / "research-found-material.json").write_text(
+        json.dumps(_found(agent="tools:checker", sizing=SIZING_REL)), encoding="utf-8",
+    )
+    (output / "corpus-basis.md").write_text(
+        _basis(decisions=(("D1", "low"),), commissions=(("G1", "D1"),)), encoding="utf-8",
+    )
+    return record, {"run_id": "belt-stage", "plan_path": PLAN_REL, "commit_sizing_path": SIZING_REL}
+
+
+def test_plan_stage_stages_a_commission_left_unanswered_and_records_the_flag(tmp_path, stage_belt):
+    record, params = _commission_stage(tmp_path, stage_belt)
+    pending = ask_stage._handler(params, repo_root=tmp_path)
+    assert pending["research_belt"]["verdict"] == "research_leg", pending
+    assert not (record / "manifest.json").exists()
+    flagged = ask_stage._handler({**params, "research_belt_answers": True}, repo_root=tmp_path)
+    assert "error" not in flagged and "manifest_handle" in flagged, flagged
+    belt = flagged["research_belt"]
+    assert belt["verdict"] == "ok" and belt["cause"] is None, flagged
+    assert [u["id"] for u in belt["unanswered"]] == ["tools/G1"] and "tools/G1" in belt["flag"]
+    assert (record / "manifest.json").exists()
+    assert "## Unanswered commissions" in (record / "corpus-basis.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("answers", [False, True])
+def test_plan_stage_carries_a_precursor_answer_filed_only_under_its_id_instead_of_reissuing(tmp_path, stage_belt, answers):
+    record, params = _commission_stage(tmp_path, stage_belt)
+    key = research_belt_gate_op._question_key({"plugin": "tools", "question": "q"})
+    prior = record_dir(tmp_path, "belt-precursor")
+    prior_answers = prior / "pre-planning" / "research-leg"
+    prior_answers.mkdir(parents=True)
+    (prior_answers / "issued.json").write_text(json.dumps({"tools/G1": key}), encoding="utf-8")
+    (prior_answers / "tools__G1.json").write_text(json.dumps({
         "schema": "research-answer", "commission_id": "tools/G1", "answer": "Use the current API",
         "cites": ["https://example.com/current"],
     }), encoding="utf-8")
-    done = ask_stage._handler({**params, "research_belt_answers": True}, repo_root=tmp_path)
-    assert "manifest_handle" in done, done
-    assert done["research_belt"]["answered_ids"] == ["tools/G1"], done
+    (tmp_path / SIZING_REL).write_text(yaml.safe_dump({
+        "schema": "sizing-object", "intent": "Fix the thing", "estimate": {"tshirt": "XS", "provisional": True},
+        "route": "dispatch", "detents": [], "fork": None, "xl_exit": None, "status": "sized",
+        "premise": {"provenance": "not-applicable", "evidence": "fixture"},
+        "exit_criterion": {"statement": "it works", "accepted": None}, "deliverable_id": "dlv-xs-abc123",
+    }), encoding="utf-8")
+    requirements_ledger.start(tmp_path, "belt-stage")
+    sizing_rel = {"sizing_rel": SIZING_REL}
+    (prior / "run.json").write_text(json.dumps(sizing_rel), encoding="utf-8")
+    run_file = record / "run.json"
+    run_file.write_text(json.dumps({**json.loads(run_file.read_text(encoding="utf-8")), **sizing_rel}), encoding="utf-8")
+    reply = ask_stage._handler({**params, "research_belt_answers": answers}, repo_root=tmp_path)
+    assert "error" not in reply and "manifest_handle" in reply, reply
+    belt = reply["research_belt"]
+    assert belt["verdict"] == "ok" and belt["answered_ids"] == ["tools/G1"] and "unanswered" not in belt, reply
+    assert answers or belt["gap_ids"] == []
+    assert not (record / "pre-planning" / "research-leg" / "issued.json").exists()

@@ -74,8 +74,78 @@ def test_a_record_without_run_id_needs_a_landing_sha(tmp_path):
     assert fire._classify_outcome(landed)[0] == "clean"
 
 
+def test_headless_journal_return_with_segment_halts_is_halted(tmp_path):
+    _stage(tmp_path, "staged")
+    record = _record(tmp_path, "", executor="headless")
+    outcome, basis, halts = fire.classify_returned_segment_halts(record, {"closed": None, "segment_halts": [HALT]})
+    assert outcome == "halted" and halts == [HALT]
+    assert "pipeline-research" in basis and "repo.tool-gate" in basis
+
+
+def test_headless_journal_return_that_landed_or_has_no_halts_stays_clean(tmp_path):
+    _stage(tmp_path, "landed")
+    assert fire.classify_returned_segment_halts(_record(tmp_path, ""), {"segment_halts": [HALT]}) is None
+    _stage(tmp_path, "staged")
+    assert fire.classify_returned_segment_halts(_record(tmp_path, ""), {"results": []}) is None
+    assert fire.classify_returned_segment_halts(_record(tmp_path, ""), "not a dict") is None
+
+
+def test_headless_halt_without_run_id_needs_a_landing_sha(tmp_path):
+    result = {"segment_halts": [HALT]}
+    bare = _record(tmp_path, "", run_id=None)
+    assert fire.classify_returned_segment_halts(bare, result)[0] == "halted"
+    landed = _record(tmp_path, "", run_id=None, landing={"sha": "a" * 40})
+    assert fire.classify_returned_segment_halts(landed, result) is None
+
+
+def test_returned_halted_by_or_refused_close_names_the_leg_and_data_stays_clean(tmp_path):
+    _stage(tmp_path, "staged")
+    record = _record(tmp_path, "", run_id=None)
+    refused = {"leg": "research-close", "halted": "close_refused", "exit_code": 1, "committed": False}
+    for result, leg in (({"halted_by": refused}, "research-close"), ({"closed": {"committed": False}}, "research-close"),
+                        ({"halted_by": {"leg": "scout", "halted": "x"}}, "scout")):
+        outcome, basis, halts = fire.classify_returned_segment_halts(record, result)
+        assert outcome == "halted" and leg in basis and halts[0]["leg"] == leg
+    for result in ({"halted_by": {"reason": "data"}}, {"closed": None}, {"closed": {"committed": True, "exit_code": 0}}):
+        assert fire.classify_returned_segment_halts(record, result) is None
+    landed = _record(tmp_path, "", run_id=None, landing={"sha": "a" * 40})
+    assert fire.classify_returned_segment_halts(landed, {"halted_by": refused}) is None
+
+
 def test_halted_is_settled_and_a_version_bump_reclassifies_a_prior_clean(tmp_path):
     _stage(tmp_path, "staged")
     stale = _record(tmp_path, _envelope(), segment_halts=[HALT], outcome="clean", outcome_basis="old",
                     _annotation_version=fire._ANNOTATION_VERSION - 1)
     assert fire._refresh_record_state(stale)["outcome"] == "halted"
+
+
+def test_headless_execute_records_halted_outcome_for_a_returned_segment_halt(tmp_path):
+    import hashlib
+    import shutil
+
+    import pytest
+
+    from coordinator_core.ops.workflow_fire import headless
+
+    if shutil.which("node") is None:
+        pytest.skip("Node is required for Workflow execution")
+    _stage(tmp_path, "staged")
+    source = tmp_path / "run.mjs"
+    source.write_text(
+        "export const meta = {};\nreturn { closed: null, segment_halts: " + json.dumps([HALT]) + " };",
+        encoding="utf-8",
+    )
+    artifacts = tmp_path / "artifacts"
+    artifacts.mkdir()
+    (artifacts / "start").touch()
+    record_path = tmp_path / "record.json"
+    record_path.write_text(json.dumps({
+        "fire_id": "test-fire", "run_id": "run-h", "script_path": str(source),
+        "script_sha256": hashlib.sha256(source.read_bytes()).hexdigest(), "repo_root": str(tmp_path),
+        "artifact_dir": str(artifacts), "backend": "codex", "journal_path": str(artifacts / "journal.jsonl"),
+        "timeout_s": 10,
+    }), encoding="utf-8")
+    outcome = headless.execute(record_path, terminal_runner=lambda *a: None)
+    assert outcome["outcome"] == "halted" and outcome["exit_code"] == 1 and outcome["driver_exit_code"] == 0
+    assert outcome["segment_halts"] == [HALT]
+    assert "repo.tool-gate" in outcome["outcome_basis"]

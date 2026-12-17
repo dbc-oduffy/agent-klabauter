@@ -27,15 +27,17 @@ def _status(monkeypatch, tmp_path: Path, path: Path) -> dict:
     return fire.fire_status('test')
 
 
-@pytest.mark.parametrize('value', [
-    {'closed': {'committed': False, 'exit_code': 1}, 'halted_by': REFUSED},
-    {'closed': {'committed': False}},
+@pytest.mark.parametrize('value, leg', [
+    ({'closed': {'committed': False, 'exit_code': 1}, 'halted_by': REFUSED}, 'research-close'),
+    ({'halted_by': {**REFUSED, 'committed': False}}, 'research-close'),
+    ({'closed': {'committed': False}}, 'research-close'),
+    ({'halted_by': {'leg': 'pipeline-scout', 'halted': 'scout_refused'}}, 'pipeline-scout'),
 ])
-def test_a_refused_close_without_a_run_id_fails_the_driver(tmp_path, monkeypatch, value):
+def test_a_returned_halt_that_landed_nothing_is_halted_naming_the_leg(tmp_path, monkeypatch, value, leg):
     result, path = _run(tmp_path, value)
-    assert result['exit_code'] == 1
-    assert result['outcome'] == 'failed'
-    assert 'research.close refused' in result['error']
+    assert result['exit_code'] != 0
+    assert result['outcome'] == 'halted'
+    assert leg in result['outcome_basis']
     view = _status(monkeypatch, tmp_path, path)
     assert view['outcome'] != 'clean'
     assert view['exit_code'] != 0

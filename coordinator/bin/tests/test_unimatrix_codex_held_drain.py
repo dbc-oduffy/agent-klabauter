@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -184,3 +185,60 @@ def test_status_reads_a_hook_drained_message_as_drained_not_unknown(home):
     result = ms.lookup("m-status", settings_home=home)
     assert result["state"] == "queued" and result["route"] == "codex"
     assert "drained by em-codex-1's PostToolUse hook" in ms.describe(result)
+
+
+def test_hook_outage_notices_share_a_bounded_thread_window(home, monkeypatch):
+    server = _mcp_server()
+    bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
+    real_load = server._load
+    now = 100.0
+    healthy = False
+    guard_ready = False
+    deny = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny"}}
+
+    def handle(*_args):
+        if not healthy:
+            raise RuntimeError("engine down")
+        return {"systemMessage": "recovered"}, []
+
+    def load(name, filename):
+        if name == "_unimatrix_host_guard":
+            if guard_ready:
+                return SimpleNamespace(guard=lambda *_args, **_kwargs: (deny, "engine"), _record_degrade=lambda *_a, **_k: None)
+            raise RuntimeError("guard down")
+        return real_load(name, filename)
+
+    monkeypatch.setattr(server, "_load", load)
+    monkeypatch.setattr(server, "_monotonic", lambda: now)
+    monkeypatch.setattr(bridge, "_engine_root", lambda _args: Path("/engine"))
+    monkeypatch.setattr(bridge, "handle", handle)
+
+    def call(event, thread=None, session=None):
+        request = {"id": 1, "method": "tools/call", "params": {
+            "name": "hook", "_meta": {"threadId": thread}, "arguments": {
+                "event": {"hook_event_name": event, "session_id": session},
+            },
+        }}
+        return json.loads(server.respond(request, None)["result"]["content"][0]["text"])
+
+    assert "degraded" in call("PreToolUse", SID, SID)["systemMessage"]
+    _hold(home, "m1", "held through suppression", NOW - 5)
+    suppressed = call("PostToolUse", SID, SID)
+    assert "systemMessage" not in suppressed
+    assert "held through suppression" in suppressed["hookSpecificOutput"]["additionalContext"]
+    guard_ready = True
+    assert call("PreToolUse", SID, SID) == deny
+    assert "degraded" in call("Stop", "other", SID)["systemMessage"]
+    assert "degraded" in call("Stop")["systemMessage"]
+    assert call("Stop") == {}
+
+    now += server._DEGRADED_TTL_S
+    assert "degraded" in call("Stop", SID, SID)["systemMessage"]
+    healthy = True
+    assert call("Stop", SID, SID) == {"systemMessage": "recovered"}
+
+    healthy = False
+    monkeypatch.setattr(server, "_DEGRADED_MAX_THREADS", 2)
+    for thread in ("new-1", "new-2", "new-3"):
+        assert "degraded" in call("Stop", thread, SID)["systemMessage"]
+    assert len(server._DEGRADED_UNTIL) == 2

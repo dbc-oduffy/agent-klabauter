@@ -9,6 +9,7 @@ dispatch.ask_stage; the script only interprets the manifest. Pure composition: n
 
 from __future__ import annotations
 
+import bisect
 import contextvars
 import functools
 import hashlib
@@ -71,6 +72,7 @@ from coordinator_core.ops.dispatch_emit.reply_sidecar import (
     VERIFY_REPLY_JS,
 )
 from coordinator_core.ops.dispatch_emit import emit as _emit
+from coordinator_core.ops.dispatch_emit.ask_compose_split import SplitRefused as _SplitRefused, split_over_cap as _split_over_cap
 from coordinator_core.ops.dispatch_emit.executor_error_halt import HALT_EXECUTOR_ERROR as _EXECUTOR_ERROR_HALT_KIND
 from coordinator_core.ops.dispatch_emit.small_ask_lane import S_PLAN_AUTHOR_MODEL, SMALL_ARM_CODE_REVIEWERS
 from coordinator_core.ops.dispatch_emit.ue_engine_facts import ue_engine_facts_clause
@@ -775,9 +777,10 @@ def _xs_prune_agent_sites(lines: Sequence[str]) -> list[str]:
 class _OverCap(AskComposeRefused):
     """A script exceeded the preferred size or the hard runner cap."""
 
-    def __init__(self, message: str, usable: tuple[int, str] | None = None) -> None:
+    def __init__(self, message: str, usable: tuple[int, str] | None = None, script: str | None = None) -> None:
         super().__init__(message)
         self.usable = usable
+        self.script = script
 
 
 def _unique_stager(stager: Stager, sink: dict) -> Stager:
@@ -824,11 +827,33 @@ def _stage_expr(expr: str, name: str, stager: Optional[Stager] = None) -> str:
     )
 
 
+def _split_final_tier(exc: "_OverCap", kwargs: dict[str, Any], restore: Callable[[], None]) -> str:
+    """The parent driver for the spill pass's over-cap script ``exc.script``, its phase children filed in ``kwargs["staged_out"]``.
+
+    Raises `_OverCap` (its message ends with `SPILL_TIER_SUFFIX`) with the sink restored when no split fits."""
+    sink = kwargs["staged_out"]
+    reason = ""
+    if exc.script is not None:
+        try:
+            result = _split_over_cap(
+                exc.script, sink, f"{RECORD_DIR_ROOT}/{kwargs['run_id']}",
+                repo_root=Path(kwargs["repo_root"]).as_posix(), cap=_emit._WORKFLOW_SCRIPT_BYTE_CAP,
+            )
+        except _SplitRefused as refusal:
+            reason = f"; split refused: {refusal}"
+        else:
+            sink.update(result.children)
+            return result.parent
+    restore()
+    raise _OverCap(f"{exc}{reason}{SPILL_TIER_SUFFIX}", exc.usable) from None
+
+
 def _degraded_compose(fn: Callable[..., str], args: tuple, kwargs: dict[str, Any]) -> str:
     """``fn`` recomposed once with every stageable body a file reference: the degrade floor and a forced residual-run pass.
 
-    Requires ``staged_out`` in ``kwargs``. A degraded script still over the runner cap is recomposed once more under `_SPILL`.
-    Re-raises `_OverCap` (the spill pass's message ends with `SPILL_TIER_SUFFIX`) when that is still over the cap; the sink is left as it was on entry then."""
+    Requires ``staged_out`` in ``kwargs``. A degraded script still over the runner cap is recomposed once more under `_SPILL`;
+    one still over the cap then splits into a parent driver plus phase children (`_split_final_tier`).
+    Re-raises `_OverCap` (the message ends with `SPILL_TIER_SUFFIX` or the split's refusal) when no split fits; the sink is left as it was on entry then."""
     sink = kwargs["staged_out"]
     before = dict(sink)
 
@@ -849,8 +874,7 @@ def _degraded_compose(fn: Callable[..., str], args: tuple, kwargs: dict[str, Any
         try:
             return fn(*args, **kwargs)
         except _OverCap as exc:
-            restore()
-            raise _OverCap(f"{exc}{SPILL_TIER_SUFFIX}", exc.usable) from None
+            return _split_final_tier(exc, kwargs, restore)
         finally:
             _SPILL.reset(spill_token)
     finally:
@@ -1539,7 +1563,7 @@ def _carried_outputs_part(plan_js: str) -> str:
     base = f"String({plan_js}).replace(/\\\\/g, '/').replace(/\\.md$/, '')"
     return (
         "js:' Existing check outputs, read them if present and never re-run the checks: "
-        f"' + {base} + '.prior-art-check.md and ' + {base} + '.premise-check.md.'"
+        f"' + ((_b) => _b + '.prior-art-check.md and ' + _b + '.premise-check.md.')({base})"
     )
 
 
@@ -2190,7 +2214,7 @@ VERIFY_EMPTY_RETRY_JS = (
     + "    }\n"
     + f"    {{ const _vLanded = _gate?.{RESUME_LEDGER_KEY}?.{RESUME_LEDGER_LANDED_MET_BY_FIELD} ?? {{}};\n"
     f"      const _vProof = _gate?.{RESUME_LEDGER_KEY}?.{RESUME_LEDGER_LANDED_MET_BY_WIRED_FIELD} ?? {{}};\n"
-    "      const _vWired = (id) => { const p = _vProof[id]; return p && typeof p.command === 'string' && p.command.trim() "
+    "      const _vWired = (id) => { const p = _vProof[id]; return p && !p.pytest_node && typeof p.command === 'string' && p.command.trim() "
     "&& typeof p.output === 'string' && p.output.trim() ? { wired: true, command: p.command, observed: p.output } : null; };\n"
     "      if (!_halted && _verify && Array.isArray(_verify.items)) { "
     "_verify.items.forEach((i) => { const _p = i && i.status === 'met' && i.wired == null && !i.command ? _vWired(i.id) : null; "
@@ -13377,6 +13401,230 @@ def _share_body_blocks(script: str) -> str:
     return body[:at] + decls + body[at:]
 
 
+_CLONE_FN = "_CL"
+_CLONE_ARG = "_ca"
+_CLONE_MARK = "\x00"
+#: Smallest arrow-function element (bytes) a clone family may name, and the least net bytes a family must save.
+_CLONE_MIN_BYTES = 120
+_CLONE_MIN_SAVING = 160
+_CLONE_ARROW = re.compile(r"(?:async\s*)?(?:\([^()]*\)|[A-Za-z_$][\w$]*)\s*=>")
+_CLONE_BRACKETS = re.compile(r"[()\[\]{},]")
+_CLONE_INT = re.compile(r"(?<![\w$.])\d+(?![\w$.])")
+_CLONE_SUSPEND = re.compile(r"\b(?:await|yield)\b")
+_CLONE_WORD = re.compile(r"[\w$]")
+_CLONE_NOT_CALLEE = frozenset({"if", "while", "for", "switch", "catch", "function", "return", "typeof", "in", "of"})
+
+
+class _CloneElement(NamedTuple):
+    """One arrow-function element of a container: its span, normalized key and the literal slots (start, end) the key masks."""
+
+    start: int
+    end: int
+    key: str
+    slots: tuple[tuple[int, int], ...]
+
+
+def _clone_container_ok(script: str, kind: str, open_at: int, close_at: int) -> bool:
+    """Whether the bracket pair at ``open_at``..``close_at`` holds sibling expressions evaluated in order: an array literal or a call's arguments, never a parameter list, index or condition."""
+    j = open_at
+    while j > 0 and script[j - 1] in " \t\r\n":
+        j -= 1
+    prev = script[j - 1] if j else ""
+    if kind == "[":
+        return not (prev.isalnum() or prev in "_$)]")
+    if not (prev.isalnum() or prev in "_$)]"):
+        return False
+    k = j
+    while k > 0 and (script[k - 1].isalnum() or script[k - 1] in "_$"):
+        k -= 1
+    if script[k:j] in _CLONE_NOT_CALLEE:
+        return False
+    after = script[close_at + 1 : close_at + 3].lstrip()
+    return not after.startswith("=>")
+
+
+def _clone_slot_ok(script: str, a: int, b: int) -> bool:
+    """Whether the literal at ``script[a:b]`` may be a parameter: an object key (`{'k':` / `,'k':`) is syntax, not a value."""
+    j = b
+    while j < len(script) and script[j] in " \t\r\n":
+        j += 1
+    if script[j : j + 1] != ":":
+        return True
+    k = a
+    while k > 0 and script[k - 1] in " \t\r\n":
+        k -= 1
+    return script[k - 1 : k] not in ("{", ",")
+
+
+def _clone_element(
+    script: str,
+    a: int,
+    b: int,
+    lits: list[tuple[int, int]],
+    lit_starts: list[int],
+    mask: bytearray,
+    line_comments: list[int],
+) -> Optional[_CloneElement]:
+    """The `_CloneElement` of the arrow function spelled by ``script[a:b]``, or None when it is no candidate (not an arrow, under the floor, or carrying a line comment)."""
+    while a < b and script[a] in " \t\r\n":
+        a += 1
+    while b > a and script[b - 1] in " \t\r\n":
+        b -= 1
+    if b - a < _CLONE_MIN_BYTES or not _CLONE_ARROW.match(script, a):
+        return None
+    c = bisect.bisect_left(line_comments, a)
+    if c < len(line_comments) and line_comments[c] < b:
+        return None
+    slots = [
+        (s, e)
+        for s, e in lits[bisect.bisect_left(lit_starts, a) : bisect.bisect_left(lit_starts, b)]
+        if e <= b and _clone_slot_ok(script, s, e)
+    ]
+    slots += [
+        (m.start(), m.end())
+        for m in _CLONE_INT.finditer(script, a, b)
+        if not mask[m.start()] and _clone_slot_ok(script, m.start(), m.end())
+    ]
+    slots.sort()
+    key: list[str] = []
+    last = a
+    for s, e in slots:
+        key.append(script[last:s])
+        key.append(_CLONE_MARK)
+        last = e
+    key.append(script[last:b])
+    return _CloneElement(a, b, "".join(key), tuple(slots))
+
+
+def _clone_family_texts(script: str, members: list[_CloneElement], name: str) -> Optional[list[str]]:
+    """The replacement text of each member of one clone family, or None when the family would not shrink or its argument names are taken.
+
+    The first member becomes `(NAME=(args)=>BODY)(values)` and defines the helper in the member's own scope; each later
+    member is `NAME(values)`. A slot every member spells the same stays in the body; the rest are arguments.
+    """
+    varying = [
+        j for j in range(len(members[0].slots)) if len({script[m.slots[j][0] : m.slots[j][1]] for m in members}) > 1
+    ]
+    first = members[0]
+    text = script[first.start : first.end]
+    if _CLONE_ARG in text:
+        return None
+    params = [f"{_CLONE_ARG}{n}" for n in range(len(varying))]
+    body: list[str] = []
+    last = first.start
+    for n, j in enumerate(varying):
+        s, e = first.slots[j]
+        left = script[last:s]
+        body.append(left)
+        if left[-1:] and _CLONE_WORD.match(left[-1]):
+            body.append(" ")
+        body.append(params[n])
+        if _CLONE_WORD.match(script[e : e + 1] or " "):
+            body.append(" ")
+        last = e
+    body.append(script[last : first.end])
+    calls = [
+        f"{name}(" + ",".join(script[m.slots[j][0] : m.slots[j][1]] for j in varying) + ")" for m in members
+    ]
+    calls[0] = f"({name}=({','.join(params)})=>{''.join(body)})" + calls[0][len(name) :]
+    old = sum(m.end - m.start for m in members)
+    if old - sum(len(c) for c in calls) - len(name) - 1 < _CLONE_MIN_SAVING:
+        return None
+    return calls
+
+
+def _share_arrow_clones(script: str) -> str:
+    """Name each arrow-function element that two or more siblings of one array literal or call-argument list spell alike but for their string and integer values once, and cut every copy to a call.
+
+    The first copy becomes `(_CLn=(args)=>BODY)(values)`, assigned in the scope it was written in, and each later copy
+    `_CLn(values)`, so a copy reads the same bindings it did inline and the function it returns is as the copy was.
+    The `let _CLn` names are declared ahead of the manifest marker line.
+
+    Trap: siblings evaluate in order, so a sibling that awaits between the first and last copy (an await outside any
+    arrow function) could let a second run of the container reassign `_CLn` first; such a container stays as written. An
+    object key, a template, a regex and a comment are never slots; a copy with a line comment stays whole.
+    """
+    marker = script.find(ASK_MANIFEST_MARKER)
+    if marker < 0:
+        return script
+    at = script.rfind("\n", 0, marker) + 1
+    lits, dead = _scan_once(script)
+    mask = bytearray(len(script))
+    for s, e in dead + lits:
+        mask[s:e] = b"\x01" * (e - s)
+    lit_starts = [s for s, _ in lits]
+    line_comments = sorted(s for s, _ in dead if script.startswith("//", s))
+    stack: list[list] = []
+    families: list[tuple[int, list[_CloneElement]]] = []
+    for m in _CLONE_BRACKETS.finditer(script, marker):
+        i = m.start()
+        if mask[i]:
+            continue
+        c = m.group()
+        if c in "([{":
+            stack.append([c, i, i + 1, []])
+        elif c == ",":
+            if stack and stack[-1][0] != "{":
+                frame = stack[-1]
+                frame[3].append((frame[2], i))
+                frame[2] = i + 1
+        elif stack:
+            kind, open_at, start, elems = stack.pop()
+            if kind == "{" or not _clone_container_ok(script, kind, open_at, i):
+                continue
+            elems.append((start, i))
+            groups: dict[str, list[_CloneElement]] = {}
+            plain: list[tuple[int, int]] = []
+            for a, b in elems:
+                el = _clone_element(script, a, b, lits, lit_starts, mask, line_comments)
+                if el is None:
+                    plain.append((a, b))
+                else:
+                    groups.setdefault(el.key, []).append(el)
+            for members in groups.values():
+                if len(members) < 2:
+                    continue
+                lo, hi = members[0].start, members[-1].end
+                if any(
+                    lo < a < hi and not _CLONE_ARROW.match(script, a) and _CLONE_SUSPEND.search(script, a, b)
+                    for a, b in plain
+                ):
+                    continue
+                families.append((sum(x.end - x.start for x in members), members))
+    if not families:
+        return script
+    families.sort(key=lambda f: -f[0])
+    taken: list[tuple[int, int]] = []
+    edits: list[tuple[int, int, str]] = []
+    names: list[str] = []
+    for _, members in families:
+        spans = [(x.start, x.end) for x in members]
+        if any(a < tb and ta < b for a, b in spans for ta, tb in taken):
+            continue
+        name = f"{_CLONE_FN}{len(names)}"
+        if name in script:
+            continue
+        texts = _clone_family_texts(script, members, name)
+        if texts is None:
+            continue
+        names.append(name)
+        taken.extend(spans)
+        edits.extend((x.start, x.end, t) for x, t in zip(members, texts))
+    if not names:
+        return script
+    edits.sort()
+    out: list[str] = []
+    last = 0
+    for s, e, text in edits:
+        out.append(script[last:s])
+        out.append(text)
+        last = e
+    out.append(script[last:])
+    body = "".join(out)
+    at = body.rfind("\n", 0, body.index(ASK_MANIFEST_MARKER)) + 1
+    return body[:at] + f"let {','.join(names)};\n" + body[at:]
+
+
 _SCHEMA_REF_FIRST = 9100
 _OVERFLOW_TEXT_BYTES = _compose_size.ASK_SCRIPT_CEILING_BYTES
 
@@ -13969,6 +14217,7 @@ def _finish_script(
     script = _share_schema_literals(script)
     script = _share_pure_exprs(script)
     script = _share_body_blocks(script)
+    script = _share_arrow_clones(script)
     script = _share_overflow_text(script)
     stager = _ACTIVE_STAGER.get()
     if stager is not None:
@@ -13991,7 +14240,7 @@ def _finish_script(
     exceeds_runner = runner_cap is not None and total > runner_cap
     if exceeds_runner or (can_stage_more and total > min(cap, _compose_size.ASK_SCRIPT_CEILING_BYTES)):
         usable = None if exceeds_runner else (total, script)
-        raise _OverCap(_compose_size.cap_refusal(total, cap, _body_components(meta, b)), usable)
+        raise _OverCap(_compose_size.cap_refusal(total, cap, _body_components(meta, b)), usable, script)
     return script
 
 

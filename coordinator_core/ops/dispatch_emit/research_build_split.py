@@ -48,8 +48,8 @@ def split_research_build(
     research_doc.pop("acceptance_rows", None)
     research_doc["research"].pop("then_build", None)
     criterion = _research_evidence_criterion(research)
-    context = str(research_doc.get("intent") or "").strip()
-    research_doc["intent"] = f"{criterion}\n\nOriginal ask for context:\n{context}" if context else criterion
+    research_doc["intent"] = criterion
+    _drop_parent_ask_text(research_doc)
     research_doc["exit_criterion"] = {"statement": criterion, "accepted": None}
     research_doc["requirement_register"] = {
         "sources": [{"doc": sizing_rel, "ref": "research"}],
@@ -75,16 +75,42 @@ def split_research_build(
     return research_doc, build_doc
 
 
+_CRITERION_HEAD = "`coordinator-invoke research.close` records `trail.yaml` for the reserved research child with a `"
+_CRITERION_MID = "` containing an answer under each heading "
+_CRITERION_TAIL = (
+    ". In each section add `Evidence: outputs/<file>` for a supporting file included in the close outputs. "
+    "Check the recorded trail with `git show <close-sha>:<trail-path>`."
+)
+_HEADING_JOIN = "`, `## "
+
+
+def _evidence_criterion_text(output: str, questions: Sequence[str]) -> str:
+    headings = ", ".join(f"`## {question}`" for question in questions)
+    return f"{_CRITERION_HEAD}{output}{_CRITERION_MID}{headings}{_CRITERION_TAIL}"
+
+
 def _research_evidence_criterion(research: Mapping) -> str:
     output = "verdict.md" if research.get("value_class") == SPIKE_CLASS else "synthesis.md"
-    questions = research_answer_headings(research)
-    headings = ", ".join(f"`## {question}`" for question in questions)
-    return (
-        f"`coordinator-invoke research.close` records `trail.yaml` for the reserved research child "
-        f"with a `{output}` containing an answer under each heading {headings}. "
-        "In each section add `Evidence: outputs/<file>` for a supporting file included in the close outputs. "
-        "Check the recorded trail with `git show <close-sha>:<trail-path>`."
-    )
+    return _evidence_criterion_text(output, research_answer_headings(research))
+
+
+def research_from_criterion(text: object) -> Optional[dict]:
+    """The research stand-in (`value_class`, `questions`) a split child's evidence criterion was built from.
+
+    Inverse of the criterion `split_research_build` writes: None unless `text` is exactly that criterion
+    (re-rendering the parsed output name and headings must reproduce it byte for byte)."""
+    if not isinstance(text, str) or not text.startswith(_CRITERION_HEAD) or not text.endswith(_CRITERION_TAIL):
+        return None
+    middle = text[len(_CRITERION_HEAD):len(text) - len(_CRITERION_TAIL)]
+    output, sep, headings = middle.partition(_CRITERION_MID)
+    if not sep or output not in ("verdict.md", "synthesis.md"):
+        return None
+    if not (headings.startswith("`## ") and headings.endswith("`")):
+        return None
+    questions = headings[len("`## "):-1].split(_HEADING_JOIN)
+    if not all(questions) or _evidence_criterion_text(output, questions) != text:
+        return None
+    return {"value_class": SPIKE_CLASS if output == "verdict.md" else None, "questions": questions}
 
 
 def research_answer_headings(research: Mapping) -> tuple[str, ...]:
@@ -99,6 +125,19 @@ def _build_route(build_doc: Mapping) -> str:
     estimate = build_doc.get("estimate")
     tshirt = estimate.get("tshirt") if isinstance(estimate, Mapping) else None
     return _BASE_ROUTE_BY_TSHIRT.get(tshirt, "plan")
+
+
+_PARENT_ASK_ANALYSIS_KEYS = ("em_brief", "relayed_text", "em_context", "relayed_sender", "em_context_paths")
+
+
+def _drop_parent_ask_text(doc: dict) -> None:
+    """Remove the parent's ask carriers from the research copy (the `em_analysis` ask keys): the research
+    child carries only its evidence criterion, so the gate never reads a build ask in it. Top-level
+    `pm_verbatims` stay: the PM-verbatim register rows are anchored to them."""
+    analysis = doc.get("em_analysis")
+    if isinstance(analysis, dict):
+        for key in _PARENT_ASK_ANALYSIS_KEYS:
+            analysis.pop(key, None)
 
 
 def _drop_ask_parent(doc: dict) -> None:

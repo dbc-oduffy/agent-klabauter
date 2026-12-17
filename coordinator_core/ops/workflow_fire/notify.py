@@ -78,6 +78,17 @@ def _landing_view(record: dict) -> Any:
     return landing
 
 
+def _split_suffix(record: dict) -> str:
+    """``"\\n<split wake line>"`` for a split-halted record, else ``""``; never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import split_wake
+
+        line = split_wake.split_wake_line(Path(record["repo_root"]), record)
+    except Exception:  # noqa: BLE001 - the wake still delivers without the line
+        return ""
+    return f"\n{line}" if line else ""
+
+
 def _text(record: dict, *, validation: bool = True) -> str:
     from coordinator_core.ops.workflow_fire.wait import LANDED_VERIFY_INDETERMINATE
 
@@ -95,7 +106,7 @@ def _text(record: dict, *, validation: bool = True) -> str:
                 label = "Workflow failed"
         text = (f"{label}: fire_id={record['fire_id']} exit_code={exit_code} "
                 f"outcome={record.get('outcome', 'unknown')} journal={record.get('journal_path')} "
-                f"landing={json.dumps(_landing_view(record))}")
+                f"landing={json.dumps(_landing_view(record))}") + _split_suffix(record)
         return f"{text}\n{_validation_line(record)}" if validation else text
     if record.get("execution_started") is None and record.get("execution_note"):
         return (f"workflow.fire reservation expired (execution-unknown): fire_id={record.get('fire_id')}. "
@@ -106,7 +117,7 @@ def _text(record: dict, *, validation: bool = True) -> str:
         f"exit_code={'unknown' if exit_code is None else exit_code} "
         f"log={record.get('log_path') or 'unknown'}. "
         f"Check workflow.fire_status({record.get('fire_id')}) for the run outcome."
-    )
+    ) + _split_suffix(record)
     if not validation:
         return text
     from coordinator_core.ops.dispatch_emit.run_end_validation import EM_DUTY
@@ -201,9 +212,12 @@ _NO_EXIT_CODE_REASON = ("the owner died before the runtime child's exit was chec
 
 
 def _dead_owner_exit(record: dict) -> bool:
-    """True for a headless record settled as an owner that died before its terminal checkpoint."""
+    """True for a headless record settled as an owner that died before its terminal checkpoint.
+
+    A later re-annotation can overwrite ``outcome_basis``; the settle's ``owner_death_cause`` still names it."""
     return (record.get("executor") == "headless" and record.get("state") == "exited"
-            and record.get("outcome_basis") == DEAD_OWNER_BASIS)
+            and (record.get("outcome_basis") == DEAD_OWNER_BASIS
+                 or (record.get("exit_code") is None and isinstance(record.get("owner_death_cause"), dict))))
 
 
 _DEAD_OWNER_FIELDS = ("exit_code", "outcome", "outcome_basis", "stderr_tail", "owner_death_cause", "exit_code_unrecoverable",

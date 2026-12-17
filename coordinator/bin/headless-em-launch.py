@@ -39,6 +39,7 @@ Windows non-prepare launches are refused because exec must not sit under python.
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -846,7 +847,11 @@ def launch(family, extra, *, session_id=None, which=shutil.which, spawn=_spawn, 
         extra = [extra[0], *flags, *extra[1:]]
     child = {SESSION_ENV: sid, HEADLESS_EM_TOKEN_ENV: token, PROVIDER_ENV: family}
     if family == "codex":
-        cmd = [cli, *_codex_writable_dirs(extra, cwd)]
+        spec = importlib.util.spec_from_file_location(
+            "unimatrix_codex_launch", HERE / "unimatrix-codex-launch.py")
+        codex_launch = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(codex_launch)
+        cmd = [cli, *codex_launch.em_effort_options(extra), *_codex_writable_dirs(extra, cwd)]
     elif family == "grok":
         try:
             prompted = _attach_grok_xs_card(extra)

@@ -40,7 +40,7 @@ def roster(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     return mod
 
 
-def put(roster, pid, name, stamped, supervisor_alive: bool = True):
+def put(roster, pid, name, stamped, supervisor_alive: bool = True, **fields):
     """A bridged mirror row whose bridge is `pid`; `stamped` says the far row was seen lately."""
     me = os.getpid()
     row = {"pid": pid, "name": name, "vendor": "codex", "status": "idle", "macSocketPath": FAR_SOCK,
@@ -49,6 +49,7 @@ def put(roster, pid, name, stamped, supervisor_alive: bool = True):
         row.update(unimatrixRosterPid=me, unimatrixRosterProcStart=roster.proc_start(me))
     if stamped:
         row.update(roster.far_seen_fields())
+    row.update(fields)
     (roster.sess / f"{pid}.json").write_text(json.dumps(row), encoding="utf-8")
     return row
 
@@ -80,6 +81,28 @@ def test_after_a_successful_poll_the_callers_own_bridge_is_spared(roster) -> Non
     put(roster, me, DEAD, stamped=False)
     roster.reap_orphaned_mirrors(REMOTE, lambda m: None, unbacked=True, keep={me})
     assert names(roster) == [DEAD] and roster.killed == []
+
+
+@pytest.mark.parametrize("marker", [
+    {"name": "unimatrix-transport-stale"},
+    {"unimatrixMirrorName": "unimatrix-transport-stale"},
+    {"sessionId": "peer-unimatrix-transport-stale"},
+    {"session_id": "peer-unimatrix-transport-stale"},
+    {"vendor": "transport"},
+    {"unimatrixTransport": True},
+])
+def test_reap_removes_transport_mirror_and_retains_backed_reply_inbox(roster, tmp_path, marker):
+    me = os.getpid()
+    fields = {"name": "stale-mirror", "vendor": "claude", **marker}
+    transport = fields.pop("name")
+    inbox = "unimatrix-transport-inbox"
+    put(roster, me, transport, stamped=True, macSocketPath=str(tmp_path / "transport.sock"), **fields)
+    put(roster, 999975, inbox, stamped=True, vendor="claude",
+        macSocketPath=str(tmp_path / "inbox.sock"), unimatrixReplyInbox=True)
+
+    assert roster.reap_orphaned_mirrors(REMOTE, lambda _: None, unbacked=True) == [(me, transport)]
+    assert names(roster) == [inbox]
+    assert roster.killed == [me]
 
 
 def test_main_reaps_unconfirmed_mirrors_while_the_far_link_is_down(roster, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

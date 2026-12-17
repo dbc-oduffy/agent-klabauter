@@ -1952,6 +1952,9 @@ def _landed_met_by_wired(repo_root: Path, run_id: str) -> dict[str, dict[str, st
         output = proof.get("output") if isinstance(proof, dict) else None
         if isinstance(command, str) and command.strip() and isinstance(output, str) and output.strip():
             out[str(row)] = {"command": command, "output": output}
+            node = proof.get("pytest_node")
+            if isinstance(node, str) and node.strip():
+                out[str(row)]["pytest_node"] = node
     return out
 
 

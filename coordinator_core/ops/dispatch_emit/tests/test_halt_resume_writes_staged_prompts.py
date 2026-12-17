@@ -118,3 +118,48 @@ def test_a_rebuild_over_existing_prompt_files_keeps_them_current(repo: Path) -> 
     victim.write_text("stale", encoding="utf-8")
     record = hrb.build(repo, RUN)
     assert hashlib.sha256(victim.read_bytes()).hexdigest() == record["hoisted_fragments"][victim.stem]
+
+
+def _compose_with_a_child(monkeypatch: pytest.MonkeyPatch, repo: Path) -> tuple[str, str]:
+    """Make the compose put a prompt and a phase child in its sink; returns the child's sink key and text."""
+    from coordinator_core.ops.dispatch_emit.ask_phase_children import child_rel
+    from coordinator_core.ops.dispatch_emit.ask_staged_prompts import body_sha256
+
+    text = "export const child = 1;\n"
+    key = child_rel(record_dir(repo, RUN).relative_to(repo).as_posix(), "stage-a", body_sha256(text))
+    real = ask_compose.compose_ask_script
+
+    def compose(**kwargs):
+        script = real(**kwargs)
+        kwargs["staged_out"]["p-extra"] = "extra prompt body"
+        kwargs["staged_out"][key] = text
+        return script
+
+    monkeypatch.setattr(ask_compose, "compose_ask_script", compose)
+    return key, text
+
+
+def test_the_resume_build_writes_and_verifies_a_phase_child_under_phases(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key, text = _compose_with_a_child(monkeypatch, repo)
+    record = hrb.build(repo, RUN)
+    child = record_dir(repo, RUN) / "phases" / Path(key).name
+    assert child.read_text(encoding="utf-8") == text
+    assert not (record_dir(repo, RUN) / PROMPTS_DIR / f"{Path(key).name}.md").exists()
+    assert f"phases/{child.name}" in record["hoisted_fragments"]
+    assert verify(record_dir(repo, RUN)) is None
+    child.write_text("altered", encoding="utf-8")
+    with pytest.raises(Exception, match="changed"):
+        verify(record_dir(repo, RUN))
+
+
+def test_compose_only_reports_each_phase_child_with_its_bytes_and_leaves_the_record_dir_alone(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    key, text = _compose_with_a_child(monkeypatch, repo)
+    out = tmp_path / "out"
+    result = hrb.compose_only(repo, RUN, out)
+    name = f"phases/{Path(key).name}"
+    assert result["children"] == [{"name": name, "bytes": len(text.encode("utf-8")), "under_cap": True}]
+    assert (out / name).read_text(encoding="utf-8") == text
+    assert verify(out) is None
+    assert not (record_dir(repo, RUN) / "phases").exists()

@@ -465,6 +465,63 @@ def test_mirrorable_drops_skipped_sockets_and_names_a_live_inbound_mirror_reache
     assert [r["entry"]["name"] for r in got.values()] == ["b-2"]
 
 
+def test_roster_poll_subscribes_only_to_the_session_and_reply_inbox(sessions, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "settings"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    monkeypatch.setenv("UNIMATRIX_LOOPBACK_SOCKS", str(tmp_path / "sockets"))
+    roster = load("roster")
+    owner = os.getpid()
+    for pid, inbox in ((999971, False), (999972, True)):
+        _put(sessions, f"{pid}.json", pid=pid, name=f"unimatrix-transport-local-{pid}",
+             vendor="claude", macSocketPath=str(tmp_path / f"old-{pid}.sock"),
+             unimatrixRemote="farbox", unimatrixRosterPid=owner,
+             unimatrixRosterProcStart=roster.proc_start(owner), unimatrixReplyInbox=inbox,
+             **roster.far_seen_fields())
+    cases = [
+        {"name": "unimatrix-transport-test"},
+        {"unimatrixMirrorName": "unimatrix-transport-test"},
+        {"sessionId": "peer-unimatrix-transport-test"},
+        {"session_id": "peer-unimatrix-transport-test"},
+        {"vendor": "transport"},
+        {"unimatrixTransport": True},
+        {"name": "unimatrix-transport-inbox", "unimatrixReplyInbox": True},
+        {},
+    ]
+    sockets = [str(tmp_path / f"far-{index}.sock") for index in range(len(cases))]
+    fetched = [{"entry": {"name": f"candidate-{index}", "pid": index + 1, "vendor": "claude",
+                          "messagingSocketPath": sock, **fields}}
+               for index, (sock, fields) in enumerate(zip(sockets, cases))]
+    requests = []
+    bridged = []
+
+    def capture(request):
+        requests.append(request)
+        return {"ok": False}
+
+    def bridge(row, *_):
+        bridged.append(row["entry"]["messagingSocketPath"])
+        return FakeProc(999980 + len(bridged))
+
+    monkeypatch.setattr(roster, "link_probe", lambda *args: (True, "test"))
+    monkeypatch.setattr(roster, "fetch_roster", lambda *args: fetched)
+    monkeypatch.setattr(roster, "_mirror_control", capture)
+    monkeypatch.setattr(roster, "mirror", bridge)
+    monkeypatch.setattr(roster, "tree_kill_many", lambda pids: None)
+    monkeypatch.setattr(roster, "wait_or_stop", lambda *args: True)
+    monkeypatch.setattr(roster.signal, "signal", lambda *args: None)
+
+    roster.main([str(tmp_path / "roster.log"), "--remote", "farbox", "--key", "test"])
+
+    assert len(requests) == 1
+    routes = {row[roster.FAR_SOCKET_FIELD]: row for row in requests[0]["routes"]}
+    assert set(routes) == set(sockets[-2:])
+    assert routes[sockets[-2]]["unimatrixReplyInbox"] is True
+    assert bridged == sockets[-2:]
+    assert not (sessions / "999971.json").exists()
+    assert (sessions / "999972.json").is_file()
+
+
 def test_inbound_names_counts_only_live_unimatrix_mirror_entries(sessions, monkeypatch: pytest.MonkeyPatch) -> None:
     roster = load("roster")
     monkeypatch.setattr(roster, "sessions_dir", lambda: str(sessions))

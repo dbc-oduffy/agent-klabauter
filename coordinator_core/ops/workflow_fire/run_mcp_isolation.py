@@ -1,13 +1,13 @@
 """Run-scoped example-retrieval-repo MCP isolation: validate the spec, build per-backend argv, write the stage receipt.
 
-A run's ``mcp_isolation`` spec names one private loopback example-retrieval-repo listener. ``claude_argv`` and
-``codex_argv`` replace the user's MCP set for one spawn with only that listener; ``write_receipt``
-records what the stage launched with.
+A run's isolation spec names one private loopback example-retrieval-repo listener. Codex also keeps the managed
+hook transport. The stage receipt records the applied arguments.
 """
 from __future__ import annotations
 
 import json
 import os
+import tomllib
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -21,6 +21,9 @@ FIELD = "mcp_isolation"
 _KEYS = frozenset({"example_retrieval_repo_url"})
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 RECEIPT_NAME = "mcp-isolation.json"
+_HOOK_SERVER = "mcp_servers.coordinator-hooks"
+_HOOK_BLOCK_BEGIN = f"# >>> coordinator-managed {_HOOK_SERVER} >>>"
+_HOOK_BLOCK_END = f"# <<< coordinator-managed {_HOOK_SERVER} <<<"
 
 
 def _port(url: str) -> int | None:
@@ -74,15 +77,38 @@ def claude_argv(spec: dict[str, str], agent_dir: Path) -> list[str]:
     return ["--strict-mcp-config", "--mcp-config", str(path)]
 
 
-def codex_argv(spec: dict[str, str]) -> list[str]:
-    """Blank the user's MCP servers, then add the private example-retrieval-repo url.
+def _codex_hook_argv(config: Path) -> list[str]:
+    try:
+        lines = config.read_text(encoding="utf-8").splitlines()
+        begin = lines.index(_HOOK_BLOCK_BEGIN)
+        end = lines.index(_HOOK_BLOCK_END, begin + 1)
+        parsed = tomllib.loads("\n".join(lines[begin + 1 : end]))
+        entry = parsed["mcp_servers"]["coordinator-hooks"]
+        command, args, env_vars = (entry[key] for key in ("command", "args", "env_vars"))
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    if not isinstance(command, str) or not command or not all(
+        isinstance(values, list) and all(isinstance(value, str) for value in values)
+        for values in (args, env_vars)
+    ):
+        return []
+    argv = []
+    for key, value in (("command", command), ("args", args), ("env_vars", env_vars)):
+        argv.extend(("-c", f"{_HOOK_SERVER}.{key}=" + json.dumps(value, ensure_ascii=False)))
+    return argv
+
+
+def codex_argv(spec: dict[str, str] | None, *, config: Path | None = None) -> list[str]:
+    """Clear MCP servers, restore the managed hooks, and optionally add the private example-retrieval-repo URL.
 
     Blank first: overriding only ``.url`` would merge into a foreign user entry and leave its other keys live.
     """
-    return [
-        "-c", "mcp_servers={}",
-        "-c", f"mcp_servers.{MCP_SERVER_NAME}.url=" + json.dumps(spec["example_retrieval_repo_url"]),
-    ]
+    argv = ["-c", "mcp_servers={}"]
+    if config is not None:
+        argv.extend(_codex_hook_argv(config))
+    if spec is not None:
+        argv.extend(("-c", f"mcp_servers.{MCP_SERVER_NAME}.url=" + json.dumps(spec["example_retrieval_repo_url"])))
+    return argv
 
 
 def write_receipt(agent_dir: Path, backend: str, spec: dict[str, str], argv_tail: list[str]) -> Path:

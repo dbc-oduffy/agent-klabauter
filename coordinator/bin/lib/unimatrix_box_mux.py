@@ -189,8 +189,12 @@ MAX_SEND_CARRIERS = 16
 SEND_MUX = "send-mux-v1"
 SEND_PIPE_IDLE_SECONDS = 90.0
 SEND_CARRIER_TTL_SECONDS = 90.0
-NEGOTIATION_BUDGET_SECONDS = 0.4
+NEGOTIATION_BUDGET_SECONDS = 5.0
 NEGOTIATION_BACKOFF_SECONDS = 15.0
+
+
+class NegotiationFailed(Exception):
+    """The carrier `capabilities` negotiation failed before any frame was written: nothing reached the far box."""
 
 
 class _NamedSendCarrier:
@@ -261,9 +265,9 @@ class _NamedSendCarrier:
     def _negotiate(self, channel, deadline) -> subprocess.CompletedProcess:
         """Run `capabilities` bounded by NEGOTIATION_BUDGET_SECONDS, whatever the channel does with its timeout.
 
-        A stalled negotiation raises the named TimeoutError (unconfirmed: nothing was sent) and backs the carrier
-        off, so the sender never waits out the whole send deadline here."""
-        budget = max(0.001, min(NEGOTIATION_BUDGET_SECONDS, deadline - time.monotonic()))
+        A stalled negotiation raises NegotiationFailed (nothing was sent) so the caller falls back to the plain send
+        verb; the budget leaves half the remaining deadline for that fallback."""
+        budget = max(0.001, min(NEGOTIATION_BUDGET_SECONDS, (deadline - time.monotonic()) / 2))
         done, box = threading.Event(), []
 
         def ask() -> None:
@@ -275,10 +279,9 @@ class _NamedSendCarrier:
                 done.set()
         threading.Thread(target=ask, daemon=True).start()
         if not done.wait(budget):
-            self.unsupported_until = time.monotonic() + NEGOTIATION_BACKOFF_SECONDS
-            raise TimeoutError("carrier negotiation timed out before send")
+            raise NegotiationFailed("carrier negotiation timed out before send")
         if isinstance(box[0], Exception):
-            raise box[0]
+            raise NegotiationFailed(f"{type(box[0]).__name__}: {box[0]}")
         return box[0]
 
     def exchange(self, channel, command, data, deadline) -> "subprocess.CompletedProcess | None":
@@ -286,14 +289,17 @@ class _NamedSendCarrier:
             self.close()
             caps = self._negotiate(channel, deadline)
             if caps.returncode == 0:
-                info = json.loads(caps.stdout)
+                try:
+                    info = json.loads(caps.stdout)
+                except ValueError as exc:
+                    raise NegotiationFailed(f"unreadable carrier capabilities response: {exc}") from exc
                 if not isinstance(info, dict) or info.get("ok") is not True or not isinstance(info.get("capabilities"), list):
-                    raise ValueError("invalid carrier capabilities response")
+                    raise NegotiationFailed("invalid carrier capabilities response")
                 supported = SEND_MUX in info["capabilities"]
             elif caps.returncode not in (0, 255) and re.search(rb"^\s*usage:\s*roster\s*\|", caps.stderr, re.MULTILINE):
                 supported = False
             else:
-                return caps
+                raise NegotiationFailed(f"carrier capabilities returned rc {caps.returncode}")
             if not supported:
                 self.unsupported_until = time.monotonic() + 60
                 return None
@@ -394,6 +400,12 @@ def run_shared_send(channel, command, data, timeout) -> subprocess.CompletedProc
             if now >= carrier.unsupported_until:
                 try:
                     result = carrier.exchange(channel, command, data, deadline)
+                except NegotiationFailed as exc:
+                    carrier.close()
+                    carrier.unsupported_until = time.monotonic() + NEGOTIATION_BACKOFF_SECONDS
+                    print(f"unimatrix: carrier negotiation to {channel.box} failed ({exc}); "
+                          f"sending over per-call ssh", file=sys.stderr)
+                    result = None
                 except (OSError, ValueError, TypeError, KeyError) as exc:
                     carrier.close()
                     return _fault(command, exc)

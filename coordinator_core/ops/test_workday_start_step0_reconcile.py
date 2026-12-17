@@ -352,3 +352,40 @@ def test_fast_forward_adding_machine_local_path_is_refused(tmp_path, capsys, mon
     assert main([]) == 3
     assert capsys.readouterr().out.splitlines()[-1].startswith("RECONCILE-MACHINE-LOCAL-REFUSED")
     assert _git(clone, "rev-parse", "HEAD").stdout == head_before
+
+
+def _spawned_after_fetch(monkeypatch) -> list[list[str]]:
+    seen: list[list[str]] = []
+    inner = step0._run
+
+    def spy(args, env=None):
+        seen.append(args)
+        return inner(args, env=env)
+
+    monkeypatch.setattr(step0, "_run", spy)
+    return seen
+
+
+def test_head_equal_to_origin_main_reports_current_with_only_the_fetch_spawned(
+    tmp_path, capsys, monkeypatch
+):
+    origin, clone = _make_origin_and_clone(tmp_path)
+    _git(clone, "checkout", "-q", "-b", "work/testmachine/2026-01-01")
+    _git(clone, "reset", "-q", "--hard", "origin/main")
+    seen = _spawned_after_fetch(monkeypatch)
+
+    monkeypatch.chdir(clone)
+    assert main([]) == 0
+    assert "ALREADY-CURRENT branch=work/testmachine/2026-01-01" in capsys.readouterr().out
+    assert [a[0] for a in seen] == ["fetch"]
+
+
+def test_head_behind_origin_main_is_not_taken_for_current(tmp_path, capsys, monkeypatch):
+    origin, clone = _make_origin_and_clone(tmp_path)
+    _diverge(tmp_path, origin, clone, "upstream.txt", "more\n")
+    seen = _spawned_after_fetch(monkeypatch)
+
+    monkeypatch.chdir(clone)
+    assert main([]) == 0
+    assert "ALREADY-CURRENT" not in capsys.readouterr().out
+    assert [a[0] for a in seen].count("merge") >= 1

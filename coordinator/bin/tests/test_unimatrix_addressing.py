@@ -21,6 +21,27 @@ def test_one_owner_with_two_addresses_still_resolves():
     assert addressing.fold_unique("GEM", cands) == ("Gem", ["Gem"])
 
 
+@pytest.mark.parametrize(("typed", "names", "vendor"), [
+    ("ALPHA", ["ALpha", "Alpha"], "claude"),
+    ("ALPHA.work.local", ["ALpha", "Alpha"], "claude"),
+    ("ALPHA-work", ["ALpha", "Alpha"], "claude"),
+    ("ALPHA.desk-lan", ["ALpha.desk.local", "Alpha.Desk"], "claude"),
+    ("ALPHA-desk", ["ALpha.desk.local", "Alpha.Desk"], "claude"),
+    ("ALPHA.foreign", ["ALpha", "Alpha"], "muse"),
+])
+def test_bridge_faces_fold_by_session_identity(typed, names, vendor):
+    peer, registered = names
+    candidates = [(peer, ("peer", vendor, SID), peer), (registered, (vendor, SID), registered)]
+    assert addressing.fold_unique(typed, candidates, own_box="work.local") == (registered, sorted(names))
+    assert addressing.fold_unique(typed, candidates[::-1], own_box="work.local") == (registered, sorted(names))
+
+    for other_owner in ((vendor, "other-session"), ("codex", SID), (vendor, SID.upper()), (vendor, "")):
+        distinct = [candidates[0], (registered, other_owner, registered)]
+        if vendor == "muse" and other_owner[0] != vendor:
+            continue  # Foreign dot suffixes only match Muse candidates.
+        assert addressing.fold_unique(typed, distinct, own_box="work.local") == (None, sorted(names))
+
+
 def test_several_owners_return_every_name_and_resolve_to_none():
     cands = [("a1", "o1", "Gem"), ("a2", "o2", "gem"), ("a3", "o3", "GEM")]
     canonical, matches = addressing.fold_unique("gEm", cands)

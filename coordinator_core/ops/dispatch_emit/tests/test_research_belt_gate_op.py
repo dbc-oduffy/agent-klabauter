@@ -17,7 +17,9 @@ from coordinator_core.ops.dispatch_emit import research_belt_gate_op as gate
 RUN = "warp-2026-11-30-belt-aaaaaa"
 SIZING = "state/sizings/2026-11/s.yaml"
 HOLO = "game-dev:ue-corpus-checker"
-ADDON = "example-retrieval-repo-ue-addon:ue-research-belt"
+# trap: the publish transform keeps this exact quoted name but renames it inside a longer string
+UE_ADDON = "project-rag-ue-addon"
+ADDON = f"{UE_ADDON}:ue-research-belt"
 _REAL_SEARCH_BASES = gate._search_bases
 
 
@@ -71,6 +73,15 @@ def _run(root, providers, slot="pre-planning", **over):
 
 def _run_dir(root):
     return root / "state" / "warp" / RUN
+
+
+def _flagged(out, *ids):
+    """Assert `out` is an ok reply flagging exactly `ids` as unanswered (no halt, no open commissions)."""
+    assert out["verdict"] == "ok" and out["cause"] is None, out
+    assert out["flag_cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and ac.BELT_COMMISSIONS_UNANSWERED in out["flag"], out
+    assert [u["id"] for u in out["unanswered"]] == list(ids), out
+    assert out["commissions"] == [] and out["gap_ids"] == []
+    return out
 
 
 def test_good_single_provider_is_ok_and_prefixes_its_ids(tmp_path):
@@ -230,11 +241,10 @@ def test_open_commissions_beside_a_found_missing_provider_fold_to_thin_rows(tmp_
     assert any(r["topic"] == "game-dev/G1" for r in out["thin"])
 
 
-def test_a_healthy_corpus_with_open_commissions_still_replies_research_leg_or_halts_knowledge_gap(tmp_path):
+def test_a_healthy_corpus_with_open_commissions_replies_research_leg_then_flags_them_unanswered(tmp_path):
     _open_gap(tmp_path)
     assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
-    out = _run(tmp_path, [_provider()], answers=True)
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+    _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G1")
 
 
 def test_a_degraded_corpus_with_an_answered_commission_publishes_the_answer(tmp_path):
@@ -364,13 +374,12 @@ def test_a_building_run_gap_replies_research_leg_with_its_commissions_and_writes
     assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
 
 
-def test_a_research_leg_reply_clears_a_prior_fires_answer_so_an_unanswering_specialist_halts(tmp_path):
+def test_a_research_leg_reply_clears_a_prior_fires_answer_so_an_unanswering_specialist_is_flagged(tmp_path):
     _gap(tmp_path)
     stale = _answer(tmp_path, "game-dev/G1")
     assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
     assert not stale.exists()
-    out = _run(tmp_path, [_provider()], answers=True)
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["commissions"][0]["id"] == "game-dev/G1"
+    _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G1")
     _answer(tmp_path, "game-dev/G1")
     assert _run(tmp_path, [_provider()], answers=True)["verdict"] == "ok"
 
@@ -481,8 +490,7 @@ def test_a_prose_only_commission_still_gaps_with_context_and_notes_present(tmp_p
     out = _run(tmp_path, [_provider()])
     assert out["verdict"] == "research_leg" and out["carried"] == [] and out["gap_ids"] == ["game-dev/G1"]
     assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
-    halted = _run(tmp_path, [_provider()], answers=True)
-    assert halted["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and halted["commissions"][0]["id"] == "game-dev/G1"
+    _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G1")
 
 
 def test_a_source_outside_the_context_list_and_the_revise_notes_section_is_not_an_answer(tmp_path):
@@ -536,19 +544,21 @@ def test_a_grounding_commission_is_answered_through_its_own_file(tmp_path):
     basis = _basis(decisions=(("D1", "low"),))
     _put(tmp_path, "game-dev", found=_found(), basis=basis.replace("research_commissions: []", "research_commissions: [{id: G9, question: q}]"))
     _answer(tmp_path, "game-dev/G9")
-    assert _run(tmp_path, [_provider()], answers=True)["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+    _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/ground-D1")
     _answer(tmp_path, "game-dev/ground-D1")
     out = _run(tmp_path, [_provider()], answers=True)
     assert out["verdict"] == "ok" and out["answered_ids"] == ["game-dev/G9", "game-dev/ground-D1"]
 
 
-def test_a_missing_answer_halts_knowledge_gap_naming_the_id_and_writes_nothing(tmp_path):
+def test_a_missing_answer_is_flagged_naming_the_id_and_recorded_in_the_published_basis(tmp_path):
     _gap(tmp_path)
-    out = _run(tmp_path, [_provider()], answers=True)
-    assert (out["verdict"], out["cause"], out["plugin"]) == (ac.HALT_RESEARCH_BELT, ac.BELT_CAUSE_KNOWLEDGE_GAP, "game-dev")
-    assert "game-dev/G1" in out["message"] and "game-dev/G1" in out["reason"]
-    assert [c["id"] for c in out["commissions"]] == ["game-dev/G1"]
-    assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+    out = _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G1")
+    assert "game-dev/G1" in out["flag"] and out["next_action"]
+    assert out["unanswered"][0]["plugin"] == "game-dev"
+    text = (_run_dir(tmp_path) / "corpus-basis.md").read_text()
+    assert "## Unanswered commissions" in text and "### game-dev/G1" in text
+    assert "## Research answers" not in text
+    assert list(gate._check_basis(text.encode())["sections"]) == ["game-dev/D1", "game-dev/D2"]
 
 
 @pytest.mark.parametrize("over", [
@@ -558,32 +568,30 @@ def test_a_missing_answer_halts_knowledge_gap_naming_the_id_and_writes_nothing(t
 def test_an_invalid_answer_counts_as_unanswered(tmp_path, over):
     _gap(tmp_path)
     _answer(tmp_path, "game-dev/G1", **over)
-    out = _run(tmp_path, [_provider()], answers=True)
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["commissions"][0]["id"] == "game-dev/G1"
-    assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+    out = _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G1")
+    assert "## Research answers" not in (_run_dir(tmp_path) / "corpus-basis.md").read_text()
 
 
 def test_a_bare_id_answer_in_the_commissions_own_file_is_accepted_at_default_arguments(tmp_path):
     basis = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
     _put(tmp_path, "project-rag-ue-addon", found=_found(), basis=basis)
     prov = _provider("project-rag-ue-addon")
-    _answer(tmp_path, "example-retrieval-repo-ue-addon/G1", commission_id="G1")
+    _answer(tmp_path, f"{UE_ADDON}/G1", commission_id="G1")
     out = _run(tmp_path, [prov], answers=True)
     assert out["verdict"] == "ok" and out["cause"] is None
-    assert out["answered_ids"] == ["example-retrieval-repo-ue-addon/G1"]
+    assert out["answered_ids"] == [f"{UE_ADDON}/G1"]
 
 
 def test_a_bare_id_in_a_file_for_a_different_commission_is_still_rejected(tmp_path):
     _gap(tmp_path)
     _answer(tmp_path, "game-dev/G1", commission_id="G2")
-    out = _run(tmp_path, [_provider()], answers=True)
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["commissions"][0]["id"] == "game-dev/G1"
+    _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G1")
 
 
 def test_a_non_json_answer_counts_as_unanswered(tmp_path):
     _gap(tmp_path)
     _answer(tmp_path, "game-dev/G1").write_text("{not json")
-    assert _run(tmp_path, [_provider()], answers=True)["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+    _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G1")
 
 
 def _asked(root: Path, questions: dict, run: str = RUN) -> None:
@@ -605,9 +613,7 @@ def test_a_renumbered_pass_never_reads_an_answer_filed_for_another_question(tmp_
     _answer(tmp_path, "game-dev/G1", answer="bind the skin and iris")
     assert _run(tmp_path, [_provider()], answers=True)["verdict"] == "ok"
     _asked(tmp_path, {"G1": "head checks adjudication", "G2": "skin and iris binding"})
-    out = _run(tmp_path, [_provider()], answers=True)
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
-    assert [c["id"] for c in out["commissions"]] == ["game-dev/G1"]
+    _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G1")
     assert not (_run_dir(tmp_path) / "pre-planning" / "research-leg" / "game-dev__G1.json").exists()
     _answer(tmp_path, "game-dev/G1", answer="adjudicate head_checks by vote")
     out = _run(tmp_path, [_provider()], answers=True)
@@ -707,7 +713,7 @@ def test_two_providers_one_basis_merges_json_and_copies_basis(tmp_path):
     assert merged["producer"] == gate.MERGE_PRODUCER and merged["sizing"] == SIZING
     assert len(merged["findings"]) == 1 and len(merged["thin_corpus"]) == 1
     assert (_run_dir(tmp_path) / "pre-planning/game-dev/research-found-material.json").is_file()
-    assert (_run_dir(tmp_path) / "pre-planning/example-retrieval-repo-ue-addon/research-found-material.json").is_file()
+    assert (_run_dir(tmp_path) / f"pre-planning/{UE_ADDON}/research-found-material.json").is_file()
     assert list(gate._check_basis((_run_dir(tmp_path) / "corpus-basis.md").read_bytes())["sections"]) == ["game-dev/D1"]
 
 
@@ -1059,7 +1065,7 @@ def test_search_bases_reads_engine_roots_and_band_names_from_the_settings_home(t
     (tmp_path / "machine-local").mkdir()
     (tmp_path / "machine-local/unreal.local.toml").write_text(
         '[unreal]\ninstall_root = "/ue/a"\n[unreal.engines.x]\nengine_root = "/ue/b"\n')
-    bands = tmp_path / "example-retrieval-repo/band-file-literal"
+    bands = tmp_path / "project-rag" / "band-file-literal"
     bands.mkdir(parents=True)
     (bands / ("ue-source-" + "0123456789abcdef" + ".literal.sqlite")).write_text("")
     (bands / "junk.txt").write_text("")
@@ -1432,11 +1438,11 @@ def test_an_empty_findings_addon_doc_with_only_thin_rows_is_not_output_missing(t
     assert out["cause"] == ac.BELT_CAUSE_UE_BANDS_UNSEARCHED
 
 
-def test_a_knowledge_gap_halt_with_band_proof_keeps_knowledge_gap_in_a_ue_repo(tmp_path, monkeypatch):
+def test_an_unanswered_commission_with_band_proof_is_flagged_in_a_ue_repo(tmp_path, monkeypatch):
     _ue_repo(monkeypatch)
     gap = _basis(decisions=(("D1", "high"), ("D2", "low")), commissions=(("G1", "D2"),))
     out = _addon_run(tmp_path, {**_found(ADDON), "ue_bands_searched": _PROOF}, basis=gap, answers=True)
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+    _flagged(out, f"{_ADDON_PLUGIN}/G1")
 
 
 def test_a_url_only_commission_source_does_not_pass_the_gate_in_a_ue_repo(tmp_path, monkeypatch):
@@ -1478,10 +1484,10 @@ def test_a_this_repo_phrase_commission_folds_to_a_repo_local_thin_row_at_answers
     assert [(s["plugin"], s["cause"]) for s in out["skipped"]] == [("game-dev", ac.BELT_SKIP_COMMISSION_REPO_LOCAL)]
 
 
-def test_a_non_repo_question_without_a_local_name_still_halts_at_answers_true(tmp_path):
+def test_a_non_repo_question_without_a_local_name_is_flagged_at_answers_true(tmp_path):
     _local_gap(tmp_path, question="What does the vendor recommend about skins?")
     out = _run(tmp_path, [_provider()], answers=True)
-    assert out["verdict"] == "research_belt" and out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP, out
+    _flagged(out, "game-dev/G1")
 
 
 def test_a_repo_local_commission_still_gets_the_research_leg_at_answers_false(tmp_path):
@@ -1504,11 +1510,9 @@ def test_a_path_naming_commission_that_exists_under_the_repo_is_local(tmp_path):
     ("how should compose_fused_head symbol be shaped", "[b]"),
     ("What does docs/missing.md define?", "[b]"),
 ])
-def test_a_commission_that_is_not_repo_local_still_halts_knowledge_gap(tmp_path, question, sources):
+def test_a_commission_that_is_not_repo_local_is_flagged_unanswered(tmp_path, question, sources):
     _local_gap(tmp_path, question=question, sources=sources)
-    out = _run(tmp_path, [_provider()], answers=True)
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["commissions"][0]["id"] == "game-dev/G1"
-    assert not (_run_dir(tmp_path) / "corpus-basis.md").exists()
+    _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G1")
 
 
 @pytest.mark.parametrize("question", ["compose_fused_head symbol", "Where is dense_wiring.json read?", "What does gate.py define?"])
@@ -1528,10 +1532,8 @@ def test_a_mixed_local_and_external_set_halts_naming_only_the_external_id(tmp_pa
         ln.replace("question: q,", "question: 'Where in the repo is X?',") if "{id: G1," in ln else ln
         for ln in gap.splitlines()) + "\n"
     _put(tmp_path, "game-dev", found=_found(), basis=gap)
-    out = _run(tmp_path, [_provider()], answers=True)
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
-    assert [c["id"] for c in out["commissions"]] == ["game-dev/G2"]
-    assert "game-dev/G1" not in out["reason"]
+    out = _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G2")
+    assert "game-dev/G1" not in out["flag"]
 
 
 def test_a_repo_local_commission_with_a_valid_answer_is_published_not_folded(tmp_path):
@@ -1825,7 +1827,7 @@ def test_ensure_run_basis_publishes_a_staged_provider_basis_with_qualified_ids(t
     written = gate.ensure_run_basis(_run_dir(tmp_path), tmp_path)
     assert written == f"state/warp/{RUN}/corpus-basis.md"
     parsed = gate._check_basis((_run_dir(tmp_path) / "corpus-basis.md").read_bytes())
-    assert list(parsed["sections"]) == ["example-retrieval-repo-ue-addon/D1"]
+    assert list(parsed["sections"]) == [f"{UE_ADDON}/D1"]
 
 
 def test_ensure_run_basis_never_overwrites_a_run_level_basis(tmp_path):
@@ -1848,16 +1850,16 @@ def test_ensure_run_basis_merges_only_the_conforming_providers(tmp_path):
     _put(tmp_path, "zz-bad", basis="junk")
     assert gate.ensure_run_basis(_run_dir(tmp_path), tmp_path)
     parsed = gate._check_basis((_run_dir(tmp_path) / "corpus-basis.md").read_bytes())
-    assert list(parsed["sections"]) == ["game-dev/D1", "example-retrieval-repo-ue-addon/D2"]
+    assert list(parsed["sections"]) == ["game-dev/D1", f"{UE_ADDON}/D2"]
 
 
 def test_ensure_run_basis_a7a59b_staged_basis_present_run_root_basis_absent(tmp_path):
     _put(tmp_path, "project-rag-ue-addon", basis=_basis())
     run = _run_dir(tmp_path)
-    assert (run / "pre-planning/example-retrieval-repo-ue-addon/corpus-basis.md").is_file()
+    assert (run / f"pre-planning/{UE_ADDON}/corpus-basis.md").is_file()
     assert not (run / "corpus-basis.md").exists()
     assert gate.ensure_run_basis(run, tmp_path) == f"state/warp/{RUN}/corpus-basis.md"
-    assert gate._check_basis((run / "corpus-basis.md").read_bytes())["sections"].keys() == {"example-retrieval-repo-ue-addon/D1"}
+    assert gate._check_basis((run / "corpus-basis.md").read_bytes())["sections"].keys() == {f"{UE_ADDON}/D1"}
 
 
 def _publish(root, providers=None, **over):
@@ -1873,7 +1875,7 @@ def test_publish_staged_merges_the_staged_bases_with_qualified_ids(tmp_path):
     out = _publish(tmp_path, [_provider()])
     assert out["verdict"] == "ok" and out["published"] == f"state/warp/{RUN}/corpus-basis.md"
     parsed = gate._check_basis((_run_dir(tmp_path) / "corpus-basis.md").read_bytes())
-    assert list(parsed["sections"]) == ["game-dev/D1", "example-retrieval-repo-ue-addon/D2"]
+    assert list(parsed["sections"]) == ["game-dev/D1", f"{UE_ADDON}/D2"]
 
 
 def test_publish_staged_keeps_an_existing_run_level_basis(tmp_path):
@@ -1938,15 +1940,18 @@ def test_a_not_needed_mark_is_honoured_when_no_plan_text_is_passed(tmp_path):
     assert out["verdict"] == "ok" and [n["id"] for n in out["not_needed"]] == ["game-dev/G1"]
 
 
-@pytest.mark.parametrize("answers,cause", [(False, None), (True, ac.BELT_CAUSE_KNOWLEDGE_GAP)])
+@pytest.mark.parametrize("answers", [False, True])
 @pytest.mark.parametrize("cited", ["game-dev/G1", "game-dev/D2"])
-def test_a_marked_commission_the_plan_names_still_halts(tmp_path, answers, cause, cited):
+def test_a_marked_commission_the_plan_names_is_still_issued_or_flagged(tmp_path, answers, cited):
     _gap(tmp_path)
     _mark_not_needed(tmp_path)
     out = _run(tmp_path, [_provider()], answers=answers, plan_text=f"this plan depends on {cited} directly")
-    assert out["cause"] == cause and "not_needed" not in out
-    assert out["verdict"] == (gate.VERDICT_RESEARCH_LEG if not answers else ac.HALT_RESEARCH_BELT)
-    assert [c["id"] for c in out["commissions"]] == ["game-dev/G1"]
+    assert out["cause"] is None and "not_needed" not in out
+    if answers:
+        _flagged(out, "game-dev/G1")
+    else:
+        assert out["verdict"] == gate.VERDICT_RESEARCH_LEG
+        assert [c["id"] for c in out["commissions"]] == ["game-dev/G1"]
 
 
 def test_an_unmarked_commission_still_replies_research_leg_with_a_plan_text(tmp_path):
@@ -1974,7 +1979,7 @@ def _parent_issued(root: Path) -> None:
 
 
 @pytest.mark.parametrize("field,value", [("resumed_from", PRIOR), ("adopted_from", [PRIOR]), ("supersedes", PRIOR)])
-def test_a_chained_successor_reissues_an_inherited_unanswered_commission_then_halts_with_next_action(tmp_path, field, value):
+def test_a_chained_successor_reissues_an_inherited_unanswered_commission_then_flags_with_next_action(tmp_path, field, value):
     _parent_issued(tmp_path)
     _link(tmp_path, **{field: value})
     own = _run_dir(tmp_path) / "pre-planning" / "research-leg"
@@ -1983,7 +1988,7 @@ def test_a_chained_successor_reissues_an_inherited_unanswered_commission_then_ha
     assert out["verdict"] == "research_leg" and out["cause"] is None and out["gap_ids"] == ["game-dev/G1"]
     assert list(json.loads((own / "issued.json").read_text())) == ["game-dev/G1"]
     again = _run(tmp_path, [_provider()], answers=True)
-    assert again["verdict"] == ac.HALT_RESEARCH_BELT and again["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP
+    _flagged(again, "game-dev/G1")
     action = again["next_action"]
     assert isinstance(action, str) and action
     assert "state/warp/" + RUN + "/pre-planning/research-leg/game-dev__G1.json" in action
@@ -1992,8 +1997,64 @@ def test_a_chained_successor_reissues_an_inherited_unanswered_commission_then_ha
     assert _run(tmp_path, [_provider()], answers=True)["verdict"] == "ok"
 
 
-def test_an_unissued_commission_with_no_lineage_issue_still_halts_without_reissue(tmp_path):
+def test_an_unissued_commission_with_no_lineage_issue_is_flagged_without_reissue(tmp_path):
     _asked(tmp_path, {"G1": _INHERITED_Q})
     _link(tmp_path, resumed_from=PRIOR)
-    out = _run(tmp_path, [_provider()], answers=True)
-    assert out["cause"] == ac.BELT_CAUSE_KNOWLEDGE_GAP and out["next_action"]
+    out = _flagged(_run(tmp_path, [_provider()], answers=True), "game-dev/G1")
+    assert out["next_action"]
+
+
+_PRECURSOR_QS = {"G1": "skin binding", "G2": "iris binding", "G3": "head checks", "G4": "teeth pose"}
+
+
+def _precursor_answered_by_id_only(root: Path, link: dict, issued: bool = True) -> None:
+    """A precursor that issued G1-G4 and filed each answer under its id only: no `by-question/` mirror."""
+    _asked(root, _PRECURSOR_QS, run=PRIOR)
+    answers = root / "state" / "warp" / PRIOR / "pre-planning" / "research-leg"
+    answers.mkdir(parents=True, exist_ok=True)
+    keys = {f"game-dev/{g}": gate._question_key({"plugin": "game-dev", "question": q}) for g, q in _PRECURSOR_QS.items()}
+    for cid in keys:
+        doc = {"schema": "research-answer", "commission_id": cid, "answer": f"answer {cid}", "cites": ["https://e.com/x"]}
+        (answers / (cid.replace("/", "__") + ".json")).write_text(json.dumps(doc))
+    if issued:
+        (answers / "issued.json").write_text(json.dumps(keys))
+    _link(root, **link)
+
+
+@pytest.mark.parametrize("answers", [False, True])
+@pytest.mark.parametrize("link", [{"resumed_from": PRIOR}, {"sizing_rel": SIZING}])
+def test_a_refire_carries_precursor_answers_filed_only_by_id_and_issues_no_commission(tmp_path, answers, link):
+    _precursor_answered_by_id_only(tmp_path, link)
+    if "sizing_rel" in link:
+        _sizing_link(tmp_path, PRIOR)
+    _asked(tmp_path, _PRECURSOR_QS)
+    out = _run(tmp_path, [_provider()], answers=answers)
+    assert out["verdict"] == "ok" and out["cause"] is None, out
+    assert sorted(out["answered_ids"]) == sorted(f"game-dev/{g}" for g in _PRECURSOR_QS)
+    assert answers or out["commissions"] == []
+    assert "unanswered" not in out and not (_run_dir(tmp_path) / "pre-planning" / "research-leg" / "issued.json").exists()
+    assert "answer game-dev/G3" in (_run_dir(tmp_path) / "corpus-basis.md").read_text()
+
+
+def test_a_precursor_answer_is_carried_by_question_when_the_refire_renumbers(tmp_path):
+    _precursor_answered_by_id_only(tmp_path, {"resumed_from": PRIOR})
+    _asked(tmp_path, {"G1": _PRECURSOR_QS["G4"], "G2": _PRECURSOR_QS["G3"], "G3": _PRECURSOR_QS["G2"], "G4": _PRECURSOR_QS["G1"]})
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "ok" and len(out["answered_ids"]) == 4, out
+    assert "answer game-dev/G4" in (_run_dir(tmp_path) / "corpus-basis.md").read_text().split("### game-dev/G1")[1]
+
+
+def test_a_precursor_id_file_with_no_issued_record_is_not_carried(tmp_path):
+    _precursor_answered_by_id_only(tmp_path, {"resumed_from": PRIOR}, issued=False)
+    _asked(tmp_path, _PRECURSOR_QS)
+    out = _run(tmp_path, [_provider()])
+    assert out["verdict"] == "research_leg" and len(out["gap_ids"]) == 4
+
+
+def test_the_issued_record_is_what_carries_a_precursor_id_only_answer(tmp_path, monkeypatch):
+    _precursor_answered_by_id_only(tmp_path, {"resumed_from": PRIOR})
+    _asked(tmp_path, _PRECURSOR_QS)
+    monkeypatch.setattr(gate, "_answer_by_issued_id", lambda dirs, key: None)
+    assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
+    monkeypatch.undo()
+    assert _run(tmp_path, [_provider()])["verdict"] == "ok"

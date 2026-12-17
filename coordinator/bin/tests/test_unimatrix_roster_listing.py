@@ -253,6 +253,36 @@ def put_session(router, row) -> None:
     (Path(router.sessions_dir) / f"{row['name']}.json").write_text(json.dumps(row), encoding="utf-8")
 
 
+def test_router_list_omits_transport_mirrors(router, roster, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(router, "mirror_stale_dir", str(tmp_path / "stale"))
+    cases = [
+        {"name": "unimatrix-transport-test"},
+        {"unimatrixMirrorName": "unimatrix-transport-test"},
+        {"sessionId": "peer-unimatrix-transport-test"},
+        {"session_id": "peer-unimatrix-transport-test"},
+        {"vendor": "transport"},
+        {"unimatrixTransport": True},
+        {},
+    ]
+    for index, fields in enumerate(cases):
+        endpoint = tmp_path / f"near-{index}.sock"
+        endpoint.touch()
+        row = mirror_row(roster, f"candidate-{index}", "claude", "farbox",
+                         far_sock=str(tmp_path / f"far-{index}.sock"),
+                         messagingSocketPath=str(endpoint))
+        put_session(router, {**row, **fields})
+
+    response = asyncio.run(router._dispatch({"op": "list"}))
+    assert response["ok"]
+    assert response["reachable"] == ["candidate-6"]
+    assert response["sessions"] == ["candidate-6"]
+    assert set(response["details"]) == {"candidate-6"}
+    contract = router.pr._contract()
+    expected_agent = contract.agent_row(row, contract.local_box())
+    assert [agent["name"] for agent in response["agents"]] == [expected_agent["name"]]
+
+
 def test_send_to_a_ghost_or_unknown_name_fails_naming_it_and_a_listed_name_resolves(router, roster) -> None:
     me = os.getpid()
     live = local_claude_row(roster, "group-em-54")

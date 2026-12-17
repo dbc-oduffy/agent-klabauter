@@ -1,5 +1,6 @@
 """The host runs reverify outside the worker's shell deadline."""
 
+import hashlib
 import json
 import sys
 import time
@@ -164,6 +165,15 @@ def test_host_verify_drops_evicted_targets_and_all_evicted_is_not_a_failure(tmp_
     assert seen == []
     assert result["status"] == "pass-with-skips" and result["tests_run"] == 0
     assert result["evicted_targets"] == ["tests/test_a.py"]
+
+
+@pytest.mark.parametrize(("base_text", "parked"), [(None, False), ("restored\n", True), ("base\n", False)])
+def test_an_evicted_path_is_parked_only_while_absent_or_at_its_base(tmp_path, base_text, parked):
+    base = hashlib.sha1(b"blob %d\0" % len(base_text) + base_text.encode()).hexdigest() if base_text else None
+    row = {"blob": "0" * 40, "head": "0" * 40, "base": base}
+    assert headless._still_parked(tmp_path, "test_a.py", row) is True
+    (tmp_path / "test_a.py").write_text("restored\n", encoding="utf-8")
+    assert headless._still_parked(tmp_path, "test_a.py", row) is parked
 
 
 def test_host_verify_keeps_the_leg_stamp_on_the_verdict_and_stamps_the_all_evicted_file(tmp_path, monkeypatch):

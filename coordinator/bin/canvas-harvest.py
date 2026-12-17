@@ -100,13 +100,12 @@ def main(argv: list[str], op=None) -> int:
 
     cwd = Path.cwd()
     try:
-        from coordinator_core.canvas_harvest import model
         from coordinator_core.cli_entry import recording_declared_writes
     except ImportError as exc:
         print(_engine_failure_line(exc), file=sys.stderr)
         return EXIT_TRANSPORT
 
-    with recording_declared_writes(cwd=str(cwd), max_paths=model.MAX_RECORD_FILES):
+    with recording_declared_writes(cwd=str(cwd)):
         result = _settle(op(params, repo_root=cwd))
 
     if not result.get("ok"):

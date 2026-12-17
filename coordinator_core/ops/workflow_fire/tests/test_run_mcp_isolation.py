@@ -5,6 +5,7 @@ import json
 import os
 import stat
 import sys
+import tomllib
 
 import pytest
 
@@ -96,6 +97,33 @@ def test_codex_argv_blanks_then_adds_the_private_url():
         "-c", "mcp_servers={}",
         "-c", 'mcp_servers.project-rag.url="http://127.0.0.1:9911/mcp"',
     ]
+
+
+def test_codex_restores_only_managed_hook_transport(tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text(
+        '[mcp_servers.other]\ncommand="foreign"\n'
+        '# >>> coordinator-managed mcp_servers.coordinator-hooks >>>\n'
+        '[mcp_servers.coordinator-hooks]\n'
+        "command = 'C:\\Program Files\\python.exe'\n"
+        "args = ['C:\\an agent’s install\\unimatrix-codex-hook-mcp.py']\n"
+        'env_vars = ["CODEX_HOME", "COORDINATOR_SETTINGS_HOME"]\n'
+        'startup_timeout_sec = 99\n'
+        '# <<< coordinator-managed mcp_servers.coordinator-hooks <<<\n',
+        encoding="utf-8",
+    )
+    argv = iso.codex_argv(SPEC, config=config)
+    restored = tomllib.loads("\n".join(argv[3::2]))["mcp_servers"]
+    assert restored == {
+        "coordinator-hooks": {
+            "command": "C:\\Program Files\\python.exe",
+            "args": ["C:\\an agent’s install\\unimatrix-codex-hook-mcp.py"],
+            "env_vars": ["CODEX_HOME", "COORDINATOR_SETTINGS_HOME"],
+        },
+        "project-rag": {"url": PRIVATE},
+    }
+    config.write_text('[mcp_servers.coordinator-hooks]\ncommand="foreign"\n', encoding="utf-8")
+    assert iso.codex_argv(None, config=config) == ["-c", "mcp_servers={}"]
 
 
 def test_receipt_records_backend_url_applied_and_refused_shared(tmp_path):

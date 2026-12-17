@@ -680,3 +680,128 @@ def test_explicit_outputs_path_escaping_scratch_is_still_refused(repo, tmp_path)
     (tmp_path / "outside.md").write_text("x\n", encoding="utf-8")
     refused = _close(repo, tmp_path, _ASK, outputs=["synthesis.md", "../outside.md"])
     assert refused["exit_code"] == 1 and not refused["committed"], refused
+
+
+_QUESTION = "How does admission select the route?"
+
+
+def _gate_split(repo, monkeypatch) -> dict:
+    """A real ask_gate research/build split; returns the gate's `split` (research, build, parent_id)."""
+    from coordinator_core.ops.dispatch_emit.ask_gate import _handler as ask_gate
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", "11111111-2222-3333-4444-555555555555")
+    monkeypatch.delenv("DELIVERABLE_ID", raising=False)
+    parent_sizing = "state/sizings/2026-11-30-split-gate.yaml"
+    parent = {
+        "schema": "sizing-object", "name": "split fixture", "intent": "Research and implement",
+        "estimate": {"tshirt": "S", "provisional": True}, "route": "spec-dispatch",
+        "detents": [], "fork": None, "xl_exit": None, "status": "sized",
+        "premise": {"provenance": "not-applicable", "evidence": "fixture"},
+        "deliverable_id": "dlv-fixture-abc123", "interaction_mode": "pm",
+        "exit_criterion": {"statement": "Implement and verify normal admission", "accepted": None},
+        "research": {"value_class": "corpus", "appetite": "small", "sources": ["web"], "questions": [_QUESTION]},
+    }
+    (repo / "docs").mkdir()
+    (repo / "docs" / "index.md").write_text("index\n", encoding="utf-8")
+    _git(repo, "add", "docs/index.md")
+    _git(repo, "commit", "-qm", "docs dir")
+    (repo / parent_sizing).write_text(yaml.safe_dump(parent), encoding="utf-8")
+    reply = ask_gate({"sizing_path": parent_sizing, "writes": ["docs/a.md"]}, repo)
+    assert reply["halt"]["kind"] == "research", reply
+    return reply["halt"]["split"]
+
+
+def _drop_block(repo, split) -> None:
+    from coordinator_core.ops._research_sizing import drop_research_block
+
+    assert drop_research_block(repo, split["research"]["sizing"]) is not None
+
+
+def _close_split(repo, tmp_path, split, answer="The route is local.", **extra):
+    run_id = split["research"]["run_id"]
+    scratch = tmp_path / f"scratch-{run_id}"
+    scratch.mkdir(exist_ok=True)
+    (scratch / "final.md").write_text("body\n", encoding="utf-8")
+    (scratch / "synthesis.md").write_text(
+        f"## {_QUESTION}\n\n{answer}\n\nEvidence: outputs/final.md\n", encoding="utf-8",
+    )
+    params = {
+        "scratch_dir": str(scratch), "tier": "corpus", "value_class": "corpus", "run_id": run_id,
+        "topic_slug": "dropped", "outputs": ["synthesis.md", "final.md"], "sizing": split["research"]["sizing"],
+    }
+    params.update(extra)
+    return asyncio.run(_handler(params, repo / ".git"))
+
+
+def test_dropped_block_closes_releases_and_replays(repo, tmp_path, monkeypatch):
+    split = _gate_split(repo, monkeypatch)
+    _drop_block(repo, split)
+    out = _close_split(repo, tmp_path, split)
+    assert out["exit_code"] == 0, out
+    assert out["released_runs"] == [split["build"]["run_id"]]
+    assert out["research_credit"]["run_id"] == split["research"]["run_id"]
+    replay = asyncio.run(_handler({
+        "run_id": split["research"]["run_id"], "sizing": split["research"]["sizing"],
+        "evidence": {"sha": out["sha"], "trail": out["trail"]},
+    }, repo / ".git"))
+    assert replay["exit_code"] == 0 and replay["research_credit"] == out["research_credit"], replay
+    assert replay["released_runs"] == [split["build"]["run_id"]]
+
+
+def test_dropped_block_missing_answer_keeps_build_held(repo, tmp_path, monkeypatch):
+    split = _gate_split(repo, monkeypatch)
+    _drop_block(repo, split)
+    scratch = tmp_path / "scratch-noanswer"
+    scratch.mkdir()
+    (scratch / "final.md").write_text("body\n", encoding="utf-8")
+    (scratch / "synthesis.md").write_text("## Some other heading\n\nText.\n\nEvidence: outputs/final.md\n",
+                                          encoding="utf-8")
+    out = asyncio.run(_handler({
+        "scratch_dir": str(scratch), "tier": "corpus", "value_class": "corpus",
+        "run_id": split["research"]["run_id"], "topic_slug": "dropped",
+        "outputs": ["synthesis.md", "final.md"], "sizing": split["research"]["sizing"],
+    }, repo / ".git"))
+    assert out["exit_code"] == 1 and out["evidence_reason"] == "missing_answer", out
+    assert "released_runs" not in out
+
+
+def test_dropped_block_with_rewritten_criterion_refuses_stale_revision(repo, tmp_path, monkeypatch):
+    split = _gate_split(repo, monkeypatch)
+    _drop_block(repo, split)
+    path = repo / split["research"]["sizing"]
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["exit_criterion"]["statement"] = "something else"
+    doc["requirement_register"]["rows"][0]["source_text"] = "something else"
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    out = _close_split(repo, tmp_path, split)
+    assert out["exit_code"] == 1 and out["evidence_reason"] == "stale_revision", out
+    assert "released_runs" not in out
+
+
+@pytest.mark.parametrize("block", ["not a mapping", {"value_class": "spike", "questions": [_QUESTION]}])
+def test_malformed_or_reclassed_block_still_refuses_stale_revision(repo, tmp_path, monkeypatch, block):
+    split = _gate_split(repo, monkeypatch)
+    path = repo / split["research"]["sizing"]
+    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc["research"] = block
+    path.write_text(yaml.safe_dump(doc), encoding="utf-8")
+    out = _close_split(repo, tmp_path, split)
+    assert out["exit_code"] == 1 and out["evidence_reason"] == "stale_revision", out
+    assert "released_runs" not in out
+
+
+def test_research_from_criterion_inverts_the_split_criterion():
+    from coordinator_core.ops.dispatch_emit.research_build_split import (
+        _research_evidence_criterion, research_from_criterion,
+    )
+
+    for block, expect in (
+        ({"value_class": "corpus", "questions": ["a?", "b, c"]}, ["a?", "b, c"]),
+        ({"value_class": "spike"}, ["Research answer"]),
+    ):
+        got = research_from_criterion(_research_evidence_criterion(block))
+        assert got is not None and got["questions"] == expect
+        assert (got["value_class"] == "spike") == (block["value_class"] == "spike")
+    assert research_from_criterion("done") is None
+    assert research_from_criterion(None) is None

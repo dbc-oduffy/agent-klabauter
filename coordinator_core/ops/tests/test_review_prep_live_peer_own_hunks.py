@@ -178,10 +178,21 @@ def test_a_file_holding_only_the_peer_hunk_is_dropped_and_named(repo: Path) -> N
 
     reply = _prep(repo)
 
-    assert reply["error"] is None, reply
+    assert SHARED in reply["error"] and PEER in reply["error"] and "every hunk" in reply["error"], reply
     assert reply["slices"] == []
     assert _shared(reply) == [("dropped", PEER)]
     assert SHARED not in reply["foreign_claims"]
+    assert reply["unfrozen_paths"] == [SHARED]
+
+
+@pytest.mark.parametrize("paths", [[], ["../outside.py"]])
+def test_no_in_repo_paths_returns_an_empty_diff_skip(repo: Path, paths: list[str]) -> None:
+    reply = _prep(repo, run_id=None, paths=paths, slice_prefix="empty-paths")
+
+    assert reply["error"] is None, reply
+    assert reply["slices"] == []
+    assert reply["verdict"] == rp.EMPTY_DIFF_VERDICT
+    assert reply["review_skip"] == {"kind": rp.EMPTY_DIFF_VERDICT, "paths": []}
 
 
 def test_a_hunk_no_run_printed_beside_a_declaring_live_peer_stays_frozen_and_is_named(repo: Path) -> None:

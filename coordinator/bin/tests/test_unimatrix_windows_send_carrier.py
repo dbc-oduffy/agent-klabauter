@@ -20,6 +20,12 @@ if cmd == 'capabilities':
     if mode in ('relay-usage','ssh-usage'):
         print('usage: roster | send <pid>' if mode == 'relay-usage' else 'usage: ssh host', file=sys.stderr)
         sys.exit(1 if mode == 'relay-usage' else 255)
+    if mode == 'stall-caps': time.sleep(30)
+    if mode == 'slow-caps': time.sleep(1)
+    if mode == 'caps-255':
+        print('ssh: connect timed out', file=sys.stderr)
+        sys.exit(255)
+    if mode == 'garbage': print('not json'); sys.exit(0)
     print(json.dumps({'ok': mode != 'invalid', 'capabilities': [] if mode == 'legacy' else ['send-mux-v1']}))
 elif cmd == 'send-mux-v1':
     if mode == 'stall-write': time.sleep(30)
@@ -97,12 +103,34 @@ def test_unconfirmed_windows_pipe_write_never_replays(sender, mode):
     assert COMMAND not in log.read_text()
 
 
-@pytest.mark.parametrize("mode,expected", [("invalid", 255), ("ssh-usage", 255), ("relay-usage", 0), ("legacy", 0)])
-def test_windows_fallback_requires_valid_negotiation(sender, mode, expected):
+@pytest.mark.parametrize("mode", ["invalid", "ssh-usage", "relay-usage", "legacy", "caps-255", "garbage"])
+def test_failed_negotiation_delivers_once_over_plain_send(sender, mode):
     mux, channel, options, log = sender
     options[:] = [mode]
-    assert mux.run_shared_send(channel, COMMAND, b"{}\n", 5).returncode == expected
-    assert log.read_text().splitlines() == (["capabilities", COMMAND] if expected == 0 else ["capabilities"])
+    assert mux.run_shared_send(channel, COMMAND, b"{}\n", 5).returncode == 0
+    assert log.read_text().splitlines() == ["capabilities", COMMAND]
+
+
+def test_stalled_negotiation_delivers_once_and_backs_the_carrier_off(sender, monkeypatch, capfd):
+    mux, channel, options, log = sender
+    monkeypatch.setattr(mux, "NEGOTIATION_BUDGET_SECONDS", 0.5)
+    options[:] = ["stall-caps"]
+    start = time.monotonic()
+    assert mux.run_shared_send(channel, COMMAND, b"{}\n", 10).returncode == 0
+    assert time.monotonic() - start < 5
+    assert log.read_text().splitlines().count(COMMAND) == 1
+    assert "sending over per-call ssh" in capfd.readouterr().err
+    assert mux.run_shared_send(channel, COMMAND, b"{}\n", 10).returncode == 0
+    assert log.read_text().splitlines().count("capabilities") == 1
+    assert log.read_text().splitlines().count(COMMAND) == 2
+
+
+def test_slow_but_healthy_negotiation_still_brings_up_the_carrier(sender, monkeypatch):
+    mux, channel, options, log = sender
+    options[:] = ["slow-caps"]
+    result = mux.run_shared_send(channel, COMMAND, b"{}\n", 10)
+    assert result.returncode == 0
+    assert [c for c in log.read_text().splitlines() if not c.startswith("received ")] == ["capabilities", "send-mux-v1"]
 
 
 def test_test_home_refuses_unregistered_foreign_box_before_any_spawn(sender):

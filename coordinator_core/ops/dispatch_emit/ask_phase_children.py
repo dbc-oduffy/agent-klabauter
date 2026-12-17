@@ -91,7 +91,7 @@ def _check_groups(groups: Iterable[PhaseGroup], prelude_args: Mapping[str, objec
         redeclared = [k for k in g.carried_in if k in declared]
         if redeclared:
             raise ValueError(f"phase group {g.name!r} redeclares carried-in {redeclared}")
-        undeclared = [k for k in g.carried_out if k not in declared]
+        undeclared = [k for k in g.carried_out if k not in declared and k not in g.carried_in]
         if undeclared:
             raise ValueError(f"phase group {g.name!r} does not declare carried-out {undeclared} at its top level")
         if available is not None:

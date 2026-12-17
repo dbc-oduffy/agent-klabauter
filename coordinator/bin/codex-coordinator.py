@@ -8,8 +8,8 @@ and hand the rest to `unimatrix-codex-launch.main`. That launcher owns the threa
 cap (the caller's `-c agents.max_concurrent_threads_per_session=N` or its default of 8).
 An interactive Windows TUI attaches to the loopback app-server for its launch directory by default.
 Attached launches use the app-server's cap. Embedded and non-terminal launches pass the cap to the client.
-The launcher also owns EM model selection and app-server or embedded routing. It invokes Codex through
-`execv` on POSIX and a console-inheriting `subprocess.call` on Windows.
+The launcher owns EM model and reasoning effort defaults and app-server or embedded routing.
+It invokes Codex through `execv` on POSIX and a console-inheriting `subprocess.call` on Windows.
 Codex draws its native footer on both platforms. Mail arrives through the
 SessionStart peers.json binding and the footer id through the Stop hook.
 """

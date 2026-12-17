@@ -425,7 +425,19 @@ def far_codex_unbacked(entry):
 
 def transport_row(d):
     """True for a Unimatrix transport face: infrastructure, never a peer."""
-    return isinstance(d, dict) and (d.get("vendor") == "transport" or bool(d.get("unimatrixTransport")))
+    if not isinstance(d, dict):
+        return False
+    if d.get("vendor") == "transport" or d.get("unimatrixTransport"):
+        return True
+    for field in ("name", "unimatrixMirrorName"):
+        name = d.get(field)
+        if isinstance(name, str) and name.startswith("unimatrix-transport-"):
+            return True
+    for field in ("sessionId", "session_id"):
+        session_id = d.get(field)
+        if isinstance(session_id, str) and session_id.startswith("peer-unimatrix-transport-"):
+            return True
+    return False
 
 
 _FACE_FROM_NAME = re.compile(r'from-name="unimatrix-transport-[^"]*"')
@@ -1483,15 +1495,17 @@ def mirrorable(rows, skip, inbound, keep=(), remote=None) -> dict:
     missing, so dropping it here killed the bridge of a session the far roster still lists."""
     out = {}
     for r in rows:
-        sock = r["entry"]["messagingSocketPath"]
-        if (sock in skip or claude_worker(r["entry"], remote=True)
-                or r["entry"].get("unimatrixMirror") or r["entry"].get(FAR_SOCKET_FIELD)
-                or far_codex_unbacked(r["entry"])
-                or (remote is not None and foreign_box_row(r["entry"], remote))
-                or (bare_name(r["entry"].get("name")) in inbound and sock not in keep)):
+        entry = r["entry"]
+        sock = entry["messagingSocketPath"]
+        if (sock in skip or (transport_row(entry) and not entry.get("unimatrixReplyInbox"))
+                or claude_worker(entry, remote=True)
+                or entry.get("unimatrixMirror") or entry.get(FAR_SOCKET_FIELD)
+                or far_codex_unbacked(entry)
+                or (remote is not None and foreign_box_row(entry, remote))
+                or (bare_name(entry.get("name")) in inbound and sock not in keep)):
             continue
         held = out.get(sock)
-        if held is None or not _staler(r["entry"], held["entry"]):
+        if held is None or not _staler(entry, held["entry"]):
             out[sock] = r
     return out
 

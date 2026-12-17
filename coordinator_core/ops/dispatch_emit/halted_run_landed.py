@@ -2,13 +2,15 @@
 
 Params: ``run_id`` (string, required: the halted run), ``sha`` (string: one commit sha), ``shas``
 (list of strings: further commit shas, unioned with ``sha``; at least one of the two is required),
-``met_by`` (object, optional: ``{blocking row id: sha or {sha, command, observed}}``; each sha an ancestor-or-equal of HEAD
+``met_by`` (object, optional: ``{blocking row id: sha or {sha, command, observed} or {sha, pytest_node, observed}}``; each sha an ancestor-or-equal of HEAD
 and equal to or after the halt commit, else the op refuses naming the row; recorded on the landed marker and echoed in the
 reply). A row is credited only when its ``command`` re-runs green through ``requirements_ledger._rerun_wired_commands`` (the
 judge's own re-run, at the main worktree root, under its shared 0.3s budget) and is a live path (``not-a-live-path``: a head
 of ``true``/``echo``/``date``/``env``/``printenv``/``git``, or a head other than ``python``/``python3`` when the row's commit
 changes a ``.py`` file); the proof is stored as ``met_by_wired: {row: {command, output}}`` beside ``met_by`` on every route and
-echoed. A bare sha, a missing field or a failed re-run credits nothing and is echoed under ``met_by_unwired: {row: reason}``;
+echoed. A row whose only proof is a test instead names one git-tracked ``pytest_node`` (``path.py::name``): it credits only on
+the engine's own stored ``test_leg_run`` pass for that node at the row's sha (``test_result_reuse``, read in-process; the op never
+spawns pytest), stored as ``met_by_wired: {row: {command, pytest_node, output}}``. A bare sha, a missing field or a failed re-run credits nothing and is echoed under ``met_by_unwired: {row: reason}``;
 a blocking row left uncredited refuses ``halt reason stands`` with a pasteable ``met_by`` and the run stays halted and
 refirable. ``keep_open`` with every row unproved refuses with those reasons. A route with no standing halt lands without the
 credit. Abbreviated ``sha``/``shas``/met_by shas resolve once, in ``_handler``,
@@ -108,6 +110,13 @@ COMMIT_TIME_UNREADABLE = "commit-time-unreadable"
 MISSING_RECORDED_AT = "missing-recorded-at"
 _TARGET_MISSING = re.compile(r"not found|no such file|not resolvable|cannot find|can't open file|no module named", re.I)
 _INERT_HEADS = frozenset({"true", "echo", "date", "env", "printenv", "git"})
+PYTEST_NODE_FIELD = "pytest_node"
+PYTEST_NODE_MALFORMED = "pytest-node-malformed"
+PYTEST_NODE_UNTRACKED = "pytest-node-untracked"
+PYTEST_NODE_UNMEASURED = "pytest-node-unmeasured"
+PYTEST_NODE_FAILED = "pytest-node-failed"
+TWO_PROOF_FORMS = "met-by-two-proof-forms"
+_PYTEST_NODE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_./-]*\.py(?:::[A-Za-z_][A-Za-z0-9_.\[\]-]*)+")
 _COMMAND_PLACEHOLDER = "<read-only command that exercises the row>"
 _OBSERVED_PLACEHOLDER = "<its output>"
 
@@ -311,6 +320,41 @@ def _record_wired_rejudge(root: Path, run_id: str, sha: str, marker: dict, plan:
     return {"rejudge_record": rel}
 
 
+def _unlanded_plan_rows(root: Path, plan: str, sha: str) -> list:
+    """Ids of the *plan*'s spine rows the landing at *sha* does not carry; ``[]`` when the plan reads no rows.
+
+    A row is landed when its disposition is non-dispatchable, or when it declares ``writes``/``writes_under``
+    and *sha* changed every one of them. A row declaring neither, with an open disposition, is unproven and
+    counts as unlanded. An unreadable plan or commit reports no rows, so the close behaves as before.
+    """
+    from coordinator_core.frontmatter.body_blocks import LocateStatus
+    from coordinator_core.ops.dispatch_emit.spine_read import DISPOSITION_ALIASES, NON_DISPATCHABLE_DISPOSITIONS
+    from coordinator_core.ops.plan_tasks_render import load_rows
+
+    try:
+        loaded = load_rows((root / plan).read_text(encoding="utf-8"))
+        rows = [r for r in loaded.rows if isinstance(r, dict) and r.get("id")] if loaded.status is LocateStatus.LOCATED else []
+        pending = [
+            r for r in rows
+            if DISPOSITION_ALIASES.get(r.get("disposition") or "open", r.get("disposition") or "open") not in NON_DISPATCHABLE_DISPOSITIONS
+        ]
+        carried = _carried_paths(root, [sha]) if pending else set()
+    except Exception:  # noqa: BLE001 -- an unreadable plan names no open rows
+        return []
+
+    def _list(value: Any) -> list:
+        return [str(v).replace("\\", "/").casefold().rstrip("/") for v in ([value] if isinstance(value, str) else value or [])]
+
+    unlanded = []
+    for row in pending:
+        files, dirs = _list(row.get("writes")), _list(row.get("writes_under"))
+        if not files and not dirs:
+            unlanded.append(str(row["id"]))
+        elif not all(f in carried for f in files) or not all(any(c.startswith(d + "/") for c in carried) for d in dirs):
+            unlanded.append(str(row["id"]))
+    return unlanded
+
+
 def _queue_close(root: Path, run_id: str, sha: str, marker: Optional[dict], session_id: Optional[str]) -> dict:
     """The reply's ``close`` and ``withheld`` for a run just recorded landed at *sha*.
 
@@ -345,6 +389,9 @@ def _queue_close(root: Path, run_id: str, sha: str, marker: Optional[dict], sess
             queued = tuple(leg for leg in CLOSE_LEGS if leg != "review-stamp")
             settled = {"review-stamp": run_close.review_skipped("no-review-outcome")}
             inputs = None
+        unlanded_rows = _unlanded_plan_rows(root, plan, sha)
+        if unlanded_rows:
+            inputs = {**(inputs or {}), "incomplete": unlanded_rows}
         job = run_close.write_close_job(
             root, run_id, queued, deadline,
             session_id=session_id,
@@ -1438,7 +1485,9 @@ def _unwired_problem(marker: dict, run_id: str, uncredited: list, named: dict, u
         f"{'; not credited: ' + '; '.join(reasons) if reasons else ''}; "
         f"pass met_by={shape} (sha an ancestor of HEAD at or after the halt commit; command read-only, single-stage, "
         "under 0.3s and not pytest, re-run by the op; `coordinator-invoke` is not an admitted head, write "
-        "`python -m coordinator_core.invoke <read op>`); any other check goes through the refire "
+        "`python -m coordinator_core.invoke <read op>`; a row proven only by a test passes "
+        "{sha, pytest_node: \"<file>::<test>\", observed} instead, credited from the test_leg_run pass stored for that node at that sha); "
+        "any other check goes through the refire "
         f"(resume_run_id: {run_id}), or pending_oracle when an outside owner holds it"
     )
 
@@ -1632,7 +1681,7 @@ def _met_by_param(params: dict) -> tuple[dict, dict, Optional[str]]:
             return {}, {}, f"{OP_NAME} requires met_by row {row} to be a lowercase hex sha of 4 to 40 characters"
         shas[row] = sha
         if isinstance(value, dict):
-            proofs[row] = {k: value[k] for k in ("command", "observed") if isinstance(value.get(k), str)}
+            proofs[row] = {k: value[k] for k in ("command", "observed", PYTEST_NODE_FIELD) if isinstance(value.get(k), str)}
             if value.get("recorded_at") is not None:
                 proofs[row]["recorded_at"] = value["recorded_at"] if isinstance(value["recorded_at"], str) else ""
     return shas, proofs, None
@@ -1734,8 +1783,61 @@ def _rerun_failure(got: dict) -> str:
     return reason
 
 
-def _prove_met_by(root: Path, met_by: dict, proofs: dict) -> tuple[dict, dict, dict]:
+def _pytest_node_problems(root: Path, nodes: dict) -> dict:
+    """``{node: reason}`` for each of *nodes* that is not one ``path.py::name`` node of a git-tracked file; one ``git ls-files`` spawn for all well-formed nodes."""
+    from coordinator_core.git.run import run_git
+
+    problems: dict = {}
+    files: dict = {}
+    for node in nodes:
+        path = node.split("::", 1)[0]
+        if not _PYTEST_NODE.fullmatch(node) or ".." in path.split("/") or path.startswith("/") or "*" in node or "?" in node:
+            problems[node] = f"{PYTEST_NODE_MALFORMED}: want one `<repo-relative .py file>::<test name>` with no flags, spaces or globs"
+        else:
+            files[node] = path
+    if files:
+        done = run_git(["ls-files", "-z", "--", *dict.fromkeys(files.values())], cwd=str(root))
+        tracked = set(done.stdout.split("\0")) if done.returncode == 0 else set()
+        for node, path in files.items():
+            if path not in tracked:
+                problems[node] = f"{PYTEST_NODE_UNTRACKED}: {path} is not a git-tracked file"
+    return problems
+
+
+def _measure_command(root: Path, run_id: str, sha: str, node: str) -> str:
+    """The pasteable ``test_leg_run`` command whose stored pass credits *node* at *sha* for *run_id*."""
+    return (
+        f"python -m coordinator_core.ops.test_leg_run --head-sha {sha} --repo-root {root.as_posix()} "
+        f"--run-id {run_id} --out <scratch>/test-leg.json -- {node}"
+    )
+
+
+def _pytest_node_verdict(root: Path, run_id: Optional[str], sha: str, node: str) -> tuple[Optional[str], Optional[str]]:
+    """``(output, None)`` when ``test_leg_run`` stored a pass for *node* at *sha* under *run_id*, else ``(None, reason)``.
+
+    The op's own measurement is the engine's stored verdict (``test_result_reuse``, one in-process read); it never spawns pytest
+    and a caller cannot supply the result.
+    """
+    from coordinator_core.ops.dispatch_emit import test_result_reuse
+
+    key = test_result_reuse.key_for(root, run_id, [node], head_sha=sha)
+    held = test_result_reuse.lookup(root, run_id, key)
+    if held is None:
+        return None, f"{PYTEST_NODE_UNMEASURED}: no test-leg verdict is stored for {node} at {sha[:12]}; run `{_measure_command(root, run_id or '<run_id>', sha, node)}` then call again"
+    if held.get("status") != "pass":
+        return None, f"{PYTEST_NODE_FAILED}: the stored test-leg verdict for {node} at {sha[:12]} is {held.get('status')}"
+    ran = held.get("tests_run")
+    if not ran:
+        return None, f"{PYTEST_NODE_UNMEASURED}: the stored pass for {node} at {sha[:12]} ran no test"
+    count = f" ({ran} tests run)" if isinstance(ran, int) else f" ({len(ran)} tests run)" if isinstance(ran, (list, tuple)) else ""
+    return f"test_leg_run pass at {sha[:12]}: {node}{count}", None
+
+
+def _prove_met_by(root: Path, met_by: dict, proofs: dict, run_id: Optional[str] = None) -> tuple[dict, dict, dict]:
     """``(credited {row: sha}, wired {row: {command, output, recorded_at}}, unwired {row: reason})`` for the full-sha *met_by* rows.
+
+    A row whose proof names ``pytest_node`` (not with a ``command``) credits on the stored ``test_leg_run`` pass for that node
+    at its sha (``_pytest_node_verdict``), keyed under *run_id*, and carries ``pytest_node`` in its ``wired`` entry.
 
     A row credits only when its ``command`` and ``observed`` are given, it is a live path, its evidence is not
     dated before its commit (``_evidence_problem``; an omitted ``recorded_at`` is this call's start time, and a
@@ -1752,10 +1854,18 @@ def _prove_met_by(root: Path, met_by: dict, proofs: dict) -> tuple[dict, dict, d
     unwired: dict = {}
     items: dict = {}
     stamps: dict = {}
+    nodes: dict = {}
     common = resolve_git_common_dir(root) if met_by else None
     for row, sha in met_by.items():
         proof = proofs.get(row) or {}
-        if not proof:
+        if PYTEST_NODE_FIELD in proof:
+            if "command" in proof:
+                unwired[row] = TWO_PROOF_FORMS
+            elif not (proof.get("observed") or "").strip():
+                unwired[row] = "missing-observed"
+            else:
+                nodes[row] = proof[PYTEST_NODE_FIELD]
+        elif not proof:
             unwired[row] = "bare-sha: no command and observed"
         elif not (proof.get("command") or "").strip():
             unwired[row] = "missing-command"
@@ -1769,6 +1879,16 @@ def _prove_met_by(root: Path, met_by: dict, proofs: dict) -> tuple[dict, dict, d
             else:
                 items[row] = {"wired": True, "command": proof["command"], "observed": proof["observed"]}
                 stamps[row] = _iso_utc(_evidence_epoch(proof["recorded_at"]) if "recorded_at" in proof else started)
+    node_problems = _pytest_node_problems(root, set(nodes.values())) if nodes else {}
+    for row, node in nodes.items():
+        sha = met_by[row]
+        problem = node_problems.get(node) or _evidence_problem(common, sha, _iso_utc(started))
+        output, measured = (None, problem) if problem else _pytest_node_verdict(root, run_id, sha, node)
+        if measured:
+            unwired[row] = measured
+        else:
+            credited[row] = sha
+            wired[row] = {"command": f"python -m pytest {node}", PYTEST_NODE_FIELD: node, "output": output, "recorded_at": _iso_utc(started)}
     reruns = requirements_ledger._rerun_wired_commands(root, items.values()) if items else {}
     for row, item in items.items():
         got = reruns.get(item["command"]) or {}
@@ -2544,7 +2664,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             _, named, problem = _resolve_once(keep_root, [], named)
             if problem:
                 return _refuse(problem)
-            credited, wired, unwired = _prove_met_by(keep_root, named, proofs)
+            credited, wired, unwired = _prove_met_by(keep_root, named, proofs, run_id)
             return _keep_open(keep_root, run_id, credited, wired, unwired, named)
     derive = params.get("in_run") is True and params.get("sha") is None and params.get("shas") is None
     shas, problem = ([], None) if derive else _shas_param(params)
@@ -2586,7 +2706,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         shas, named = resolved_shas, resolved_named
     if problem:
         return _refuse(problem)
-    met_by, wired, unwired = _prove_met_by(root, named, proofs)
+    met_by, wired, unwired = _prove_met_by(root, named, proofs, run_id)
     proof = _HandProof(named, wired, unwired)
     try:
         prior = json.loads((root / contract.status_rel(run_id)).read_text(encoding="utf-8"))

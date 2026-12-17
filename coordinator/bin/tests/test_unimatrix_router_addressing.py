@@ -94,6 +94,28 @@ def test_cased_local_name_delivers_once_and_reports_resolved_to(tmp_path, monkey
     run(tmp_path, monkeypatch, body)
 
 
+@pytest.mark.parametrize("same_session", [True, False])
+def test_named_send_over_control_socket_resolves_bridge_faces(tmp_path, monkeypatch, same_session):
+    async def body(h):
+        reg = await h.local("Alpha")
+        session_id = "12345678-1234-4234-8234-123456789abc"
+        reg.data.update(vendor="claude", sessionId=session_id)
+        reg.write()
+        target = session_id if same_session else "23456789-1234-4234-8234-123456789abc"
+        h.router.peers["alpha"] = {"name": "alpha", "vendor": "claude", "target": target}
+        resp = await asyncio.to_thread(router.request_line, h.router.ctl, {
+            "op": "send", "as": "sender", "to": "ALPHA", "text": "hello",
+        })
+        if same_session:
+            assert resp["ok"] and resp["resolved_to"] == "Alpha", resp
+            assert len(await h.delivered()) == 1
+        else:
+            assert not resp["ok"] and "ambiguous" in resp["error"]
+            assert resp["matches"] == ["Alpha", "alpha"]
+            assert not await h.delivered()
+    run(tmp_path, monkeypatch, body)
+
+
 def test_cased_far_mirror_name_delivers_once(tmp_path, monkeypatch):
     async def body(h):
         await h.far("beta.machine-a", "beta")
@@ -168,13 +190,20 @@ def test_miss_with_no_stem_sharing_session_names_none(tmp_path, monkeypatch):
     run(tmp_path, monkeypatch, body)
 
 
-def test_exact_send_reads_session_rows_once_and_never_folds(tmp_path, monkeypatch):
+def test_exact_send_resolves_recipient_once_and_never_folds(tmp_path, monkeypatch):
     async def body(h):
         await h.local("kappa")
-        assert (await h.send("kappa"))["ok"]
-        with patch.object(h.router, "_session_rows", wraps=h.router._session_rows) as rows:
+        with (
+            patch.object(h.router, "_session_rows", wraps=h.router._session_rows) as rows,
+            patch.object(h.router, "resolve_send_target", wraps=h.router.resolve_send_target) as resolve,
+            patch.object(h.router, "_fold_inputs", wraps=h.router._fold_inputs) as fold_inputs,
+        ):
             resp = await h.send("kappa")
-        assert resp["ok"] and "resolved_to" not in resp and rows.call_count == 1
+        assert resp["ok"] and "resolved_to" not in resp
+        fold_inputs.assert_not_called()
+        resolve.assert_called_once()
+        # The plain CLI sender also needs a reply-address lookup.
+        assert rows.call_count == 2
     run(tmp_path, monkeypatch, body)
 
 

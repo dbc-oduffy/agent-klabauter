@@ -50,6 +50,7 @@ def _install_failing_merge_run(monkeypatch, recorder: list[str] | None = None, s
         raise AssertionError(f"unexpected git invocation in fake _run: {args}")
 
     monkeypatch.setattr(mod, "_run", fake_run)
+    monkeypatch.setattr(mod, "_current_branch_or_none", lambda: "work/testmachine/2026-01-01")
 
 
 def _stub_probes(monkeypatch, merge_in_progress: bool, index_readable: bool, recorder: list[str] | None = None):
@@ -98,8 +99,9 @@ def test_discrimination_adds_no_spawn(monkeypatch):
     abort_calls = [entry for entry in recorder if entry == "run:merge"]
     assert len(abort_calls) == 3
     total_run_calls = len(recorder)
-    # 8 = the 7 reconcile spawns plus the one machine-local diff that must precede the ff.
-    assert total_run_calls == 8
+    # 7 = fetch, staged diff, merge-base, machine-local diff, ff, no-ff, abort; the branch
+    # name is read from HEAD, not spawned.
+    assert total_run_calls == 7
 
 
 def test_staged_read_is_one_zero_flag_spawn_before_the_merges(monkeypatch):
@@ -259,3 +261,31 @@ def test_all_three_arms_exit_3_with_expected_text(
         assert "Branch Reconciliation Decision" in captured.err
     if expects_abc_negation:
         assert "not the A/B/C" in captured.err or "not an A/B/C" in captured.err
+
+
+def test_git_child_past_the_bound_prints_timeout_line_and_exits_1(monkeypatch, capsys):
+    def fake_run(args, env=None):
+        raise subprocess.TimeoutExpired(cmd=["git", *args], timeout=mod.GIT_STEP_TIMEOUT_S)
+
+    monkeypatch.setattr(mod, "_run", fake_run)
+
+    rc = mod.main([])
+    captured = capsys.readouterr()
+
+    assert rc == 1
+    assert f"RECONCILE-GIT-TIMEOUT step=fetch timeout_s={mod.GIT_STEP_TIMEOUT_S:g}" in captured.out
+
+
+def test_a_merge_gets_the_longer_bound():
+    assert mod._timeout_for_step(["merge", "--ff-only"]) == mod.GIT_MERGE_TIMEOUT_S > mod.GIT_STEP_TIMEOUT_S
+    assert mod._timeout_for_step(["merge-base"]) == mod._timeout_for_step(["fetch"]) == mod.GIT_STEP_TIMEOUT_S
+
+
+@pytest.mark.parametrize(
+    "head,expected",
+    [("ref: refs/heads/work/a/b\n", "work/a/b"), ("0123abcd\n", ""), ("ref: refs/remotes/x\n", None)],
+)
+def test_current_branch_reads_head_file(tmp_path, head, expected):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "HEAD").write_text(head, encoding="utf-8")
+    assert mod._current_branch(tmp_path) == expected

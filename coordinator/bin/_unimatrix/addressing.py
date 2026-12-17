@@ -17,27 +17,48 @@ def box_slug(box) -> str:
     return re.sub(r"[^a-z0-9]+", "-", box.split(".")[0].lower()).strip("-")[:BOX_SLUG_CAP].rstrip("-")
 
 
+def _session_owner(owner):
+    """Peer owners tag the same vendor and target pair that registration owners carry."""
+    if (isinstance(owner, tuple) and len(owner) == 3 and owner[0] == "peer"
+            and all(isinstance(part, str) and part for part in owner[1:])):
+        return owner[1:]
+    return owner
+
+
+def _fold_matches(candidates, exact_name=None) -> tuple:
+    names = set()
+    owners = set()
+    registered_names = set()
+    for _address, owner, name in candidates:
+        identity = _session_owner(owner)
+        owners.add(identity)
+        names.add(name)
+        if identity == owner:
+            registered_names.add(name)
+    matches = sorted(names)
+    if len(owners) != 1:
+        return None, matches
+    if exact_name in names:
+        return exact_name, matches
+    # Prefer an already registered destination over its router peer face.
+    return (min(registered_names) if registered_names else matches[0]), matches
+
+
 def _fold_exact(name, candidates) -> tuple:
     """Case-fold `name` against candidates: `(canonical | None, matches)`, no box-suffix handling."""
     folded = name.casefold()
-    names = set()
-    owners = set()
-    for _address, owner, canonical_name in candidates:
-        if isinstance(canonical_name, str) and canonical_name.casefold() == folded:
-            names.add(canonical_name)
-            owners.add(owner)
-    matches = sorted(names)
-    if not matches or len(owners) != 1:
-        return None, matches
-    return (name if name in names else matches[0]), matches
+    return _fold_matches(
+        (c for c in candidates if isinstance(c[2], str) and c[2].casefold() == folded), exact_name=name)
 
 
 def fold_unique(name, candidates, own_box=None) -> tuple:
     """Return `(canonical | None, matches)` for `name` against `(address, owner, canonical_name)` candidates.
 
-    `matches` is the sorted distinct canonical names whose `str.casefold()` equals the folded `name`;
-    `canonical` is set only when exactly one distinct owner matches, else None. With `own_box` (the
-    router's own box id), `<stem>.<own_box>` folds to the live local `<stem>` for any owner.
+    `matches` lists the sorted distinct canonical names at the first matching spelling or suffix.
+    `canonical` is None unless those candidates share one owner. A peer owner tagged with a
+    nonempty vendor and target shares the identity of the corresponding registration owner.
+    Prefer an exact spelling when available, then the first registered name, then the first match.
+    With `own_box`, `<stem>.<own_box>` can also resolve through `<stem>`.
     """
     if not isinstance(name, str) or not name:
         return None, []
@@ -81,18 +102,14 @@ def _fold_box_suffix(name, candidates, own_box=None) -> tuple:
                     return canonical, matches
     listed = [c for c in candidates if isinstance(c[2], str) and name.casefold() in _mirror_listed_forms(c[2])]
     if listed:
-        names = sorted({c[2] for c in listed})
-        return (names[0] if len({c[1] for c in listed}) == 1 else None), names
+        return _fold_matches(listed)
     muse = [c for c in candidates if _is_muse(c[1])]
     for cut in range(len(parts) - 1, 0, -1):
         stem = ".".join(parts[:cut])
         folded_stem = stem.casefold()
         hits = [c for c in muse if isinstance(c[2], str) and c[2].casefold() == folded_stem]
-        names = {c[2] for c in hits}
-        owners = {c[1] for c in hits}
-        if names:
-            matches = sorted(names)
-            return (matches[0] if len(owners) == 1 else None), matches
+        if hits:
+            return _fold_matches(hits)
     return _fold_box_spelling(parts, candidates)
 
 
@@ -113,10 +130,7 @@ def _fold_box_spelling(parts, candidates) -> tuple:
         return None, []
     hits = [c for c in candidates if isinstance(c[2], str) and "." in c[2]
             and wanted & set(_stem_box_cuts(c[2].split(".")))]
-    if not hits:
-        return None, []
-    names = sorted({c[2] for c in hits})
-    return (names[0] if len({c[1] for c in hits}) == 1 else None), names
+    return _fold_matches(hits)
 
 
 def _ratio(a, b) -> float:

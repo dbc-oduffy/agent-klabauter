@@ -90,6 +90,23 @@ def test_backstop_and_cold_answers_without_an_engine_verdict_are_logged(monkeypa
     assert "answer=backstop" in row and "kind=cold_run" in row and "class=irreversible" in row
 
 
+def test_dial_walls_stay_inside_the_codex_host_wall() -> None:
+    assert shim.DIAL_BUDGET_SECS <= shim.LATE_VERDICT_WALL_SECS < 0.5
+
+
+@pytest.mark.deliberate_wall_clock(reason="a hung dial held to the late wall; the sleep burns no CPU")
+@pytest.mark.parametrize("dial", [lambda request: (_ for _ in ()).throw(OSError("pipe")), lambda request: time.sleep(1.0) or DENY])
+def test_run_answers_neutral_never_raises_when_the_dial_raises_or_hangs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, dial) -> None:
+    import json
+
+    monkeypatch.setattr(shim, "DIAL_BUDGET_SECS", 0.02)
+    monkeypatch.setattr(shim, "LATE_VERDICT_WALL_SECS", 0.05)
+    monkeypatch.setattr(shim, "_dial", dial)
+    assert shim.run("codex", json.dumps(LS)) == {}
+    (row,) = _log(tmp_path)
+    assert "answer=neutral" in row and "class=recoverable" in row
+
+
 def test_log_failure_never_changes_the_answer(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shim, "_dial", lambda request: None)
     monkeypatch.setattr("coordinator_core.atomic_append.append_line", lambda *a, **k: (_ for _ in ()).throw(OSError("disk")))

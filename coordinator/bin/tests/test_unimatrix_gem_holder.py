@@ -58,7 +58,9 @@ def test_codex_router_row_matches_holder_by_native_session_id() -> None:
     assert got["candidates"][0]["evidence"] == "record"
     by_target = _local(name="codex-group-em.mini", sid="peer-group-abc", target=SID)
     assert _resolve([by_target], holder)["candidates"][0]["address"] == "codex-group-em.mini"
-    assert _resolve([_local(name="codex-group-em.mini", sid="peer-group-abc")], holder)["candidates"][0]["address"] == "codex-group-em"
+    unrelated = _resolve([_local(name="codex-group-em.mini", sid="peer-group-abc")], holder)["candidates"][0]
+    assert (unrelated["address"], unrelated["evidence"]) == ("codex-group-em.mini", "roster-name")
+    assert _resolve([], holder)["candidates"][0]["address"] == "codex-group-em"
 
 
 def test_addressless_record_hit_falls_to_the_roster() -> None:
@@ -147,6 +149,65 @@ def test_one_session_seen_twice_is_one_candidate() -> None:
     got = _resolve([_mirror(), _mirror(name="group-em-9d.machine-a.local")])
     assert got["state"] == "live"
     assert len(got["candidates"]) == 1
+
+
+REMOTE = {"session_id": SID, "peer_name": "group-em-d1", "live": True, "box_id": "machine-a", "remote": True}
+OLD = "group-em-d1.machine-a-lan"
+NEW = "group-em-d1.192-168-0-243"
+
+
+def _far(name, seen, sid=SID, far="group-em-d1", **over):
+    return _mirror(name=name, far=far, sid=sid, seen=seen, **over)
+
+
+@pytest.mark.parametrize("stale_first", [True, False])
+def test_a_stale_row_never_beats_a_fresh_row_for_the_holder_session(stale_first) -> None:
+    rows = [_far(OLD, STALE), _far(NEW, FRESH)]
+    got = _resolve(rows if stale_first else rows[::-1], REMOTE)
+    assert got["state"] == "live"
+    assert [(c["address"], c["evidence"]) for c in got["candidates"]] == [(NEW, "record")]
+
+
+def test_the_most_recently_seen_live_row_supplies_the_address() -> None:
+    older = _far(OLD, FRESH - 20_000)
+    for rows in ([older, _far(NEW, FRESH)], [_far(NEW, FRESH), older]):
+        assert _resolve(rows, REMOTE)["candidates"][0]["address"] == NEW
+
+
+def test_only_a_stale_row_is_not_routed_for_a_remote_holder() -> None:
+    assert _resolve([_far(OLD, STALE)], REMOTE) == {"state": "vacant", "candidates": []}
+    assert _resolve([_far(OLD, None)], REMOTE) == {"state": "vacant", "candidates": []}
+
+
+def test_an_ended_row_for_the_holder_session_does_not_supply_the_address() -> None:
+    rows = [_far(OLD, FRESH, status="ended"), _far(NEW, FRESH - 1000)]
+    assert _resolve(rows, REMOTE)["candidates"][0]["address"] == NEW
+
+
+def test_a_renamed_holder_is_reported_under_the_row_name_not_the_recorded_one() -> None:
+    holder = {**REMOTE, "peer_name": "group-em-old"}
+    got = _resolve([_far(NEW, FRESH, far="group-em-new")], holder)
+    assert (got["candidates"][0]["name"], got["candidates"][0]["address"]) == ("group-em-new", NEW)
+
+
+def test_a_remote_holder_with_only_a_stale_row_falls_to_a_fresh_roster_candidate() -> None:
+    got = _resolve([_far(OLD, STALE), _far("group-em-9d.machine-a", FRESH, sid=SID2, far="group-em-9d")], REMOTE)
+    assert [c["address"] for c in got["candidates"]] == ["group-em-9d.machine-a"]
+    assert got["candidates"][0]["evidence"] == "roster-name"
+
+
+def test_a_local_holder_with_no_live_row_uses_a_roster_candidate_before_its_recorded_name() -> None:
+    holder = {"session_id": SID, "peer_name": "group-em-3a", "live": True, "box_id": "mini", "remote": False}
+    got = _resolve([_local(status="ended"), _far("group-em-9d.machine-a", FRESH, sid=SID2, far="group-em-9d")], holder)
+    assert [(c["address"], c["evidence"]) for c in got["candidates"]] == [("group-em-9d.machine-a", "roster-name")]
+    bare = _resolve([_local(status="ended")], holder)
+    assert [(c["address"], c["evidence"]) for c in bare["candidates"]] == [("group-em-3a", "record")]
+
+
+def test_the_roster_prefers_the_most_recently_seen_row_for_one_session() -> None:
+    for rows in ([_far(OLD, FRESH - 20_000), _far(NEW, FRESH)], [_far(NEW, FRESH), _far(OLD, FRESH - 20_000)]):
+        got = _resolve(rows)
+        assert [c["address"] for c in got["candidates"]] == [NEW]
 
 
 def test_a_dead_record_does_not_answer() -> None:

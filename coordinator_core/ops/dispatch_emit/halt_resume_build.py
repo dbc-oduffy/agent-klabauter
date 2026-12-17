@@ -127,10 +127,11 @@ def _compose_kwargs(
 def compose_only(root, run_id: str, out_dir) -> dict:
     """Compose a halted run's resume script into ``out_dir`` without touching the run's record dir.
 
-    Writes the delivered script, `prompts/<name>.md` for each staged body and `prompts/manifest.json` under
-    ``out_dir`` only; the script's staged pointers still name the run's own record-dir path, so its byte count
-    equals the production script's. Returns ``{bytes, staged, worker_scope}``: the delivered script's UTF-8 size,
-    the staged body count, and the rows/agents the compose selects (`rows` = the resume plan's incomplete rows,
+    Writes the delivered script, `prompts/<name>.md` for each staged body, `phases/<name>.phase-<sha>.workflow.mjs`
+    for each phase child and `prompts/manifest.json` under ``out_dir`` only; the script's staged pointers still name
+    the run's own record-dir path, so its byte count equals the production script's. Returns
+    ``{bytes, staged, children, worker_scope}``: the delivered script's UTF-8 size, the staged prompt count, each
+    phase child's `{name, bytes, under_cap}`, and the rows/agents the compose selects (`rows` = the resume plan's incomplete rows,
     `kept`, `agents` = the resolved agent-type host). Raises `ValueError` when the run has no halted marker
     naming a sizing; a compose refusal (`_OverCap` included) propagates.
     """
@@ -155,9 +156,17 @@ def compose_only(root, run_id: str, out_dir) -> dict:
     out.mkdir(parents=True, exist_ok=True)
     atomic_write_bytes(out / COMPOSED_SCRIPT_FILE, delivered.encode("utf-8"))
     asp.publish_bodies(out / PROMPTS_DIR, fragments)
+    from coordinator_core.ops.dispatch_emit.ask_phase_children import ASK_CHILD_CEILING_BYTES
+
+    children = [
+        {"name": asp.manifest_name(key), "bytes": len(text.encode("utf-8")), "under_cap": len(text.encode("utf-8")) <= ASK_CHILD_CEILING_BYTES}
+        for key, text in sorted(fragments.items())
+        if asp.is_child_key(key)
+    ]
     return {
         "bytes": len(delivered.encode("utf-8")),
-        "staged": len(fragments),
+        "staged": len(fragments) - len(children),
+        "children": children,
         "worker_scope": {
             "plan": resume.plan_rel if resume else None,
             "rows": list(resume.incomplete) if resume else [],

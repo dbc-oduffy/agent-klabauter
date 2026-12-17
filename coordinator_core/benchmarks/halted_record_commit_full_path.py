@@ -18,7 +18,10 @@ modes), HEAD then moves past the halt commit and the withheld product is left di
 commit's own bytes. The measured call is the refire's product landing with a `resume_ledger`, which
 must land that product instead of refusing "no declared product path changed since the halt commit".
 
-    python -m coordinator_core.benchmarks.halted_record_commit_full_path <dir> [--setup-only] [--incident-shape | --refire-withheld]
+`--incident-shape --legs` runs the call under the leg profiler instead and prints one line per
+`halted_record_commit.*` leg (process ms, spawns), the `run_written` leg among them; it asserts no landing.
+
+    python -m coordinator_core.benchmarks.halted_record_commit_full_path <dir> [--setup-only] [--incident-shape [--legs] | --refire-withheld]
 """
 
 from __future__ import annotations
@@ -205,13 +208,98 @@ def _refire_failure(out: dict) -> str:
     return f"refire did not land the withheld product: {out!r}"
 
 
+def land_params(incident: bool) -> dict:
+    """The `dispatch.land_run` params of the halted-record call; `incident` adds the run outcome."""
+    params = {
+        "script_path": "run.mjs", "run_id": RUN_ID,
+        "halted_by": {"halted": "ledger-check", "reason": "sizing refused: route is not spec-dispatch"},
+    }
+    if incident:
+        params["incomplete_chunks"] = ["C2", "C3"]
+        params["landed_chunks"] = ["C1"]
+        params["run_outcome"] = {"incomplete_chunks": ["C2", "C3"], "landed_chunks": ["C1"]}
+    return params
+
+
+HALTED_LEG_PREFIX = "halted_record_commit."
+
+
+SESSION_ID = "11111111-2222-4333-8444-555555555555"
+TOUCH_EVENTS = 100_000
+
+
+def seed_touch_record(repo: Path, events: int) -> None:
+    """Append `events` write touches by `SESSION_ID`, one per distinct path, to its touch sink: the
+    source `_run_written` folds on every halted landing."""
+    import time
+
+    from coordinator_core.session import core, touch_record
+
+    sink = touch_record.sink_path(Path(core.sessions_dir(str(repo))) / SESSION_ID)
+    now = time.time()
+    touch_record.append_events(sink, (
+        {"session_id": SESSION_ID, "agent_id": None, "verb": touch_record.VERB_TOUCH,
+         "path": f"touched/f{i}.py", "timestamp": now + 1, "kind": touch_record.KIND_WRITE}
+        for i in range(events)
+    ))
+
+
+def seed_halt_marker(repo: Path, touch_events: int = TOUCH_EVENTS) -> dict:
+    """Write the run's `halted.json` withholding the dirty C2/C3 files, give the session `touch_events`
+    touch records, and return the params of the retry call that routes into `halted_record_commit._land`
+    (no `script_path`: a call carrying one lands through `land_run_halt` and never marks a
+    `halted_record_commit.*` leg)."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    withheld = {"c2.py": "halt-record-only", "c3.py": "halt-record-only"}
+    halted_run._write(repo / RECORD_DIR_ROOT / RUN_ID, {
+        "status": halted_run.STATUS_HALTED, "halted": "ledger-check", "sizing_rel": "state/sizings/x.yaml",
+        halted_run.HALT_RUN_ARTIFACTS_FIELD: {"withheld": withheld},
+    })
+    if touch_events:
+        import json
+        import time
+
+        from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
+        from coordinator_core.ops.warp_run_deliverable import SUBMISSION_FILE
+
+        run_dir = repo / RUN_DIR_ROOT / RUN_ID
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / SUBMISSION_FILE).write_text(json.dumps({"submitted_at": time.time() - 60}), encoding="utf-8")
+        seed_touch_record(repo, touch_events)
+    return {"run_id": RUN_ID, "session_id": SESSION_ID}
+
+
+def measure_halted_legs(repo: Path, params: dict) -> list:
+    """One `land_run._handler` call on `repo` under the leg profiler; returns the `leg:halted_record_commit.*`
+    rows (process ms, spawns) in the order the legs ran. An empty list means `_land` never marked a leg."""
+    from coordinator_core.benchmarks import land_run_leg_budget_profile as prof
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    def call(root: Path, _base: str) -> dict:
+        return land_run._handler(params, repo_root=root / ".git")
+
+    rows = prof.profile_land(repo, "", attribute=False, call=call, legs=True)
+    prefix = prof.LEG_AXIS_PREFIX + HALTED_LEG_PREFIX
+    return [r for r in rows if r.axis.startswith(prefix) and r.attribution.get("measured")]
+
+
+def render_halted_legs(rows: list) -> str:
+    """One line per measured halted-record leg: `<axis> process_ms=<ms> spawns=<n>`."""
+    return "\n".join(f"{r.axis} process_ms={r.process_time_ms} spawns={r.spawns}" for r in rows)
+
+
 def main(argv: list[str]) -> int:
     args = [a for a in argv if not a.startswith("--")]
-    flags = ("--setup-only", "--incident-shape", "--refire-withheld")
+    flags = ("--setup-only", "--incident-shape", "--refire-withheld", "--legs")
     unknown = [a for a in argv if a.startswith("--") and a not in flags]
-    if len(args) != 1 or unknown or ("--incident-shape" in argv and "--refire-withheld" in argv):
+    if (
+        len(args) != 1 or unknown or ("--incident-shape" in argv and "--refire-withheld" in argv)
+        or ("--legs" in argv and "--incident-shape" not in argv)
+    ):
         print(
-            "usage: halted_record_commit_full_path <dir> [--setup-only] [--incident-shape | --refire-withheld]",
+            "usage: halted_record_commit_full_path <dir> [--setup-only] [--incident-shape [--legs] | --refire-withheld]",
             file=sys.stderr,
         )
         return 2
@@ -231,17 +319,17 @@ def _scoped_main(argv: list[str], parent: Path) -> int:
 
     if "--setup-only" in argv:
         return 0
-    params = {
-        "script_path": "run.mjs", "run_id": RUN_ID,
-        "halted_by": {"halted": "ledger-check", "reason": "sizing refused: route is not spec-dispatch"},
-    }
+    params = land_params(incident)
     expected = {f"{RECORD_DIR_ROOT}/{RUN_ID}/{n}" for n in (*RECORD_FILES, "halted.json", "run-stage.json")}
     if not incident:
         expected.add(f"{RECORD_DIR_ROOT}/{RUN_ID}/kept.json")
-    if incident:
-        params["incomplete_chunks"] = ["C2", "C3"]
-        params["landed_chunks"] = ["C1"]
-        params["run_outcome"] = {"incomplete_chunks": ["C2", "C3"], "landed_chunks": ["C1"]}
+    if "--legs" in argv:
+        from coordinator_core.ops.dispatch_emit import process_artifact_policy
+
+        process_artifact_policy.hosts_coordinator_state = lambda root: True
+        rows = measure_halted_legs(repo, seed_halt_marker(repo))
+        print(render_halted_legs(rows))
+        return 0
     out = land_run._handler(params, repo_root=repo / ".git")
     if not incident and (out.get("withheld") or {}).get("product.py") != "halt-record-only":
         print(f"halted-record commit did not withhold product.py: {out!r}", file=sys.stderr)

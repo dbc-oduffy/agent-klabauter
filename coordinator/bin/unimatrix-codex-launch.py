@@ -39,12 +39,12 @@ HERE = Path(__file__).resolve().parent
 READY_SECONDS = 20
 EXPECTED_MODEL_ENV = "COORDINATOR_CODEX_EXPECTED_MODEL"
 
-import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
-from cc_invoke import ensure_engine_on_path  # noqa: E402
-
 
 def _session_server() -> "ModuleType":
     """The engine's codex session_server module, with the engine on sys.path first."""
+    import lib  # noqa: F401 -- bootstraps coordinator/bin/lib onto sys.path
+    from cc_invoke import ensure_engine_on_path
+
     ensure_engine_on_path(__file__)
     from coordinator_core.codex_status import session_server
     return session_server
@@ -275,14 +275,30 @@ def first_positional(args) -> str | None:
     return None
 
 
-def _config_keys(options) -> list[str]:
+def _config_keys(options, *, compact=False) -> list[str]:
     keys = []
-    for i, arg in enumerate(options):
-        if arg in ("-c", "--config") and i + 1 < len(options):
-            keys.append(options[i + 1].split("=", 1)[0].strip())
+    words = iter(options)
+    for arg in words:
+        if arg in ("-c", "--config"):
+            value = next(words, "")
         elif arg.startswith("--config="):
-            keys.append(arg[len("--config="):].split("=", 1)[0].strip())
+            value = arg[len("--config="):]
+        elif compact and arg.startswith("-c"):
+            value = arg[2:].removeprefix("=")
+        else:
+            if arg in _VALUE_OPTIONS:
+                next(words, None)
+            continue
+        keys.append(value.split("=", 1)[0].strip())
     return keys
+
+
+def em_effort_options(args: list[str]) -> list[str]:
+    """Return the launch-scoped Codex EM effort flags when the caller omitted effort."""
+    end = args.index("--") if "--" in args else len(args)
+    if "model_reasoning_effort" in _config_keys(args[:end], compact=True):
+        return []
+    return ["-c", 'model_reasoning_effort="medium"']
 
 
 def embedded_reason(args) -> str | None:
@@ -371,6 +387,9 @@ def main(argv=None) -> int:
               "If unavailable, run `codex login` and retry; no fallback model is selected.", file=sys.stderr)
     else:
         os.environ.pop(EXPECTED_MODEL_ENV, None)
+    if first_positional(args) not in _NON_INTERACTIVE - {"exec", "e", "review"}:
+        # The TUI applies effort to the thread even when the app-server is already running.
+        args = [*em_effort_options(args), *args]
     served_args, requested_cap = split_concurrency(args)
     cap = requested_cap or session_server.CONCURRENCY_DEFAULT
     if os.name == "nt":

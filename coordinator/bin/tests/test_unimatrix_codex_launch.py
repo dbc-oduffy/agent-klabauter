@@ -113,7 +113,7 @@ def test_resume_main_attaches_privately_with_no_model_arg_and_clears_the_expecta
                         lambda codex, pid, env, ready, concurrency=None: starts.append(env) or PRIVATE_SOCK)
     monkeypatch.setattr(launch.os, "execv", lambda p, argv: execed.append(argv))
     launch.main(["resume", "--last"])
-    assert execed == [["/bin/codex", "--remote", f"unix://{PRIVATE_SOCK}", "resume", "--last"]]
+    assert execed == [["/bin/codex", "--remote", f"unix://{PRIVATE_SOCK}", *EM_EFFORT, "resume", "--last"]]
     assert "COORDINATOR_CODEX_EXPECTED_MODEL" not in os.environ
     assert "COORDINATOR_CODEX_EXPECTED_MODEL" not in starts[0]
     assert "requested" not in capsys.readouterr().err
@@ -294,22 +294,23 @@ def test_main_selects_sol_on_every_standard_branch(tmp_path, monkeypatch, capsys
     assert os.environ["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-sol"
     assert session_server.SOCK_ENV not in os.environ and session_server.HOST_PID_ENV not in os.environ
     if branch == "private":
-        assert seen == [["codex.exe", "--remote", f"unix://{PRIVATE_SOCK}", *model]]
+        assert seen == [["codex.exe", "--remote", f"unix://{PRIVATE_SOCK}", *EM_EFFORT, *model]]
         (codex, host_pid, env, ready), = starts
         assert (codex, host_pid, ready) == ("codex.exe", os.getpid(), launch.READY_SECONDS)
         assert env["COORDINATOR_CODEX_EXPECTED_MODEL"] == "gpt-6.2-sol"
         assert session_server.SOCK_ENV not in env
     elif branch == "windows":
-        assert seen == [["codex.exe", "--remote", "ws://127.0.0.1:4242", *model]]
+        assert seen == [["codex.exe", "--remote", "ws://127.0.0.1:4242", *EM_EFFORT, *model]]
         assert [k["concurrency"] for k in ws_calls] == [f"{CAP}=8"] and starts == []
     else:
-        assert seen == [["codex.exe", "-c", f"{CAP}=8", *model]]
+        assert seen == [["codex.exe", "-c", f"{CAP}=8", *EM_EFFORT, *model]]
         assert (len(starts) == 1) == (branch == "start-fails")
     if branch == "start-fails":
         assert "starting codex embedded" in capsys.readouterr().err
 
 
 def _private_posix(monkeypatch, *, tty=True, start_result=PRIVATE_SOCK):
+    from coordinator_core.agent_pipe import model_tiers  # noqa: F401  trap: its import builds a Path, which fails under a faked os.name
     from coordinator_core.codex_status import session_server
 
     monkeypatch.setattr(launch.shutil, "which", lambda n: "/bin/codex")
@@ -330,6 +331,25 @@ def test_interactive_launch_attaches_to_the_private_server(monkeypatch, args):
     launch.main(args)
     assert len(starts) == 1
     assert execed[0][:3] == ["/bin/codex", "--remote", f"unix://{PRIVATE_SOCK}"]
+
+
+@pytest.mark.parametrize(("args", "want"), [
+    ([], ['model_reasoning_effort="medium"']),
+    (["resume", "--last"], ['model_reasoning_effort="medium"']),
+    (["--", "--config=model_reasoning_effort=high"], ['model_reasoning_effort="medium"']),
+    (["-c", "model_reasoning_effort=high"], ["model_reasoning_effort=high"]),
+    (["resume", "--config", "model_reasoning_effort=high"], ["model_reasoning_effort=high"]),
+    (["--config=model_reasoning_effort=high"], ["--config=model_reasoning_effort=high"]),
+    (["-cmodel_reasoning_effort=high"], ["-cmodel_reasoning_effort=high"]),
+    (["-c=model_reasoning_effort=high"], ["-c=model_reasoning_effort=high"]),
+])
+def test_windows_reused_server_tui_receives_per_launch_effort(monkeypatch, args, want):
+    calls = _nt_attach(monkeypatch, tty=True, ensure=lambda *a, **kw: (4242, False))
+    launch.main(args)
+    (argv,) = calls
+    options = argv[:argv.index("--")] if "--" in argv else argv
+    assert argv[:3] == ["codex", "--remote", "ws://127.0.0.1:4242"]
+    assert [word for word in options if "model_reasoning_effort" in word] == want
 
 
 @pytest.mark.parametrize("args", [["exec", "hi"], ["--cd", "/w", "review"], ["login"], ["help"],
@@ -365,7 +385,7 @@ def test_failed_private_start_runs_embedded_with_the_expectation(monkeypatch, ca
     starts, execed = _private_posix(monkeypatch)
     monkeypatch.setattr(session_server, "start", lambda *a, **k: (_ for _ in ()).throw(failure))
     launch.main([])
-    assert execed == [["/bin/codex", "-c", f"{CAP}=8", "--model", "gpt-6.2-sol"]]
+    assert execed == [["/bin/codex", "-c", f"{CAP}=8", *EM_EFFORT, "--model", "gpt-6.2-sol"]]
     assert "boom" in capsys.readouterr().err or isinstance(failure, OSError)
     assert os.environ[launch.EXPECTED_MODEL_ENV] == "gpt-6.2-sol"
 
@@ -373,7 +393,7 @@ def test_failed_private_start_runs_embedded_with_the_expectation(monkeypatch, ca
 def test_non_terminal_streams_run_embedded_silently(monkeypatch, capsys):
     starts, execed = _private_posix(monkeypatch, tty=False)
     launch.main([])
-    assert starts == [] and execed == [["/bin/codex", "-c", f"{CAP}=8", "--model", "gpt-6.2-sol"]]
+    assert starts == [] and execed == [["/bin/codex", "-c", f"{CAP}=8", *EM_EFFORT, "--model", "gpt-6.2-sol"]]
     assert "starting codex embedded" not in capsys.readouterr().err
 
 
@@ -384,7 +404,7 @@ def test_explicit_remote_never_starts_a_private_server_and_drops_inherited_sessi
     monkeypatch.setenv(session_server.SOCK_ENV, "/stale")
     monkeypatch.setenv(session_server.HOST_PID_ENV, "1")
     launch.main(["--remote", "unix:///mine.sock"])
-    assert starts == [] and execed[0][:3] == ["/bin/codex", "--remote", "unix:///mine.sock"]
+    assert starts == [] and execed[0][:5] == ["/bin/codex", *EM_EFFORT, "--remote", "unix:///mine.sock"]
     assert session_server.SOCK_ENV not in os.environ and session_server.HOST_PID_ENV not in os.environ
 
 
@@ -406,7 +426,7 @@ def test_native_unavailable_default_model_failure_is_propagated(tmp_path, monkey
     calls = []
     monkeypatch.setattr(launch.subprocess, "call", lambda argv, **kw: calls.append(argv) or 1)
     assert launch.main([]) == 1
-    assert calls == [["codex", "-c", f"{CAP}=8", "--model", "gpt-6.2-sol"]]
+    assert calls == [["codex", "-c", f"{CAP}=8", *EM_EFFORT, "--model", "gpt-6.2-sol"]]
     assert "codex login" in capsys.readouterr().err
 
 
@@ -421,7 +441,7 @@ def test_explicit_remote_attachment_preserves_endpoint_and_model(monkeypatch, re
     monkeypatch.setattr(launch.os, "execv", lambda p, argv: seen.append(argv))
     assert launch.main([*remote, *model]) == 0
     selected = model or ["--model", "gpt-6.2-sol"]
-    assert seen == [["/bin/codex", *remote, *selected]]
+    assert seen == [["/bin/codex", *EM_EFFORT, *remote, *selected]]
     assert os.environ.get(launch.EXPECTED_MODEL_ENV) == (None if model else "gpt-6.2-sol")
 
 
@@ -457,6 +477,7 @@ def test_tui_argv_attaches_remote_unix_socket_and_passes_args():
 
 
 CAP = "agents.max_concurrent_threads_per_session"
+EM_EFFORT = ["-c", 'model_reasoning_effort="medium"']
 
 
 def test_default_socket_uses_daemon_start():
@@ -476,7 +497,7 @@ def test_daemon_argv_carries_the_callers_cap():
 
 @pytest.mark.parametrize("args, rest, value", [
     ([], [], None),
-    (["-c", f"{CAP}=8", "-m", "x"], ["-m", "x"], f"{CAP}=8"),
+    (["-c", f"{CAP}=8", *EM_EFFORT, "-m", "x"], [*EM_EFFORT, "-m", "x"], f"{CAP}=8"),
     (["--config", f"{CAP}=3"], [], f"{CAP}=3"),
     ([f"--config={CAP}=4", "resume"], ["resume"], f"{CAP}=4"),
     ([f"-c{CAP}=5"], [], f"{CAP}=5"),
@@ -491,7 +512,7 @@ def test_split_concurrency_removes_only_the_cap_option(args, rest, value):
 def test_tui_attach_carries_no_cap_and_the_private_server_gets_it(monkeypatch):
     starts, execed = _private_posix(monkeypatch)
     launch.main(["-c", f"{CAP}=3", "resume", "--last"])
-    assert execed[0] == ["/bin/codex", "--remote", f"unix://{PRIVATE_SOCK}", "resume", "--last"]
+    assert execed[0] == ["/bin/codex", "--remote", f"unix://{PRIVATE_SOCK}", *EM_EFFORT, "resume", "--last"]
     assert starts[0][1] == {"concurrency": f"{CAP}=3"}
     starts.clear(), execed.clear()
     launch.main(["resume", "--last"])
@@ -500,8 +521,8 @@ def test_tui_attach_carries_no_cap_and_the_private_server_gets_it(monkeypatch):
 
 def test_embedded_launch_keeps_the_cap_on_the_client(monkeypatch):
     starts, execed = _private_posix(monkeypatch, tty=False)
-    launch.main(["-c", f"{CAP}=8", "resume", "--last"])
-    assert starts == [] and execed == [["/bin/codex", "-c", f"{CAP}=8", "resume", "--last"]]
+    launch.main(["-c", f"{CAP}=8", *EM_EFFORT, "resume", "--last"])
+    assert starts == [] and execed == [["/bin/codex", "-c", f"{CAP}=8", *EM_EFFORT, "resume", "--last"]]
 
 
 def test_shared_daemon_launch_moves_the_cap_to_the_daemon(monkeypatch, capsys):
@@ -511,7 +532,7 @@ def test_shared_daemon_launch_moves_the_cap_to_the_daemon(monkeypatch, capsys):
     monkeypatch.setattr(launch.os, "execv", lambda p, c: execed.append(c))
     launch.main(["-c", f"{CAP}=2", "-m", "x"])
     assert ensured == [{"concurrency": f"{CAP}=2"}]
-    assert execed[0] == ["/bin/codex", "--remote", "unix:///h/.codex/app.sock", "-m", "x"]
+    assert execed[0] == ["/bin/codex", "--remote", "unix:///h/.codex/app.sock", *EM_EFFORT, "-m", "x"]
     assert "requested " + f"{CAP}=2" + " not applied" in capsys.readouterr().err
 
 
@@ -579,7 +600,7 @@ def test_daemon_failure_falls_back_to_plain_codex(monkeypatch, capsys):
                         lambda *a, **k: (_ for _ in ()).throw(RuntimeError("boom")))
     monkeypatch.setattr(launch.os, "execv", lambda p, c: execed.append(c))
     launch.main(["-m", "x"])
-    assert execed == [["/bin/codex", "-c", f"{CAP}=8", "-m", "x"]]
+    assert execed == [["/bin/codex", "-c", f"{CAP}=8", *EM_EFFORT, "-m", "x"]]
     assert "without --remote" in capsys.readouterr().err
 
 
@@ -755,7 +776,7 @@ def _nt_main(monkeypatch, tmp_path, *, real):
 
 def test_windows_main_spawns_codex_with_real_pwsh_first_and_alias_dropped(monkeypatch, tmp_path):
     seen, inherited, alias, real_dir = _nt_main(monkeypatch, tmp_path, real=True)
-    assert seen["argv"] == ["codex.exe", "-c", f"{CAP}=8", "-m", "x"]
+    assert seen["argv"] == ["codex.exe", "-c", f"{CAP}=8", *EM_EFFORT, "-m", "x"]
     path = next(v for k, v in seen["env"].items() if k.upper() == "PATH").split(os.pathsep)
     assert path == [str(real_dir)] and str(alias) not in path
 
@@ -775,8 +796,8 @@ def test_windows_direct_launch_applies_the_default_cap_and_keeps_an_explicit_one
     monkeypatch.setattr(launch.subprocess, "call", lambda argv, **kw: calls.append(argv) or 0)
     monkeypatch.setenv("COORDINATOR_CODEX_EXPECTED_MODEL", "")
     launch.main(["-m", "x"])
-    launch.main(["-c", f"{CAP}=3", "-m", "x"])
-    assert calls == [["codex", "-c", f"{CAP}=8", "-m", "x"], ["codex", "-c", f"{CAP}=3", "-m", "x"]]
+    launch.main(["-c", f"{CAP}=3", *EM_EFFORT, "-m", "x"])
+    assert calls == [["codex", "-c", f"{CAP}=8", *EM_EFFORT, "-m", "x"], ["codex", "-c", f"{CAP}=3", *EM_EFFORT, "-m", "x"]]
 
 
 def test_ws_daemon_argv_listens_on_loopback_with_the_cap():
@@ -925,11 +946,11 @@ def test_windows_cd_after_a_live_server_for_another_directory_launches_in_the_ne
     monkeypatch.setattr(launch, "load_sibling", lambda name: _Peer())
     monkeypatch.chdir(a)
     launch.main(["-m", "x"])
-    assert calls == [["codex", "--remote", "ws://127.0.0.1:5555", "-m", "x"]]
+    assert calls == [["codex", "--remote", "ws://127.0.0.1:5555", *EM_EFFORT, "-m", "x"]]
     monkeypatch.chdir(b)
     launch.main(["-m", "x"])
     assert [os.path.realpath(p) for p in popens] == [os.path.realpath(a), os.path.realpath(b)]
-    assert calls[1] == ["codex", "--remote", "ws://127.0.0.1:6666", "-m", "x"]
+    assert calls[1] == ["codex", "--remote", "ws://127.0.0.1:6666", *EM_EFFORT, "-m", "x"]
     assert not any("5555" in part for part in calls[1])
     monkeypatch.chdir(a)
     launch.main(["-m", "x"])
@@ -954,8 +975,8 @@ def test_windows_attaches_to_the_shared_daemon_with_the_cap_on_the_daemon_not_th
     seen = []
     calls = _nt_attach(monkeypatch, tty=True, ensure=lambda c, pf, **k: seen.append(k["concurrency"]) or (4242, True))
     launch.main(["-m", "x"])
-    launch.main(["-c", f"{CAP}=3", "-m", "x"])
-    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", "-m", "x"]] * 2
+    launch.main(["-c", f"{CAP}=3", *EM_EFFORT, "-m", "x"])
+    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", *EM_EFFORT, "-m", "x"]] * 2
     assert seen == [f"{CAP}=8", f"{CAP}=3"] and "without --remote" not in capsys.readouterr().err
 
 
@@ -963,14 +984,14 @@ def test_windows_default_model_launch_attaches_to_the_shared_daemon(monkeypatch,
     calls = _nt_attach(monkeypatch, tty=True, ensure=lambda c, pf, **k: (4242, True))
     em = launch.select_model([])[1]
     launch.main([])
-    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", "--model", em]]
+    assert calls == [["codex", "--remote", "ws://127.0.0.1:4242", *EM_EFFORT, "--model", em]]
     assert "without --remote" not in capsys.readouterr().err
 
 
 def test_windows_without_a_terminal_or_after_a_daemon_failure_runs_embedded_with_the_cap(monkeypatch, capsys):
     calls = _nt_attach(monkeypatch, tty=False, ensure=lambda *a, **k: pytest.fail("no daemon without a terminal"))
     launch.main(["-m", "x"])
-    assert calls == [["codex", "-c", f"{CAP}=8", "-m", "x"]]
+    assert calls == [["codex", "-c", f"{CAP}=8", *EM_EFFORT, "-m", "x"]]
     assert "without --remote" not in capsys.readouterr().err
 
     def boom(*a, **k):
@@ -978,14 +999,14 @@ def test_windows_without_a_terminal_or_after_a_daemon_failure_runs_embedded_with
 
     calls = _nt_attach(monkeypatch, tty=True, ensure=boom)
     launch.main(["-m", "x"])
-    assert calls == [["codex", "-c", f"{CAP}=8", "-m", "x"]]
+    assert calls == [["codex", "-c", f"{CAP}=8", *EM_EFFORT, "-m", "x"]]
     assert "boom; starting codex without --remote" in capsys.readouterr().err
 
 
 def test_windows_explicit_remote_is_passed_through_without_a_daemon(monkeypatch):
     calls = _nt_attach(monkeypatch, tty=True, ensure=lambda *a, **k: pytest.fail("endpoint is caller-owned"))
     launch.main(["--remote", "ws://h:1", "-m", "x"])
-    assert calls == [["codex", "--remote", "ws://h:1", "-m", "x"]]
+    assert calls == [["codex", *EM_EFFORT, "--remote", "ws://h:1", "-m", "x"]]
 
 
 def test_starting_a_daemon_reaps_dead_port_records_and_keeps_live_ones(tmp_path):

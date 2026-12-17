@@ -2432,6 +2432,35 @@ def supersede_if_resume_fire_live(repo_root: Path, run_id: str) -> bool:
     return superseded
 
 
+_LEGACY_DETACHED_EMIT_REASONS = ("the detached emit of ", "emit defect: the detached emit of ")
+
+
+def supersede_detached_emit_halt(repo_root: Path, run_id: str, fire_id: str) -> bool:
+    """Rewrite a stale detached-emit `run_failed` halt as `superseded` (evidence `fire-started` naming `fire_id`) when the run's script stands; True then.
+
+    A halt of any other kind or origin, or a run with no script, is left halted (False, no write). The origin is the marker's
+    `failure_origin`, or, for a marker written before that field, a reason starting with a detached-emit prefix. No refire is written."""
+    from coordinator_core.ops.dispatch_emit import emit_failure
+    from coordinator_core.ops.dispatch_emit.nested_run_contract import RUN_SCRIPT_SUFFIX
+
+    if not isinstance(run_id, str) or not safe_id(run_id) or not fire_id:
+        return False
+    rd = Path(repo_root) / RECORD_DIR_ROOT / run_id
+    marker = _read(rd)
+    if marker is None or marker.get("status") != STATUS_HALTED or marker.get("halted") != emit_failure._RUN_FAILED:
+        return False
+    reason = marker.get(HALT_REASON_FIELD)
+    detached = marker.get(emit_failure.FAILURE_ORIGIN_FIELD) == emit_failure.ORIGIN_DETACHED_EMIT or (
+        isinstance(reason, str) and reason.startswith(_LEGACY_DETACHED_EMIT_REASONS)
+    )
+    if not detached or not (Path(repo_root) / RUN_DIR_ROOT / f"{run_id}{RUN_SCRIPT_SUFFIX}").is_file():
+        return False
+    if not mark_superseded(rd, marker, {"kind": "fire-started", "fire_id": fire_id}):
+        return False
+    _index_call("remove_run", rd)
+    return True
+
+
 def fire_record_attached(record: dict) -> bool:
     """True when a fire record is pending or running after `fire._refresh_record_state` reclaims stale state.
 

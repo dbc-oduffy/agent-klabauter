@@ -621,3 +621,42 @@ def test_write_manifest_is_never_observed_half_written_and_leaves_no_temp_file(t
     assert bad == []
     assert good_reads[0] > 0
     assert sorted(p.name for p in prompts.iterdir()) == ["a.md", ask_staged_prompts.MANIFEST_FILE]
+
+
+def _phase_child(record: str, text: str) -> tuple[str, str]:
+    from coordinator_core.ops.dispatch_emit.ask_phase_children import child_rel
+
+    return child_rel(record, "stage-a", ask_staged_prompts.body_sha256(text)), text
+
+
+def test_a_phase_child_is_written_under_phases_listed_in_the_manifest_and_verified(tmp_path: Path) -> None:
+    key, text = _phase_child("state/warp/run-x", "export const child = 1;\n")
+    manifest = ask_staged_prompts.publish_bodies(tmp_path / "prompts", {"p-1": "prompt body", key: text})
+    name = f"phases/{Path(key).name}"
+    assert (tmp_path / name).read_text(encoding="utf-8") == text
+    assert not (tmp_path / "prompts" / f"{Path(key).name}.md").exists()
+    assert manifest == {"p-1": ask_staged_prompts.body_sha256("prompt body"), name: ask_staged_prompts.body_sha256(text)}
+    assert ask_staged_prompts.verify(tmp_path) is None
+    ask_staged_prompts.publish_bodies(tmp_path / "prompts", {"p-2": "another"})
+    assert name in ask_staged_prompts.publish_bodies(tmp_path / "prompts", {})
+
+
+def test_verify_refuses_a_missing_or_altered_phase_child(tmp_path: Path) -> None:
+    key, text = _phase_child("state/warp/run-x", "export const child = 2;\n")
+    ask_staged_prompts.publish_bodies(tmp_path / "prompts", {key: text})
+    path = tmp_path / "phases" / Path(key).name
+    path.write_text("altered", encoding="utf-8")
+    with pytest.raises(ask_staged_prompts.StagedBodyRefused) as changed:
+        ask_staged_prompts.verify(tmp_path)
+    assert (changed.value.name, changed.value.kind) == (f"phases/{path.name}", "changed")
+    path.unlink()
+    with pytest.raises(ask_staged_prompts.StagedBodyRefused) as missing:
+        ask_staged_prompts.verify(tmp_path)
+    assert missing.value.kind == "missing"
+
+
+def test_a_phase_child_whose_text_does_not_hash_to_its_name_is_refused_unwritten(tmp_path: Path) -> None:
+    key, _ = _phase_child("state/warp/run-x", "export const child = 3;\n")
+    with pytest.raises(ValueError):
+        ask_staged_prompts.publish_bodies(tmp_path / "prompts", {key: "other text"})
+    assert not (tmp_path / "phases").exists()

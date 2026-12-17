@@ -171,6 +171,17 @@ def test_detached_emit_nondeterministic_failure_keeps_the_resubmit_recovery(tmp_
     assert minted_run.dead_emit_recovery(MINTED) in text
 
 
+def test_a_detached_emit_failure_halt_carries_the_detached_emit_origin(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    root = _root(tmp_path)
+    assert _detached(root, lambda _p, _r: {"run_id": MINTED}) == 1
+    marker = halted_run._read(record_dir(root, MINTED))
+    assert marker["halted"] == "run_failed"
+    assert marker[emit_failure.FAILURE_ORIGIN_FIELD] == emit_failure.ORIGIN_DETACHED_EMIT == "detached-emit"
+
+
 def test_detached_emit_error_reply_over_cap_is_an_emit_defect(tmp_path):
     root = _root(tmp_path)
     assert _detached(root, lambda _p, _r: {"error": "composed script is over cap: 629906 bytes"}) == 1

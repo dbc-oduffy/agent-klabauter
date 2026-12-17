@@ -21,6 +21,7 @@ import functools
 import hashlib
 import re
 from bisect import bisect_right
+from pathlib import Path
 from typing import Callable
 
 from coordinator_core.ops.dispatch_emit.land_run_contract import OP_NAME as LAND_RUN_OP
@@ -82,9 +83,33 @@ def body_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+#: A sink key naming a phase child: `<record_dir>/phases/<name>.phase-<sha256>.workflow.mjs` (`ask_phase_children.child_rel`).
+_CHILD_KEY = re.compile(r"(?:[A-Za-z0-9._-]+/)+phases/([a-z0-9][a-z0-9-]*\.phase-([0-9a-f]{64})\.workflow\.mjs)")
+#: The manifest name of a phase child: its path under the record dir.
+_CHILD_NAME = re.compile(r"phases/[a-z0-9][a-z0-9-]*\.phase-[0-9a-f]{64}\.workflow\.mjs")
+
+
+def is_child_key(key: str) -> bool:
+    """Whether the sink key ``key`` names a phase child rather than a staged prompt."""
+    return _CHILD_KEY.fullmatch(key) is not None
+
+
+def manifest_name(key: str) -> str:
+    """The manifest name of the sink key ``key``: `phases/<file>` for a phase child, ``key`` for a staged prompt."""
+    child = _CHILD_KEY.fullmatch(key)
+    return f"phases/{child.group(1)}" if child else key
+
+
+def body_path(prompts, name: str) -> "Path":
+    """The file holding the manifest entry ``name``: `<record_dir>/phases/<file>` for a phase child, `<prompts>/<name>.md` otherwise."""
+    if _CHILD_NAME.fullmatch(name):
+        return Path(prompts).parent / name
+    return Path(prompts) / f"{name}.md"
+
+
 def manifest_of(sink: dict[str, str]) -> dict[str, str]:
-    """The name -> sha256 map of every body in ``sink``."""
-    return {name: body_sha256(text) for name, text in sink.items()}
+    """The manifest name -> sha256 map of every body in ``sink`` (a phase child under its `phases/<file>` name)."""
+    return {manifest_name(name): body_sha256(text) for name, text in sink.items()}
 
 
 def write_manifest(prompts_dir, manifest: dict[str, str]) -> None:
@@ -116,11 +141,16 @@ def publish_bodies(prompts_dir, bodies: dict[str, str], write=None) -> dict[str,
     put = write or atomic_write_bytes
     target = Path(prompts_dir)
     target.mkdir(parents=True, exist_ok=True)
+    for key, text in bodies.items():
+        child = _CHILD_KEY.fullmatch(key)
+        if child and child.group(2) != body_sha256(text):
+            raise ValueError(f"phase child {key!r} does not hash to the sha256 its name carries")
     with _publish_lock(target):
         undo: list[tuple[Path, bytes | None]] = []
         try:
             for name, text in bodies.items():
-                path = target / f"{name}.md"
+                path = body_path(target, manifest_name(name))
+                path.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     undo.append((path, path.read_bytes()))
                 except OSError:
@@ -131,11 +161,12 @@ def publish_bodies(prompts_dir, bodies: dict[str, str], write=None) -> dict[str,
             except StagedBodyRefused:
                 prior = {}
             merged: dict[str, str] = {}
+            written = manifest_of(bodies)
             for name, sha in prior.items():
-                if name in bodies:
+                if name in written:
                     continue
                 try:
-                    if hashlib.sha256((target / f"{name}.md").read_bytes()).hexdigest() == sha:
+                    if hashlib.sha256(body_path(target, name).read_bytes()).hexdigest() == sha:
                         merged[name] = sha
                 except OSError:
                     continue
@@ -205,7 +236,7 @@ def _read_manifest(prompts) -> dict[str, str] | None:
 def _check_bodies(prompts, manifest: dict[str, str]) -> None:
     for name in sorted(manifest):
         try:
-            data = (prompts / f"{name}.md").read_bytes()
+            data = body_path(prompts, name).read_bytes()
         except OSError:
             raise StagedBodyRefused(name, "missing") from None
         if hashlib.sha256(data).hexdigest() != manifest[name]:

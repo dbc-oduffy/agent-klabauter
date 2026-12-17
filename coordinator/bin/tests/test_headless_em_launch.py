@@ -39,6 +39,9 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return tmp_path / "settings"
 
 
+CODEX_EM_EFFORT = ["-c", 'model_reasoning_effort="medium"']
+
+
 def _add_dir() -> list[str]:
     from coordinator_core.locked_write import _machine_lock_dir
 
@@ -138,7 +141,7 @@ _CLI_NAME = {"mistral": "vibe"}
 def test_launched_em_passes_require_fire_authority(family, monkeypatch: pytest.MonkeyPatch) -> None:
     rc, calls, env = _run(family, extra=["-m", "x"])
     assert rc == 0
-    head = {"codex": _add_dir(), "grok": _grok_head(model=False), "agy": _agy_head(model=False),
+    head = {"codex": [*CODEX_EM_EFFORT, *_add_dir()], "grok": _grok_head(model=False), "agy": _agy_head(model=False),
             "mistral": ["--thinking", "high"]}.get(family, [])
     cli = f"/bin/{_CLI_NAME.get(family, family)}"
     if family == "muse":
@@ -208,7 +211,7 @@ def test_windows_prepare_emits_token_without_executing(capsys: pytest.CaptureFix
                     platform="win32", prepare_only=True, native_executable="codex.exe")
     plan = json.loads(capsys.readouterr().out)
     assert rc == 0 and not calls and not env
-    assert plan["argv"] == ["codex.exe", *_add_dir()]
+    assert plan["argv"] == ["codex.exe", *CODEX_EM_EFFORT, *_add_dir()]
     assert g.headless_em_grant_matches(plan["environment"], plan["session_id"], "codex")
 
 
@@ -222,7 +225,7 @@ def _win_prepare(family, which, capsys, **kw):
 def test_windows_native_exe_on_path_used_as_is(family, capsys: pytest.CaptureFixture[str]) -> None:
     rc, out = _win_prepare(family, lambda n: f"pathbin/{n}" if n.endswith(".exe") else None, capsys)
     plan = json.loads(out.out)
-    tail = ["--bg"] if family == "claude" else _add_dir() if family == "codex" else \
+    tail = ["--bg"] if family == "claude" else [*CODEX_EM_EFFORT, *_add_dir()] if family == "codex" else \
         _grok_head("win32") if family == "grok" else _agy_head() if family == "agy" else \
         ["--model", "zai-glm-5-3", "--thinking", "high"] if family == "mistral" else \
         ["exec", "--contributor-mode", "off", "--model", "muse-wonder-1.0",
@@ -245,7 +248,7 @@ def test_windows_codex_cmd_shim_maps_to_native_exe(tmp_path: Path, capsys: pytes
     if platform.machine().lower() in {"arm64", "aarch64"}:
         pytest.skip("x64 fixture layout")
     rc, out = _win_prepare("codex", lambda n: str(shim) if n == "codex" else None, capsys)
-    assert rc == 0 and json.loads(out.out)["argv"] == [str(exe), *_add_dir()]
+    assert rc == 0 and json.loads(out.out)["argv"] == [str(exe), *CODEX_EM_EFFORT, *_add_dir()]
 
 
 @pytest.mark.parametrize("family", hel.FAMILIES)
@@ -568,17 +571,32 @@ def test_prepare_only_json_names_the_exit_check_argv(family, capsys):
 
 def test_codex_gets_the_machine_lock_root_as_a_writable_dir() -> None:
     rc, calls, _ = _run("codex", env={"PATH": "x"}, extra=["--model", "m"])
-    assert rc == 0 and calls[0][1] == ["/bin/codex", *_add_dir(), "--model", "m"]
+    assert rc == 0 and calls[0][1] == ["/bin/codex", *CODEX_EM_EFFORT, *_add_dir(), "--model", "m"]
 
 
 def test_codex_exec_takes_the_dir_after_the_subcommand() -> None:
     rc, calls, _ = _run("codex", env={"PATH": "x"}, extra=["exec", "do it"])
-    assert rc == 0 and calls[0][1] == ["/bin/codex", "exec", *_add_dir(), "do it"]
+    assert rc == 0 and calls[0][1] == ["/bin/codex", *CODEX_EM_EFFORT, "exec", *_add_dir(), "do it"]
+
+
+@pytest.mark.parametrize(("extra", "want"), [
+    (["exec", "--", "-c", "model_reasoning_effort=high"], ['model_reasoning_effort="medium"']),
+    (["--config=model_reasoning_effort=high", "exec", "do it"], ["--config=model_reasoning_effort=high"]),
+    (["exec", "-cmodel_reasoning_effort=high", "do it"], ["-cmodel_reasoning_effort=high"]),
+    (["exec", "resume", "--last", "--config", "model_reasoning_effort=high", "do it"],
+     ["model_reasoning_effort=high"]),
+])
+def test_codex_supervised_exec_preserves_caller_effort(extra, want) -> None:
+    rc, calls, _ = _run(extra=extra)
+    assert rc == 0
+    argv = calls[0][1]
+    options = argv[:argv.index("--")] if "--" in argv else argv
+    assert [word for word in options if "model_reasoning_effort" in word] == want
 
 
 def test_codex_dir_already_passed_is_not_doubled() -> None:
     rc, calls, _ = _run("codex", env={"PATH": "x"}, extra=_add_dir())
-    assert rc == 0 and calls[0][1] == ["/bin/codex", *_add_dir()]
+    assert rc == 0 and calls[0][1] == ["/bin/codex", *CODEX_EM_EFFORT, *_add_dir()]
 
 
 def test_grok_gets_no_add_dir() -> None:
@@ -878,12 +896,12 @@ def test_codex_child_gets_physical_engine_override_paths(tmp_path: Path) -> None
 
 def test_codex_cwd_becomes_the_working_dir_flag() -> None:
     rc, calls, _ = _run("codex", env={"PATH": "x"}, extra=["exec", "do it"], cwd="repo/sub")
-    assert rc == 0 and calls[0][1] == ["/bin/codex", "exec", *_add_dir(), "-C", "repo/sub", "do it"]
+    assert rc == 0 and calls[0][1] == ["/bin/codex", *CODEX_EM_EFFORT, "exec", *_add_dir(), "-C", "repo/sub", "do it"]
 
 
 def test_codex_caller_working_dir_flag_wins_over_cwd() -> None:
     rc, calls, _ = _run("codex", env={"PATH": "x"}, extra=["exec", "-C", "mine"], cwd="repo/sub")
-    assert rc == 0 and calls[0][1] == ["/bin/codex", "exec", *_add_dir(), "-C", "mine"]
+    assert rc == 0 and calls[0][1] == ["/bin/codex", *CODEX_EM_EFFORT, "exec", *_add_dir(), "-C", "mine"]
 
 
 def test_codex_launch_precreates_scratch_in_the_cwd_before_the_child_starts(tmp_path: Path) -> None:

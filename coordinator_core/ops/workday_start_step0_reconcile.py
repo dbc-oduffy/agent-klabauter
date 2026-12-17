@@ -65,6 +65,12 @@ Behavior-preservation notes (read alongside the bash source):
     `RECONCILE-MERGE-NOT-STARTED` (exit 3) and the staged paths follow a
     `STAGED-PATHS` stderr line, one per line. A `RECONCILE-CONFLICT` lists
     its conflicted paths after a `CONFLICT-PATHS` stderr line.
+  - Every git child is bounded (`_timeout_for_step`); a child past it prints
+    `RECONCILE-GIT-TIMEOUT step=<git subcommand> timeout_s=<n>` on stdout and
+    exits 1 (the unexpected-error class). Independent children run
+    concurrently (merge-base, the machine-local diff and the staged read), the
+    branch name is read from HEAD, not spawned, and a HEAD equal to origin/main
+    (read from the ref files) reports ALREADY-CURRENT with no further child.
 """
 
 from __future__ import annotations
@@ -73,8 +79,10 @@ import os
 import re
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from coordinator_core.ceremony_common.run.contract import DEADLINE_S
 from coordinator_core.git import reconcile_manifest
 from coordinator_core.git.git_dir import resolve_git_dir
 from coordinator_core.git.machine_local_paths import (
@@ -97,14 +105,108 @@ _CONFLICT_LINE = re.compile(
 )
 
 
+GIT_STEP_TIMEOUT_S = DEADLINE_S["engine"]
+# trap: killing a merge mid-checkout leaves index.lock and a half-written tree, so it gets a far longer bound.
+GIT_MERGE_TIMEOUT_S = 120.0
+
+
+def _timeout_for_step(args: list[str]) -> float:
+    return GIT_MERGE_TIMEOUT_S if args[:1] == ["merge"] else GIT_STEP_TIMEOUT_S
+
+
 def _run(args: list[str], env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    """One git child, bounded by `_timeout_for_step`; raises `subprocess.TimeoutExpired`."""
     return subprocess.run(
         ["git", *args],
         capture_output=True,
         text=True,
         env=env,
+        timeout=_timeout_for_step(args),
         **no_console_creationflags(),
     )
+
+
+def _run_together(*calls: list[str]) -> list[subprocess.CompletedProcess | BaseException]:
+    """Run independent git children concurrently; each slot holds its result or its exception.
+
+    Wall time is one child, not the sum; the caller reads the slots in its own order.
+    """
+    def one(args: list[str]) -> subprocess.CompletedProcess | BaseException:
+        try:
+            return _run(args)
+        except BaseException as exc:  # noqa: BLE001 - re-raised by the caller in order
+            return exc
+
+    with ThreadPoolExecutor(max_workers=len(calls)) as pool:
+        return list(pool.map(one, calls))
+
+
+def _settled(slot: subprocess.CompletedProcess | BaseException) -> subprocess.CompletedProcess:
+    if isinstance(slot, BaseException):
+        raise slot
+    return slot
+
+
+def _current_branch_or_none() -> str | None:
+    """`_current_branch` for the cwd's repo; None when it cannot be read without git."""
+    try:
+        return _current_branch(Path(show_toplevel() or Path.cwd()))
+    except Exception:  # noqa: BLE001 - any unreadable HEAD falls back to the git child
+        return None
+
+
+def _current_branch(repo_root: Path) -> str | None:
+    """The branch name from this worktree's HEAD file ("" when detached); None when unreadable."""
+    try:
+        head = (resolve_git_dir(repo_root) / "HEAD").read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    prefix = "ref: refs/heads/"
+    if head.startswith(prefix):
+        return head[len(prefix):]
+    return "" if head and "ref:" not in head else None
+
+
+def _ref_sha(git_dir: Path, ref: str) -> str | None:
+    """The object id a ref names, from loose files then packed-refs, in the worktree
+    gitdir and its common dir; None when it cannot be read without git."""
+    dirs = [git_dir]
+    try:
+        common = (git_dir / "commondir").read_text(encoding="utf-8").strip()
+        dirs.append((git_dir / common).resolve())
+    except OSError:
+        pass
+    for base in dirs:
+        try:
+            sha = (base / ref).read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if re.fullmatch(r"[0-9a-f]{40,64}", sha):
+            return sha
+    for base in dirs:
+        try:
+            packed = (base / "packed-refs").read_text(encoding="utf-8")
+        except OSError:
+            continue
+        for line in packed.splitlines():
+            parts = line.split(" ", 1)
+            if len(parts) == 2 and parts[1] == ref and re.fullmatch(r"[0-9a-f]{40,64}", parts[0]):
+                return parts[0]
+    return None
+
+
+def _head_is_origin_main_or_none() -> bool:
+    """True only when HEAD and origin/main provably name the same commit, read without git.
+
+    False means "not proven": the caller asks git."""
+    try:
+        git_dir = resolve_git_dir(Path(show_toplevel() or Path.cwd()))
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+        head_sha = _ref_sha(git_dir, head[5:].strip()) if head.startswith("ref: ") else head
+        origin_sha = _ref_sha(git_dir, "refs/remotes/origin/main")
+    except Exception:  # noqa: BLE001 - any unreadable ref falls back to the git child
+        return False
+    return bool(head_sha) and head_sha == origin_sha
 
 
 def _echo_to_stderr(proc: subprocess.CompletedProcess) -> None:
@@ -138,10 +240,9 @@ def _index_state(repo_root: Path) -> str:
     return "readable"
 
 
-def _staged_paths() -> tuple[int, list[str], str]:
+def _parse_staged(proc: subprocess.CompletedProcess) -> tuple[int, list[str], str]:
     """(returncode, staged paths, stderr) from one `git diff --cached
     --name-only -z`; sees staged deletions, which an index-driven read cannot."""
-    proc = _run(["diff", "--cached", "--name-only", "-z"])
     paths = [p for p in proc.stdout.split("\0") if p]
     return proc.returncode, paths, proc.stderr
 
@@ -189,6 +290,23 @@ def _classify_failed_merge(merge_in_progress: bool, index_readable: bool) -> str
 
 
 def main(argv: list[str]) -> int:
+    """Reconcile with origin/main; a git child past `GIT_STEP_TIMEOUT_S` ends the run
+    with a `RECONCILE-GIT-TIMEOUT` line and exit 1 instead of hanging the caller."""
+    try:
+        return _reconcile(argv)
+    except subprocess.TimeoutExpired as exc:
+        cmd = list(exc.cmd) if isinstance(exc.cmd, (list, tuple)) else [str(exc.cmd)]
+        step = cmd[1] if len(cmd) > 1 else "git"
+        print(f"RECONCILE-GIT-TIMEOUT step={step} timeout_s={exc.timeout:g}")
+        print(
+            f"Reconcile with origin/main stopped: `git {step}` did not finish "
+            f"inside {exc.timeout:g}s.",
+            file=sys.stderr,
+        )
+        return 1
+
+
+def _reconcile(argv: list[str]) -> int:
     try:
         fetch = _run(["fetch", "origin", "main"])
     except FileNotFoundError:
@@ -198,18 +316,31 @@ def main(argv: list[str]) -> int:
     if fetch.returncode != 0:
         return fetch.returncode
 
-    show_current = _run(["branch", "--show-current"])
-    if show_current.returncode != 0:
-        _echo_to_stderr(show_current)
-        return show_current.returncode
-    current = show_current.stdout.strip()
+    current = _current_branch_or_none()
+    if current is None:
+        show_current = _run(["branch", "--show-current"])
+        if show_current.returncode != 0:
+            _echo_to_stderr(show_current)
+            return show_current.returncode
+        current = show_current.stdout.strip()
 
-    is_ancestor = _run(["merge-base", "--is-ancestor", "origin/main", "HEAD"])
+    if _head_is_origin_main_or_none():
+        print(f"ALREADY-CURRENT branch={current}")
+        return 0
+
+    is_ancestor_slot, added_slot, staged_slot = _run_together(
+        ["merge-base", "--is-ancestor", "origin/main", "HEAD"],
+        ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM",
+         "HEAD...origin/main", "--", MACHINE_LOCAL_PATHSPEC],
+        ["diff", "--cached", "--name-only", "-z"],
+    )
+    is_ancestor = _settled(is_ancestor_slot)
     if is_ancestor.returncode == 0:
         print(f"ALREADY-CURRENT branch={current}")
         return 0
 
-    staged_rc, staged, staged_err = _staged_paths()
+    staged_proc = _settled(staged_slot)
+    staged_rc, staged, staged_err = _parse_staged(staged_proc)
     if staged_rc != 0:
         sys.stderr.write(staged_err)
         return staged_rc
@@ -223,10 +354,7 @@ def main(argv: list[str]) -> int:
         _print_staged_paths(staged)
         return 3
 
-    added = _run(
-        ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AM",
-         "HEAD...origin/main", "--", MACHINE_LOCAL_PATHSPEC]
-    )
+    added = _settled(added_slot)
     if added.returncode == 0:
         hits = machine_local_paths(p for p in added.stdout.split("\0") if p)
         if hits:

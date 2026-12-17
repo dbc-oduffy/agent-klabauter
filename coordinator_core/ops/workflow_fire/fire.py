@@ -1214,6 +1214,39 @@ def _segment_halts(record: dict, envelope: Optional[dict]) -> tuple:
     return [], None
 
 
+def _returned_halt_entries(result: dict) -> list:
+    """Halt entries for a return value with no ``segment_halts``: its ``halted_by`` when that names a ``leg`` or a ``halted`` kind, else a refused ``closed`` record as the ``research-close`` leg; ``[]`` for free schema data."""
+    halted_by = result.get("halted_by")
+    if isinstance(halted_by, dict) and (halted_by.get("leg") or halted_by.get("halted")):
+        leg = halted_by.get("leg") or "?"
+        return [{"segment": leg, "leg": leg, "halted": halted_by.get("halted") or "halted_by"}]
+    if _close_refusal_reason(result) is not None:
+        closed = result.get("closed") if isinstance(result.get("closed"), dict) else {}
+        return [{"segment": "research-close", "leg": "research-close", "halted": closed.get("halted") or "close_refused"}]
+    return []
+
+
+def classify_returned_segment_halts(record: dict, result: object) -> Optional[tuple]:
+    """``(outcome, basis, halts)`` for a headless workflow return value whose ``segment_halts``, top-level ``halted_by`` or refused ``closed`` record landed nothing, else ``None``.
+
+    The headless journal return reaches the same halted/parked basis `_classify_outcome` gives a log envelope; the caller
+    keeps the halt a flag and records the nonzero exit with the driver's own in ``driver_exit_code``."""
+    view = {**record, **(record.get("emitted_root") or {})}
+    halts, halt_next = _segment_halts(view, {"result": result if isinstance(result, dict) else {}})
+    if not halts and isinstance(result, dict):
+        halts = _returned_halt_entries(result)
+    if not halts:
+        return None
+    landed_basis = _not_landed_basis(view)
+    if not landed_basis and not view.get("run_id") and not _landing_sha(record):
+        landed_basis = "the driver exited cleanly but the record carries no landing sha"
+    if not landed_basis:
+        return None
+    if _all_parked(halts):
+        return "parked", _parked_basis(halts, view, landed_basis), halts
+    return "halted", _segment_halt_basis(halts, halt_next, landed_basis), halts
+
+
 def _tool_gate_halt(record: dict, envelope: Optional[dict]) -> Optional[dict]:
     """The `segment_halts` entry of a nested tool gate that returned `ok: false`, else None.
 

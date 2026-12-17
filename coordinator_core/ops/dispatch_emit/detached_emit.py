@@ -18,6 +18,8 @@ from typing import Optional
 #: Longest the child waits for the hook pid to exit before it records a failure.
 HOOK_EXIT_WAIT_CAP_S = 60.0
 POLL_S = 0.05
+#: Longest a second emitter waits for a live holder of the run's emit record to write the script.
+LIVE_HOLDER_WAIT_CAP_S = HOOK_EXIT_WAIT_CAP_S
 
 
 def _script_exists(root: Path, run_id: str) -> bool:
@@ -94,7 +96,10 @@ def _fail(root: Path, run_id: str, reason: str, *, deterministic: bool = False) 
     else:
         refusal = f"the detached emit of {run_id} failed: {reason}{quoted}; recovery: {minted_run.dead_emit_recovery(run_id)}"
     try:
-        emit_failure.record(root, run_id, sizing_rel=minted_run._run_sizing(root, run_id), session_id=None, refusal=refusal)
+        emit_failure.record(
+            root, run_id, sizing_rel=minted_run._run_sizing(root, run_id), session_id=None, refusal=refusal,
+            origin=emit_failure.ORIGIN_DETACHED_EMIT,
+        )
     except (OSError, ValueError):
         pass
     emit_failure.log_housekeeping(root, __file__, refusal)
@@ -176,6 +181,22 @@ def _wait_for_hook_exit(
         time.sleep(poll_s)
 
 
+def _await_live_holder(root: Path, run_id: str, cap_s: float, poll_s: float) -> str:
+    """`done` once the run script exists, `gone` when the record's holder is no longer live, `capped` at `cap_s` with the holder still live."""
+    from coordinator_core.ops.dispatch_emit import minted_run
+
+    path = minted_run._emit_record_path(root, run_id)
+    deadline = time.monotonic() + cap_s
+    while True:
+        if _script_exists(root, run_id):
+            return "done"
+        if path is None or not minted_run._holder_live(minted_run._read_emit_record(path)):
+            return "gone"
+        if time.monotonic() >= deadline:
+            return "capped"
+        time.sleep(poll_s)
+
+
 def run(
     root: Path,
     run_id: str,
@@ -186,11 +207,14 @@ def run(
     emit=None,
     wait_cap_s: float = HOOK_EXIT_WAIT_CAP_S,
     poll_s: float = POLL_S,
+    live_holder_cap_s: Optional[float] = None,
 ) -> int:
     """Re-run the emit of `run_id` under this pid's liveness record; 0 when the script stands afterwards, else 1 with the failure recorded.
 
-    `emit(params, root)` defaults to the hook's own emit. A claim another live holder keeps is a recorded failure, never an unmarked emit."""
-    from coordinator_core.ops.dispatch_emit import minted_run
+    `emit(params, root)` defaults to the hook's own emit. A record another live holder keeps is a wait, never a halt:
+    0 once the script exists, a re-claim and emit if the holder dies first, and at `live_holder_cap_s`
+    (default `LIVE_HOLDER_WAIT_CAP_S`) a housekeeping flag line and 1 with no halt marker, the holder owning the outcome."""
+    from coordinator_core.ops.dispatch_emit import emit_failure, minted_run
 
     record_priority_failure(root, run_id, hook_pid, time.time())
     waited = _wait_for_hook_exit(root, run_id, hook_pid, wait_cap_s, poll_s, hook_birth)
@@ -208,22 +232,38 @@ def run(
     params = {**params, "preminted_run_id": run_id}
     if emit is None:
         from coordinator_core.hooks.submit_engine_ask import _default_emit as emit
-    with minted_run.emit_scope(root, run_id):
-        path = minted_run._emit_record_path(root, run_id)
-        record: Optional[dict] = minted_run._read_emit_record(path) if path is not None else None
-        if not record or record.get("pid") != os.getpid():
-            return _fail(root, run_id, "another live process holds the emit record of this run")
-        from coordinator_core.session.core import session_identity_override
+    cap_s = LIVE_HOLDER_WAIT_CAP_S if live_holder_cap_s is None else live_holder_cap_s
+    for _attempt in range(2):
+        with minted_run.emit_scope(root, run_id):
+            path = minted_run._emit_record_path(root, run_id)
+            record: Optional[dict] = minted_run._read_emit_record(path) if path is not None else None
+            if record is None:
+                return _fail(root, run_id, "the emit record of this run could not be claimed")
+            if record.get("pid") == os.getpid():
+                from coordinator_core.session.core import session_identity_override
 
-        sid = params.get("session_id")
-        try:
-            with session_identity_override(sid if isinstance(sid, str) else None):
-                reply = emit(params, root)
-        except Exception as exc:  # noqa: BLE001 - the emit's own refusal types vary; the record names it
-            import traceback
+                sid = params.get("session_id")
+                try:
+                    with session_identity_override(sid if isinstance(sid, str) else None):
+                        reply = emit(params, root)
+                except Exception as exc:  # noqa: BLE001 - the emit's own refusal types vary; the record names it
+                    import traceback
 
-            traceback.print_exc()
-            return _fail(root, run_id, f"{type(exc).__name__}: {exc}", deterministic=True)
+                    traceback.print_exc()
+                    return _fail(root, run_id, f"{type(exc).__name__}: {exc}", deterministic=True)
+                break
+        held = _await_live_holder(root, run_id, cap_s, poll_s)
+        if held == "done":
+            return 0
+        if held == "capped":
+            emit_failure.log_housekeeping(
+                root, __file__,
+                f"the live holder of the emit record of {run_id} wrote no run script within {cap_s:.0f}s; the holder owns the outcome",
+            )
+            return 1
+    else:
+        emit_failure.log_housekeeping(root, __file__, f"the emit record of {run_id} changed holders twice without a run script")
+        return 1
     if isinstance(reply, dict) and reply.get("error"):
         text = str(reply["error"])
         return _fail(root, run_id, text, deterministic="over cap" in text.lower() or "_OverCap" in text)

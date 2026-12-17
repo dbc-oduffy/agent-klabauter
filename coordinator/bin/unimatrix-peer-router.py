@@ -4871,10 +4871,11 @@ class Router:
 
     def _host_session_snapshot(self, loaded=None) -> tuple:
         loaded = self._session_rows() if loaded is None else self._minted_rows(loaded)
+        roster = _roster()
         candidates = [entry for entry in loaded
                       if isinstance(entry.get("name"), str) and entry["name"] not in self.peers
-                      and entry["name"] not in self.transport_sources and not entry.get("unimatrixTransport")
-                      and isinstance(entry.get("pid"), int) and _roster().pid_alive(entry["pid"])]
+                      and entry["name"] not in self.transport_sources and not roster.transport_row(entry)
+                      and isinstance(entry.get("pid"), int) and roster.pid_alive(entry["pid"])]
         uuids = {}
         for entry in candidates:
             decided, value = Router._external_codex_local_verdict(entry)

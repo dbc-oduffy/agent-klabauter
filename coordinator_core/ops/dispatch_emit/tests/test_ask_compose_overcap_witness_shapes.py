@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import ask_compose, ask_plan_blitz, ask_roadmap, emit, prompt_fragments
+from coordinator_core.ops.dispatch_emit import ask_compose, ask_phase_children, ask_plan_blitz, ask_roadmap, emit, prompt_fragments
 from coordinator_core.ops.dispatch_emit.tests._size_l_plan import SIZING_REL, build_size_l_plan
 from coordinator_core.warm.caller_context import resolve_caller_context
 
 _PLUGIN_ROOT = resolve_caller_context().plugin_root
 _CAP = 524288
-_M_PLAN_PIN = int(0.82 * _CAP)
+_M_PLAN_PIN = int(0.90 * _CAP)
 
 pytestmark = pytest.mark.skipif(not _PLUGIN_ROOT, reason="plugin root does not resolve; plan-blitz is unreachable")
 
@@ -74,22 +74,50 @@ def test_an_over_cap_composition_degrades_to_file_references_and_returns(tmp_pat
     script, sink, plan_text = _compose(tmp_path / "b", rows=14, plan_bytes=20_000)
 
     assert _bytes(script) <= cap
-    assert len(sink) > len(first_sink)
+    assert sink != first_sink
     _assert_every_row_reaches_the_legs(14, plan_text)
 
 
-def test_a_composition_the_degrade_cannot_fit_still_refuses_with_an_untouched_sink(tmp_path, monkeypatch):
+def _compose_into(tmp_path: Path, sink: dict) -> str:
+    root, _, run_id = _build(tmp_path, 14, 20_000)
+    return ask_compose.compose_ask_script(
+        repo_root=str(root), prompt=None, sizing_rel=SIZING_REL, run_id=run_id, session_id=None,
+        script_path="scratch/warp/x.mjs", staged_out=sink, in_run_commit=True,
+        plan_blitz_text=ask_plan_blitz.load_plan_blitz_text(_PLUGIN_ROOT),
+        roadmap_blitz_text=ask_roadmap.load_roadmap_blitz_text(_PLUGIN_ROOT),
+    )
+
+
+def test_a_composition_the_degrade_cannot_fit_splits_into_a_parent_driver_and_phase_children(tmp_path, monkeypatch):
+    first, first_sink, _ = _compose(tmp_path / "a", rows=14, plan_bytes=20_000)
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", _bytes(first) - 120_000)
+    sink: dict = {}
+
+    script = _compose_into(tmp_path / "b", sink)
+
+    children = {k: v for k, v in sink.items() if "/phases/" in k}
+    assert children and "_runPhaseChildren(_PHASE_MANIFEST" in script
+    assert _bytes(script) <= emit._WORKFLOW_SCRIPT_BYTE_CAP
+    assert all(len(t.encode("utf-8")) <= ask_phase_children.ASK_CHILD_CEILING_BYTES for t in children.values())
+    assert ask_compose._DEGRADED.get() is False and ask_compose._SPILL.get() is False
+
+
+def test_a_composition_no_split_can_fit_still_refuses_with_an_untouched_sink(tmp_path, monkeypatch):
+    monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", 2_000)
+    sink: dict = {}
+    with pytest.raises(ask_compose._OverCap) as exc:
+        _compose_into(tmp_path, sink)
+    assert str(exc.value).endswith(ask_compose.SPILL_TIER_SUFFIX)
+    assert sink == {}
+    assert ask_compose._DEGRADED.get() is False and ask_compose._SPILL.get() is False
+
+
+def test_a_single_phase_group_over_the_child_ceiling_still_raises_over_cap(tmp_path, monkeypatch):
     first, _, _ = _compose(tmp_path / "a", rows=14, plan_bytes=20_000)
     monkeypatch.setattr(emit, "_WORKFLOW_SCRIPT_BYTE_CAP", _bytes(first) - 120_000)
-
-    root, _, run_id = _build(tmp_path / "b", 14, 20_000)
+    monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 9_000)
     sink: dict = {}
-    with pytest.raises(ask_compose._OverCap):
-        ask_compose.compose_ask_script(
-            repo_root=str(root), prompt=None, sizing_rel=SIZING_REL, run_id=run_id, session_id=None,
-            script_path="scratch/warp/x.mjs", staged_out=sink, in_run_commit=True,
-            plan_blitz_text=ask_plan_blitz.load_plan_blitz_text(_PLUGIN_ROOT),
-            roadmap_blitz_text=ask_roadmap.load_roadmap_blitz_text(_PLUGIN_ROOT),
-        )
+    with pytest.raises(ask_compose._OverCap) as exc:
+        _compose_into(tmp_path / "b", sink)
+    assert "child ceiling" in str(exc.value) and str(exc.value).endswith(ask_compose.SPILL_TIER_SUFFIX)
     assert sink == {}
-    assert ask_compose._DEGRADED.get() is False

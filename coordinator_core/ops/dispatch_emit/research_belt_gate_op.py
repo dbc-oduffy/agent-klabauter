@@ -955,9 +955,13 @@ def _pre_planning(
         next_action = (
             f"write the research-answer file for each unanswered commission ({', '.join(paths)}), "
             "then re-stage with research_belt_answers=true")
-        return _halt(
-            ac.BELT_CAUSE_KNOWLEDGE_GAP, ", ".join(sorted({r["plugin"] for r in missing})), text,
-            **{**shared, "commissions": missing, "reason": text, "next_action": next_action})
+        unanswered = [{"id": r["id"], "plugin": r["plugin"], "question": str(r.get("question") or "")} for r in missing]
+        written = _publish(run_dir, found, basis, sizing, root, answered, carried, unanswered)
+        return _reply(
+            VERDICT_OK, written=written, answered_ids=[r["id"] for r, _ in answered],
+            answers_dir=(run_dir / ANSWERS_DIR).relative_to(root).as_posix(), carried=carried,
+            **{**shared, "commissions": [], "gap_ids": [], "unanswered": unanswered, "flag": text,
+               "flag_cause": ac.BELT_CAUSE_KNOWLEDGE_GAP, "next_action": next_action})
     written = _publish(run_dir, found, basis, sizing, root, answered, carried)
     answers_dir = (run_dir / ANSWERS_DIR).relative_to(root).as_posix()
     return _reply(
@@ -1246,7 +1250,11 @@ def _question_key(row: dict) -> str:
 
 
 def _issued(run_dir: Path) -> dict:
-    raw = _read(run_dir / ANSWERS_DIR / ISSUED_FILE)
+    return _issued_at(run_dir / ANSWERS_DIR)
+
+
+def _issued_at(answers_dir: Path) -> dict:
+    raw = _read(answers_dir / ISSUED_FILE)
     try:
         doc = json.loads(raw.decode("utf-8")) if raw else {}
     except (ValueError, UnicodeDecodeError):
@@ -1302,6 +1310,20 @@ def _inherited_unissued(run_dir: Path, rows: list[dict], root: Path, sizing: str
     return [r for r in rows if _question_key(r) not in own and _question_key(r) in parents]
 
 
+def _answer_by_issued_id(dirs: list[Path], key: str) -> Optional[bytes]:
+    """The raw valid answer in an id file of one of `dirs` whose `issued.json` entry records `key` as the question it was issued for, else None.
+    A precursor's answer never mirrored to `by-question/` is still found: `issued.json` ties the id file to its question."""
+    for d in dirs:
+        for cid, held in _issued_at(d).items():
+            if held != key:
+                continue
+            safe = cid.replace("/", "__")
+            raw = _read(d / f"{safe}.json") if safe_id(safe) else None
+            if raw is not None and _answer_doc(raw, (cid, _bare_id(cid))) is not None:
+                return raw
+    return None
+
+
 def _answered_by_question(
     run_dir: Path, rows: list[dict], root: Path, sizing: str,
 ) -> tuple[list[tuple[dict, dict]], list[dict]]:
@@ -1313,6 +1335,9 @@ def _answered_by_question(
         key = _question_key(row)
         raw = next((r for r in (_read(d / BY_QUESTION_DIR / f"{key}.json") for d in dirs) if r is not None), None)
         doc = _answer_doc(raw, None)
+        if doc is None:
+            raw = _answer_by_issued_id(dirs, key)
+            doc = _answer_doc(raw, None)
         if doc is None:
             rest.append(row)
             continue
@@ -1387,11 +1412,19 @@ def _sources_section(carried: list[dict]) -> str:
     return "\n".join(parts)
 
 
+def _unanswered_section(unanswered: list[dict]) -> str:
+    """The `## Unanswered commissions` section: one `###` entry per commission the research leg left unanswered, flagged for the run, not halted."""
+    parts = ["## Unanswered commissions\n"]
+    for row in unanswered:
+        parts.append(f"### {row['id']}\n\n{row['question'].strip() or 'no question recorded'}\n")
+    return "\n".join(parts)
+
+
 def _publish(
     run_dir: Path, found: list, basis: list, sizing: str, root: Path, answered: Optional[list] = None,
-    carried: Optional[list] = None,
+    carried: Optional[list] = None, unanswered: Optional[list] = None,
 ) -> list[str]:
-    """Write the run-level files through the atomic primitive: byte copies for one file, a merge for several; `answered` appends the research-answers section to the basis, `carried` the commission-sources section."""
+    """Write the run-level files through the atomic primitive: byte copies for one file, a merge for several; `answered` appends the research-answers section to the basis, `carried` the commission-sources section, `unanswered` the flagged-commissions section."""
     run_dir.mkdir(parents=True, exist_ok=True)
     if len(found) == 1:
         found_bytes = found[0][2]
@@ -1411,6 +1444,8 @@ def _publish(
             basis_bytes += ("\n" + _answers_section(answered)).encode("utf-8")
         if carried:
             basis_bytes += ("\n" + _sources_section(carried)).encode("utf-8")
+        if unanswered:
+            basis_bytes += ("\n" + _unanswered_section(unanswered)).encode("utf-8")
         atomic_write_bytes(run_dir / BASIS_FILE, basis_bytes)
         written.append((run_dir / BASIS_FILE).relative_to(root).as_posix())
     return written

@@ -1089,10 +1089,23 @@ def test_gem_prints_holder_box_evidence_and_the_exact_send_command_without_a_rou
 def test_gem_reach_names_a_far_holder_by_its_full_address(monkeypatch, capsys) -> None:
     holder = {"live": True, "session_id": "s9", "peer_name": "group-em-9d", "box_id": "machine-a", "remote": True}
     _gem(monkeypatch, holder, [{"name": "group-em-9d.machine-a", "unimatrixFarName": "group-em-9d", "unimatrixRemote": "machine-a",
-                                "pid": 5, "sessionId": "s9"}])
+                                "pid": 5, "sessionId": "s9", "unimatrixFarSeen": int(time.time() * 1000)}])
     assert us.main(["--gem"]) == 0
     launcher = "unimatrix-send.exe" if us._windows() else "unimatrix-send.py"
     assert f"reach: {launcher} --to group-em-9d.machine-a '<message>'" in capsys.readouterr().out
+
+
+def test_gem_reach_ignores_a_stale_row_listed_before_the_fresh_row(monkeypatch, capsys) -> None:
+    holder = {"live": True, "session_id": "s9", "peer_name": "group-em-d1", "box_id": "machine-a", "remote": True}
+    now_ms = int(time.time() * 1000)
+    far = {"unimatrixFarName": "group-em-d1", "unimatrixRemote": "machine-a", "pid": 5, "sessionId": "s9"}
+    _gem(monkeypatch, holder, [{**far, "name": "group-em-d1.machine-a-lan", "unimatrixFarSeen": now_ms - 600_000},
+                               {**far, "name": "group-em-d1.192-168-0-243", "unimatrixFarSeen": now_ms}])
+    assert us.main(["--gem"]) == 0
+    out = capsys.readouterr().out
+    launcher = "unimatrix-send.exe" if us._windows() else "unimatrix-send.py"
+    assert f"reach: {launcher} --to group-em-d1.192-168-0-243 '<message>'" in out
+    assert "machine-a-lan" not in out
 
 
 @pytest.mark.parametrize("holder,entries,word", [

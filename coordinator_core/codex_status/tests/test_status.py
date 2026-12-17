@@ -576,6 +576,24 @@ def test_native_label_keeps_recorded_identity_and_partial_usage(alias, context_p
     assert "unknown · unknown" in absent and "~$" not in absent
 
 
+@pytest.mark.parametrize("alias", (
+    "sample-app-git-codex-machine-a-184", "sample-long-repo-nam-codex-machine-a-238",
+    "sample-plugin-addon-codex-gipsy-40", "n" * 78))
+@pytest.mark.parametrize("context_pct", (None, 61.0))
+@pytest.mark.parametrize("run", (None, {"run_id": "ask-20261214T011932-123abc", "stage": "review"}))
+def test_native_title_never_shortens_the_session_name(alias, context_pct, run):
+    from coordinator_core.tui_status.fields import _columns
+
+    title = render({"alias": alias, "model": "gpt-6.2-sol", "effort": "medium", "context_percent": context_pct,
+                    "context_percent_basis": "window", "usd": 123.93, "priced_events": 1, "backlog_complete": True,
+                    "coverage": {"subagents": False}, "workflow": run},
+                   label=True, columns=NATIVE_TITLE_COLUMNS)
+    assert title.split(" · ")[0] == alias
+    assert _columns(title) <= NATIVE_TITLE_COLUMNS
+    if len(alias) < 50:
+        assert title.startswith(f"{alias} · gpt-6.2-sol · medium")
+
+
 def test_reference_model_equals_the_shared_reference():
     from coordinator_core.codex_status.render import reference_model
     from coordinator_core.tui_status.model import REFERENCE
@@ -919,7 +937,7 @@ def test_observed_rollout_model_beats_the_config_model(tmp_path, monkeypatch):
     assert value["model"] == "gpt-6.1-sol"
 
 
-def test_native_title_shortens_a_long_name_before_dropping_model_and_effort():
+def test_native_title_drops_context_before_a_long_name_model_or_effort():
     from coordinator_core.codex_status.hook import status_title
 
     alias = "claude-unreal-holode-codex-machine-a-238"
@@ -927,7 +945,6 @@ def test_native_title_shortens_a_long_name_before_dropping_model_and_effort():
              "context_percent": 14, "context_percent_basis": "window", "usd": 37.82,
              "priced_events": 1, "backlog_complete": True, "coverage": {"subagents": False}}
     title = status_title(value)
-    assert " · gpt-6.3-astra · high · 14% win · ~$37.82+" in title
-    assert title.startswith(alias[:20]) and len(title) <= NATIVE_TITLE_COLUMNS
+    assert title == f"{alias} · gpt-6.3-astra · high · ~$37.82+" and len(title) <= NATIVE_TITLE_COLUMNS
     short = status_title({**value, "alias": "codex-238"})
     assert short.startswith("codex-238 · gpt-6.3-astra · high · 14% win · ~$37.82+")

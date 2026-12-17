@@ -60,6 +60,16 @@ def test_green_fresh_leg_lands_and_records_with_the_commit_sha(run, tmp_path, mo
     assert seen["record"] == [{"run_id": RUN, "sha": SHA, "session_id": "s-1"}]
 
 
+@pytest.mark.parametrize(("extra", "lands"), [("docs/research/x/synthesis.md", True), ("pkg/other.py", False)])
+def test_an_unstamped_document_is_not_drift_but_unstamped_code_is(run, tmp_path, monkeypatch, extra, lands):
+    _leg(run)
+    (tmp_path / extra).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / extra).write_text("x\n", encoding="utf-8")
+    monkeypatch.setattr(writeset, "dirty_declared", lambda root, run_id: ([WITHHELD, extra], []))
+    _calls(monkeypatch, {"landed": True, "sha": SHA}, {"ok": True, "recorded": "state/x/halted.json"})
+    assert land_halted_run.land(tmp_path, {"run_id": RUN})["ok"] is lands
+
+
 def test_a_run_with_no_halt_marker_is_refused_and_nothing_lands(run, tmp_path, monkeypatch):
     (run / halted_run.HALTED_FILE).unlink()
     _leg(run)

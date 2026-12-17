@@ -1345,10 +1345,36 @@ def _verify_answer(body: str, headings: tuple[str, ...], cited_paths: set[str]) 
 
 def _research_contract(sizing: dict, value_class: Optional[str]) -> dict:
     research = sizing.get("research")
+    if "research" not in sizing or research is None:
+        return _dropped_research_contract(sizing)
     if not isinstance(research, dict) or (research.get("value_class")
                                          and research["value_class"] != value_class):
         raise ResearchEvidenceRefused("stale_revision")
     return research
+
+
+def _dropped_research_contract(sizing: dict) -> dict:
+    """The research contract of a reserved child whose block a build_only revise removed, else stale_revision.
+
+    Rebuilt from the evidence criterion the split wrote outside the block (the `research-evidence`
+    register row, else the exit criterion); a criterion that is not exactly the split's refuses.
+    """
+    from coordinator_core.ops.dispatch_emit.research_build_split import (
+        RESEARCH_EVIDENCE_ROW_ID, research_from_criterion,
+    )
+
+    register = sizing.get("requirement_register")
+    rows = register.get("rows") if isinstance(register, dict) else None
+    texts = [r.get("source_text") for r in rows if isinstance(r, dict) and r.get("id") == RESEARCH_EVIDENCE_ROW_ID] \
+        if isinstance(rows, list) else []
+    criterion = sizing.get("exit_criterion")
+    if isinstance(criterion, dict):
+        texts.append(criterion.get("statement"))
+    for text in texts:
+        research = research_from_criterion(text)
+        if research is not None:
+            return research
+    raise ResearchEvidenceRefused("stale_revision")
 
 
 def _answer_name(research: dict) -> str:
@@ -1451,6 +1477,12 @@ def _verify_research(worktree: Path, split, sha: str, trail_rel: str, producer: 
             "producer": named, "sha": sha, "trail": trail_rel, "answers": [answer]}
 
 
+def _research_block_dropped(worktree: Path, sizing_rel: str) -> bool:
+    """True when the child's sizing has no `research` key: a build_only revise removed the block, so the
+    rows the ledger bound to it beside `research-evidence` are the build's to meet, not the research's."""
+    return "research" not in _yaml_mapping((worktree / sizing_rel).read_bytes())
+
+
 def _inherited_rows(worktree: Path, child, build) -> set[str]:
     from coordinator_core.ops.dispatch_emit.research_build_split import RESEARCH_EVIDENCE_ROW_ID
 
@@ -1493,7 +1525,9 @@ def _credit_research(worktree: Path, split, sha, trail_rel, *, producer=None, al
     except SizingFireRefused as exc:
         raise ResearchEvidenceRefused("stale_revision") from exc
     covered = {RESEARCH_EVIDENCE_ROW_ID}
-    if allow_inherited and open_rows:
+    if _research_block_dropped(worktree, child.slice_sizing):
+        covered |= {row["id"] for row in open_rows}
+    elif allow_inherited and open_rows:
         covered |= _inherited_rows(worktree, child, build)
     remaining = [row for row in open_rows if row["id"] not in covered]
     if remaining:

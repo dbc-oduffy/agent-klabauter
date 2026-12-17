@@ -184,14 +184,18 @@ def test_the_child_finding_the_script_present_never_emits_again(child_root, monk
     assert calls == []
 
 
-def test_a_claim_another_live_holder_keeps_is_a_recorded_failure_never_an_unmarked_emit(child_root, monkeypatch):
+def test_a_claim_another_live_holder_keeps_is_a_flag_never_a_halt_or_an_unmarked_emit(child_root, monkeypatch):
     _hold(child_root, OTHER_PID)
     monkeypatch.setattr(session_registry, "pid_alive", lambda pid: pid == OTHER_PID)
     calls: list = []
-    assert detached_emit.run(child_root, RUN, HOOK_PID, _params_file(child_root), emit=lambda p, r: calls.append(p), poll_s=0.0) == 1
+    assert detached_emit.run(
+        child_root, RUN, HOOK_PID, _params_file(child_root), emit=lambda p, r: calls.append(p), poll_s=0.0,
+        live_holder_cap_s=0.05,
+    ) == 1
     assert calls == []
     log = (child_root / "state" / "housekeeping-failures.log").read_text(encoding="utf-8")
-    assert "another live process holds the emit record" in log and "abandon" in log and "resume_paused" in log
+    assert "live holder of the emit record" in log and "owns the outcome" in log
+    assert not (child_root / RECORD_DIR_ROOT / RUN / "halted.json").exists()
     assert minted_run._read_emit_record(minted_run._emit_record_path(child_root, RUN))["pid"] == OTHER_PID
 
 

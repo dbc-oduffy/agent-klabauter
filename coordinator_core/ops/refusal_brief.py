@@ -94,6 +94,10 @@ def _fact(reply: dict) -> str:
 def _next(reply: dict) -> Optional[str]:
     halted_by = reply.get("halted_by")
     for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
+        split = source.get("split")
+        if isinstance(split, dict) and (parent_id := _str(split.get("parent_id"))) is not None:
+            return f"dispatch.fire_next_sibling {json.dumps({'parent_id': parent_id}, separators=(',', ':'))}"
+    for source in (reply, halted_by if isinstance(halted_by, dict) else {}):
         action = source.get("next_action")
         if isinstance(action, dict):
             if (call := _str(action.get("call"))) is not None:

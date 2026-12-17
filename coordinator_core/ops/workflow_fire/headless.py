@@ -1503,6 +1503,16 @@ def _reread_measured_rev(root: Path, manifest: dict, measured_sha: str, leg_at: 
     return {**check, "state": "reconciled"}
 
 
+def _still_parked(root: Path, rel: str, row: dict) -> bool:
+    """Whether an evicted path is still out of the tree: absent, or back at the base bytes the eviction left."""
+    try:
+        data = (root / rel).read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return True
+    base = row.get("base", row.get("head"))
+    return bool(base) and hashlib.sha1(b"blob %d\0" % len(data) + data).hexdigest() == base
+
+
 def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *, run_id: str) -> dict:
     root = Path(repo).resolve()
     if not isinstance(run_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id):
@@ -1528,7 +1538,7 @@ def _verify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float, *
     # Invariant: an evicted path is parked out of the tree, so naming it makes pytest exit 4 with no tests.
     from coordinator_core.ops.dispatch_emit import halt_tree_evict
 
-    evicted = set(halt_tree_evict._load(run_dir))
+    evicted = {p for p, row in halt_tree_evict._load(run_dir).items() if _still_parked(root, p, row)}
     dropped = [t for t in targets if t.split("::", 1)[0] in evicted]
     targets = [t for t in targets if t not in dropped]
     if dropped and not targets:
@@ -2754,15 +2764,32 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
         if bound is not None:
             bound.remaining_ns()
         record.update(landing=landing)
-        failure = _result_failure(result) or _result_failure(landing, landing=True)
-        if failure:
-            unverified = None if _result_failure(landing, landing=True) else _landed_verify_indeterminate(result, landing)
+        landing_failure = _result_failure(landing, landing=True)
+        failure = _result_failure(result) or landing_failure
+        refused_close = None
+        if failure and landing_failure is None and failure.startswith('research.close refused'):
+            refused_close = fire.classify_returned_segment_halts(record, result)
+            if refused_close is not None and refused_close[0] != 'halted':
+                refused_close = None
+        if refused_close is not None:
+            outcome, basis, halts = refused_close
+            record.update(outcome=outcome, outcome_basis=basis, segment_halts=halts, driver_exit_code=0,
+                          exit_code=1, error=failure)
+            _halt_failed_fire(record, result, failure, driven_runs)
+        elif failure:
+            unverified = None if landing_failure else _landed_verify_indeterminate(result, landing)
             if unverified is None:
                 raise RuntimeError(failure)
             record.update(exit_code=LANDED_VERIFY_INDETERMINATE_EXIT, outcome=LANDED_VERIFY_INDETERMINATE,
                           outcome_basis=f'product landed; verify indeterminate: {unverified}; {failure}')
         else:
-            record.update(exit_code=0, outcome='clean', outcome_basis='headless workflow returned and terminal action accepted')
+            halted = fire.classify_returned_segment_halts(record, result)
+            if halted is None:
+                record.update(exit_code=0, outcome='clean', outcome_basis='headless workflow returned and terminal action accepted')
+            else:
+                outcome, basis, halts = halted
+                record.update(outcome=outcome, outcome_basis=basis, segment_halts=halts, driver_exit_code=0,
+                              exit_code=0 if outcome == 'parked' else 1)
     except Exception as exc:
         record.update(exit_code=1, outcome='failed', error=f'{type(exc).__name__}: {exc}', outcome_basis='headless executor error')
         journal({'type': 'failed', 'error': record['error']})

@@ -178,6 +178,19 @@ def test_ac4_live_owner_retracts_a_stored_dead_owner_settle(tmp_path, monkeypatc
     assert "terminal_checkpoint" not in stored
 
 
+def test_live_owner_retracts_a_dead_owner_settle_whose_basis_was_overwritten(tmp_path, monkeypatch) -> None:
+    _evidence(monkeypatch, True, "still-active")
+    path = _headless_fire(tmp_path, **_dead_owner_settle(
+        exit_code=None, outcome="unknown", outcome_basis="the child's log could not be read",
+        owner_death_cause={"pid": os.getpid(), "text": "owner pid gone"}))
+
+    status = fire.fire_status("f1", cwd=str(tmp_path))
+
+    assert status["state"] == "running"
+    assert status["owner_death_retracted_at"]
+    assert "owner_death_cause" not in status
+
+
 def test_ac4_doubt_leaves_a_stored_dead_owner_settle_untouched(tmp_path, monkeypatch) -> None:
     path = _headless_fire(tmp_path, **_dead_owner_settle())
     _platform(monkeypatch, "linux")

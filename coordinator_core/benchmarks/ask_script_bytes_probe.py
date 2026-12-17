@@ -1325,7 +1325,8 @@ def compose_only_arm(run_id: str, out: Path, repo_root: Path = _REPO_ROOT) -> di
         "run_id": run_id,
         "bytes": size,
         "cap": COMPOSE_ONLY_CAP,
-        "under_cap": size < COMPOSE_ONLY_CAP,
+        "under_cap": size < COMPOSE_ONLY_CAP and all(c["under_cap"] for c in result.get("children", [])),
+        "children": result.get("children", []),
         "verify": verified,
         "worker_scope_unchanged": None if recorded is None else recorded == composed,
         "worker_scope_basis": "run-stage.json" if recorded is not None else "run-stage.json records no rows/agents selection",
@@ -1333,7 +1334,23 @@ def compose_only_arm(run_id: str, out: Path, repo_root: Path = _REPO_ROOT) -> di
     }
 
 
+def overcap_fixtures_arm(plugin_root: Optional[str] = None) -> list[dict]:
+    """One row per over-cap fixture (865282, 612e96) composed at the runner cap: `{fixture, bytes, under_cap, parts, dropped, over_cap_refusal?}`.
+
+    A refusal is reported in `over_cap_refusal` with its byte count in `bytes`, never raised; `dropped` names every
+    fixture input (staged prompt, reviewer, note) absent from the parent, the children and the sink."""
+    from coordinator_core.ops.dispatch_emit.tests import _overcap_5d1c33_fixtures as fx
+    from coordinator_core.warm.caller_context import resolve_caller_context
+
+    plugin_root = plugin_root or resolve_caller_context().plugin_root
+    return [fx.result_row(fx.compose_fixture(f, plugin_root)) for f in fx.FIXTURES]
+
+
 def main(argv: list[str]) -> int:
+    if "--overcap-fixtures" in argv:
+        for row in overcap_fixtures_arm():
+            print(json.dumps(row))
+        return 0
     if "--resume-run" in argv or "--compose-only" in argv:
         if "--compose-only" not in argv:
             raise SystemExit("--resume-run requires --compose-only")

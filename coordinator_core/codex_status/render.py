@@ -52,31 +52,35 @@ def render(value: dict, *, label: bool = False, columns: int | None = None, styl
     return render_model(status, family="codex", columns=columns)
 
 
-_MIN_TITLE_NAME = 12
-
-
 def render_native_title(value: dict, columns: int) -> str:
     """Keep observed identity and telemetry together within the native title's width.
 
-    An observed model and effort outrank the session name: the name is shortened before either is dropped."""
+    invariant: the session name is the Unimatrix address, so it is never shortened. An observed model and effort
+    follow it; when the line overflows, context goes first, then cost, then the workflow label, then effort, then model."""
     status = to_model(value, label=True)
     title = _native_title(status, columns)
     if (not status.name or not status.model or not status.effort
             or status.model == MODEL_NOT_OBSERVED or status.effort == UNKNOWN):
         return title
-    head = status.name + SEPARATOR
-    identity = f"{status.model}{SEPARATOR}{status.effort}"
-    if not title.startswith(head) or title[len(head):].startswith(identity):
+    identity = [status.name, status.model, status.effort]
+    parts = title.split(SEPARATOR)
+    if parts[:3] == identity and _columns(title) <= columns:
         return title
-    rest = title[len(head):]
-    name = status.name
-    over = _columns(SEPARATOR.join((name, identity, rest))) - columns
-    if over > 0:
-        keep = len(name) - over - 1
-        if keep < _MIN_TITLE_NAME:
-            return title
-        name = name[:keep] + "…"
-    return SEPARATOR.join((name, identity, rest))
+    run = footer(status.run, compact=True, label=True)
+    if run not in parts:
+        run = None
+    context = None if status.context_pct is None else f"{status.context_pct:.0f}% {CONTEXT_BASES[status.context_basis]}"
+    cost = None if status.usd is None else f"~${status.usd:.2f}" + ("+" if status.partial else "")
+    shown = tuple(part for part in parts if part not in identity)
+    if run is None:
+        shown = tuple(part for part in shown if not part.startswith("wf "))
+    for tail in (shown, (context, cost, run), (cost, run), (run,), (context, cost), (cost,), ()):
+        line = SEPARATOR.join((*identity, *(part for part in tail if part)))
+        if _columns(line) <= columns:
+            return line
+    while len(identity) > 1 and _columns(SEPARATOR.join(identity)) > columns:
+        identity.pop()
+    return SEPARATOR.join(identity)
 
 
 def _native_title(status: StatusModel, columns: int) -> str:

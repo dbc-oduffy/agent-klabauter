@@ -1503,9 +1503,9 @@ def _own_hunk_views(
     """``{path: _PathView}`` for each of ``paths`` (declared by ``run_id``, dirty beside a peer's hunks).
     ``view`` is HEAD plus only the run's hunks (``own_hunk_candidate.candidate``), or None when the worktree
     bytes carry no foreign hunk. A path with no view says why: ``drop`` when every hunk is proved foreign,
-    else it is refused (coarse, no evidence, a hunk both runs touch) or unreadable and the caller freezes it
-    whole. ``live_declared`` maps a path to the live runs also declaring it: a hunk no run printed there is
-    kept and named ``unprinted``. Spawns nothing."""
+    else it is refused (coarse, no evidence, a hunk both runs touch) or unreadable. ``live_declared`` maps
+    a path to the live runs also declaring it: a hunk no run printed there is kept and named ``unprinted``.
+    Spawns nothing."""
     from coordinator_core.git import call_io_scope
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
@@ -1516,7 +1516,7 @@ def _own_hunk_views(
     try:
         common = resolve_git_common_dir(repo_root)
         entries = git_state.head_blobs(repo_root, list(paths))
-    except Exception:  # noqa: BLE001 -- no view: the halted caller drops, a live-peer path stays whole
+    except Exception:  # noqa: BLE001 -- unreadable attribution inputs
         return {p: unreadable for p in paths}
     for path in paths:
         peers = tuple((live_declared or {}).get(path) or ())
@@ -2547,6 +2547,19 @@ def _cotenant_named(repo_root: Path, paths: Sequence[str], run_id: str) -> set:
     return named
 
 
+def _unfrozen_reply(
+    unfrozen: Mapping[str, Tuple[str, List[str]]], shared_hunks: List[dict], reply: Optional[dict] = None,
+) -> dict:
+    paths = sorted(unfrozen)
+    first = paths[0]
+    cause, owners = unfrozen[first]
+    error = f"review.prep: no own delta frozen for {first}: {cause} (sibling owners: {', '.join(owners) or 'none named'})"
+    return {
+        **(_fail(error) if reply is None else reply),
+        "error": error, "review_skip": None, "shared_hunks": shared_hunks, "unfrozen_paths": paths,
+    }
+
+
 @register_op("review.prep")
 def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "review.prep". Params: ``base`` (str sha), exactly one of ``paths`` (list[str]) and
@@ -2677,6 +2690,7 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
     held: Dict[str, str] = {}
     own_deltas = _OwnDeltas({}, [], [])
     foreign_withheld: List[str] = []
+    unfrozen: Dict[str, Tuple[str, List[str]]] = {}
     if run_id:
         from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _foreign_withheld_only as foreign_only
         from coordinator_core.ops.dispatch_emit.land_run import foreign_halted_withheld
@@ -2685,6 +2699,8 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             held = foreign_halted_withheld(repo_root, run_id, str(params.get("plan_path") or "") or None, [str(p) for p in paths])
             foreign_withheld = sorted(foreign_only(repo_root, run_id, sorted(held), held=held))
         if foreign_withheld:
+            for p in foreign_withheld:
+                unfrozen[p] = ("every hunk is withheld by a halted peer's claim", [held[p]] if held.get(p) else [])
             paths = [p for p in paths if str(p) not in foreign_withheld]
             held_by_peer = {p: v for p, v in held_by_peer.items() if p not in foreign_withheld}
             undeclared = [p for p in undeclared if p not in foreign_withheld]
@@ -2697,6 +2713,20 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             attributed = [str(p) for p in paths if str(p) in halted_foreign or str(p) in evidence]
             views = _own_hunk_views(repo_root, run_id, attributed, evidence) if attributed else {}
             views = _lineage_owned_views(repo_root, run_id, views, halted_foreign)
+        shared_hunks = [
+            {"path": p, "owner": owner, "outcome": outcome} for p, v in sorted(views.items()) for outcome, owner in v.named
+        ]
+        failures = {
+            "unreadable": "shared-file attribution inputs are unreadable",
+            "refused": "shared-file hunk attribution was refused",
+        }
+        failed_peer_views = {
+            p: (failures[outcome], sorted({*evidence[p], *owner.split(",")} - {""}))
+            for p in evidence if _inside_repo(p)
+            for outcome, owner in views[p].named if outcome in failures
+        }
+        if failed_peer_views and any(_inside_repo(str(p)) and not is_record_path(str(p)) for p in paths):
+            return _unfrozen_reply(failed_peer_views, shared_hunks)
         from coordinator_core.ops.dispatch_emit import measured_rev
 
         own_measured = set(measured_rev.touched_paths(repo_root, run_id))
@@ -2704,10 +2734,15 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             p for p in evidence if views[p].drop
         }
         own_hunk_bytes = {p: v.view for p, v in views.items() if v.view is not None}
-        shared_hunks = [
-            {"path": p, "owner": owner, "outcome": outcome} for p, v in sorted(views.items()) for outcome, owner in v.named
-        ]
         if gone:
+            for p in sorted(gone):
+                owners = {o for _, o in views[p].named if o} if p in views else set()
+                owners |= set(evidence.get(p, ())) | ({held[p]} if held.get(p) else set())
+                cause = (
+                    "every hunk in the file is a sibling run's" if p in evidence and views[p].drop
+                    else "a halted peer holds the file and no own hunk was found"
+                )
+                unfrozen[p] = (cause, sorted(owners))
             paths = [p for p in paths if str(p) not in gone]
             held_by_peer = {p: v for p, v in held_by_peer.items() if p not in gone}
             undeclared = [p for p in undeclared if p not in gone]
@@ -2747,7 +2782,7 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             bind_run_id=bind_run_id or "",
         )
     if (
-        own_deltas.none and not own_deltas.failed and not reply.get("error") and not reply.get("slices")
+        own_deltas.none and not unfrozen and not own_deltas.failed and not reply.get("error") and not reply.get("slices")
         and not reply.get("product_files") and not reply.get("review_skip")
         and all(str(p) in own_deltas.none or is_record_path(str(p)) for p in paths)
     ):
@@ -2755,6 +2790,20 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             **reply, "verdict": EMPTY_DIFF_VERDICT, "error": None,
             "review_skip": {"kind": EMPTY_DIFF_VERDICT, "paths": [str(p) for p in paths]},
         }
+    for p in own_deltas.failed:
+        unfrozen.setdefault(str(p), ("the run's own delta could not be named", []))
+    if "slices" in reply and not reply.get("error") and not reply.get("slices") and not reply.get("verdict"):
+        skip = reply.get("review_skip")
+        if skip and skip.get("kind") == "records-only":
+            unfrozen = {p: cause for p, cause in unfrozen.items() if not is_record_path(p)}
+        if unfrozen and (not skip or skip.get("kind") == "records-only"):
+            reply = _unfrozen_reply(unfrozen, shared_hunks, reply)
+        elif not skip:
+            reply = {
+                **reply,
+                "verdict": EMPTY_DIFF_VERDICT,
+                "review_skip": {"kind": EMPTY_DIFF_VERDICT, "paths": []},
+            }
     if not reply.get("error"):
         reply = {**reply, "shared_hunks": shared_hunks, "negative_space": [p for p in negative if p in paths]}
     if unclaimed_dirt and not reply.get("error"):

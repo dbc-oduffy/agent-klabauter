@@ -212,6 +212,37 @@ def test_split_copies_drop_inherited_ask_parent_and_keep_other_analysis():
     assert src["em_analysis"]["ask_parent"] == "ask-parent-X ask-Y"
 
 
+def test_research_child_carries_no_parent_build_text_and_build_child_keeps_it(repo):
+    from coordinator_core.ops.dispatch_emit.research_build_split import split_research_build
+
+    build_text = "BUILD: edit docs/a.md"
+    src = _doc(RESEARCH)
+    src["intent"] = build_text
+    src["em_analysis"] = {
+        "em_brief": build_text, "relayed_text": build_text, "em_context": build_text,
+        "relayed_sender": build_text, "em_context_paths": build_text, "note": "keep",
+    }
+    src["pm_verbatims"] = [{"text": build_text, "turn": 1}]
+    research_doc, build_doc = split_research_build(src, REL, WRITES)
+    assert build_text not in yaml.safe_dump({k: v for k, v in research_doc.items() if k != "pm_verbatims"})
+    assert "coordinator-invoke research.close" in research_doc["intent"]
+    assert research_doc["intent"] == research_doc["exit_criterion"]["statement"]
+    assert research_doc["em_analysis"] == {"note": "keep"}
+    assert build_doc["intent"] == build_text
+    assert build_doc["em_analysis"]["em_brief"] == build_text
+    assert build_doc["pm_verbatims"] == src["pm_verbatims"] == research_doc["pm_verbatims"]
+    assert src["intent"] == build_text and src["em_analysis"]["em_brief"] == build_text
+
+    (repo / REL).write_text(yaml.safe_dump(src), encoding="utf-8", newline="\n")
+    v = gate(repo, REL, writes=WRITES)
+    assert "split" in (v.halt or {}), v
+    s = v.halt["split"]
+    child = yaml.safe_load((repo / s["research"]["sizing"]).read_text(encoding="utf-8"))
+    assert build_text not in yaml.safe_dump({k: v for k, v in child.items() if k != "pm_verbatims"})
+    v2 = gate(repo, s["research"]["sizing"], writes=[])
+    assert "split" not in (v2.halt or {}), v2
+
+
 def test_gate_splits_a_child_already_stamped_with_its_own_ask_parent(repo):
     doc = _doc(RESEARCH)
     doc["em_analysis"] = {"ask_parent": contract.ask_parent_marker("ask-parent-20261105T235241-853454", "ask-20261105T235241-a1a059")}

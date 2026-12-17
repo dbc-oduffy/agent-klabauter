@@ -56,6 +56,71 @@ def _own_measured(worktree_root: Path, run_id: str, paths: list, live_run_ids: O
     return [p for p in paths if p in own or run_write_prints._run_holds(worktree_root, run_id, p)]
 
 
+def _write_touch_paths(raw: bytes, since: float) -> set:
+    """Worktree-relative paths of every complete line in ``raw`` that ``touch_record.decode_line`` accepts
+    as a non-read touch at or after ``since``, in-worktree and outside ``scratch/``. The lines parse in one
+    ``json.loads`` call with the ``decode_line`` field checks inline; any line that breaks that batch (bad
+    utf-8, bad json, a line that is not exactly one value) sends the whole file down the per-line decoder."""
+    import json
+
+    from coordinator_core.session import touch_record
+
+    valid_verbs, valid_kinds = touch_record._VALID_VERBS, touch_record._VALID_KINDS
+    touch, read = touch_record.VERB_TOUCH, touch_record.KIND_READ
+    complete = raw[: raw.rfind(b"\n") + 1]
+    records = None
+    try:
+        records = json.loads("[" + complete[:-1].replace(b"\n", b",").decode("utf-8") + "]") if complete else []
+        if len(records) != complete.count(b"\n"):
+            records = None
+    except (UnicodeDecodeError, ValueError):
+        pass
+    found: set = set()
+    norm, out_of_worktree = review_edits.norm, review_edits.out_of_worktree
+    if records is None:
+        for line in (ln for ln in complete.split(b"\n") if ln):
+            try:
+                event = touch_record.decode_line(line + b"\n")
+            except touch_record.MalformedRecordLine:
+                continue
+            if event.verb == touch and event.kind != read and event.timestamp >= since:
+                rel = norm(event.path)
+                if not out_of_worktree(rel) and not rel.startswith("scratch/"):
+                    found.add(rel)
+        return found
+    for rec in records:
+        if type(rec) is not dict:
+            continue
+        try:
+            int(rec["v"])
+            verb = rec["verb"]
+            ts = float(rec["ts"])
+            sid = rec["sid"]
+            agent = rec["agent"]
+            path = rec["path"]
+        except (KeyError, TypeError, ValueError):
+            continue
+        if verb != touch or not ts >= since:
+            continue
+        kind, digest, name = rec.get("kind"), rec.get("hash"), rec.get("name")
+        if (
+            (kind is not None and kind not in valid_kinds) or kind == read
+            or (digest is not None and not isinstance(digest, str))
+            or (name is not None and not isinstance(name, str))
+            or not isinstance(sid, str) or not sid
+            or (agent is not None and not isinstance(agent, str))
+            or not isinstance(path, str) or not path
+        ):
+            continue
+        if "\\" in path or path[0] in "./" or path[1:2] == ":":
+            path = norm(path)
+            if out_of_worktree(path):
+                continue
+        if not path.startswith("scratch/"):
+            found.add(path)
+    return found
+
+
 def _run_written(
     worktree_root: Path, session_id: Optional[str], run_id: str, live_run_ids: Optional[list] = None,
 ) -> list:
@@ -94,18 +159,7 @@ def _run_written(
                     raw = member.read_bytes()
                 except FileNotFoundError:
                     continue
-                for line in touch_record.iter_complete_lines(raw):
-                    try:
-                        event = touch_record.decode_line(line)
-                    except touch_record.MalformedRecordLine:
-                        continue
-                    if (
-                        event.verb == touch_record.VERB_TOUCH and event.kind != touch_record.KIND_READ
-                        and event.timestamp >= since
-                    ):
-                        rel = review_edits.norm(event.path)
-                        if not review_edits.out_of_worktree(rel) and not rel.startswith("scratch/"):
-                            found.add(rel)
+                found |= _write_touch_paths(raw, since)
         if any(r != run_id for r in live_run_ids or ()):
             found &= _own_attributed(worktree_root, run_id)
         return sorted(found)
