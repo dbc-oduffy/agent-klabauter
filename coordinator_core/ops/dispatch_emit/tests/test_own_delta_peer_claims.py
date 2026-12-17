@@ -1,4 +1,4 @@
-"""peer_claims: line spans other live or paused runs attribute to themselves."""
+"""peer_claims: line spans other live or halted runs attribute to themselves."""
 
 from __future__ import annotations
 
@@ -34,7 +34,6 @@ def repo(tmp_path: Path, monkeypatch) -> Path:
         (root / RECORD_DIR_ROOT / rid).mkdir(parents=True)
         (root / RECORD_DIR_ROOT / rid / "manifest.json").write_text("{}", encoding="utf-8")
     monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda root, path, *, exclude_run_id: ())
-    monkeypatch.setattr(halt_pauses, "paused_runs", lambda root: {})
     return root
 
 
@@ -42,10 +41,6 @@ def _live(monkeypatch, *rids: str) -> None:
     monkeypatch.setattr(
         co_tenant_owner, "peer_hunk_runs", lambda root, path, *, exclude_run_id: tuple(r for r in rids if r != exclude_run_id)
     )
-
-
-def _paused(monkeypatch, *rids: str) -> None:
-    monkeypatch.setattr(halt_pauses, "paused_runs", lambda root: {r: {} for r in rids})
 
 
 def _blob(root: Path, data: bytes) -> str:
@@ -83,8 +78,7 @@ def test_a_recurring_block_is_claimed_at_every_occurrence(repo: Path, monkeypatc
 
 
 def test_print_and_recorded_additions_are_located(repo: Path, monkeypatch) -> None:
-    _live(monkeypatch, PEER)
-    _paused(monkeypatch, PAUSED)
+    _live(monkeypatch, PEER, PAUSED)
     (record_dir(repo, PEER) / "write_prints.json").write_text(
         json.dumps({PATH: _blob(repo, _with({2: "printed"}))}), encoding="utf-8"
     )
@@ -96,8 +90,8 @@ def test_print_and_recorded_additions_are_located(repo: Path, monkeypatch) -> No
     assert got.spans == ((1, 2, PEER), (8, 9, PAUSED))
 
 
-def test_a_paused_run_not_naming_the_path_is_no_peer(repo: Path, monkeypatch) -> None:
-    _paused(monkeypatch, PAUSED)
+def test_a_peer_not_naming_the_path_claims_nothing(repo: Path, monkeypatch) -> None:
+    _live(monkeypatch, PAUSED)
     own_edit_journal.append(record_dir(repo, PAUSED), "other.py", "edit", "a", "line5")
     assert _claims(repo, _with({5: "line5x"})) == PeerClaims((), ())
 
@@ -123,10 +117,8 @@ def test_a_listing_failure_never_raises(repo: Path, monkeypatch) -> None:
     assert got.spans == () and got.unreadable
 
 
-def test_a_shared_cache_lists_paused_runs_once(repo: Path, monkeypatch) -> None:
+def test_claims_never_scan_every_halted_run(repo: Path, monkeypatch) -> None:
     calls = []
     monkeypatch.setattr(halt_pauses, "paused_runs", lambda root: calls.append(1) or {})
-    cache: dict = {}
-    for _ in range(3):
-        _claims(repo, HEAD, cache=cache)
-    assert len(calls) == 1
+    _claims(repo, HEAD)
+    assert calls == []

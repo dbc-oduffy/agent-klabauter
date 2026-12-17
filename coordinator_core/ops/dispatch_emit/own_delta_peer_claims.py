@@ -1,4 +1,4 @@
-"""Line spans of a worktree image that other live or paused runs attribute to themselves.
+"""Line spans of a worktree image that other live or halted runs attribute to themselves.
 
 ``peer_claims`` names, for one path, every place in the worktree image where a peer run's journaled edit text,
 write-print addition or recorded own-delta addition sits, so ``own_delta_live`` can subtract those hunks before
@@ -50,9 +50,6 @@ class _Records:
         self.deletions: Dict[str, List[bytes]] = {}
         self.prints: Dict[str, Optional[bytes]] = {}
         self.recorded: Dict[str, Optional[bytes]] = {}
-
-    def names(self, path: str) -> bool:
-        return path in self.journal or path in self.prints or path in self.recorded
 
 
 def _read_journal(rdir: Path, out: _Records) -> None:
@@ -142,25 +139,11 @@ def _records(root: Path, rid: str, common: Path, cache: dict) -> Optional[_Recor
     return out
 
 
-def _peers(root: Path, run_id: str, path: str, common: Path, cache: dict) -> Tuple[List[str], List[str]]:
-    """``(peer run ids naming path, run ids whose records are unreadable)``."""
-    from coordinator_core.ops.dispatch_emit import co_tenant_owner, halt_pauses
+def _peers(root: Path, run_id: str, path: str) -> List[str]:
+    """Peer run ids naming ``path``."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
-    key = ("paused", str(root))
-    if key not in cache:
-        cache[key] = sorted(halt_pauses.paused_runs(root))
-    named = set(co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=run_id))
-    unreadable: List[str] = []
-    for rid in cache[key]:
-        if rid == run_id or rid in named:
-            continue
-        recs = _records(root, rid, common, cache)
-        if recs is None:
-            unreadable.append(rid)
-        elif recs.names(path):
-            named.add(rid)
-    named.discard(run_id)
-    return sorted(named), unreadable
+    return sorted(set(co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=run_id)) - {run_id})
 
 
 def _added_blocks(head_image: bytes, blob: bytes) -> List[bytes]:
@@ -193,10 +176,10 @@ def _locate(image: bytes, block: bytes, rid: str, out: set) -> None:
 def peer_claims(root, run_id: str, path: str, head_image: bytes, worktree_image: bytes, *, cache: Optional[dict] = None) -> PeerClaims:
     """Spans of ``worktree_image`` (LF form) that peer runs attribute to themselves for ``path``.
 
-    Peers are the runs ``co_tenant_owner.peer_hunk_runs`` names plus paused runs whose journal, prints or
-    withheld-own-delta.json hold ``path``, minus ``run_id``. ``head_image`` is HEAD's LF image of the path
-    (b"" for a path absent at HEAD). ``cache``, when given, memoises the peer listing and each peer's
-    records across calls of one derive. Never raises: an unreadable peer record is named in ``unreadable``.
+    Peers are the runs ``co_tenant_owner.peer_hunk_runs`` names (live, resumed and halted runs), minus
+    ``run_id``. ``head_image`` is HEAD's LF image of the path (b"" for a path absent at HEAD). ``cache``,
+    when given, memoises each peer's records across calls of one derive. Never raises: an unreadable peer
+    record is named in ``unreadable``.
     """
     try:
         root = Path(root)
@@ -206,9 +189,10 @@ def peer_claims(root, run_id: str, path: str, head_image: bytes, worktree_image:
 
         common = resolve_git_common_dir(root)
         try:
-            peers, unreadable = _peers(root, run_id, path, common, cache)
+            peers = _peers(root, run_id, path)
         except Exception:
             return PeerClaims((), (PEER_LISTING,))
+        unreadable: List[str] = []
         found: set = set()
         deleted: set = set()
         for rid in peers:

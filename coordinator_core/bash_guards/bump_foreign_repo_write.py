@@ -1479,6 +1479,12 @@ _OWNER_SYNC_SCOPE = "owner-sync"
 _FF_SYNC_SCOPE = "ff-sync"
 
 
+def _is_live_checkout_update_candidate(write_verb_label: str, git_scope: Optional[str]) -> bool:
+    """`git merge --ff-only` (the owner-sync-scoped merge): the one verb a publisher runs on its
+    registered live checkout. Verbs that delete or overwrite files there never qualify."""
+    return git_scope == _OWNER_SYNC_SCOPE and write_verb_label == "git merge"
+
+
 def _is_ff_only_pull_from_named_remote(subcommand: str, args: List[str]) -> bool:
     """`git pull --ff-only [<remote-name> [<branch>]]`; a URL or path remote is not its own remote."""
     if subcommand != "pull" or "--ff-only" not in args:
@@ -1524,14 +1530,16 @@ _PUBLISHER_STAMP_RELPATH = "coordinator_core/_engine_stamp"
 _PORTABLE_TARGETS_RELPATH = ("setup", "publish-targets.portable")
 
 
-def _publish_row_destination_roots(session_root: str) -> List[str]:
+def _publish_row_destination_roots(session_root: str, *, live_checkout: bool = False) -> List[str]:
     """Resolved destination trees of the rows in THIS repo's
     `setup/publish-targets.portable` whose source is this repo.
 
     A row's destination sigil resolves `repo:<key>` through the machine-local
     registry and `publish-mirror:<key>` to the open publish round's
     `mirror-<key>` clone; a `plugin-source:` source names another repo and is
-    skipped. Unresolvable rows contribute nothing."""
+    skipped. With `live_checkout`, a `publish-mirror:<key>` row also yields the
+    registry checkout `repos.<key>` the mirror publishes into. Unresolvable rows
+    contribute nothing."""
     from coordinator_core import publish_round
     from coordinator_core.machine_resolver import registry_get
 
@@ -1550,6 +1558,10 @@ def _publish_row_destination_roots(session_root: str) -> List[str]:
             continue
         if kind == "publish-mirror":
             dest = round_mirrors.get(publish_round.MIRROR_PREFIX + key)
+            if live_checkout:
+                live = _resolve_and_casefold(registry_get("repos.%s" % key) or "")
+                if live:
+                    roots.append(live)
         elif kind == "repo":
             dest = registry_get("repos.%s" % key)
         else:
@@ -1560,16 +1572,22 @@ def _publish_row_destination_roots(session_root: str) -> List[str]:
     return roots
 
 
-def _session_publishes_into(session_root: Optional[str], tree_root: str) -> bool:
+def _session_publishes_into(
+    session_root: Optional[str], tree_root: str, *, live_checkout: bool = False
+) -> bool:
     """True iff `tree_root` lies under the destination of a publish-targets row
-    whose source is the session repo. Unresolvable is not the publisher."""
+    whose source is the session repo (`live_checkout`: or the registry checkout a
+    `publish-mirror:` row publishes into). Unresolvable is not the publisher."""
     try:
         if not session_root or not tree_root:
             return False
         tree_cf = _resolve_and_casefold(tree_root)
         if tree_cf is None:
             return False
-        return any(is_under(tree_cf, dest) for dest in _publish_row_destination_roots(session_root))
+        return any(
+            is_under(tree_cf, dest)
+            for dest in _publish_row_destination_roots(session_root, live_checkout=live_checkout)
+        )
     except Exception:  # noqa: BLE001 -- not provably the publisher, so not exempt
         return False
 
@@ -1858,6 +1876,11 @@ def _evaluate_foreign_repo_candidate(
         write_verb_label == _PUBLISHER_APPLY_LABEL
         or _is_publisher_stamp_write(target_dir, probe_root)
     ) and _session_publishes_into(session_root_for_marker or anchor, probe_root or target_dir):
+        return None
+
+    if _is_live_checkout_update_candidate(write_verb_label, git_scope) and _session_publishes_into(
+        session_root_for_marker or anchor, probe_root or target_dir, live_checkout=True
+    ):
         return None
 
     gem_refusal = False
