@@ -114,3 +114,52 @@ def test_without_a_submitted_tool_use_id_a_launch_in_the_mints_own_second_counts
     _record(managed, NEW_TASK, fired_at=int(time.time()), tool_use_id=NEW_TU, task_id=NEW_TASK)
     transcript.write_text(_terminal(NEW_TASK), encoding="utf-8")
     assert _live_after(repo, transcript) == (None, None)
+
+
+def _notice(run_id: str, at: float) -> str:
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(at))
+    result = json.dumps({"run_id": run_id, "halted": "review_blocked"})
+    text = (
+        "<task-notification><task-id>w11old</task-id><status>completed</status>"
+        f"<result>{result}</result></task-notification>"
+    )
+    return json.dumps({"type": "user", "timestamp": stamp, "message": {"content": text}}) + "\n"
+
+
+@pytest.mark.parametrize("age, live", [(-600, True), (5, False)], ids=["earlier-attempt", "this-attempt"])
+def test_only_a_notice_of_this_attempt_ends_a_resumed_run(repo, tmp_path, managed, age, live):
+    run_token.mint(repo, "r1", SCRIPT, session_id="s1", sizing_rel=SIZING)
+    minted = next(r for r in run_token.live_records(repo) if r["run_id"] == "r1")["minted_at"]
+    transcript = tmp_path / "t.jsonl"
+    blob = json.loads(_notice("r1", minted - 600))
+    blob = json.dumps({"type": "api-request-blob", "message": blob["message"]}, separators=(",", ":")) + "\n"
+    transcript.write_text(_notice("r1", minted + age) + blob, encoding="utf-8")
+
+    ended = warp_live._run_ended(
+        "s1", SCRIPT, str(transcript), minted, [str(managed)], None, None, "r1", repo
+    )
+
+    assert (ended is None) is live, ended
+
+
+def test_an_absolute_launch_record_matches_the_tokens_relative_script(repo, managed):
+    now = time.time()
+    body = {"scriptPath": str(repo / SCRIPT), "fired_at": int(now), "tool_use_id": NEW_TU}
+    Path(launch_records.record_path(str(managed), "s1", NEW_TASK)).write_text(json.dumps(body), encoding="utf-8")
+
+    assert warp_live._own_launch_ids("s1", SCRIPT, [str(managed)], None, now) == [NEW_TASK]
+    assert warp_live._own_launch_ids("s1", "warp/other.workflow.mjs", [str(managed)], None, now) == []
+
+
+def test_another_runs_notice_that_quotes_this_run_does_not_end_it():
+    call = "coordinator-invoke dispatch.resume_paused '" + json.dumps({"run_id": "r1"}) + "'"
+
+    def line(result: dict) -> str:
+        text = (
+            "<task-notification><task-id>w1</task-id><status>completed</status>"
+            f"<result>{json.dumps(result)}</result></task-notification>"
+        )
+        return json.dumps({"type": "user", "message": {"content": text}}) + "\n"
+
+    assert warp_live._terminal_result_names_run(line({"run_id": "r1", "owed": call}), "r1")
+    assert not warp_live._terminal_result_names_run(line({"run_id": "r2", "owed": call}), "r1")

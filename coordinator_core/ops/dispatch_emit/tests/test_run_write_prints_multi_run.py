@@ -314,3 +314,49 @@ def test_the_newest_attempt_of_one_lineage_wins_over_its_predecessor_still_in_fl
     monkeypatch.setattr(run_hunk_claims, "own_lineage", lambda root, run, holders: {old} if kin else set())
 
     assert run_write_prints.resolve_run(tmp_path, "S1", "agentFresh", "live.py") == (new if kin else B)
+
+
+def _workflow(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, folder: str, *agents: tuple) -> None:
+    """One harness transcript folder: `(agent_id, prompt)` pairs, oldest first."""
+    home = tmp_path / "workflows"
+    monkeypatch.setattr(run_write_prints, "_session_workflows_dir", lambda root, sid: home)
+    (home / folder).mkdir(parents=True, exist_ok=True)
+    for agent, prompt in agents:
+        line = json.dumps({"type": "user", "message": {"role": "user", "content": prompt}})
+        (home / folder / f"agent-{agent}.jsonl").write_text(line + "\n", encoding="utf-8")
+
+
+def test_an_agent_resolves_to_the_run_its_workflow_names(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _live(monkeypatch, A, B)
+    _manifest(tmp_path, A, "a.txt")
+    _manifest(tmp_path, B, "a.txt")
+    (tmp_path / "a.txt").write_bytes(b"x\n")
+    _workflow(tmp_path, monkeypatch, "wf_1", ("a1", f"stage run {A}"), ("a2", "edit the file"))
+    _workflow(tmp_path, monkeypatch, "wf_2", ("b1", f"stage run {B}"), ("b2", "edit the file"))
+
+    assert run_write_prints.record_write(tmp_path, "S1", "b2", "a.txt") == B
+    assert run_write_prints.read(tmp_path, A) is None
+    assert "b2" in _agents(tmp_path, B)
+
+
+def test_the_workflow_outranks_another_runs_footprint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    _workflow(tmp_path, monkeypatch, "wf_2", ("b1", f"stage run {B}"), ("b2", "edit the file"))
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "b2", "a.txt") == B
+
+
+def test_a_prompt_naming_two_live_runs_settles_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    _workflow(tmp_path, monkeypatch, "wf_1", ("a1", f"run {A}, beside {B}"))
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "a1", "free.txt") is None
+
+
+def test_a_workflow_of_an_ended_run_is_not_given_to_a_live_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _two_runs(tmp_path, monkeypatch)
+    ended = "ask-20261217T173757-d1b94a"
+    _stage(tmp_path, ended)
+    _workflow(tmp_path, monkeypatch, "wf_3", ("c1", f"stage run {ended}"), ("c2", f"compare with {A}"))
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "c2", "free.txt") is None

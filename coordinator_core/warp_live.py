@@ -144,6 +144,14 @@ def _same_path(a: object, b: object) -> bool:
     return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
 
 
+def _script_keys_match(recorded: Optional[str], wanted: Optional[str]) -> bool:
+    """Two `_script_key`s name one script. Trap: a run token stores its script relative to the repo and the
+    harness reports it absolute, so a relative `wanted` also matches a recorded path that ends with it."""
+    if not recorded or not wanted:
+        return False
+    return recorded == wanted or (not os.path.isabs(wanted) and recorded.endswith(os.sep + wanted))
+
+
 def _launch_dirs(tmpdir: Optional[str]) -> list[str]:
     """An explicit `tmpdir` alone; otherwise the managed dir, then the legacy top-level dir."""
     if tmpdir:
@@ -341,7 +349,9 @@ def _indexed_launch_records(session_id: str, script_path: str, dirs: list[str]) 
     for tmpdir in dirs:
         index = _session_index(tmpdir, session_id)
         if index is not None:
-            found.update(index.by_script.get(key, {}))
+            for recorded, records in index.by_script.items():
+                if _script_keys_match(recorded, key):
+                    found.update(records)
     ordered = sorted(found.items(), key=lambda kv: (kv[1][0], kv[0]))
     return [(task_id, rec) for task_id, (_, rec) in ordered]
 
@@ -363,7 +373,7 @@ def _launch_records(
             if not _SAFE_ID_RE.match(task_id):
                 continue
             record = snapshot.read(tmpdir, name)
-            if record and _same_path(record.get("scriptPath"), script_path):
+            if record and _script_keys_match(_script_key(record.get("scriptPath")), _script_key(script_path)):
                 fired = record.get("fired_at")
                 found[task_id] = (fired if isinstance(fired, (int, float)) else 0.0, record)
     ordered = sorted(found.items(), key=lambda kv: (kv[1][0], kv[0]))
@@ -471,23 +481,54 @@ def _codex_owner_exited(session_id: str, minted_at: float) -> Optional[bool]:
         return False
 
 
+_LINE_STAMP_RE = re.compile(r'"timestamp"\s*:\s*"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?)Z"')
+
+
+def _lines_since(text: str, needle: str, since: float) -> str:
+    """The transcript lines of `text` holding `needle` that were written at or after `since` (its whole second).
+    A line with no timestamp cannot be dated and stays, except the harness's undated copy of an API request, which
+    repeats old notifications."""
+    from datetime import datetime, timezone
+
+    kept = []
+    for line in text.splitlines():
+        if needle not in line or line.startswith('{"type":"api-request-blob"'):
+            continue
+        stamp = _LINE_STAMP_RE.search(line)
+        if stamp is not None and datetime.fromisoformat(stamp.group(1)).replace(tzinfo=timezone.utc).timestamp() < int(since):
+            continue
+        kept.append(line)
+    return "\n".join(kept)
+
+
 def _terminal_result_names_run(text: str, run_id: str) -> bool:
-    """True when a terminal task notification in `text` carries a result with a `run_id` key set to `run_id`."""
+    """True when a terminal task notification in `text` carries a result with a `run_id` key set to `run_id`.
+    Trap: another run's result may quote a command naming this run; text inside a string value is escaped deeper
+    than the result's own keys, so the key must sit at the depth of the result's first quote."""
     if run_id not in text:
         return False
     from coordinator_core.workflow_watch.terminal import _TASK_NOTIFICATION_RE, _TERMINAL_STATUSES
 
-    key = re.compile(r'run_id\\*"\s*:\s*\\*"' + re.escape(run_id) + r'\\*"')
+    def names(result: str) -> bool:
+        first = re.search(r'(\\*)"', result)
+        if first is None:
+            return False
+        quote = r"(?<!\\)" + re.escape(first.group(1)) + '"'
+        return re.search(quote + "run_id" + quote + r"\s*:\s*" + quote + re.escape(run_id) + quote, result) is not None
+
     return any(
-        m.group("status") in _TERMINAL_STATUSES and m.group("result") and key.search(m.group("result"))
+        m.group("status") in _TERMINAL_STATUSES and m.group("result") and names(m.group("result"))
         for m in _TASK_NOTIFICATION_RE.finditer(text)
     )
 
 
-def _result_names_run(session_id: str, transcript_path: Optional[str], tail: str, run_id: str) -> bool:
+def _result_names_run(
+    session_id: str, transcript_path: Optional[str], tail: str, run_id: str, minted_at: float = 0.0
+) -> bool:
     """True when the owner session's transcript holds a terminal workflow notification whose result
     names `run_id`: the end of a run whose task cannot be joined by script path or tool_use_id.
-    Reads the tail window, then the head window by `run_id`. Never raises."""
+    Reads the tail window, then the head window by `run_id`. Trap: a resumed run keeps its id, so a notification
+    older than `minted_at` is an earlier attempt's end and proves nothing about this one. Never raises."""
     try:
         if transcript_path:
             paths = [transcript_path]
@@ -500,9 +541,12 @@ def _result_names_run(session_id: str, transcript_path: Optional[str], tail: str
             tail = ""
         for path in paths:
             window = tail or _tail(path)
+            if minted_at:
+                window = _lines_since(window, run_id, minted_at)
             if _terminal_result_names_run(window, run_id):
                 return True
-            if _terminal_result_names_run(_earlier_lines(path, run_id), run_id):
+            earlier = _earlier_lines(path, run_id)
+            if _terminal_result_names_run(_lines_since(earlier, run_id, minted_at) if minted_at else earlier, run_id):
                 return True
         return False
     except Exception:
@@ -675,7 +719,7 @@ def _run_ended_by_harness(
         if not records_only and run_id:
             if tail is None and has_transcript:
                 tail = snapshot.tail(transcript_path) if snapshot is not None else _tail(transcript_path)
-            if _result_names_run(session_id, transcript_path if has_transcript else None, tail or "", run_id):
+            if _result_names_run(session_id, transcript_path if has_transcript else None, tail or "", run_id, minted_at):
                 return _EVIDENCE
         grace = UNLAUNCHED_GRACE_SECONDS
         if run_id and repo_root is not None and _stage_minted(Path(repo_root), run_id):

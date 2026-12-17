@@ -16,7 +16,7 @@ import pytest
 from coordinator_core.git import git_objects
 from coordinator_core.ops import review_prep as rp
 from coordinator_core.ops import warp_run_deliverable
-from coordinator_core.ops.dispatch_emit import own_hunk_candidate, run_token
+from coordinator_core.ops.dispatch_emit import own_hunk_candidate, run_token, run_withhold
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.session import claim_index, liveness
 from coordinator_core.win_portability import no_console_creationflags
@@ -188,3 +188,37 @@ def test_failed_attribution_does_not_freeze_a_live_shared_file(
     assert outcome in _sibling_error_cause(reply), reply
     assert reply["unfrozen_paths"] == [SHARED], reply
     assert any(hunk["path"] == SHARED and hunk["outcome"] == outcome for hunk in reply["shared_hunks"]), reply
+
+
+OTHER = "pkg/other.py"
+
+
+def _withhold_shared(repo: Path) -> None:
+    run_withhold.record(record_dir(repo, RUN), [{"path": SHARED, "reason": "lands with its owner"}], "2026-12-17T20:33:53Z")
+
+
+def test_withholding_the_refused_file_lets_the_rest_of_the_run_be_reviewed(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (repo / OTHER).write_text("x = 1\n", encoding="utf-8", newline="\n")
+    _git(repo, "add", OTHER)
+    _git(repo, "commit", "-q", "-m", "other")
+    _declare(repo, RUN, OTHER)
+    _stage_three_hunks(repo)
+    (repo / OTHER).write_text("x = 2\n", encoding="utf-8", newline="\n")
+    monkeypatch.setattr(own_hunk_candidate, "candidate", lambda *a, **kw: {"refused": own_hunk_candidate.COARSE})
+    assert "refused" in _sibling_error_cause(_prep(repo))
+
+    _withhold_shared(repo)
+    reply = _prep(repo)
+
+    assert not reply.get("error"), reply
+    assert [path for review_slice in reply["slices"] for path in review_slice["files"]] == [OTHER], reply
+
+
+def test_a_run_that_withheld_every_path_is_refused_by_that_cause(repo: Path) -> None:
+    _stage_three_hunks(repo)
+    _withhold_shared(repo)
+
+    reply = _prep(repo)
+
+    assert not reply.get("slices"), reply
+    assert "every path is withheld from the run" in (reply.get("error") or ""), reply

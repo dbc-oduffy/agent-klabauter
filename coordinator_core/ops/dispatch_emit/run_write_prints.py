@@ -329,6 +329,52 @@ def _record_dir_owner(runs: list, rel: str) -> Optional[str]:
     return hits[0] if len(hits) == 1 else None
 
 
+_PROMPT_READ_BYTES = 524288
+_PROMPT_FILE_LIMIT = 12
+_NAMED_RUN_RE = re.compile(r"(?:warp|ask)-[0-9A-Za-z-]*?\d{8}T\d{6}-[0-9a-f]{6}")
+
+
+def _session_workflows_dir(root: Path, session_id: str) -> Path:
+    """Where the Claude harness keeps one transcript folder per workflow of `session_id`."""
+    home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return home / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(root)) / session_id / "subagents" / "workflows"
+
+
+def _owned_by(root: Path, run_id: str, session_id: str) -> bool:
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.ops.dispatch_emit.resume_gate import _owners
+
+    return session_id in _owners(read_run_stage(root, run_id) or {})
+
+
+def _workflow_run(root: Path, session_id: str, agent_id: str, runs: list) -> Optional[str]:
+    """The run of `runs` whose workflow dispatched `agent_id`, else None: the one run named by the prompt of the
+    first agent, oldest first, in that workflow's transcript folder to name any run of this session. A prompt
+    naming two of them, or one that is not live, settles nothing."""
+    from coordinator_core.ops._path_guard import safe_id
+
+    if not (safe_id(session_id) and safe_id(agent_id)):
+        return None
+    name = f"agent-{agent_id}.jsonl"
+    try:
+        folders = [e.path for e in os.scandir(_session_workflows_dir(root, session_id))]
+        folder = next((f for f in folders if os.path.exists(os.path.join(f, name))), None)
+        if folder is None:
+            return None
+        files = [e for e in os.scandir(folder) if e.name.startswith("agent-") and e.name.endswith(".jsonl")]
+        files.sort(key=lambda e: (getattr(e.stat(), "st_birthtime", e.stat().st_ctime), e.name))
+        for entry in files[:_PROMPT_FILE_LIMIT]:
+            with open(entry.path, "rb") as handle:
+                prompt = handle.readline(_PROMPT_READ_BYTES).decode("utf-8", "replace")
+            live = [r for r in runs if r in prompt]
+            ended = [r for r in set(_NAMED_RUN_RE.findall(prompt)) - set(runs) if _owned_by(root, r, session_id)]
+            if live or ended:
+                return live[0] if len(live) == 1 and not ended else None
+    except OSError:
+        return None
+    return None
+
+
 def resolve_run(
     root: Path, session_id: str, agent_id: str, rel: str, run_link: Optional[str] = None
 ) -> Optional[str]:
@@ -338,11 +384,11 @@ def resolve_run(
     `session_id` neither minted nor drives it (a review-fix leg in another session), and binds `agent_id`.
     A dead or unsafe link falls through to the session rules; with no link they apply unchanged.
 
-    Order: the run whose own record dir holds `rel`; else the run whose `agent_runs.json` binds `agent_id`; else the unique run with an un-returned manifest row naming `rel` (a stale run that printed `rel` earlier never outranks the run with a leg in flight); else the unique run whose own-edits or write
+    Order: the run whose own record dir holds `rel`; else the run whose `agent_runs.json` binds `agent_id`; else, with several live runs, the run whose workflow dispatched the agent (`_workflow_run`); else the unique run with an un-returned manifest row naming `rel` (a stale run that printed `rel` earlier never outranks the run with a leg in flight); else the unique run whose own-edits or write
     prints already hold `rel` (a reviewer editing what the run's executor wrote); else the unique run whose
     manifest footprint holds `rel`; else the session's single live run; else, when several footprints hold
     `rel`, the one that `register_resumed` marked, else the one whose un-returned manifest row names `rel`.
-    A tie neither settles stays None (never a guess). The last five bind `agent_id` to the run found.
+    A tie neither settles stays None (never a guess). The last six bind `agent_id` to the run found.
     Zero spawn; never raises.
     """
     try:
@@ -366,6 +412,10 @@ def resolve_run(
             return bound[0]
         if bound:
             return None
+        launched = _workflow_run(Path(root), session_id, agent_id, runs) if len(runs) > 1 else None
+        if launched is not None:
+            _bind(Path(root), launched, agent_id)
+            return launched
         dispatched_now = [r for r in runs if _in_flight_row_holds(Path(root), r, _norm(rel))]
         if len(dispatched_now) > 1:
             from coordinator_core.ops.dispatch_emit.run_hunk_claims import own_lineage

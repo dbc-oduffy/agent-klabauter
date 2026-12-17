@@ -2769,6 +2769,16 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
     foreign_withheld: List[str] = []
     unfrozen: Dict[str, Tuple[str, List[str]]] = {}
     if run_id:
+        from coordinator_core.ops.dispatch_emit.measured_rev import _withheld_paths
+
+        own_withheld = _withheld_paths(repo_root, run_id)
+        if own_withheld:
+            before = len(paths)
+            paths = [p for p in paths if str(p).replace("\\", "/") not in own_withheld]
+            if before and not paths:
+                return _fail(f"run {run_id!r} has no reviewable paths (every path is withheld from the run)")
+            held_by_peer = {p: v for p, v in held_by_peer.items() if str(p).replace("\\", "/") not in own_withheld}
+            undeclared = [p for p in undeclared if str(p).replace("\\", "/") not in own_withheld]
         from coordinator_core.ops.dispatch_emit.clean_overlay_verify import _foreign_withheld_only as foreign_only
         from coordinator_core.ops.dispatch_emit.land_run import foreign_halted_withheld
 

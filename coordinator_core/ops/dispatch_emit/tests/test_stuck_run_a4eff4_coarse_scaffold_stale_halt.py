@@ -79,6 +79,26 @@ def test_a_peer_that_printed_the_same_bytes_ties_and_is_named_ambiguous(repo):
 
 
 @pytest.mark.spawns_process
+def test_the_ask_this_run_superseded_is_not_named_a_tie(repo):
+    root, git = repo
+    tree = _body("own")
+    run_dir = _stage(root, git, RUN, "S1")
+    parent_dir = _stage(root, git, PEER, "S1")
+    (run_dir / "run.json").write_text(json.dumps({"chain_parent": PEER}), encoding="utf-8")
+    (parent_dir / "halted.json").write_text(
+        json.dumps({
+            "status": "superseded", "superseded_by": RUN,
+            "superseded_evidence": {"kind": "superseded-by-successor", "successor": RUN},
+        }),
+        encoding="utf-8",
+    )
+    _record(root, git, RUN, tree)
+    _record(root, git, PEER, tree, kind="print")
+    res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
+    assert res["bytes"] == tree and "ambiguous" not in res
+
+
+@pytest.mark.spawns_process
 def test_a_peer_blob_that_differs_from_the_tree_is_never_landed_as_ours(repo):
     root, git = repo
     tree = _body("own")

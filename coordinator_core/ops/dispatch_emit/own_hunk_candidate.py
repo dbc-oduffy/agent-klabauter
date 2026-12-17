@@ -543,7 +543,7 @@ def _whole_file_own(
     (`refused: pre-stage-dirt`, with `unexplained`), and a peer of another owner session, live or not, whose
     recorded blob adds a line the tree also adds that nothing explains is named in `owner` with its count in
     `peers`. Lines of any length count; only HEAD's lines and blank ones do not. A peer whose blob is the tree
-    ties and is named `ambiguous`. An unreadable peer blob refuses. Trap: a same-session blob equal to the tree
+    ties and is named `ambiguous`, except the ask this run superseded (`parent_dir`): its bytes are this run's. An unreadable peer blob refuses. Trap: a same-session blob equal to the tree
     explains nothing, it would explain every line."""
     from coordinator_core.ops.dispatch_emit import run_write_prints
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -589,7 +589,7 @@ def _whole_file_own(
     tied: list = []
     for name, rdir in sorted(peer_dirs.items()):
         if name in same or (parent_dir is not None and name == parent_dir.name):
-            if name in same:
+            if parent_dir is None or name != parent_dir.name:
                 shas = _recorded(rdir, path)
                 if shas and all(_stripped(root, common, path, sha) == tree_lines for sha in shas):
                     tied.append(name)
