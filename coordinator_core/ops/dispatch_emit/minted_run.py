@@ -917,10 +917,25 @@ def _newest_json(paths: "list[Path]") -> Optional[dict]:
     return None
 
 
+def _chained_emit_params(run_dir: Path) -> Optional[dict]:
+    """The emit params of a run another run chained to (`ask_gate`'s chain emit), read off its ``run.json``; else None."""
+    from coordinator_core.ops.dispatch_emit.fan_launcher import LAUNCHER_CHILD_EMIT_PARAM
+
+    run = _newest_json([run_dir / "run.json"]) or {}
+    parent, sizing = run.get("chain_parent"), run.get("sizing_rel")
+    if not (isinstance(parent, str) and parent and isinstance(sizing, str) and sizing):
+        return None
+    if not safe_id(parent) or not (run_dir.parent / parent).is_dir():
+        return None
+    # trap: an emit naming `chain_parent` ignores `preminted_run_id` and mints a second run; `run.json` already holds the parent.
+    return {"ask": True, "sizing_path": sizing, "fresh": True, LAUNCHER_CHILD_EMIT_PARAM: True}
+
+
 def _recorded_emit_params(repo_root: Path, run_id: str) -> Optional[dict]:
     """The ``dispatch.emit`` params the run was emitted with, as far as the repo recorded them, else None.
     Sources: a deferred emit's ``defer-params-*.json`` naming the run as ``preminted_run_id``/``reserved_run_id``,
-    else the run's ``*.carry.json`` (its brief and launcher context) with the ask from ``relayed-ask.md``.
+    else the run's ``*.carry.json`` (its brief and launcher context) with the ask from ``relayed-ask.md``,
+    else the sizing and parent a chained run's ``run.json`` names.
     Trap: the carry holds no ask text; the run's ``relayed-ask.md`` is the ask the emit recorded."""
     warp = repo_root / "scratch" / "warp"
     try:
@@ -941,7 +956,7 @@ def _recorded_emit_params(repo_root: Path, run_id: str) -> Optional[dict]:
     run_dir = repo_root / RECORD_DIR_ROOT / run_id
     carry = _newest_json(list(run_dir.glob("*.carry.json"))) if run_dir.is_dir() else None
     if carry is None:
-        return None
+        return _chained_emit_params(run_dir)
     for name, source in (("relayed-ask.md", "relayed"), ("ask.md", "pm")):
         try:
             ask = (run_dir / name).read_text(encoding="utf-8").strip()
