@@ -90,8 +90,8 @@ def test_codex_write_stage_blanks_then_adds_the_private_url_before_stdin_dash(ri
     assert seen["env"]["PROJECT_RAG_HTTP_PORT"] == "9911"
     receipt = json.loads((rig["art"].resolve() / "mcp-isolation.json").read_text(encoding="utf-8"))
     timeout = "mcp_servers.project-rag.startup_timeout_sec=" + str(run_mcp_isolation.MCP_STARTUP_TIMEOUT_SEC)
-    assert argv[private + 1:private + 3] == ["-c", timeout]
-    assert receipt["applied"] == argv[blank - 1:private + 3]
+    assert argv[private + 1:private + 5] == ["-c", "mcp_servers.project-rag.required=true", "-c", timeout]
+    assert receipt["applied"] == argv[blank - 1:private + 5]
 
 
 def test_codex_without_the_option_has_no_private_url(rig):

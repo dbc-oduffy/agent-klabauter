@@ -2625,6 +2625,7 @@ def run_agent(
     (artifact_dir / "process.json").unlink(missing_ok=True)
     (artifact_dir / 'private-cli.json').unlink(missing_ok=True)
     (artifact_dir / 'attempts.json').unlink(missing_ok=True)
+    (artifact_dir / "mcp-readiness.txt").unlink(missing_ok=True)
     projection_ident: tuple[str, str] | None = None
     if backend == "codex":
         from coordinator_core.warm import sandboxed_spawn
@@ -2728,6 +2729,13 @@ def run_agent(
             planner_url = expected_url({**os.environ, **env})
             argv += run_mcp_isolation.server_argv(run_mcp_isolation.MCP_SERVER_NAME, planner_url)
             _await_codex_mcp(run_mcp_isolation, argv, planner_url)
+        elif not (_gate_reask or read_only or "COORDINATOR_CODEX_WORKER_POLICY_FILE" in os.environ):
+            from coordinator_core.ops.workflow_fire import run_mcp_isolation
+
+            ordinary_tail, ordinary_note = run_mcp_isolation.ordinary_argv(env)
+            argv += ordinary_tail
+            if ordinary_note is not None:
+                (artifact_dir / "mcp-readiness.txt").write_text(ordinary_note + "\n", encoding="utf-8")
         model = _codex_model(options)
         if model is not None:
             argv += ["--model", model]

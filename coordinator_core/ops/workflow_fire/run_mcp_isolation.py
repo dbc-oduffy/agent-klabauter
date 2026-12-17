@@ -26,6 +26,7 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 RECEIPT_NAME = "mcp-isolation.json"
 MCP_STARTUP_TIMEOUT_SEC = 120
 _POLL_INTERVAL_S = 1.0
+ORDINARY_PROBE_DEADLINE_S = 3.0
 _HOOK_SERVER = "mcp_servers.coordinator-hooks"
 _HOOK_BLOCK_BEGIN = f"# >>> coordinator-managed {_HOOK_SERVER} >>>"
 _HOOK_BLOCK_END = f"# <<< coordinator-managed {_HOOK_SERVER} <<<"
@@ -82,12 +83,56 @@ def claude_argv(spec: dict[str, str], agent_dir: Path) -> list[str]:
     return ["--strict-mcp-config", "--mcp-config", str(path)]
 
 
-def server_argv(name: str, url: str) -> list[str]:
-    """Codex ``-c`` pairs configuring one required MCP server: its url and the cold-start deadline."""
+def required_argv(name: str) -> list[str]:
+    """Codex ``-c`` pairs marking one declared server required, with the cold-start deadline.
+
+    trap: without ``required`` Codex 0.178 starts the first turn while the server is still handshaking and
+    omits it ("startup still pending"); ``startup_timeout_sec`` alone does not change that. With ``required``
+    the session waits for the handshake and exits when the server is down or past the deadline.
+    """
     return [
-        "-c", f"mcp_servers.{name}.url=" + json.dumps(url),
+        "-c", f"mcp_servers.{name}.required=true",
         "-c", f"mcp_servers.{name}.startup_timeout_sec={MCP_STARTUP_TIMEOUT_SEC}",
     ]
+
+
+def server_argv(name: str, url: str) -> list[str]:
+    """Codex ``-c`` pairs declaring one required MCP server at ``url``."""
+    return ["-c", f"mcp_servers.{name}.url=" + json.dumps(url), *required_argv(name)]
+
+
+def declared_url(env: Mapping[str, str]) -> str | None:
+    """The http url the worker's effective Codex config declares for project-rag, else ``None``.
+
+    Reads ``config.toml`` under the child's ``CODEX_HOME`` (default ``~/.codex``). ``None`` when the file is
+    unreadable, the server is absent, disabled, not url-transport, or its url is not http(s).
+    """
+    home = env.get("CODEX_HOME")
+    base = Path(home) if home else Path(env.get("HOME") or env.get("USERPROFILE") or Path.home()) / ".codex"
+    try:
+        entry = tomllib.loads((base / "config.toml").read_text(encoding="utf-8"))["mcp_servers"][MCP_SERVER_NAME]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    url = entry.get("url") if isinstance(entry, dict) else None
+    if not isinstance(url, str) or "command" in entry or entry.get("enabled") is False:
+        return None
+    return url if urlsplit(url).scheme in ("http", "https") else None
+
+
+def ordinary_argv(env: Mapping[str, str], *, probe_deadline_s: float = ORDINARY_PROBE_DEADLINE_S) -> tuple[list[str], str | None]:
+    """``(argv, note)`` for an ordinary worker: required-marking pairs once the declared server answers.
+
+    ``([], None)`` when the config declares no example-retrieval-repo url. ``([], note)`` when it is declared but does not
+    answer within ``probe_deadline_s``: the worker launches as before and ``note`` says why it runs without it.
+    """
+    url = declared_url(env)
+    if url is None:
+        return [], None
+    try:
+        wait_ready({MCP_SERVER_NAME: url}, deadline_s=probe_deadline_s)
+    except McpServerUnavailable as exc:
+        return [], f"{exc}; the worker launched without waiting for it and may run without example-retrieval-repo"
+    return required_argv(MCP_SERVER_NAME), None
 
 
 def _codex_hook_argv(config: Path) -> list[str]:

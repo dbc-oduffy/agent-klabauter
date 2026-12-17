@@ -96,6 +96,7 @@ def test_codex_argv_blanks_then_adds_the_private_url():
     assert iso.codex_argv(SPEC) == [
         "-c", "mcp_servers={}",
         "-c", 'mcp_servers.project-rag.url="http://127.0.0.1:9911/mcp"',
+        "-c", "mcp_servers.project-rag.required=true",
         "-c", "mcp_servers.project-rag.startup_timeout_sec=120",
     ]
 
@@ -121,7 +122,7 @@ def test_codex_restores_only_managed_hook_transport(tmp_path):
             "args": ["C:\\an agent’s install\\unimatrix-codex-hook-mcp.py"],
             "env_vars": ["CODEX_HOME", "COORDINATOR_SETTINGS_HOME"],
         },
-        "project-rag": {"url": PRIVATE, "startup_timeout_sec": 120},
+        "project-rag": {"url": PRIVATE, "required": True, "startup_timeout_sec": 120},
     }
     config.write_text('[mcp_servers.coordinator-hooks]\ncommand="foreign"\n', encoding="utf-8")
     assert iso.codex_argv(None, config=config) == ["-c", "mcp_servers={}"]

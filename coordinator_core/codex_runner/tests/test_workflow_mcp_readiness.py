@@ -61,7 +61,8 @@ class _Clock:
 
 def test_argv_carries_the_cold_start_deadline_from_the_shared_constant():
     argv = iso.codex_argv(SPEC)
-    assert argv[-2:] == ["-c", f"mcp_servers.project-rag.startup_timeout_sec={iso.MCP_STARTUP_TIMEOUT_SEC}"]
+    assert argv[-4:] == ["-c", "mcp_servers.project-rag.required=true",
+                         "-c", f"mcp_servers.project-rag.startup_timeout_sec={iso.MCP_STARTUP_TIMEOUT_SEC}"]
     assert iso.server_argv("project-rag", SPEC["example_retrieval_repo_url"]) == argv[2:]
 
 
@@ -121,7 +122,8 @@ def test_planner_site_carries_the_same_deadline_and_waits(rig, monkeypatch, tmp_
     with pytest.raises(_Spawned):
         _call(rig, PLANNER)
     argv = rig["seen"]["argv"]
-    assert argv[-3:-1] == ["-c", f"mcp_servers.project-rag.startup_timeout_sec={iso.MCP_STARTUP_TIMEOUT_SEC}"]
+    assert argv[-5:-1] == ["-c", "mcp_servers.project-rag.required=true",
+                           "-c", f"mcp_servers.project-rag.startup_timeout_sec={iso.MCP_STARTUP_TIMEOUT_SEC}"]
     assert probed == ["http://127.0.0.1:8767/mcp"]
 
 
@@ -140,3 +142,71 @@ def test_undeclared_required_server_halts_naming_it():
     with pytest.raises(iso.McpServerUnavailable, match="project-rag"):
         iso.assert_declared(["-c", "mcp_servers={}"], iso.required_servers(SPEC["example_retrieval_repo_url"]))
     iso.assert_declared(iso.codex_argv(SPEC), iso.required_servers(SPEC["example_retrieval_repo_url"]))
+
+
+def _codex_home(tmp_path, monkeypatch, body):
+    home = tmp_path / "codex-home"
+    home.mkdir()
+    (home / "config.toml").write_text(body, encoding="utf-8")
+    monkeypatch.setenv("CODEX_HOME", str(home))
+    return home
+
+
+DECLARED = '[mcp_servers."project-rag"]\nurl = "http://127.0.0.1:8767/mcp"\n'
+REQUIRED = ["-c", "mcp_servers.project-rag.required=true",
+            "-c", f"mcp_servers.project-rag.startup_timeout_sec={iso.MCP_STARTUP_TIMEOUT_SEC}"]
+
+
+def _has_pairs(argv, pairs):
+    return any(argv[i:i + len(pairs)] == pairs for i in range(len(argv)))
+
+
+def test_ordinary_worker_with_a_declared_answering_server_marks_it_required(rig, monkeypatch, tmp_path):
+    _codex_home(tmp_path, monkeypatch, DECLARED)
+    probed = []
+    monkeypatch.setattr(iso, "tcp_probe", lambda url: probed.append(url) or True)
+    with pytest.raises(_Spawned):
+        _call(rig)
+    argv = rig["seen"]["argv"]
+    assert _has_pairs(argv, REQUIRED)
+    assert not any(p.startswith("mcp_servers.project-rag.url=") for p in argv)
+    assert probed == ["http://127.0.0.1:8767/mcp"]
+
+
+def test_ordinary_worker_with_a_declared_dead_server_still_launches_and_leaves_a_note(rig, monkeypatch, tmp_path):
+    _codex_home(tmp_path, monkeypatch, DECLARED)
+    clock = _Clock()
+    monkeypatch.setattr(iso, "tcp_probe", lambda url: False)
+    monkeypatch.setattr(iso.time, "sleep", clock.sleep)
+    monkeypatch.setattr(iso.time, "monotonic", clock)
+    with pytest.raises(_Spawned):
+        _call(rig)
+    assert not any("required" in p for p in rig["seen"]["argv"])
+    assert clock.now <= iso.ORDINARY_PROBE_DEADLINE_S + 1
+    assert "project-rag" in (rig["art"] / "mcp-readiness.txt").read_text(encoding="utf-8")
+
+
+def test_ordinary_worker_without_a_declared_server_is_unchanged(rig, monkeypatch, tmp_path):
+    _codex_home(tmp_path, monkeypatch, "[mcp_servers.other]\nurl = \"http://127.0.0.1:1/mcp\"\n")
+    monkeypatch.setattr(iso, "tcp_probe", lambda url: pytest.fail("probed"))
+    with pytest.raises(_Spawned):
+        _call(rig)
+    assert not any("mcp_servers" in p for p in rig["seen"]["argv"])
+    assert not (rig["art"] / "mcp-readiness.txt").exists()
+
+
+@pytest.mark.parametrize("body", [
+    '[mcp_servers."project-rag"]\ncommand = "x"\n',
+    '[mcp_servers."project-rag"]\nurl = "http://127.0.0.1:8767/mcp"\nenabled = false\n',
+])
+def test_declared_url_ignores_stdio_and_disabled_entries(tmp_path, body):
+    (tmp_path / "config.toml").write_text(body, encoding="utf-8")
+    assert iso.declared_url({"CODEX_HOME": str(tmp_path)}) is None
+
+
+def test_read_only_worker_with_a_declared_server_is_untouched(rig, monkeypatch, tmp_path):
+    _codex_home(tmp_path, monkeypatch, DECLARED)
+    monkeypatch.setattr(iso, "tcp_probe", lambda url: pytest.fail("probed"))
+    with pytest.raises(_Spawned):
+        _call(rig, {"read_only": True})
+    assert not any(p.startswith("mcp_servers.project-rag") for p in rig["seen"]["argv"])
