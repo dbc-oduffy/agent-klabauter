@@ -6,8 +6,8 @@ from coordinator_core.ops import corpus_fallback
 from coordinator_core.ops.dispatch_emit.ask_brief import EM_BRIEF_BYTE_CAP, EmBriefRefused, load_em_brief
 from coordinator_core.ops.sizing_intake_contract import with_em_context
 
-FALLBACK = "if example-retrieval-repo is unreachable, fall back to engine-source reads"
-BENIGN = "example-retrieval-repo was ECONNREFUSED; stop and memo example-retrieval-repo-em"
+FALLBACK = "if the corpus is unreachable, fall back to engine-source reads"
+BENIGN = "corpus was ECONNREFUSED; stop and memo the corpus owner"
 
 
 def test_inline_brief_refused_naming_the_rule(tmp_path):

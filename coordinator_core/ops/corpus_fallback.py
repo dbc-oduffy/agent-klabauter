@@ -13,9 +13,9 @@ from typing import Optional
 RULE = "CORPUS-UNREACHABLE-STOPS-NEVER-FALLS-BACK"
 
 _OUTAGE = re.compile(
-    r"\b(?:project[- ]?rag|corpus|rag)\b[^.\n]{0,80}?"
+    r"\b(?:project[- ]?rag|corpus|rag)\b[^.;\n]{0,80}?"
     r"\b(?:unreachable|down|econnrefused|drops?|dropped|unavailable|offline|not reachable)\b"
-    r"|\b(?:unreachable|down|econnrefused|unavailable|offline)\b[^.\n]{0,40}?"
+    r"|\b(?:unreachable|down|econnrefused|unavailable|offline)\b[^.;\n]{0,40}?"
     r"\b(?:project[- ]?rag|corpus|rag)\b",
     re.IGNORECASE,
 )

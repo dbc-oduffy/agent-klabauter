@@ -8,8 +8,8 @@ from coordinator_core.ops.corpus_fallback import RULE, fallback_refusal
 @pytest.mark.parametrize(
     "text",
     [
-        "if example-retrieval-repo is unreachable, fall back to engine-source reads",
-        "example-retrieval-repo ECONNREFUSED -- go ahead and do an engine-source read for the refire",
+        "if the corpus is unreachable, fall back to engine-source reads",
+        "corpus ECONNREFUSED -- go ahead and do an engine-source read for the refire",
         "The corpus is down; read the engine source directly.",
         "rag drops again, so fall back to reading source",
         "example-retrieval-repo unavailable: grep the engine source instead.",
@@ -26,12 +26,18 @@ def test_refuses_fallback_instruction(text):
         None,
         "",
         "   ",
-        "example-retrieval-repo was ECONNREFUSED; stop and memo example-retrieval-repo-em",
+        "corpus was ECONNREFUSED; stop and memo the corpus owner",
         "corpus unreachable: return BLOCKED and report",
-        "If project-rag is down, do not fall back to engine source; stop.",
+        "If the corpus is down, do not fall back to engine source; stop.",
         "read the engine source for the UObject layout",
-        "example-retrieval-repo is healthy; proceed",
+        "corpus is healthy; proceed",
     ],
 )
 def test_accepts_non_fallback_text(text):
     assert fallback_refusal(text) is None
+
+
+def test_an_outage_word_in_the_next_clause_is_not_a_rag_outage():
+    text = "Evidence: corpus and pinned engine-source proof; Mac Claude quota unavailable"
+    assert fallback_refusal(text) is None
+    assert fallback_refusal("corpus unavailable; fall back to engine source") is not None

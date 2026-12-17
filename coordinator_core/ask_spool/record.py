@@ -591,19 +591,38 @@ def _run_cannot_fire(repo_root: str, run_id: object, caller_session: Optional[st
         return False
 
 
+def _unrecorded_recovery_run(repo_root: str, header: dict) -> bool:
+    """True when the entry's run is a recovery retry this entry minted that never started (no stage, no halt, no live
+    fire): only this entry can fire it. Never raises."""
+    run_id = header.get("run_id")
+    if not isinstance(run_id, str) or not run_id or header.get("recovery_minted_run") != run_id:
+        return False
+    try:
+        from pathlib import Path
+
+        from coordinator_core.ops.dispatch_emit import halted_run
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage, record_dir
+
+        root = Path(repo_root)
+        if read_run_stage(root, run_id) or halted_run.read_strict(record_dir(root, run_id)) is not None:
+            return False
+        return not halted_run.fire_live(root, run_id)
+    except Exception:  # noqa: BLE001 - unknown means the run may still fire: the entry stays
+        return False
+
+
 def _is_run_owner(repo_root: str, header: dict, caller_session: str) -> bool:
     """True when `caller_session` submitted the entry or owns its run's stage."""
     if caller_session == header.get("session_id"):
         return True
-    run_id = header.get("run_id")
-    if not isinstance(run_id, str) or not run_id:
-        return False
+    retried = ((header.get("recovery_event") or {}).get("clearing_witness") or {}).get("ref")
+    runs = [r for r in (header.get("run_id"), retried) if isinstance(r, str) and r]
     try:
         from pathlib import Path
 
         from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
 
-        return (read_run_stage(Path(repo_root), run_id) or {}).get("session_id") == caller_session
+        return any((read_run_stage(Path(repo_root), r) or {}).get("session_id") == caller_session for r in runs)
     except Exception:  # noqa: BLE001 - no readable owner: not the owner
         return False
 
@@ -621,7 +640,8 @@ def _retire_minted(repo_root: str, spool_id: str, reason: str, caller_session: O
         return False
     if header.get("fired") or not _is_run_owner(repo_root, header, caller_session):
         return False
-    if not _run_cannot_fire(repo_root, header.get("run_id"), caller_session):
+    if not (_run_cannot_fire(repo_root, header.get("run_id"), caller_session)
+            or _unrecorded_recovery_run(repo_root, header)):
         return False
     dst = entry_path(repo_root, spool_id, WITHDRAWN_SUFFIX)
     try:

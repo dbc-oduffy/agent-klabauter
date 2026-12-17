@@ -11,8 +11,8 @@ from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 
 REL = "state/sizings/2026-10-01-fallback.yaml"
 RUN = "ask-20261001T000000-cccccc"
-FALLBACK_NOTE = "if example-retrieval-repo is unreachable, fall back to engine-source reads"
-BENIGN_NOTE = "example-retrieval-repo was ECONNREFUSED; stop and memo example-retrieval-repo-em"
+FALLBACK_NOTE = "if the corpus is unreachable, fall back to engine-source reads"
+BENIGN_NOTE = "corpus was ECONNREFUSED; stop and memo the corpus owner"
 
 
 @pytest.fixture
