@@ -64,8 +64,6 @@ def test_headless_token_present_does_not_alias(monkeypatch, tmp_path):
 
 def test_unresolved_identity_fires_nothing_and_leaves_a_spool_record(monkeypatch, tmp_path):
     _setup(monkeypatch, env={"CODEX_THREAD_ID": SID, "COORDINATOR_SESSION_ID": "other"})
-    monkeypatch.setattr(op, "_mixed_markers_unresolved", lambda *a: None)
-    monkeypatch.setattr(op, "_em_family", lambda *a: None)
     fired: list = []
     monkeypatch.setattr("coordinator_core.hooks._engine_ask_gates.submit_ask", lambda **k: fired.append(k))
     reply = op._submit_reply({"ask": "build it", "ask_source": "pm"}, tmp_path)
@@ -81,8 +79,6 @@ def test_unresolved_identity_fires_nothing_and_leaves_a_spool_record(monkeypatch
 
 def test_unresolved_without_an_ask_is_refused_without_spool(monkeypatch, tmp_path):
     _setup(monkeypatch, env={})
-    monkeypatch.setattr(op, "_mixed_markers_unresolved", lambda *a: None)
-    monkeypatch.setattr(op, "_em_family", lambda *a: None)
     reply = op._submit_reply({"ask_source": "pm"}, tmp_path)
     assert reply["refused"] == "bad-request"
     assert "spool_id" not in reply

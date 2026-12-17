@@ -64,6 +64,41 @@ def test_wrapper_success_with_a_staged_run_is_not_landed(tmp_path) -> None:
     assert "'staged'" in refreshed["outcome_basis"]
 
 
+@pytest.mark.parametrize(("backend", "terminal"), [
+    ("claude", _envelope(is_error=True, result="You've hit your weekly limit")),
+    ("claude", _envelope(apiErrorStatus=429, result="Usage limit reached")),
+    ("codex", json.dumps({"type": "turn.failed", "error": {"code": "usage_limit_reached"}})),
+])
+def test_provider_usage_limit_overrides_success_subtype(tmp_path, backend, terminal):
+    record = {**_record(tmp_path, terminal), "backend": backend}
+    refreshed = fire._refresh_record_state(record)
+    assert refreshed["outcome"] == "failed"
+    assert refreshed["failure_subtype"] == "api_error"
+    assert refreshed["outcome_basis"] == "api_error usage_limit_reached"
+
+
+@pytest.mark.parametrize(("terminal", "subtype"), [
+    (_envelope(apiErrorStatus=429), "api_error"),
+    (_envelope(apiErrorStatus=429, result="Too many requests"), "api_error"),
+    (_envelope(apiErrorStatus=429, quotaLimits={"status": "rejected", "fireId": "different"}), "api_error"),
+    (_envelope(is_error=True, apiErrorStatus=503), "api_error"),
+    (_envelope("error_max_turns"), "error_max_turns"),
+    (_envelope(is_error=True, result="bad config"), "driver_error"),
+])
+def test_nonquota_driver_errors_keep_their_classification(tmp_path, terminal, subtype):
+    refreshed = fire._refresh_record_state(_record(tmp_path, terminal))
+    assert refreshed["outcome"] == "failed"
+    assert refreshed["failure_subtype"] == subtype
+    assert "usage_limit_reached" not in refreshed["outcome_basis"]
+
+
+def test_successful_workflow_text_is_not_quota_evidence(tmp_path):
+    _stage(tmp_path, "landed")
+    refreshed = fire._refresh_record_state(_record(tmp_path, _envelope(result="Usage limit reached")))
+    assert refreshed["outcome"] == "clean"
+    assert "failure_subtype" not in refreshed
+
+
 def test_a_terminal_halt_commit_is_not_landed_and_not_clean(tmp_path) -> None:
     run_dir = _stage(tmp_path, "halted")
     (run_dir / "halted.json").write_text(

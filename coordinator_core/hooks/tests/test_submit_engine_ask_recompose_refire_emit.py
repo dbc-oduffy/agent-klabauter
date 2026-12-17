@@ -52,7 +52,7 @@ def _halt_with_reader_script(repo: Path) -> None:
     assert halted_run.mark_revised(record_dir(repo, WARP), _REVISED_AT)
 
 
-def _refire_child(repo: Path, monkeypatch: pytest.MonkeyPatch):
+def _refire_child(repo: Path, monkeypatch: pytest.MonkeyPatch, route: dict | None = None):
     """The launcher child the recompose refire of REL hands the launcher, as `_refire_halted` builds it."""
     monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: True)
     launcher = repo / "launcher.js"
@@ -67,10 +67,23 @@ def _refire_child(repo: Path, monkeypatch: pytest.MonkeyPatch):
         "tool_name": "Workflow", "cwd": str(repo), "session_id": _REFIRER, "tool_use_id": "toolu_refire",
         "tool_input": {"name": "coordinator:engine-ask", "args": {"sizing": REL}},
     }
+    if route is not None:
+        payload["queue_fire"] = {"verified_em_route": route}
     env = hook.evaluate(payload, emit=lambda p, r: pytest.fail("plain emit"), launch=launch)
     assert env["hookSpecificOutput"]["permissionDecision"] == "allow", env
     (child,) = seen
     return child
+
+
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_recompose_refire_preserves_authenticated_route(repo, composed, monkeypatch, provider):
+    _halt_with_reader_script(repo)
+    route = {"version": 1, "session_id": _REFIRER, "provider": provider}
+    rl.bind_verified_route(repo, WARP, route)
+    child = _refire_child(repo, monkeypatch, route)
+    result = op._dispatch_emit({**child.emit_params, LAUNCHER_CHILD_EMIT_PARAM: True}, repo_root=repo)
+    assert result["run_id"] == WARP
+    assert rl.route_from_lineage(repo, WARP) == route
 
 
 def _note_lands_on_the_peer_halt(repo: Path) -> None:

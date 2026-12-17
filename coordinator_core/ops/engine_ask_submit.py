@@ -1,18 +1,14 @@
 """coordinator_core.ops.engine_ask_submit -- JSON-RPC "engine_ask.submit": the engine-ask door for a
 caller with no Workflow tool (Codex).
 
-Wire params: `ask` xor `sizing`; `ask_source` ("pm" | "relayed", required with `ask`); `session_id`,
-`caller` (identity string) must resolve before submission; absolute `cwd` defaults to the op's repo root when omitted. A
-launcher-spawned headless EM may also omit `session_id` and `caller`: with `session_id` absent
-(or when `caller` is omitted and a passed child `session_id` resolves no interactive/vendor EM),
-`COORDINATOR_SESSION_ID` from the caller env is taken only when the headless-EM grant binds it (`COORDINATOR_ALLOW_HEADLESS_EM_TOKEN`), `caller` defaults to `<family>-em`
-from that grant and `cwd` to the op's repo root; a native Codex thread may supply its own registered EM identity when the launcher id is absent, and a verified interactive Muse, Grok or Vibe EM may omit its session and caller. An authenticated EM session whose carried vendor names a backend family (`COORDINATOR_AGENT_VENDOR`, or the registry row's provider when it carries none) may likewise omit `caller`; the backend then follows the family. A registered interactive Claude EM (role `em`, `CLAUDECODE` set) is filled in with `claude-em`. Any other session passes `caller`. An identity left unresolved is refused once, naming every missing field. Optional
+Wire params: `ask` xor `sizing`; `ask_source` ("pm" | "relayed", defaults to "relayed" for asks).
+The authenticated EM session supplies the session and provider. An explicit `session_id` must
+match the authenticated session. `caller` defaults to `<family>-em`, and absolute `cwd` defaults
+to the op's repo root. Unresolved identity returns `bad-request` with `routing_status: routing-unresolved`. Optional
 `repo`, `agent_id`, `notify_to`, the hook's optional args (`em_context`, `context`, `brief`, `brief_file`, `route_preference`,
 `em_rationale`, `em_size`, `stop_after`, `chatty`, `cross_repo_approved`, `supersedes`, `writes`), and
 `fire` (bool, default true: hand the run to `workflow.fire` with `expected=<sha256>`; false mints without starting),
-`executor` (omitted: a Claude Code EM is handed the native `Workflow(...)` call in the reply (`native: true`, `native_call`) and nothing fires; any other host fires headless and the reply names `no_native_path: <host>`; an explicit `headless` from a Claude EM still fires and the reply carries `headless_by_choice`; `claude` fires the claude executor), and `backend` (codex, claude, grok, agy, mistral or muse; omitted means the invoking EM session's family, else the family `caller` names (`grok` or `grok-em` runs
-grok); a caller naming no family with no backend is refused as `bad-request`, as is an unregistered caller whose env carries both Claude and Codex host markers with no `caller` or `backend` (reason opens `mixed-host-markers`), and a backend or the claude executor
-off that family is refused as `bad-request`: the engine sets the family, never the caller).
+`executor` (omitted: a Claude Code EM is handed the native `Workflow(...)` call in the reply (`native: true`, `native_call`) and nothing fires; any other host fires headless and the reply names `no_native_path: <host>`; an explicit `headless` from a Claude EM still fires and the reply carries `headless_by_choice`; `claude` fires the claude executor), and `backend` (omitted: use the authenticated EM's provider; an explicit backend must match it).
 Completion defaults to the submitting session UUID; notify_to explicitly overrides it.
 A PM verbatim that refers to earlier turns is submitted unchanged in `ask`, with `em_context` naming the referent.
 An empty params object reads the object in `.coordinator-local/em-submit.json` under the repo; a missing file
@@ -28,7 +24,7 @@ The Workflow runner's script byte cap applies only to a script the Workflow tool
 (`fire` true, `executor` headless, no native route taken) emits without it; a native, claude-executor, `fire: false` or held submission keeps it.
 
 Reply, never empty: `{queued: true, spool_id, blockers}` for a held submission, `{run_id, script_path, sha256}` (plus `fire_args`, `detached_steps`, and `fire` when
-`fire` is not false) or `{refused, reason}` with `refused` in `_engine_ask_gates.REFUSAL_CODES`. A fire that
+`fire` is not false) or `{refused, reason}`. A fire that
 is refused or raises after a successful submit keeps the run handle and adds `fire_error` naming the cause.
 Receipts also expose `fire_id` (null if absent), `fire_state`, `next_action`, and `advice`.
 
@@ -43,8 +39,6 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core.ipc import register_op
-from coordinator_core.ops.dispatch_emit.em_family import em_family as _em_family
-from coordinator_core.ops.dispatch_emit.em_family import mixed_markers_unresolved as _mixed_markers_unresolved
 from coordinator_core.ops.workflow_fire.backends import BACKENDS
 from coordinator_core.ops.workflow_fire.native_route import NativeRoute
 from coordinator_core.session import record_homes
@@ -769,6 +763,8 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     if not isinstance(params, dict):
         return {"refused": "bad-request", "reason": "engine_ask.submit takes an object of params."}
+    if repo_root is not None and repo_root.name == ".git":
+        repo_root = repo_root.parent
     vibe_sid = None
     evaluate = None
     if not params:
@@ -802,60 +798,66 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
             "refused": "bad-request",
             "reason": f"Unknown param(s): {', '.join(unknown)}. Accepted: {', '.join(sorted(_KNOWN_KEYS))}.",
         }
+    for selector in ("session_id", "caller"):
+        if selector in params and not _present(params[selector]):
+            return {"refused": "bad-request", "reason": f"{selector} must be a non-empty string when supplied."}
     if vibe_sid is not None:
         if _present(params.get("session_id")) and params["session_id"].strip() != vibe_sid:
             return {"refused": "gate-refused", "reason": "The staged session must match the interactive Vibe EM."}
         params = dict(params, session_id=vibe_sid, cwd=str(repo_root), repo=str(repo_root))
         if not _present(params.get("caller")):
             params["caller"] = "mistral-em"
-    if not _present(params.get("caller")) and "backend" not in params:
-        mixed = _mixed_markers_unresolved(repo_root)
-        if mixed:
-            return {"refused": "bad-request", "reason": mixed}
-    params = _with_bound_identity(params, repo_root)
+    identity = _with_bound_identity({}, repo_root) if vibe_sid is None else {
+        "session_id": vibe_sid, "caller": "mistral-em", "cwd": str(repo_root),
+    }
+    session_id = identity.get("session_id")
+    family = _caller_family(identity.get("caller"))
+    claimed = params.get("session_id")
+    mismatched = _present(claimed) and claimed.strip() != session_id
+    if mismatched and not _present(params.get("caller")):
+        # A verified launcher grant can replace a carried child conversation ID.
+        rebound = _with_bound_identity({"session_id": claimed}, repo_root)
+        mismatched = rebound.get("session_id") != session_id
+    if not session_id or family is None or mismatched:
+        refusal = {
+            "refused": "bad-request", "routing_status": "routing-unresolved",
+            "reason": "Identity unresolved: submit from an authenticated EM session with a verified session and provider.",
+        }
+        missing = [key for key, absent in (
+            ("session_id", not session_id or mismatched), ("caller", family is None), ("backend", family is None),
+        ) if absent]
+        if spool_id := _spool_unresolved(params, repo_root, missing):
+            refusal.update(spool_id=spool_id, missing=missing)
+        return refusal
+    params = {**identity, **params, "session_id": session_id}
+    if not _present(params.get("caller")):
+        params["caller"] = identity["caller"]
+    if not _present(params.get("cwd")) and identity.get("cwd"):
+        params["cwd"] = identity["cwd"]
     # Session UUIDs resolve through the owned external-host binding. Display
     # aliases may not yet be exported by the installed transport on this box.
     target = params.get("notify_to", params.get("session_id"))
     executor = params.get("executor", "headless")
-    family = _em_family(repo_root) or _caller_family(params.get("caller"))
-    backend = params["backend"] if "backend" in params else family
+    backend = params.get("backend", family)
     from coordinator_core.ops.dispatch_emit.worker_family_constraint import allowed, ask_forbidden, constrain
 
-    rerouted = None
-    true_family = family
-    if "backend" in params and backend in BACKENDS and not allowed(backend, repo_root):
-        return {"refused": "worker-family-forbidden",
-                "reason": f"worker-family-forbidden: backend {backend!r} is forbidden by the worker-family constraint."}
-    if family is not None and family in BACKENDS:
-        family, why = constrain(family, repo_root)
-        if why is not None:
-            rerouted = {"from": true_family, "to": family, "reason": why}
-        if "backend" not in params:
-            backend = family
-    missing = [name for name in ("session_id", "caller") if not _present(params.get(name))]
-    if backend is None and "backend" not in params:
-        missing.append("backend")
-    if missing:
-        hint = f"backend omitted and caller {params.get('caller')!r} names no family; pass backend ({'|'.join(BACKENDS)})."
-        if missing == ["backend"]:
-            return {"refused": "bad-request", "reason": hint}
-        refusal = {"refused": "bad-request",
-                   "reason": f"Identity unresolved: missing {', '.join(missing)}. Pass each, or run from an EM session the engine can authenticate. "
-                             f"caller is `<family>-em` ({', '.join(f + '-em' for f in BACKENDS)}), e.g. `grok-em` from a Grok EM; "
-                             f"backend is one of {'|'.join(BACKENDS)} and is omitted only when caller names a family."}
-        spooled = _spool_unresolved(params, repo_root, missing)
-        if spooled is not None:
-            refusal.update(spool_id=spooled, missing=missing)
-            refusal["reason"] += f" The submit is recorded as spool entry {spooled} and fires nothing."
-        return refusal
     if executor not in ("headless", "claude") or backend not in BACKENDS:
         return {"refused": "bad-request", "reason": f"executor must be headless or claude; backend must be {'|'.join(BACKENDS)}."}
     if "backend" in params and family is not None and backend != family:
         return {"refused": "bad-request",
                 "reason": f"backend {backend!r} is not this EM's family ({family}); drop backend, the engine sets it."}
-    if executor == "claude" and true_family is not None and true_family != "claude":
+    if executor == "claude" and family != "claude":
         return {"refused": "bad-request",
-                "reason": f"executor 'claude' is not this EM's family ({true_family}); drop executor, the engine sets it."}
+                "reason": f"executor 'claude' is not this EM's family ({family}); drop executor, the engine sets it."}
+    rerouted = None
+    if "backend" in params or "executor" in params and executor == "claude":
+        if not allowed(backend, repo_root):
+            return {"refused": "worker-family-forbidden",
+                    "reason": f"worker-family-forbidden: explicitly selected backend {backend!r} is forbidden."}
+    else:
+        backend, reason = constrain(family, repo_root, preference=("claude", "codex"))
+        if reason is not None:
+            rerouted = {"from": family, "to": backend, "reason": reason}
     if target is not None and (not isinstance(target, str) or not target.strip()):
         return {"refused": "bad-request", "reason": "notify_to must be a non-empty peer name."}
     if not isinstance(params.get("fire", True), bool):
@@ -880,8 +882,9 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
             private_spec = validate_private_engine_config(params["private_engine"], backend=backend)
         except ValueError as exc:
             return {"refused": "bad-request", "reason": str(exc)}
-    route = _start_route(true_family if rerouted is not None else backend)
-    native_taken = params.get("fire", True) and "executor" not in params and route is not None and route.kind == "native"
+    route = _start_route(family)
+    native_taken = (rerouted is None and params.get("fire", True) and "executor" not in params
+                    and route is not None and route.kind == "native")
     headless_runner = bool(params.get("fire", True) and executor == "headless" and not native_taken)
     from dataclasses import asdict
     from coordinator_core.ops.workflow_fire.issued_deadline import (
@@ -896,7 +899,11 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
             return {"refused": exc.code, "reason": f"Issued submit deadline refused ({exc.code})."}
     queue_fire = {
         "backend": backend, "executor": executor, "notify_to": target,
-        "em_family": true_family or backend,
+        "em_family": family,
+        "verified_em_route": {
+            "version": 1, "session_id": session_id, "provider": family,
+            **({"worker_provider": backend} if rerouted else {}),
+        },
         "caller_session_id": params.get("session_id"), "private_engine": private_spec,
         "start": params.get("fire", True),
         "headless_runner": headless_runner,
@@ -908,7 +915,7 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
     reply = submit_ask(
         ask=params.get("ask"),
         sizing=params.get("sizing"),
-        ask_source=params.get("ask_source"),
+        ask_source=params.get("ask_source", "relayed" if params.get("ask") else None),
         session_id=params.get("session_id"),
         caller=params.get("caller"),
         cwd=params.get("cwd"),
@@ -919,7 +926,7 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         extras={k: params.get(k) for k in _EXTRA_KEYS},
         queue_fire=queue_fire,
     )
-    if rerouted is not None and isinstance(reply, dict) and "refused" not in reply:
+    if rerouted and isinstance(reply, dict) and "refused" not in reply:
         reply["worker_family_rerouted"] = rerouted
     if isinstance(reply, dict) and reply.get("queued"):
         return reply

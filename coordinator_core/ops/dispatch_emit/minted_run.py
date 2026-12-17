@@ -831,12 +831,12 @@ def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool
     if reader is not None:
         out = reply(run_id, ACTION_START, fire_args=args["fire_args"], script_path=str(Path(repo_root).resolve() / reader))
         out["run_script"] = args["script_path"]
-        _attach_fire_params(out, repo_root, run_id, args["fire_args"])
+        attach_fire_params(out, repo_root, run_id, args["fire_args"])
         return out
     script = write_direct_start_script(repo_root, run_id, args["script_path"], args["fire_args"])
     out = reply(run_id, ACTION_START, script_path=str(Path(script).resolve()))
     out["run_script"] = args["script_path"]
-    _attach_fire_params(out, repo_root, run_id, args["fire_args"])
+    attach_fire_params(out, repo_root, run_id, args["fire_args"])
     return out
 
 
@@ -853,12 +853,22 @@ def _start_dry_run(repo_root: Path, run_id: str) -> dict:
                  note="dry_run: nothing written; a real start writes the start script and may mint the run token")
 
 
-def _attach_fire_params(out: dict, repo_root: Path, run_id: str, fire_args: dict) -> None:
-    """Set ``out["fire_params"]`` for ``out["script_path"]``; an unreadable script leaves the reply without it."""
+def attach_fire_params(out: dict, repo_root: Path, run_id: str, fire_args: dict,
+                       *, takeover: Optional[bool] = None) -> None:
+    """Attach the bound launcher and a takeover hint, without changing ownership."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
     try:
-        out["fire_params"] = fire_route(repo_root, run_id, out["script_path"], fire_args,
-                                        backend=_run_backend(repo_root, run_id))
-    except OSError:
+        if takeover is None:
+            takeover = ledger.route_takeover_available(repo_root, run_id)
+        route = ledger.route_from_lineage(repo_root, run_id)
+        backend = ledger.route_backend(route) if route else _run_backend(repo_root, run_id)
+        params = fire_route(repo_root, run_id, out["script_path"], fire_args, backend=backend)
+        if takeover:
+            params.pop("backend")
+            params["takeover"] = True
+        out["fire_params"] = params
+    except (OSError, ledger.RoutingUnresolved):
         return
 
 

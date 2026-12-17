@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.hooks import submit_engine_ask as hook
-from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import HALTED_ID, SIZING_REL, _repo
+from coordinator_core.hooks.tests.test_submit_engine_ask_resume_record import HALTED_ID, PLAN_REL, SIZING_REL, _repo as _halted_repo
 from coordinator_core.ops import engine_ask_submit as op
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, write_stop_after_marker
 from coordinator_core.ops.workflow_fire import authority
@@ -24,6 +24,12 @@ NON_RUN_ID = "pipeline-research-resume-fixture-20261029T030303-fed654"
 MINTED_ID = "ask-20261129T043057-888e1b"
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The launching session's own id never stands in as the resuming EM."""
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+
+
 @pytest.fixture
 def stubs(monkeypatch: pytest.MonkeyPatch):
     """Gates as an EM caller sees them; a minting emit and the fire call are recorded, never run."""
@@ -35,8 +41,10 @@ def stubs(monkeypatch: pytest.MonkeyPatch):
         (Path(root) / RECORD_DIR_ROOT / MINTED_ID).mkdir(parents=True, exist_ok=True)
         return {"path": str(Path(root) / "emitted.js"), "run_id": MINTED_ID, "fire_args": {}}
 
-    monkeypatch.setenv("COORDINATOR_SESSION_ID", SESSION)
-    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(SESSION, "em", {}))
+    monkeypatch.delenv("COORDINATOR_SESSION_ID", raising=False)
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(
+        SESSION, "em", {"COORDINATOR_AGENT_VENDOR": "claude"},
+    ))
     monkeypatch.setattr(authority, "require_submission_em", lambda *a, **k: None)
     monkeypatch.setattr(hook, "_spawn_recompose", lambda root, run_id: True)
     monkeypatch.setattr(hook, "_default_emit", mint)
@@ -50,6 +58,22 @@ def _submit(root: Path, resume_run_id: str, **extra) -> dict:
         "resume_run_id": resume_run_id, "executor": "headless", **extra,
     }
     return op._engine_ask_submit(params, root)
+
+
+def _repo(tmp_path: Path, **kwargs) -> Path:
+    root = _halted_repo(tmp_path, **kwargs)
+    directory = root / RECORD_DIR_ROOT / kwargs.get("halted_id", HALTED_ID)
+    if directory.is_dir():
+        stage = directory / "run-stage.json"
+        prior = json.loads(stage.read_text(encoding="utf-8")) if stage.exists() else {}
+        stage.write_text(json.dumps({**prior, "stage": "halted", "session_id": SESSION}), encoding="utf-8")
+        from coordinator_core.ops.dispatch_emit import halt_resume_record as resume
+
+        saved = resume.read(directory, 1000)
+        if isinstance(saved, dict):
+            fingerprint = resume.fingerprint_for_run(root, directory, SIZING_REL, PLAN_REL)
+            resume.write(directory, {**saved, "fingerprint": fingerprint})
+    return root
 
 
 def _record_dirs(root: Path) -> set[str]:

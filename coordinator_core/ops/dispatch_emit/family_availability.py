@@ -68,3 +68,49 @@ def is_unavailable(family: str, now: Optional[float] = None) -> bool:
         return 0 <= current - at < TTL_SECONDS
     except Exception:
         return False
+
+
+def _recovery_quota_path(family: str) -> Path:
+    if family not in ("claude", "codex"):
+        raise ValueError("unsupported native quota provider")
+    return settings_home() / f"recovery-quota-{family}.json"
+
+
+def recovery_quota_until(family: str, now: float) -> Optional[float]:
+    if family not in ("claude", "codex"):
+        return None
+    try:
+        marker = json.loads(_recovery_quota_path(family).read_bytes())
+        until = marker.get("until") if isinstance(marker, dict) else None
+        return until if type(until) in (float, int) and until > now else None
+    except (OSError, ValueError):
+        return None
+
+
+def observe_recovery_quota(family: str, refusal: dict, clear: Optional[dict], now: float) -> None:
+    from coordinator_core.locked_write import LockTimeout, held_lock
+
+    path = _recovery_quota_path(family)
+    identity = {key: refusal[key] for key in ("id", "fire_id", "repo_root")}
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with held_lock(path, timeout=0):
+            try:
+                current = json.loads(path.read_bytes())
+            except (OSError, ValueError):
+                current = {}
+            if not isinstance(current, dict):
+                current = {}
+            if clear:
+                if all(current.get(key) == value for key, value in identity.items()):
+                    path.unlink(missing_ok=True)
+                return
+            reset = refusal.get("reset_at")
+            until = reset if type(reset) in (float, int) else now + TTL_SECONDS
+            if until <= now or (type(current.get("until")) in (int, float) and current["until"] >= until):
+                return
+            tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+            tmp.write_text(json.dumps({**identity, "until": until}), encoding="utf-8")
+            os.replace(tmp, path)
+    except (OSError, LockTimeout):
+        return

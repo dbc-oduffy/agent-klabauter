@@ -8,6 +8,8 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit import em_context_record as rec
 from coordinator_core.ops.dispatch_emit import minted_run, run_token
+from coordinator_core.ops.dispatch_emit import halt_refire, requirements_ledger as ledger
+from coordinator_core.ops.dispatch_emit.op import SUBMITTED_EM_ROUTE, _dispatch_emit
 from coordinator_core.ops import sizing_intake_contract as contract
 from coordinator_core.hooks.submit_engine_ask import _default_emit
 from coordinator_core.ops.dispatch_emit.tests.test_deferred_em_context_arrival import (  # noqa: F401 -- fixtures
@@ -22,6 +24,79 @@ pytestmark = pytest.mark.complete
 
 ARGS = {"ask": "build it", "source": "relayed", "em_context": SENTINEL}
 DIGEST = contract.em_context_digest(SENTINEL)
+
+
+def test_successor_keeps_verified_route_and_refuses_a_conflicting_predecessor(repo):
+    original, child, foreign = ("ask-20261217T181536-f7b44c", "ask-20261217T181537-f7b44c",
+                                "ask-20261217T181538-f7b44c")
+    route = {"version": 1, "session_id": SID, "provider": "codex"}
+    ledger.start(repo, original, verified_em_route=route)
+    ledger.start(repo, foreign, verified_em_route={**route, "session_id": "foreign"})
+    ledger.start(repo, child)
+    assert halt_refire.inherit_predecessor_state(repo, child, original)["ok"]
+    path = ledger.run_dir(repo, child) / ledger.RUN_FILE
+    before = path.read_bytes()
+    assert ledger.verified_route(ledger.read_run(path.parent)) == route
+    assert halt_refire.inherit_predecessor_state(repo, child, foreign)["refused"] == "routing-unresolved"
+    assert path.read_bytes() == before
+
+
+def test_concurrent_route_binding_has_one_winner(repo):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    run_id = "ask-20261217T181536-f7b44c"
+    ledger.start(repo, run_id)
+    ready = Barrier(2)
+
+    def bind(provider):
+        ready.wait(timeout=2)
+        try:
+            ledger.bind_verified_route(repo, run_id, {"version": 1, "session_id": SID, "provider": provider})
+        except ledger.RoutingUnresolved:
+            return None
+        return provider
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(bind, ("claude", "codex")))
+    recorded = ledger.verified_route(ledger.read_run(ledger.run_dir(repo, run_id)))
+    assert results.count(None) == 1 and recorded["provider"] in results
+
+
+def test_sessionless_fire_refuses_until_the_route_is_published(repo, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from coordinator_core.ops.workflow_fire import authority, headless, op
+
+    run_id = "ask-20261217T181536-f7b44c"
+    ledger.start(repo, run_id)
+    entered, release = Event(), Event()
+    replace = ledger._replace_run
+
+    def pause(*args, **kwargs):
+        entered.set()
+        assert release.wait(2)
+        replace(*args, **kwargs)
+
+    monkeypatch.setattr(ledger, "_replace_run", pause)
+    started = []
+    monkeypatch.setattr(headless, "start", lambda script, **kw: started.append(kw["backend"]) or {})
+    params = {"script_path": str(repo / "scratch" / "warp" / f"{run_id}.workflow.mjs")}
+    principal = authority.Principal(SID, "em", {})
+    route = {"version": 1, "session_id": SID, "provider": "codex"}
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        publication = pool.submit(ledger.bind_verified_route, repo, run_id, route)
+        try:
+            assert entered.wait(2)
+            response = op._fire_authorized(params, repo, principal)
+            assert response["refused"] == "routing-unresolved"
+            assert started == []
+        finally:
+            release.set()
+        publication.result(timeout=2)
+    assert op._fire_authorized(params, repo, principal) == {}
+    assert started == ["codex"]
 
 
 def _inline_params(root, args, monkeypatch) -> dict:
@@ -57,9 +132,44 @@ def _call(repo, run_id: str, **extra):
     return minted_run._handler({"run_id": run_id, "action": rec.RECOMPOSE_ACTION, **extra}, repo)
 
 
+@pytest.mark.parametrize("provider", ["claude", "codex"])
+def test_initial_mint_and_sessionless_recompose_keep_the_same_route(repo, monkeypatch, provider):
+    params = _inline_params(repo, ARGS, monkeypatch)
+    route = {"version": 1, "session_id": SID, "provider": provider}
+    submitted = SUBMITTED_EM_ROUTE.set(route)
+    try:
+        run_id = _mint(repo, params)
+    finally:
+        SUBMITTED_EM_ROUTE.reset(submitted)
+    assert ledger.route_from_lineage(repo, run_id) == route
+
+    rec.record(repo, SENTINEL)
+    _lost(repo, run_id)
+    out = _call(repo, run_id)
+    assert out["ok"] and out["run_id"] == run_id, out
+    assert ledger.route_from_lineage(repo, run_id) == route
+
+
 def test_recompose_is_a_listed_action_named_by_the_record_module():
     assert minted_run.ACTION_RECOMPOSE == rec.RECOMPOSE_ACTION == "recompose"
     assert rec.RECOMPOSE_ACTION in minted_run.ACTIONS
+
+
+def test_emit_refuses_conflicting_authority_before_replacing_a_bound_script(repo, monkeypatch):
+    params = _inline_params(repo, ARGS, monkeypatch)
+    run_id = _mint(repo, params)
+    route = {"version": 1, "session_id": SID, "provider": "codex"}
+    ledger.bind_verified_route(repo, run_id, route)
+    script = repo / "scratch" / "warp" / f"{run_id}.workflow.mjs"
+    before = script.read_bytes()
+    submitted = SUBMITTED_EM_ROUTE.set({**route, "provider": "claude"})
+    try:
+        response = _dispatch_emit({**params, "preminted_run_id": run_id, "target_root": str(repo)}, repo)
+    finally:
+        SUBMITTED_EM_ROUTE.reset(submitted)
+    assert response.get("refused") == "routing-unresolved", response
+    assert script.read_bytes() == before
+    assert ledger.route_from_lineage(repo, run_id) == route
 
 
 def test_recompose_carries_the_recorded_block_keeps_the_run_id_and_rebinds_the_token(repo, monkeypatch):

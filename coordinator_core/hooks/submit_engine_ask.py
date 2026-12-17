@@ -2227,6 +2227,7 @@ def _write_receipted_script(script: Path, body: str) -> Path:
 def write_direct_start_script(root: Path, run_id: str, script_path: str, fire_args: Optional[dict]) -> Path:
     """A script under `scratch/warp/` that starts one minted run's script with `fire_args` through the stage loop."""
     import json
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
 
     values = {
         "__REPO_ROOT__": json.dumps(Path(root).as_posix()),
@@ -2235,7 +2236,9 @@ def write_direct_start_script(root: Path, run_id: str, script_path: str, fire_ar
         **_stage_loop_values(fire_args),
         **_chain_follow_values(),
     }
-    script = root / "scratch" / "warp" / f"defer-{uuid.uuid4().hex[:12]}.workflow.mjs"
+    run = ledger.read_run(ledger.run_dir(root, run_id)) or {}
+    prefix = f"{run_id}.start" if ledger.verified_route(run) is not None else "defer"
+    script = root / "scratch" / "warp" / f"{prefix}-{uuid.uuid4().hex[:12]}.workflow.mjs"
     return _write_receipted_script(script, re.sub("|".join(values), lambda m: values[m.group(0)], _DIRECT_START_JS))
 
 
@@ -4742,6 +4745,14 @@ def _resume_route(
             params["fresh"] = True
             return None, None
         cancelled_fresh = exc.reason == resume_gate.REFUSE_CANCELLED
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as route_ledger
+    from coordinator_core.ops.dispatch_emit.op import SUBMITTED_EM_ROUTE
+
+    if (submitted_route := SUBMITTED_EM_ROUTE.get()) is not None:
+        try:
+            route_ledger.recover_verified_route(root, halted_id, submitted_route)
+        except route_ledger.RoutingUnresolved as exc:
+            return _refuse(f"{exc.code}: {exc}"), None
     prior_engine = ran_under_engine(rd)
     current_engine = hrr.engine_sha()
     tool_input = payload.get("tool_input") or {}
@@ -5014,6 +5025,11 @@ def evaluate(
 
             def body() -> None:
                 _CALL.set(call)
+                from coordinator_core.ops.dispatch_emit.op import SUBMITTED_EM_ROUTE
+
+                fire_spec = payload.get("queue_fire")
+                route = fire_spec.get("verified_em_route") if isinstance(fire_spec, Mapping) else None
+                route_token = SUBMITTED_EM_ROUTE.set(route)
                 try:
                     with sizing_memo():  # the hook's and every child emit's reads of one slice sizing parse it once
                         box["envelope"] = _roll_back_denied_flips(
@@ -5021,6 +5037,8 @@ def evaluate(
                         )
                 except BaseException as exc:  # re-raised on the caller's thread
                     box["error"] = exc
+                finally:
+                    SUBMITTED_EM_ROUTE.reset(route_token)
 
             worker = threading.Thread(target=_in_scope(body), daemon=True)
             worker.start()
@@ -5661,14 +5679,6 @@ def _evaluate(
 
     run_id = result.get("run_id") or Path(script).name
     call_id = payload.get("tool_use_id")
-    submitted = payload.get("queue_fire")
-    if isinstance(submitted, Mapping) and submitted.get("em_family"):
-        from coordinator_core.ops.dispatch_emit import requirements_ledger as _ledger
-
-        try:
-            _ledger.record_em_family(root, str(run_id), submitted["em_family"])
-        except (OSError, ValueError):
-            pass  # the chained emit then reads no record and resolves as before
     try:
         _write_or_detach(
             "warp_live.record_submission",
@@ -5965,7 +5975,22 @@ def _handler(params: dict, repo_root=None) -> dict:
     from coordinator_core.machine_profile import apply_guard_level
 
     try:
-        envelope = _through_shared_gates(payload) if is_submission(payload) else evaluate(payload)
+        if is_submission(payload):
+            from coordinator_core.ops.engine_ask_submit import _caller_family, _with_bound_identity
+
+            payload = {key: value for key, value in payload.items() if key != "queue_fire"}
+            identity = _with_bound_identity({}, repo_root)
+            family = _caller_family(identity.get("caller"))
+            session_id = identity.get("session_id")
+            if family and session_id and session_id == payload.get("session_id"):
+                payload["queue_fire"] = {
+                    "backend": family,
+                    "executor": "claude" if family == "claude" else "headless",
+                    "verified_em_route": {"version": 1, "session_id": session_id, "provider": family},
+                }
+            envelope = _through_shared_gates(payload)
+        else:
+            envelope = evaluate(payload)
     except Exception as exc:
         envelope = deny("PreToolUse", f"The submit hook failed: {type(exc).__name__}: {exc}. Check for an existing run record before re-submitting.")
     submission = is_submission(payload)

@@ -12,7 +12,7 @@ import pytest
 
 from coordinator_core.ask_spool import drain, held, record
 from coordinator_core.hooks.postuse_advisory_dispatch import _ask_spool_notice_sync
-from coordinator_core.ops.dispatch_emit import blocker_check
+from coordinator_core.ops.dispatch_emit import blocker_check, requirements_ledger
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT, write_run_stage_at
 from coordinator_core.ops.dispatch_emit.tests._git_fixture import write_checkout_head
 from coordinator_core.ops.workflow_fire import authority, headless_em_grant, queue_grant
@@ -62,6 +62,10 @@ class Engine:
             json.dumps({"run_id": run_id, "session_id": payload["session_id"], "tool_use_id": payload.get("tool_use_id")}),
             encoding="utf-8",
         )
+        queued = payload.get("queue_fire") or {}
+        route = queued.get("verified_em_route")
+        if route:
+            requirements_ledger.start(self.root, run_id, session_id=payload["session_id"], verified_em_route=route)
         script = self.root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
         script.write_text("// script " + run_id, encoding="utf-8")
         return {
@@ -91,7 +95,9 @@ def _hold(root, fire=None, tuid="tu1", grant=True):
 
 
 def _spec(backend="codex", **extra):
+    route = {"version": 1, "provider": backend, "session_id": PRINCIPAL["session_id"]}
     return {"backend": backend, "executor": "headless", "notify_to": "peer", "caller_session_id": "sess1",
+            "verified_em_route": route,
             "private_engine": None, "start": True, "principal": dict(PRINCIPAL), **extra}
 
 
@@ -227,6 +233,7 @@ def test_engine_ask_submit_promotes_through_warm_drain_and_runs_the_follow_comma
     run_token.mint(root, blocker, str(script), session_id="other")
     monkeypatch.setattr(blocker_check, "evaluate", _evaluate_blocker)
     monkeypatch.setattr(authority, "caller_principal", lambda *args: authority.Principal("sess1", "em", {}))
+    monkeypatch.setenv("CODEX_THREAD_ID", "sess1")
     monkeypatch.setenv("COORDINATOR_AGENT_TYPE_HOST", "coordinator")
 
     def invoke(method, params):
@@ -922,8 +929,8 @@ def test_an_entry_whose_principal_or_spec_was_edited_in_the_spool_launches_nothi
     sid = _hold(tmp_path, fire=_spec())
     _edit(tmp_path, sid, record.PENDING_SUFFIX, tamper)
     drain.run(str(tmp_path), evaluate=Engine(tmp_path), now=time.time())
-    header = _read(tmp_path, sid, record.MINTED_SUFFIX)
-    assert start.calls == [] and "fired" not in header and "grant does not verify" in header["fire_failed"]
+    header = _read(tmp_path, sid, record.WITHDRAWN_SUFFIX)
+    assert start.calls == [] and "run_id" not in header and header["withdraw_reason"] == "stale: routing-unresolved"
 
 
 def test_an_entry_whose_payload_was_edited_in_the_spool_launches_nothing(tmp_path, gate, monkeypatch):
@@ -933,7 +940,7 @@ def test_an_entry_whose_payload_was_edited_in_the_spool_launches_nothing(tmp_pat
     sid = _hold(tmp_path, fire=_spec())
     _edit_payload(tmp_path, sid, record.PENDING_SUFFIX, b" ")
     drain.run(str(tmp_path), evaluate=Engine(tmp_path), now=time.time())
-    assert start.calls == [] and "grant does not verify" in _read(tmp_path, sid, record.MINTED_SUFFIX)["fire_failed"]
+    assert start.calls == [] and _read(tmp_path, sid, record.WITHDRAWN_SUFFIX)["withdraw_reason"] == "stale: routing-unresolved"
 
 
 def test_an_entry_held_with_no_grant_launches_nothing(tmp_path, gate, monkeypatch):
@@ -942,7 +949,7 @@ def test_an_entry_held_with_no_grant_launches_nothing(tmp_path, gate, monkeypatc
     monkeypatch.setattr(headless, "start", start)
     sid = _hold(tmp_path, fire=_spec(), grant=False)
     drain.run(str(tmp_path), evaluate=Engine(tmp_path), now=time.time())
-    assert start.calls == [] and "grant does not verify" in _read(tmp_path, sid, record.MINTED_SUFFIX)["fire_failed"]
+    assert start.calls == [] and _read(tmp_path, sid, record.WITHDRAWN_SUFFIX)["withdraw_reason"] == "stale: routing-unresolved"
 
 
 @pytest.mark.parametrize("key", ["script_path", "run_id", "fire_args"])
@@ -974,7 +981,7 @@ def test_an_entry_whose_headless_grant_was_withdrawn_before_the_fire_launches_no
     sid = _hold(tmp_path, fire=_spec(principal=verified))
     headless_em_grant.grant_path("sess1").unlink()
     drain.run(str(tmp_path), evaluate=Engine(tmp_path), now=time.time())
-    assert start.calls == [] and "grant does not verify" in _read(tmp_path, sid, record.MINTED_SUFFIX)["fire_failed"]
+    assert start.calls == [] and _read(tmp_path, sid, record.WITHDRAWN_SUFFIX)["withdraw_reason"] == "stale: routing-unresolved"
 
 
 def test_a_granted_headless_entry_fires_with_no_session_alive_and_revokes_its_grant(tmp_path, gate, monkeypatch):
@@ -1136,6 +1143,66 @@ def test_recovery_missing_backend_holds_recorded_and_legacy_scripts(
     assert not (record_dir(tmp_path, run_id) / "recovery-launch.jsonl").exists()
     assert script.read_bytes() == b"// queued recovery launcher"
     assert not os.path.exists(drain._retry_path(str(tmp_path), sid))
+
+
+@pytest.mark.parametrize("provider, expected_count", [("claude", 0), ("codex", 1)])
+def test_native_quota_evidence_holds_only_recoveries_for_that_provider(tmp_path, monkeypatch, provider, expected_count):
+    from coordinator_core.ops.workflow_fire import fire
+
+    now = time.time()
+    log = tmp_path / "driver.jsonl"
+    log.write_text(json.dumps({
+        "type": "result", "is_error": True, "apiErrorStatus": 429,
+        "quotaLimits": {"status": "rejected", "resetsAt": int(now + 300)},
+    }), encoding="utf-8")
+    fire._observe_quota_log({"fire_id": "quota", "run_id": _RUN, "repo_root": str(tmp_path)}, str(log), "claude")
+    sid, path = _minted_recovery_fixture(tmp_path, monkeypatch)
+    route = {"version": 1, "session_id": "sess1", "provider": provider}
+    requirements_ledger.bind_verified_route(tmp_path, _RUN, route)
+    script = tmp_path / RUN_DIR_ROOT / f"{_RUN}.workflow.mjs"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("// queued recovery", encoding="utf-8")
+    launched = []
+    monkeypatch.setattr(headless, "start", lambda script_path, **kw: (
+        launched.append(kw["backend"]) or {"fire_id": "same-run", "state": "running", "execution_started": True}
+    ))
+    monkeypatch.setattr(drain, "_default_fire", _default_fire)
+    drain._fire_minted(str(tmp_path), None, now)
+    drain._fire_minted(str(tmp_path), None, now + 1)
+    assert launched == [provider] * expected_count
+    header, _ = record.read_entry(path)
+    if provider == "claude":
+        assert header["recovery_quota_hold"] == "claude" and header["next_attempt_at"] == int(now + 300)
+        assert "recovery_launch_claim" not in header and "recovery_retired" not in header
+        drain._fire_minted(str(tmp_path), None, now + 301)
+        assert launched == ["claude"]
+    assert _read(tmp_path, sid, record.MINTED_SUFFIX)["fired"] == "same-run"
+
+
+def test_routing_hold_only_settles_from_verified_owner_resume(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.ask_contract import stamp_run_fire
+
+    sid, path = _minted_recovery_fixture(tmp_path, monkeypatch)
+    _edit(tmp_path, sid, record.MINTED_SUFFIX, lambda h: {**h, "recovery_routing_hold": "routing-unresolved"})
+    assert stamp_run_fire(tmp_path, _RUN, "owner-resume") is False
+    run_dir = tmp_path / RECORD_DIR_ROOT / _RUN
+    write_run_stage_at(run_dir, "minted", session_id="sess1")
+    assert stamp_run_fire(tmp_path, _RUN, "owner-resume")
+    receipt = fire_registry._registry_dir(str(tmp_path)) / "owner-resume.json"
+    bound = {"fire_id": "owner-resume", "run_id": _RUN, "repo_root": str(tmp_path),
+             "execution_started": True, "state": "running", "backend": "codex"}
+    fire_registry._write_record(receipt, {**bound, "caller_session_id": "other"})
+    requirements_ledger.bind_verified_route(tmp_path, _RUN, {"version": 1, "session_id": "sess1", "provider": "codex"})
+    drain._fire_minted(str(tmp_path), None, 20.0)
+    assert record.read_entry(path)[0]["recovery_routing_hold"]
+    fire_registry._write_record(receipt, {**bound, "caller_session_id": "sess1"})
+    submission = tmp_path / RUN_DIR_ROOT / _RUN / "submission.json"
+    submission.parent.mkdir(parents=True, exist_ok=True)
+    submission.write_text(json.dumps({"spool_id": sid}), encoding="utf-8")
+    os.utime(path, (1, 1))
+    drain.settle_owner_resumed_hold(tmp_path, _RUN)
+    header, _ = record.read_entry(path)
+    assert "recovery_routing_hold" not in header and header.get("fired") == "owner-resume"
 
 
 def _minted_recovery_fixture(root, monkeypatch, *, run_id=_RUN, **fields):

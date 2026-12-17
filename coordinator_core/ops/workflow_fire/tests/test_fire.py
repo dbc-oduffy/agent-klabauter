@@ -1196,11 +1196,17 @@ def _chained_child(repo, parent, child="warp-2026-12-04-child-20261204T003707-43
 
 
 def test_clean_exit_of_a_chained_sizing_is_chained_with_a_start_handoff(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+    from coordinator_core.ops.workflow_fire import headless
+
     def _no_start(*_a, **_k):
         raise fire.ChildSpawnFailedError("launcher unavailable")
 
-    monkeypatch.setattr(fire, "fire_workflow", _no_start)
+    monkeypatch.setattr(headless, "start", _no_start)
     _stage_run(repo, "run-ch", "sizing")
+    ledger.bind_verified_route(repo, "run-ch", {
+        "version": 1, "session_id": "11111111-1111-4111-8111-111111111111", "provider": "claude",
+    })
     child = _chained_child(repo, "run-ch")
     record = _exited_record(repo, log_text=_CLEAN_ENVELOPE, run_id="run-ch", repo_root=str(repo))
     refreshed = fire._refresh_record_state(record)

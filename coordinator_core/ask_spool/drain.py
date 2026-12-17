@@ -123,10 +123,6 @@ class _Ambiguous(Exception):
     pass
 
 
-class _RecoveryRoutingUnresolved(Exception):
-    pass
-
-
 def _submissions(root: Path, floor: float) -> Iterator[tuple[str, dict]]:
     """(run_id, submission record) for run dirs touched since `floor`."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
@@ -686,7 +682,10 @@ def _as_run_owner(root: Path, header: dict, payload: dict) -> dict:
     reads as a foreign driver of the run it resumes. Any other entry, or a run with no recorded driver, is returned
     unchanged: a real session that is not the run's owner is still refused, unless the run's newest fire is
     exited with a dead pid and nothing running (`resume_gate._terminal_fire_evidence`): a live owner session
-    with no live fire drives nothing, so the refire is the owner's to fire."""
+    with no live fire drives nothing, so the refire is the owner's to fire.
+
+    An engine-written refire that records no cwd takes the spool's own repo: without one the cross-repo check reads the
+    engine process's directory and refuses the repo against an unrelated one."""
     engine_written = header.get("session_id") in _REFIRE_SESSIONS
     try:
         from coordinator_core.ops.dispatch_emit.ask_contract import RESUME_RUN_ID_ARG, read_run_stage
@@ -825,8 +824,14 @@ def _mint(
         bound.remaining_ns()
     prior_run = _recovery_predecessor(payload) if "recovery_event" in header and reply_out is not None else None
     prior_halt = _recovery_halt_digest(root, prior_run) if isinstance(prior_run, str) else None
+    submit = _naming_submitting_repo(_as_run_owner(root, header, _as_submitter(header, payload)))
+    if isinstance(spec, dict) and spec.get("verified_em_route") and spec.get("start", True):
+        submit = {**submit, "queue_fire": {
+            "em_family": spec["verified_em_route"]["provider"],
+            "verified_em_route": spec["verified_em_route"],
+        }}
     with bind_issued_deadline(bound):
-        envelope = evaluate_fn(_naming_submitting_repo(_as_run_owner(root, header, _as_submitter(header, payload))))
+        envelope = evaluate_fn(submit)
     hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
     hso = hso if isinstance(hso, dict) else {}
     reason = str(hso.get("permissionDecisionReason") or "")
@@ -1482,20 +1487,58 @@ def _fire_cause(exc: BaseException) -> str:
         "FiredDriftError": "fire_script_drifted",
         "PluginDirResolutionError": "fire_plugin_unresolved",
         "SpawnIndeterminate": "fire_indeterminate",
+        "RoutingUnresolved": "routing-unresolved",
     }.get(name, "fire_preflight_failed") + f": {name}: {str(exc)[:200]}"
 
 
-def _default_fire(root: Path, run_id: str, *, script: Optional[Path] = None, expected: Optional[str] = None) -> dict:
+def _default_fire(
+    root: Path, run_id: str, *, script: Optional[Path] = None, expected: Optional[str] = None,
+    spool_header: Optional[dict] = None,
+) -> dict:
     """Fire the minted run's workflow script through the engine's own fire registry; returns the fire record."""
     import hashlib
 
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
     from coordinator_core.ops.workflow_fire import fire
 
     script = script or root / RUN_DIR_ROOT / f"{run_id}.workflow.mjs"
-    return fire.fire_workflow(
-        str(script), cwd=str(root), run_id=run_id, expected=expected or hashlib.sha256(script.read_bytes()).hexdigest()
+    issued = spool_header is not None and (
+        spool_header.get("queued") or "recovery_event" in spool_header
     )
+    verified = (ledger.recover_verified_route(root, run_id, None) if issued
+                else ledger.verified_route(ledger.read_run(ledger.run_dir(root, run_id)) or {}))
+    if verified is not None:
+        backend = ledger.route_backend(verified)
+        if backend == "claude" and spool_header and "recovery_event" not in spool_header:
+            route, notify_to = _spool_route(spool_header)
+            if route.kind == native_route.NATIVE:
+                return _native_handoff(root, spool_header, run_id, notify_to)
+        from coordinator_core.ops.workflow_fire import authority, op
+
+        principal = authority.Principal(verified["session_id"], "em", {})
+        result = op._fire_authorized({
+            "script_path": str(script),
+            "expected": expected or hashlib.sha256(script.read_bytes()).hexdigest(),
+            "run_id": run_id,
+            "notify_to": verified["session_id"],
+            "backend": backend,
+            "executor": "headless",
+            "args": (spool_header or {}).get("fire_args"),
+            **_land_authority(root, spool_header or {}, run_id),
+        }, root, principal)
+        if result.get("refused") == ledger.RoutingUnresolved.code:
+            raise ledger.RoutingUnresolved(result["reason"])
+        return result
+    route = None
+    if spool_header is not None and "recovery_event" not in spool_header:
+        route, notify_to = _spool_route(spool_header)
+        if route.kind == native_route.NATIVE:
+            return _native_handoff(root, spool_header, run_id, notify_to)
+    handle = fire.fire_workflow(
+        str(script), cwd=str(root), run_id=run_id, expected=expected or hashlib.sha256(script.read_bytes()).hexdigest(),
+    )
+    return _annotate_route(handle, route) if route is not None else handle
 
 
 def _held_headless(header: dict) -> bool:
@@ -1615,7 +1658,10 @@ def _settle_held_fire(
     if found is None:
         return False
     if found.get("execution_started") is True:
-        bound = {**header, **(stamps or {}), "fired": found["fire_id"], "follow_notice": "pending"}
+        bound = {
+            **header, **(stamps or {}), "fired": found["fire_id"], "execution_started": True,
+            "follow_notice": "pending",
+        }
         for key in (
             "fire_failed", "next_attempt_at", "fire_indeterminate", "fire_refused_id", "fire_indeterminate_notified",
         ):
@@ -1751,12 +1797,14 @@ def _retire_started(root: Path, sid: str, path: str, header: dict, payload: byte
 
 
 def _start_held_fire(root: Path, sid: str, path: str, do_fire: Callable[[Path, str], dict], now: float) -> None:
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import RoutingUnresolved
     from coordinator_core.locked_write import held_lock
     from coordinator_core.ops.workflow_fire.fire import ConcurrencyCapExceededError
 
     with held_lock(Path(path), timeout=0):
         header, payload = record.read_entry(path)
-        if header.get("fired") or header.get("fire_indeterminate") or float(header.get("next_attempt_at") or 0) > now:
+        if (header.get("fired") or header.get("fire_indeterminate") or header.get("recovery_routing_hold")
+                or float(header.get("next_attempt_at") or 0) > now):
             return
         deadline_refusal = _held_deadline_refusal(root, header, payload)
         if deadline_refusal:
@@ -1775,6 +1823,9 @@ def _start_held_fire(root: Path, sid: str, path: str, do_fire: Callable[[Path, s
 
         try:
             handle = _fire_entry(root, header, header["run_id"], do_fire, payload, before_launch=claim)
+        except RoutingUnresolved as exc:
+            _hold_unresolved_route(str(root), sid, path, header, payload, header["run_id"], exc)
+            return
         except Exception as exc:  # noqa: BLE001 - after the claim, only the reservation can settle startup
             if not claimed or isinstance(exc, ConcurrencyCapExceededError):
                 header.pop("fire_indeterminate", None)
@@ -1788,7 +1839,10 @@ def _start_held_fire(root: Path, sid: str, path: str, do_fire: Callable[[Path, s
         else:
             stamps = _route_stamps(handle)
             if "native_handoff" in stamps:
-                handed = {**header, **stamps, "fired": handle["fire_id"], "follow_notice": "pending"}
+                handed = {
+                    **header, **stamps, "fired": handle["fire_id"], "execution_started": False,
+                    "follow_notice": "pending",
+                }
                 for key in ("fire_failed", "next_attempt_at", "fire_indeterminate"):
                     handed.pop(key, None)
                 _rewrite(path, handed, payload)
@@ -1892,6 +1946,8 @@ def _fire_minted(
     `PREDECESSOR_HOLD_CAP` attempts it retires as `RECOVERY_HALT_UNVERIFIED_CAPPED` with one withdraw remedy.
     A queued headless launch with uncertain startup is reconciled against its reservation. A proven unstarted reservation can retry after backoff. A confirmed launch keeps its
     follow notice owed until delivery. A `fire` spec uses the submission's recorded principal."""
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import RoutingUnresolved
+
     root = Path(repo_root)
     if owed is None:
         owed = _owed_fires(repo_root)
@@ -1925,6 +1981,7 @@ def _fire_minted(
             if _held_headless(header) and (header.get("fire_indeterminate") or header.get("follow_notice")):
                 continue
             if header.get("recovery_routing_hold"):
+                _settle_owner_resumed_hold(root, sid, path)
                 _clear_owed_fire(repo_root, sid)
                 continue
             if _owe_unlaunched(root, sid, path, header, payload, run_id, spec, now):
@@ -1973,11 +2030,18 @@ def _fire_minted(
                 if (queued or resume is not None) and not (isinstance(fire_id, str) and fire_id.strip()):
                     raise RuntimeError("the fire returned no fire_id")
                 header = {**header, "fired": fire_id or True, "fire_attempts": attempts}
+                if isinstance(handle, dict) and isinstance(handle.get("execution_started"), bool):
+                    header["execution_started"] = handle["execution_started"]
+                elif isinstance(handle, dict) and handle.get("native_handoff"):
+                    header["execution_started"] = False
                 for stamp in ("native_handoff", "no_native_path"):
                     if isinstance(handle, dict) and handle.get(stamp):
                         header[stamp] = handle[stamp]
                 for key in ("fire_failed", "next_attempt_at", "fire_indeterminate"):
                     header.pop(key, None)
+            except RoutingUnresolved as exc:
+                _hold_unresolved_route(repo_root, sid, path, header, payload, run_id, exc)
+                continue
             except Exception as exc:  # noqa: BLE001 - typed onto the entry; the next drain retries, the sweep quotes it
                 header = {**header, "fire_attempts": attempts, "fire_failed": _fire_cause(exc)}
                 if type(exc).__name__ == "SpawnIndeterminate":
@@ -2188,15 +2252,74 @@ def _same_handle_halt_refusal(root: Path, header: dict, parsed: dict, script: Pa
         return "recovery_halt_unverified"
 
 
+def settle_owner_resumed_hold(root: Path, run_id: str) -> None:
+    """Reconcile the resumed run's one stamped spool entry, including aged holds."""
+    from coordinator_core.locked_write import LockTimeout
+
+    sid = (_read_submission(root, run_id) or {}).get("spool_id")
+    if not isinstance(sid, str) or re.fullmatch(r"[a-f0-9]{16}", sid) is None:
+        return
+    path = record.entry_path(str(root), sid, record.MINTED_SUFFIX)
+    try:
+        _settle_owner_resumed_hold(root, sid, path, expected_run=run_id)
+    except (OSError, ValueError, LockTimeout):
+        return
+
+
+def _settle_owner_resumed_hold(root: Path, sid: str, path: str, *, expected_run: Optional[str] = None) -> None:
+    from coordinator_core.locked_write import held_lock
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.ops.workflow_fire import fire
+
+    with held_lock(Path(path), timeout=0):
+        header, payload = record.read_entry(path)
+        run_id = header.get("run_id")
+        if (not header.get("recovery_routing_hold") or not isinstance(run_id, str)
+                or not ledger.safe_id(run_id) or (expected_run is not None and run_id != expected_run)):
+            return
+        stage = read_run_stage(root, run_id) or {}
+        fire_id = stage.get("fire_id")
+        if not isinstance(fire_id, str) or not ledger.safe_id(fire_id):
+            return
+        receipt = fire._read_record(fire._record_path(fire._registry_dir(str(root)), fire_id))
+        if not isinstance(receipt, dict) or receipt.get("execution_started") is not True:
+            return
+        route = ledger.verified_route(ledger.read_run(ledger.run_dir(root, run_id)) or {})
+        if route is None or (
+            receipt.get("fire_id"), receipt.get("run_id"), receipt.get("repo_root"),
+            receipt.get("caller_session_id"), receipt.get("backend") or receipt.get("backend_family"),
+        ) != (fire_id, run_id, str(root), route["session_id"], ledger.route_backend(route)):
+            return
+        header.pop("recovery_routing_hold")
+        header.pop("fire_failed", None)
+        _rewrite(path, {**header, "fired": fire_id, "execution_started": True}, payload)
+        _clear_owed_fire(str(root), sid)
+
+
+def _hold_unresolved_route(
+    repo: str, sid: str, path: str, header: dict, payload: bytes, run_id: str, exc: Exception,
+) -> None:
+    for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at", "fire_indeterminate"):
+        header.pop(field, None)
+    reason = _fire_cause(exc)
+    _rewrite(path, {**header, "fire_failed": reason, "recovery_routing_hold": reason}, payload)
+    _clear_owed_fire(repo, sid)
+    _notify(repo, _addressed_to_reader(repo, header, payload), {
+        "status": "fire_failed", "run_id": run_id, "error": reason,
+    })
+
+
 def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str], dict], now: float) -> None:
     """Resolve one held recovery launch, including an interrupted acknowledgement."""
     from coordinator_core.locked_write import held_lock
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.op import FiredDriftError
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import RoutingUnresolved
     from coordinator_core.ops.workflow_fire.fire import (
         ChildSpawnFailedError, ConcurrencyCapExceededError, PluginDirResolutionError, ScriptNotFoundError,
     )
-    from coordinator_core.ops.workflow_fire.backends import BACKENDS
 
     repo = str(root)
     with held_lock(Path(path), timeout=0.05):
@@ -2324,13 +2447,27 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                 if not check_gate():
                     return
                 spec = header.get("fire")
-                if (do_fire is _default_fire or isinstance(spec, dict)) and (
-                    not isinstance(spec, dict) or spec.get("backend") not in BACKENDS
-                ):
-                    raise _RecoveryRoutingUnresolved(
-                        "routing-unresolved: automatic recovery has no recorded backend; "
-                        "the authenticated owner must resume it"
-                    )
+                route = None
+                if isinstance(spec, dict):
+                    route = _verified_queued_route(root, header, run_id, payload)
+                elif do_fire is _default_fire:
+                    route = ledger.recover_verified_route(root, run_id, None)
+                if route is not None:
+                    from coordinator_core.ops.dispatch_emit.family_availability import recovery_quota_until
+
+                    provider = ledger.route_backend(route)
+                    quota_until = recovery_quota_until(provider, now)
+                    if quota_until is not None:
+                        header["next_attempt_at"] = quota_until
+                        if header.get("recovery_quota_hold") != provider:
+                            header["recovery_quota_hold"] = provider
+                            _notify(repo, _addressed_to_reader(repo, header, payload), {
+                                "status": "fire_failed", "run_id": run_id, "error": f"{provider} quota held",
+                            })
+                        _rewrite(path, header, payload)
+                        _owe_fire(repo, sid, quota_until)
+                        return
+                    header.pop("recovery_quota_hold", None)
                 try:
                     script_digest = hashlib.sha256(script.read_bytes()).hexdigest()
                 except FileNotFoundError as exc:
@@ -2355,7 +2492,10 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                     header.pop("recovery_launch_claim", None)
                     raise
                 try:
-                    handle = _fire_entry(root, header, run_id, do_fire, payload, expected=script_digest)
+                    if do_fire is _default_fire and not isinstance(header.get("fire"), dict):
+                        handle = _default_fire(root, run_id, script=script, expected=script_digest, spool_header=header)
+                    else:
+                        handle = _fire_entry(root, header, run_id, do_fire, payload, expected=script_digest)
                 except (ChildSpawnFailedError, ConcurrencyCapExceededError, PluginDirResolutionError):
                     header.pop("recovery_launch_claim", None)
                     raise
@@ -2374,20 +2514,17 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                     "fire_id": fire_id, "recovery_event": header["recovery_event"],
                     "script_path": handle.get("script_path") or str(script),
                     "launched_at": handle.get("started_at") or now,
+                    "execution_started": handle.get("execution_started"),
                 })
             header["fired"] = fire_id
+            if isinstance(handle.get("execution_started"), bool):
+                header["execution_started"] = handle["execution_started"]
             for field in ("recovery_wait", "next_attempt_at", "fire_indeterminate"):
                 header.pop(field, None)
             _rewrite(path, header, payload)
             _clear_owed_fire(repo, sid)
-        except _RecoveryRoutingUnresolved as exc:
-            for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at"):
-                header.pop(field, None)
-            reason = str(exc)
-            _rewrite(path, {**header, "fire_failed": reason, "recovery_routing_hold": reason}, payload)
-            _clear_owed_fire(repo, sid)
-            fields = {"status": "fire_failed", "run_id": run_id, "error": reason}
-            _notify(repo, _addressed_to_reader(repo, header, payload), fields)
+        except RoutingUnresolved as exc:
+            _hold_unresolved_route(repo, sid, path, header, payload, run_id, exc)
         except (ScriptNotFoundError, FiredDriftError) as exc:
             for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at"):
                 header.pop(field, None)
@@ -2440,6 +2577,23 @@ def _verified_mint(root: Path, header: dict, run_id: str, payload: bytes) -> boo
     return queue_grant.verify(header["fire"], hashlib.sha256(payload).hexdigest(), str(root), {**minted, "run_id": run_id})
 
 
+def _verified_queued_route(root: Path, header: dict, run_id: str, payload: bytes) -> dict:
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
+    spec = header["fire"]
+    recorded = spec.get("principal")
+    if not (isinstance(recorded, dict) and recorded.get("session_id")):
+        raise ValueError("the held entry recorded no principal to fire as")
+    if not _verified_mint(root, header, run_id, payload):
+        raise ValueError("the held entry's queue grant does not verify: its principal, spec, payload or mint changed")
+    verified = ledger.recover_verified_route(root, run_id, spec.get("verified_em_route"))
+    if verified["session_id"] != recorded["session_id"] or spec.get("backend") not in (None, ledger.route_backend(verified)):
+        raise ledger.RoutingUnresolved("The queued fire disagrees with the run's authenticated EM route.")
+    if spec.get("executor") == "claude" and ledger.route_backend(verified) != "claude":
+        raise ledger.RoutingUnresolved("The queued executor disagrees with the run's authenticated EM provider.")
+    return verified
+
+
 def _fire_entry(
     root: Path, header: dict, run_id: str, do_fire: Callable[[Path, str], dict], payload: bytes = b"",
     *, expected: Optional[str] = None, before_launch: Optional[Callable[[], None]] = None, script: Optional[Path] = None,
@@ -2452,6 +2606,8 @@ def _fire_entry(
     mint (`queue_grant.verify`); a mismatch raises and nothing launches."""
     spec = header.get("fire")
     if not isinstance(spec, dict):
+        if do_fire is _default_fire:
+            return _default_fire(root, run_id, script=script, expected=expected, spool_header=header)
         route, notify_to = _spool_route(header)
         if route.kind == native_route.NATIVE:
             return _native_handoff(root, header, run_id, notify_to)
@@ -2463,13 +2619,14 @@ def _fire_entry(
     import hashlib
 
     from coordinator_core.ops.workflow_fire import authority, op
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
 
-    recorded = spec.get("principal")
-    if not (isinstance(recorded, dict) and recorded.get("session_id")):
-        raise ValueError("the held entry recorded no principal to fire as")
-    if not _verified_mint(root, header, run_id, payload):
-        raise ValueError("the held entry's queue grant does not verify: its principal, spec, payload or mint changed")
-    route, notify_to = _spec_route(spec)
+    verified = _verified_queued_route(root, header, run_id, payload)
+    recorded = spec["principal"]
+    backend = ledger.route_backend(verified)
+    route, notify_to = _spec_route({**spec, "backend": backend})
+    if backend != "claude" and route.kind == native_route.NATIVE:
+        raise ledger.RoutingUnresolved("A native Claude handoff cannot start this authenticated EM's run.")
     if route.kind == native_route.NATIVE:
         return _native_handoff(root, header, run_id, notify_to)
     principal = authority.Principal(
@@ -2481,7 +2638,7 @@ def _fire_entry(
         "expected": expected or header.get("sha256") or hashlib.sha256(script.read_bytes()).hexdigest(),
         "notify_to": spec.get("notify_to"),
         "executor": spec.get("executor") or "headless",
-        "backend": spec.get("backend"),
+        "backend": backend,
         "caller_session_id": spec.get("caller_session_id"),
         "run_id": run_id,
     }
@@ -2498,7 +2655,10 @@ def _fire_entry(
     if before_launch is not None:
         before_launch()
     with bind_issued_deadline(bound):
-        return _annotate_route(op._fire_authorized(params, root, principal), route)
+        result = op._fire_authorized(params, root, principal)
+    if result.get("refused") == ledger.RoutingUnresolved.code:
+        raise ledger.RoutingUnresolved(result["reason"])
+    return _annotate_route(result, route)
 
 
 STAGED_ONLY = "staged_only"
@@ -3420,7 +3580,19 @@ def run(
                 repo_root, sid, payload, spec if isinstance(spec, dict) else None,
             ):
                 why = "issued-deadline-invalid-grant"
-            elif bound is not None:
+            elif isinstance(spec, dict) and "verified_em_route" in spec and spec.get("start", True):
+                import hashlib
+
+                route = spec["verified_em_route"]
+                principal = spec.get("principal")
+                if not (
+                    isinstance(route, dict) and route.get("version") == 1
+                    and route.get("provider") and route.get("worker_provider", route.get("provider")) == spec.get("backend")
+                    and isinstance(principal, dict) and route.get("session_id") == principal.get("session_id")
+                    and queue_grant.verify(spec, hashlib.sha256(payload).hexdigest(), repo_root)
+                ):
+                    why = "routing-unresolved"
+            if why is None and bound is not None:
                 from coordinator_core.ops.workflow_fire.issued_deadline import DeadlineRefused, parse_issued_deadline
 
                 try:

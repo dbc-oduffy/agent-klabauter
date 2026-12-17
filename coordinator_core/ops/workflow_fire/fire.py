@@ -891,7 +891,7 @@ _LOG_SCAN_WINDOW_BYTES = 64 * 1024
 #: and re-stamped -- which is how a record settled by an earlier version
 #: picks up a field that version never wrote, without a migration pass and
 #: without re-reading its log on every subsequent sweep.
-_ANNOTATION_VERSION = 10
+_ANNOTATION_VERSION = 12
 
 _STALENESS_NOTE = (
     "`state`, `exit_code` and `outcome` are only valid as of `status_checked_at` -- "
@@ -982,6 +982,30 @@ _QUOTA_MESSAGE = re.compile(
 )
 
 
+def _provider_quota_rejected(result: dict, provider: str) -> bool:
+    quota = result.get("quotaLimits")
+    if isinstance(quota, dict):
+        if quota.get("status") == "allowed":
+            return False
+        if quota.get("status") == "rejected" and (
+            result.get("apiErrorStatus") == 429 or result.get("error") == "rate_limit"
+        ):
+            return True
+    if not (
+        result.get("is_error") is True
+        or result.get("type") == "turn.failed"
+        or result.get("apiErrorStatus") == 429
+    ):
+        return False
+    error = result.get("error")
+    if isinstance(error, dict) and error.get("code") == "usage_limit_reached":
+        return True
+    message = error if provider == "codex" else result.get("result")
+    if isinstance(message, dict):
+        message = message.get("message")
+    return isinstance(message, str) and _QUOTA_MESSAGE.match(message) is not None
+
+
 def _apply_quota_result(record: dict, result: dict, provider: str) -> None:
     """Apply quota evidence from the native driver envelope, never the workflow return value."""
     fire_id, repo, run_id = record.get("fire_id"), record.get("repo_root"), record.get("run_id")
@@ -1004,13 +1028,10 @@ def _apply_quota_result(record: dict, result: dict, provider: str) -> None:
                 "scope": scope, "provider": provider, "repo_root": repo, "fire_id": fire_id,
             }
         return
-    detail = result.get("error") if provider == "codex" else result.get("result")
-    message = detail.get("message") if isinstance(detail, dict) else detail
     typed = quota.get("status") == "rejected" and (
         result.get("apiErrorStatus") == 429 or result.get("error") == "rate_limit"
     )
-    terminal_error = result.get("is_error") is True or result.get("type") == "turn.failed"
-    if refusal or not (typed or terminal_error and isinstance(message, str) and _QUOTA_MESSAGE.match(message)):
+    if refusal or not _provider_quota_rejected(result, provider):
         return
     if quota.get("repoRoot", repo) != repo or quota.get("fireId", fire_id) != fire_id:
         return
@@ -1020,6 +1041,9 @@ def _apply_quota_result(record: dict, result: dict, provider: str) -> None:
         "scope": scope if typed and _quota_id(scope) and _quota_id(refusal_id) else None,
         "provider": provider, "repo_root": repo, "fire_id": fire_id,
     }
+    reset = quota.get("resetsAt")
+    if typed and type(reset) in (int, float) and 1_000_000_000 <= reset <= 253_402_300_799:
+        record["quota_limit"]["reset_at"] = reset
 
 
 def _quota_id(value: object) -> bool:
@@ -1031,9 +1055,16 @@ def _observe_quota_log(record: dict, path: str, provider: str) -> None:
     if provider not in ("claude", "codex"):
         return
     text = _read_log_window(path)
-    if text is not None:
-        for result in _native_results(text, provider):
-            _apply_quota_result(record, result, provider)
+    if text is None:
+        return
+    previous = (record.get("quota_limit"), record.get("quota_clear"))
+    for result in _native_results(text, provider):
+        _apply_quota_result(record, result, provider)
+    refusal, clear = record.get("quota_limit"), record.get("quota_clear")
+    if refusal and previous != (refusal, clear):
+        from coordinator_core.ops.dispatch_emit.family_availability import observe_recovery_quota
+
+        observe_recovery_quota(provider, refusal, clear, time.time())
 
 
 def refresh_bound_quota(path: Path, record: dict) -> dict:
@@ -1331,10 +1362,9 @@ def _write_args_handoff_prompt(script: Path, args: dict) -> str:
 
 
 def _start_chained_child(repo_root: Path, child: str, handoff: Optional[dict]) -> dict:
-    """Start a minted-unfired chained child once through ``fire_workflow``: ``{started: True}`` (plus ``already_live`` when a
-    live owner holds it, never fired twice), else ``{started: False, start_error: <class>}`` with the handoff left as the fallback.
-    Never raises. The child's fire args ride a params file beside its script, never the argv or the fire record."""
-    from coordinator_core.ops.dispatch_emit import minted_run
+    """Start a minted chained child with the recorded owner's provider, or return a refusal."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+    from coordinator_core.ops.workflow_fire import authority, op
     from coordinator_core.warm.live_runs import run_owner_holds
 
     try:
@@ -1344,12 +1374,29 @@ def _start_chained_child(repo_root: Path, child: str, handoff: Optional[dict]) -
             return {"started": False, "start_error": "NoStartHandoff"}
         script = Path(handoff["script_path"])
         script = script if script.is_absolute() else repo_root / script
-        prompt = _write_args_handoff_prompt(script, handoff.get("fire_args") or {})
-        result = fire_workflow(str(script), cwd=str(repo_root), prompt=prompt, run_id=child)
+        verified = ledger.recover_chained_route(repo_root, child)
+        from coordinator_core.ops.dispatch_emit.family_availability import recovery_quota_until
+
+        backend = ledger.route_backend(verified)
+        if recovery_quota_until(backend, time.time()) is not None:
+            return {"started": False, "start_error": f"{backend}-quota-held"}
+        principal = authority.Principal(verified["session_id"], "em", {})
+        result = op._fire_authorized({
+            "script_path": str(script),
+            "run_id": child,
+            "notify_to": verified["session_id"],
+            "backend": backend,
+            "executor": "headless",
+            "args": handoff.get("fire_args") or {},
+        }, repo_root, principal)
+        if result.get("refused") or not result.get("fire_id"):
+            return {"started": False, "start_error": result.get("refused") or "NoFireReceipt"}
         out = {"started": True}
         if isinstance(result, dict) and result.get("fire_id"):
             out["fire_id"] = result["fire_id"]
         return out
+    except ledger.RoutingUnresolved as exc:
+        return {"started": False, "start_error": exc.code}
     except Exception as exc:
         return {"started": False, "start_error": type(exc).__name__}
 
@@ -1518,11 +1565,10 @@ def _classify_outcome(record: dict) -> tuple:
     and the driver's terminal result envelope.
 
     ``failed`` is the terminal envelope's own report of a recorded error --
-    ``is_error: true`` or a ``subtype`` other than ``"success"`` (e.g.
-    ``error_max_turns``, claude-klabauter#37). ``failure_subtype`` carries
-    that ``subtype`` verbatim so ``error_max_turns`` is distinguishable from
-    any other recorded failure, rather than everything collapsing to a bare
-    ``outcome: unknown`` the caller has to open the log to explain. ``clean``
+    a provider API error, a failed Codex turn, ``is_error: true`` or a
+    failure subtype such as ``error_max_turns``. Confirmed quota rejection
+    uses ``api_error`` with ``usage_limit_reached`` in the basis. Other
+    failures retain a supplied failure subtype or get a generic one. ``clean``
     means the DRIVER finished without a recorded error, never that the
     workflow's phases did work -- a fully-refused run can still exit 0 with
     a clean envelope (see ``fire_status``'s docstring for that separate,
@@ -1539,8 +1585,19 @@ def _classify_outcome(record: dict) -> tuple:
     text = _read_log_window(record.get("log_path", ""))
     if text is None:
         return "unknown", "the child's log could not be read", None, None
-    envelope = _terminal_envelope(text)
+    provider = record.get("backend_family") or record.get("backend")
+    envelope = next(_native_results(text, "codex"), None) if provider == "codex" else None
+    if envelope is None:
+        provider = "claude"
+        envelope = _terminal_envelope(text)
     session_id = (envelope or {}).get("session_id")
+    if envelope is not None and _provider_quota_rejected(envelope, provider):
+        quota = envelope.get("quotaLimits")
+        if not isinstance(quota, dict) or (
+            quota.get("repoRoot", record.get("repo_root")) == record.get("repo_root")
+            and quota.get("fireId", record.get("fire_id")) == record.get("fire_id")
+        ):
+            return "failed", "api_error usage_limit_reached", session_id, "api_error"
     denial = _denial_reason(envelope)
     if denial:
         return "denied", f"the driver was refused: {denial}", session_id, None
@@ -1553,7 +1610,12 @@ def _classify_outcome(record: dict) -> tuple:
         )
     if envelope is not None:
         subtype = envelope.get("subtype")
-        if envelope.get("is_error") or (subtype is not None and subtype != "success"):
+        status = envelope.get("apiErrorStatus")
+        api_error = type(status) is int and status >= 400
+        failed_turn = envelope.get("type") == "turn.failed"
+        if api_error or envelope.get("is_error") or failed_turn or (subtype is not None and subtype != "success"):
+            if subtype in (None, "success"):
+                subtype = "api_error" if api_error else "driver_error"
             basis = f"the driver's terminal envelope recorded subtype={subtype!r}"
             errors = envelope.get("errors")
             if errors:
@@ -2211,6 +2273,8 @@ def fire_workflow(
         "sha256": script_sha256,
         "execution_started": True,
         "repo_root": resolved_cwd,
+        "backend": "claude",
+        **({"caller_session_id": caller_session_id} if caller_session_id else {}),
         "plugin_dir": plugin_dir,
         "claude_bin": claude_bin,
         "model": model,

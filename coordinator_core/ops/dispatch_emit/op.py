@@ -1021,6 +1021,9 @@ def _resent_live_emit(
         run_token.consume(root, holder)
         return None
 
+    if (submitted_route := SUBMITTED_EM_ROUTE.get()) is not None:
+        requirements_ledger.recover_verified_route(root, holder, submitted_route)
+
     from coordinator_core.ops.dispatch_emit.fanout_cost import read_fanout
 
     record = run_token._read_rec(root, holder) or {}
@@ -1326,14 +1329,16 @@ def _start_requirements(ask_ctx: dict, *, all_of_pm_ask: bool) -> Optional[objec
     return None
 
 
-def _recorded_em_family(root: Path, chain_parent: Optional[str], run_id: str) -> Optional[str]:
+def _recorded_em_family(root: Path, chain_parent: Optional[str], run_id: str, *,
+                        verified_route: Optional[dict] = None) -> Optional[str]:
     """The family the minted run records as `em_family`, bound for this emit's composition.
 
     The chain parent's record, else this run's own, else the family this process's authenticated EM session
     resolves; a recorded family wins over host markers. Never read from a request parameter."""
     from coordinator_core.ops.dispatch_emit import em_family as _em_family, requirements_ledger as ledger
 
-    family = ledger.recorded_em_family(root, chain_parent) or ledger.recorded_em_family(root, run_id)
+    family = (verified_route or {}).get("provider")
+    family = family or ledger.recorded_em_family(root, chain_parent) or ledger.recorded_em_family(root, run_id)
     if family is None:
         try:
             family = _em_family.em_family(root)
@@ -1427,6 +1432,7 @@ def _unstamped_stem(sizing_rel: str) -> str:
 #: The run id this emit chose for a fresh mint, set before the mint so a caller that re-emits after a
 #: failure (which rolls the first mint back) hands it back as `preminted_run_id` and the reported id survives.
 FRESH_RUN_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_fresh_run_id", default=None)
+SUBMITTED_EM_ROUTE: "contextvars.ContextVar[Optional[dict]]" = contextvars.ContextVar("submitted_em_route", default=None)
 PRE_GATE_ASK_RUN_ID: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("dispatch_emit_pre_gate_ask_run_id", default=None)
 
 
@@ -3346,6 +3352,8 @@ def _dispatch_emit(
             (resume_hint or _announced_param_id(params)) if params.get("sizing_path") else None
         )
         announced_before = _announced_failure_read(liveness_root, premint or _announced_param_id(params))
+        from coordinator_core.ops.dispatch_emit.requirements_ledger import RoutingUnresolved
+
         try:
             reply = _dispatch_emit_body(
                 params,
@@ -3371,6 +3379,9 @@ def _dispatch_emit(
         except ScriptOverCapError:
             # The over-cap re-entry cuts parts from the tranche record this emit minted.
             raise
+        except RoutingUnresolved as exc:
+            writes.rollback()
+            return {"ok": False, "refused": exc.code, "error": f"{exc.code}: {exc}"}
         except BaseException as exc:
             writes.rollback()
             if isinstance(exc, Exception):
@@ -4009,7 +4020,6 @@ def _dispatch_emit_body(
 
         chain_parent = _chain_parent_param(ask_root, params)
         fresh_mint = bool(sizing_rel) and params.get("fresh") is True
-        recorded_family = _recorded_em_family(ask_root, chain_parent, run_id)
         retired_reserved = (
             reserved_param
             if reserved_param is not None and isinstance(reserved_param, str)
@@ -4121,6 +4131,21 @@ def _dispatch_emit_body(
             # Trap: a chained script under its parent's id collides on state/warp and the hop refuses it.
             run_id = f"warp-{_unstamped_stem(sizing_rel)}-{run_stamp}" if sizing_rel else f"ask-{run_stamp}"
             reserved_parent, rebound, output_redirect = None, False, None
+        from coordinator_core.ops.dispatch_emit import requirements_ledger as route_ledger
+
+        verified = route_ledger.route_from_lineage(
+            ask_root, run_id, chain_parent, resumes_ask, resumed_real, reserved_parent,
+        )
+        submitted = SUBMITTED_EM_ROUTE.get()
+        if submitted is not None and verified is not None and submitted != verified:
+            raise route_ledger.RoutingUnresolved("Submission and continuation disagree on the authenticated EM route.")
+        verified = verified or submitted
+        if verified is not None:
+            if route_ledger.route_backend(verified) != "claude":
+                from coordinator_core.ops.dispatch_emit import emit as runner_emit
+
+                runner_emit._HEADLESS_RUNNER.set(True)
+        recorded_family = _recorded_em_family(ask_root, chain_parent, run_id, verified_route=verified)
         prompt = ask if isinstance(ask, str) and ask else None
         sizing_stop = (
             intake_doc["em_analysis"].get(STOP_AFTER_KEY)
@@ -4162,6 +4187,8 @@ def _dispatch_emit_body(
         if ask_baton is not None:
             ask_ctx["baton"] = ask_baton
         ask_ctx["dir_absent_at_entry"] = not record_dir(Path(ask_ctx["root"]), run_id).is_dir()
+        if verified is not None:
+            route_ledger.bind_verified_route(ask_root, run_id, verified)
         try:
             persisted_ask = _write_ask_record(
                 Path(ask_ctx["root"]), run_id, ask_source, ask_ctx["prompt"] or ask_ctx["relayed_slice_text"]

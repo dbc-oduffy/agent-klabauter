@@ -879,6 +879,12 @@ def resume_paused(params: dict, root) -> dict:
     script = record_dir(base, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE
     if not script.is_file():
         return _err(f"{RESUME_PAUSED_OP}: composed the script for {run_id} but {script.name} is not on disk")
+    from coordinator_core.ops.dispatch_emit import minted_run, requirements_ledger as ledger
+
+    try:
+        takeover = ledger.route_takeover_available(base, run_id)
+    except ledger.RoutingUnresolved as exc:
+        return _err(f"{RESUME_PAUSED_OP}: {exc}")
     resumer = _record_resumer_as_driver(base, run_id, params.get("session_id"))
     fire_args = {"repoRoot": base.as_posix()}
     token = _carried_token(base, run_id, sizing, resumer)
@@ -903,7 +909,9 @@ def resume_paused(params: dict, root) -> dict:
     held = run_park_rows.read_chain(base, run_id)
     if held:
         reply["parked_rows"] = [{"row": row, "reason": why} for row, why in sorted(held.items())]
-    route = _native_resume_fields(str(script), fire_args, run_id)
+    minted_run.attach_fire_params(reply, base, run_id, fire_args, takeover=takeover)
+    route = ({"native": False, "no_native_path": "ownership takeover"} if takeover and resumer
+             else _native_resume_fields(str(script), fire_args, run_id))
     if route.get("native") and journaled != halt_resume_record.provider_prompt_sha256():
         return _err(
             f"{RESUME_PAUSED_OP}: run {run_id}'s journaled provider calls were composed under an older or unrecorded provider "

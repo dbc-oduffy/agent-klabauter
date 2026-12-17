@@ -284,7 +284,7 @@ def inherit_predecessor_state(root, run_id: str, predecessor: str) -> dict:
     import json
     from pathlib import Path
 
-    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, row_returns
+    from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, requirements_ledger as ledger, row_returns
 
     root = Path(root)
     if run_id == predecessor:
@@ -302,6 +302,23 @@ def inherit_predecessor_state(root, run_id: str, predecessor: str) -> dict:
         return {"ok": False, "error": "a run.json is missing or unreadable"}
     if not isinstance(run, dict) or not isinstance(prev, dict):
         return {"ok": False, "error": "a run.json is not an object"}
+    updates = {key: prev[key] for key in ("register_baseline", "all_of_pm_ask", "em_family")
+               if key in prev and key not in run}
+    updates[PREDECESSOR_FIELD] = predecessor
+    try:
+        route = ledger.route_from_lineage(root, run_id, predecessor)
+        if route is not None:
+            ledger.bind_verified_route(root, run_id, route, updates=updates)
+        else:
+            from coordinator_core.locked_write import held_lock
+
+            with held_lock(mine / "run.json", timeout=0.1):
+                latest = ledger.read_run(mine) or {}
+                if ledger.verified_route(latest) is not None:
+                    updates.pop("em_family", None)
+                ledger._replace_run(mine, {**latest, **updates})
+    except ledger.RoutingUnresolved as exc:
+        return {"ok": False, "error": str(exc), "refused": exc.code}
     inherited: list = []
     view = theirs / "requirements.md"
     if view.is_file() and not (mine / "requirements.md").is_file():
@@ -324,11 +341,6 @@ def inherit_predecessor_state(root, run_id: str, predecessor: str) -> dict:
     if added:
         (mine / "returns.json").write_text(json.dumps({**kept, **added}, sort_keys=True), encoding="utf-8")
         inherited.append("returns.json")
-    for key in ("register_baseline", "all_of_pm_ask", "em_family"):
-        if key in prev and key not in run:
-            run[key] = prev[key]
-    run[PREDECESSOR_FIELD] = predecessor
-    (mine / "run.json").write_text(json.dumps(run, sort_keys=True) + "\n", encoding="utf-8")
     inherited.append("run.json")
     from datetime import datetime, timezone
 

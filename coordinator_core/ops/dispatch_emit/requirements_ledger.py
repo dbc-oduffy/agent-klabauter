@@ -81,6 +81,7 @@ SUPERSEDES_FIELD = "supersedes"
 #: run.json key: the backend family the submitting EM authenticated (else its resolved worker backend); a chained or
 #: successor run reads it from the record, never from host env.
 EM_FAMILY_FIELD = "em_family"
+VERIFIED_EM_ROUTE = "verified_em_route"
 #: run.json key naming the halted run a minted successor inherited from (`halt_refire.PREDECESSOR_FIELD`).
 PREDECESSOR_FIELD = "predecessor"
 #: run.json key: UTC second of the last explicit set of `all_of_pm_ask` (revise or emit flag); the
@@ -446,6 +447,21 @@ def read_run(dir_: Path) -> Optional[dict]:
 def _write_run(dir_: Path, data: dict, *, was: Optional[str] = None) -> None:
     """Write run.json and mirror its `sizing_rel` into the bound-run index (`halted_run.bound_runs`); `was` is the
     sizing a rebind moved the run off."""
+    from coordinator_core.locked_write import held_lock
+
+    with held_lock(dir_ / RUN_FILE, timeout=0.1):
+        latest = verified_route(read_run(dir_) or {})
+        candidate = verified_route(data)
+        if latest is not None and candidate is not None and latest != candidate:
+            raise RoutingUnresolved(f"Run {dir_.name} is already bound to a different authenticated EM route.")
+        route = latest or candidate
+        if route is not None:
+            data = {**data, VERIFIED_EM_ROUTE: route, EM_FAMILY_FIELD: route["provider"]}
+        _replace_run(dir_, data, was=was)
+
+
+def _replace_run(dir_: Path, data: dict, *, was: Optional[str] = None) -> None:
+    """Replace run.json while holding its write lock."""
     from coordinator_core.atomic_replace import atomic_write_bytes
     from coordinator_core.ops.dispatch_emit import halted_run
 
@@ -2167,6 +2183,172 @@ def recorded_em_family(repo_root: Path, run_id: Optional[str]) -> Optional[str]:
     return _valid_family((read_run(run_dir(repo_root, run_id)) or {}).get(EM_FAMILY_FIELD))
 
 
+class RoutingUnresolved(ValueError):
+    code = "routing-unresolved"
+
+
+def verified_route(run: dict) -> Optional[dict]:
+    """Read versioned routing authority from a run record."""
+    if VERIFIED_EM_ROUTE not in run:
+        return None
+    route = run[VERIFIED_EM_ROUTE]
+    if (not isinstance(route, dict) or type(route.get("version")) is not int or route["version"] != 1
+            or not isinstance(route.get("session_id"), str) or not route["session_id"].strip()
+            or not _valid_family(route.get("provider"))
+            or run.get(EM_FAMILY_FIELD) not in (None, route["provider"])):
+        raise RoutingUnresolved("The run has invalid authenticated routing provenance.")
+    worker = route.get("worker_provider", route["provider"])
+    if not _valid_family(worker):
+        raise RoutingUnresolved("The run has an invalid worker provider.")
+    result = {key: route[key] for key in ("version", "session_id", "provider")}
+    if worker != route["provider"]:
+        result["worker_provider"] = worker
+    return result
+
+
+def route_backend(route: dict) -> str:
+    return route.get("worker_provider", route["provider"])
+
+
+def route_from_lineage(repo_root: Path, *run_ids: Optional[str]) -> Optional[dict]:
+    """Follow recorded continuation links to the nearest verified routes and require agreement."""
+    pending = list(run_ids)
+    seen = set()
+    route = None
+    while pending:
+        run_id = pending.pop()
+        if not isinstance(run_id, str) or not safe_id(run_id) or run_id in seen:
+            continue
+        if len(seen) == 32:
+            raise RoutingUnresolved("Authenticated route lineage exceeds the lookup limit.")
+        seen.add(run_id)
+        run = read_run(run_dir(repo_root, run_id)) or {}
+        candidate = verified_route(run)
+        if candidate is None:
+            pending.extend(run.get(key) for key in (
+                PREDECESSOR_FIELD, CHAIN_PARENT_FIELD, RESUMED_FROM_FIELD, SUPERSEDES_FIELD,
+            ))
+        elif route is None or candidate == route:
+            route = candidate
+        else:
+            raise RoutingUnresolved("Continuation records disagree on the authenticated EM route.")
+    return route
+
+
+def bind_verified_route(repo_root: Path, run_id: str, route: dict, *,
+                        updates: Optional[dict] = None) -> None:
+    """Conditionally publish route and continuation metadata in one run-record replacement."""
+    from coordinator_core.locked_write import held_lock
+
+    directory = run_dir(repo_root, run_id)
+    candidate = verified_route({VERIFIED_EM_ROUTE: route})
+    with held_lock(directory / RUN_FILE, timeout=0.1):
+        prior = read_run(directory) or {}
+        recorded = verified_route(prior)
+        if recorded is not None and recorded != candidate:
+            raise RoutingUnresolved(f"Run {run_id} is already bound to a different authenticated EM route.")
+        changes = {**(updates or {}), VERIFIED_EM_ROUTE: candidate, EM_FAMILY_FIELD: candidate["provider"]}
+        if any(prior.get(key) != value for key, value in changes.items()):
+            _replace_run(directory, {**prior, **changes})
+
+
+def recorded_route_owner(repo_root: Path, run_id: str, route: Optional[dict] = None) -> Optional[str]:
+    from coordinator_core.ops.dispatch_emit.ask_contract import SUBMITTER_FIELD, read_run_stage
+    from coordinator_core.ops.dispatch_emit.halted_run import recorded_emitter
+
+    if route is not None:
+        return route["session_id"]
+    stage = read_run_stage(repo_root, run_id) or {}
+    owner = recorded_emitter(repo_root, run_id) or stage.get(SUBMITTER_FIELD) or stage.get("session_id")
+    return owner if isinstance(owner, str) and owner else None
+
+
+def route_takeover_available(repo_root: Path, run_id: str) -> bool:
+    """Receipt hint only. workflow.fire verifies actor, repository and liveness before rebinding."""
+    from coordinator_core.session.liveness import session_live
+
+    owner = recorded_route_owner(repo_root, run_id, route_from_lineage(repo_root, run_id))
+    return owner is None or not session_live(owner)
+
+
+def recover_verified_route(repo_root: Path, run_id: str, authenticated: Optional[dict]) -> dict:
+    """Recover an issued run from verified lineage or the authenticated legacy owner."""
+    route = route_from_lineage(repo_root, run_id)
+    if route is None and authenticated is not None:
+        owner = recorded_route_owner(repo_root, run_id)
+        if owner == authenticated.get("session_id"):
+            route = authenticated
+    if route is None or (authenticated is not None and any(
+        route[key] != authenticated.get(key) for key in ("session_id", "provider")
+    )):
+        raise RoutingUnresolved(route_refusal(repo_root, run_id, route))
+    bind_verified_route(repo_root, run_id, route)
+    return route
+
+
+def route_refusal(repo_root: Path, run_id: str, route: Optional[dict] = None) -> str:
+    from coordinator_core.session.liveness import session_live
+
+    owner = recorded_route_owner(repo_root, run_id, route)
+    if owner and session_live(owner):
+        return f"Run {run_id} belongs to live EM session {owner}."
+    return f"Run {run_id} has no matching authenticated route. Start with takeover: true from a registered EM in this repo."
+
+
+def take_over_verified_route(repo_root: Path, run_id: str, authenticated: dict) -> dict:
+    """Rebind an issued run after the caller's takeover authority has been verified."""
+    from coordinator_core.locked_write import held_lock
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    from coordinator_core.ops.dispatch_emit.halted_run import fire_live
+    from coordinator_core.warm.live_runs import run_owner_holds
+    from coordinator_core.session.liveness import session_live
+
+    directory = run_dir(repo_root, run_id)
+    candidate = verified_route({VERIFIED_EM_ROUTE: authenticated})
+    with held_lock(directory / RUN_FILE, timeout=0.1):
+        record = read_run(directory) or {}
+        stage = read_run_stage(repo_root, run_id) or {}
+        if stage.get("stage") in ("landed", "withdrawn"):
+            raise RoutingUnresolved(f"Run {run_id} is already {stage['stage']}.")
+        route = route_from_lineage(repo_root, run_id)
+        if route is not None and route["session_id"] == candidate["session_id"]:
+            if route["provider"] != candidate["provider"]:
+                raise RoutingUnresolved(f"Run {run_id}'s owner is bound to a different provider.")
+            if verified_route(record) is None:
+                _replace_run(directory, {**record, VERIFIED_EM_ROUTE: route, EM_FAMILY_FIELD: route["provider"]})
+            return route
+        owner = recorded_route_owner(repo_root, run_id, route)
+        if owner and owner != candidate["session_id"] and session_live(owner):
+            raise RoutingUnresolved(f"Run {run_id}'s previous owner {owner} is live.")
+        driver = stage.get("session_id")
+        if (isinstance(driver, str) and driver not in (owner, candidate["session_id"])
+                and session_live(driver)) or fire_live(repo_root, run_id) or (
+                    not owner and driver != candidate["session_id"] and run_owner_holds(repo_root, run_id)
+                ):
+            raise RoutingUnresolved(f"Run {run_id} still has a live driver.")
+        previous = route or {"session_id": owner or "unknown", "provider": _valid_family(record.get(EM_FAMILY_FIELD))}
+        _replace_run(directory, {
+            **record, VERIFIED_EM_ROUTE: candidate, EM_FAMILY_FIELD: candidate["provider"],
+            "previous_em_route": previous,
+        })
+        return candidate
+
+
+def recover_chained_route(repo_root: Path, run_id: str) -> dict:
+    """An unfired child follows a documented takeover of its parent."""
+    record = read_run(run_dir(repo_root, run_id)) or {}
+    parent = record.get(CHAIN_PARENT_FIELD)
+    if isinstance(parent, str) and safe_id(parent):
+        record_parent = read_run(run_dir(repo_root, parent)) or {}
+        parent_route = verified_route(record_parent)
+        child_route = verified_route(record)
+        previous = record_parent.get("previous_em_route")
+        if (parent_route and child_route and child_route != parent_route and isinstance(previous, dict)
+                and previous.get("session_id") == child_route["session_id"]):
+            return take_over_verified_route(repo_root, run_id, parent_route)
+    return recover_verified_route(repo_root, run_id, None)
+
+
 def record_em_family(repo_root: Path, run_id: str, family: Optional[str]) -> bool:
     """Record `family` as run `run_id`'s `em_family` unless it already records one; True when written.
 
@@ -2185,7 +2367,7 @@ def record_em_family(repo_root: Path, run_id: str, family: Optional[str]) -> boo
 def start(
     repo_root: Path, run_id: str, *, all_of_pm_ask: bool = False, resumed_from: Optional[str] = None,
     session_id: Optional[str] = None, chain_parent: Optional[str] = None, supersedes: Optional[str] = None,
-    em_family: Optional[str] = None,
+    em_family: Optional[str] = None, verified_em_route: Optional[dict] = None,
 ) -> Path:
     """Make the run ledger-bearing (emit time). Returns the run dir. `resumed_from` names the halted
     run this one resumes; omitted, a rebound run keeps the link its run.json already carries.
@@ -2237,6 +2419,8 @@ def start(
     data["all_of_pm_ask"], at = lineage_all_of(repo_root, run_id, own)
     if at:
         data[ALL_OF_AT_FIELD] = at
+    if verified_em_route is not None:
+        data.update({VERIFIED_EM_ROUTE: verified_em_route, EM_FAMILY_FIELD: verified_em_route.get("provider")})
     _write_run(dir_, data)
     if chain_parent is not None:
         parent_dir = run_dir(repo_root, chain_parent)
@@ -2925,7 +3109,8 @@ def _mint_parked_successor(
         ):
             return cand.name
     succ = op.mint_warp_run_id(sizing_rel)
-    succ_dir = start(root, succ, resumed_from=run_id, all_of_pm_ask=bool(run.get("all_of_pm_ask")))
+    succ_dir = start(root, succ, resumed_from=run_id, all_of_pm_ask=bool(run.get("all_of_pm_ask")),
+                     verified_em_route=route_from_lineage(root, run_id))
     carried = {"sizing_rel": sizing_rel}
     for key in (SIZING_STAMP_FIELD, EARLIER_SIZINGS_FIELD, REGISTER_BASELINE_FIELD, EM_FAMILY_FIELD):
         if key in run:

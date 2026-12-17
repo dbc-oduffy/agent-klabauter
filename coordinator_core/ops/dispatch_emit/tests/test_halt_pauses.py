@@ -18,6 +18,12 @@ BLITZ = "export const meta = { phases: [{ title: 'Plan' }] };\nreturn { ready: [
 BASE = "a" * 40
 
 
+@pytest.fixture(autouse=True)
+def _no_ambient_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The launching session's own id never stands in as the resuming EM."""
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+
+
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tmp_path / ".git").mkdir()
@@ -332,6 +338,27 @@ def test_resume_paused_carries_the_compose_refusal_reason(repo: Path, monkeypatc
 @pytest.fixture(autouse=True)
 def _headless_route(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda s, a, r: {"native": False, "no_native_path": "headless"})
+
+
+def test_resume_handoff_offers_takeover_for_ended_owner(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+    from coordinator_core.session import liveness
+
+    _halt(repo)
+    _stub_compose(monkeypatch)
+    route = {"version": 1, "session_id": "prior-em", "provider": "claude"}
+    ledger.start(repo, RUN, verified_em_route=route)
+    monkeypatch.setattr(liveness, "session_live", lambda _sid: False)
+    monkeypatch.setattr(halt_pauses, "_native_resume_fields", lambda *_: {
+        "native": True, "native_call": "visible Workflow",
+    })
+    out = halt_pauses.resume_paused({"run_id": RUN, "session_id": "next-em"}, repo)
+    assert out["exit_code"] == 0 and out["native"] is False
+    assert "native_call" not in out
+    params = out["fire_params"]
+    assert params["takeover"] is True and "backend" not in params
+    assert params["script_path"] == out["script_path"] and params["args"] == out["fire_args"]
+    assert ledger.route_from_lineage(repo, RUN) == route
 
 
 def test_native_resume_refuses_when_journaled_providers_were_composed_under_another_hash(

@@ -27,6 +27,9 @@ def verified_caller(monkeypatch: pytest.MonkeyPatch) -> None:
 def env(monkeypatch: pytest.MonkeyPatch) -> dict:
     box: dict = {}
     monkeypatch.setattr("coordinator_core.session.caller_env.effective_caller_env", lambda: dict(box))
+    monkeypatch.setattr(op, "_interactive_em_family", lambda *a: (
+        ("sess-1", "claude") if box.get("CLAUDECODE") and not box.get("CODEX_THREAD_ID") else None
+    ))
     return box
 
 
@@ -81,7 +84,7 @@ def test_claude_em_explicit_headless_still_fires_and_names_the_choice(tmp_path, 
 
 
 def test_codex_em_fires_headless_and_names_no_native_path(tmp_path, env, fired, seen) -> None:
-    env["CODEX_THREAD_ID"] = "t-1"
+    env["CODEX_THREAD_ID"] = "sess-1"
     reply = _submit(tmp_path, caller="codex-em")
     assert len(fired) == 1
     assert reply["no_native_path"] == "no_native_path: codex"
@@ -89,7 +92,7 @@ def test_codex_em_fires_headless_and_names_no_native_path(tmp_path, env, fired, 
 
 
 def test_codex_em_in_a_claude_shell_stays_headless(tmp_path, env, fired, seen) -> None:
-    env["CLAUDECODE"] = "1"
+    env.update(CLAUDECODE="1", CODEX_THREAD_ID="sess-1")
     reply = _submit(tmp_path, caller="codex-em")
     assert len(fired) == 1
     assert reply["no_native_path"] == "no_native_path: codex"
@@ -130,7 +133,7 @@ def _registry(monkeypatch: pytest.MonkeyPatch, records: list) -> None:
 @pytest.mark.parametrize("caller,flag,executor", [("claude-em", "CLAUDECODE", None), ("codex-em", "CODEX_THREAD_ID", None),
                                                   ("claude-em", "CLAUDECODE", "headless")])
 def test_active_fire_for_the_minted_run_is_named_and_nothing_fires(tmp_path, env, fired, seen, monkeypatch, caller, flag, executor) -> None:
-    env[flag] = "1"
+    env[flag] = "sess-1" if flag == "CODEX_THREAD_ID" else "1"
     _registry(monkeypatch, [{"fire_id": "fire-live", "run_id": "run-abc123", "state": "running"}])
     extra = {"executor": executor} if executor else {}
     reply = _submit(tmp_path, caller=caller, **extra)
@@ -140,7 +143,7 @@ def test_active_fire_for_the_minted_run_is_named_and_nothing_fires(tmp_path, env
 
 
 def test_exited_fire_for_the_run_does_not_block_fire_params(tmp_path, env, fired, seen, monkeypatch) -> None:
-    env["CODEX_THREAD_ID"] = "t-1"
+    env["CODEX_THREAD_ID"] = "sess-1"
     _registry(monkeypatch, [{"fire_id": "fire-old", "run_id": "run-abc123", "state": "exited"},
                             {"fire_id": "fire-other", "run_id": "run-zzz", "state": "running"}])
     reply = _submit(tmp_path, caller="codex-em")
@@ -151,7 +154,7 @@ def test_exited_fire_for_the_run_does_not_block_fire_params(tmp_path, env, fired
 def test_active_fire_is_matched_by_script_and_sha_when_no_run_id_is_minted(tmp_path, env, fired, seen, monkeypatch) -> None:
     import hashlib
 
-    env["CODEX_THREAD_ID"] = "t-1"
+    env["CODEX_THREAD_ID"] = "sess-1"
     monkeypatch.setattr(
         hook, "evaluate",
         lambda payload: rewrite_input("PreToolUse", {"scriptPath": str(tmp_path / "run.mjs")}, "emitted") | {

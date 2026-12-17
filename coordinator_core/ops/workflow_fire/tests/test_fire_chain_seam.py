@@ -114,22 +114,25 @@ def test_spawn_failure_with_session_id_raises_and_discards(tmp_path: Path, monke
 
 
 def test_a_waited_fire_of_a_chaining_run_stamps_its_child_due_and_starts_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+    from coordinator_core.ops.workflow_fire import headless
     from coordinator_core.ops.workflow_fire.tests.test_fire import _chained_child, _stage_run
 
     monkeypatch.setattr(fire, "resolve_plugin_dir", lambda: str(tmp_path))
     repo, script = _repo_with_script(tmp_path)
     _stage_run(repo, "run-seam", "sizing")
+    ledger.bind_verified_route(repo, "run-seam", {
+        "version": 1, "session_id": "33333333-3333-4333-8333-333333333333", "provider": "claude",
+    })
     child = _chained_child(repo, "run-seam")
     launched = []
-    real_fire = fire.fire_workflow
 
     def _launcher(script_path, **kwargs):
-        if kwargs.get("run_id") == child:
-            launched.append(script_path)
-            return {"fire_id": "d" * 32}
-        return real_fire(script_path, **kwargs)
+        assert kwargs["run_id"] == child and kwargs["backend"] == "claude"
+        launched.append(script_path)
+        return {"fire_id": "d" * 32}
 
-    monkeypatch.setattr(fire, "fire_workflow", _launcher)
+    monkeypatch.setattr(headless, "start", _launcher)
     record = fire.fire_workflow(
         str(script), cwd=str(repo), claude_bin=str(_stub_claude(tmp_path)), run_id="run-seam",
         session_id="33333333-3333-4333-8333-333333333333", wait=True,

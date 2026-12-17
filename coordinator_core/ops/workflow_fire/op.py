@@ -161,6 +161,7 @@ from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.intended_stop import INTENDED_STOP_OUTCOMES
 from coordinator_core.ops.workflow_fire.wait import DEFAULT_TIMEOUT_S
+from coordinator_core.ops.dispatch_emit.requirements_ledger import RoutingUnresolved
 
 if TYPE_CHECKING:
     from coordinator_core.ops.workflow_fire.session_runs import FireOwnership
@@ -169,7 +170,9 @@ if TYPE_CHECKING:
 @register_op("workflow.fire")
 def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
     """JSON-RPC "workflow.fire" handler -- see module docstring for the
-    wire contract.
+    wire contract. `takeover: true` lets an authenticated EM registered to
+    this repository claim an issued run from an ended owner. Use the current
+    launcher receipt, omitting selectors bound to the prior session.
 
     Raises:
         ValueError -- if ``script_path`` is missing.
@@ -191,26 +194,196 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
         dispatch_emit.op.FiredDriftError -- if ``expected`` is supplied and
             differs from the on-disk bytes at ``script_path``.
     """
-    plan = _fire_plan(params)
-    refusal = _off_family_refusal(params, repo_root)
-    if refusal is not None:
-        return refusal
-    params, plan = _family_defaults(params, plan, repo_root)
     from coordinator_core.ops.workflow_fire.authority import require_fire_authority
 
-    principal = require_fire_authority(
+    plan = _fire_plan(params)
+    principal = None
+    try:
+        takeover = None
+        if "takeover" in params:
+            if params["takeover"] is not True or repo_root is None:
+                raise RoutingUnresolved("Takeover requires takeover: true and a resolved repository.")
+            takeover, principal = _takeover_caller(repo_root, plan, params.get("caller_session_id"))
+        params, plan = _family_defaults(params, plan, repo_root, takeover=takeover)
+        if takeover is not None and not plan.get("verified_em_route"):
+            raise RoutingUnresolved("Takeover is available only for a recorded engine-issued run.")
+    except RoutingUnresolved as exc:
+        return {"refused": exc.code, "reason": str(exc), "execution_started": False}
+    if not plan.get("verified_em_route"):
+        refusal = _off_family_refusal(params, repo_root)
+        if refusal is not None:
+            return refusal
+    principal = principal or require_fire_authority(
         plan["script_path"], plan["expected"], cwd=str(repo_root) if repo_root is not None else None,
         native=plan["executor"] == "headless",
         backend=plan["backend"] or ("codex" if plan["executor"] == "headless" else "claude"),
         submitted_session_id=params.get("caller_session_id"),
     )
-    return _fire_authorized(params, repo_root, principal, _plan=plan)
+    route = plan.get("verified_em_route")
+    if (route is not None and principal is not None and (principal.role == "em" or principal.grant_verified)
+            and principal.session_id != route["session_id"]):
+        from coordinator_core.ops.dispatch_emit.requirements_ledger import route_refusal
+
+        root = Path(repo_root) if repo_root is not None else Path(fire._resolve_target_repo(Path(plan["script_path"]), None))
+        return {
+            "refused": RoutingUnresolved.code, "execution_started": False,
+            "reason": route_refusal(root, plan["run_id"], route),
+        }
+    result = _fire_authorized(params, repo_root, principal, _plan=plan)
+    root = result.get("repo_root")
+    if plan.get("verified_em_route") and result.get("execution_started") is True and isinstance(root, str):
+        from coordinator_core.ask_spool.drain import settle_owner_resumed_hold
+
+        settle_owner_resumed_hold(Path(root), plan["run_id"])
+    return result
 
 
-def _family_defaults(params: dict, plan: dict, repo_root: Optional[Path]) -> tuple:
-    """`(params, plan)` with an omitted backend and executor set to the calling EM's family (claude -> claude
-    executor; another family -> that backend, headless); unchanged when either is given or no family resolves."""
-    if params.get("backend") is not None or params.get("executor") is not None:
+def _takeover_caller(repo_root: Path, plan: dict, submitted_session_id: Optional[str]) -> tuple:
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.engine_ask_submit import _caller_family, _registered_host, _with_bound_identity
+    from coordinator_core.ops.workflow_fire.authority import require_fire_authority
+    from coordinator_core.session import external_registry
+
+    identity = _with_bound_identity({}, repo_root)
+    session = identity.get("session_id")
+    provider = _caller_family(identity.get("caller"))
+    if not session or provider is None:
+        raise RoutingUnresolved("Takeover requires an authenticated EM session.")
+    principal = require_fire_authority(
+        plan["script_path"], plan["expected"], cwd=str(repo_root), native=True,
+        backend=provider, submitted_session_id=submitted_session_id,
+    )
+    if principal.session_id != session or (principal.role != "em" and not principal.grant_verified):
+        raise RoutingUnresolved("Takeover requires an authenticated EM session.")
+    row = _registered_host(session)
+    if row is None and provider == "claude":
+        row = external_registry.lookup_claude(session)
+    cwd = row.get("cwd") if isinstance(row, dict) else None
+    try:
+        caller_path = Path(cwd).resolve() if isinstance(cwd, str) and Path(cwd).is_absolute() else None
+        caller_root = next((path for path in (caller_path, *caller_path.parents)
+                            if (path / ".git").exists()), None) if caller_path is not None else None
+        root = Path(repo_root).resolve()
+        if root.name == ".git":
+            root = root.parent
+        same_repo = caller_root is not None and resolve_git_common_dir(caller_root) == resolve_git_common_dir(root)
+    except (OSError, ValueError):
+        same_repo = False
+    if not same_repo:
+        raise RoutingUnresolved("Takeover requires an EM registered to this repository.")
+    from coordinator_core.ops.dispatch_emit.worker_family_constraint import WorkerFamilyForbidden, constrain
+
+    try:
+        backend, reason = constrain(provider, repo_root, preference=("claude", "codex"))
+    except WorkerFamilyForbidden as exc:
+        raise RoutingUnresolved(str(exc)) from exc
+    route = {"version": 1, "session_id": session, "provider": provider}
+    if reason is not None:
+        route["worker_provider"] = backend
+    return route, principal
+
+
+def _issued_route(params: dict, plan: dict, repo_root: Optional[Path], *, recover_owner: bool,
+                  takeover: Optional[dict] = None) -> Optional[dict]:
+    """Resolve an issued script's own run before consulting any provider selector."""
+    import re
+
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_DIR_ROOT
+
+    script = Path(plan["script_path"])
+    if repo_root is None and (
+        script.match("scratch/warp/*.workflow.mjs") or script.name == "resume-script.workflow.mjs"
+    ):
+        repo_root = Path(fire._resolve_target_repo(script.resolve(), None))
+    if repo_root is None:
+        return None
+    root = Path(repo_root).resolve()
+    if root.name == ".git":
+        root = root.parent
+    script = (root / script).resolve()
+    path_id = None
+    if script.parent == root / RUN_DIR_ROOT and script.name.endswith(".workflow.mjs"):
+        path_id = re.sub(r"\.(?:staged-[0-9a-f]{64}|start-[0-9a-f]{12})$", "",
+                         script.name.removesuffix(".workflow.mjs"))
+    elif script.name == "resume-script.workflow.mjs" and script.parent.parent == root / RECORD_DIR_ROOT:
+        path_id = script.parent.name
+    claimed_id = plan["run_id"]
+    if (script.parent == root / RUN_DIR_ROOT and isinstance(claimed_id, str) and ledger.safe_id(claimed_id)
+            and re.fullmatch(rf"resume-{re.escape(claimed_id)}-[0-9a-f]{{6}}\.launcher\.workflow\.mjs", script.name)):
+        from coordinator_core.ops.dispatch_emit import halt_resume_record
+
+        launcher = halt_resume_record.latest_launcher(ledger.run_dir(root, claimed_id))
+        if launcher and (root / launcher["script_path"]).resolve() == script:
+            path_id = claimed_id
+    if path_id is not None and not ledger.safe_id(path_id):
+        path_id = None
+    run = ledger.read_run(ledger.run_dir(root, path_id)) if path_id else None
+    if takeover is not None and path_id and run is None:
+        from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+        if read_run_stage(root, path_id) is None and run_token._read_rec(root, path_id) is None:
+            raise RoutingUnresolved(f"Run {path_id} has no stage or issued token for takeover.")
+        run = {}
+    if not (run_token.is_ask_run_id(path_id) or (run is not None and path_id.startswith("warp-"))):
+        if isinstance(claimed_id, str) and ledger.safe_id(claimed_id):
+            claimed_run = ledger.read_run(ledger.run_dir(root, claimed_id)) or {}
+            if ledger.VERIFIED_EM_ROUTE in claimed_run:
+                raise RoutingUnresolved(f"Script path is not bound to issued run {claimed_id}.")
+        return None
+    if claimed_id is not None and claimed_id != path_id:
+        raise RoutingUnresolved(f"Script belongs to issued run {path_id}, not {claimed_id}.")
+    if takeover is not None:
+        if not script.is_file():
+            raise RoutingUnresolved("Takeover requires the run's recorded launcher to be present.")
+        backend = ledger.route_backend(takeover)
+        if params.get("backend") not in (None, backend) or (
+            params.get("executor") == "claude" and backend != "claude"
+        ):
+            raise RoutingUnresolved("Takeover selectors conflict with the authenticated successor's worker route.")
+        route = ledger.take_over_verified_route(root, path_id, takeover)
+        from coordinator_core.ops.dispatch_emit.ask_contract import adopt_run_stage_at, read_run_stage
+
+        stage = read_run_stage(root, path_id)
+        if stage and stage.get("session_id") != route["session_id"]:
+            adopt_run_stage_at(ledger.run_dir(root, path_id), route["session_id"])
+    else:
+        route = ledger.verified_route(run or {})
+    if route is None:
+        route = ledger.route_from_lineage(root, path_id)
+        if route is not None:
+            ledger.bind_verified_route(root, path_id, route)
+        else:
+            authenticated = None
+            if recover_owner and run is not None:
+                from coordinator_core.ops.engine_ask_submit import _caller_family, _with_bound_identity
+
+                identity = _with_bound_identity({}, root)
+                provider = _caller_family(identity.get("caller"))
+                if identity.get("session_id") and provider:
+                    authenticated = {"version": 1, "session_id": identity["session_id"], "provider": provider}
+            route = ledger.recover_verified_route(root, path_id, authenticated)
+    if params.get("backend") not in (None, ledger.route_backend(route)) or (
+        params.get("executor") == "claude" and ledger.route_backend(route) != "claude"
+    ):
+        raise RoutingUnresolved(f"Fire selectors conflict with run {path_id}'s authenticated EM route.")
+    return {**route, "run_id": path_id}
+
+
+def _family_defaults(params: dict, plan: dict, repo_root: Optional[Path], *, recover_owner: bool = True,
+                     takeover: Optional[dict] = None) -> tuple:
+    """Use durable routing for issued runs and caller defaults for other workflows."""
+    route = _issued_route(params, plan, repo_root, recover_owner=recover_owner, takeover=takeover)
+    if route is not None:
+        from coordinator_core.ops.dispatch_emit.requirements_ledger import route_backend
+
+        family = route_backend(route)
+        executor = params.get("executor") or ("claude" if family == "claude" else "headless")
+        selected = {"backend": family, "executor": executor, "run_id": route["run_id"]}
+        if takeover is not None and plan["notify_to"] is None:
+            selected["notify_to"] = route["session_id"]
+        return {**params, **selected}, {**plan, **selected, "verified_em_route": route}
+    if not recover_owner or params.get("backend") is not None or params.get("executor") is not None:
         return params, plan
     from coordinator_core.ops.dispatch_emit.em_family import em_family
 
@@ -257,26 +430,7 @@ def _fire_plan(params: dict) -> dict:
 
         guard_against_fired_drift(Path(script_path), expected)
 
-    script = Path(script_path)
-    if (params.get("backend") is None and params.get("executor") is None
-            and script.match("scratch/warp/ask-*.workflow.mjs")):
-        raise ValueError("Issued ask requires an explicit execution route. Use the submit receipt's "
-                         "fire_params or recover the backend and executor from the original submit.")
     run_id = params.get("run_id")
-    if params.get("refire") is True and script.match("scratch/warp/ask-*.workflow.mjs"):
-        from coordinator_core.ops.dispatch_emit.run_token import is_ask_run_id
-
-        issued_id = script.name.removesuffix(".workflow.mjs")
-        if is_ask_run_id(issued_id):
-            if run_id is not None and run_id != issued_id:
-                raise ValueError("refire run_id differs from the issued ask script")
-            run_id = issued_id
-    elif run_id is None and script.match("scratch/warp/ask-*.workflow.mjs"):
-        from coordinator_core.ops.dispatch_emit.run_token import is_ask_run_id
-
-        issued_id = script.name.removesuffix(".workflow.mjs")
-        if is_ask_run_id(issued_id):
-            run_id = issued_id
     backend = params.get("backend")
     if backend is not None:
         check_backend(backend)
@@ -315,7 +469,13 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
     the principal a queued submission recorded."""
     from coordinator_core.ops.workflow_fire.authority import fire_record_caller_session_id
 
-    plan = _plan or _fire_plan(params)
+    if _plan is None:
+        try:
+            params, plan = _family_defaults(params, _fire_plan(params), repo_root, recover_owner=False)
+        except RoutingUnresolved as exc:
+            return {"refused": exc.code, "reason": str(exc), "execution_started": False}
+    else:
+        plan = _plan
     notify_to, script_path, expected = plan["notify_to"], plan["script_path"], plan["expected"]
     run_id, backend, executor = plan["run_id"], plan["backend"], plan["executor"]
     if executor not in ("headless", "claude"):

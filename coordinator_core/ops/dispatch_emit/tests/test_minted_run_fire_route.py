@@ -78,3 +78,22 @@ def test_backend_prefers_run_stage_then_caller_vendor_then_codex(repo: Path) -> 
         assert minted_run._run_backend(repo, RUN) == "grok"
         stage.write_text(json.dumps({"backend": "bogus"}), encoding="utf-8")
         assert minted_run._run_backend(repo, RUN) == "claude"
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_start_handoff_offers_takeover_only_for_an_ended_owner(repo, monkeypatch, live):
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+    from coordinator_core.session import liveness
+
+    route = {"version": 1, "session_id": "prior-em", "provider": "claude", "worker_provider": "codex"}
+    ledger.start(repo, RUN, verified_em_route=route)
+    monkeypatch.setattr(liveness, "session_live", lambda sid: live and sid == "prior-em")
+    reply = minted_run._start(repo, RUN, wait=False)
+    assert reply["ok"]
+    params = reply["fire_params"]
+    if live:
+        assert "takeover" not in params and params["backend"] == "codex"
+    else:
+        assert params["takeover"] is True and "backend" not in params
+    assert params["run_id"] == RUN and params["args"]["runToken"]
+    assert ledger.route_from_lineage(repo, RUN) == route

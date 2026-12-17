@@ -59,7 +59,9 @@ def process_table_batch() -> Iterator[None]:
 
 
 def _live_descendant(pid: int) -> Optional[bool]:
-    """True when a descendant of pid runs, False when none does, None when the process table is unreadable."""
+    """True when a descendant of the ended process pid runs, False when none does, None when the table is unreadable.
+
+    A process now running under pid reused the number: only children older than it can belong to the ended one."""
     try:
         from coordinator_core.bash_guards import _host_probe
         from coordinator_core.bash_guards._heavy_admission_contract import ProcRow
@@ -72,7 +74,11 @@ def _live_descendant(pid: int) -> Optional[bool]:
         if batch is not None and not batch:
             batch.append(rows)
         root = ProcRow(pid, 0, 0, "")
-        return len(_subtree(root, _children(rows))) > 1
+        children = _children(rows)
+        reused = next((row for row in rows if row.pid == pid), None)
+        if reused is not None:
+            children[pid] = [child for child in children.get(pid, ()) if child.ctime < reused.ctime]
+        return len(_subtree(root, children)) > 1
     except Exception:  # noqa: BLE001 - unreadable table is unknown, never dead
         return None
 

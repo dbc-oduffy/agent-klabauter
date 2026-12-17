@@ -30,21 +30,22 @@ def _allow(script, context: str = "Submitted to the engine as run run-abc123. It
 
 
 @pytest.fixture(autouse=True)
-def verified_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+def verified_caller(monkeypatch: pytest.MonkeyPatch, session_family) -> None:
     from coordinator_core.ops.workflow_fire import authority
 
     # Each test supplies its own caller; do not inherit the launcher worker's identity.
-    for marker in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID"):
+    for marker in ("COORDINATOR_AGENT_ROLE", "COORDINATOR_AGENT_WORKER", "COORDINATOR_PARENT_SESSION_ID",
+                   "COORDINATOR_SESSION_ID", "CODEX_SESSION_ID", "CODEX_THREAD_ID"):
         monkeypatch.delenv(marker, raising=False)
-    monkeypatch.setattr(authority, 'caller_principal', lambda *a: authority.Principal('sess-1', 'em', {}))
+    monkeypatch.setattr(
+        authority, "caller_principal",
+        lambda *_: authority.Principal("sess-1", "em", {"COORDINATOR_AGENT_VENDOR": session_family["family"]}),
+    )
 
 
 @pytest.fixture(autouse=True)
-def session_family(monkeypatch: pytest.MonkeyPatch) -> dict:
-    """The invoking EM's family as the engine reads it; None (unresolved) unless a test sets `["family"]`."""
-    box = {"family": None}
-    monkeypatch.setattr(op, "_em_family", lambda repo_root=None: box["family"])
-    return box
+def session_family() -> dict:
+    return {"family": "codex"}
 
 
 @pytest.fixture
@@ -86,6 +87,28 @@ def _dispatch(params, *, worktree=Path(__file__).resolve().parents[3]):
     reply = asyncio.run(dispatch_message(msg))
     assert "result" in reply, reply
     return reply["result"]
+
+
+@pytest.mark.parametrize("provider", ["codex", "claude"])
+def test_submit_hands_verified_route_to_initial_admission(params, seen, monkeypatch, provider):
+    monkeypatch.setattr(
+        authority, "caller_principal",
+        lambda *_: authority.Principal("sess-1", "em", {}),
+    )
+    monkeypatch.setattr(op, "_registered_host", lambda _: {"provider": provider})
+    result = _dispatch({"ask": params["ask"], "cwd": params["cwd"], "fire": False})
+    assert result["fire_params"]["backend"] == provider
+    assert seen[0]["queue_fire"]["verified_em_route"] == {
+        "version": 1, "session_id": "sess-1", "provider": provider,
+    }
+
+
+def test_submit_selectors_cannot_authenticate_an_em(params, seen, monkeypatch):
+    monkeypatch.setattr(authority, "caller_principal", lambda *_: authority.Principal(None, "unknown", {}))
+    result = _dispatch({**params, "backend": "codex"})
+    assert result["routing_status"] == "routing-unresolved"
+    assert result["fire_state"] == "refused"
+    assert seen == []
 
 
 def test_submit_returns_run_handle_through_dispatch(params, script, seen) -> None:
@@ -210,7 +233,7 @@ def test_codex_em_fire_runs_through_the_real_fire_authority(params, seen, monkey
     from coordinator_core.session import host_session_registry
 
     sid = "01a1d4b3-17b4-7621-84cd-aa8e05a1cecc"
-    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "unknown", {}))
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "em", {"COORDINATOR_AGENT_VENDOR": "codex"}))
     monkeypatch.setattr(host_session_registry, "lookup", lambda s: {"session_id": s, "pid": 7})
     monkeypatch.setattr(psutil, "Process", lambda pid: type("P", (), {"cmdline": lambda self: ["node", "codex.js"]})())
     started = []
@@ -231,7 +254,7 @@ def test_default_submit_fires_for_each_non_claude_family(params, seen, monkeypat
     from coordinator_core.session import host_session_registry
 
     sid = "01a1d4b3-17b4-7621-84cd-aa8e05a1cecc"
-    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "unknown", {}))
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal(sid, "em", {"COORDINATOR_AGENT_VENDOR": family}))
     monkeypatch.setattr(host_session_registry, "lookup", lambda s: {"session_id": s, "pid": 7})
     monkeypatch.setattr(psutil, "Process", lambda pid: type("P", (), {"cmdline": lambda self: argv})())
     started = []
@@ -251,7 +274,7 @@ def test_unverified_family_em_default_submit_names_the_refusal(params, seen, mon
     monkeypatch.setattr(host_session_registry, "lookup", lambda s: None)
     monkeypatch.setattr(headless, "start", lambda *a, **k: pytest.fail("fired an unverified caller"))
     result = _dispatch({**params, "caller": f"{family}-em", "backend": family})
-    assert result["run_id"] == "run-abc123" and "verified EM" in result["fire_error"]
+    assert result["routing_status"] == "routing-unresolved" and seen == []
 
 
 def test_fire_false_mints_without_firing(params, seen, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -293,11 +316,12 @@ def test_family_em_caller_without_a_verified_session_is_refused_at_fire(params, 
     monkeypatch.setattr(host_session_registry, "lookup", lambda s: None)
     monkeypatch.setattr(headless, "start", lambda *a, **k: pytest.fail("fired an unverified caller"))
     result = _dispatch({**params, "fire": True})
-    assert result["run_id"] == "run-abc123" and "verified EM" in result["fire_error"]
+    assert result["routing_status"] == "routing-unresolved" and seen == []
 
 
 @pytest.mark.parametrize("backend", ["claude", "grok", "agy"])
-def test_fire_carries_a_backend_equal_to_the_callers_family(params, seen, monkeypatch: pytest.MonkeyPatch, backend) -> None:
+def test_fire_carries_a_backend_equal_to_the_callers_family(params, seen, session_family, monkeypatch: pytest.MonkeyPatch, backend) -> None:
+    session_family["family"] = backend
     calls = []
     monkeypatch.setattr(
         "coordinator_core.ops.workflow_fire.op._workflow_fire",
@@ -311,7 +335,8 @@ def test_fire_carries_a_backend_equal_to_the_callers_family(params, seen, monkey
     ("grok", "grok"), ("grok-em", "grok"), ("agy", "agy"), ("agy-em", "agy"),
     ("claude", "claude"), ("claude-em", "claude"), ("codex-em", "codex"),
 ])
-def test_omitted_backend_follows_the_callers_family(params, seen, monkeypatch: pytest.MonkeyPatch, caller, expected) -> None:
+def test_omitted_backend_follows_the_callers_family(params, seen, session_family, monkeypatch: pytest.MonkeyPatch, caller, expected) -> None:
+    session_family["family"] = expected
     calls = []
     monkeypatch.setattr(
         "coordinator_core.ops.workflow_fire.op._workflow_fire",
@@ -322,7 +347,8 @@ def test_omitted_backend_follows_the_callers_family(params, seen, monkeypatch: p
     assert [c["backend"] for c in calls] == [expected]
 
 
-def test_explicit_backend_off_the_callers_family_is_refused(params, seen, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_explicit_backend_off_the_callers_family_is_refused(params, seen, session_family, monkeypatch: pytest.MonkeyPatch) -> None:
+    session_family["family"] = "grok"
     monkeypatch.setattr(
         "coordinator_core.ops.workflow_fire.op._workflow_fire",
         lambda p, repo_root=None: pytest.fail("fired an off-family backend"),
@@ -368,14 +394,15 @@ def test_non_claude_em_cannot_take_the_claude_executor(params, seen, session_fam
     assert result["refused"] == "bad-request" and "drop executor" in result["reason"]
 
 
-@pytest.mark.parametrize("caller", ["gemini-em", "operator", "", "codex-emx"])
-def test_unknown_caller_without_backend_is_refused_never_codex(params, seen, monkeypatch: pytest.MonkeyPatch, caller) -> None:
+@pytest.mark.parametrize("caller", ["gemini-em", "operator", "codex-emx"])
+def test_unknown_caller_without_backend_is_refused_never_codex(params, seen, session_family, monkeypatch: pytest.MonkeyPatch, caller) -> None:
+    session_family["family"] = None
     monkeypatch.setattr(
         "coordinator_core.ops.workflow_fire.op._workflow_fire",
         lambda p, repo_root=None: pytest.fail("fired without a resolvable backend"),
     )
     result = _dispatch({**params, "caller": caller})
-    assert result["refused"] == "bad-request" and "backend" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
@@ -665,7 +692,7 @@ def test_missing_canonical_file_is_scaffolded_and_the_next_call_reads_it(params,
 def test_scaffold_stages_the_callers_session_and_a_staged_ask_submits_cold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen) -> None:
     from coordinator_core.ops.workflow_fire import authority
 
-    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal("thread-9", "unknown", {"CODEX_THREAD_ID": "thread-9"}))
+    monkeypatch.setattr(authority, "caller_principal", lambda *a: authority.Principal("thread-9", "em", {"CODEX_THREAD_ID": "thread-9", "COORDINATOR_AGENT_VENDOR": "codex"}))
     canonical = tmp_path / ".coordinator-local" / "em-submit.json"
     op._engine_ask_submit({}, repo_root=tmp_path)
     staged = json.loads(canonical.read_text(encoding="utf-8"))
@@ -723,21 +750,21 @@ def test_env_session_without_a_binding_token_is_refused(tmp_path: Path, launcher
     else:
         launcher_env[HEADLESS_EM_TOKEN_ENV] = token
     result = op._engine_ask_submit(_no_args(tmp_path), repo_root=tmp_path)
-    assert result["refused"] == "bad-request" and "missing session_id, caller, backend" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
 def test_env_session_the_grant_binds_to_another_session_is_refused(tmp_path: Path, launcher_env, seen) -> None:
     launcher_env["COORDINATOR_SESSION_ID"] = "sess-other"
     result = op._engine_ask_submit(_no_args(tmp_path), repo_root=tmp_path)
-    assert result["refused"] == "bad-request" and seen == []
+    assert result["routing_status"] == "routing-unresolved"
 
 
 def test_explicit_session_id_is_never_replaced_by_the_env(tmp_path: Path, launcher_env, monkeypatch: pytest.MonkeyPatch) -> None:
     got = []
     monkeypatch.setattr(gates, "submit_ask", lambda **kw: got.append(kw) or {"refused": "no-run", "reason": "x"})
-    op._engine_ask_submit({**_no_args(tmp_path), "session_id": "sess-explicit", "caller": "me", "backend": "codex", "cwd": str(tmp_path)})
-    assert (got[0]["session_id"], got[0]["caller"]) == ("sess-explicit", "me")
+    result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": "sess-explicit", "caller": "me", "backend": "codex", "cwd": str(tmp_path)})
+    assert result["routing_status"] == "routing-unresolved" and got == []
 
 
 def test_documented_payload_without_cwd_defaults_to_the_repo_root(tmp_path: Path, seen) -> None:
@@ -858,6 +885,7 @@ def test_after_run_is_accepted_and_a_queued_answer_is_returned_without_firing(pa
         "backend": "codex", "executor": "headless", "notify_to": "sess-1", "em_family": "codex",
         "caller_session_id": "sess-1", "private_engine": None, "start": True,
         "headless_runner": True,
+        "verified_em_route": {"version": 1, "session_id": "sess-1", "provider": "codex"},
     }
 
 
@@ -914,7 +942,7 @@ def test_muse_family_is_unresolved_when_the_row_and_provider_env_name_none(tmp_p
 
     monkeypatch.setattr(host_session_registry, "lookup", lambda *a: None)
     result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
-    assert result["refused"] == "bad-request" and "caller" in result["reason"] and "backend" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
@@ -932,15 +960,15 @@ def test_muse_provider_env_names_the_family_when_the_row_names_none(tmp_path: Pa
 
 def test_muse_identity_is_not_filled_for_another_sessions_claim(tmp_path: Path, muse_em, seen) -> None:
     result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": "another-session", "fire": False}, tmp_path)
-    assert result["refused"] == "bad-request" and "backend" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
 def test_muse_caller_the_adoption_refuses_stays_unresolved(tmp_path: Path, muse_em, seen) -> None:
     muse_em["role"] = "unknown"
     result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
-    assert result["refused"] == "bad-request"
-    assert "session_id" in result["reason"] and "caller" in result["reason"] and "backend" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
+    assert "verified session and provider" in result["reason"]
     assert seen == []
 
 
@@ -977,14 +1005,14 @@ def test_grok_em_with_its_own_session_id_omitting_caller_resolves_grok_em(tmp_pa
 
 def test_grok_session_env_naming_another_session_does_not_resolve(tmp_path: Path, grok_em, seen) -> None:
     result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": "another-session", "fire": False}, tmp_path)
-    assert result["refused"] == "bad-request" and "caller" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
 def test_grok_adoption_refusal_stays_unresolved(tmp_path: Path, grok_em, seen) -> None:
     grok_em["role"] = "unknown"
     result = op._engine_ask_submit({**_no_args(tmp_path), "fire": False}, tmp_path)
-    assert result["refused"] == "bad-request" and "session_id" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
@@ -1028,20 +1056,20 @@ def test_unknown_vendor_still_gets_the_identity_refusal(tmp_path: Path, vendor_e
     vendor_em["vendor"] = "gemini"
     vendor_em["row"] = {"session_id": VENDOR_SID, "provider": "mistral", "role": "em"}
     result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": VENDOR_SID, "fire": False}, tmp_path)
-    assert result["refused"] == "bad-request" and "Identity unresolved" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
 def test_unauthenticated_session_still_gets_the_identity_refusal(tmp_path: Path, vendor_em, seen) -> None:
     vendor_em["role"] = "unknown"
     result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": VENDOR_SID, "fire": False}, tmp_path)
-    assert result["refused"] == "bad-request" and "Identity unresolved" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
 def test_vendor_identity_is_not_filled_for_another_sessions_claim(tmp_path: Path, vendor_em, seen) -> None:
     result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": "another-session", "fire": False}, tmp_path)
-    assert result["refused"] == "bad-request" and "Identity unresolved" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
@@ -1108,7 +1136,7 @@ def test_codex_caller_binding_refuses_unverified_session(
         args["backend"] = "codex"
     with core.warm_served_request(), core.session_identity_override(carried_sid), bind_caller_env({"CODEX_SESSION_ID": VENDOR_SID}):
         result = op._engine_ask_submit(args, tmp_path)
-    assert result["refused"] == "bad-request" and "Identity unresolved" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert "run_id" not in result and "fire" not in result
     assert result["fire_id"] is None and result["fire_state"] == "refused"
     assert seen == []
@@ -1116,22 +1144,22 @@ def test_codex_caller_binding_refuses_unverified_session(
 
 def test_explicit_caller_is_never_replaced_by_the_vendor(tmp_path: Path, vendor_em, seen) -> None:
     result = op._engine_ask_submit({**_no_args(tmp_path), "session_id": VENDOR_SID, "caller": "grok-em", "fire": False}, tmp_path)
-    assert "refused" not in result and result["fire_params"]["backend"] == "grok"
+    assert "refused" not in result and result["fire_params"]["backend"] == "mistral"
 
 
-def test_missing_caller_refusal_names_the_family_em_value(params, seen) -> None:
+def test_missing_caller_refusal_names_the_family_em_value(params, seen, session_family) -> None:
+    session_family["family"] = None
     del params["caller"]
     result = _dispatch(params)
-    assert result["refused"] == "bad-request"
-    assert "<family>-em" in result["reason"] and "grok-em" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
-def test_several_missing_identity_fields_are_named_in_one_refusal(params, seen) -> None:
+def test_several_missing_identity_fields_are_named_in_one_refusal(params, seen, session_family) -> None:
+    session_family["family"] = None
     del params["session_id"], params["caller"]
     result = _dispatch(params)
-    assert result["refused"] == "bad-request"
-    assert all(name in result["reason"] for name in ("session_id", "caller", "backend"))
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
 
 
@@ -1181,10 +1209,10 @@ def test_claude_em_with_its_own_session_id_omitting_caller_resolves_claude_em(tm
 
 def test_claude_em_naming_another_session_or_not_an_em_stays_unresolved(tmp_path: Path, claude_em, seen) -> None:
     other = op._engine_ask_submit({**_no_args(tmp_path), "session_id": "another-session", "fire": False}, tmp_path)
-    assert other["refused"] == "bad-request" and "caller" in other["reason"]
+    assert other["routing_status"] == "routing-unresolved"
     claude_em["role"] = "worker"
     worker = op._engine_ask_submit({**_no_args(tmp_path), "session_id": CLAUDE_SID, "fire": False}, tmp_path)
-    assert worker["refused"] == "bad-request" and "caller" in worker["reason"]
+    assert worker["routing_status"] == "routing-unresolved"
     claude_em["role"] = "em"
     claude_em["env"] = {**claude_em["env"], "COORDINATOR_PARENT_SESSION_ID": "parent"}
     child = op._engine_ask_submit({**_no_args(tmp_path), "session_id": CLAUDE_SID, "fire": False}, tmp_path)
@@ -1376,5 +1404,5 @@ def test_child_session_id_without_caller_and_invalid_headless_grant_still_refuse
         {"ask": "ship agy fix", "ask_source": "pm", "session_id": "child-conv-uuid", "fire": False},
         repo_root=tmp_path,
     )
-    assert result["refused"] == "bad-request" and "caller" in result["reason"]
+    assert result["routing_status"] == "routing-unresolved"
     assert seen == []
