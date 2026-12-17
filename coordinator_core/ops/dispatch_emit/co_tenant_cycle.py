@@ -1,7 +1,7 @@
 """Co-tenant need cycles: runs that each wait on a path another of them owns, so none can ever land.
 
 An edge X -> Y reads "X cannot land until Y does". It exists when X's `stage_wait` record lists Y in
-`blockers`, when X's refire sits in the ask spool held behind Y (`held.waiting_runs`), or when X is a halted co-tenant run (`halted` starting `co_tenant`) and `owner_of` names Y
+`blockers`, when X's refire sits in the ask spool held behind Y (`held.waiting_on`), or when X is a halted co-tenant run (`halted` starting `co_tenant`) and `owner_of` names Y
 the holder of one of X's own paths. A halted marker persists no owner or peer path (its detail is prose
 and is never parsed), so the halted edge is derived from the paths X itself withholds or declares: a path
 both X and Y hold is the contention that halted X. `cycle_through` walks from the owner the needer is
@@ -42,7 +42,7 @@ def needs(root: Path, run_id: str) -> tuple:
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
     out = {b for b in ((stage_wait.read(root, run_id) or {}).get("blockers") or ()) if isinstance(b, str) and b}
-    out |= {b for b in held.waiting_runs(root).get(run_id, ()) if isinstance(b, str) and b}
+    out |= {b for b in held.waiting_on(root, run_id) if isinstance(b, str) and b}
     if _halted_co_tenant(root, run_id):
         entry = halted_withheld_index.entries(root).get(run_id)
         for path in (*entry.paths, *entry.declared) if entry is not None else ():

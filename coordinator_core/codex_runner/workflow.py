@@ -2450,6 +2450,16 @@ def _reply_diagnostic(exc: BaseException) -> str:
     return f"{head}: {exc.message}"[:400]
 
 
+def _await_codex_mcp(run_mcp_isolation, argv: list[str], url: str) -> None:
+    """Check every required MCP server is declared in ``argv``, then hold the spawn until each answers; raise ``AgentFailed`` naming one missing or still down at the deadline."""
+    servers = run_mcp_isolation.required_servers(url)
+    try:
+        run_mcp_isolation.assert_declared(argv, servers)
+        run_mcp_isolation.wait_ready(servers)
+    except run_mcp_isolation.McpServerUnavailable as exc:
+        raise AgentFailed(str(exc)) from exc
+
+
 def run_agent(
     prompt: str,
     options: dict[str, Any] | None,
@@ -2709,12 +2719,15 @@ def run_agent(
                 isolation_tail = isolation_tail[:2]
             else:
                 argv += isolation_tail
+                _await_codex_mcp(run_mcp_isolation, argv, mcp_isolation["example_retrieval_repo_url"])
         elif options.get("agentType") == _PLANNER_AGENT_TYPE and (
                 _gate_reask or read_only or "COORDINATOR_CODEX_WORKER_POLICY_FILE" in os.environ):
             from coordinator_core.install.host_install_codex import expected_url
-            from coordinator_core.install.host_targets import MCP_SERVER_NAME
+            from coordinator_core.ops.workflow_fire import run_mcp_isolation
 
-            argv += ["-c", f"mcp_servers.{MCP_SERVER_NAME}.url=" + json.dumps(expected_url({**os.environ, **env}))]
+            planner_url = expected_url({**os.environ, **env})
+            argv += run_mcp_isolation.server_argv(run_mcp_isolation.MCP_SERVER_NAME, planner_url)
+            _await_codex_mcp(run_mcp_isolation, argv, planner_url)
         model = _codex_model(options)
         if model is not None:
             argv += ["--model", model]

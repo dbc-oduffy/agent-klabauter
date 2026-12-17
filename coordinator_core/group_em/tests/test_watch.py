@@ -2092,7 +2092,7 @@ def test_a_wake_diffing_against_a_long_dead_watchs_map_reports_every_departure()
         # Ten hours later: the prior map is old, but every departure is real.
         dead = {f"sid-{i}": watch.session_registry.RegistryRow(f"sid-{i}", "n", 4000 + i, "/", "idle") for i in range(3)}
         with mock.patch.object(
-            watch.session_registry, "find_registry_row", side_effect=lambda sid, directory=None: dead.get(sid)
+            watch.session_registry, "read_rows", side_effect=lambda directory=None: list(dead.values())
         ), mock.patch.object(watch.session_registry, "pid_alive", return_value=False):
             _gone_tick(root, [], emitted, t0 + timedelta(hours=10), tick_interval_seconds=60.0)
             assert len(emitted) == 3
@@ -4076,7 +4076,7 @@ def _local_poll(prev_parked, agents, prev_names=None, registry=None, alive=(), *
     with mock.patch.object(watch.box_registry, "local_box_id", return_value=_LOCAL), mock.patch.object(
         watch.read_pass.box_registry, "local_box_id", return_value=_LOCAL
     ), mock.patch.object(
-        watch.session_registry, "find_registry_row", side_effect=lambda sid, directory=None: rows.get(sid)
+        watch.session_registry, "read_rows", side_effect=lambda directory=None: list(rows.values())
     ), mock.patch.object(
         watch.session_registry, "pid_alive", side_effect=lambda pid: pid in alive
     ):

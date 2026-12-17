@@ -144,7 +144,7 @@ def test_resubmission_after_a_withdrawn_or_minted_twin_queues_a_new_entry(repo) 
 
 def test_evaluate_held_ready_and_dead_surface_then_flag_removal_releases(repo, _no_gem_notice) -> None:
     sid = held.hold(repo, _payload(), [{"kind": "run_landed", "ref": OWNER}], session_id="s1")
-    _marker(repo, status="halted", sizing_rel=SIZING, halted="some_other_halt")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="ledger_check")
     assert _state(repo, sid) == held.HELD
     _marker(repo, status="halted", sizing_rel=SIZING, halted=DEAD_HALT)
     flag = pending_oracle.flag_path(repo, sid, held.FLAG_ROW)
@@ -201,7 +201,7 @@ def test_a_spool_ref_blocker_follows_its_entry_to_the_run_it_minted(repo) -> Non
     minted = Path(record.entry_path(str(repo), ahead, record.MINTED_SUFFIX))
     header, payload = record.read_entry(str(minted))
     minted.write_bytes(json.dumps({**header, "run_id": OWNER}).encode() + b"\n" + payload)
-    _marker(repo, status="halted", sizing_rel=SIZING, halted="some_other_halt")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="ledger_check")
     assert _state(repo, behind) == held.HELD
     (repo / "state" / "warp" / OWNER / "halted.json").unlink()
     assert _state(repo, behind) == held.READY
@@ -436,6 +436,43 @@ def test_waiting_runs_ignores_unheld_and_unresolvable_entries(repo) -> None:
     assert held.waiting_runs(repo) == {}
 
 
+def test_waiting_on_agrees_with_waiting_runs_and_never_lists_the_run_dirs(repo, monkeypatch) -> None:
+    held.hold(repo, _payload("./state/sizings/a.yaml"), [OWNER], session_id="s1")
+    held.hold(repo, _payload("state/sizings/b.yaml", "tu2"), [{"kind": "run_end", "ref": "ask-other"}], session_id="s1")
+    _run_json(repo, "ask-1", "state/sizings/a.yaml")
+    _run_json(repo, "ask-2", str(repo / "state" / "sizings" / "a.yaml"), base="scratch/warp")
+    _run_json(repo, "ask-3", "state/sizings/other.yaml")
+    for n in range(300):
+        _run_json(repo, f"ask-bulk-{n}", f"state/sizings/bulk-{n}.yaml")
+    expected = held.waiting_runs(repo)
+    assert expected == {"ask-1": (OWNER,), "ask-2": (OWNER,)}
+
+    def no_listing(self):
+        raise AssertionError(f"waiting_on listed {self}")
+
+    monkeypatch.setattr(Path, "iterdir", no_listing)
+    for run_id in ("ask-1", "ask-2", "ask-3", "ask-bulk-7", "ask-missing"):
+        assert held.waiting_on(repo, run_id) == expected.get(run_id, ())
+
+
+def test_waiting_on_reads_only_the_held_entries_and_the_one_run_record(repo, monkeypatch) -> None:
+    held.hold(repo, _payload("state/sizings/a.yaml"), [OWNER], session_id="s1")
+    _run_json(repo, "ask-1", "state/sizings/a.yaml")
+    for n in range(300):
+        _run_json(repo, f"ask-bulk-{n}", "state/sizings/a.yaml" if n == 299 else f"state/sizings/bulk-{n}.yaml")
+    reads: list = []
+    real = Path.read_text
+
+    def spy(self, *args, **kwargs):
+        if self.name == "run.json":
+            reads.append(self.parent.name)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", spy)
+    assert held.waiting_on(repo, "ask-1") == (OWNER,)
+    assert set(reads) == {"ask-1"}
+
+
 def test_an_entry_held_behind_a_halted_run_releases_on_the_halt_not_only_on_landing(repo) -> None:
     sid = held.hold(repo, _payload(), [OWNER], session_id="s1")
     _marker(repo, status="halted", sizing_rel=SIZING, halted="some_other_halt")
@@ -450,7 +487,7 @@ def test_an_entry_held_behind_a_resumed_run_stays_held(repo) -> None:
 
 def test_a_halted_run_does_not_release_a_run_landed_blocker(repo) -> None:
     sid = held.hold(repo, _payload(), [{"kind": "run_landed", "ref": OWNER}], session_id="s1")
-    _marker(repo, status="halted", sizing_rel=SIZING, halted="some_other_halt")
+    _marker(repo, status="halted", sizing_rel=SIZING, halted="ledger_check")
     assert _state(repo, sid) == held.HELD
 
 

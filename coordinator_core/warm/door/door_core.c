@@ -1384,7 +1384,9 @@ int build_hook_spooled_envelope(buf_t *out, const char *spool_id, const char *ev
     /* The withdraw hint trails the text; an overlong spool_id truncates it silently. */
     char text[384];
     snprintf(text, sizeof text,
-             "SPOOLED as %s: it fires automatically once the engine is warm. Do not resubmit. "
+             "SPOOLED as %s: do not resubmit. A run the drain leaves at stage minted starts with "
+             "coordinator-invoke dispatch.minted_run '{\"run_id\":\"<run_id>\",\"action\":\"start\"}' "
+             "(the run_id arrives in the drain's notice). "
              "Withdraw: coordinator-invoke ask_spool.withdraw '{\"spool_id\":\"%s\",\"reason\":\"...\"}'.",
              spool_id, spool_id);
     int ok = 1;

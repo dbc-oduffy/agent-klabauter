@@ -2001,7 +2001,9 @@ def _spooled_text(spool_id: str) -> str:
     works by hand; withdraw is the only alternative. The C door mirrors this text."""
     return (
         f"SPOOLED as {spool_id}: the engine's spool drain mints it on its own once the engine is warm, without a "
-        "retry. Do not resubmit or do the work by hand; the only alternative is "
+        "retry. A run left at stage minted is started with coordinator-invoke dispatch.minted_run "
+        "'{\"run_id\":\"<run_id>\",\"action\":\"start\"}', the run_id arriving in the drain's notice. "
+        "Do not resubmit or do the work by hand; the only alternative is "
         + _WITHDRAW_HINT.removeprefix("Withdraw: ").format(spool_id=spool_id)
     )
 
@@ -4052,9 +4054,52 @@ def _reusable_envelope(
     launch: Optional[Callable[..., Path]] = None,
     approved: bool = False,
 ) -> Optional[dict]:
-    """Reap aged unstarted parents, then the rewrite onto the launcher of a minted-not-started parent for the
-    same submission; a parent minted with no launcher gets one written over its minted slices. None mints a fresh
-    parent. Both index reads are budget-bounded and fail open."""
+    """The rewrite onto the launcher of a minted-not-started parent for the same submission; a parent minted with
+    no launcher gets one written over its minted slices. None mints a fresh parent. The reuse read is
+    budget-bounded and fails open; the orphan reap starts after the reply is composed and is never waited on."""
+    import time
+
+    try:
+        return _reusable_envelope_inner(root, payload, fan_params, advisory, call_stop, launch, approved)
+    finally:
+        _reap_orphans_detached(root, time.time())
+
+
+def _reap_orphans_detached(root: Path, now: float) -> bool:
+    """Start `minted_parent.reap_orphans(root, now)` on a daemon thread without waiting; at most one per root
+    in flight. False when one already runs or the thread could not start (never raises)."""
+    from coordinator_core.ops.dispatch_emit import minted_parent
+
+    key = ("reap", str(root))
+    token = _claim_inflight(key)
+    if token is None:
+        return False
+
+    def work() -> None:
+        try:
+            minted_parent.reap_orphans(root, now)
+        except BaseException:  # reaping is housekeeping: a fault never reaches a reply
+            pass
+        finally:
+            _release_inflight(key, token)
+
+    try:
+        threading.Thread(target=_in_scope(work), daemon=True).start()
+    except BaseException:
+        _release_inflight(key, token)
+        return False
+    return True
+
+
+def _reusable_envelope_inner(
+    root: Path,
+    payload: Mapping[str, Any],
+    fan_params: Mapping[str, Any],
+    advisory: str,
+    call_stop: Any = None,
+    launch: Optional[Callable[..., Path]] = None,
+    approved: bool = False,
+) -> Optional[dict]:
     import time
 
     from coordinator_core.ops.dispatch_emit import minted_parent
@@ -4062,7 +4107,6 @@ def _reusable_envelope(
     now = time.time()
     digest = minted_parent.asks_digest(fan_params)
     try:
-        _bounded_call(("reap", str(root)), lambda: minted_parent.reap_orphans(root, now))
         hit = _bounded_call(("reuse", str(root), digest), lambda: minted_parent.find_reusable(root, digest, now))
     except Exception:  # reuse is an optimisation: any read fault mints fresh
         return None

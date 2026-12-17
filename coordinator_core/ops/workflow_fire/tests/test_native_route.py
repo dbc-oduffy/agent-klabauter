@@ -82,6 +82,31 @@ def test_second_handoff_notice_for_the_same_run_is_a_ledger_no_op(monkeypatch: p
     assert native_route.native_call("a/b.js", {"k": 1}, "run-1") in sent[0].content
 
 
+def _sent_text(monkeypatch: pytest.MonkeyPatch, run_id: str, script: str) -> str:
+    sent: list[bridge.BridgeMessage] = []
+
+    def route(msg: bridge.BridgeMessage) -> bridge.Delivery:
+        sent.append(msg)
+        return bridge.Delivery("delivered", None, msg)
+
+    monkeypatch.setattr(bridge, "route", route)
+    native_route.handoff_notice(run_id, script, {}, "em")
+    return sent[0].content
+
+
+def test_notice_leads_with_the_exact_minted_run_start_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = _sent_text(monkeypatch, "ask-1", "a/b.js")
+    command = """coordinator-invoke dispatch.minted_run '{"run_id":"ask-1","action":"start"}'"""
+    assert native_route.minted_start_command("ask-1") == command
+    assert text.index(command) < text.index("Workflow(")
+
+
+def test_notice_for_the_runs_own_script_carries_no_native_workflow_call(monkeypatch: pytest.MonkeyPatch) -> None:
+    for run_id, script in (("ask-1", "state/x/ask-1.workflow.mjs"), ("ask-2", "C:\\r\\state\\ask-2.workflow.mjs")):
+        text = _sent_text(monkeypatch, run_id, script)
+        assert f'"run_id":"{run_id}","action":"start"' in text and "Workflow(" not in text, script
+
+
 def test_undelivered_notice_is_reported_and_retried(monkeypatch: pytest.MonkeyPatch) -> None:
     statuses = iter(["unroutable", "delivered"])
     monkeypatch.setattr(bridge, "route", lambda msg: bridge.Delivery(next(statuses), None, msg))

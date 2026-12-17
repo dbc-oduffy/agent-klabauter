@@ -306,11 +306,31 @@ def held_entries(root: object) -> list[tuple[str, dict]]:
     return out
 
 
-def _sizing_runs(root: Path, want: str) -> list[str]:
-    """Every run id whose `run.json` `sizing_rel` normalizes to `want`, from the record and scratch run dirs."""
+def _run_sizing(root: Path, run_id: str) -> set[str]:
+    """The normalized `sizing_rel`s that `run_id`'s record and scratch `run.json` name: at most two small reads."""
     from coordinator_core.ops.dispatch_emit import ask_contract, run_token
 
-    found: set = set()
+    if not run_id or run_id in (".", "..") or "/" in run_id or "\\" in run_id:
+        return set()
+    names: set = set()
+    for base in (ask_contract.RECORD_DIR_ROOT, ask_contract.RUN_DIR_ROOT):
+        try:
+            data = json.loads((root / base / run_id / "run.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        named = data.get("sizing_rel") if isinstance(data, dict) else None
+        if isinstance(named, str) and named:
+            names.add(run_token.normalize_sizing_rel(root, named))
+    return names
+
+
+def _sizing_runs(root: Path, wanted: set) -> dict[str, set[str]]:
+    """`{normalized sizing: run ids}` for each sizing in `wanted`, from every record and scratch run dir.
+
+    One pass over the run dirs for the whole set; `waiting_on` never takes it."""
+    from coordinator_core.ops.dispatch_emit import ask_contract, run_token
+
+    found: dict = {}
     for base in (ask_contract.RECORD_DIR_ROOT, ask_contract.RUN_DIR_ROOT):
         try:
             children = sorted((root / base).iterdir())
@@ -322,25 +342,23 @@ def _sizing_runs(root: Path, want: str) -> list[str]:
             except (OSError, ValueError):
                 continue
             named = data.get("sizing_rel") if isinstance(data, dict) else None
-            if isinstance(named, str) and named and run_token.normalize_sizing_rel(root, named) == want:
-                found.add(child.name)
-    return sorted(found)
+            if isinstance(named, str) and named:
+                sizing = run_token.normalize_sizing_rel(root, named)
+                if sizing in wanted:
+                    found.setdefault(sizing, set()).add(child.name)
+    return found
 
 
-def waiting_runs(root: object) -> dict[str, tuple[str, ...]]:
-    """`{submitting run id: run_end blocker ids}` of the held entries: the runs parked behind the spool after-queue.
-
-    The header persists no run id, so a held entry's payload sizing resolves to every run dir whose
-    `run.json` names that sizing. Pure read of files; an unreadable entry or run dir is skipped."""
+def _held_run_end_refs(repo: Path) -> dict[str, set[str]]:
+    """`{normalized sizing: run_end blocker ids}` over the held entries whose payload coalesces on a sizing."""
     from coordinator_core.ops.dispatch_emit import run_token
 
-    repo = Path(str(root))
     out: dict = {}
     for spool_id, header in held_entries(repo):
-        refs = tuple(sorted({
+        refs = {
             str(b["ref"]) for b in header.get("typed_blockers") or ()
             if isinstance(b, dict) and b.get("kind") == "run_end" and b.get("ref")
-        }))
+        }
         if not refs:
             continue
         try:
@@ -350,8 +368,38 @@ def waiting_runs(root: object) -> dict[str, tuple[str, ...]]:
             continue
         if not key or not key.startswith("sizing:"):
             continue
-        for run_id in _sizing_runs(repo, run_token.normalize_sizing_rel(repo, key[len("sizing:"):])):
-            out[run_id] = tuple(sorted({*out.get(run_id, ()), *refs}))
+        out.setdefault(run_token.normalize_sizing_rel(repo, key[len("sizing:"):]), set()).update(refs)
+    return out
+
+
+def waiting_on(root: object, run_id: str) -> tuple[str, ...]:
+    """The `run_end` blocker ids `run_id` waits on as a held refire: `waiting_runs(root).get(run_id, ())`.
+
+    Reads the held entries and the one run's `run.json`, never the run dirs. Pure read of files."""
+    repo = Path(str(root))
+    held_refs = _held_run_end_refs(repo)
+    if not held_refs:
+        return ()
+    refs: set = set()
+    for sizing in _run_sizing(repo, run_id):
+        refs |= held_refs.get(sizing, set())
+    return tuple(sorted(refs))
+
+
+def waiting_runs(root: object) -> dict[str, tuple[str, ...]]:
+    """`{submitting run id: run_end blocker ids}` of the held entries: the runs parked behind the spool after-queue.
+
+    The header persists no run id, so a held entry's payload sizing resolves to every run dir whose
+    `run.json` names that sizing, in one pass over the run dirs for all held sizings. A caller asking about one
+    run uses `waiting_on`. Pure read of files; an unreadable entry or run dir is skipped."""
+    repo = Path(str(root))
+    held_refs = _held_run_end_refs(repo)
+    out: dict = {}
+    if not held_refs:
+        return out
+    for sizing, run_ids in _sizing_runs(repo, set(held_refs)).items():
+        for run_id in run_ids:
+            out[run_id] = tuple(sorted({*out.get(run_id, ()), *held_refs[sizing]}))
     return out
 
 

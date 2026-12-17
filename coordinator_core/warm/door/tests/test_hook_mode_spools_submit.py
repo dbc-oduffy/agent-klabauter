@@ -108,6 +108,8 @@ def _assert_spooled(proc, repo: Path, payload: bytes) -> str:
     for text in (body["systemMessage"], body["hookSpecificOutput"]["additionalContext"]):
         assert f"SPOOLED as {header['spool_id']}" in text
         assert "ask_spool.withdraw" in text
+        assert "fires automatically" not in text
+        assert """dispatch.minted_run '{"run_id":"<run_id>","action":"start"}'""" in text
         assert (
             f"""ask_spool.withdraw '{{"spool_id":"{header["spool_id"]}","reason":"..."}}'."""
             in text

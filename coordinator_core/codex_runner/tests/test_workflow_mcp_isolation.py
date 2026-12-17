@@ -9,6 +9,7 @@ import json
 import pytest
 
 from coordinator_core.codex_runner import workflow
+from coordinator_core.ops.workflow_fire import run_mcp_isolation
 
 SPEC = {"example_retrieval_repo_url": "http://127.0.0.1:9911/mcp"}
 
@@ -39,6 +40,7 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(workflow, "_codex_model", lambda options: None)
     monkeypatch.setattr(workflow, "_codex_effort", lambda *a, **kw: None)
     monkeypatch.setattr(workflow.shutil, "which", lambda name, path=None: f"/bin/{name}")
+    monkeypatch.setattr(run_mcp_isolation, "tcp_probe", lambda url: True)
     return {"repo": repo, "seen": seen, "art": tmp_path / "art"}
 
 
@@ -87,7 +89,9 @@ def test_codex_write_stage_blanks_then_adds_the_private_url_before_stdin_dash(ri
     assert argv[blank - 1] == "-c" and argv[private - 1] == "-c"
     assert seen["env"]["PROJECT_RAG_HTTP_PORT"] == "9911"
     receipt = json.loads((rig["art"].resolve() / "mcp-isolation.json").read_text(encoding="utf-8"))
-    assert receipt["applied"] == argv[blank - 1:private + 1]
+    timeout = "mcp_servers.project-rag.startup_timeout_sec=" + str(run_mcp_isolation.MCP_STARTUP_TIMEOUT_SEC)
+    assert argv[private + 1:private + 3] == ["-c", timeout]
+    assert receipt["applied"] == argv[blank - 1:private + 3]
 
 
 def test_codex_without_the_option_has_no_private_url(rig):
@@ -153,7 +157,7 @@ def test_read_only_planner_gets_the_example_retrieval_repo_url(rig):
 
 def test_planner_with_mcp_isolation_keeps_only_the_private_url(rig, policy):
     argv = _run(rig, "codex", PLANNER, mcp_isolation=SPEC)["argv"]
-    urls = [part for part in argv if part.startswith("mcp_servers.project-rag")]
+    urls = [part for part in argv if part.startswith("mcp_servers.project-rag.url=")]
     assert urls == ["mcp_servers.project-rag.url=" + json.dumps(SPEC["example_retrieval_repo_url"])]
 
 

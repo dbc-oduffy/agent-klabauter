@@ -366,6 +366,17 @@ def test_grok_session_summary_is_the_start_entry(grok_home) -> None:
     assert entry["cwd"] == CODEX_HOME_DIR and entry["entrypoint"] == "cli" and entry["harness"] == "grok"
 
 
+def test_grok_paths_without_a_store_are_empty_and_one_scan_serves_earliest_entry(grok_home) -> None:
+    assert human_entry.grok_session_paths(SID) == []
+    _grok_write(grok_home)
+    real = human_entry.grok_session_paths
+    with pytest.MonkeyPatch.context() as mp:
+        calls = []
+        mp.setattr(human_entry, "grok_session_paths", lambda *a, **k: calls.append(1) or real(*a, **k))
+        assert human_entry.earliest_cwd_entry(SID)["harness"] == "grok"
+    assert len(calls) == 1
+
+
 def test_grok_home_start_claim_verifies_from_the_native_summary(grok_home, tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()

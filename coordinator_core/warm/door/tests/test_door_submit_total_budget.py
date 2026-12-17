@@ -62,7 +62,7 @@ def test_marker_drain_write_and_read_each_charge_the_total_budget(source):
     text = _text(source)
     drain = _function(text, "static int door_drain_publish_hold(")
     write = _function(text, "static int write_frame_bounded(")
-    assert "door_hook_clamp_to_total(DOOR_DRAIN_WAIT_MS)" in drain
+    assert "door_hook_clamp_to_total(restart ? DOOR_RESTART_WAIT_MS : DOOR_DRAIN_WAIT_MS)" in drain
     assert "door_hook_clamp_to_total(remaining_ms(started, DOOR_WRITE_DEADLINE_MS))" in write
     if source is DOOR_WINDOWS_C:
         assert "door_hook_clamp_to_total(remaining_ms(read_started, read_total_ms))" in text

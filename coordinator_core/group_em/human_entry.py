@@ -353,11 +353,6 @@ def earliest_cwd_entry(
     if len({(e["cwd"], e["entrypoint"]) for e in codex}) > 1:
         return {**codex[0], "contradiction": True}
     candidates += codex
-    candidates += [
-        entry
-        for entry in (_grok_start_entry(path, session_id) for path in grok_session_paths(session_id, grok_root))
-        if entry is not None
-    ]
     best: dict | None = None
     best_ts = float("inf")
     for entry in candidates:
@@ -456,9 +451,13 @@ def grok_session_paths(session_id: str, grok_root: Path | None = None) -> list[P
         return []
     root = grok_root or _grok_sessions_root()
     try:
-        return sorted(root.glob(f"*/{session_id}/summary.json"))
+        with os.scandir(root) as entries:
+            dirs = [entry.path for entry in entries if entry.is_dir()]
     except OSError:
         return []
+    return sorted(
+        path for path in (Path(d) / session_id / "summary.json" for d in dirs) if path.is_file()
+    )
 
 
 def _claude_transcript_paths(session_id: str, projects_root: Path | None = None) -> list[Path]:

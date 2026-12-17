@@ -69,6 +69,23 @@ def test_a_claude_em_entry_is_handed_off_not_fired_and_its_grant_revoked(tmp_pat
     assert len(notices) == 1 and fired == []
 
 
+def test_the_handoff_notice_the_drain_sends_leads_with_the_start_command_for_the_minted_run(
+    tmp_path, gate, monkeypatch
+):
+    gate["state"] = blocker_check.CLEARED
+    _no_headless(monkeypatch)
+    sent: list = []
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(bridge, "route", lambda msg: sent.append(msg) or bridge.Delivery("delivered", None, msg))
+    _bind(monkeypatch, {"peer": {"kind": "claude", "id": "s", "token": None, "argv": None}})
+    sid = _hold(tmp_path, fire=_spec_claude())
+    drain.run(str(tmp_path), evaluate=Engine(tmp_path))
+    run_id = _read(tmp_path, sid, record.MINTED_SUFFIX)["run_id"]
+    assert len(sent) == 1
+    assert sent[0].content.split("Start it with: ", 1)[1].startswith(native_route.minted_start_command(run_id))
+    assert f'"run_id":"{run_id}","action":"start"' in sent[0].content
+
+
 def test_a_native_handoff_appends_the_follow_notice_once_and_marks_it_delivered(tmp_path, gate, monkeypatch, notices):
     gate["state"] = blocker_check.CLEARED
     _no_headless(monkeypatch)

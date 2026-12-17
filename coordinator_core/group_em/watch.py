@@ -206,6 +206,7 @@ reintroducing the by-path resolver this note retires.
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import getpass
 import io
@@ -727,10 +728,49 @@ def _is_transport_key(key: str, local_id: str, note: Optional[Mapping[str, Any]]
     return remote_roster.is_transport_face(face)
 
 
+_TICK_REGISTRY: contextvars.ContextVar[Optional[dict[str, Any]]] = contextvars.ContextVar(
+    "group_em_watch_tick_registry", default=None
+)
+
+
+def _per_tick_registry(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """Scope one registry read to one call of `fn`.
+
+    invariant: the rows live only for the call, so a pid is judged against this tick's registry and never an
+    earlier tick's; `pid_alive` still probes the process on every lookup.
+    """
+
+    @functools.wraps(fn)
+    def scoped(*args: Any, **kwargs: Any) -> Any:
+        token = _TICK_REGISTRY.set({})
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            _TICK_REGISTRY.reset(token)
+
+    return scoped
+
+
+def _registry_row(session_id: str) -> Optional[Any]:
+    """The registry row for `session_id`: read once per tick inside `poll_once`, per call outside one."""
+    held = _TICK_REGISTRY.get()
+    if held is None:
+        return session_registry.find_registry_row(session_id)
+    if "rows" not in held:
+        rows: dict[str, Any] = {}
+        try:
+            for row in session_registry.read_rows():
+                rows.setdefault(row.session_id, row)
+        except Exception:  # noqa: BLE001
+            pass
+        held["rows"] = rows
+    return held["rows"].get(session_id)
+
+
 def _pid_proven_dead(session_id: str) -> bool:
     """True only when a registry row names this session and its pid is not running; no row is doubt, not death."""
     try:
-        row = session_registry.find_registry_row(session_id)
+        row = _registry_row(session_id)
     except Exception:  # noqa: BLE001
         return False
     return row is not None and not session_registry.pid_alive(row.pid)
@@ -1452,6 +1492,7 @@ def _declination(session_id: str, gate: str, reason: str) -> dict[str, Any]:
     return {"session_id": session_id, "name": None, "gate": gate, "reason": reason}
 
 
+@_per_tick_registry
 def poll_once(
     repo_root: str,
     caller_session_id: str,

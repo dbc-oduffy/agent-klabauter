@@ -718,22 +718,56 @@ def _session_positively_dead(root: Path, session_id: str) -> bool:
     return live is False and basis in _POSITIVE_DEAD_BASES
 
 
-def _unlaunched_spool_run(root: Path, sid: str, header: dict, run_id: object) -> bool:
-    """True when the run this entry found (not minted now) has no launcher: it carries this entry's spool stamp, or the spooling session is positively dead, and the run sits at stage `minted`."""
-    if not isinstance(run_id, str) or not _SAFE_NAME.match(run_id) or header.get("minted_here"):
-        return False
-    if notice.run_disposition(str(root), run_id, sid) not in (None, "minted"):
-        return False
+_DOOR_REASON_PREFIX = "coordinator-door:"
+_PARENT_LAUNCHER_PREFIX = "ask-parent-"
+
+
+def _read_submission(root: Path, run_id: str) -> Optional[dict]:
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
 
     try:
         data = json.loads((root / RUN_DIR_ROOT / run_id / _SUBMISSION).read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        data = None
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _door_timeout_run(header: dict, data: Optional[dict], tool_use_id: Optional[str]) -> bool:
+    """True for an entry the C door spooled ("engine gave no answer in time"; the session was told SPOOLED and holds no
+    launcher) whose run's submission records the entry's own `tool_use_id`. Any other reason is false: a hook reply can start its minted run itself (`_minted_spool_reply`), and firing that run again would double it."""
+    return (
+        isinstance(data, dict) and bool(tool_use_id) and data.get("tool_use_id") == tool_use_id
+        and str(header.get("reason") or "").startswith(_DOOR_REASON_PREFIX)
+    )
+
+
+def _unlaunched_spool_run(
+    root: Path, sid: str, header: dict, run_id: object, tool_use_id: Optional[str] = None
+) -> bool:
+    """True when the run this entry found (not minted now) has no launcher: it carries this entry's spool stamp, the spooling session is positively dead, or the C door spooled the entry (`_door_timeout_run`), and the run sits at stage `minted`."""
+    if not isinstance(run_id, str) or not _SAFE_NAME.match(run_id) or header.get("minted_here"):
+        return False
+    if notice.run_disposition(str(root), run_id, sid) not in (None, "minted"):
+        return False
+    data = _read_submission(root, run_id)
     if isinstance(data, dict) and data.get("spool_id") == sid:
+        return True
+    if _door_timeout_run(header, data, tool_use_id):
         return True
     spooler = header.get("session_id")
     return isinstance(spooler, str) and bool(spooler) and _session_positively_dead(root, spooler)
+
+
+def _parent_launcher(root: Path, header: dict, run_id: str) -> Optional[str]:
+    """The `ask-parent-*.launcher.workflow.mjs` a door-timeout multi-ask run's submission names, when the file exists:
+    that one script starts every ask of the submission. None for any other entry or a single-ask run."""
+    data = _read_submission(root, run_id)
+    script = data.get("script_path") if isinstance(data, dict) else None
+    if not (isinstance(script, str) and script and str(header.get("reason") or "").startswith(_DOOR_REASON_PREFIX)):
+        return None
+    if not PurePosixPath(script.replace("\\", "/")).name.startswith(_PARENT_LAUNCHER_PREFIX):
+        return None
+    return script if (root / script).is_file() else None
 
 
 def _naming_spool_home(root: Path, reason: str) -> str:
@@ -2380,6 +2414,8 @@ def _fire_entry(
         route, notify_to = _spool_route(header)
         if route.kind == native_route.NATIVE:
             return _native_handoff(root, header, run_id, notify_to)
+        if script is None and PurePosixPath(str(header.get("script_path") or "").replace("\\", "/")).name.startswith(_PARENT_LAUNCHER_PREFIX):
+            script = _minted_script(root, header, run_id)
         if script is not None:
             return _annotate_route(do_fire(root, run_id, script=script, expected=expected), route)
         return _annotate_route(do_fire(root, run_id), route)
@@ -3534,11 +3570,17 @@ def run(
         elif ask_hash and scoped_ask not in by_ask:
             by_ask[scoped_ask] = run_id
         stamped = {**header, "run_id": run_id, "minted_at": time.time()}
-        if (minted_now or "recovery_event" in header or _unlaunched_spool_run(root, sid, header, run_id)) and not coalesced:
+        if (
+            minted_now or "recovery_event" in header
+            or _unlaunched_spool_run(root, sid, header, run_id, (parsed or {}).get("tool_use_id"))
+        ) and not coalesced:
             spec = header.get("fire") if isinstance(header.get("fire"), dict) else {}
             stamped.update(reply)
             if spec.get("start") is not False:
                 stamped["minted_here"] = True  # no session holds a launcher: the engine fires it (`_fire_minted`)
+                launcher = None if minted_now or "recovery_event" in header else _parent_launcher(root, header, run_id)
+                if launcher:
+                    stamped["script_path"] = launcher
                 if header.get("queued"):
                     _owe_fire(repo_root, sid, 0.0)
         if coalesced:

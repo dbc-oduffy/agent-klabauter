@@ -152,8 +152,8 @@ def test_reach_budget_with_no_run_minted_spools_and_the_late_emit_mints_nothing(
     assert not list((repo / "state" / "warp").glob("*/run-stage.json"))
 
 
-def test_refire_of_a_halted_run_that_outruns_the_budget_cold_fires_not_spooled(tmp_path, monkeypatch):
-    # A spool of a refire drains into a second launch of the run the retry already resumes.
+def test_refire_of_a_halted_run_that_outruns_the_budget_spools_naming_the_cold_fire_failure(tmp_path, monkeypatch):
+    # A refire whose cold fire cannot be written spools, and the reply leads with why the cold fire failed.
     sizing_rel = "state/sizings/2026-10-29-resume-fixture.yaml"
     plan_rel = "docs/plans/2026-10-29-resume-fixture.md"
     halted_id = "warp-2026-10-29-resume-fixture-20261029T010101-abc123"
@@ -184,9 +184,9 @@ def test_refire_of_a_halted_run_that_outruns_the_budget_cold_fires_not_spooled(t
         release.set()
     hso = env["hookSpecificOutput"]
     assert hso["permissionDecision"] == "allow", env
-    assert hso["permissionDecisionReason"].startswith(f"STARTED COLD: refire of {halted_id}")
-    assert "SPOOLED as" not in hso["permissionDecisionReason"]
-    assert _spooled(root) == []
+    assert hso["permissionDecisionReason"].startswith("SPOOLED (cold fire failed: warm call overran")
+    assert "SPOOLED as" in hso["permissionDecisionReason"]
+    assert len(_spooled(root)) == 1
 
 
 def test_unspoolable_disk_keeps_the_original_refusal(repo, monkeypatch):
@@ -240,9 +240,22 @@ def test_spooled_reply_leads_with_the_state_and_forbids_a_resubmit(repo):
     spool_id = _assert_spooled_allow(env, repo)
     context = env["hookSpecificOutput"]["additionalContext"]
     assert context.removeprefix("[coordinator] ").startswith(
-        f"SPOOLED as {spool_id}: it fires automatically once the engine is warm. Do not resubmit."
+        f"SPOOLED as {spool_id}: the engine's spool drain mints it on its own once the engine is warm, without a retry. "
+        "A run left at stage minted is started with coordinator-invoke dispatch.minted_run "
+        "'{\"run_id\":\"<run_id>\",\"action\":\"start\"}', the run_id arriving in the drain's notice. "
+        "Do not resubmit or do the work by hand; the only alternative is coordinator-invoke ask_spool.withdraw"
     )
     assert "unavailable" not in context.lower()
+    assert "Retry" not in context and "Re-submit once" not in context
+
+
+def test_reach_budget_no_run_spooled_envelope_names_id_no_retry_and_withdraw(repo):
+    env = mod._spool_envelope(_ask(repo), repo, "reach-budget-no-run")
+    context = env["hookSpecificOutput"]["additionalContext"]
+    (spool_id,) = _spooled(repo)
+    assert f"SPOOLED as {spool_id}" in context and "without a retry" in context
+    assert f"coordinator-invoke ask_spool.withdraw '{{\"spool_id\":\"{spool_id}\"" in context
+    assert "Re-submit once" not in context and "Retry" not in context
 
 
 def test_an_identical_resubmit_spools_no_second_entry_and_names_the_first(repo):

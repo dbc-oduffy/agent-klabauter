@@ -177,7 +177,7 @@ def _spooled_behind_waiter(root: Path, owner: str) -> bool:
     try:
         from coordinator_core.ask_spool import held
 
-        behind_runs = held.waiting_runs(root).get(owner, ())
+        behind_runs = held.waiting_on(root, owner)
         if not behind_runs or co_tenant_owner._workflow_executing(root, owner):
             return False
         return any(owner in ((stage_wait.read(root, behind) or {}).get("blockers") or ()) for behind in behind_runs)

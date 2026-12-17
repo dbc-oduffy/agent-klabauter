@@ -567,10 +567,55 @@ def cross_host_refusal(repo_root: Path, run_id: str, script_rel: str, running: O
     )
 
 
+def _stage_time(stage: dict) -> Optional[float]:
+    """Epoch seconds of the stage record's newest activity stamp (``last_activity_at``, else ``staged_at``); None when
+    neither parses."""
+    from datetime import datetime, timezone
+
+    for key in ("last_activity_at", "staged_at"):
+        value = stage.get(key)
+        if isinstance(value, str) and value:
+            try:
+                parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
+    return None
+
+
+def staged_unfired(repo_root: Path, run_id: str, *, now: Optional[float] = None) -> bool:
+    """True when the run is ``staged`` with positive evidence that no runner ever held it: no halt marker, no fire
+    record naming it (``staged_stall.fire_records_for_run``), no delivered native handoff, a ``submission.json`` whose
+    ``tool_use_id`` and ``transcript_path`` are both null, no ``driver_session_ids``, and no activity within
+    ``warp_live.MINTED_RUNNER_GRACE_SECONDS``. A missing fire record alone proves nothing: a run a Claude EM drives
+    through the native Workflow tool has none. Any unreadable record answers False. Read-only."""
+    from coordinator_core import warp_live
+    from coordinator_core.ops.dispatch_emit import halted_run, staged_stall
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        rdir = record_dir(repo_root, run_id)
+        if (rdir / halted_run.HALTED_FILE).exists():
+            return False
+        stage = json.loads((rdir / "run-stage.json").read_text(encoding="utf-8"))
+        if not isinstance(stage, dict) or stage.get("stage") != "staged" or stage.get("driver_session_ids"):
+            return False
+        active = _stage_time(stage)
+        if active is None or (time.time() if now is None else now) - active <= warp_live.MINTED_RUNNER_GRACE_SECONDS:
+            return False
+        submission = json.loads(warp_live._submission_path(repo_root, run_id).read_text(encoding="utf-8"))
+        if not isinstance(submission, dict) or submission.get("tool_use_id") or submission.get("transcript_path"):
+            return False
+        return not staged_stall.fire_records_for_run(repo_root, run_id) and not staged_stall.native_handoff_attached(
+            repo_root, run_id)
+    except (OSError, ValueError, KeyError):
+        return False
+
+
 def _never_fired_resume_script(repo_root: Path, run_id: str) -> Optional[str]:
     """Repo-relative ``scratch/warp/resume-<run_id>-*.workflow.mjs`` the newest refire launch (``latest_launcher``:
-    the parked ``refire-pending.json`` row, else the log) names, when `_never_fired_launcher` says no fire hosts it and
-    the file is on disk; else None. Read-only."""
+    the parked ``refire-pending.json`` row, else the log) names, when `_never_fired_launcher` says no fire hosts it
+    (or the run is `staged_unfired`) and the file is on disk; else None. Read-only."""
     from coordinator_core.ops.dispatch_emit import halt_resume_record
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
@@ -585,7 +630,9 @@ def _never_fired_resume_script(repo_root: Path, run_id: str) -> Optional[str]:
             name.startswith(f"resume-{run_id}-") and name.endswith(RUN_SCRIPT_SUFFIX)
         ):
             return None
-        if not (repo_root / rel).is_file() or _never_fired_launcher(repo_root, run_id) is None:
+        if not (repo_root / rel).is_file():
+            return None
+        if _never_fired_launcher(repo_root, run_id) is None and not staged_unfired(repo_root, run_id):
             return None
         return rel
     except (OSError, ValueError, KeyError):
@@ -1404,7 +1451,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     if revived and staged:
         return _resume_in_place(root, run_id, action)
     never_fired = (_never_fired_launcher(root, run_id) or "") if action == ACTION_START and not revived else ""
-    if not (revived or never_fired or is_minted_only(run_dir) or (starting and is_unstarted_mint_halt(run_dir))
+    unfired = action == ACTION_START and not revived and not never_fired and staged_unfired(root, run_id)
+    if not (revived or never_fired or unfired or is_minted_only(run_dir) or (starting and is_unstarted_mint_halt(run_dir))
             or _failed_before_staging(run_dir)
             or (action == ACTION_ABANDON and _abandonable_halt(root, run_dir, run_id, bool(p.get("dry_run"))))):
         from coordinator_core.ops.dispatch_emit.run_exit import working_exit
@@ -1420,5 +1468,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out = _start(root, run_id)
         if never_fired and out.get("ok"):
             out["note"] = f"launcher_never_fired {never_fired}"
+        if unfired and out.get("ok"):
+            out["note"] = "staged_unfired: no fire record, handoff or driver holds this staged run"
         return out
     return _abandon(root, run_id, bool(p.get("dry_run")))

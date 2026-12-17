@@ -79,12 +79,19 @@ def native_call(script_path: str, args: Any, run_id: str) -> str:
     return f'Workflow({{"scriptPath": {json.dumps(script_path)}, "args": {json.dumps(args)}}})'
 
 
+def minted_start_command(run_id: str) -> str:
+    """The exact shell command that starts the run `run_id` left at stage minted."""
+    payload = json.dumps({"run_id": run_id, "action": "start"}, separators=(",", ":"))
+    return f"coordinator-invoke dispatch.minted_run '{payload}'"
+
+
 def handoff_notice(run_id: str, script_path: str, args: Any, notify_to: str) -> bridge.Delivery:
     """Enqueue one mailbox message to `notify_to` carrying the native call; returns the Delivery.
 
     The text is a pure function of the inputs and the ledger key is (workflow.fire, run_id, notify_to), so a
     second notice for the same run is `already-delivered` with nothing routed.
     """
-    text = (f"workflow.fire handoff: run {run_id} is minted for your visible Workflow tool, not a headless fire. "
-            f"Run: {native_call(script_path, args, run_id)}")
+    text = (f"workflow.fire handoff: run {run_id} is minted and waiting. Start it with: {minted_start_command(run_id)}")
+    if os.path.basename(str(script_path).replace("\\", "/")) != f"{run_id}.workflow.mjs":
+        text += f" . Run: {native_call(script_path, args, run_id)}"
     return notice_ledger.deliver(run_id, FROM_IDENTITY, notify_to, text)

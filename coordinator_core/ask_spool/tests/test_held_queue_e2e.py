@@ -39,6 +39,7 @@ class Box:
         monkeypatch.setattr(hook, "_default_emit", self._emit)
         monkeypatch.setattr(fire_registry, "fire_workflow", self._claude_fire)
         monkeypatch.setattr(headless, "_worker_engine_root", lambda: self.root)
+        monkeypatch.setattr(headless.backend_preflight, "preflight", lambda backend: {"status": "ok"})
         monkeypatch.setattr(headless, "_spawn_worker", self._spawn_headless)
         monkeypatch.setattr(fire_registry, "_LIVENESS_POLL_ATTEMPTS", 1)
 

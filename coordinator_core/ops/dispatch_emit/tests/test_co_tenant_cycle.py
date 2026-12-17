@@ -68,7 +68,7 @@ def test_needs_unions_the_spool_held_blockers(repo, monkeypatch) -> None:
     from coordinator_core.ask_spool import held
 
     stage_wait.park(repo, B, [C], ["p.py"])
-    monkeypatch.setattr(held, "waiting_runs", lambda root: {B: (A,), C: ("other",)})
+    monkeypatch.setattr(held, "waiting_on", lambda root, run_id: {B: (A,), C: ("other",)}.get(run_id, ()))
     assert co_tenant_cycle.needs(repo, B) == (A, C)
     assert co_tenant_cycle.needs(repo, A) == ()
 
