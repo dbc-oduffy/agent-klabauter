@@ -150,3 +150,25 @@ def test_a_stalled_mint_with_the_read_budget_spent_detaches_within_the_spent_win
         release.set()
     assert time.perf_counter() - started < 2 * mod._SPENT_WINDOW_MINT_JOIN_S + 0.5
     assert run_token.escrowed(root, HALTED_ID) is None
+
+
+@pytest.mark.parametrize("own, direct", [(True, True), (False, False)])
+def test_a_launcher_whose_child_is_the_resume_script_is_skipped_for_a_start_with_the_token(tmp_path: Path, seams, own: bool, direct: bool) -> None:
+    """Example-Game-Repo 07891a, 2026-12-17: the launcher started the resume script without `runToken`, refused at step 0."""
+    root = _repo(tmp_path, record=False)
+    path = LAUNCHER_COMMIT_SCRIPT if own else COMMIT_LEG_SCRIPT
+
+    def launch(r, parent_id, children, session_id):
+        (r / path).parent.mkdir(parents=True, exist_ok=True)
+        (r / path).write_text("// composed", encoding="utf-8")
+        out = r / "scratch" / "launcher.workflow.mjs"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("const EMITTED = " + json.dumps([{"path": path, "run_id": HALTED_ID, "fire_args": {}}]) + ";\n", encoding="utf-8")
+        return out
+
+    env, result = mod._resume_route(root, SIZING_REL, _payload(root), {}, "s1", launch)
+    if not direct:
+        assert result is None and env is not None
+        return
+    assert env is None and result["path"] == str(root / LAUNCHER_COMMIT_SCRIPT)
+    assert run_token.admits(root, HALTED_ID, result["fire_args"]["runToken"], LAUNCHER_COMMIT_SCRIPT)

@@ -67,14 +67,24 @@ _SITE_DIRNAME = "commit-clone-site"
 _SITE_SOURCE = """\
 # Written by commit_clone: every Python child of a round run from this clone fills repo modules
 # from the commit, as the round's own process does, and records what it loaded.
-import atexit, importlib.util, sys
+import atexit, importlib.util, os, sys
 from pathlib import Path
 _clone = Path({clone!r})
-_spec = importlib.util.spec_from_file_location("_commit_clone_site", {module!r})
-_cc = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(_cc)
-sys.meta_path.append(_cc._CommitFill(_clone))
-atexit.register(_cc._record_extra, _clone)
+_argv = [a.replace("\\\\", "/") for a in sys.orig_argv[1:]]
+# trap: a warm engine started inside a round outlives the clone; once `_prune` removes it, every
+# module the engine lacks raises and all commits on the box fail. It runs without the filler.
+if any("coordinator_core/warm/" in a and not a.startswith(_clone.as_posix() + "/") for a in _argv):
+    _paths = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and Path(p) != Path(__file__).parent]
+    if _paths:
+        os.environ["PYTHONPATH"] = os.pathsep.join(_paths)
+    else:
+        os.environ.pop("PYTHONPATH", None)
+else:
+    _spec = importlib.util.spec_from_file_location("_commit_clone_site", {module!r})
+    _cc = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(_cc)
+    sys.meta_path.append(_cc._CommitFill(_clone))
+    atexit.register(_cc._record_extra, _clone)
 # Chain to the sitecustomize this one shadows (Homebrew's adds its site-packages: without it the
 # child loses pyyaml). Our directory leaves sys.path; the child no longer needs it.
 _here = Path(__file__).resolve().parent

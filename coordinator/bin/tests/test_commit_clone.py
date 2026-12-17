@@ -236,3 +236,27 @@ def test_every_engine_file_the_publisher_loads_by_path_is_seeded(cc: ModuleType)
     }
     assert loaded, "the scan found no by-path load; the pattern no longer matches the publisher"
     assert sorted(p for p in loaded if not cc._is_wanted(p, frozenset())) == []
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("script, filled", [("coordinator_core/warm/server.py", False), ("coordinator/bin/other.py", True)])
+def test_a_warm_engine_started_inside_a_round_never_inherits_the_filler(cc, tmp_path: Path, script: str, filled: bool) -> None:
+    """Machine-a 2026-12-17: the engine a publish started kept the filler, `_prune` removed its clone, every commit failed."""
+    import subprocess
+    import sys
+
+    clone = tmp_path / "clone"
+    (clone / ".git").mkdir(parents=True)
+    site = cc._write_site(clone)
+    entry = tmp_path / "live" / script
+    entry.parent.mkdir(parents=True)
+    entry.write_text(
+        "import os, sys\nprint(any(type(f).__name__ == '_CommitFill' for f in sys.meta_path), os.environ.get('PYTHONPATH', ''))\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(site), str(tmp_path / "kept")])}
+    out = subprocess.run([sys.executable, str(entry)], env=env, capture_output=True, text=True, timeout=30)
+    assert out.returncode == 0, out.stderr
+    has_filler, _, path = out.stdout.strip().partition(" ")
+    assert has_filler == str(filled)
+    assert (str(site) in path) is filled and str(tmp_path / "kept") in path

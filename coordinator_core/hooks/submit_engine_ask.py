@@ -4423,6 +4423,28 @@ def _resume_fire_args(root: Path, run_id: str, sizing_rel: str, session_id: Opti
     return {"fire_args": {"repoRoot": root.as_posix(), "runToken": token}}
 
 
+def _launched_resume_script(root: Path, launcher: Any, run_id: str) -> Optional[str]:
+    """Repo-relative resume script of `run_id` when the written `launcher`'s only child starts exactly that, else None.
+
+    trap: the launcher strips `runToken` (a run script gets it from its staged twin); a resume script has no twin and
+    refuses at step 0 without `args.runToken`, so under a launcher it can never start."""
+    import json
+
+    from coordinator_core.ops.dispatch_emit import halt_resume_build
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    rel = (record_dir(root, run_id) / halt_resume_build.COMPOSED_SCRIPT_FILE).relative_to(root).as_posix()
+    try:
+        text = Path(launcher).read_text(encoding="utf-8")
+        line = next(x for x in text.splitlines() if x.startswith("const EMITTED = "))
+        emitted = json.loads(line[len("const EMITTED = "):].rstrip().rstrip(";"))
+        (child,) = emitted
+        path = str(child["path"]).replace("\\", "/")
+    except (OSError, ValueError, StopIteration, KeyError, TypeError):
+        return None
+    return rel if path in (rel, (root / rel).as_posix()) and (root / rel).is_file() else None
+
+
 def _ensure_launcher_run_token(root: Path, run_id: str, sizing_rel: str, session_id: Optional[str]) -> None:
     """Leave the resumed run holding a live escrowed token the launcher's staged twin inlines.
 
@@ -4891,6 +4913,13 @@ def _resume_route(
         script = (launch or _default_launch)(root, parent_id, [child], session_id)
     except Exception as exc:  # the launcher's refusal text is the whole message
         return _refuse(f"The engine wrote no launcher: {exc}"), None
+    composed_rel = _launched_resume_script(root, script, halted_id)
+    if composed_rel is not None:
+        fire = _resume_fire_args(root, halted_id, sizing_rel, session_id, composed_rel)
+        if fire.get("fire_args"):
+            _record_refire(rd, root / composed_rel, "stored", None, payload.get("tool_use_id"))
+            _mint_resume_parent(root, halted_id)
+            return None, {"path": str(root / composed_rel), "run_id": halted_id, "wall_note": _wall_note(root, halted_id), **fire}
     _ensure_launcher_run_token(root, halted_id, sizing_rel, session_id)
     _bind_launcher_id(root, halted_id, parent_id)
     if call_specific and _spent_after_ensure(root, halted_id):
