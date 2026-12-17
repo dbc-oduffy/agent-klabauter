@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit import op as op_module
+from coordinator_core.ops.dispatch_emit import op as op_module, rag_use
 from coordinator_core.ops.dispatch_emit.cli import _build_parser
 from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
 
@@ -135,7 +135,7 @@ def test_a_cadence_halt_on_two_of_four_agents_next_action_re_emits_exactly_those
     )
     rerun_emit = op_module._cadence_rerun_emit(repo, [(manifest, inputs, validate(manifest, inputs))], {})
     halted_by = {
-        "halted": "example_retrieval_repo_cadence",
+        "halted": rag_use.HALT_PROJECT_RAG_CADENCE,
         "agents": [
             {"label": "readers:2", "rag_calls": 1},
             {"label": "readers:4", "rag_calls": 3},
@@ -155,7 +155,7 @@ def test_a_cadence_halt_on_two_of_four_agents_next_action_re_emits_exactly_those
 def test_a_cadence_halt_without_a_rerun_emit_keeps_the_prose_next_action():
     from coordinator_core.ops.research_close import _halt_next_action
 
-    halted_by = {"halted": "example_retrieval_repo_cadence", "agents": [{"label": "readers:2"}]}
+    halted_by = {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [{"label": "readers:2"}]}
 
     assert isinstance(_halt_next_action("run-1", halted_by, None), str)
 
@@ -237,7 +237,7 @@ def test_a_two_segment_cadence_halt_re_emits_exactly_the_two_qualified_labels(re
         "target_root": repo.as_posix(), "scratch_dir": (repo / "scratch/run").as_posix(),
     }
     halted_by = stage_rag_gate_op._with_segments(
-        {"halted": "example_retrieval_repo_cadence", "agents": [
+        {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [
             {"agent_id": "a1", "label": "readers:2"}, {"agent_id": "a2", "label": "readers:3"},
         ]},
         {"a1": (), "a2": ("second",)},
@@ -256,7 +256,7 @@ def test_an_agent_whose_segment_is_unknown_keeps_the_prose_next_action_on_a_chai
     from coordinator_core.ops.research_close import _halt_next_action
 
     halted_by = stage_rag_gate_op._with_segments(
-        {"halted": "example_retrieval_repo_cadence", "agents": [{"agent_id": "a1", "label": "readers:2"}, {"agent_id": "a2", "label": "readers:3"}]},
+        {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [{"agent_id": "a1", "label": "readers:2"}, {"agent_id": "a2", "label": "readers:3"}]},
         {"a1": ("second", "third")},
     )
 

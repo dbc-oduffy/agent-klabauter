@@ -17,7 +17,7 @@ import re
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Iterable, Optional, Sequence, Tuple
 
 from coordinator_core.ops.dispatch_emit import kept_work
 
@@ -348,9 +348,15 @@ def _owned_by(root: Path, run_id: str, session_id: str) -> bool:
 
 
 def _workflow_run(root: Path, session_id: str, agent_id: str, runs: list) -> Optional[str]:
-    """The run of `runs` whose workflow dispatched `agent_id`, else None: the one run named by the prompt of the
-    first agent, oldest first, in that workflow's transcript folder to name any run of this session. A prompt
-    naming two of them, or one that is not live, settles nothing."""
+    """The run of `runs` whose workflow dispatched `agent_id` (`workflow_owner`), else None."""
+    found = workflow_owner(root, session_id, agent_id, runs)
+    return found[0] if found and found[0] in runs else None
+
+
+def workflow_owner(root: Path, session_id: str, agent_id: str, runs: Sequence[str] = ()) -> Optional[Tuple[str, Path]]:
+    """`(run, transcript)` of the workflow agent `agent_id`, else None: the one run named by the prompt of the
+    first agent, oldest first, in that workflow's transcript folder to name any run of this session (`runs`
+    are known to be). A prompt naming two of them settles nothing."""
     from coordinator_core.ops._path_guard import safe_id
 
     if not (safe_id(session_id) and safe_id(agent_id)):
@@ -366,10 +372,10 @@ def _workflow_run(root: Path, session_id: str, agent_id: str, runs: list) -> Opt
         for entry in files[:_PROMPT_FILE_LIMIT]:
             with open(entry.path, "rb") as handle:
                 prompt = handle.readline(_PROMPT_READ_BYTES).decode("utf-8", "replace")
-            live = [r for r in runs if r in prompt]
-            ended = [r for r in set(_NAMED_RUN_RE.findall(prompt)) - set(runs) if _owned_by(root, r, session_id)]
-            if live or ended:
-                return live[0] if len(live) == 1 and not ended else None
+            named = [r for r in runs if r in prompt]
+            named += [r for r in set(_NAMED_RUN_RE.findall(prompt)) - set(runs) if _owned_by(root, r, session_id)]
+            if named:
+                return (named[0], Path(folder) / name) if len(named) == 1 else None
     except OSError:
         return None
     return None

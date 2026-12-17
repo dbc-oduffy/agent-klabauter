@@ -23,7 +23,7 @@ def _row(label: str, tool_calls: int, positions: list[int]) -> dict:
 
 @pytest.mark.parametrize("labels", [["rag-prefetch", "synthesize"], ["rag-prefetch"], ["synthesize"]])
 def test_single_call_stage_cadence_halt_names_no_refused_label(labels):
-    action = _halt_next_action(RUN, {"halted": "example_retrieval_repo_cadence", "agents": [_agent(x) for x in labels]}, RERUN)
+    action = _halt_next_action(RUN, {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [_agent(x) for x in labels]}, RERUN)
     assert isinstance(action, str) and "existing synthesis.md" in action and "not rerun" in action
     with pytest.raises(PipelineEmitRefused):
         _check_rerun_labels(tuple(labels), {"": {"scout-sonnet": 3}})
@@ -31,13 +31,13 @@ def test_single_call_stage_cadence_halt_names_no_refused_label(labels):
 
 def test_fan_out_labels_survive_beside_single_call_stages():
     agents = [_agent("rag-prefetch"), _agent("scout-sonnet:2"), _agent("synthesize")]
-    action = _halt_next_action(RUN, {"halted": "example_retrieval_repo_cadence", "agents": agents}, RERUN)
+    action = _halt_next_action(RUN, {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": agents}, RERUN)
     assert action["op"] == "dispatch.emit" and action["params"]["labels"] == ["scout-sonnet:2"]
     _check_rerun_labels(tuple(action["params"]["labels"]), {"": {"scout-sonnet": 3}})
 
 
 def test_every_emitted_label_passes_the_shape_check():
-    action = _halt_next_action(RUN, {"halted": "example_retrieval_repo_cadence", "agents": [_agent("readers:4")]}, RERUN)
+    action = _halt_next_action(RUN, {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [_agent("readers:4")]}, RERUN)
     assert all(rerun_label_shape_ok(x) for x in action["params"]["labels"])
     assert not rerun_label_shape_ok("synthesize") and not rerun_label_shape_ok("rag-prefetch")
 

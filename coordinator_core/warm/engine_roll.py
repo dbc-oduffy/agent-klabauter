@@ -170,11 +170,20 @@ def roll(clone: Path, *, fast_forward: Optional[Callable] = None, now: bool = Fa
     payload: dict = {"clone": str(clone)}
     try:
         _preload()
+        from coordinator_core.ops.ceremony import detached_spawn
         from coordinator_core.warm import engine_converge
 
         standing = _standing_wait(now)
         if standing:
             return {**payload, **standing}
+        if detached_spawn.desktop_session_refused():
+            return {
+                **payload,
+                "outcome": "roll_needs_desktop_session",
+                "ok": False,
+                "reason": "macOS will not start the new server from an SSH session; nothing was moved. "
+                "Run this from a session on the Mac's desktop, or leave it to that box's own converge",
+            }
         ff = fast_forward or engine_converge._default_fast_forward
         first = ff(clone)
         new_head: Optional[bytes] = None

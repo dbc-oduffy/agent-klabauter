@@ -428,6 +428,17 @@ def _declares(root: Path, run_id: str, path: str) -> bool:
     return path in _declared_paths(_manifest_doc(record_dir(root, run_id)))
 
 
+def _chain_ask(root: Path, run_id: str) -> Optional[Path]:
+    """Record dir of the ask that the first attempt of `run_id`'s lineage continued and superseded, else None."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    for member in (run_id, *sorted(_lineage_ids(root, run_id) - {run_id}, reverse=True)):
+        found = _superseded_parent(root, member, record_dir(root, member))
+        if found is not None:
+            return found
+    return None
+
+
 def _superseded_parent(root: Path, run_id: str, run_dir: Path) -> Optional[Path]:
     from coordinator_core.ops._path_guard import safe_id
     from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object, record_dir
@@ -540,7 +551,8 @@ def _whole_file_own(
     split: the run's whole file when every line it adds over HEAD is the run's. Added lines are explained by an
     earlier blob the run's lineage recorded (never the tree itself) or by a blob of a run with the same owner
     session, and the pre-stage blob itself when such a run recorded or withheld exactly it. Refused otherwise: a pre-stage added line (`stage-dirt.json`) nobody recorded is someone's hand edit
-    (`refused: pre-stage-dirt`, with `unexplained`), and a peer of another owner session, live or not, whose
+    (`refused: pre-stage-dirt`, with `unexplained`; a baseline an earlier run of the chain wrote last is that run's
+    work, so its own baseline is judged instead), and a peer of another owner session, live or not, whose
     recorded blob adds a line the tree also adds that nothing explains is named in `owner` with its count in
     `peers`. Lines of any length count; only HEAD's lines and blank ones do not. A peer whose blob is the tree
     ties and is named `ambiguous`, except the ask this run superseded (`parent_dir`): its bytes are this run's. An unreadable peer blob refuses. Trap: a same-session blob equal to the tree
@@ -572,6 +584,10 @@ def _whole_file_own(
     pre_sha = None
     for member in sorted(_lineage_ids(root, run_id)):
         pre_sha = _pre_stage_sha(record_dir(root, member), path) or pre_sha
+    earlier = [record_dir(root, m) for m in sorted(_lineage_ids(root, run_id) - {run_id}, reverse=True)]
+    for rdir in [*earlier, *([parent_dir] if parent_dir is not None else [])]:
+        if pre_sha and _record_parts(rdir, path)[1] == pre_sha:
+            pre_sha = _pre_stage_sha(rdir, path)
     if pre_sha:
         pre_lines = _stripped(root, common, path, pre_sha)
         if pre_lines is None:
@@ -610,6 +626,56 @@ def _whole_file_own(
     return {"bytes": tree, "excluded": [], **extra}
 
 
+def _joint_replay(root: Path, run_id: str, path: str, head: bytes, tree: bytes) -> Optional[dict]:
+    """The run's own image of `path` when its journaled edits and those of recent peers, oldest run first, rebuild
+    `tree` exactly from HEAD, the run's first or last alike; None otherwise. Byte equality is the proof that no
+    unrecorded edit is in the tree. A peer edit that does not apply is left out: equality then fails if it matters."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal, stranded_sibling
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
+
+    run_dir = record_dir(root, run_id)
+    key = journal.norm_path(path)
+    own = journal.entries(run_dir).get(key) or []
+    alone = journal.replay(head, own, root=root, path=path) if own else None
+    if alone is None:
+        return None
+    base = Path(root) / RECORD_DIR_ROOT
+    recent = call_io_scope.memo(
+        "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
+    )
+    skip = {d.name for d in journal._lineage_dirs(run_dir)} | set(_lineage_ids(root, run_id))
+    needle = key.rsplit("/", 1)[-1].encode("utf-8")
+    edit = lambda e: (e.get("kind"), e.get("old"), e.get("new"), bool(e.get("replace_all")))  # noqa: E731
+    seen = {edit(e) for e in own}
+    image = head
+    peers: list = []
+    owners: list = []
+    for name, rdir in sorted(recent, key=lambda r: (journal._stamp(r[0]), r[0])):
+        if name in skip:
+            continue
+        raw = call_io_scope.read_bytes(journal.journal_path(rdir))
+        if not raw or needle not in raw:
+            continue
+        theirs = journal.entries(rdir).get(key) or []
+        used = 0
+        for entry in theirs:
+            step = None if edit(entry) in seen else journal.replay(image, [entry], root=root, path=path)
+            if step is None or step == image:
+                continue
+            image = step
+            seen.add(edit(entry))
+            peers.append(entry)
+            used += 1
+        if used:
+            owners.append(name)
+    if any(journal.replay(head, order, root=root, path=path) != tree for order in ([*own, *peers], [*peers, *own])):
+        return None
+    if not owners:
+        return {"bytes": tree, "excluded": []}
+    return {"bytes": alone, "excluded": [{"lines": "all", "owner": ",".join(owners)}]}
+
+
 def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, declared: Optional[bool]) -> dict:
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
@@ -621,8 +687,7 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
     if not hunks:
         return {"bytes": tree, "excluded": []}
     common = resolve_git_common_dir(root)
-    run_dir = record_dir(root, run_id)
-    parent_dir = _superseded_parent(root, run_id, run_dir)
+    parent_dir = _chain_ask(root, run_id)
     lineage: set = set()
     printed: set = set()
     members = set(_lineage_ids(root, run_id))
@@ -643,12 +708,15 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
             for sha in sorted(lineage | printed)
         )
         if not exact:
-            return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
+            return _joint_replay(root, run_id, path, head, tree) or {
+                "refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []
+            }
         ops, coarse = rhc.anchored_opcodes(head_keys, tree_keys, line_budget=rhc.MAX_DIFFLIB_LINES)
         if coarse:
-            return _whole_file_own(
+            whole = _whole_file_own(
                 root, common, run_id, path, head, tree, lineage | printed, _peer_dirs(root, run_id, path), parent_dir
             )
+            return whole if "bytes" in whole else _joint_replay(root, run_id, path, head, tree) or whole
         hunks = [op for op in ops if op[0] != "equal"]
     lineage_blocks = _blocks(root, common, path, head_keys, sorted(lineage))
     own_blocks = lineage_blocks | _blocks(root, common, path, head_keys, sorted(printed))

@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops import research_close
-from coordinator_core.ops.dispatch_emit import op as op_module
+from coordinator_core.ops.dispatch_emit import op as op_module, rag_use
 from coordinator_core.ops.dispatch_emit.halt_remedy_class import is_mechanical
 from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
 from coordinator_core.ops.research_close import _handler
@@ -87,9 +87,9 @@ def _close(repo: Path, tmp_path: Path, monkeypatch, halted_by: dict, **extra) ->
 
 def test_cadence_halt_on_two_of_n_agents_reemits_exactly_those_two(repo, tmp_path, monkeypatch):
     agents = [_agent("readers:2", 2), _agent("readers:4", 1)]
-    out = _close(repo, tmp_path, monkeypatch, {"halted": "example_retrieval_repo_cadence", "agents": agents},
+    out = _close(repo, tmp_path, monkeypatch, {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": agents},
                  rerun_emit=_rerun_emit(repo))
-    assert out["halted"] == "example_retrieval_repo_cadence" and out["committed"] is False
+    assert out["halted"] == rag_use.HALT_PROJECT_RAG_CADENCE and out["committed"] is False
     action = out["next_action"]
     assert action["op"] == "dispatch.emit"
     assert action["params"]["labels"] == ["readers:2", "readers:4"]
@@ -101,14 +101,14 @@ def test_cadence_halt_on_two_of_n_agents_reemits_exactly_those_two(repo, tmp_pat
 
 
 def test_cadence_halt_without_rerun_emit_keeps_the_prose(repo, tmp_path, monkeypatch):
-    out = _close(repo, tmp_path, monkeypatch, {"halted": "example_retrieval_repo_cadence", "agents": [_agent("readers:1", 1)]})
-    assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo (example_retrieval_repo_cadence)"
+    out = _close(repo, tmp_path, monkeypatch, {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [_agent("readers:1", 1)]})
+    assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo ({rag_use.HALT_PROJECT_RAG_CADENCE})"
 
 
 def test_cadence_halt_without_labels_keeps_the_prose(repo, tmp_path, monkeypatch):
-    out = _close(repo, tmp_path, monkeypatch, {"halted": "example_retrieval_repo_cadence", "agents": [{"label": ""}]},
+    out = _close(repo, tmp_path, monkeypatch, {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [{"label": ""}]},
                  rerun_emit=_rerun_emit(repo))
-    assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo (example_retrieval_repo_cadence)"
+    assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo ({rag_use.HALT_PROJECT_RAG_CADENCE})"
 
 
 def test_other_halt_kinds_keep_the_prose(repo, tmp_path, monkeypatch):
@@ -117,7 +117,7 @@ def test_other_halt_kinds_keep_the_prose(repo, tmp_path, monkeypatch):
     assert out["next_action"] == f"re-run stage {RUN} with example-retrieval-repo (example_retrieval_repo_unused)"
 
 
-_CADENCE = {"halted": "example_retrieval_repo_cadence", "agents": [_agent("readers:1", 1)]}
+_CADENCE = {"halted": rag_use.HALT_PROJECT_RAG_CADENCE, "agents": [_agent("readers:1", 1)]}
 _CLEARING = "## digest-a.md\n- **grounded** a holds\n## Contradictions\n- **real** sources disagree\n"
 
 
@@ -159,4 +159,4 @@ def test_grounded_scouts_run_on_another_halt_kind_keeps_the_halt(repo, tmp_path,
 
 
 def test_cadence_is_classed_mechanical():
-    assert is_mechanical("example_retrieval_repo_cadence") is True
+    assert is_mechanical(rag_use.HALT_PROJECT_RAG_CADENCE) is True

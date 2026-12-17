@@ -304,9 +304,28 @@ def recovery_command_for(
 
 def _sizing_missing(root, sizing_rel: str) -> bool:
     """True when the halt's bound sizing is on disk nowhere and in no archive (so no re-emit route can work)."""
+    from coordinator_core.git import call_io_scope
     from coordinator_core.ops.dispatch_emit import requirements_ledger as rl
 
-    return rl.sizing_is_missing(Path(root), sizing_rel)
+    base = os.fspath(root)
+
+    def missing() -> bool:
+        if call_io_scope.scope_open():
+            names = call_io_scope.memo("halt-pauses-archived-sizings", base, lambda: _archived_sizing_names(base))
+            if names.get(sizing_rel.replace("\\", "/").rsplit("/", 1)[-1]) == 1:
+                return False
+        return rl.sizing_is_missing(Path(root), sizing_rel)
+
+    return call_io_scope.memo("halt-pauses-sizing-missing", f"{base}\0{sizing_rel}", missing)
+
+
+def _archived_sizing_names(base: str) -> dict:
+    """`{file name: copies}` under the sizings archive, from one walk."""
+    found: dict = {}
+    for _dir, _subdirs, files in os.walk(os.path.join(base, "archive", "sizings")):
+        for name in files:
+            found[name] = found.get(name, 0) + 1
+    return found
 
 
 def repair_hint_for(run_id: str) -> str:
@@ -496,34 +515,54 @@ def _refire_spool_facts(base: Path) -> tuple:
     return found, children
 
 
-def withdrawn_refire(base: Path, run_id: str, since: float) -> Optional[str]:
-    """The terminal text of the newest recovery entry for predecessor `run_id` ended at or after `since` (the ledger's
-    `last_refire_at`): `.withdrawn`, or `.minted` with `recovery_retired` and never fired. None while any recovery
-    entry for it is live, and when none ended."""
-    from coordinator_core.ask_spool import record as spool
-    from coordinator_core.ops.dispatch_emit.unlanded_ask import _spooled
+_RECOVERY_ROW_CACHE: dict = {}
 
-    if run_id in _spooled(base, include_minted=True)[2]:
-        return None
+
+def _recovery_rows(base: Path) -> dict:
+    """`{predecessor run id: [(withdrawn, mtime, header)]}` of every recovery entry in the spool, live or ended. An
+    entry is parsed again only when its mtime moved."""
+    from coordinator_core.ask_spool import record as spool
+
     directory = spool.spool_dir(str(base))
     try:
         names = os.listdir(directory)
     except OSError:
-        return None
-    newest, found = since, None
+        return {}
+    cache: dict = {}
+    rows: dict = {}
     for name in names:
         withdrawn = name.endswith(spool.WITHDRAWN_SUFFIX)
         if not withdrawn and not name.endswith((spool.MINTED_SUFFIX, spool.PENDING_SUFFIX, spool.CLAIMED_SUFFIX)):
             continue
         path = os.path.join(directory, name)
         try:
-            if os.stat(path).st_mtime < since:
-                continue
-            header, payload = spool.read_entry(path)
-            args = (json.loads(payload).get("tool_input") or {}).get("args") or {}
-        except (OSError, ValueError, AttributeError):
+            mtime_ns = os.stat(path).st_mtime_ns
+        except OSError:
             continue
-        if not header.get("recovery_event") or args.get("resume_run_id") != run_id:
+        held = _RECOVERY_ROW_CACHE.get(directory, {}).get(path)
+        if held is None or held[0] != mtime_ns:
+            try:
+                header, payload = spool.read_entry(path)
+                args = (json.loads(payload).get("tool_input") or {}).get("args") or {}
+                predecessor = args.get("resume_run_id") if header.get("recovery_event") else None
+            except (OSError, ValueError, AttributeError):
+                continue
+            held = (mtime_ns, predecessor, header if isinstance(predecessor, str) else None)
+        cache[path] = held
+        if isinstance(held[1], str):
+            rows.setdefault(held[1], []).append((withdrawn, mtime_ns / 1e9, held[2]))
+    _RECOVERY_ROW_CACHE[directory] = cache
+    return rows
+
+
+def withdrawn_refire(base: Path, run_id: str, since: float, rows: Optional[dict] = None) -> Optional[str]:
+    """The terminal text of the newest recovery entry for predecessor `run_id` ended at or after `since` (the ledger's
+    `last_refire_at`): `.withdrawn`, or `.minted` with `recovery_retired` and never fired. None while any recovery
+    entry for it is live, and when none ended. `rows` is one `_recovery_rows` read shared by a caller's loop, which then
+    also answers for the live entries."""
+    newest, found = since, None
+    for withdrawn, mtime, header in (_recovery_rows(base) if rows is None else rows).get(run_id, ()):
+        if mtime < since:
             continue
         retired = header.get("recovery_retired")
         if not withdrawn and (header.get("fired") or not retired):
@@ -566,6 +605,7 @@ def _stale_refires(base: Path, state) -> dict:
     now = time.time()
     due: dict = {}
     causes: dict = {}
+    rows: Optional[dict] = None
     for sstate in sizings.values():
         if not isinstance(sstate, dict):
             continue
@@ -582,7 +622,9 @@ def _stale_refires(base: Path, state) -> dict:
             continue
         if _hold_state(base, run).kind == run_hold.ACTIVE:
             continue
-        withdrawn = withdrawn_refire(base, run, queued_at)
+        if rows is None:
+            rows = _recovery_rows(base)
+        withdrawn = withdrawn_refire(base, run, queued_at, rows)
         if withdrawn:
             causes[run] = f"refire-withdrawn: queued auto-refire attempt {attempt} {withdrawn} after {int(now - queued_at)}s"
             continue
@@ -617,6 +659,14 @@ def _never_woken(base: Path, run_id: str, memo: dict) -> bool:
 
 
 def paused_runs(root) -> dict:
+    """`_paused_runs` with each file and archive lookup read once for the call."""
+    from coordinator_core.git import call_io_scope
+
+    with call_io_scope.call_io_scope():
+        return _paused_runs(root)
+
+
+def _paused_runs(root) -> dict:
     """Return active waits with their owner, cause and evidence path. A superseded run and a run whose scope
     landed by owner commit are omitted from `pauses`, never offered for wake."""
     from coordinator_core.ops.dispatch_emit.halt_remedy_class import CAUSE_CLEARED

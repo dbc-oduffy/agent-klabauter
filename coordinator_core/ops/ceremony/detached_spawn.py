@@ -333,6 +333,23 @@ def _darwin_lacks_graphic_session() -> bool:
         return False
 
 
+def desktop_session_refused() -> bool:
+    """True when a warm server spawned from here would never run: macOS refuses `launchctl asuser` ("Could not switch
+    to audit session") to an SSH Background session, and the refusal reaches only the child's discarded stderr."""
+    if not _darwin_lacks_graphic_session():
+        return False
+    launchctl = _darwin_launchctl_exe()
+    if launchctl is None or not hasattr(os, "getuid"):
+        return False
+    try:
+        return subprocess.run(
+            [launchctl, "asuser", str(os.getuid()), "/usr/bin/true"],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2, check=False,
+        ).returncode != 0
+    except (OSError, subprocess.SubprocessError):
+        return True
+
+
 def _darwin_launchctl_exe() -> str | None:
     cand = shutil.which("launchctl") or os.path.join(os.sep, "bin", "launchctl")
     return cand if os.path.isfile(cand) and os.access(cand, os.X_OK) else None

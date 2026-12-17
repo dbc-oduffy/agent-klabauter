@@ -170,3 +170,23 @@ def test_the_scan_finds_a_real_headless_driver_process():
     finally:
         proc.kill()
         proc.wait()
+
+
+def test_a_session_macos_will_not_start_the_server_from_moves_nothing(env, monkeypatch):
+    from coordinator_core.ops.ceremony import detached_spawn
+
+    monkeypatch.setattr(detached_spawn, "desktop_session_refused", lambda: True)
+    out = engine_roll.roll(env.clone, fast_forward=env.ff)
+    assert out["outcome"] == "roll_needs_desktop_session" and out["ok"] is False
+    assert env.calls == [] and env.swaps == []
+
+
+@pytest.mark.parametrize("code, refused", [(1, True), (0, False)])
+def test_the_session_probe_reads_what_launchctl_answers(monkeypatch, code, refused):
+    from coordinator_core.ops.ceremony import detached_spawn
+
+    monkeypatch.setattr(detached_spawn, "_darwin_lacks_graphic_session", lambda: True)
+    monkeypatch.setattr(detached_spawn, "_darwin_launchctl_exe", lambda: "launchctl")
+    monkeypatch.setattr(detached_spawn.os, "getuid", lambda: 501, raising=False)
+    monkeypatch.setattr(detached_spawn.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=code))
+    assert detached_spawn.desktop_session_refused() is refused

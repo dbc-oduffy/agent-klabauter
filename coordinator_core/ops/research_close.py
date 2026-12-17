@@ -881,9 +881,15 @@ def _close_archived(
             )
         peer_files = strays
 
-    pairs = [(src, dest_dir / layout.child_for(src.relative_to(scratch).as_posix())) for src in sources]
-    if len({dst for _, dst in pairs}) != len(pairs):
-        return _err("two outputs land at the same run-dir child (synthesis.md and digest.md); rename one")
+    kept: dict = {}
+    for src in sources:
+        dst = dest_dir / layout.child_for(src.relative_to(scratch).as_posix())
+        first = kept.setdefault(dst, src)
+        if first is not src and first.read_bytes() != src.read_bytes():
+            names = " and ".join(p.relative_to(scratch).as_posix() for p in (first, src))
+            return _err(f"two different outputs land at the same run-dir child ({names}); rename one")
+    pairs = [(src, dst) for dst, src in kept.items()]
+    sources = [src for src, _dst in pairs]
     roots = [] if local else [
         (str(scratch), dest_dir.relative_to(worktree).as_posix()),
         (str(worktree), ""),

@@ -99,6 +99,30 @@ def test_the_ask_this_run_superseded_is_not_named_a_tie(repo):
 
 
 @pytest.mark.spawns_process
+def test_a_baseline_the_chained_ask_wrote_is_the_runs_own_two_attempts_later(repo):
+    root, git = repo
+    tree = _body("own")
+    first = "warp-2026-12-16-y-bbbbbb-20261216T133300-c27c3e"
+    run_dir = _stage(root, git, RUN, "S2", pre_blob=tree)
+    (run_dir / "run.json").write_text(json.dumps({"resumed_from": first, "predecessor": first}), encoding="utf-8")
+    first_dir = _stage(root, git, first, "S2")
+    (first_dir / "run.json").write_text(json.dumps({"chain_parent": PEER}), encoding="utf-8")
+    ask_dir = _stage(root, git, PEER, "S1")
+    _record(root, git, RUN, tree)
+    _record(root, git, PEER, tree, kind="print")
+    assert ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)["refused"] == ohc.PRE_STAGE_DIRT
+    (ask_dir / "halted.json").write_text(
+        json.dumps({
+            "status": "superseded", "superseded_by": first,
+            "superseded_evidence": {"kind": "superseded-by-successor", "successor": first},
+        }),
+        encoding="utf-8",
+    )
+    res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
+    assert res == {"bytes": tree, "excluded": []}
+
+
+@pytest.mark.spawns_process
 def test_a_peer_blob_that_differs_from_the_tree_is_never_landed_as_ours(repo):
     root, git = repo
     tree = _body("own")

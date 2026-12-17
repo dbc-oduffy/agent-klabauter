@@ -112,6 +112,7 @@ from coordinator_core.git.literal_pathspec import git_pathspec, is_magic_pathspe
 from coordinator_core.git.run import run_git
 from coordinator_core.ipc import register_op
 from coordinator_core.ops import review_prep_legs
+from coordinator_core.ops.dispatch_emit import own_edit_recover
 from coordinator_core.ops.dispatch_emit.record_paths import is_record_path
 from coordinator_core.ops.dispatch_emit.run_ownership import LiveRun, blocks, holders_from_held, owns_path
 from coordinator_core.ops.pre_review_dir import pre_review_dir
@@ -2435,6 +2436,7 @@ def stale_pins(
     ]
     stale: List[str] = []
     if own_held:
+        own_edit_recover.recover(repo_root, run_id, own_held)
         views = _own_hunk_views(repo_root, run_id, own_held)
         stale = [named(p) for p in own_held if any(outcome == "refused" for outcome, _ in views[p].named)]
     outside = [q for q in normed if q not in delta]
@@ -2798,6 +2800,8 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
         with review_prep_legs.leg("handler.peer_hunks"):
             evidence = _peer_evidence(repo_root, run_id, [str(p) for p in paths if str(p) not in halted_foreign])
             attributed = [str(p) for p in paths if str(p) in halted_foreign or str(p) in evidence]
+            if attributed:
+                own_edit_recover.recover(repo_root, run_id, [p.removeprefix(":(literal)") for p in attributed])
             views = _own_hunk_views(repo_root, run_id, attributed, evidence) if attributed else {}
             views = _lineage_owned_views(repo_root, run_id, views, halted_foreign)
         shared_hunks = [
