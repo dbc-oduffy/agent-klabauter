@@ -1566,6 +1566,11 @@ def _own_hunk_views(
     from coordinator_core.git.git_objects import read_object
     from coordinator_core.ops.dispatch_emit import kept_work, own_hunk_candidate
 
+    plain = {p: p.removeprefix(":(literal)") for p in paths}
+    if any(p != bare for p, bare in plain.items()):
+        declared = {k.removeprefix(":(literal)"): v for k, v in (live_declared or {}).items()}
+        bare_views = _own_hunk_views(repo_root, run_id, list(dict.fromkeys(plain.values())), declared)
+        return {p: bare_views[bare] for p, bare in plain.items()}
     unreadable = _PathView(None, False, False, (("unreadable", ""),))
     views: Dict[str, _PathView] = {}
     try:

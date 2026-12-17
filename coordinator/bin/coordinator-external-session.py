@@ -230,6 +230,8 @@ def held_drain(payload: dict) -> str:
     """additionalContext for the held Unimatrix messages this Codex session's PostToolUse claims; '' when none or on any fault.
 
     invariant: the claim renames each spool row to `.hooked`, so the router records the delivery and never re-sends it."""
+    if payload.get("agent_id") or payload.get("parent_session_id"):
+        return ''
     try:
         if not _HELD_DRAIN:
             import importlib.util

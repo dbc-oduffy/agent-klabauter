@@ -497,8 +497,9 @@ def _refire_spool_facts(base: Path) -> tuple:
 
 
 def withdrawn_refire(base: Path, run_id: str, since: float) -> Optional[str]:
-    """The terminal text of the newest `.withdrawn` recovery entry for predecessor `run_id` retired at or after `since`
-    (the ledger's `last_refire_at`), with no live recovery entry for it; None when the refire was not withdrawn."""
+    """The terminal text of the newest recovery entry for predecessor `run_id` ended at or after `since` (the ledger's
+    `last_refire_at`): `.withdrawn`, or `.minted` with `recovery_retired` and never fired. None while any recovery
+    entry for it is live, and when none ended."""
     from coordinator_core.ask_spool import record as spool
     from coordinator_core.ops.dispatch_emit.unlanded_ask import _spooled
 
@@ -511,7 +512,8 @@ def withdrawn_refire(base: Path, run_id: str, since: float) -> Optional[str]:
         return None
     newest, found = since, None
     for name in names:
-        if not name.endswith(spool.WITHDRAWN_SUFFIX):
+        withdrawn = name.endswith(spool.WITHDRAWN_SUFFIX)
+        if not withdrawn and not name.endswith((spool.MINTED_SUFFIX, spool.PENDING_SUFFIX, spool.CLAIMED_SUFFIX)):
             continue
         path = os.path.join(directory, name)
         try:
@@ -521,10 +523,18 @@ def withdrawn_refire(base: Path, run_id: str, since: float) -> Optional[str]:
             args = (json.loads(payload).get("tool_input") or {}).get("args") or {}
         except (OSError, ValueError, AttributeError):
             continue
-        at = header.get("withdrawn_at")
-        if not header.get("recovery_event") or args.get("resume_run_id") != run_id or not isinstance(at, (int, float)) or at < newest:
+        if not header.get("recovery_event") or args.get("resume_run_id") != run_id:
+            continue
+        retired = header.get("recovery_retired")
+        if not withdrawn and (header.get("fired") or not retired):
+            return None
+        at = header.get("withdrawn_at") if withdrawn else header.get("minted_at") or header.get("spooled_at")
+        if not isinstance(at, (int, float)) or at < newest:
             continue
         newest = at
+        if not withdrawn:
+            found = f"refire ended before it started ({retired}); run {header.get('run_id')} will not start from it"
+            continue
         error = header.get("last_error")
         found = (
             f"refire withdrawn by {header.get('withdrawn_by') or 'engine'} ({header.get('withdraw_reason') or 'no reason recorded'})"

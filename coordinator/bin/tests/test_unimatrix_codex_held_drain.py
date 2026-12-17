@@ -29,6 +29,7 @@ NOW = time.time()
 @pytest.fixture
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     h = tmp_path / "home"
     (h / "host-sessions" / "codex").mkdir(parents=True)
     (h / "host-sessions" / "codex" / f"{SID}.json").write_text(json.dumps({"name": "em-codex-1"}))
@@ -166,6 +167,26 @@ def test_mcp_post_tool_use_delivers_held_messages_when_engine_degrades(home, mon
     assert "degraded" in out["systemMessage"]
 
 
+def test_subagent_post_tool_use_leaves_parent_mail_for_the_parent(home, monkeypatch):
+    _hold(home, "parent-mail", "parent-only message", NOW - 2)
+    server = _mcp_server()
+    bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
+    monkeypatch.setattr(bridge, "_engine_root", lambda _args: Path("/engine"))
+    monkeypatch.setattr(bridge, "handle", lambda *_args: ({}, []))
+    event = {"hook_event_name": "PostToolUse", "session_id": SID}
+
+    assert server.answer(event, {"threadId": "child-thread"}, None) == {}
+    assert bridge.held_drain({**event, "parent_session_id": SID}) == ""
+    assert drain_mod.drain({**event, "agent_id": "child-thread"}, home, spool) == ("", [])
+    assert (spool.spool_dir(home) / "parent-mail.json").is_file()
+    assert _journal(home) == []
+
+    parent = server.answer(event, {"threadId": SID}, None)
+    assert "parent-only message" in parent["hookSpecificOutput"]["additionalContext"]
+    assert server.answer(event, {"threadId": SID}, None) == {}
+    assert [row["msg_id"] for row in _journal(home)] == ["parent-mail"]
+
+
 def test_bridge_falls_back_to_a_settings_home_drain_with_only_held_context(monkeypatch):
     server = _mcp_server()
     bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
@@ -242,3 +263,11 @@ def test_hook_outage_notices_share_a_bounded_thread_window(home, monkeypatch):
     for thread in ("new-1", "new-2", "new-3"):
         assert "degraded" in call("Stop", thread, SID)["systemMessage"]
     assert len(server._DEGRADED_UNTIL) == 2
+
+
+def test_a_running_server_with_the_old_hook_body_still_keeps_parent_mail_from_a_subagent(home, monkeypatch):
+    _hold(home, "m1", "first", NOW - 30)
+    monkeypatch.setenv("CODEX_THREAD_ID", "019e-child")
+    assert spool.claim(home, thread_id=SID, peer="em-codex-1") == []
+    monkeypatch.setenv("CODEX_THREAD_ID", SID)
+    assert [r.msg_id for r in spool.claim(home, thread_id=SID, peer="em-codex-1")] == ["m1"]

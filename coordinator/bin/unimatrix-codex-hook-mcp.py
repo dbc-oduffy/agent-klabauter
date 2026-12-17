@@ -4,7 +4,7 @@
 Codex runs a `command` hook through the session's PowerShell (`pwsh -NoProfile -Command`, ~0.5s CPU)
 plus a python and a conhost on every firing. An `mcp_tool` hook is a call on this already-running
 stdio server instead: PreToolUse goes to unimatrix-host-guard's in-process guard(), every other event
-to coordinator-external-session's warm round trip. Each body loads once per server.
+to coordinator-external-session's warm round trip. Each body loads once, and again when its file changes.
 
 An mcp_tool input template cannot carry an optional field, so the subagent marker `agent_id` is
 restored here from the call's `_meta.threadId` (else the transcript file's thread id): Codex gives a
@@ -43,6 +43,7 @@ SERVER_NAME = "coordinator-hooks"
 PROTOCOL_VERSION = "2025-06-18"
 _THREAD_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", re.I)
 _MODULES: dict = {}
+_STAMPS: dict = {}
 _DEGRADED_TTL_S = 60
 _DEGRADED_MAX_THREADS = 256
 _DEGRADED_UNTIL: OrderedDict[str | None, float] = OrderedDict()
@@ -68,12 +69,30 @@ def _windowed(thread: str | None, out: dict) -> dict:
     return {**{k: v for k, v in out.items() if k != "systemMessage"}, **_degraded(thread, text)}
 
 
+def _changed(name: str, filename: str) -> bool:
+    """True once per change of the hook body on disk, so an install reaches a running server."""
+    try:
+        stat = (HERE / filename).stat()
+    except OSError:
+        return False
+    seen, now = _STAMPS.get(name), (stat.st_mtime_ns, stat.st_size)
+    _STAMPS[name] = now
+    return seen is not None and seen != now
+
+
 def _load(name: str, filename: str) -> Any:
-    if name not in _MODULES:
+    changed = _changed(name, filename)
+    if name not in _MODULES or changed:
         spec = importlib.util.spec_from_file_location(name, HERE / filename)
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
+        try:
+            spec.loader.exec_module(module)
+        except Exception:  # noqa: BLE001 -- a half-written install keeps the loaded body
+            if name not in _MODULES:
+                raise
+            _STAMPS[name] = (0, 0)
+            return _MODULES[name]
         _MODULES[name] = module
     return _MODULES[name]
 

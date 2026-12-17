@@ -40,6 +40,7 @@ from coordinator_core.session import landing_hold, record_homes
 from coordinator_core.ops.dispatch_emit import halt_product_gates, process_artifact_policy, review_edits, run_artifacts
 from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
 from coordinator_core.ops.dispatch_emit import halted_run, land_deadline, row_returns, stage_dirt_snapshot
+from coordinator_core.ops.dispatch_emit.halt_report_reason import resolve_halt_reasons
 from coordinator_core.ops.dispatch_emit.halt_review_passed import review_passed_chunks
 from coordinator_core.ops.dispatch_emit.worktree_snapshot import record_dir_changes
 from coordinator_core.ops.dispatch_emit.halted_run import write_halt_marker
@@ -223,6 +224,7 @@ def _commit_halted_record(worktree_root: Path, repo_root: Path, params: dict) ->
         )
     land_deadline.mark("halted_record_commit.plan_naming")
     halted = halted_naming_existing_plan(worktree_root, halted_raw)
+    halted = resolve_halt_reasons(halted, (worktree_root, repo_root))
     run_id = params.get("run_id")
     if not isinstance(run_id, str) or not safe_id(run_id):
         return _error(f"params.run_id {run_id!r} is not a single safe path segment", refused="run-id-unsafe")

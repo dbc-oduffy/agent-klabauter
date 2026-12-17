@@ -99,3 +99,12 @@ def test_path_new_in_the_tree_reaches_the_candidate_against_empty_head(tmp_path,
     monkeypatch.setattr(ohc, "candidate", cand)
     view = rp._own_hunk_views(repo, "run-a", [PATH], {PATH: ()})[PATH]
     assert seen["head"] == b"" and view.has_view and view.named == ()
+
+
+def test_a_literal_pathspec_is_read_as_its_file_and_keyed_as_given(tmp_path, monkeypatch) -> None:
+    repo = _repo(tmp_path, tracked=True)
+    (repo / PATH).write_bytes(_rows(l_9="line_9 = 'OWN'"))
+    monkeypatch.setattr(ohc, "candidate", lambda root, run, path, head, tree, declared=None: {"bytes": tree, "excluded": []})
+    spec = f":(literal){PATH}"
+    views = rp._own_hunk_views(repo, "run-a", [spec], {spec: ()})
+    assert list(views) == [spec] and views[spec].has_view and views[spec].named == ()

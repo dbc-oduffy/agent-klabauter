@@ -118,6 +118,10 @@ def claim(settings_home, *, thread_id=None, peer=None) -> list[HeldRecord]:
     invariant: a row is claimed by one `os.replace` to `<id>.hooked`; a concurrent claimer whose replace fails skips it, so a row is returned to at most one caller. The router later sees `<id>.hooked` and records the delivery."""
     if not thread_id and not peer:
         return []
+    # invariant: the hook server sets CODEX_THREAD_ID to the calling thread; a subagent's thread never claims its parent's mail.
+    caller = os.environ.get("CODEX_THREAD_ID", "").strip()
+    if thread_id and caller and caller != thread_id:
+        return []
     mine = []
     try:
         with os.scandir(spool_dir(settings_home)) as entries:

@@ -200,3 +200,18 @@ def test_unhandled_exit_is_named_in_the_cause_log(mcp, monkeypatch):
     monkeypatch.setattr("sys.stdout", SimpleNamespace(buffer=io.BytesIO()))
     assert mcp.main([]) == 1
     assert [(r["cause"], r["detail"]) for r in rows(mcp)] == [("server-exit", "OSError: pipe gone")]
+
+
+def test_a_changed_hook_body_is_reloaded_and_a_broken_one_keeps_the_old(mcp, tmp_path, monkeypatch):
+    monkeypatch.setattr(mcp, "HERE", tmp_path)
+    monkeypatch.setattr(mcp, "_MODULES", {})
+    monkeypatch.setattr(mcp, "_STAMPS", {})
+    body = tmp_path / "body.py"
+    body.write_text("V = 1\n")
+    assert mcp._load("_b", "body.py").V == 1
+    body.write_text("V = 22\n")
+    assert mcp._load("_b", "body.py").V == 22
+    body.write_text("V = (\n")
+    assert mcp._load("_b", "body.py").V == 22
+    body.write_text("V = 333\n")
+    assert mcp._load("_b", "body.py").V == 333

@@ -76,3 +76,25 @@ def test_the_notice_states_the_withdrawal_not_a_queued_retry(repo: Path) -> None
     assert entry["cause"] == unlanded_ask.WITHDRAWN_REFIRE_CAUSE
     assert "nothing-executable" in entry["line"] and "no successor fire id exists" not in entry["line"]
     assert not [e for e in ledger.notified.values() if e["cause"] == unlanded_ask.SILENT_REFIRE_CAUSE]
+
+
+def _minted_recovery(repo: Path, **extra) -> None:
+    spool.spool_ask(
+        str(repo), json.dumps({"tool_input": {"args": {"resume_run_id": RUN, "sizing": STEM}}}).encode(),
+        session_id="s", reason="unlanded-ask:x",
+        header_extra={"recovery_event": {"delivery_id": "d3"}, "run_id": "ask-child", "minted_at": time.time(), **extra},
+    )
+
+
+def test_a_retry_the_engine_retired_before_launch_is_listed_as_ended(repo: Path) -> None:
+    _ledger(repo, queued_ago=300)
+    _minted_recovery(repo, recovery_retired="superseded")
+    (row,) = [r for r in halt_pauses.paused_runs(repo)["pauses"] if r["run_id"] == RUN]
+    assert "ended before it started (superseded)" in row["cause"] and "ask-child" in row["cause"]
+
+
+@pytest.mark.parametrize("extra", [{}, {"recovery_retired": "superseded", "fired": "f1"}])
+def test_a_live_or_started_retry_is_not_reported_as_ended(repo: Path, extra: dict) -> None:
+    _ledger(repo, queued_ago=300)
+    _minted_recovery(repo, **extra)
+    assert halt_pauses.withdrawn_refire(repo, RUN, time.time() - 300) is None

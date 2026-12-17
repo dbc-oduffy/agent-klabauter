@@ -3503,7 +3503,10 @@ def _row_return_contract(
     parts.append(_OPTIONAL_MEASUREMENT_CLAUSE)
     if _names_guarded_verification(row):
         parts.append(_GUARD_DENIED_VERIFICATION_CLAUSE)
+    if _names_live_witness(row):
+        parts.append(_LIVE_WITNESS_OWED_CLAUSE)
     parts.append(_AT_HEAD_DONE_CLAUSE)
+    parts.append(_STATUS_LINE_REASON_CLAUSE)
     parts.append(_row_independent_tail())
     parts.append(_declared_scope_block(row, plan_path=plan_path))
     return "\n\n".join(parts)
@@ -5930,6 +5933,9 @@ def owner_seed_with_footprints(rows, row_plans) -> dict:
     """`owner_seed` plus each row's declared `w` (writes) and `u` (writes_under) lists for the emitted row gate."""
     seed = owner_seed(rows, row_plans)
     for row in rows:
+        if _NEEDS_LIVE_RE.search(f"{getattr(row, 'title', '') or ''}\n{getattr(row, 'body', '') or ''}"):
+            seed[row.id]["v"] = 1
+    for row in rows:
         w = getattr(row, "writes", None)
         seed[row.id]["w"] = [str(x) for x in w] if isinstance(w, (list, tuple)) else []
         seed[row.id]["u"] = [str(x) for x in (getattr(row, "writes_under", None) or ())]
@@ -6261,7 +6267,7 @@ def _run_row_helper_js(
         "      const settled = typeof r === 'string' && r.startsWith('ROUTED-OUT:');\n"
         "      const _o = r != null ? _gateOwedBookedOf(t, _rowIdOf.get(deps[i])) : null;\n"
         "      if (r != null && _owedMeasurementOf(t)) continue;\n"
-        "      if (_o && _owedReleases(_o, id)) continue;\n"
+        "      if (_o && _owedReleases(_o, id) && !(/\\(live-witness\\)/.test(_o) && (!_rowOwn[id] || _rowOwn[id].v))) continue;\n"
         "      if (_o && await _owedDischarged(_o, id, _rowIdOf.get(deps[i]))) continue;\n"
         "      if (r != null && Object.hasOwn(_acceptPartial, _rowIdOf.get(deps[i])) && _DEP_PARTIAL_RE.test(t) && !_DEP_BLOCKED_RE.test(t)) continue;\n"
         "      if (r != null && _DEP_PARTIAL_RE.test(t) && !_DEP_BLOCKED_RE.test(t) && _fpRemainderElsewhere(t, _rowIdOf.get(deps[i]))) continue;\n"
@@ -9622,6 +9628,32 @@ _GUARD_DENIED_VERIFICATION_CLAUSE = (
     "`gate-blocker: guard-denied: <command> (<guard>)` on the line beneath it and again as the second line of your reply. "
     "The command stays owed to the EM and dependents proceed; never BLOCKED for it."
 )
+
+#: Return-contract clause: a live or installed check the executor cannot run is booked owed like a guard-denied command.
+#: invariant: the `(live-witness)` suffix is what `_depBlocker` reads to hold a dependent whose own text needs the live result.
+_LIVE_WITNESS_OWED_CLAUSE = (
+    "If your code is complete and your scoped tests pass, and the only open item is a live or installed check you "
+    "cannot run here (an installed-CLI replay, a live launch, a real witness), set your status PARTIAL and put "
+    "`gate-blocker: guard-denied: <check> (live-witness)` on the line beneath it and again as the second line of your reply. "
+    "The check stays owed, never met; never BLOCKED for it. Code or tests still open is never this case."
+)
+
+#: Return-contract clause: the reason rides the status line, never only a report path.
+_STATUS_LINE_REASON_CLAUSE = (
+    "On a PARTIAL or BLOCKED reply, put the one-line reason on the status line itself (`PARTIAL: <reason>`), not only a report path."
+)
+
+_LIVE_WITNESS_RE = re.compile(r"\b(?:installed|live|real witness|replay)\b", re.IGNORECASE)
+
+
+#: A dependent naming any of these waits for the live result itself, not for a `(live-witness)` booking.
+_NEEDS_LIVE_RE = re.compile(r"\b(?:installed|live|witness|replay)\b", re.IGNORECASE)
+
+
+def _names_live_witness(row: WaveRow) -> bool:
+    """True when the row's title or body names a live or installed check an executor may be unable to run."""
+    return bool(_LIVE_WITNESS_RE.search(f"{row.title}\n{row.body}"))
+
 
 _GUARDED_VERIFICATION_RE = re.compile(r"\b(?:vitest|tsc|typecheck|pnpm|npm run|yarn|UnrealBuildTool|RunUAT)\b|\bplugin build\b|\bbuild\b", re.IGNORECASE)
 

@@ -52,6 +52,8 @@ def drain(payload, home=None, spool=None) -> tuple:
 
     `home` is the settings home (resolved from COORDINATOR_SETTINGS_HOME or this script's install location when None).
     An empty spool costs one directory scan."""
+    if (payload or {}).get("agent_id") or (payload or {}).get("parent_session_id"):
+        return "", []
     try:
         spool = spool or _spool_module()
         home = home or spool.resolve_settings_home(__file__)
