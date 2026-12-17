@@ -6,7 +6,7 @@ import re
 
 STAGE_READER_CALL = "workflow({ scriptPath: reader })"
 
-_WORKFLOW_CALL = re.compile(r"\bworkflow\(\s*\{\s*scriptPath\s*:\s*([^,}]*?)\s*(?:,\s*args\s*:\s*\{[^}]*\}\s*)?\}\s*\)")
+_WORKFLOW_CALL = re.compile(r"\bworkflow\(\s*\{\s*scriptPath\s*:\s*([^,}]*?)\s*\}\s*(?:,\s*\{[^}]*\}\s*)?\)")
 _LINE_COMMENT = re.compile(r"^\s*//.*$", re.MULTILINE)
 # trap: the part read spells its path `<root> + '/' + ph.path` and the row-body read `<root> + '/' + p.path`; the root's spelling varies.
 _READ_TAILS = ("+'/'+ph.path", "+'/'+p.path")

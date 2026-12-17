@@ -594,8 +594,7 @@ def _in_object_literal(js: str, skips: list[tuple[int, int]], starts: list[int])
                 j = i
                 while j > 0 and js[j - 1].isspace():
                     j -= 1
-                before = js[:j]
-                stack.append(j == 0 or before[-1] in _OBJECT_OPENERS or before.endswith(("...", "return")))
+                stack.append(j == 0 or js[j - 1] in _OBJECT_OPENERS or js.endswith(("...", "return"), 0, j))
             elif c == "}" and stack:
                 stack.pop()
             i += 1
@@ -671,8 +670,7 @@ def _property_keys(js: str, skips: list[tuple[int, int]], starts: list[int]) -> 
                 j = i
                 while j > 0 and js[j - 1].isspace():
                     j -= 1
-                before = js[:j]
-                is_obj = j == 0 or before[-1] in _OBJECT_OPENERS or before.endswith(("...", "return"))
+                is_obj = j == 0 or js[j - 1] in _OBJECT_OPENERS or js.endswith(("...", "return"), 0, j)
                 stack.append(["obj" if is_obj else "blk", None, 0])
             elif c == "(":
                 stack.append(["par", None, 0])

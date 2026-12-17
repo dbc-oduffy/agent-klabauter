@@ -37,10 +37,10 @@ const cfg = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
 const calls = [];
 const strip = (s) => s.replace(/^export const meta/m, 'const meta');
 async function runScript(path, args, depth, engineOp) {
-  const workflow = async (spec) => {
+  const workflow = async (spec, positionalArgs) => {
     calls.push({ depth, scriptPath: String(spec.scriptPath) });
     if (depth >= 1) throw new Error(cfg.nesting);
-    return runScript(spec.scriptPath, spec.args, depth + 1, undefined);
+    return runScript(spec.scriptPath, positionalArgs, depth + 1, undefined);
   };
   const agent = async (_prompt, opts) => {
     const queue = (cfg.agentReplyQueue || {})[opts && opts.label];

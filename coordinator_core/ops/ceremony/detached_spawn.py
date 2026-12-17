@@ -196,6 +196,16 @@ def _canonical(path: str) -> str:
     return os.path.normcase(os.path.realpath(path))
 
 
+def _child_engine_root(repo_root: str, script_path: str) -> str:
+    """The tree a child's engine code comes from: this module's own, except a `coordinator_core/warm/` script
+    aimed at another published engine (it carries `_engine_stamp`), which runs that engine's code. A handover
+    run from a source checkout starts the engine it moved, never a pair out of the checkout."""
+    target = Path(repo_root)
+    if Path(script_path).parent.name == "warm" and (target / "coordinator_core" / "_engine_stamp").is_file():
+        return str(target)
+    return _ENGINE_ROOT
+
+
 def _warm_spawn_refused_for_test(resolved_path: Path) -> bool:
     """True when a test-marked process, with no test-isolated runtime base, targets a
     `coordinator_core/warm/` script: such a spawn would become the box's warm server.
@@ -208,9 +218,9 @@ def _warm_spawn_refused_for_test(resolved_path: Path) -> bool:
     return process_is_test_marked() and not os.environ.get("COORDINATOR_WARM_RUNTIME_BASE")
 
 
-def _child_env(repo_root: str, env_extra: "dict | None" = None) -> dict:
+def _child_env(repo_root: str, env_extra: "dict | None" = None, engine_root: "str | None" = None) -> dict:
     """Build the detached child's environment: `PYTHONPATH` with the launching engine's own
-    package root (`_ENGINE_ROOT`) PREPENDED, then `repo_root` (when it is a different tree),
+    package root (`engine_root`, default `_ENGINE_ROOT`) PREPENDED, then `repo_root` (when it is a different tree),
     then anything already there; everything else inherited from this process's own `os.environ`.
 
     The engine root leads so `import coordinator_core` in the child resolves the engine that
@@ -268,6 +278,7 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None) -> dict:
     at any other working tree makes every hook in the child's engine raise a
     provenance divergence. An unset variable stays unset; unrelated variables are untouched.
     """
+    engine_root = engine_root or _ENGINE_ROOT
     env = dict(os.environ)
     env.pop("COORDINATOR_WARM_BOOT_WAIT_SECS", None)
     # A child never inherits its builder's ledger key: only an explicit `record_owner` records a spawn.
@@ -279,11 +290,11 @@ def _child_env(repo_root: str, env_extra: "dict | None" = None) -> dict:
     scrub_test_env(env)
     for var in _LIVE_TREE_ENV_VARS:
         inherited = env.get(var)
-        if inherited and _canonical(inherited) != _canonical(_ENGINE_ROOT):
-            env[var] = _ENGINE_ROOT
+        if inherited and _canonical(inherited) != _canonical(engine_root):
+            env[var] = engine_root
     existing = env.get("PYTHONPATH", "")
-    roots = [_ENGINE_ROOT]
-    if _canonical(repo_root) != _canonical(_ENGINE_ROOT):
+    roots = [engine_root]
+    if _canonical(repo_root) != _canonical(engine_root):
         roots.append(repo_root)
     env["PYTHONPATH"] = os.pathsep.join(roots + ([existing] if existing else []))
     if env_extra:
@@ -414,9 +425,10 @@ def spawn_detached(
     state/audits/2026-08-06-self-spawn-isolation-boundary-classification.md.
     """
     args = list(args) if args is not None else []
+    engine_root = _child_engine_root(repo_root, script_path)
     resolved_path = Path(repo_root) / script_path
     if not Path(script_path).is_absolute():
-        engine_copy = Path(_ENGINE_ROOT) / script_path
+        engine_copy = Path(engine_root) / script_path
         if engine_copy.is_file():
             resolved_path = engine_copy
     script_path = str(resolved_path)
@@ -447,7 +459,7 @@ def spawn_detached(
             popen_kwargs["creationflags"] |= _BELOW_NORMAL_PRIORITY_CLASS
 
     argv = [python_exe, script_path, *args]
-    child_env = _child_env(repo_root, env_extra)
+    child_env = _child_env(repo_root, env_extra, engine_root)
     if site_free:
         # `-S` skips site import; never `-I`, which would drop the PYTHONPATH above. The
         # parent's purelib is appended so third-party imports still resolve.

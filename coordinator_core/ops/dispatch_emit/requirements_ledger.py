@@ -5085,7 +5085,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     halted_run.mark_revised(dir_, _now())
     resumed_live = _resumer_driving(root, params["run_id"], dir_, halted_run)
     halted = halted_run.revised_halt(dir_) is not None and not resumed_live
-    reemit_failed = _reemit_resume_script(root, params["run_id"]) if halted else None
     live = resumed_live or _run_driven(root, params["run_id"], ledger.sizing_rel, halted, run_token)
     unproven = (
         not live and not halted and _own_token_unproven(root, params["run_id"], run_token)
@@ -5100,8 +5099,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         "ledger": (dir_ / LEDGER_VIEW_FILE).relative_to(root.resolve()).as_posix(),
         "run_live": live,
     }
-    if reemit_failed:
-        out["resume_script_reemit_failed"] = reemit_failed
     if outcome.get("canvas_conflicts"):
         out["canvas_conflicts"] = outcome["canvas_conflicts"]
     if "note_uncovered" in outcome:
@@ -5302,24 +5299,6 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         and not (k == "note" and out.get("will_not_read"))
     ]
     return _mutation_reply(tuple(applied), tuple(refused), params["run_id"], **out)
-
-
-def _reemit_resume_script(root: Path, run_id: str) -> Optional[str]:
-    """Regenerate a halted run's `resume-script.workflow.mjs` through `halt_resume_build.build` so the refire
-    runs the script that carries the recorded revision; None on success, else the failure reason. A build
-    that raises or records a gate refusal leaves the revision recorded and is reported, never raised."""
-    from coordinator_core.ops.dispatch_emit import halt_resume_build
-
-    try:
-        record = halt_resume_build.build(root, run_id)
-    except Exception as exc:  # noqa: BLE001 -- a failed re-emit must not lose the recorded revision
-        return f"{type(exc).__name__}: {exc}"
-    if record is None:
-        return "the run has no halted marker naming a sizing"
-    if not record.get("composed_script_rel"):
-        halt = (record.get("gate_verdict") or {}).get("halt") or {}
-        return str(halt.get("reason") or "the sizing gate refused the recompose")
-    return None
 
 
 def _land_on_verdict(

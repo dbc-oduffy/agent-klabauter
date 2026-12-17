@@ -122,6 +122,13 @@ def is_minted_only(run_dir: Path) -> bool:
     return run_dir.is_dir() and _is_shell(run_dir)
 
 
+def halted_run_refire_close(run_dir: Path) -> bool:
+    """True when ``run_dir`` carries a ``superseded-by-refire`` close that a real start would void (read-only)."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    return halted_run._refire_evidence(halted_run._read(run_dir)) is not None
+
+
 def _never_staged(run_dir: Path) -> bool:
     """True when the run's progress record never left ``minted`` (a ``halted`` stamp with no ``staged_at`` is
     that same state); an absent record counts. Unreadable reads False."""
@@ -818,6 +825,19 @@ def _start(repo_root: Path, run_id: str, *, recomposed: bool = False, wait: bool
     return out
 
 
+def _start_dry_run(repo_root: Path, run_id: str) -> dict:
+    """The start reply of ``dry_run``: the run's own script and the escrowed token, with no script, token, driver or marker written.
+    Trap: ``revive_unstarted_supersede``, ``write_direct_start_script``, ``start_args(mint=True)`` and ``_record_caller_as_driver`` each write."""
+    refused = _no_criterion_refusal(repo_root, run_id, ACTION_START)
+    if refused is not None:
+        return refused
+    args = start_args(repo_root, run_id, wait=False, mint=False)
+    if not args["ok"]:
+        return args
+    return reply(run_id, ACTION_START, fire_args=args["fire_args"], script_path=args["script_path"],
+                 note="dry_run: nothing written; a real start writes the start script and may mint the run token")
+
+
 def _attach_fire_params(out: dict, repo_root: Path, run_id: str, fire_args: dict) -> None:
     """Set ``out["fire_params"]`` for ``out["script_path"]``; an unreadable script leaves the reply without it."""
     try:
@@ -1448,12 +1468,14 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     # A refire close whose successor never launched is voided here, so the prior run is not stranded past minted.
     starting = action in (ACTION_START, ACTION_REFRESH, ACTION_RECOMPOSE)
     staged = not _never_staged(run_dir)
-    revived = starting and revive_unstarted_supersede(root, run_id)
+    dry_run = bool(p.get("dry_run"))
+    revivable = starting and dry_run and halted_run_refire_close(run_dir)
+    revived = starting and not dry_run and revive_unstarted_supersede(root, run_id)
     if revived and staged:
         return _resume_in_place(root, run_id, action)
     never_fired = (_never_fired_launcher(root, run_id) or "") if action == ACTION_START and not revived else ""
     unfired = action == ACTION_START and not revived and not never_fired and staged_unfired(root, run_id)
-    if not (revived or never_fired or unfired or is_minted_only(run_dir) or (starting and is_unstarted_mint_halt(run_dir))
+    if not (revived or revivable or never_fired or unfired or is_minted_only(run_dir) or (starting and is_unstarted_mint_halt(run_dir))
             or _failed_before_staging(run_dir)
             or (action == ACTION_ABANDON and _abandonable_halt(root, run_dir, run_id, bool(p.get("dry_run"))))):
         from coordinator_core.ops.dispatch_emit.run_exit import working_exit
@@ -1465,6 +1487,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         return _refresh(root, run_id, bool(p.get("dry_run")))
     if action == ACTION_RECOMPOSE:
         return _recompose(root, run_id, bool(p.get("dry_run")))
+    if action == ACTION_START and dry_run:
+        return _start_dry_run(root, run_id)
     if action == ACTION_START:
         out = _start(root, run_id)
         if never_fired and out.get("ok"):

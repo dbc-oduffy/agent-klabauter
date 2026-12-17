@@ -14450,13 +14450,24 @@ def _fragment_value(script: str, expr: str, depth: int = 0) -> Optional[str]:
     return "".join(out)
 
 
-def _fragment_is_content(script: str, name: str, decl_at: int) -> bool:
-    """True when every use of the `_PFn` name outside its declaration is an operand of a `+` concatenation, so the text is only ever prompt content; a use as a comparison operand, a call argument or an alias keeps the fragment inline."""
-    for m in re.finditer(rf"(?<![\w$]){re.escape(name)}(?![\w$])", script):
-        if m.start() == decl_at + len("const "):
+_FRAGMENT_NAME_USE = re.compile(r"(?<![\w$])(_PF\d+)(?![\w$])")
+
+
+def _fragment_uses(script: str) -> dict[str, list[tuple[int, int]]]:
+    """Every `_PFn` name occurrence in ``script`` as ``{name: [(start, end), ...]}``, from one scan."""
+    uses: dict[str, list[tuple[int, int]]] = {}
+    for m in _FRAGMENT_NAME_USE.finditer(script):
+        uses.setdefault(m.group(1), []).append((m.start(), m.end()))
+    return uses
+
+
+def _fragment_is_content(script: str, name: str, decl_at: int, uses: dict[str, list[tuple[int, int]]]) -> bool:
+    """True when every use of the `_PFn` name outside its declaration is an operand of a `+` concatenation, so the text is only ever prompt content; a use as a comparison operand, a call argument or an alias keeps the fragment inline. ``uses`` is `_fragment_uses` of ``script``."""
+    for start, end in uses.get(name, ()):
+        if start == decl_at + len("const "):
             continue
-        before = script[max(0, m.start() - 4) : m.start()].rstrip()
-        after = script[m.end() : m.end() + 4].lstrip()
+        before = script[max(0, start - 4) : start].rstrip()
+        after = script[end : end + 4].lstrip()
         if not (before.endswith("+") or after.startswith("+")) or after.startswith("+="):
             return False
     return True
@@ -14480,6 +14491,7 @@ def _stage_fragment_decls(script: str, stager: Stager) -> str:
     if first is None:
         return script
     edits: list[tuple[int, int, str]] = []
+    uses = _fragment_uses(script)
     for m in _FRAGMENT_DECL.finditer(script):
         if m.start() < first.start():
             continue
@@ -14489,7 +14501,7 @@ def _stage_fragment_decls(script: str, stager: Stager) -> str:
         window = _residual_window(text, False, False)
         if window is None or len(text[window[0] : window[1]].encode("utf-8")) < _FRAGMENT_STAGE_MIN_BYTES:
             continue
-        if not _fragment_is_content(script, m.group(1), m.start()):
+        if not _fragment_is_content(script, m.group(1), m.start(), uses):
             continue
         a, b = window
         parts = [_js_string_literal(text[:a])] if a else []

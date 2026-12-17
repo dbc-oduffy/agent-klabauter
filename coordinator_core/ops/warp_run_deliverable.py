@@ -1057,7 +1057,12 @@ def _live_peer_tail(root: Path, run_id: str, sid: str, cwd: Optional[str]) -> bo
     """The record-reading tail of `_live_peer_run`; a SizingFireRefused run is halted before the stale and wall branches."""
     from coordinator_core.session import touch_record
 
-    if _halted(root, run_id, include_superseded=True) or _landed(root, run_id) or not touch_record.session_live(sid, cwd):
+    if _halted(root, run_id, include_superseded=True) or _landed(root, run_id):
+        return False
+    if not touch_record.session_live(sid, cwd):
+        # trap: a minted run whose owner session is gone is reaped here too; gated on the live session it never aged out.
+        if _stale_at_minted(root, run_id):
+            _halt_abandoned(root, run_id)
         return False
     refusal = _sizing_refusal(root, run_id)
     if refusal is not None:

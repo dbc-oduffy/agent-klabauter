@@ -86,7 +86,7 @@ async function _startLoop(firstPath) {
     if (Object.keys(preRead).length > 0) callArgs[PRE_READ_ARG] = { ...preRead };
     const result = round === 0 && !_hostRootStarted && typeof engineOp === 'function' && typeof engineOp.hostWorkflow === 'function'
       ? (_hostRootStarted = true, await engineOp.hostWorkflow(path))
-      : await workflow({ scriptPath: path, args: callArgs });
+      : await workflow({ scriptPath: path }, callArgs);
     const pending = (result !== null && typeof result === 'object') ? result.__PENDING_KEY__ : null;
     if (!pending) return { ok: true, result: result };
     if (round >= MAX_STAGE_ROUNDS) return { ok: false, error: 'stage_pending after ' + MAX_STAGE_ROUNDS + ' stage rounds' };

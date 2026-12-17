@@ -320,25 +320,26 @@ def _record_wired_rejudge(root: Path, run_id: str, sha: str, marker: dict, plan:
     return {"rejudge_record": rel}
 
 
-def _unlanded_plan_rows(root: Path, plan: str, sha: str) -> list:
-    """Ids of the *plan*'s spine rows the landing at *sha* does not carry; ``[]`` when the plan reads no rows.
+def _unlanded_plan_rows(root: Path, plan: str, sha: str, shas: Optional[list] = None) -> list:
+    """Ids of the *plan*'s spine rows the landing at *sha* (or any of *shas*) does not carry; ``[]`` when the plan reads no rows.
 
-    A row is landed when its disposition is non-dispatchable, or when it declares ``writes``/``writes_under``
-    and *sha* changed every one of them. A row declaring neither, with an open disposition, is unproven and
-    counts as unlanded. An unreadable plan or commit reports no rows, so the close behaves as before.
+    A row is landed when its disposition is non-dispatchable, when it declares ``writes``/``writes_under``
+    and *shas* together changed every one of them, or when an accepted ``em-discharge`` closes it. A row
+    declaring neither, with an open disposition, is unproven and counts as unlanded. An unreadable plan or commit reports no rows, so the close behaves as before.
     """
     from coordinator_core.frontmatter.body_blocks import LocateStatus
     from coordinator_core.ops.dispatch_emit.spine_read import DISPOSITION_ALIASES, NON_DISPATCHABLE_DISPOSITIONS
     from coordinator_core.ops.plan_tasks_render import load_rows
 
     try:
-        loaded = load_rows((root / plan).read_text(encoding="utf-8"))
+        plan_text = (root / plan).read_text(encoding="utf-8")
+        loaded = load_rows(plan_text)
         rows = [r for r in loaded.rows if isinstance(r, dict) and r.get("id")] if loaded.status is LocateStatus.LOCATED else []
         pending = [
             r for r in rows
             if DISPOSITION_ALIASES.get(r.get("disposition") or "open", r.get("disposition") or "open") not in NON_DISPATCHABLE_DISPOSITIONS
         ]
-        carried = _carried_paths(root, [sha]) if pending else set()
+        carried = _carried_paths(root, list(dict.fromkeys([sha, *(shas or [])]))) if pending else set()
     except Exception:  # noqa: BLE001 -- an unreadable plan names no open rows
         return []
 
@@ -352,10 +353,26 @@ def _unlanded_plan_rows(root: Path, plan: str, sha: str) -> list:
             unlanded.append(str(row["id"]))
         elif not all(f in carried for f in files) or not all(any(c.startswith(d + "/") for c in carried) for d in dirs):
             unlanded.append(str(row["id"]))
+    if unlanded:
+        from coordinator_core.ops.dispatch_emit.spine_read import drop_em_discharged
+
+        try:
+            unlanded = drop_em_discharged(root / plan, plan_text, pending, unlanded)
+        except Exception:  # noqa: BLE001 -- an unreadable sidecar discharges nothing
+            pass
     return unlanded
 
 
-def _queue_close(root: Path, run_id: str, sha: str, marker: Optional[dict], session_id: Optional[str]) -> dict:
+def _close_inputs(root: Path, plan: str, sha: str, shas: Optional[list]) -> dict:
+    """The close-job inputs the accepted record's evidence decides: ``landed_shas`` (when it names any) and ``incomplete`` (the unproven rows)."""
+    full = [s for s in dict.fromkeys(shas or []) if isinstance(s, str) and _FULL_SHA.fullmatch(s)]
+    unproven = _unlanded_plan_rows(root, plan, sha, full)
+    return {**({"landed_shas": full} if full else {}), **({"incomplete": unproven} if unproven else {})}
+
+
+def _queue_close(
+    root: Path, run_id: str, sha: str, marker: Optional[dict], session_id: Optional[str], shas: Optional[list] = None,
+) -> dict:
     """The reply's ``close`` and ``withheld`` for a run just recorded landed at *sha*.
 
     Writes the close-job record and launches it once; a failed write or launch reports
@@ -389,9 +406,9 @@ def _queue_close(root: Path, run_id: str, sha: str, marker: Optional[dict], sess
             queued = tuple(leg for leg in CLOSE_LEGS if leg != "review-stamp")
             settled = {"review-stamp": run_close.review_skipped("no-review-outcome")}
             inputs = None
-        unlanded_rows = _unlanded_plan_rows(root, plan, sha)
-        if unlanded_rows:
-            inputs = {**(inputs or {}), "incomplete": unlanded_rows}
+        evidence = _close_inputs(root, plan, sha, shas)
+        if evidence:
+            inputs = {**(inputs or {}), **evidence}
         job = run_close.write_close_job(
             root, run_id, queued, deadline,
             session_id=session_id,
@@ -416,6 +433,8 @@ def _queue_close(root: Path, run_id: str, sha: str, marker: Optional[dict], sess
     if launch_error is not None:
         close["error"] = launch_error
     close.update(rejudge)
+    if evidence.get("incomplete"):
+        close["unproven_rows"] = evidence["incomplete"]
     return {"close": close, "blocking_rows": withheld}
 
 
@@ -485,6 +504,7 @@ def _with_next_action(root: Path, run_id: str, out: dict, reply: Optional[dict] 
 
 def _close_landed(
     root: Path, run_id: str, sha: str, session_id: Optional[str], verified: bool = False, claims: Optional[dict] = None,
+    shas: Optional[list] = None,
 ) -> dict:
     """Flip a still-``halted`` or ``resumed`` marker to landed and commit its records, then queue the close unless a job record exists."""
     from coordinator_core.ops.dispatch_emit import ask_contract, halted_run, run_close
@@ -503,10 +523,11 @@ def _close_landed(
     out.update(_release_stage_waiters(root, run_id))
     if marker is None:
         return {**out, "close": {"status": "not-applicable", "detail": _NEVER_HALTED.format(sha=sha[:12])}, "blocking_rows": []}
+    shas = shas if shas is not None else (claims or {}).get("shas")
     stem = run_close.resolve_close_job_stem(root, run_id)
     if stem is not None:
-        return {**out, **_existing_close(root, run_id, stem, marker)}
-    return {**out, **_queue_close(root, run_id, sha, marker, session_id)}
+        return {**out, **_existing_close(root, run_id, stem, marker, shas)}
+    return {**out, **_queue_close(root, run_id, sha, marker, session_id, shas)}
 
 
 def _blocked_waiters(root: Path, run_id: str) -> list:
@@ -596,7 +617,48 @@ def _release_stage_waiters(root: Path, run_id: str) -> dict:
         return {}
 
 
-def _existing_close(root: Path, run_id: str, stem: str, marker: dict) -> dict:
+def _reachable_shas(root: Path, shas: Optional[list]) -> list:
+    """The full commit shas of *shas* that are ancestors of HEAD; a sha that is not is dropped, never trusted."""
+    full = [s for s in dict.fromkeys(shas or []) if isinstance(s, str) and _FULL_SHA.fullmatch(s)]
+    if not full:
+        return []
+    from coordinator_core import git_ancestry
+    from coordinator_core.git.git_state import head_sha
+
+    head = head_sha(root)
+    if not head:
+        return []
+    read_ok, reached = git_ancestry.ancestors_of(full, head, cwd=str(root))
+    return [s for s in full if s in reached] if read_ok else []
+
+
+#: The legs a changed landing record re-decides: the stamp that credits rows, the ship that follows it, the reconciliation that checks them.
+_EVIDENCE_LEGS = ("coded-stamp", "sizing-ship", "plan-reconciliation")
+
+
+def _refresh_close_evidence(root: Path, stem: str, shas: Optional[list], legs: dict) -> tuple[list, list]:
+    """``(legs to requeue, unproven rows)`` after the job's inputs take the accepted record's shas; ``([], [])`` when nothing changed.
+
+    Idempotent: an unchanged ``landed_shas`` and ``incomplete`` amend nothing."""
+    from coordinator_core.ops.dispatch_emit import run_close
+
+    record = run_close._load(root, stem) or {}
+    plan, terminal = record.get("plan_rel"), record.get("terminal_sha")
+    full = _reachable_shas(root, shas)
+    if not full or not isinstance(plan, str) or not isinstance(terminal, str):
+        return [], []
+    evidence = _close_inputs(root, plan, terminal, full)
+    held = record.get("inputs") if isinstance(record.get("inputs"), dict) else {}
+    unproven = list(evidence.get("incomplete") or [])
+    if all(held.get(k) == evidence.get(k) for k in ("landed_shas", "incomplete")):
+        return [], unproven
+    run_close.amend_close_job(
+        root, stem, inputs={"landed_shas": evidence.get("landed_shas"), "incomplete": evidence.get("incomplete")},
+    )
+    return [leg for leg in _EVIDENCE_LEGS if leg in legs], unproven
+
+
+def _existing_close(root: Path, run_id: str, stem: str, marker: dict, shas: Optional[list] = None) -> dict:
     """The reply's ``close`` and ``blocking_rows`` when a close-job record already exists.
 
     A leg that failed (including one still queued past the deadline) is requeued under a fresh deadline and the
@@ -611,8 +673,16 @@ def _existing_close(root: Path, run_id: str, stem: str, marker: dict) -> dict:
     now = datetime.now().astimezone()
     legs = run_close.read_close_job(root, stem, now)
     unpaid = [leg for leg, result in legs.items() if result.status == "failed"]
+    try:
+        again, unproven = _refresh_close_evidence(root, stem, shas, legs)
+    except Exception:  # noqa: BLE001 -- the recorded evidence stands; the requeue below reports itself
+        again, unproven = [], []
+    unpaid = [leg for leg in legs if leg in unpaid or leg in again]
     if not unpaid:
-        return {"close": {"status": "not-applicable", "detail": "close job already recorded"}, "blocking_rows": withheld}
+        return {
+            "close": {"status": "not-applicable", "detail": "close job already recorded", **({"unproven_rows": unproven} if unproven else {})},
+            "blocking_rows": withheld,
+        }
     command = (
         f"python coordinator_core/ops/ceremony/close_background.py {run_id} --root . "
         "--params '{\"claimed_batons\": [], \"source_memo\": null}'"
@@ -638,6 +708,8 @@ def _existing_close(root: Path, run_id: str, stem: str, marker: dict) -> dict:
         close["error"] = launch_error
     if not launched:
         close["next_action"] = command
+    if unproven:
+        close["unproven_rows"] = unproven
     return {"close": close, "blocking_rows": withheld}
 
 
@@ -2543,7 +2615,7 @@ def _record_solo_run(
             return _refuse(problem)
         return {
             "ok": True, "run_id": run_id, "sha": sha, "written": True, **echo, **_proof_echo(proof.wired, proof.unwired),
-            **_close_landed(root, run_id, sha, session_id),
+            **_close_landed(root, run_id, sha, session_id, shas=echo.get("shas")),
         }
     if marker is None and landed_under:
         landed = _landed_sha(root, landed_under, shas)
@@ -2568,7 +2640,7 @@ def _record_solo_run(
                 })
             return {
                 "ok": True, "run_id": run_id, "sha": sha, "written": bool(credited), **echo,
-                **_proof_echo(proof.wired, proof.unwired), **_close_landed(root, run_id, sha, session_id),
+                **_proof_echo(proof.wired, proof.unwired), **_close_landed(root, run_id, sha, session_id, shas=echo.get("shas")),
             }
         if closed is not None:
             return closed
@@ -2594,7 +2666,7 @@ def _record_solo_run(
         if isinstance(landed, str) and any(landed.startswith(s) for s in shas):
             return _with_next_action(root, run_id, {
                 "ok": True, "run_id": run_id, "sha": landed, "written": False,
-                **_close_landed(root, run_id, landed, session_id),
+                **_close_landed(root, run_id, landed, session_id, shas=shas),
             })
         return _refuse(f"{run_id} already landed at {marker.get('sha')}; nothing to record")
     if status == halted_run.STATUS_RESUMED:
@@ -2636,7 +2708,7 @@ def _record_solo_run(
         **({"retired_successors": _retire_successors(root, run_id, retired, marker)} if retired else {}),
         **_commit_records(root, run_id, record_dir, sha, True, claims=echo),
         **_release_stage_waiters(root, run_id),
-        **_queue_close(root, run_id, sha, marker, session_id),
+        **_queue_close(root, run_id, sha, marker, session_id, echo.get("shas")),
     }
 
 
@@ -2720,7 +2792,7 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         if isinstance(landed, str) and any(landed.startswith(s) for s in shas):
             return _with_next_action(root, run_id, {
                 "ok": True, "run_id": run_id, "sha": landed, "written": False,
-                **_close_landed(root, run_id, landed, session_id),
+                **_close_landed(root, run_id, landed, session_id, shas=shas),
             })
         return _refuse(f"{run_id} already landed at {prior.get('sha')}; nothing to record")
     admitted = status == contract.STATUS_HALTED or (

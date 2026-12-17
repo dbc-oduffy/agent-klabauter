@@ -439,6 +439,19 @@ def _superseded_ids(accepted: list[Ruling]) -> set[str]:
     return out
 
 
+def _blank_foreign_quotes(s: str, keep_start: int, keep_end: int) -> str:
+    """`s` with each quoted or backticked span that does not overlap [keep_start, keep_end) blanked
+    (offsets kept): a negation inside another quotation ("I don't like ...") belongs to that
+    quotation, not to the clause that cites the ruling."""
+
+    def _blank(m: re.Match[str]) -> str:
+        if m.start() < keep_end and m.end() > keep_start:
+            return m.group(0)
+        return " " * len(m.group(0))
+
+    return _QUOTED_RE.sub(_blank, s)
+
+
 def _negated_citation(line: str, nline: str, ruling: Ruling) -> str | None:
     """The citation of `ruling` on `line` (its id, else its quoted text) whose own clause holds a
     negation, or None. A trailing parenthetical id behind a negative sentence is exempt unless that
@@ -449,7 +462,7 @@ def _negated_citation(line: str, nline: str, ruling: Ruling) -> str | None:
     own = _blank_verbatim_quotes(own, ruling)
     ident = _blank_idents(own)
     for start, end in _citation_spans(line, ruling.id):
-        masked = ident[:start] + " " * (end - start) + ident[end:]
+        masked = _blank_foreign_quotes(ident[:start] + " " * (end - start) + ident[end:], start, end)
         cs, ce = _clause_of(masked, start, end, _CLAUSE_BREAK_RE)
         if not NEGATION_RE.search(masked[cs:ce]):
             continue
@@ -466,6 +479,7 @@ def _negated_citation(line: str, nline: str, ruling: Ruling) -> str | None:
     pos = nline.find(text) if text else -1
     if pos >= 0 and not _is_ruling_wording(line, ruling):
         nident = _blank_idents(nline)
+        nident = _blank_foreign_quotes(nident, pos, pos + len(text))
         nident = nident[:pos] + " " * len(text) + nident[pos + len(text) :]
         cs, ce = _clause_of(nident, pos, pos + len(text), _CLAUSE_BREAK_RE)
         if NEGATION_RE.search(nident[cs:ce]):

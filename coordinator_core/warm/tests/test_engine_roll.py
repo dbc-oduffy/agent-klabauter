@@ -102,3 +102,20 @@ def test_the_updater_starts_a_roll_when_the_running_engine_is_behind(tmp_path):
         start_roll=lambda c: started.append(c) or True,
     )
     assert started == [clone] and out["outcome"] == "roll_due" and out["roll_started"] is True
+
+
+def test_a_level_clone_gets_heads_stamp_back(env):
+    import subprocess
+
+    def git(*a):
+        subprocess.run(["git", "-C", str(env.clone), "-c", "user.name=t", "-c", "user.email=t@t", *a], check=True, capture_output=True)
+
+    stamp = env.clone / "coordinator_core" / "_engine_stamp"
+    stamp.write_bytes(b"sha:new\n")
+    git("init", "-q")
+    git("add", "coordinator_core/_engine_stamp", "coordinator_core/_engine_source_head")
+    git("commit", "-qm", "x")
+    stamp.write_bytes(b"sha:old\n")
+    out = engine_roll.roll(env.clone, fast_forward=lambda root, **k: _result(ok=True, behind=0))
+    assert out["outcome"] == "level" and env.swaps == []
+    assert stamp.read_bytes().strip() == b"sha:new"

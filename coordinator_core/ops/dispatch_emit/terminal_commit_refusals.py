@@ -9,7 +9,6 @@ from typing import Callable, Mapping, Sequence, Optional
 from coordinator_core.git.run import run_git
 from coordinator_core.ops.review_test_blocker import TEST_BLOCKER
 from coordinator_core.ops.dispatch_emit import review_floor
-from coordinator_core.ops.dispatch_emit.land_run import _recovery_backing
 from coordinator_core.ops.dispatch_emit.ledger_recovery import RECOVERY_WITHHELD_PARAM
 from coordinator_core.ops.dispatch_emit.ask_contract import StageManifest
 from coordinator_core.ops.dispatch_emit.selected_rows_contract import FENCE_KEY, REFUSED_OUTSIDE_SELECTED_ROWS
@@ -1277,6 +1276,8 @@ def _recovery_withheld_reasons(run_dir: Path, ids: Sequence[str]) -> tuple[dict,
         chunks = json.loads((run_dir / lr.RECOVERY_RECORD_FILE).read_text(encoding="utf-8")).get("chunks")
     except (OSError, ValueError, AttributeError):
         chunks = None
+    from coordinator_core.ops.dispatch_emit.land_run import _recovery_backing  # trap: land_run imports this module back
+
     return _recovery_backing(chunks if isinstance(chunks, dict) else {}, ids)
 
 

@@ -573,3 +573,54 @@ def test_a_leg_that_raises_is_recorded_failed_and_close_commit_still_runs(tmp_pa
     outcomes = cb.run_background(_ctx(root), runners)
     assert outcomes["coded-stamp"] == LegResult("failed", "RuntimeError: boom")
     assert outcomes["close-commit"].status == "not-applicable"
+
+
+def _split_landing(root: Path) -> tuple:
+    """``(terminal, b_sha, a_sha)``: the code landed in two commits, the terminal one carrying only a note."""
+    a_sha = _build(root, spine=True, goal=False)
+    _write(root, "src/b.py", "second landing\n")
+    b_sha = _commit(root, "land b", "src/b.py")
+    _write(root, "notes.txt", "records\n")
+    return _commit(root, "records only", "notes.txt"), b_sha, a_sha
+
+
+def test_coded_stamp_credits_rows_any_of_the_accepted_records_shas_landed(tmp_path):
+    root = tmp_path / "repo"
+    terminal, b_sha, a_sha = _split_landing(root)
+    _job(root, terminal, ("coded-stamp",), inputs={"landed_shas": [terminal, b_sha, a_sha]})
+    out = cb.run_background(_ctx(root))["coded-stamp"]
+    rows = _rows(root)
+    assert "2 row(s) coded" in out.detail
+    assert (rows["C1"]["disposition"], rows["C1"]["disposition_ref"]) == ("coded", a_sha)
+    assert (rows["C2"]["disposition"], rows["C2"]["disposition_ref"]) == ("coded", b_sha)
+
+
+def test_coded_stamp_leaves_open_a_row_no_accepted_sha_proves(tmp_path):
+    root = tmp_path / "repo"
+    terminal, b_sha, _a = _split_landing(root)
+    _job(root, terminal, ("coded-stamp",), inputs={"landed_shas": [terminal, b_sha]})
+    out = cb.run_background(_ctx(root))["coded-stamp"]
+    rows = _rows(root)
+    assert "1 row(s) coded" in out.detail
+    assert rows["C2"]["disposition"] == "coded" and rows["C1"]["disposition"] == "open"
+
+
+def test_coded_stamp_without_landed_shas_still_codes_nothing_the_terminal_does_not_credit(tmp_path):
+    root = tmp_path / "repo"
+    terminal, _b, _a = _split_landing(root)
+    _job(root, terminal, ("coded-stamp",))
+    assert "0 row(s) coded" in cb.run_background(_ctx(root))["coded-stamp"].detail
+
+
+def test_flip_does_not_count_an_incomplete_row_an_accepted_em_discharge_closes(tmp_path):
+    from coordinator_core.ops.plan_tasks_mutate import evidence_sidecar_path
+
+    root = tmp_path / "repo"
+    sha = _build(root, spine=True)
+    _fake_mint(root / PLAN, root)
+    evidence_sidecar_path(root / PLAN).write_text(
+        yaml.safe_dump({"em_discharged": {"C2": {"recorded_at": "t", "text": "did it", "commit": sha, "evidence": "e"}}}),
+        encoding="utf-8",
+    )
+    result = cb._plan_flip(_flip_ctx(root, sha, inputs={"incomplete": ["C1", "C2"]}))
+    assert result.status == "failed" and "['C1']" in result.detail

@@ -145,3 +145,94 @@ def test_plan_less_halt_without_a_resolvable_sizing_plan_stays_not_applicable(tm
     close = op._handler({"run_id": RID, "sha": sha, "session_id": UUID}, tmp_path)["close"]
     assert close == {"status": "not-applicable", "detail": "halt record names no plan"}
     assert launches == []
+
+
+_SPINE_PLAN = """---
+title: split landing
+---
+
+## Tasks
+
+```yaml plan-tasks
+- id: C1
+  title: code
+  writes: [src/a.py]
+  disposition: open
+- id: C2
+  title: em act
+  writes: []
+  disposition: open
+```
+"""
+
+
+def _split_repo(root: Path, discharge: bool) -> tuple[str, str]:
+    """``(code_sha, records_sha)``: the plan's code lands in one commit, a later commit touches only a note."""
+    _git(root, "init", "-q")
+    (root / "docs" / "plans").mkdir(parents=True)
+    (root / "docs" / "plans" / "p.md").write_text(_SPINE_PLAN, encoding="utf-8")
+    _git(root, "add", "--", "docs")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "plan")
+    (root / "src").mkdir()
+    (root / "src" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    _git(root, "add", "--", "src")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "code")
+    code = _git(root, "rev-parse", "HEAD")
+    (root / "note.txt").write_text("n", encoding="utf-8")
+    _git(root, "add", "--", "note.txt")
+    _git(root, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "records")
+    if discharge:
+        (root / "docs" / "plans" / "p.evidence.yaml").write_text(
+            f"em_discharged:\n  C2:\n    recorded_at: t\n    text: did it\n    commit: {code}\n    evidence: e\n", encoding="utf-8",
+        )
+    d = root / "state" / "warp" / RID
+    d.mkdir(parents=True)
+    (d / "halted.json").write_text(
+        json.dumps({"status": "halted", "halted": "x", "sizing_rel": None, "plan": "docs/plans/p.md"}), encoding="utf-8",
+    )
+    return code, _git(root, "rev-parse", "HEAD")
+
+
+def _job_record(root: Path) -> dict:
+    return run_close._load(root, RID)
+
+
+def test_record_with_several_shas_hands_the_close_all_of_them_and_names_unproven_rows(tmp_path, launches) -> None:
+    code, records = _split_repo(tmp_path, discharge=False)
+    out = op._handler({"run_id": RID, "shas": [code, records], "session_id": UUID}, tmp_path)
+    assert out["ok"] and out["sha"] == records, out
+    inputs = _job_record(tmp_path)["inputs"]
+    assert inputs["landed_shas"] == [code, records]
+    assert inputs["incomplete"] == ["C2"] and out["close"]["unproven_rows"] == ["C2"]
+
+
+def test_an_accepted_em_discharge_proves_its_row_in_the_close(tmp_path, launches) -> None:
+    code, records = _split_repo(tmp_path, discharge=True)
+    out = op._handler({"run_id": RID, "shas": [code, records], "session_id": UUID}, tmp_path)
+    assert out["ok"], out
+    assert "incomplete" not in _job_record(tmp_path)["inputs"] and "unproven_rows" not in out["close"]
+
+
+def test_recording_again_with_every_sha_requeues_the_legs_the_first_record_got_wrong(tmp_path, launches) -> None:
+    code, records = _split_repo(tmp_path, discharge=True)
+    assert op._handler({"run_id": RID, "sha": records, "session_id": UUID}, tmp_path)["ok"]
+    assert _job_record(tmp_path)["inputs"]["incomplete"] == ["C1"]
+    for leg, status in (("coded-stamp", "ran"), ("plan-reconciliation", "failed")):
+        run_close.record_leg_outcome(tmp_path, RID, leg, status, "x")
+    launches.clear()
+    again = op._handler({"run_id": RID, "shas": [records, code], "session_id": UUID}, tmp_path)["close"]
+    assert again["requeued"] is True and {"coded-stamp", "plan-reconciliation"} <= set(again["queued"]), again
+    record = _job_record(tmp_path)
+    assert record["inputs"]["landed_shas"] == [records, code] and "incomplete" not in record["inputs"]
+    assert launches == [RID]
+    quiet = op._handler({"run_id": RID, "shas": [records, code], "session_id": UUID}, tmp_path)["close"]
+    assert quiet == {"status": "not-applicable", "detail": "close job already recorded"}
+    assert launches == [RID]
+
+
+def test_a_sha_off_head_never_proves_a_row(tmp_path, launches) -> None:
+    code, records = _split_repo(tmp_path, discharge=True)
+    assert op._handler({"run_id": RID, "sha": records, "session_id": UUID}, tmp_path)["ok"]
+    _git(tmp_path, "reset", "-q", "--hard", code)
+    run_close.record_leg_outcome(tmp_path, RID, "plan-reconciliation", "failed", "x")
+    assert op._reachable_shas(tmp_path, [records, code]) == [code]

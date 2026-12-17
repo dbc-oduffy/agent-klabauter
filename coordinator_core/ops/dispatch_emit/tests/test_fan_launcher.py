@@ -126,9 +126,9 @@ def test_no_run_token_literal_in_the_script(tmp_path: Path) -> None:
 def test_every_start_passes_script_path_only(tmp_path: Path) -> None:
     _, script = _write(tmp_path)
     assert script.count("workflow({ scriptPath: scriptPath })") == 1
-    assert script.count("workflow({ scriptPath: scriptPath, args: { " + STAGED_PART_TEXTS_ARG + ": partTexts } })") == 1
+    assert script.count("workflow({ scriptPath: scriptPath }, { " + STAGED_PART_TEXTS_ARG + ": partTexts })") == 1
     assert assert_only_part_and_row_reads(script) == ["REPO_ROOT+'/'+ph.path"]
-    assert len(re.findall(r"workflow\([^)]*\bargs\s*:", script)) == 1
+    assert re.findall(r"workflow\([^)]*\bargs\s*:", script) == []
     assert "launcherChild" not in script and "stagedManifest" not in script
     assert STAGE_PENDING_KEY in script
 

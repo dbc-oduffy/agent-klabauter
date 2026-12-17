@@ -466,6 +466,110 @@ def candidate(
         return {"refused": NO_EVIDENCE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": [], "error": str(exc)}
 
 
+PRE_STAGE_DIRT = "pre-stage-dirt"
+
+
+def _stripped(root: Path, common: Path, path: str, sha: str) -> Optional[list]:
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import kept_work
+
+    obj = read_object(common, sha)
+    lifted = kept_work.checkin_form(root, path, obj[1]) if obj is not None and obj[0] == "blob" else None
+    return None if lifted is None else [ln.strip() for ln in _key(lifted)]
+
+
+def _owner_sessions(rdir: Path) -> frozenset:
+    """Session ids that own the run behind `rdir` (`run-stage.json`); empty when unrecorded."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object
+
+    doc = _read_json_object(Path(rdir) / "run-stage.json") or {}
+    ids = {doc.get("session_id"), doc.get("submitter_session_id"), *(doc.get("driver_session_ids") or [])}
+    return frozenset(i for i in ids if isinstance(i, str) and i)
+
+
+def _pre_stage_sha(rdir: Path, path: str) -> Optional[str]:
+    from coordinator_core.ops.dispatch_emit.ask_contract import _read_json_object
+
+    pre = (_read_json_object(Path(rdir) / "stage-dirt.json") or {}).get("pre_stage")
+    sha = pre.get(path) if isinstance(pre, dict) else None
+    return sha if isinstance(sha, str) and sha else None
+
+
+def _whole_file_own(
+    root: Path, common: Path, run_id: str, path: str, head: bytes, tree: bytes, own_shas: set,
+    peer_dirs: dict, parent_dir: Optional[Path],
+) -> dict:
+    """The answer for a tree that is exactly a blob the run recorded but whose changed spans are too coarse to
+    split: the run's whole file when every line it adds over HEAD is the run's. Added lines are explained by an
+    earlier blob the run's lineage recorded (never the tree itself) or by a blob of a run with the same owner
+    session. Refused otherwise: a pre-stage added line (`stage-dirt.json`) nobody recorded is someone's hand edit
+    (`refused: pre-stage-dirt`, with `unexplained`), and a peer of another owner session, live or not, whose
+    recorded blob adds a line the tree also adds that nothing explains is named in `owner` with its count in
+    `peers`. Lines of any length count; only HEAD's lines and blank ones do not. A peer whose blob is the tree
+    ties and is named `ambiguous`. An unreadable peer blob refuses. Trap: a same-session blob equal to the tree
+    explains nothing, it would explain every line."""
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    head_lines = {ln.strip() for ln in _key(head)}
+    tree_lines = [ln.strip() for ln in _key(tree)]
+    added = lambda lines: {ln for ln in lines if ln and ln not in head_lines}  # noqa: E731
+    tree_added = added(tree_lines)
+    explained: set = set()
+    for sha in own_shas:
+        lines = _stripped(root, common, path, sha)
+        if lines is not None and lines != tree_lines:
+            explained.update(lines)
+    mine = _owner_sessions(record_dir(root, run_id))
+    for member in _lineage_ids(root, run_id):
+        mine |= _owner_sessions(record_dir(root, member))
+    same: dict = {}
+    for name, rdir in sorted(peer_dirs.items()):
+        if mine and mine & _owner_sessions(rdir):
+            same[name] = rdir
+            shas = set(_recorded(rdir, path)) | {e["sha"] for e in run_write_prints.print_log(root, name) if e["path"] == run_write_prints._norm(path) and not e["dropped"]}
+            for sha in shas:
+                lines = _stripped(root, common, path, sha)
+                if lines is not None and lines != tree_lines:
+                    explained.update(lines)
+    pre_sha = None
+    for member in sorted(_lineage_ids(root, run_id)):
+        pre_sha = _pre_stage_sha(record_dir(root, member), path) or pre_sha
+    if pre_sha:
+        pre_lines = _stripped(root, common, path, pre_sha)
+        if pre_lines is None:
+            return {"refused": PRE_STAGE_DIRT, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": [], "unexplained": -1}
+        unexplained = added(pre_lines) - explained
+        if unexplained:
+            return {
+                "refused": PRE_STAGE_DIRT, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": [],
+                "unexplained": len(unexplained),
+            }
+    differing: dict = {}
+    tied: list = []
+    for name, rdir in sorted(peer_dirs.items()):
+        if name in same or (parent_dir is not None and name == parent_dir.name):
+            if name in same:
+                shas = _recorded(rdir, path)
+                if shas and all(_stripped(root, common, path, sha) == tree_lines for sha in shas):
+                    tied.append(name)
+            continue
+        shas = _recorded(rdir, path)
+        shared = 0
+        for sha in sorted(shas):
+            lines = _stripped(root, common, path, sha)
+            shared += 1 if lines is None else len((added(lines) & tree_added) - explained)
+        if shared:
+            differing[name] = shared
+    if differing:
+        return {
+            "refused": COARSE, "lines": "all", "owner": ",".join(sorted(differing)), "foreign": [],
+            "peers": differing,
+        }
+    extra = {"ambiguous": [{"lines": "all", "owner": n} for n in tied]} if tied else {}
+    return {"bytes": tree, "excluded": [], **extra}
+
+
 def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, declared: Optional[bool]) -> dict:
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
@@ -502,7 +606,9 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
             return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
         ops, coarse = rhc.anchored_opcodes(head_keys, tree_keys, line_budget=rhc.MAX_DIFFLIB_LINES)
         if coarse:
-            return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
+            return _whole_file_own(
+                root, common, run_id, path, head, tree, lineage | printed, _peer_dirs(root, run_id, path), parent_dir
+            )
         hunks = [op for op in ops if op[0] != "equal"]
     lineage_blocks = _blocks(root, common, path, head_keys, sorted(lineage))
     own_blocks = lineage_blocks | _blocks(root, common, path, head_keys, sorted(printed))

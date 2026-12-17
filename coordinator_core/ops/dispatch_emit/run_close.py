@@ -512,10 +512,11 @@ def write_close_job(
 #: ``landed_paths``: the paths the landing commit carried; the close job releases the session's claims on them.
 #: ``unlanded``: row ids the landing credited but whose paths did not land; a reclose keeps the criterion not_met while it is non-empty.
 #: ``unlanded_paths``: ``{row id: [repo-relative paths]}`` for each ``unlanded`` row; a reclose drops the rows whose paths since landed.
+#: ``landed_shas``: every full sha the accepted landing record names; ``coded-stamp`` credits an open row whose declared writes they changed.
 CLOSE_INPUT_KEYS: frozenset[str] = frozenset(
     {
         "credited_rows", "resume_halt_sha", "resume_run_id", "review_record", "ledger_met", "ledger_judged",
-        "incomplete", "review_only", "sibling_blocked", "landed_paths", "unlanded", "unlanded_paths",
+        "incomplete", "review_only", "sibling_blocked", "landed_paths", "unlanded", "unlanded_paths", "landed_shas",
     }
 )
 
@@ -557,8 +558,11 @@ def amend_close_job(
     deadline: Optional[datetime] = None,
     run_base_sha: Optional[str] = None,
     unlanded: Optional[Iterable[str]] = None,
+    inputs: Optional[Mapping[str, Any]] = None,
 ) -> None:
     """Change only the given fields of an existing record, in one atomic write.
+
+    *inputs*, when given, is merged over the record's ``inputs`` (a key valued ``None`` is dropped).
 
     *unlanded*, when given, is the row ids still unlanded: ``inputs.unlanded`` and ``inputs.unlanded_paths``
     keep only those rows, and both keys are dropped when none remain.
@@ -611,6 +615,15 @@ def amend_close_job(
         else:
             inputs.pop("unlanded", None)
             inputs.pop("unlanded_paths", None)
+    if inputs is not None:
+        _check_inputs(inputs)
+        merged_inputs = dict(record["inputs"]) if isinstance(record.get("inputs"), dict) else {}
+        for key, value in inputs.items():
+            if value is None:
+                merged_inputs.pop(key, None)
+            else:
+                merged_inputs[key] = value
+        record["inputs"] = merged_inputs
     if settled_dict:
         merged = record.get("settled")
         record["settled"] = {**(merged if isinstance(merged, dict) else {}), **settled_dict}

@@ -66,6 +66,18 @@ def pinned_back(clone: Path) -> Optional[bytes]:
     return (head + "\n").encode("utf-8")
 
 
+def level_stamp(clone: Path) -> None:
+    """Put HEAD's `_engine_stamp` back when a swap left the superseded one pinned on disk. Best-effort."""
+    from coordinator_core.git.run import run_git
+    from coordinator_core.warm import skew
+
+    disk = skew.read_engine_stamp_bytes(clone)
+    shown = run_git(["-C", str(clone), "show", "HEAD:coordinator_core/_engine_stamp"])
+    head = (shown.stdout or "").strip() if shown.returncode == 0 else ""
+    if disk is not None and head and disk.strip() != head.encode("utf-8"):
+        skew.replace_engine_stamp_bytes(clone, (head + "\n").encode("utf-8"))
+
+
 def _swap(clone: Path, move: Callable[[], Optional[bytes]]) -> dict:
     """Run `move` under the handover and publish holds, then swap the pair. `move` raises `_NotMoved` to
     end without a swap; its return, when not None, is the new source-head record."""
@@ -120,6 +132,8 @@ def roll(clone: Path, *, fast_forward: Optional[Callable] = None) -> dict:
             if getattr(first, "ok", False) and not first.behind and not getattr(first, "fast_forwarded", False):
                 new_head = pinned_back(clone)
             if new_head is None:
+                if getattr(first, "ok", False):
+                    level_stamp(clone)
                 payload.update(
                     outcome=engine_converge._outcome(first), ok=bool(first.ok), reason=first.reason or ""
                 )
@@ -134,6 +148,8 @@ def roll(clone: Path, *, fast_forward: Optional[Callable] = None) -> dict:
 
         try:
             payload.update(_swap(clone, move))
+            if payload["ok"]:
+                level_stamp(clone)
         except _NotMoved as exc:
             payload.update(
                 outcome=engine_converge._outcome(exc.result), ok=bool(exc.result.ok), reason=str(exc)

@@ -63,7 +63,8 @@ def test_a_sizing_after_run_is_queued_on_the_claude_route_and_nothing_is_emitted
     hso = _hso(env)
     assert hso["permissionDecision"] == "allow" and seen == []
     spool_id = hso["queued"]["spool_id"]
-    assert f"QUEUED as {spool_id} behind {BLOCKER}: it fires itself when they clear. Do not resubmit." in hso["additionalContext"]
+    assert f"QUEUED as {spool_id} behind {BLOCKER}" in hso["additionalContext"]
+    assert ": it fires itself when they clear. Do not resubmit." in hso["additionalContext"]
     assert "ask_spool.withdraw" in hso["additionalContext"]
     ((found, header),) = held.held_entries(root)
     assert found == spool_id and header["queued"] is True

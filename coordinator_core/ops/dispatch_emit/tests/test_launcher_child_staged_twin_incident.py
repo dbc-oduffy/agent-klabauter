@@ -62,11 +62,11 @@ const childWorkflow = async (spec) => {
   childWorkflowCalls.push(String(spec && spec.scriptPath));
   throw new Error(cfg.nesting);
 };
-const topWorkflow = async (spec) => {
-  topCalls.push({ scriptPath: String(spec.scriptPath), argsUndefined: spec.args === undefined, argKeys: Object.keys(spec.args || {}) });
+const topWorkflow = async (spec, positionalArgs) => {
+  topCalls.push({ scriptPath: String(spec.scriptPath), argsUndefined: positionalArgs === undefined, argKeys: Object.keys(positionalArgs || {}) });
   const body = strip(fs.readFileSync(spec.scriptPath, 'utf8'));
   const child = new AsyncFunction('args', 'agent', 'parallel', 'pipeline', 'phase', 'workflow', body);
-  const result = await child(spec.args, agent, parallel, noop, () => {}, childWorkflow);
+  const result = await child(positionalArgs, agent, parallel, noop, () => {}, childWorkflow);
   childResults.push(result);
   return result;
 };

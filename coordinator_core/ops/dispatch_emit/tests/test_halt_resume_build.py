@@ -278,6 +278,17 @@ def test_recompose_script_rebuilds_after_the_session_is_recorded(repo, monkeypat
     assert hrr.matches(hrr.read(kept.parent, 1000), current)
 
 
+def test_recompose_script_rebuilds_a_kept_script_after_a_revise_and_then_serves_it(repo, monkeypatch):
+    kept = _kept_script_run(repo, monkeypatch, "e" * 40)
+    kept.write_text("// kept", encoding="utf-8")
+    assert halted_run.mark_revised(kept.parent, "2026-12-17T10:00:00Z")
+    text, reason = hrb.recompose_script(repo, RUN)
+    assert reason == "" and text != "// kept"
+    assert hrr.read(kept.parent, 1000)["fingerprint"]["revised_at"] == "2026-12-17T10:00:00Z"
+    monkeypatch.setattr(hrb, "build", lambda *a: pytest.fail("rebuilt a script that carries the revision"))
+    assert hrb.recompose_script(repo, RUN) == (text, "")
+
+
 def _stage_full(repo, **fields) -> None:
     rd = record_dir(repo, RUN)
     rd.mkdir(parents=True, exist_ok=True)

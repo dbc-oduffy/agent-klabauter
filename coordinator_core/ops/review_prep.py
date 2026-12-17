@@ -1420,10 +1420,44 @@ class _PathView(NamedTuple):
     has_view: bool
     drop: bool
     named: Tuple[Tuple[str, str], ...]
+    why: str = ""
 
 
 def _owners(entries: Sequence[Mapping]) -> str:
     return ",".join(sorted({str(e.get("owner") or "") for e in entries}))
+
+
+def _refusal_why(run_id: str, res: Mapping, owner: str) -> str:
+    """What a refused attribution says: the hunks, the owner or the evidence that is missing, and the next call."""
+    lines = res.get("lines") or "all"
+    if res.get("refused") == "pre-stage-dirt":
+        return (
+            f"hunks {lines}: {res.get('unexplained')} line(s) already dirty before the run staged are recorded by no run "
+            "of its lineage or owner session, so they may be hand edits and no owner is recorded; evidence missing; "
+            "next: have the owner commit or record those lines, or re-stage the file clean, then re-send review.prep"
+        )
+    if owner and isinstance(res.get("peers"), dict):
+        counts = ", ".join(f"{n}: {c}" for n, c in sorted(res["peers"].items()))
+        return (
+            f"hunks {lines}: another owner session's record adds lines the file also adds that nothing explains "
+            f"({counts}); next: let that run land or release them, then re-send review.prep"
+        )
+    if owner:
+        return (
+            f"hunks {lines} belong to or collide with {owner}, whose record differs from this file's bytes; "
+            f"next: let {owner} land or release them, then re-send review.prep"
+        )
+    if res.get("refused") == "coarse":
+        return (
+            f"hunks {lines}: the diff against HEAD is too coarse to split and no blob recorded by this run or its "
+            f"lineage equals the file's bytes, so no owner is recorded; evidence missing; "
+            f"next: coordinator-invoke dispatch.resume_paused '{{\"run_id\":\"{run_id}\"}}' to re-record the run's blobs, "
+            "then re-send review.prep"
+        )
+    return (
+        f"hunks {lines} match no blob this run recorded and no run is named as their owner; evidence missing; "
+        "next: re-run the chunk that wrote them so it records the file, then re-send review.prep"
+    )
 
 
 def _lineage_owned_views(
@@ -1542,7 +1576,10 @@ def _own_hunk_views(
             proved = bool(foreign) and res.get("refused") == own_hunk_candidate.NO_EVIDENCE and all(
                 e["owner"] != own_hunk_candidate.UNKNOWN_OWNER and not e.get("mixed") for e in foreign
             )
-            views[path] = _PathView(None, False, proved, (("dropped" if proved else "refused", _owners(foreign)),))
+            owner = _owners(foreign) or ("" if res.get("owner") in (None, own_hunk_candidate.UNKNOWN_OWNER) else str(res["owner"]))
+            views[path] = _PathView(
+                None, False, proved, (("dropped" if proved else "refused", owner),), "" if proved else _refusal_why(run_id, res, owner)
+            )
             continue
         excluded = res["excluded"]
         if excluded and res["bytes"] == stored[1]:
@@ -2721,7 +2758,10 @@ def _handle(params: dict, repo_root: Optional[Path]) -> dict:
             "refused": "shared-file hunk attribution was refused",
         }
         failed_peer_views = {
-            p: (failures[outcome], sorted({*evidence[p], *owner.split(",")} - {""}))
+            p: (
+                failures[outcome] + (f" ({views[p].why})" if views[p].why else ""),
+                sorted({*evidence[p], *owner.split(",")} - {""}),
+            )
             for p in evidence if _inside_repo(p)
             for outcome, owner in views[p].named if outcome in failures
         }

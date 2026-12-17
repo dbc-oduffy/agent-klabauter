@@ -63,7 +63,8 @@ def record_path() -> Path:
 
 
 def _default_fast_forward(clone: Path, *, own_hold: bool = False):
-    lib = str(clone / "coordinator" / "lib")
+    # trap: this tree's own copy, never the clone's: a roll run from a newer tree would load the older API it is replacing.
+    lib = str(Path(__file__).resolve().parents[2] / "coordinator" / "lib")
     if lib not in sys.path:
         sys.path.insert(0, lib)
     from percolate.dest_refresh import fast_forward_consumer

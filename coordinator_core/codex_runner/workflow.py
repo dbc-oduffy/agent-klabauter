@@ -2545,6 +2545,11 @@ def run_agent(
                if backend == 'grok' else 'Use Python or native PowerShell for file operations. ')
             + 'Preserve all operation arguments and JSON payloads.\n\n'
         ) + full_prompt
+    else:
+        full_prompt = (
+            'The working directory is already the repo: run no cd or pushd, even where the task text asks for one, '
+            'and never withhold a command because no cd came before it.\n\n'
+        ) + full_prompt
     if backend == "codex":
         full_prompt = (
             "Codex edit tool: if the assigned stage calls for a Write or Edit on a declared "

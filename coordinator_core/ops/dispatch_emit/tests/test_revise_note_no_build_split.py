@@ -69,25 +69,25 @@ def _gate_via_build(monkeypatch, repo, seen):
     monkeypatch.setattr(halt_resume_build, "build", fake_build)
 
 
-def test_reemit_resume_script_on_r2_revision_reports_no_split(repo, monkeypatch):
-    from coordinator_core.ops.dispatch_emit.requirements_ledger import _reemit_resume_script
+def test_recompose_script_on_r2_revision_reports_no_split(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.halt_resume_build import recompose_script
 
     _put(repo, "Advise on the server budget.", ["Advise on the server budget.", R2], then_build=True)
     seen: list = []
     _gate_via_build(monkeypatch, repo, seen)
-    reason = _reemit_resume_script(repo, "ask-20261216T000000-abc123")
+    _, reason = recompose_script(repo, "ask-20261216T000000-abc123")
     assert seen and "split" not in seen[0]["halt"]
     assert "also asks for a build" not in str(reason)
     assert _files(repo) == ["2026-12-16-revise-no-build.yaml"]
 
 
-def test_reemit_resume_script_on_explicit_build_still_splits(repo, monkeypatch):
-    from coordinator_core.ops.dispatch_emit.requirements_ledger import _reemit_resume_script
+def test_recompose_script_on_explicit_build_still_splits(repo, monkeypatch):
+    from coordinator_core.ops.dispatch_emit.halt_resume_build import recompose_script
 
     _put(repo, "Advise on the server budget.", [R2, "Then implement the budget tool."], then_build=True)
     seen: list = []
     _gate_via_build(monkeypatch, repo, seen)
-    _reemit_resume_script(repo, "ask-20261216T000000-abc123")
+    recompose_script(repo, "ask-20261216T000000-abc123")
     assert "split" in seen[0]["halt"]
 
 

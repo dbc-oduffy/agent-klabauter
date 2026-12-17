@@ -334,7 +334,7 @@ async function _startLoopRun(child, firstPath, state, leg) {
     try {
       result = partTexts === null
         ? await workflow({ scriptPath: scriptPath })
-        : await workflow({ scriptPath: scriptPath, args: { __PART_TEXTS_ARG__: partTexts } });
+        : await workflow({ scriptPath: scriptPath }, { __PART_TEXTS_ARG__: partTexts });
       state.started = true;
       STARTED[child.run_id] = true;
     } catch (e) {

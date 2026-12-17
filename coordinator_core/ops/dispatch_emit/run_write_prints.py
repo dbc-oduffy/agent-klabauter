@@ -316,6 +316,15 @@ def _linked_live_run(root: Path, run_link: object) -> Optional[str]:
     return run_link if any(r["run_id"] == run_link for r in run_token.live_records(Path(root))) else None
 
 
+def _record_dir_owner(runs: list, rel: str) -> Optional[str]:
+    """The run of `runs` whose own record directory (`state/warp/<run id>/`) holds `rel`, else None. A path
+    inside one run's record dir is that run's, whatever other runs its session has live."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    hits = [r for r in runs if rel.startswith(f"{RECORD_DIR_ROOT}/{r}/")]
+    return hits[0] if len(hits) == 1 else None
+
+
 def resolve_run(
     root: Path, session_id: str, agent_id: str, rel: str, run_link: Optional[str] = None
 ) -> Optional[str]:
@@ -325,7 +334,7 @@ def resolve_run(
     `session_id` neither minted nor drives it (a review-fix leg in another session), and binds `agent_id`.
     A dead or unsafe link falls through to the session rules; with no link they apply unchanged.
 
-    Order: the run whose `agent_runs.json` binds `agent_id`; else the unique run whose own-edits or write
+    Order: the run whose own record dir holds `rel`; else the run whose `agent_runs.json` binds `agent_id`; else the unique run whose own-edits or write
     prints already hold `rel` (a reviewer editing what the run's executor wrote); else the unique run whose
     manifest footprint holds `rel`; else the session's single live run; else, when several footprints hold
     `rel`, the one that `register_resumed` marked, else the one whose un-returned manifest row names `rel`.
@@ -344,6 +353,10 @@ def resolve_run(
         )
         if not runs:
             return None
+        inside = _record_dir_owner(runs, _norm(rel))
+        if inside is not None:
+            _bind(Path(root), inside, agent_id)
+            return inside
         bound = [r for r in runs if agent_id in _bound_agents(Path(root), r)]
         if len(bound) == 1:
             return bound[0]

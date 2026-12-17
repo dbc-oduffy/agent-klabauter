@@ -575,6 +575,32 @@ def _review_only_hits(ctx: JobContext, sha: str, review_only: Mapping[str, Any],
     return hits, no_delta
 
 
+def _landed_row_shas(ctx: JobContext, shas: Sequence[str], rows: Mapping[str, dict], skip: set) -> dict:
+    """``{open row id: sha}`` for each open row declaring ``writes`` (no ``writes_under``) that the accepted
+    record's *shas* together changed in full, against each one's first parent; the sha is the first of *shas*
+    to change one of them. A path a sha's ``Checkpoint-Withheld:`` trailer names is not changed by it."""
+    changed: dict = {}  # sha -> {path: changed}
+
+    def _changed(sha: str, path: str) -> bool:
+        if path not in changed.setdefault(sha, {}):
+            parents = (_meta(ctx, sha) or {}).get("parents") or []
+            changed[sha][path] = (
+                not _withheld_declared(ctx, sha, [path])
+                and _blob(ctx, sha, path) != _blob(ctx, parents[0] if parents else None, path)
+            )
+        return changed[sha][path]
+
+    out: dict = {}
+    for rid in _open_ids(list(rows.values())) - skip:
+        paths = [w for w in (rows[rid].get("writes") or []) if isinstance(w, str) and w]
+        if not paths or rows[rid].get("writes_under"):
+            continue
+        carriers = [next((s for s in shas if _changed(s, p)), None) for p in paths]
+        if all(carriers):
+            out[rid] = carriers[0]
+    return out
+
+
 def _land_if_withheld(text: str) -> str:
     """``text`` with the plan's status advanced to ``landed`` when every open row is withheld behind an
     uncleared gate or ``needs_slot`` (the rung ``roadmap.plan_gate`` counts as coded); else unchanged."""
@@ -617,8 +643,12 @@ def _coded_stamp(ctx: JobContext) -> LegResult:
     credited = [str(i) for i in given] if isinstance(given, list) else _lands_chunk_ids((_meta(ctx, sha) or {}).get("message") or "")
     parents = (_meta(ctx, sha) or {}).get("parents") or []
     parent = parents[0] if parents else None
+    landed = [s for s in inputs.get("landed_shas") or () if isinstance(s, str) and _FULL_SHA.fullmatch(s)]
+    from_record = _landed_row_shas(ctx, landed, rows, set(credited)) if landed else {}
 
     groups: dict = {}  # (sha, detail or None) -> {run-plan row id}
+    for rid, rsha in from_record.items():
+        groups.setdefault((rsha, None), set()).add(rid)
     undecided: list = []
     for cid in credited:
         paths = [w for w in (rows.get(cid, {}).get("writes") or []) if isinstance(w, str) and w]
@@ -762,6 +792,10 @@ def _plan_flip(ctx: JobContext) -> LegResult:
         if (r.get("disposition") or "open") in NON_DISPATCHABLE_DISPOSITIONS
     }
     remaining = [c for c in (inputs.get("incomplete") or ()) if str(c) not in resolved]
+    if remaining:
+        from coordinator_core.ops.dispatch_emit.spine_read import drop_em_discharged
+
+        remaining = drop_em_discharged(ctx.root / plan_rel, text, _spine_rows(text), [str(c) for c in remaining])
     if remaining:
         return _leg("failed", f"incomplete chunks remain: {sorted(remaining)}", ctx)
     fm = _plan_fm(text)

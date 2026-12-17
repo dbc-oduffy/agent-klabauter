@@ -84,3 +84,19 @@ def test_pythonpath_leads_with_engine_root_before_inherited_consumer(tmp_path, m
     with mock.patch.dict(os.environ, {"PYTHONPATH": str(tmp_path / "consumer")}):
         env = detached_spawn._child_env(str(tmp_path / "consumer"))
     assert env["PYTHONPATH"].split(os.pathsep)[0] == str(tmp_path / "engine")
+
+
+def test_a_warm_script_aimed_at_another_published_engine_runs_that_engine(tmp_path, monkeypatch) -> None:
+    source = _tree(tmp_path / "source", "source")
+    published = _tree(tmp_path / "published", "published")
+    rel = "coordinator_core/warm/probe_server.py"
+    for tree in (source, published):
+        (tree / rel).parent.mkdir()
+        (tree / rel).write_text(_PROBE, encoding="utf-8")
+    (published / "coordinator_core" / "_engine_stamp").write_text("sha:x\n", encoding="utf-8")
+
+    got = _spawn_and_wait(source, published, rel, tmp_path / "out.txt", monkeypatch)
+
+    imported, ran = got.split("|")
+    assert Path(ran).resolve() == (published / rel).resolve()
+    assert Path(imported).resolve().is_relative_to(published.resolve())

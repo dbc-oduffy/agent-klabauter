@@ -2052,7 +2052,7 @@ def _spool_envelope(
         return None
     if blockers:
         return _spool_reply(
-            root, spool_id, lead + _queued_text(spool_id, blockers), f"{lead}Engine submission: QUEUED as {spool_id}."
+            root, spool_id, lead + _queued_text(spool_id, blockers, root), f"{lead}Engine submission: QUEUED as {spool_id}."
         )
     return _spool_reply(
         root, spool_id, lead + _spooled_text(spool_id), f"{lead}Engine submission: SPOOLED as {spool_id}."
@@ -2089,9 +2089,12 @@ def _blocker_labels(blockers: Sequence[Mapping[str, Any]]) -> str:
     )
 
 
-def _queued_text(spool_id: str, blockers: Sequence[Mapping[str, Any]]) -> str:
+def _queued_text(spool_id: str, blockers: Sequence[Mapping[str, Any]], root: Optional[Path] = None) -> str:
+    notes = "".join(
+        _holder_note(root, str(b["ref"])) for b in blockers if root is not None and b.get("kind") in ("run_end", "run_landed")
+    )
     return (
-        f"QUEUED as {spool_id} behind {_blocker_labels(blockers)}: it fires itself when they clear. Do not resubmit. "
+        f"QUEUED as {spool_id} behind {_blocker_labels(blockers)}{notes}: it fires itself when they clear. Do not resubmit. "
         + _WITHDRAW_HINT.format(spool_id=spool_id)
     )
 
@@ -2163,7 +2166,7 @@ def _queue_behind(
     policy = "surface" if after else "proceed"
     if context is not None:
         held.rehold(blockers, on_blocker_dead=policy)
-        return deny("PreToolUse", _queued_text(context.spool_id, blockers))
+        return deny("PreToolUse", _queued_text(context.spool_id, blockers, root))
     try:
         spec, grant = _queue_fire_spec(root, payload)
     except ValueError as exc:
@@ -2191,7 +2194,7 @@ def _queue_behind(
             f"Resubmit when {_blocker_labels(blockers)} ends.",
         )
     envelope = _spool_reply(
-        root, spool_id, _queued_text(spool_id, blockers), f"Engine submission: QUEUED as {spool_id}."
+        root, spool_id, _queued_text(spool_id, blockers, root), f"Engine submission: QUEUED as {spool_id}."
     )
     hso = envelope.get("hookSpecificOutput")
     if isinstance(hso, dict) and hso.get("permissionDecision") == "allow":
@@ -3313,6 +3316,47 @@ def _never_ran_without_workflow(root: Path, run_id: str) -> bool:
     return not any(record.get("run_id") == run_id for record in warp_live._token_records(root))
 
 
+def _unstarted_mint_owner_gone(root: Path, run_id: str) -> bool:
+    """True when `run_id` is a minted run that never started and its owner session is positively gone (`blocker_check._minted_unstarted_owner_gone`): nothing will start it, so its index row holds no write claim. A live owner keeps the claim. Read-only."""
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    return blocker_check._minted_unstarted_owner_gone(root, run_id)
+
+
+def _holder_note(root: Path, run_id: str) -> str:
+    """` (<run_id> is minted and unstarted for <age>: start or abandon ...)` when `run_id` holds only a minted shell nobody started, else ''. Read-only; any unreadable record answers ''."""
+    import json
+    import time
+
+    from coordinator_core.ops._path_guard import safe_id
+    from coordinator_core.ops.dispatch_emit import halted_run, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_STAGE_FILE
+
+    if not safe_id(run_id):
+        return ""
+    try:
+        rdir = root / RECORD_DIR_ROOT / run_id
+        if (rdir / halted_run.HALTED_FILE).exists():
+            return ""
+        try:
+            stage = json.loads((rdir / RUN_STAGE_FILE).read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            stage = {}
+        if not isinstance(stage, dict) or "staged_at" in stage or stage.get("stage") not in (None, "minted"):
+            return ""
+        minted = run_token.minted_at(root, run_id)
+        if minted is None:
+            minted = rdir.stat().st_mtime
+        minutes = max(0, int((time.time() - minted) // 60))
+    except (OSError, ValueError):
+        return ""
+    call = 'dispatch.minted_run {"run_id":"%s","action":"%s"}'
+    return (
+        f" ({run_id} is minted and unstarted for {minutes} min and holds this queue until started or abandoned; "
+        f"start: {call % (run_id, 'start')}; abandon: {call % (run_id, 'abandon')})"
+    )
+
+
 _STALE_STAGED_SECONDS = 6 * 3600
 # Must equal ops.dispatch_emit.abandoned_runs.TOKENLESS_QUIET_SECONDS (copied, not imported: hook import cost); a drift lets this gate clear a run the reaper still keeps.
 _DEAD_OWNER_IDLE_SECONDS = 3600
@@ -3470,6 +3514,7 @@ def _live_write_overlap_hits(
                 or _ended_on_evidence(root, rid) or live_run_index.run_is_abandoned(root, rid)
                 or _staged_without_workflow(root, rid)
                 or _stale_token_without_workflow(root, rid) or _never_ran_without_workflow(root, rid)
+                or _unstarted_mint_owner_gone(root, rid)
                 or (isinstance(deliverable, str) and _sibling_record_run_stopped(root, rid, deliverable))
             )
 

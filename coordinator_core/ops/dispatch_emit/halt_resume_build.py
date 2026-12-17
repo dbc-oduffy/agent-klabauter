@@ -219,6 +219,7 @@ def build(root, run_id: str) -> Optional[dict]:
     # invariant: hashed before compose_ask_script, so a source changed mid-compose reads stale.
     workflow_text = hrr.workflow_text_sha256()
     provider_text = hrr.provider_prompt_sha256()
+    revised_before = halted_run.revised_halt(rd)  # invariant: read before compose; a revise landing mid-compose reads stale
     verdict: dict = {}
     script_rel: Optional[str] = None
     fragments: dict = {}
@@ -258,6 +259,7 @@ def build(root, run_id: str) -> Optional[dict]:
     fingerprint = hrr.fingerprint_for_run(root, rd, sizing_rel, effective_plan, landed, workflow_text, provider_text)
     # invariant: fingerprint the ID captured before composition, even if the stage changed meanwhile.
     fingerprint["session_id"] = session_id
+    fingerprint["revised_at"] = revised_before
     fingerprint["fire_id"] = stage_fire_id
     fingerprint["worker"] = stage_worker
     record = hrr.build_record(
@@ -291,9 +293,12 @@ def _plan_unchanged_since_compose(rd: Path, root: Path, stored: dict) -> bool:
 def _composed_by_running_engine(rd: Path, root: Path) -> bool:
     """True when `rd`'s resume record stamps the running engine's sha, the recorded session ID and the current embedded
     workflow text and installed provider prompt hashes, the run stage's current `fire_id` and `worker`, and the resume
-    plan's current `plan_sha256`; no record, a stalled read, another engine's stamp, or a missing or differing
-    `session_id`, `fire_id`, `worker`, `workflow_text_sha256`, `provider_prompt_sha256` or `plan_sha256` is False
+    plan's current `plan_sha256` and the marker's current `revised_at` (a revise leaves the kept script stale; the
+    next resume recomposes it); no record, a stalled read, another engine's stamp, or a missing or differing
+    `session_id`, `fire_id`, `worker`, `workflow_text_sha256`, `provider_prompt_sha256`, `plan_sha256` or `revised_at` is False
     (the kept script is then stale)."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
     record = hrr.read(rd, hrr.JSON_READ_DEADLINE_MS)
     if not isinstance(record, dict):
         return False
@@ -307,6 +312,7 @@ def _composed_by_running_engine(rd: Path, root: Path) -> bool:
         _plan_unchanged_since_compose(rd, root, stored)
         and stored["fire_id"] == fire_id
         and stored["worker"] == worker
+        and stored.get("revised_at") == halted_run.revised_halt(rd)
         and stored["engine_sha"] == hrr.engine_sha()
         and stored["workflow_text_sha256"] == hrr.workflow_text_sha256()
         and stored["provider_prompt_sha256"] == hrr.provider_prompt_sha256()

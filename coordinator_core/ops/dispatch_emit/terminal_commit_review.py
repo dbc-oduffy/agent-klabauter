@@ -517,6 +517,7 @@ def _ledger_rows(text: str) -> list:
 
 
 _FINDINGS_HEADING_RE = re.compile(r"^#{1,6}[ \t]*Findings\b[^\n]*\n(.*?)(?=^#{1,6}[ \t]|\Z)", re.MULTILINE | re.DOTALL)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)  # trap: a scaffold's hint comment under `## Findings` is no finding
 _FM_FINDINGS_RE = re.compile(r"^findings:[ \t]*(?:\[[ \t]*[^\]\s]|[1-9]|\n[ \t]*-)", re.MULTILINE)
 
 
@@ -530,7 +531,8 @@ def _sidecar_owes_nothing(text: str, stated: Optional[str]) -> bool:
     head = text.split("\n---", 2)[0] if text.startswith("---") else ""
     if _FM_FINDINGS_RE.search(head):
         return False
-    return not any(m.group(1).strip() for m in _FINDINGS_HEADING_RE.finditer(_FENCE_RE.sub("", text)))
+    bare = _HTML_COMMENT_RE.sub("", _FENCE_RE.sub("", text))
+    return not any(m.group(1).strip() for m in _FINDINGS_HEADING_RE.finditer(bare))
 
 
 def _slash_path(path: str) -> str:

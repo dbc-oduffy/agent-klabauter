@@ -104,7 +104,9 @@ def _never_fired(root: Path, owner: str) -> bool:
             return False
         if time.time() - minted <= co_tenant_owner._HEARTBEAT_WINDOW_S:
             return _minted_unstarted_owner_gone(root, owner)
-        return not co_tenant_owner._workflow_executing(root, owner) and not co_tenant_owner._recent_heartbeat(root, owner)
+        # trap: `_recent_heartbeat` reads a `minted` stage as a heartbeat at any age, so past the window only the owner-gone witness releases an unstarted mint.
+        return _minted_unstarted_owner_gone(root, owner) or (
+            not co_tenant_owner._workflow_executing(root, owner) and not co_tenant_owner._recent_heartbeat(root, owner))
     except Exception:  # noqa: BLE001 -- an unreadable source is no evidence of death
         return False
 

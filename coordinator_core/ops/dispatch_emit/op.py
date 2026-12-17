@@ -2105,6 +2105,13 @@ def _requirement_coverage(
             f"research.question_requirements of {sizing_rel} indexes the sizing's questions, not the given list; "
             "drop lists.questions, or amend the sizing's questions and mapping together"
         ])
+    if not declared and len(rows) == 1 and rows[0]["origin"] == rmap.ORIGIN_SIZING:
+        # The sizing's one requirement is the ask every question was written from; nothing to disambiguate.
+        emitted = {q["text"] for q in questions if isinstance(q, dict)}
+        texts = [raw.get("text") if isinstance(raw, dict) else raw for raw in raw_questions]
+        first = next((n for n, text in enumerate(texts, 1) if text in emitted), None)
+        if first is not None:
+            declared = [{"question": first, "requirements": [rows[0]["id"]]}]
     try:
         mapping = rmap.map_requirements(rows, raw_questions, declared)
     except ValueError as exc:

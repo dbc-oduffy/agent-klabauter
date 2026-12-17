@@ -104,8 +104,10 @@ def test_workflow_executor_prompt_begins_with_preamble(tmp_path, spawned, backen
     if backend == "grok":
         tool_note, body = body.split("\n\n", 1)
         assert tool_note.startswith("Grok stage tools:")
-    if body.startswith("Native execution platform: Windows."):
-        body = body.split("\n\n", 1)[1]
+    platform_note, body = body.split("\n\n", 1)
+    if os.name == "nt":
+        assert platform_note.startswith("Native execution platform: Windows.")
+    assert "run no cd" in platform_note and "even where the task text asks for one" in platform_note
     assert body.startswith("Agent definition (coordinator:sizing-scout)")
     assert text.count("WORKER ROLE.") == 1
     assert text.endswith("do it")
