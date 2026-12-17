@@ -452,7 +452,14 @@ def _rewrite_archive_links(
             path, suffix, angled = parts
             new_rel = moved.get(_link_resolved(src_rel, path))
             if new_rel is None:
-                return target
+                origin = Path(os.path.normpath(scratch / posixpath.dirname(src_rel) / unquote(path)))
+                if origin.is_relative_to(scratch) or not origin.exists():
+                    return target
+                try:
+                    fresh = _link_text(posixpath.relpath(origin.as_posix(), (dest_dir / posixpath.dirname(dst_rel)).as_posix()))
+                except ValueError:
+                    return target
+                return f"<{fresh}{suffix}>" if angled else fresh + suffix
             fresh = _link_text(posixpath.relpath(new_rel, posixpath.dirname(dst_rel) or "."))
             return f"<{fresh}{suffix}>" if angled else fresh + suffix
 

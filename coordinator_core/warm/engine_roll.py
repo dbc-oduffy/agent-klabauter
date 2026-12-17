@@ -8,7 +8,9 @@ successor answers. Run as its own process (`python engine_roll.py --clone PATH`)
 cannot wait out its own stop. It lives under `warm` because the published engine ships no `percolate.round`.
 
 INVARIANT: a dirty, diverged or unfetchable clone is reported and never touched; a lapsed drain moves
-nothing and the next pass tries again.
+nothing and the next pass tries again. A live headless fire runs its code from the checkout, so a roll waits
+while the box has one, and while a hold is set (`--hold REASON`, cleared by `--release-hold`); `--now` skips
+only the live-fire wait.
 """
 
 from __future__ import annotations
@@ -24,6 +26,8 @@ ROLL_DRAIN_BOUND_SECS = 20.0
 #: Longest the swap waits for the successor to answer before leaving the old pair serving.
 ROLL_LATE_BUDGET_SECS = 60.0
 SCRIPT = "coordinator_core/warm/engine_roll.py"
+HOLD_NAME = "engine-roll-hold.json"
+_FIRE_MODULE = "coordinator_core.ops.workflow_fire.headless"
 
 
 class _NotMoved(Exception):
@@ -52,6 +56,44 @@ def _preload() -> None:
     )
 
 
+def hold_path() -> Path:
+    from coordinator_core._settings_home import machine_local_dir
+
+    return machine_local_dir() / HOLD_NAME
+
+
+def live_fire_pids() -> list[int]:
+    """Pids of this box's running headless fire drivers, from one process scan (interpreters only)."""
+    import psutil
+
+    out = []
+    for proc in psutil.process_iter(["name"]):
+        if not (proc.info["name"] or "").lower().startswith("python"):
+            continue
+        try:
+            if _FIRE_MODULE in proc.cmdline():
+                out.append(proc.pid)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            continue
+    return sorted(out)
+
+
+def _standing_wait(now: bool) -> Optional[dict]:
+    """The payload naming why this box may not move yet (a set hold, else a live fire), or None."""
+    held = hold_path()
+    if held.exists():
+        try:
+            reason = str(json.loads(held.read_text(encoding="utf-8")).get("reason") or "")
+        except (OSError, ValueError, AttributeError):
+            reason = ""
+        return {"outcome": "roll_held", "ok": False, "reason": f"hold set: {reason or held}"}
+    pids = [] if now else live_fire_pids()
+    if pids:
+        listed = ", ".join(str(p) for p in pids)
+        return {"outcome": "roll_waiting_fires", "ok": False, "reason": f"live fires run from this engine: pid {listed}"}
+    return None
+
+
 def pinned_back(clone: Path) -> Optional[bytes]:
     """HEAD's `_engine_source_head` bytes when the record on disk differs (a swap whose successor never
     answered leaves the old one pinned), else None."""
@@ -78,7 +120,7 @@ def level_stamp(clone: Path) -> None:
         skew.replace_engine_stamp_bytes(clone, (head + "\n").encode("utf-8"))
 
 
-def _swap(clone: Path, move: Callable[[], Optional[bytes]]) -> dict:
+def _swap(clone: Path, move: Callable[[], Optional[bytes]], *, now: bool = False) -> dict:
     """Run `move` under the handover and publish holds, then swap the pair. `move` raises `_NotMoved` to
     end without a swap; its return, when not None, is the new source-head record."""
     from coordinator_core.warm import breadcrumb, handover, live_runs, pair_stop, skew
@@ -86,6 +128,10 @@ def _swap(clone: Path, move: Callable[[], Optional[bytes]]) -> dict:
     if breadcrumb.publish_marker_held(breadcrumb.svc_dir(clone)) or breadcrumb.handover_pending_held(clone):
         return {"outcome": "roll_busy", "ok": False, "reason": "another publish handover holds this engine"}
     with breadcrumb.hold_handover_pending(clone):
+        # trap: a fire can start between `roll`'s check and this hold; from here new ops park.
+        standing = _standing_wait(now)
+        if standing:
+            return standing
         waiting, held_s = live_runs.drain_for_handover(clone, bound_s=ROLL_DRAIN_BOUND_SECS)
         if waiting:
             return {"outcome": "roll_waiting", "ok": False, "reason": live_runs.format_refusal(waiting, held_s)}
@@ -116,14 +162,19 @@ def _swap(clone: Path, move: Callable[[], Optional[bytes]]) -> dict:
     }
 
 
-def roll(clone: Path, *, fast_forward: Optional[Callable] = None) -> dict:
-    """Bring `clone` level with its upstream and its warm pair onto the result. Never raises."""
+def roll(clone: Path, *, fast_forward: Optional[Callable] = None, now: bool = False) -> dict:
+    """Bring `clone` level with its upstream and its warm pair onto the result. Never raises.
+
+    Moves nothing while a hold is set or, unless `now`, while a headless fire is live on this box."""
     clone = Path(clone)
     payload: dict = {"clone": str(clone)}
     try:
         _preload()
         from coordinator_core.warm import engine_converge
 
+        standing = _standing_wait(now)
+        if standing:
+            return {**payload, **standing}
         ff = fast_forward or engine_converge._default_fast_forward
         first = ff(clone)
         new_head: Optional[bytes] = None
@@ -147,7 +198,7 @@ def roll(clone: Path, *, fast_forward: Optional[Callable] = None) -> dict:
             return new_head
 
         try:
-            payload.update(_swap(clone, move))
+            payload.update(_swap(clone, move, now=now))
             if payload["ok"]:
                 level_stamp(clone)
         except _NotMoved as exc:
@@ -165,9 +216,22 @@ def main(argv: Optional[list] = None) -> int:
     from coordinator_core.warm import engine_converge, skew
 
     parser = argparse.ArgumentParser(description="Roll the running engine checkout to its upstream.")
-    parser.add_argument("--clone", required=True)
-    clone = Path(parser.parse_args(argv).clone)
-    payload = {"checked_at": time.time(), **roll(clone)}
+    what = parser.add_mutually_exclusive_group(required=True)
+    what.add_argument("--clone")
+    what.add_argument("--hold", metavar="REASON", help="stop this box updating its engine until --release-hold")
+    what.add_argument("--release-hold", action="store_true")
+    parser.add_argument("--now", action="store_true", help="do not wait for live fires; a hold still stops it")
+    args = parser.parse_args(argv)
+    if args.hold is not None:
+        engine_converge._record(hold_path(), {"reason": args.hold, "set_at": time.time()})
+        print(json.dumps({"outcome": "hold_set", "ok": True, "path": str(hold_path())}))
+        return 0
+    if args.release_hold:
+        hold_path().unlink(missing_ok=True)
+        print(json.dumps({"outcome": "hold_released", "ok": True, "path": str(hold_path())}))
+        return 0
+    clone = Path(args.clone)
+    payload = {"checked_at": time.time(), **roll(clone, now=args.now)}
     head = skew.read_engine_source_head_bytes(clone) or b""
     payload["source_head"] = head.decode("utf-8", "replace").strip()
     try:

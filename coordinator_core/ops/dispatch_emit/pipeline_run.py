@@ -232,6 +232,10 @@ def executing_run(root: Path, sizing_rel: str) -> Optional[str]:
     return None
 
 
+#: invariant: one match per revision block; its ordinal is the revision's id (`<run_id>:revision-<n>`), so a verbatim and its note, stamped the same second, stay two.
+REVISION_HEADING_RE = re.compile(r"(?m)^## (?:.+?: )?\S+ from .+ \(.+\)$")
+
+
 def append_revision(
     root: Path, run_id: str, text: str, sender: str, kind: str, *, rel: Optional[str] = None
 ) -> Path:
@@ -243,7 +247,11 @@ def append_revision(
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     body = re.sub(r"(?m)^## ", r"\\## ", str(text).strip("\n"))
-    block = f"## {stamp} from {sender} ({kind})\n\n{body}\n\n"
+    try:
+        held = len(REVISION_HEADING_RE.findall(path.read_text(encoding="utf-8")))
+    except OSError:
+        held = 0
+    block = f"## revision-{held + 1}: {stamp} from {sender} ({kind})\n\n{body}\n\n"
     append_line(path, block.encode("utf-8"))
     declare_write(path)
     return path

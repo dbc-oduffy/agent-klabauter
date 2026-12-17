@@ -2650,7 +2650,12 @@ def _record_solo_run(
         from coordinator_core.ops.dispatch_emit import run_token
 
         if run_token.is_live(root, run_id):
-            return _refuse(f"{run_id} still holds a live run token; it has not ended, so no halt is recorded")
+            from coordinator_core.ops.dispatch_emit import ask_stage
+
+            return _refuse(
+                f"{run_id} still holds a live run token; it has not ended, so no halt is recorded. "
+                f"If it is dead: {ask_stage.release_remedy([run_id])}, then retry"
+            )
         _, problem, echo = _verify(root, run_id, shas, met_by, foreign, dropped)
         problem = problem or _chain_off_head_problem(root, run_id, foreign, dropped)
         if problem:

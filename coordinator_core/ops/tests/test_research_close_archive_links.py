@@ -120,3 +120,14 @@ def test_a_second_close_is_a_noop_with_the_rewritten_bytes(repo, tmp_path):
     first = _close(repo, scratch)
     second = _close(repo, scratch)
     assert second["exit_code"] == 0 and second["sha"] == first["sha"], second
+
+
+def test_a_link_to_a_repo_file_outside_the_run_follows_the_archive_depth(repo):
+    scratch = repo / ".coordinator-local" / "run"
+    scratch.parent.mkdir()
+    scratch = _scratch(scratch.parent, "[seed](../../seed.txt#L1)\n")
+    out = _close(repo, scratch)
+    assert out["exit_code"] == 0, out
+    assert "broken_links" not in out
+    assert "[seed](../../../../seed.txt#L1)" in (_run_dir(repo) / "synthesis.md").read_text(encoding="utf-8")
+    assert _unresolved(_run_dir(repo)) == []

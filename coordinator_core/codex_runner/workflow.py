@@ -828,11 +828,22 @@ def _persona(agent_type: str | None) -> str:
         if found is not None and found.is_file():
             return found.read_text(encoding="utf-8")
         raise AgentFailed(f"agent definition missing: {agent_type}")
+    path, root_value = coordinator_agent_definition(agent_type)
+    if not root_value:
+        raise AgentFailed(f"content root unresolved for {agent_type}")
+    if path is None:
+        raise AgentFailed(f"agent definition missing: {agent_type}")
+    return path.read_text(encoding="utf-8")
+
+
+def coordinator_agent_definition(agent_type: str) -> tuple[Path | None, str]:
+    """`(definition path or None, content root value)` for a `coordinator:` agent type: the one lookup the
+    runner's `_persona` and the compose-time agent check share, so both answer from the same root."""
     from coordinator_core.content_root import read_content_root
 
     root_value = read_content_root()
     if not root_value:
-        raise AgentFailed(f"content root unresolved for {agent_type}")
+        return None, ""
     root = Path(root_value)
     basename = agent_type.split(":", 1)[1] + ".md"
     directories = (root / "coordinator" / "agents", root / "agents")
@@ -846,10 +857,7 @@ def _persona(agent_type: str | None) -> str:
         path = Path(resolved).resolve()
         if path.parent in {folder.resolve() for folder in directories}:
             candidates.insert(0, path)
-    for path in candidates:
-        if path.is_file():
-            return path.read_text(encoding="utf-8")
-    raise AgentFailed(f"agent definition missing: {agent_type}")
+    return next((path for path in candidates if path.is_file()), None), root_value
 
 
 _TIER_OF_ALIAS = {alias: number for number, alias in CLAUDE_ALIASES.items()}

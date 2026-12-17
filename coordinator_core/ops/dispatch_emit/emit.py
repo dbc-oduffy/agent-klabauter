@@ -1690,6 +1690,28 @@ def check_agent_types_resolve(
         )
 
 
+def check_runner_agent_definitions(script: str) -> None:
+    """Refuse a script naming a ``coordinator:<name>`` agentType the codex runner's content root lacks.
+
+    Resolves each type through ``coordinator_agent_definition``, the lookup ``_persona`` uses at run
+    time, so a definition the install record shows but the runner's root does not fails here, not
+    mid-run. Skipped when no content root resolves or it holds no ``agents/`` directory."""
+    from coordinator_core.codex_runner.workflow import coordinator_agent_definition
+
+    missing, root = [], ""
+    for name in sorted({n for _, _, n in _code_agent_type_options(script)}):
+        path, root = coordinator_agent_definition(name)
+        if not root:
+            return
+        if path is None:
+            missing.append(name)
+    if missing and any((Path(root) / sub / "agents").is_dir() for sub in ("coordinator", ".")):
+        raise UnresolvedAgentTypeError(
+            f"unresolved agentType: {', '.join(missing)} not in the runner's content root {root}. "
+            "The run would fail at that stage; re-emit once the content root ships them."
+        )
+
+
 def _degrade_agent_type(agent_type: str, agent_type_host: Optional[str]) -> str:
     """The ``agentType`` literal to emit for ``agent_type``: always the type itself. An unusable type
     is rewritten at write time by ``resolve_script_agent_types``, never swapped for an all-tools one."""
@@ -3479,6 +3501,8 @@ def _row_return_contract(
         )
     )
     parts.append(_OPTIONAL_MEASUREMENT_CLAUSE)
+    if _names_guarded_verification(row):
+        parts.append(_GUARD_DENIED_VERIFICATION_CLAUSE)
     parts.append(_AT_HEAD_DONE_CLAUSE)
     parts.append(_row_independent_tail())
     parts.append(_declared_scope_block(row, plan_path=plan_path))
@@ -9589,6 +9613,23 @@ _OPTIONAL_MEASUREMENT_CLAUSE = (
     "`Owed measurement: <what>` with your status DONE; it is never BLOCKED, and dependents proceed. "
     "A measurement the row's acceptance requires stays a BLOCKED."
 )
+
+#: Return-contract clause: a verification command a guard refuses is booked owed (PARTIAL plus the marker line), never a BLOCKED that holds dependents.
+#: invariant: the marker line is the only signal `_gateOwedOf` reads, and only under a non-DONE status; a DONE reply books nothing.
+_GUARD_DENIED_VERIFICATION_CLAUSE = (
+    "A verification command a guard refuses you (an uncapped vitest, a tsc build, a plugin build) never ran: "
+    "do not retry or route around it. Finish the source, set your status PARTIAL, and put "
+    "`gate-blocker: guard-denied: <command> (<guard>)` on the line beneath it and again as the second line of your reply. "
+    "The command stays owed to the EM and dependents proceed; never BLOCKED for it."
+)
+
+_GUARDED_VERIFICATION_RE = re.compile(r"\b(?:vitest|tsc|typecheck|pnpm|npm run|yarn|UnrealBuildTool|RunUAT)\b|\bplugin build\b|\bbuild\b", re.IGNORECASE)
+
+
+def _names_guarded_verification(row: WaveRow) -> bool:
+    """True when the row's title or body names a command class the heavy-command guard refuses an executor."""
+    return bool(_GUARDED_VERIFICATION_RE.search(f"{row.title}\n{row.body}"))
+
 
 #: Return-contract clause: the status-line spellings ``_alreadyDeliveredClose`` reads for a row already at HEAD.
 _AT_HEAD_DONE_CLAUSE = (

@@ -314,6 +314,7 @@ from coordinator_core.ops.dispatch_emit.emission_receipt import (
 from coordinator_core.ops.dispatch_emit.emit import (
     _AGENT_MODEL_GRAMMAR_RE,
     check_agent_types_resolve,
+    check_runner_agent_definitions,
     NoReviewStageError,  # noqa: F401 -- re-exported for callers
     NoWavesError,
     ScriptOverCapError,
@@ -2824,6 +2825,7 @@ def _emit_script_file(
         loaded=loaded,
         session_id=session_id,
     )
+    check_runner_agent_definitions(script)
     findings = [*_run_checks_memoized(script), *plan_findings]
     finding_dicts = [
         {

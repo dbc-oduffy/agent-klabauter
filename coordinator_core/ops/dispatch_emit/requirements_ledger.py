@@ -4637,8 +4637,7 @@ def _record_revision_gap(root: Path, run_id: str, body: str) -> Optional[list[st
         return None
     try:
         count = len(
-            re.findall(
-                r"(?m)^## (?:.+?: )?\S+ from .+ \(.+\)$",
+            pipeline_run.REVISION_HEADING_RE.findall(
                 (Path(root) / pipeline_run.revisions_rel(run_id)).read_text(encoding="utf-8"),
             )
         )

@@ -41,6 +41,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(live_runs, "drain_for_handover", lambda root, **k: (state.waiting, k["bound_s"]))
     monkeypatch.setattr(pair_stop, "probe_pair_terminable", lambda root, **k: [])
     monkeypatch.setattr(handover, "start_successor_pair_in_hold", swap)
+    state.fires = []
+    monkeypatch.setattr(engine_roll, "live_fire_pids", lambda: list(state.fires))
+    monkeypatch.setattr(engine_roll, "hold_path", lambda: tmp_path / "hold.json")
     return state
 
 
@@ -119,3 +122,51 @@ def test_a_level_clone_gets_heads_stamp_back(env):
     out = engine_roll.roll(env.clone, fast_forward=lambda root, **k: _result(ok=True, behind=0))
     assert out["outcome"] == "level" and env.swaps == []
     assert stamp.read_bytes().strip() == b"sha:new"
+
+
+def test_a_live_fire_keeps_the_checkout_still_until_it_ends(env):
+    env.fires = [4242]
+    out = engine_roll.roll(env.clone, fast_forward=env.ff)
+    assert out["outcome"] == "roll_waiting_fires" and "4242" in out["reason"] and out["ok"] is False
+    assert env.calls == [] and env.swaps == []
+    env.fires = []
+    assert engine_roll.roll(env.clone, fast_forward=env.ff)["outcome"] == "rolled"
+
+
+def test_a_fire_started_after_the_first_check_still_stops_the_move(env):
+    def ff(root, *, own_hold=False):
+        env.fires = [77]
+        return env.ff(root, own_hold=own_hold)
+
+    out = engine_roll.roll(env.clone, fast_forward=ff)
+    assert out["outcome"] == "roll_waiting_fires"
+    assert [own for own, _ in env.calls] == [False] and env.swaps == [] and env.held() == (False, False)
+
+
+def test_a_set_hold_stops_a_roll_even_with_now_until_released(env):
+    assert engine_roll.main(["--hold", "Gipsy busy"]) == 0
+    out = engine_roll.roll(env.clone, fast_forward=env.ff, now=True)
+    assert out["outcome"] == "roll_held" and "Gipsy busy" in out["reason"] and env.calls == []
+    assert engine_roll.main(["--release-hold"]) == 0
+    assert engine_roll.roll(env.clone, fast_forward=env.ff)["outcome"] == "rolled"
+
+
+def test_now_moves_past_a_live_fire(env):
+    env.fires = [4242]
+    assert engine_roll.roll(env.clone, fast_forward=env.ff, now=True)["outcome"] == "rolled"
+
+
+def test_the_scan_finds_a_real_headless_driver_process():
+    import subprocess
+    import sys
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", "import time; print('up', flush=True); time.sleep(60)", "-m", engine_roll._FIRE_MODULE],
+        stdout=subprocess.PIPE, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    try:
+        proc.stdout.readline()
+        assert proc.pid in engine_roll.live_fire_pids()
+    finally:
+        proc.kill()
+        proc.wait()

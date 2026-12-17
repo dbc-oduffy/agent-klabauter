@@ -75,6 +75,9 @@ _WHEN_KEYS = {"flag", "return", "nonempty", "equals"}
 _AGENT_KLABAUTER_STAGE_KEYS = {"halts_unless_nonempty", "halts_unless_count", "requires_output"}
 _STAGE_KEYS = set(_SCHEMA["$defs"]["stage"]["properties"]) | _AGENT_KLABAUTER_STAGE_KEYS
 _PLUGIN_ROOT_TOKEN = "${CLAUDE_PLUGIN_ROOT}"
+#: invariant: a template's `<plugin-root>` binds to the same root as the manifest, never to a root the worker resolves at run time.
+_PLUGIN_ROOT_PLACEHOLDER = "<plugin-root>"
+_PLUGIN_SCRIPT_RE = re.compile(r"(?:<plugin-root>|\$\{CLAUDE_PLUGIN_ROOT\})/scripts/([A-Za-z0-9_.-]+\.py)")
 _STAGE_REQUIRED = ("id", "template", "output")
 _SCOPE_RANK = {SCOPE_PRE: 0, SCOPE_SUBJECT: 1, SCOPE_POST: 2}
 
@@ -324,7 +327,12 @@ def _load_stage(
     if isinstance(template, str):
         text = _read_named(root, template, f"{label} template", reasons)
         if text is not None:
-            templates[template] = text.replace(_PLUGIN_ROOT_TOKEN, plugin_root)
+            for script in sorted(set(_PLUGIN_SCRIPT_RE.findall(text))):
+                if not (Path(plugin_root) / "scripts" / script).is_file():
+                    reasons.append(
+                        f"{label}: template {template} names scripts/{script}, missing from content root {plugin_root}"
+                    )
+            templates[template] = text.replace(_PLUGIN_ROOT_TOKEN, plugin_root).replace(_PLUGIN_ROOT_PLACEHOLDER, plugin_root)
     if isinstance(schema, dict):
         if "type" not in schema:
             reasons.append(f"{label}: inline schema needs a type")
