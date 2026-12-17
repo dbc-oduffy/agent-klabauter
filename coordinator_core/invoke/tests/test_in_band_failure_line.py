@@ -173,3 +173,10 @@ def test_fire_wait_failed_fire_exits_one_with_in_band_line_matching_json():
     resp = {"result": {"found": True, "state": "exited", "exit_code": 3, "reason": "outcome=failed"}}
     assert code(resp, 99, "workflow.fire_wait") == 1
     assert "exit_code=3" in line(resp, "workflow.fire_wait", "")
+
+
+def test_a_committed_result_with_a_nonzero_code_says_committed_not_failed():
+    out = line({"result": {"exit_code": 1, "committed": True, "sha": "c83b2215cc"}}, "research.close", "")
+    assert out.startswith("[invoke] research.close COMMITTED c83b2215cc") and "FAILED" not in out
+    halted = line({"result": {"exit_code": 2, "committed": True, "sha": "abc", "halted": "criterion_not_met"}}, "research.close", "")
+    assert "criterion_not_met" in halted

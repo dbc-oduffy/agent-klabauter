@@ -902,6 +902,13 @@ def _in_band_failure_line(response: dict, method: object, prior_stderr: str) -> 
             )
         return None
     proc = 0 if found_status else (1 if has_error or method in _IN_BAND_EXIT_FAILS_PROCESS else 0)
+    if result.get("committed") is True:
+        why = next((result[f].strip() for f in ("error", "message", "reason", "halted")
+                    if isinstance(result.get(f), str) and result[f].strip()), "none given")
+        return (
+            f"[invoke] {method} COMMITTED {result.get('sha') or '(sha not reported)'} with result "
+            f"exit_code={code} and process exit {proc}. Reason for the nonzero code: {why}"
+        )
     for field in ("error", "message", "reason"):
         value = result.get(field)
         if isinstance(value, str) and value.strip():
