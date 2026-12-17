@@ -79,6 +79,11 @@ def test_invalid_verdict_is_refused_before_any_commit(spike_repo, tmp_path, text
     assert (spike_repo / _SPIKE_SIZING).read_text() == _SIZING_TEXT
 
 
+def test_an_absent_verdict_carries_the_typed_reason_and_a_malformed_one_does_not(spike_repo, tmp_path):
+    assert _close(spike_repo, tmp_path, None)["evidence_reason"] == "verdict_absent"
+    assert "evidence_reason" not in _close(spike_repo, tmp_path, "no frontmatter\n")
+
+
 def test_viable_commits_verdict_and_trail_and_releases_build(spike_repo, tmp_path):
     out = _close(spike_repo, tmp_path, _VIABLE.format(v="viable"))
     assert out["exit_code"] == 0 and out["committed"] is True, out
@@ -111,3 +116,42 @@ def test_a_non_spike_tier_still_needs_no_verdict(spike_repo, tmp_path):
         "outputs": ["final.md"],
     }, spike_repo / ".git"))
     assert out["exit_code"] == 0 and "exit_route" not in out, out
+
+
+def _inconclusive(spike_repo, tmp_path, reason="evidence is split", synthesis=True, verdict=None, **extra):
+    scratch = tmp_path / "scratch-spike"
+    scratch.mkdir(exist_ok=True)
+    if synthesis:
+        (scratch / "synthesis.md").write_text("# Synthesis\n\nno verdict supported\n", encoding="utf-8")
+    return _close(spike_repo, tmp_path, verdict, inconclusive=reason, **extra)
+
+
+def test_inconclusive_archives_the_reports_keeps_the_research_block_and_routes_nowhere(spike_repo, tmp_path):
+    out = _inconclusive(spike_repo, tmp_path)
+    assert out["exit_code"] == 0 and out["committed"] is True, out
+    assert out["inconclusive"] == {"reason": "evidence is split", "question_open": True}
+    assert "exit_route" not in out and "released_runs" not in out and out["research_block_dropped"] is False
+    files = _git(spike_repo, "show", "--name-only", "--format=", out["sha"]).splitlines()
+    assert {f"{_run_dir()}/synthesis.md", f"{_run_dir()}/outputs/inconclusive.md", f"{_run_dir()}/trail.yaml"} <= set(files)
+    assert f"{_run_dir()}/verdict.md" not in files
+    assert (spike_repo / _SPIKE_SIZING).read_text() == _SIZING_TEXT
+    status = json.loads((spike_repo / contract.status_rel(base._BUILD)).read_text())
+    assert status["status"] == contract.STATUS_AFTER
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"reason": "  "}, {"reason": 5}, {"synthesis": False}, {"verdict": _VIABLE.format(v="viable")},
+])
+def test_inconclusive_is_gated(spike_repo, tmp_path, kwargs):
+    head = _git(spike_repo, "rev-parse", "HEAD")
+    out = _inconclusive(spike_repo, tmp_path, **kwargs)
+    assert out["exit_code"] != 0 and out["deliverable"] is False, out
+    assert _git(spike_repo, "rev-parse", "HEAD") == head
+
+
+def test_a_plain_missing_verdict_is_still_refused_with_synthesis_present(spike_repo, tmp_path):
+    scratch = tmp_path / "scratch-spike"
+    scratch.mkdir(exist_ok=True)
+    (scratch / "synthesis.md").write_text("# Synthesis\n", encoding="utf-8")
+    out = _close(spike_repo, tmp_path, None)
+    assert out["exit_code"] != 0 and out["evidence_reason"] == "verdict_absent"

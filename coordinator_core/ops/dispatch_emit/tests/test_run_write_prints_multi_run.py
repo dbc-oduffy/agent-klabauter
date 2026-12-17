@@ -284,3 +284,33 @@ def test_bind_leg_resolves_a_first_write_that_is_a_tie(tmp_path: Path, monkeypat
     assert run_write_prints.resolve_run(tmp_path, "S1", "agentB", "live.py") == B
     assert run_write_prints.bind_leg(tmp_path, "../escape", "agentB") is False
     assert run_write_prints.bind_leg(tmp_path, B, "") is False
+
+
+def test_a_stale_run_that_printed_the_path_does_not_outrank_the_run_with_a_leg_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _live(monkeypatch, A, B)
+    _rows(tmp_path, A, "C7", "live.py", returned=False)
+    _manifest(tmp_path, B, "other.py")
+    (tmp_path / "live.py").write_bytes(b"x\n")
+    run_write_prints.record(tmp_path, B, ["live.py"])  # B printed live.py earlier and is idle
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "agentFresh", "live.py") == A
+
+
+@pytest.mark.parametrize("kin", [True, False])
+def test_the_newest_attempt_of_one_lineage_wins_over_its_predecessor_still_in_flight(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kin: bool
+) -> None:
+    from coordinator_core.ops.dispatch_emit import run_hunk_claims
+
+    old, new = "warp-x-20261217T052903-a4eff4", "warp-x-20261217T181846-aacb72"
+    _live(monkeypatch, old, new, B)
+    for run in (old, new):
+        _rows(tmp_path, run, "C7", "live.py", returned=False)
+    _manifest(tmp_path, B, "other.py")
+    (tmp_path / "live.py").write_bytes(b"x\n")
+    run_write_prints.record(tmp_path, B, ["live.py"])
+    monkeypatch.setattr(run_hunk_claims, "own_lineage", lambda root, run, holders: {old} if kin else set())
+
+    assert run_write_prints.resolve_run(tmp_path, "S1", "agentFresh", "live.py") == (new if kin else B)

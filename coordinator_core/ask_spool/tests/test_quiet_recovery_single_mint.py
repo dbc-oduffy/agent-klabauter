@@ -336,6 +336,17 @@ def test_a_stamp_pointing_at_a_halted_run_is_not_reused(tmp_path, monkeypatch):
     assert drain._reusable_minted_run(root, _shell(root, _ask_id(51), at=now), set()) == _ask_id(51)
 
 
+@pytest.mark.parametrize("marker", [
+    {"status": "halted", "halted": drain.MINTED_WITHOUT_DISPATCH}, {"status": "superseded", "halted": "x"},
+])
+def test_a_retired_mint_at_stage_minted_is_not_reused_under_its_id(tmp_path, monkeypatch, marker):
+    root, sid = _recovery_entry(tmp_path, monkeypatch)
+    retired = _shell(root, _ask_id(50), at=time.time() + _STEP - 100)
+    (root / RECORD_DIR_ROOT / retired / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
+
+    assert drain._reusable_minted_run(root, retired, set()) is None
+
+
 def test_the_minted_shells_cli_lists_the_shells_and_writes_nothing(tmp_path, capsys):
     root = tmp_path.resolve()
     now = time.time()

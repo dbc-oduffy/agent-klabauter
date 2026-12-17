@@ -24,6 +24,10 @@ from pathlib import Path
 from coordinator_core.agent_pipe import notice_ledger
 
 FROM_IDENTITY = "workflow.fire"
+from coordinator_core.ops.workflow_fire.intended_stop import INTENDED_STOP_OUTCOMES
+
+_STOP_LABELS = {"parked": "Workflow parked", "handed_over": "Workflow handed over",
+                "waiting_for_answer": "Workflow waiting for an answer"}
 _NON_TERMINAL = ("pending", "running")
 
 
@@ -104,6 +108,8 @@ def _text(record: dict, *, validation: bool = True) -> str:
                 label = "Workflow landed, verify indeterminate"
             elif record.get("outcome") == "failed":
                 label = "Workflow failed"
+            elif record.get("outcome") in INTENDED_STOP_OUTCOMES:
+                label = f'{_STOP_LABELS[record["outcome"]]} ({record.get("outcome_basis")})'
         text = (f"{label}: fire_id={record['fire_id']} exit_code={exit_code} "
                 f"outcome={record.get('outcome', 'unknown')} journal={record.get('journal_path')} "
                 f"landing={json.dumps(_landing_view(record))}") + _split_suffix(record)

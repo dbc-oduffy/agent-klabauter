@@ -992,7 +992,7 @@ def _close_archived(
             open_rows = open_register_rows(worktree, meta["sizing_rel"])
         except SizingFireRefused as exc:
             return _err(f"sizing register not read: {exc}")
-        if not open_rows:
+        if not open_rows and meta.get("spike_verdict") != INCONCLUSIVE:
             try:
                 pre_drop = drop_research_block(worktree, meta["sizing_rel"])
             except ResearchSizingRefused as exc:
@@ -1021,7 +1021,7 @@ def _close_archived(
             if pre_drop is not None:
                 (worktree / meta["sizing_rel"]).write_bytes(pre_drop)
             return _err(f"cannot write the close outputs: {exc}")
-        if split is None and meta.get("sizing_rel") and group_runs:
+        if split is None and meta.get("sizing_rel") and group_runs and meta.get("spike_verdict") != INCONCLUSIVE:
             siblings = [g for g in group_runs if g != run_id]
             closed = 1 + sum(1 for g in siblings if _research_trail.locate_trail(worktree, g) is not None)
             if closed == len(group_runs):
@@ -1064,7 +1064,7 @@ def _close_archived(
     dropped = pre_drop is not None
     note = {"research_block": block_note} if block_note is not None else {}
     spike_verdict = meta.get("spike_verdict")
-    if split is None and spike_verdict != "not-viable" and (
+    if split is None and spike_verdict not in ("not-viable", INCONCLUSIVE) and (
         dropped or (meta.get("sizing_rel") and not group_runs and not open_rows)
     ):
         released_runs = _release_build_sibling(worktree, run_id, trail_rel, meta.get("sizing_rel"))
@@ -1086,7 +1086,10 @@ def _close_archived(
         shared["peer_files"] = peer_files
     if broken_links:
         shared["broken_links"] = broken_links
-    if spike_verdict:
+    if spike_verdict == INCONCLUSIVE:
+        shared["inconclusive"] = {"reason": meta.get("inconclusive_reason"), "question_open": True}
+        shared["research_block"] = "kept (spike inconclusive; the question stays open)"
+    elif spike_verdict:
         shared["exit_route"] = {"verdict": spike_verdict, "next": _SPIKE_NEXT[spike_verdict]}
     if split is not None:
         try:
@@ -1701,6 +1704,20 @@ _SPIKE_SCHEMA = (
     Path(__file__).resolve().parents[1] / "frontmatter" / "schemas" / "spike-result.schema.json"
 )
 _SPIKE_NEXT = {"viable": "coordinator:plan", "not-viable": "coordinator:shape"}
+INCONCLUSIVE = "inconclusive"
+INCONCLUSIVE_FILE = "inconclusive.md"
+
+
+def _inconclusive_problem(scratch: Path, reason: object) -> Optional[str]:
+    """Why an explicit inconclusive spike close is refused, else None: it needs a reason, the report it archives,
+    and no verdict.md (a verdict closes as viable or not-viable; the schema has no third value)."""
+    if not (isinstance(reason, str) and reason.strip()):
+        return "inconclusive needs a non-empty reason string"
+    if (scratch / "verdict.md").is_file():
+        return "inconclusive is refused beside a verdict.md: close with its verdict"
+    if not (scratch / "synthesis.md").is_file():
+        return "run is not deliverable: inconclusive archives synthesis.md and it is absent from scratch_dir"
+    return None
 
 
 def _spike_verdict(scratch: Path) -> "tuple[Optional[str], Optional[str]]":
@@ -1820,12 +1837,23 @@ def _close_sync(worktree: Path, params: dict) -> dict:
             problem["halted_segments"] = halted_segments
         return problem
     spike_verdict = None
-    if tier == rc.SPIKE_CLASS:
+    if tier == rc.SPIKE_CLASS and params.get("inconclusive") is not None:
+        problem = _inconclusive_problem(scratch, params["inconclusive"])
+        if problem:
+            return _err(problem, deliverable=False)
+        spike_verdict = INCONCLUSIVE
+        (scratch / INCONCLUSIVE_FILE).write_text(f"# Inconclusive\n\n{params['inconclusive'].strip()}\n", encoding="utf-8")
+        if outputs is not None and INCONCLUSIVE_FILE not in outputs:
+            outputs = [*outputs, INCONCLUSIVE_FILE]
+        if topic is None:
+            topic = _SPIKE_TOPIC
+    elif tier == rc.SPIKE_CLASS:
         if outputs is not None and "verdict.md" not in outputs:
             return _err("tier spike requires verdict.md among outputs", deliverable=False)
         spike_verdict, problem = _spike_verdict(scratch)
         if problem:
-            return _err(problem, deliverable=False)
+            absent = {} if (scratch / "verdict.md").is_file() else {"evidence_reason": "verdict_absent"}
+            return _err(problem, deliverable=False, **absent)
         if topic is None:
             topic = _SPIKE_TOPIC
     open_claims = 0
@@ -1900,7 +1928,7 @@ def _close_sync(worktree: Path, params: dict) -> dict:
     meta = {
         "tier": tier, "value_class": value_class, "sizing": sizing, "sizing_rel": sizing_rel,
         "audience": audience, "permanence": permanence,
-        "group_runs": group_runs, "topic": topic, "spike_verdict": spike_verdict,
+        "group_runs": group_runs, "topic": topic, "spike_verdict": spike_verdict, "inconclusive_reason": (params["inconclusive"].strip() if spike_verdict == INCONCLUSIVE else None),
         "required_outputs": [*(params.get("require_outputs") or ()), *(require_segment_outputs or ())],
         "session_id": str(params.get("session_id") or "") or resolve_current_session_id(worktree),
     }

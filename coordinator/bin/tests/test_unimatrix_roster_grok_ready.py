@@ -37,7 +37,7 @@ def world(tmp_path, monkeypatch):
     me = os.getpid()
     (home / "active_sessions.json").write_text(json.dumps([
         {"session_id": SID_BARE, "pid": me, "cwd": "/x/example-retrieval-repo"},
-        {"session_id": SID_LIVE, "pid": me, "cwd": "/x/example-retrieval-repo-ue-addon"}]), encoding="utf-8")
+        {"session_id": SID_LIVE, "pid": os.getppid(), "cwd": "/x/example-retrieval-repo-ue-addon"}]), encoding="utf-8")
     monkeypatch.setattr(grok, "native_subagent", lambda *a, **k: False)
     monkeypatch.setattr(grok, "_worker_pid", lambda pid: False)
     return roster, send, grok, home
@@ -127,3 +127,43 @@ def test_queued_only_never_applies_to_a_far_or_non_grok_row(world, monkeypatch):
     assert send._grok_queued_only("grok-example-retrieval-repo", {**own, "this_box": False}, "mac") is False
     assert send._grok_queued_only("grok-example-retrieval-repo", own, "machine-a") is False
     assert send._grok_queued_only("grok-example-retrieval-repo", {**own, "vendor": "codex"}, "mac") is False
+
+
+def _same_process(home):
+    (home / "active_sessions.json").write_text(json.dumps([
+        {"session_id": SID_LIVE, "pid": os.getpid(), "cwd": "/x/example-retrieval-repo"},
+        {"session_id": SID_BARE, "pid": os.getpid(), "cwd": "/x/example-retrieval-repo"}]), encoding="utf-8")
+
+
+def test_a_second_session_in_one_process_receives_through_the_first_ones_listener(world):
+    roster, _, grok, home = world
+    _same_process(home)
+    inbox = grok.AgentInbox(home, SID_LIVE, on_line=lambda line: grok.append_shown(home, SID_LIVE, line)).start()
+    try:
+        assert roster.grok_name_listening("grok-example-retrieval-repo-2") is True
+        assert grok.post_agent_mail(home, SID_BARE, "hello two")["written"] is True
+    finally:
+        inbox.stop()
+    assert "hello two" in grok.take_shown_for_process(home, SID_BARE)
+
+
+def test_mail_queued_under_a_listenerless_id_is_read_at_the_next_stop_once(world):
+    _, _, grok, home = world
+    _same_process(home)
+    queued = grok.post_agent_mail(home, SID_BARE, "waited")
+    assert queued["queued"] is True and str(home / "unimatrix-inbox" / SID_BARE) in queued["custody"]
+    assert "waited" in grok.take_shown_for_process(home, SID_BARE)
+    assert grok.take_shown_for_process(home, SID_BARE) is None
+
+
+def test_a_listener_of_another_process_never_takes_the_mail(world):
+    _, _, grok, home = world
+    (home / "active_sessions.json").write_text(json.dumps([
+        {"session_id": SID_LIVE, "pid": os.getppid(), "cwd": "/x/a"},
+        {"session_id": SID_BARE, "pid": os.getpid(), "cwd": "/x/a"}]), encoding="utf-8")
+    srv = _listen(home, SID_LIVE)
+    try:
+        assert grok.listening_root(home, SID_BARE) is None
+        assert grok.post_agent_mail(home, SID_BARE, "mine")["queued"] is True
+    finally:
+        srv.close()

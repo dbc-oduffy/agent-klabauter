@@ -123,6 +123,10 @@ class _Ambiguous(Exception):
     pass
 
 
+class _RecoveryRoutingUnresolved(Exception):
+    pass
+
+
 def _submissions(root: Path, floor: float) -> Iterator[tuple[str, dict]]:
     """(run_id, submission record) for run dirs touched since `floor`."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RUN_DIR_ROOT
@@ -913,6 +917,15 @@ def _reusable_minted_run(root: Path, run_id: object, taken: set) -> Optional[str
         return None
     stage = read_run_stage(root, run_id)
     if not stage or stage.get("stage") in ("halted", "landed"):
+        return None
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    try:
+        marker = halted_run.read_strict(record_dir(root, run_id))
+    except ValueError:
+        return None
+    if marker and (halted_run.payload_is_terminal(marker) or marker.get("halted") == MINTED_WITHOUT_DISPATCH):
         return None
     return run_id
 
@@ -1911,6 +1924,9 @@ def _fire_minted(
                 continue
             if _held_headless(header) and (header.get("fire_indeterminate") or header.get("follow_notice")):
                 continue
+            if header.get("recovery_routing_hold"):
+                _clear_owed_fire(repo_root, sid)
+                continue
             if _owe_unlaunched(root, sid, path, header, payload, run_id, spec, now):
                 continue
             if header.get("fired") or header.get("recovery_retired") or (spec is not None and spec.get("start") is False):
@@ -2180,11 +2196,13 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
     from coordinator_core.ops.workflow_fire.fire import (
         ChildSpawnFailedError, ConcurrencyCapExceededError, PluginDirResolutionError, ScriptNotFoundError,
     )
+    from coordinator_core.ops.workflow_fire.backends import BACKENDS
 
     repo = str(root)
     with held_lock(Path(path), timeout=0.05):
         header, payload = record.read_entry(path)
-        if header.get("fired") or header.get("recovery_retired") or float(header.get("next_attempt_at") or 0) > now:
+        if (header.get("fired") or header.get("recovery_retired") or header.get("recovery_routing_hold")
+                or float(header.get("next_attempt_at") or 0) > now):
             return
         run_id = header["run_id"]
         receipt_path = record_dir(root, run_id) / "recovery-launch.jsonl"
@@ -2305,6 +2323,14 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
 
                 if not check_gate():
                     return
+                spec = header.get("fire")
+                if (do_fire is _default_fire or isinstance(spec, dict)) and (
+                    not isinstance(spec, dict) or spec.get("backend") not in BACKENDS
+                ):
+                    raise _RecoveryRoutingUnresolved(
+                        "routing-unresolved: automatic recovery has no recorded backend; "
+                        "the authenticated owner must resume it"
+                    )
                 try:
                     script_digest = hashlib.sha256(script.read_bytes()).hexdigest()
                 except FileNotFoundError as exc:
@@ -2329,10 +2355,7 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                     header.pop("recovery_launch_claim", None)
                     raise
                 try:
-                    if do_fire is _default_fire and not isinstance(header.get("fire"), dict):
-                        handle = _default_fire(root, run_id, script=script, expected=script_digest)
-                    else:
-                        handle = _fire_entry(root, header, run_id, do_fire, payload, expected=script_digest)
+                    handle = _fire_entry(root, header, run_id, do_fire, payload, expected=script_digest)
                 except (ChildSpawnFailedError, ConcurrencyCapExceededError, PluginDirResolutionError):
                     header.pop("recovery_launch_claim", None)
                     raise
@@ -2357,6 +2380,14 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                 header.pop(field, None)
             _rewrite(path, header, payload)
             _clear_owed_fire(repo, sid)
+        except _RecoveryRoutingUnresolved as exc:
+            for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at"):
+                header.pop(field, None)
+            reason = str(exc)
+            _rewrite(path, {**header, "fire_failed": reason, "recovery_routing_hold": reason}, payload)
+            _clear_owed_fire(repo, sid)
+            fields = {"status": "fire_failed", "run_id": run_id, "error": reason}
+            _notify(repo, _addressed_to_reader(repo, header, payload), fields)
         except (ScriptNotFoundError, FiredDriftError) as exc:
             for field in ("recovery_launch_claim", "recovery_wait", "next_attempt_at"):
                 header.pop(field, None)

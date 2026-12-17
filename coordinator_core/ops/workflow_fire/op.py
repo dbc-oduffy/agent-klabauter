@@ -159,6 +159,7 @@ from typing import TYPE_CHECKING, Optional
 from coordinator_core.ipc import register_op
 from coordinator_core.ops.workflow_fire import fire
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
+from coordinator_core.ops.workflow_fire.intended_stop import INTENDED_STOP_OUTCOMES
 from coordinator_core.ops.workflow_fire.wait import DEFAULT_TIMEOUT_S
 
 if TYPE_CHECKING:
@@ -393,7 +394,8 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
             and Path(script_path).match("scratch/warp/ask-*.workflow.mjs")
             and record.get("state") == "exited"
             and (record.get("exit_code") not in (0, None)
-                 or (record.get("exit_code") == 0 and fire._not_landed_basis(record) is not None
+                 or (record.get("exit_code") == 0 and record.get("outcome") not in INTENDED_STOP_OUTCOMES
+                     and fire._not_landed_basis(record) is not None
                      and not _chained_child_pending(record)))):
         record = _spawn(True)
     if record.get("already_fired"):

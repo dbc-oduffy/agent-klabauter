@@ -439,7 +439,7 @@ def _mint_judge_only(
         criterion_block={"status": "met", "observation": observation, "sidecar": rel},
         with_delivery=False,
     )
-    written = register_writeback(repo_root, plan_rel, judged, head)
+    written = register_writeback(repo_root, plan_rel, judged, head, verdict_ref=rel)
     if "register_writeback_error" in written:
         raise MintRefusal(f"review-stamp: refusing to mint: register write-back failed: {written['register_writeback_error']}")
     _write_stamp(plan_path, split, stamp)

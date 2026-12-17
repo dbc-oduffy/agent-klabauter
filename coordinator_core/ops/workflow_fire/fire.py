@@ -1644,13 +1644,14 @@ def _annotate_record(record: dict) -> dict:
     if outcome_now == "landed-verify-indeterminate" and annotated.get("state") == "exited":
         annotated["_annotation_version"] = _ANNOTATION_VERSION
         return annotated
-    settled = outcome_now in ("clean", "chained", "not_landed", "halted", "parked", "failed", "truncated", "denied") or (
+    settled = outcome_now in ("clean", "chained", "not_landed", "halted", "parked", "failed", "truncated", "denied", "handed_over", "waiting_for_answer") or (
         outcome_now == "unknown"
         and annotated.get("state") == "exited"
         and annotated.get("outcome_basis") != _NOT_ENDED_BASIS
     )
     current = annotated.get("_annotation_version") == _ANNOTATION_VERSION
-    if not (settled and current):
+    chosen_stop = record.get("executor") == "headless" and outcome_now in ("parked", "handed_over", "waiting_for_answer")
+    if not (settled and (current or chosen_stop)):
         annotated.pop("chained", None)
         outcome, basis, driver_session_id, failure_subtype = _classify_outcome(annotated)
         annotated["outcome"] = outcome

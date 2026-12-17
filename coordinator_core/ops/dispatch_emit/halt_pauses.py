@@ -496,6 +496,43 @@ def _refire_spool_facts(base: Path) -> tuple:
     return found, children
 
 
+def withdrawn_refire(base: Path, run_id: str, since: float) -> Optional[str]:
+    """The terminal text of the newest `.withdrawn` recovery entry for predecessor `run_id` retired at or after `since`
+    (the ledger's `last_refire_at`), with no live recovery entry for it; None when the refire was not withdrawn."""
+    from coordinator_core.ask_spool import record as spool
+    from coordinator_core.ops.dispatch_emit.unlanded_ask import _spooled
+
+    if run_id in _spooled(base, include_minted=True)[2]:
+        return None
+    directory = spool.spool_dir(str(base))
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return None
+    newest, found = since, None
+    for name in names:
+        if not name.endswith(spool.WITHDRAWN_SUFFIX):
+            continue
+        path = os.path.join(directory, name)
+        try:
+            if os.stat(path).st_mtime < since:
+                continue
+            header, payload = spool.read_entry(path)
+            args = (json.loads(payload).get("tool_input") or {}).get("args") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        at = header.get("withdrawn_at")
+        if not header.get("recovery_event") or args.get("resume_run_id") != run_id or not isinstance(at, (int, float)) or at < newest:
+            continue
+        newest = at
+        error = header.get("last_error")
+        found = (
+            f"refire withdrawn by {header.get('withdrawn_by') or 'engine'} ({header.get('withdraw_reason') or 'no reason recorded'})"
+            + (f"; last error {error}" if error else "") + "; no successor will start from it"
+        )
+    return found
+
+
 def _child_fire_cause(base: Path, child: str) -> Optional[str]:
     """`"child run <id> fire <fire_id> <outcome>"` for the newest fire record naming `child`; None when it has none."""
     from coordinator_core.ops.dispatch_emit.staged_stall import fire_records_for_run
@@ -518,6 +555,7 @@ def _stale_refires(base: Path, state) -> dict:
         return {}
     now = time.time()
     due: dict = {}
+    causes: dict = {}
     for sstate in sizings.values():
         if not isinstance(sstate, dict):
             continue
@@ -530,15 +568,20 @@ def _stale_refires(base: Path, state) -> dict:
             attempt = int(sstate.get("attempts") or 0)
         except (TypeError, ValueError):
             continue
-        if not queued_at or now - queued_at < SUCCESSOR_DEADLINE_S:
+        if not queued_at:
             continue
         if _hold_state(base, run).kind == run_hold.ACTIVE:
             continue
+        withdrawn = withdrawn_refire(base, run, queued_at)
+        if withdrawn:
+            causes[run] = f"refire-withdrawn: queued auto-refire attempt {attempt} {withdrawn} after {int(now - queued_at)}s"
+            continue
+        if now - queued_at < SUCCESSOR_DEADLINE_S:
+            continue
         due[run] = (attempt, int(now - queued_at))
     if not due:
-        return {}
+        return causes
     indeterminate, children = _refire_spool_facts(base)
-    causes = {}
     for run, (attempt, age) in due.items():
         if run in indeterminate:
             what = "fire indeterminate"

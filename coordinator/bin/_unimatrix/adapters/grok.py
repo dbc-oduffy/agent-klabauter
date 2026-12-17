@@ -526,6 +526,34 @@ def _listener_info(root):
     return {"port": port, "token": token}
 
 
+def _process_session_ids(home, session_id) -> list:
+    """Every other session id the registry holds for `session_id`'s pid, oldest row first."""
+    rows = [r for r in _read_rows(home) if isinstance(r, dict) and isinstance(r.get("session_id"), str)]
+    pid = next((r["pid"] for r in rows if r["session_id"] == session_id and type(r.get("pid")) is int), None)
+    return [r["session_id"] for r in rows if pid is not None and r.get("pid") == pid and r["session_id"] != session_id]
+
+
+def _accepts(info) -> bool:
+    try:
+        socket.create_connection(("127.0.0.1", info["port"]), timeout=0.25).close()
+    except OSError:
+        return False
+    return True
+
+
+def listening_root(home, session_id):
+    """The inbox directory whose live listener takes this session's mail, or None when none accepts.
+
+    trap: a Grok process that opens a second session keeps its one listener under the first id, so a session
+    with no listener of its own is served by the listener of another session of the same pid."""
+    for sid in (session_id, *_process_session_ids(home, session_id)):
+        root = inbox_root(home, sid)
+        info = _listener_info(root) if root is not None else None
+        if info is not None and _accepts(info):
+            return root
+    return None
+
+
 def post_agent_mail(home, session_id, text) -> "dict | str":
     """Hand `text` to the session's listener, or queue it durably when none accepts.
 
@@ -540,6 +568,9 @@ def post_agent_mail(home, session_id, text) -> "dict | str":
     if not isinstance(text, str) or not text:
         return "not handed off: empty peer message"
     info = _listener_info(root)
+    if info is None:
+        root = listening_root(home, session_id) or root
+        info = _listener_info(root)
     msg_id = uuid.uuid4().hex
     pending = root / "pending"
     pending.mkdir(parents=True, exist_ok=True)
@@ -764,13 +795,7 @@ def take_shown_for_process(home, session_id):
     """`take_shown` for `session_id` and every other session id the registry holds for the same pid, oldest first, joined by newlines; None when none had mail or a spool lock failed.
 
     A resumed Grok process re-keys its session id while the listener keeps spooling under the first one."""
-    pid = None
-    rows = [r for r in _read_rows(home) if isinstance(r, dict) and isinstance(r.get("session_id"), str)]
-    for row in rows:
-        if row["session_id"] == session_id and type(row.get("pid")) is int:
-            pid = row["pid"]
-    ids = [r["session_id"] for r in rows if pid is not None and r.get("pid") == pid]
-    ids = [i for i in ids if i != session_id] + [session_id]
+    ids = _process_session_ids(home, session_id) + [session_id]
     parts = []
     for sid in ids:
         try:
@@ -779,7 +804,27 @@ def take_shown_for_process(home, session_id):
             return None
         if text:
             parts.append(text)
+        parts.extend(_take_unheard(home, sid))
     return "\n".join(parts) or None
+
+
+def _take_unheard(home, session_id) -> list:
+    """Display lines for mail queued under an id that has no listener to drain it; each file is removed as it is taken."""
+    root = inbox_root(home, session_id)
+    if root is None or _listener_info(root) is not None:
+        return []
+    out = []
+    for path in sorted((root / "pending").glob("*.json"), key=lambda p: p.stat().st_mtime_ns):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            text = record.get("text") if isinstance(record, dict) else None
+            if not isinstance(text, str) or record.get("role") != "agent":
+                continue
+            path.unlink()
+        except (OSError, ValueError):
+            continue
+        out.append(shown_line(text))
+    return out
 
 
 def serve_inbox(session_id, home=None):

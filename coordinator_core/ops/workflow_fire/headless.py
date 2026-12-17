@@ -18,7 +18,7 @@ import time
 import uuid
 
 from coordinator_core.ops._path_guard import safe_id
-from coordinator_core.ops.workflow_fire import backend_preflight, fire
+from coordinator_core.ops.workflow_fire import backend_preflight, fire, intended_stop
 from coordinator_core.ops.workflow_fire.backends import check as check_backend
 from coordinator_core.ops.workflow_fire.receipt import FIRE_TOKEN_ENV, publish_host_fire, read_host_fire, stamp_fire_ownership
 from coordinator_core.ops.workflow_fire.session_runs import OWNER_REFRESH_FAILED, OWNER_REFRESH_FILE, journal_phase_event
@@ -1944,6 +1944,19 @@ def _await_emitted_script(result: dict, repo: Path, deadline: float) -> None:
         raise TimeoutError(f"the emit of run {result.get('run_id')} had not written {result['path']} when the fire deadline expired")
 
 
+def _stamp_backend_halt(record: dict, exc: BaseException | None) -> None:
+    """Stamp `halt_reason` and `halt_backend` from a typed `AgentBackendExhausted` anywhere on `exc`'s cause chain; a plain failure stamps nothing."""
+    from coordinator_core.ops.workflow_fire.headless_agents import AgentBackendExhausted
+
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        if isinstance(exc, AgentBackendExhausted):
+            record.update(halt_reason=exc.reason, halt_backend=exc.backend)
+            return
+        exc = exc.__cause__ or exc.__context__
+
+
 def _halt_failed_fire(record: dict, result, error: str, driven: list | None = None) -> None:
     """Leave a halt record for every run this failed fire drove, so the failure is counted and a resumed record is not stranded."""
     from coordinator_core.ops.dispatch_emit import failed_fire_halt
@@ -2774,12 +2787,16 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
         record.update(landing=landing)
         landing_failure = _result_failure(landing, landing=True)
         failure = _result_failure(result) or landing_failure
+        stop = intended_stop.classify(result) if failure and landing_failure is None else None
         refused_close = None
-        if failure and landing_failure is None and failure.startswith('research.close refused'):
+        if failure and landing_failure is None and stop is None and failure.startswith('research.close refused'):
             refused_close = fire.classify_returned_segment_halts(record, result)
             if refused_close is not None and refused_close[0] != 'halted':
                 refused_close = None
-        if refused_close is not None:
+        if stop is not None:
+            record.update(outcome=stop[0], outcome_basis=stop[1], stop_kind=stop[2], driver_exit_code=0, exit_code=0,
+                          stop_detail=failure)
+        elif refused_close is not None:
             outcome, basis, halts = refused_close
             record.update(outcome=outcome, outcome_basis=basis, segment_halts=halts, driver_exit_code=0,
                           exit_code=1, error=failure)
@@ -2800,6 +2817,9 @@ def _drive_workflow(record_path: Path, record: dict, artifacts: Path, deadline: 
                               exit_code=0 if outcome == 'parked' else 1)
     except Exception as exc:
         record.update(exit_code=1, outcome='failed', error=f'{type(exc).__name__}: {exc}', outcome_basis='headless executor error')
+        _stamp_backend_halt(record, exc)
+        if record.get('halt_reason'):
+            record['outcome_basis'] = f"worker backend {record['halt_backend']} stopped: {record['halt_reason']}"
         journal({'type': 'failed', 'error': record['error']})
         if cancelled:
             # The cancelled marker is the run's halt; a failed-fire halt would overwrite it.

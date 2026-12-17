@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 from pathlib import Path
@@ -180,6 +181,9 @@ def _footprint_holds(root: Path, run_id: str, rel: str) -> bool:
     return isinstance(manifest, dict) and rel in {_norm(p) for p in manifest_footprint(manifest)}
 
 
+_RUN_STAMP_RE = re.compile(r"\d{8}T\d{6}")
+
+
 def _in_flight_row_holds(root: Path, run_id: str, rel: str) -> bool:
     """True when a manifest row of `run_id` that has not returned (its id is absent from `returns.json`) names `rel`
     in its `writes`: the run still has a leg dispatched to write it."""
@@ -334,7 +338,7 @@ def resolve_run(
     `session_id` neither minted nor drives it (a review-fix leg in another session), and binds `agent_id`.
     A dead or unsafe link falls through to the session rules; with no link they apply unchanged.
 
-    Order: the run whose own record dir holds `rel`; else the run whose `agent_runs.json` binds `agent_id`; else the unique run whose own-edits or write
+    Order: the run whose own record dir holds `rel`; else the run whose `agent_runs.json` binds `agent_id`; else the unique run with an un-returned manifest row naming `rel` (a stale run that printed `rel` earlier never outranks the run with a leg in flight); else the unique run whose own-edits or write
     prints already hold `rel` (a reviewer editing what the run's executor wrote); else the unique run whose
     manifest footprint holds `rel`; else the session's single live run; else, when several footprints hold
     `rel`, the one that `register_resumed` marked, else the one whose un-returned manifest row names `rel`.
@@ -362,6 +366,17 @@ def resolve_run(
             return bound[0]
         if bound:
             return None
+        dispatched_now = [r for r in runs if _in_flight_row_holds(Path(root), r, _norm(rel))]
+        if len(dispatched_now) > 1:
+            from coordinator_core.ops.dispatch_emit.run_hunk_claims import own_lineage
+
+            # A run's earlier attempt keeps its un-returned rows: the newest attempt of one lineage is the writer.
+            newest = max(dispatched_now, key=lambda r: ((_RUN_STAMP_RE.findall(r) or [""])[-1], r))
+            if set(dispatched_now) - {newest} <= own_lineage(Path(root), newest, dict.fromkeys(dispatched_now, True)):
+                dispatched_now = [newest]
+        if len(dispatched_now) == 1:
+            _bind(Path(root), dispatched_now[0], agent_id)
+            return dispatched_now[0]
         holders = [r for r in runs if _run_holds(Path(root), r, _norm(rel))]
         if len(holders) == 1:
             _bind(Path(root), holders[0], agent_id)

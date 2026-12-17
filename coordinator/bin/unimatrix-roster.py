@@ -538,19 +538,7 @@ def grok_listening(d) -> bool | None:
         return None
     _, row, target = found
     grok = _core_module("adapters.grok")
-    return _grok_inbox_accepting(grok, grok.inbox_root(row.get("grok_home") or grok.grok_home(), target))
-
-
-def _grok_inbox_accepting(grok, root) -> bool:
-    """True when the inbox at `root` has a listener.json whose port accepts a connection."""
-    info = grok._listener_info(root) if root else None
-    if info is None:
-        return False
-    try:
-        socket.create_connection(("127.0.0.1", info["port"]), timeout=0.25).close()
-    except OSError:
-        return False
-    return True
+    return grok.listening_root(row.get("grok_home") or grok.grok_home(), target) is not None
 
 
 def grok_name_listening(name) -> bool | None:
@@ -566,7 +554,7 @@ def grok_name_listening(name) -> bool | None:
     peer = next((p for p in peers if name == p.get("name") or name in (p.get("aliases") or ())), None)
     if peer is None:
         return None
-    return _grok_inbox_accepting(grok, grok.inbox_root(home, peer["target"]))
+    return grok.listening_root(home, peer["target"]) is not None
 
 
 def agy_leg_listening(d) -> bool | None:

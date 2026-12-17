@@ -42,6 +42,7 @@ from typing import Optional
 from coordinator_core.git.run import run_git
 from coordinator_core.ipc import CallerFacingValidationError, register_op
 from coordinator_core.ops.workflow_fire import fire
+from coordinator_core.ops.workflow_fire.intended_stop import INTENDED_STOP_OUTCOMES
 
 DEFAULT_TIMEOUT_S = 14400
 LANDED_VERIFY_INDETERMINATE = "landed-verify-indeterminate"
@@ -61,6 +62,8 @@ def _deadline(record: dict) -> tuple[Optional[float], Optional[float]]:
 def _commit_sha(record: dict, cwd: Optional[str]) -> tuple[Optional[str], Optional[str]]:
     if record.get("outcome") == "not_landed":
         return None, "run did not land"
+    if record.get("outcome") in INTENDED_STOP_OUTCOMES:
+        return None, f"run stopped: {record['outcome']}"
     if record.get("outcome") == "chained":
         child = (record.get("chained") or {}).get("child_run_id")
         return None, f"run chained to {child}"

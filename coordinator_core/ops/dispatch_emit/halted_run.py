@@ -2414,6 +2414,23 @@ def _resume_requested_at(record_dir: Path) -> Optional[float]:
         return None
 
 
+def _stage_stamped_since(repo_root: Path, run_id: str, since: float) -> bool:
+    """True when the run's `run-stage.json` carries a non-halted stage whose `last_activity_at` is at or after
+    `since`: a resumed script launched on the Workflow tool leaves no headless fire record, its stage stamp is its only proof."""
+    from datetime import datetime, timezone
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    stage = read_run_stage(Path(repo_root), run_id) or {}
+    at = stage.get("last_activity_at")
+    if not isinstance(at, str) or stage.get("stage") in (None, "halted"):
+        return False
+    try:
+        return datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp() >= since
+    except ValueError:
+        return False
+
+
 def supersede_if_resume_fire_live(repo_root: Path, run_id: str) -> bool:
     """Rewrite a `halted` marker as `resumed` when it carries a resume stamp and a fire reserved at or after
     that stamp is pending or running; True then. A halted marker with no stamp, or whose only live fire
@@ -2425,7 +2442,7 @@ def supersede_if_resume_fire_live(repo_root: Path, run_id: str) -> bool:
     if marker is None or marker.get("status") != STATUS_HALTED:
         return False
     stamp = _resume_requested_at(rd)
-    if stamp is None or not fire_live(repo_root, run_id, since=stamp):
+    if stamp is None or not (fire_live(repo_root, run_id, since=stamp) or _stage_stamped_since(repo_root, run_id, stamp)):
         return False
     superseded = mark_resumed(rd)
     if superseded:

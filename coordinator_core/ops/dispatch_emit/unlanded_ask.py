@@ -47,7 +47,7 @@ import json
 import os
 import re
 import time
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -116,7 +116,7 @@ TICK_CPU_BUDGET_S = 0.2
 REGISTRY_TTL_S = 90.0
 
 #: Notice causes of a run the engine never refires; a run holding one is not re-evaluated by the candidate sweep.
-_NO_REFIRE_CAUSES = frozenset({"landed-not-closed", "shipped", "superseded"})
+_NO_REFIRE_CAUSES = frozenset({"landed-not-closed", "shipped", "superseded", "restart-capped"})
 
 #: Notice cause of a halt on a diverged land ref whose refire is withheld until the ref is reconciled.
 DIVERGED_REF_CAUSE = "diverged-ref"
@@ -130,6 +130,9 @@ HOLD_UNREADABLE = "hold-unreadable"
 
 #: Notice cause of a queued refire that has no successor run after `SUCCESSOR_DEADLINE_S`.
 SILENT_REFIRE_CAUSE = "refire-silent"
+WITHDRAWN_REFIRE_CAUSE = "refire-withdrawn"
+RESTART_CAPPED_CAUSE = "restart-capped"
+SAME_HALT_REFIRE_CAP = 3
 
 #: Seconds a queued refire may go without a successor run before it is reported.
 SUCCESSOR_DEADLINE_S = 3600.0
@@ -1464,6 +1467,8 @@ def _cause_open(main: Path, entry: dict, summary: dict, flags: dict) -> Optional
         state = _land_ref_state(main, run_id)
         return None if state == "unknown" else state == "diverged"
     if cause == SILENT_REFIRE_CAUSE:
+        return not halt_pauses.withdrawn_refire(main, run_id, float(entry.get("since") or 0.0))
+    if cause == WITHDRAWN_REFIRE_CAUSE:
         return True
     return False
 
@@ -1559,6 +1564,56 @@ def record_dir_of(main: Path, run_id: str) -> Path:
     return record_dir(main, run_id)
 
 
+def _limit_reset_at(main: Path, run_id: str) -> Optional[float]:
+    """The epoch a provider usage-limit halt records as its reset (`usage_limit`'s trailing ISO stamp, or a rejected
+    `quotaLimits.resetsAt` in the reason); None when the marker carries none."""
+    from coordinator_core.quota_limits import rejected_resets_at
+
+    marker = _read_json(record_dir_of(main, run_id) / _HALTED_FILE)
+    reason = marker.get("reason")
+    if not isinstance(reason, str):
+        return None
+    if marker.get("halted") == "usage_limit" and reason.split():
+        try:
+            moment = datetime.fromisoformat(reason.split()[-1].replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return moment.timestamp() if moment.tzinfo else moment.replace(tzinfo=timezone.utc).timestamp()
+    return rejected_resets_at(reason)
+
+
+def _count_same_halt(repo: _Repo, sstate: dict, run_id: str, summary: dict) -> int:
+    """Consecutive runs of the sizing (this one included) that halted for the same reason, digits ignored."""
+    signature = re.sub(r"\d+", "#", f"{summary.get('hk')}|{summary.get('hr')}")[:240]
+    streak = sstate.get("halt_streak")
+    if not isinstance(streak, dict) or streak.get("sig") != signature:
+        streak = {"sig": signature, "count": 1, "run": run_id}
+    elif streak.get("run") != run_id:
+        streak = {"sig": signature, "count": int(streak.get("count") or 0) + 1, "run": run_id}
+    if sstate.get("halt_streak") != streak:
+        sstate["halt_streak"] = streak
+        repo.touch_state()
+    return int(streak["count"])
+
+
+def _report_restart_capped(
+    repo: _Repo, stem: str, run_id: str, halted: str, text: str, sizing: str, sstate: dict, summary: dict, main: Path,
+) -> None:
+    """Record the sizing paused for its repeated halt and notice its owner once (submitter, chain owner, then the
+    live EM or Group EM through the notice routes)."""
+    key = f"{stem}|{run_id}|{RESTART_CAPPED_CAUSE}"
+    count = (sstate.get("halt_streak") or {}).get("count")
+    line = (
+        f"ask {stem} run {run_id} ended without landing ({text}); the sizing halted for this same reason {count} runs in "
+        f"a row, so the engine stops restarting it. Instead: fix the cause, then resume it."
+    )
+    _enqueue_notice(repo, key, stem, run_id, RESTART_CAPPED_CAUSE, "unlanded_ask_restart_capped", line, summary)
+    entry = repo.notified[key]
+    owner = entry.get("own") or entry.get("ses") or "EM"
+    _record_wait_status(repo, key, halted, sizing, f"restart cap: {count} runs halted the same way; {text}"[:300], owner,
+                        (record_dir_of(main, run_id) / _HALTED_FILE).as_posix())
+
+
 def _report_silent_refire(repo: _Repo, stem: str, run_id: str, sstate: dict, summary: dict, now: float) -> None:
     """Notice, once per attempt, a refire queued for `run_id` that has produced no successor run `SUCCESSOR_DEADLINE_S`
     after it was queued: the run is still the newest of its sizing, so no successor fire id exists."""
@@ -1566,9 +1621,14 @@ def _report_silent_refire(repo: _Repo, stem: str, run_id: str, sstate: dict, sum
     queued_at = float(sstate.get("last_refire_at") or 0.0)
     if not (isinstance(published, list) and published and published[0] == run_id and queued_at):
         return
+    attempt = int(sstate.get("attempts") or 0)
+    withdrawn = halt_pauses.withdrawn_refire(repo.root, run_id, queued_at)
+    if withdrawn:
+        line = f"ask {stem} run {run_id}: the engine's queued re-run (attempt {attempt}) ended: {withdrawn}. Instead: resume the run or re-ask."
+        _enqueue_notice(repo, f"{stem}|{run_id}|{WITHDRAWN_REFIRE_CAUSE}|{attempt}", stem, run_id, WITHDRAWN_REFIRE_CAUSE, "unlanded_ask_refire_withdrawn", line, summary)
+        return
     if now - queued_at < SUCCESSOR_DEADLINE_S:
         return
-    attempt = int(sstate.get("attempts") or 0)
     line = (
         f"ask {stem} run {run_id}: the engine re-runs it (attempt {attempt}, queued {int(now - queued_at)}s ago) and no "
         f"successor fire id exists. Instead: read the spool entry and the bridge for that sizing to find what stalled it."
@@ -1634,7 +1694,7 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
     from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
 
     due = sorted(
-        ((k, e) for k, e in repo.notified.items() if _due(e, now)),
+        ((k, e) for k, e in repo.notified.items() if _due(e, now) and e.get("cause") != RESTART_CAPPED_CAUSE),
         key=lambda kv: _last_reminder_check(kv[1]),
     )
     for key, entry in due[:EVAL_BUDGET]:
@@ -1982,6 +2042,13 @@ def _tick_body(root: Path, now: float) -> list:
             )
             _enqueue_notice(repo, f"{stem}|{run_id}|refused", stem, run_id, "refused", "unlanded_ask_refused", line, summary)
             repo.notified[f"{stem}|{run_id}|refused"]["call"] = _resume_call(None, run_id)
+            continue
+        reset_at = _limit_reset_at(main, run_id)
+        if reset_at is not None and now < reset_at:
+            continue
+        if sizing and _count_same_halt(repo, sstate, run_id, summary) >= SAME_HALT_REFIRE_CAP:
+            _report_restart_capped(repo, stem, run_id, halted, text, sizing, sstate, summary, main)
+            actions.append({"action": "restart-capped", "run_id": run_id, "sizing": sizing})
             continue
         attempt = int(sstate.get("attempts") or 0) + 1
         witness = witness or ({"kind": "external_gate_cleared", "ref": info["plan"], "run_id": run_id,

@@ -1482,6 +1482,24 @@ def _lineage_owned_views(
     return out
 
 
+def _own_kin(repo_root: Path, run_id: str, names: Sequence[str]) -> frozenset:
+    """Those of ``names`` that are ``run_id``'s own earlier attempts or chain ancestors: never a peer."""
+    from coordinator_core.ops import warp_run_deliverable as wrd
+    from coordinator_core.ops.dispatch_emit import run_hunk_claims
+
+    kin: set = set()
+    for find in (
+        lambda: run_lineage(repo_root, run_id),
+        lambda: wrd.chain_ancestors(repo_root, run_id),
+        lambda: run_hunk_claims.own_lineage(repo_root, run_id, dict.fromkeys(names, True)),
+    ):
+        try:
+            kin |= set(find())
+        except Exception:  # noqa: BLE001 -- no lineage evidence: the run stays a peer
+            continue
+    return frozenset(kin - {run_id})
+
+
 def _peer_evidence(repo_root: Path, run_id: str, paths: Sequence[str]) -> Dict[str, Tuple[str, ...]]:
     """``{path: live peer runs declaring it}`` for each of ``paths`` another run's record names: a recorded
     blob, a logged print or a declaration in its manifest, among the recently modified run dirs. A path no
@@ -1497,8 +1515,11 @@ def _peer_evidence(repo_root: Path, run_id: str, paths: Sequence[str]) -> Dict[s
     peers = call_io_scope.memo(
         "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
     )
+    kin = _own_kin(repo_root, run_id, [name for name, _ in peers])
     found: Dict[str, List[str]] = {}
     for name, rdir in peers:
+        if name in kin:
+            continue
         declared = stranded_sibling._declared_paths(_manifest_doc(rdir))
         kept, touched, blobs = call_io_scope.memo(
             "own-hunk-recorded", str(rdir),
@@ -1556,7 +1577,7 @@ def _own_hunk_views(
         peers = tuple((live_declared or {}).get(path) or ())
         try:
             entry = entries.get(path)
-            stored = read_object(common, entry[1]) if entry else None
+            stored = read_object(common, entry[1]) if entry else (None if path in entries else ("blob", b""))
             raw = call_io_scope.read_bytes(repo_root / path)
             tree = kept_work.checkin_form(repo_root, path, raw) if raw is not None else None
             if stored is None or tree is None:
@@ -1572,6 +1593,11 @@ def _own_hunk_views(
             views[path] = unreadable
             continue
         if "bytes" not in res:
+            if res.get("refused") == own_hunk_candidate.PRE_STAGE_DIRT and not peers and not own_hunk_candidate._peer_dirs(repo_root, run_id, path):
+                own_view = _pre_stage_views(repo_root, run_id, [path]).get(path)
+                if own_view is not None:
+                    views[path] = _PathView(own_view, True, False, (("pre-stage", "pre-stage"),))
+                    continue
             foreign = res.get("foreign") or []
             proved = bool(foreign) and res.get("refused") == own_hunk_candidate.NO_EVIDENCE and all(
                 e["owner"] != own_hunk_candidate.UNKNOWN_OWNER and not e.get("mixed") for e in foreign
@@ -1629,6 +1655,15 @@ def _lineage_named(repo_root: Path, run_id: str, paths: Sequence[str]) -> set:
     return named
 
 
+def _matched_hunks(rhc, old: list, new: list):
+    """The changed opcodes of ``old`` against ``new``; a changed middle past the match bound is split at
+    patience anchors (``anchored_opcodes``). None when a span stays too coarse to attribute."""
+    if not rhc.exceeds_match_bound(old, new):
+        return rhc.changed_opcodes(old, new)
+    ops, coarse = rhc.anchored_opcodes(old, new, line_budget=rhc.MAX_DIFFLIB_LINES)
+    return None if coarse else [op for op in ops if op[0] != "equal"]
+
+
 def _pre_stage_view(head: bytes, pre: bytes, tree: bytes) -> Optional[bytes]:
     """HEAD plus only the hunks of ``tree`` that are not hunks of ``pre`` (the bytes dirty before the
     stage began), or None when no hunk is pre-stage or the spans are too coarse to attribute. A tree equal
@@ -1638,16 +1673,16 @@ def _pre_stage_view(head: bytes, pre: bytes, tree: bytes) -> Optional[bytes]:
     from coordinator_core.ops.dispatch_emit.own_hunk_candidate import _key
 
     head_keys, pre_keys, tree_keys = _key(head), _key(pre), _key(tree)
-    if rhc.exceeds_match_bound(head_keys, pre_keys) or rhc.exceeds_match_bound(head_keys, tree_keys):
+    pre_ops = _matched_hunks(rhc, head_keys, pre_keys)
+    tree_ops = _matched_hunks(rhc, head_keys, tree_keys)
+    if pre_ops is None or tree_ops is None:
         return None
-    pre_blocks = {
-        (tuple(head_keys[i1:i2]), tuple(pre_keys[j1:j2])) for _t, i1, i2, j1, j2 in rhc.changed_opcodes(head_keys, pre_keys)
-    }
+    pre_blocks = {(tuple(head_keys[i1:i2]), tuple(pre_keys[j1:j2])) for _t, i1, i2, j1, j2 in pre_ops}
     h_lines, t_lines = head.splitlines(True), tree.splitlines(True)
     out: List[bytes] = []
     pos = 0
     dropped = 0
-    for _t, i1, i2, j1, j2 in rhc.changed_opcodes(head_keys, tree_keys):
+    for _t, i1, i2, j1, j2 in tree_ops:
         out += h_lines[pos:i1]
         if (tuple(head_keys[i1:i2]), tuple(tree_keys[j1:j2])) in pre_blocks:
             out += h_lines[i1:i2]

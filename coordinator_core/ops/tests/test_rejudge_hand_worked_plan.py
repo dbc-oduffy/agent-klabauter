@@ -152,3 +152,16 @@ def test_unmet_judge_mints_nothing(tmp_path, build, status):
         rs.mint(plan, repo, build_test_path=None)
 
     assert plan.read_bytes() == before
+
+
+def test_the_mint_names_the_verdict_record_in_the_register_write_back(tmp_path, monkeypatch):
+    from coordinator_core.ops.dispatch_emit import register_gate
+
+    repo, plan = _case_one(tmp_path)
+    record, _ = _emit_and_record(repo, plan, "met")
+    refs = []
+    monkeypatch.setattr(register_gate, "register_writeback", lambda *a, **k: refs.append(k.get("verdict_ref")) or {})
+
+    rs.mint(plan, repo, build_test_path=None)
+
+    assert refs == [record.relative_to(repo).as_posix()]

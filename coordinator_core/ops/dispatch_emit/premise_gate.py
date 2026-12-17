@@ -69,7 +69,9 @@ PREMISE_RECORD_BRIEF_LINE = (
     "and its evidence ref; record `widened` (with `added_scope`, the scope the plan lacks) when the "
     "dependents are confirmed but the evidence adds scope, never `no`. When a dependent row's `writes` is "
     "UNDECLARED, also pass `writes: [<repo-relative files the dependent edits>]` so the dependent's "
-    "files derive from your evidence."
+    "files derive from your evidence. When plan_tasks_mutate is not exposed to you, put "
+    "`Premise verdict: <yes|no|widened> ref: <evidence ref>` in your reply and finish DONE: a missing "
+    "recorder is never PARTIAL or BLOCKED, and the dependent proceeds on the verdict-absent record."
 )
 
 Action = Literal["dispatch", "close_wont_do", "wait", "halt_em"]

@@ -10,6 +10,7 @@ from math import isfinite
 from pathlib import Path
 
 from coordinator_core.ops._path_guard import safe_id
+from coordinator_core.ops.workflow_fire.intended_stop import INTENDED_STOP_OUTCOMES
 
 _TERMINAL_STAGES = frozenset({"landed", "halted"})
 
@@ -30,7 +31,7 @@ class SessionRun:
 def fire_outcome(record: dict) -> str | None:
     """`failed`, `clean` or `unknown` for an exited fire record; None while it has not exited.
 
-    Any other recorded outcome, `chained` and `not_landed` included, reads as `unknown`."""
+    An intended stop (`parked`, `handed_over`, `waiting_for_answer`) reads as itself; any other recorded outcome, `chained` and `not_landed` included, reads as `unknown`."""
     if record.get("state") != "exited":
         return None
     code = record.get("exit_code")
@@ -38,7 +39,7 @@ def fire_outcome(record: dict) -> str | None:
     outcome = record.get("outcome")
     if outcome == "failed" or code not in (None, 0):
         return "failed"
-    return outcome if outcome in ("clean", "unknown") else "unknown"
+    return outcome if outcome in ("clean", "unknown", *INTENDED_STOP_OUTCOMES) else "unknown"
 
 
 # invariant: the signature is every record's (name, mtime_ns, size), so a replace inside one directory timestamp tick still invalidates.

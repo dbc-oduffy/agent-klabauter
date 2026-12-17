@@ -2393,6 +2393,7 @@ _ADOPT_READY_ERROR_JS = (
 #: match its handle lands in `_diskHalt`; a not-whole manifest lands in `_relayGap` (halts by name).
 _ADMIT_MANIFEST_JS = (
     "  let _stageRefusal = null;\n"
+    "  let _stageBeltOpen = false;\n"
     "  let _stageOwedEm = null;\n"
     "  let _stageGatedRows = null;\n"
     "  let _stageBlockingDrops = null;\n"
@@ -2465,6 +2466,7 @@ _ADOPT_STAGE_REPLY_HEAD_JS = (
     "    if (r.error && r.manifest_handle) { if (!soft && !_relayGap) _relayGap = "
     "'stage reply carries both error and manifest_handle'; return; }\n"
     "    if (r.error) { if (!soft && !_stageRefusal) { _stageRefusal = String(r.error); "
+    "_stageBeltOpen = r.research_belt?.verdict === 'research_leg'; "
     "if (Array.isArray(r.owed_em_ids) && r.owed_em_ids.length) _stageOwedEm = { ids: r.owed_em_ids.map(String), "
     "memo: Array.isArray(r.owed_memo_rows) ? r.owed_memo_rows : [], "
     "plan: typeof r.owed_plan === 'string' ? r.owed_plan : null }; "
@@ -10793,7 +10795,7 @@ def compose_ask_script(
     b.append(
         "  else if (!_parked && (_manifest.error || (!(_manifest.rows ?? []).length && !_allLanded && !_resumeLedger))) { _halted = { halted: "
         f"{_lit(HALT_REFUSAL)}, kind: {_lit(HALT_REFUSAL)}, reason: {_blocking_drops_reason_js()} || _manifest.error || 'stage staged no rows', "
-        "sizing: _sizingRel, plan: _planRel, run_id: _runId, "
+        "belt_commissions_open: _stageBeltOpen === true, sizing: _sizingRel, plan: _planRel, run_id: _runId, "
         "...(((_manifest && !_manifest.error ? _manifest.owed : null) ?? []).length "
         f"? {{ next_action: {_owed_handback_js(sizing_rel)} }} : {_all_em_next_action_js(sizing_rel)}) }}; }}"
     )
@@ -15354,6 +15356,12 @@ def _append_halt_record_commit(b: list[str]) -> None:
         + hijack_test_js("_hjT")
         + f") {{ const _hjLand = await _recordHaltNoToken(); "
         f"_haltCommit = {{ ..._haltCommit, ...(_hjLand || {{}}), hijacked: '{HIJACK_HALT_REASON}: ' + _hjT }}; }} }}"
+    )
+    b.append(
+        "    if (!_haltCommit || typeof _haltCommit !== 'object' || (_haltCommit.committed !== true && !_haltCommit.already_landed "
+        "&& /params file does not exist/i.test(String(_haltCommit.error ?? _haltCommit.refused ?? '')))) {"
+        " const _agentFail = _haltCommit; const _directLand = await _recordHaltNoToken();"
+        " _haltCommit = { ...(_agentFail && typeof _agentFail === 'object' ? _agentFail : {}), ...(_directLand || {}), halt_commit_fallback: 'direct halt record after the commit leg did not land' }; }"
     )
     b.append("  }")
     b.append("  else if (_halted && !_RUN_TOKEN && !(_commit && _commit.committed === true)) {")

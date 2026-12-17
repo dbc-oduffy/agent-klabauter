@@ -567,6 +567,29 @@ def recovery_entry(tmp_path, monkeypatch):
     return root, sid, record_dir(root, predecessor)
 
 
+def test_automatic_recovery_without_backend_never_launches_claude(recovery_entry, monkeypatch):
+    root, sid, _ = recovery_entry
+    engine = Engine(root)
+    notices = []
+
+    def unexpected_launch(*args, **kwargs):
+        pytest.fail("An automatic recovery without backend authority reached the Claude launcher")
+
+    monkeypatch.setattr(fire_registry, "fire_workflow", unexpected_launch)
+    monkeypatch.setattr(drain, "_notify", lambda _repo, _header, fields: notices.append(fields))
+    drain.run(str(root), evaluate=engine)
+    drain.run(str(root), evaluate=engine)
+    header = _read(root, sid, record.MINTED_SUFFIX)
+    assert header["recovery_routing_hold"].startswith("routing-unresolved:")
+    assert header["fire_failed"] == header["recovery_routing_hold"]
+    assert "recovery_retired" not in header
+    assert [notice["error"] for notice in notices if notice["status"] == "fire_failed"] == [header["fire_failed"]]
+    assert not header.get("fired")
+    assert not header.get("recovery_launch_claim")
+    assert not header.get("next_attempt_at")
+    assert engine.calls == 1
+
+
 @pytest.mark.parametrize("witness", ["no-spawn", "ended-launch", "unknown", "old-refusal"])
 def test_restart_reconciles_the_same_recovery_event_across_the_spawn_boundary(recovery_entry, monkeypatch, witness):
     root, sid, _ = recovery_entry
@@ -1085,7 +1108,7 @@ def test_legacy_payload_unparsable_is_retired_but_valid_non_legacy_is_kept():
     ("ask-20261023T064251-0b04de", "c15cd8"),
     ("ask-20261024T005053-977f90", None),
 ])
-def test_recovery_fires_the_recorded_launcher_or_legacy_canonical_script(
+def test_recovery_missing_backend_holds_recorded_and_legacy_scripts(
     tmp_path, monkeypatch, run_id, suffix,
 ):
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
@@ -1099,11 +1122,8 @@ def test_recovery_fires_the_recorded_launcher_or_legacy_canonical_script(
     fields = {"script_path": str(script), "sha256": digest} if suffix else {}
     sid, path = _minted_recovery_fixture(tmp_path, monkeypatch, run_id=run_id, **fields)
     record_dir(tmp_path, run_id).mkdir(parents=True, exist_ok=True)
-    launches = []
-
     def fire_workflow(script_path, **kwargs):
-        launches.append((script_path, kwargs))
-        return {"fire_id": "recovered-fire", "state": "running", "execution_started": True}
+        pytest.fail(f"Unresolved recovery launched {script_path}")
 
     monkeypatch.setattr(fire, "fire_workflow", fire_workflow)
     monkeypatch.setattr(drain, "_default_fire", _default_fire)
@@ -1111,11 +1131,10 @@ def test_recovery_fires_the_recorded_launcher_or_legacy_canonical_script(
     drain._fire_minted(str(tmp_path), None, 50.0)
 
     header, _ = record.read_entry(path)
-    assert header["fired"] == "recovered-fire"
-    assert header["recovery_launch_sha256"] == digest
-    assert launches == [(str(script), {"cwd": str(tmp_path), "run_id": run_id, "expected": digest})]
-    receipt = json.loads((record_dir(tmp_path, run_id) / "recovery-launch.jsonl").read_text(encoding="utf-8"))
-    assert receipt["script_path"] == str(script)
+    assert header["recovery_routing_hold"].startswith("routing-unresolved:")
+    assert not header.get("fired")
+    assert not (record_dir(tmp_path, run_id) / "recovery-launch.jsonl").exists()
+    assert script.read_bytes() == b"// queued recovery launcher"
     assert not os.path.exists(drain._retry_path(str(tmp_path), sid))
 
 

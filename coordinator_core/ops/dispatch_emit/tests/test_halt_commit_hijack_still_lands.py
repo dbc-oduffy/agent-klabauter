@@ -67,3 +67,10 @@ def test_landed_reply_is_untouched():
     got = _run({"committed": True, "sha": "abc"})
     assert got["calls"] == []
     assert got["haltCommit"] == {"committed": True, "sha": "abc"}
+
+
+def test_missing_params_file_lands_the_halt_record_through_engine():
+    got = _run({"committed": False, "error": "commit-stage params file does not exist: scratch/warp/r/terminal-commit-params.json"})
+    assert got["calls"] == ["dispatch.terminal_commit"]
+    assert got["haltCommit"]["committed"] is True
+    assert "halt_commit_fallback" in got["haltCommit"]

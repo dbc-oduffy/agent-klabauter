@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from coordinator_core.ops.workflow_fire.intended_stop import INTENDED_STOP_OUTCOMES
 from coordinator_core.ops.workflow_fire.session_runs import fire_outcome
 
 _TERMINAL_STAGES = frozenset({"landed", "halted"})
@@ -73,8 +74,8 @@ def run_view(repo_root: Path, record: dict) -> dict:
         freshness = "stale"
     else:
         freshness = "live"
-    if outcome == "failed":
-        terminal_outcome = "failed"
+    if outcome == "failed" or outcome in INTENDED_STOP_OUTCOMES:
+        terminal_outcome = outcome
     elif stage in _TERMINAL_STAGES:
         terminal_outcome = stage
     else:
