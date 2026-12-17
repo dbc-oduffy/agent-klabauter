@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 import sys
 from pathlib import Path
 
@@ -18,6 +20,24 @@ sys.modules[_spec.name] = host
 _spec.loader.exec_module(host)
 
 GIB = host.GIB
+
+
+@pytest.mark.parametrize("matching", [True, False])
+def test_standalone_require_psutil_checks_engine_site_stamp(tmp_path, matching):
+    site = tmp_path / "engine-site"
+    site.mkdir()
+    (site / "psutil.py").touch()
+    minor = "%d.%d" % sys.version_info[:2] if matching else "0.0"
+    (site / ".engine-site-stamp").write_text(minor + "\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-IS", "-c",
+         "import runpy, sys; host = runpy.run_path(sys.argv[1]); "
+         "sys.exit(host['require_psutil']('probe'))", str(_HOST)],
+        cwd=tmp_path, env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)},
+        capture_output=True, text=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode == (0 if matching else 1), result.stderr
 
 
 @pytest.fixture(autouse=True)

@@ -760,14 +760,16 @@ def _central_fan_in_matches(
             else convention_repo_key(cid)
         )
         if candidate_key in all_repos:
-            # A publish mirror registered as `repos.content_root` is not the central working tree
-            # (it has no inbox); counting it makes every central id bounce off the mirror refusal.
-            if _is_never_inbox_mirror_path(Path(all_repos[candidate_key])):
+            path = Path(all_repos[candidate_key])
+            if (
+                _is_never_inbox_mirror_path(path)
+                or publish_mirror_path_match(path)
+                or receiver_checkout_defect(path) == _CHECKOUT_DEFECT_PUBLISH_MIRROR
+            ):
                 continue
             # Two spellings of one repo (an authoring repo key and the
             # published `repos.content_root`) registered at the same path are
             # one receiver, not a disagreement.
-            path = Path(all_repos[candidate_key])
             if any(same_repo_path(Path(all_repos[k]), path) for k in matched_keys):
                 continue
             matched_keys.setdefault(candidate_key, cid)

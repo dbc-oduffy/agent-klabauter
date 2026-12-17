@@ -163,6 +163,8 @@ def _wait_for_script(script: Path) -> bool:
 REFUSAL_EMIT_PENDING = "emit-pending"
 STATUS_EMIT_PENDING = "emit_pending"
 EMIT_RETRY_AFTER_SECS = 2
+#: How long after its token mint a run with no script, no failure record and no emit record still reads as emitting.
+EMIT_MINT_GRACE_SECS = 10.0
 _EMIT_LIVE_DIR = "emitting"
 _EMIT_RECORD_FRESH_SECS = 2.0
 _EMIT_RECORD_MAX_AGE_SECS = 1800.0
@@ -317,6 +319,18 @@ def emit_scope(repo_root: Path, run_id: str) -> Iterator[None]:
                     path.unlink(missing_ok=True)
             except OSError:
                 pass
+
+
+def _emit_in_mint_grace(repo_root: Path, run_id: str) -> bool:
+    """True while a run is younger than ``EMIT_MINT_GRACE_SECS`` since its token mint and its emit has recorded no failure.
+    invariant: covers the hand-off gap where the emit is running but its liveness record is not yet (or no longer) readable;
+    a dead emit leaves a failure or dead-pid record that ``emit_live``/``emit_failure.read`` report first."""
+    from coordinator_core.ops.dispatch_emit import run_token
+
+    minted = run_token.minted_at(repo_root, run_id)
+    if minted is None or not 0 <= time.time() - minted < EMIT_MINT_GRACE_SECS:
+        return False
+    return not emit_failure.read(repo_root, run_id)
 
 
 def emit_live(repo_root: Path, run_id: str) -> bool:
@@ -659,16 +673,17 @@ def start_args(repo_root: Path, run_id: str, *, wait: bool = True, mint: bool = 
         failed = emit_failure.read(repo_root, run_id)
         if failed:
             return reply(run_id, ACTION_START, refusal=f"{emit_failure.REFUSAL_EMIT_FAILED}: {failed}")
+    if not present and (((wait or mint) and emit_live(repo_root, run_id)) or _emit_in_mint_grace(repo_root, run_id)):
+        return emit_pending_reply(run_id)
     if not present and wait:
-        if emit_live(repo_root, run_id):
-            return emit_pending_reply(run_id)
         failed = emit_failure.read(repo_root, run_id)
         if failed and not script.is_file():
             return reply(run_id, ACTION_START, refusal=f"{emit_failure.REFUSAL_EMIT_FAILED}: {failed}")
         present = _wait_for_script(script)
     if not present:
+        waited = f" after {SCRIPT_WAIT_SECS:g}s" if wait else ""
         return reply(run_id, ACTION_START, refusal=(
-            f"{REFUSAL_NO_SCRIPT}: no {script_rel} after {SCRIPT_WAIT_SECS:g}s; "
+            f"{REFUSAL_NO_SCRIPT}: no {script_rel}{waited}; "
             f"retry the start if the emit is still running, else abandon: {OP_NAME} "
             f'{{"run_id":"{run_id}","action":"abandon"}}'
         ))

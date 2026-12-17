@@ -6832,7 +6832,6 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         c.id for c in done
         if c not in contributing and c.id not in unlanded_rows and not (c.paths and set(c.paths) <= absent_dropped)
     }
-    from coordinator_core.ops.dispatch_emit import credit_gate
 
     if own_evidence_write:
         evidence_rows = _own_evidence_rows(done, own_evidence_write[0])

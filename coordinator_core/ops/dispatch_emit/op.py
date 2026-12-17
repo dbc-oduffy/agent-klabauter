@@ -3086,8 +3086,27 @@ def _emit_list(params: dict, repo_root: Optional[Path]) -> dict:
     return {"replies": replies}
 
 
+#: The ask file is the run's input, not telemetry: its write is retried across fresh bounded workers
+#: (a stalled worker keeps its key, so each attempt takes its own) for at most attempts x seconds.
+RECORD_INPUT_ATTEMPTS = 3
+RECORD_INPUT_ATTEMPT_SECS = 1.0
+
+
+def _input_stall_text(what: str) -> str:
+    total = RECORD_INPUT_ATTEMPTS * RECORD_INPUT_ATTEMPT_SECS
+    return (f"dispatch.emit: {what} (filesystem stalled for {total:g}s); nothing was minted and a resubmit is safe")
+
+
+def _retry_bounded(key: str, fn: Callable[[], bool]) -> bool:
+    """True once one of ``RECORD_INPUT_ATTEMPTS`` bounded attempts of ``fn`` completes within ``RECORD_INPUT_ATTEMPT_SECS``."""
+    return any(
+        run_bounded(f"{key}#{n}", fn, deadline=RECORD_INPUT_ATTEMPT_SECS, default=False)
+        for n in range(RECORD_INPUT_ATTEMPTS)
+    )
+
+
 def _ensure_record_dir_bounded(directory: Path) -> None:
-    """Create ``directory`` (parents included); raise ``TimeoutError`` past the IO deadline.
+    """Create ``directory`` (parents included); raise ``TimeoutError`` once every bounded attempt stalls.
 
     Residual: a mkdir that itself times out can still land late and leave the dir behind.
     """
@@ -3099,14 +3118,15 @@ def _ensure_record_dir_bounded(directory: Path) -> None:
         directory.mkdir(parents=True, exist_ok=True)
         return True
 
-    if not run_bounded(f"dispatch-emit-record-dir:{directory}", _mkdir, default=False):
+    if not _retry_bounded(f"dispatch-emit-record-dir:{directory}", _mkdir):
         abandoned.set()
-        raise TimeoutError(f"dispatch.emit: record dir create degraded (filesystem stalled): {directory}")
+        raise TimeoutError(_input_stall_text(f"record dir create degraded: {directory}"))
 
 
 def _write_record_file_bounded(path: Path, text: str) -> None:
-    """Write ``text`` into ``path``'s existing parent; raise ``TimeoutError`` past the IO deadline.
+    """Write ``text`` into ``path``'s existing parent; raise ``TimeoutError`` once every bounded attempt stalls.
 
+    invariant: the bytes land by temp + replace, so a stalled attempt finishing late never truncates a landed file.
     The parent must already exist (``_ensure_record_dir_bounded``): the worker calls no mkdir, so a
     write landing after the caller's rollback removed the record dir fails with
     ``FileNotFoundError`` instead of recreating it as an orphan.
@@ -3116,12 +3136,17 @@ def _write_record_file_bounded(path: Path, text: str) -> None:
     def _write() -> bool:
         if abandoned.is_set():
             return False
-        path.write_text(text, encoding="utf-8", newline="\n")
+        tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
+        try:
+            tmp.write_text(text, encoding="utf-8", newline="\n")
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
         return True
 
-    if not run_bounded(f"dispatch-emit-record:{path}", _write, default=False):
+    if not _retry_bounded(f"dispatch-emit-record:{path}", _write):
         abandoned.set()
-        raise TimeoutError(f"dispatch.emit: record file write degraded (filesystem stalled): {path}")
+        raise TimeoutError(_input_stall_text(f"record file write degraded: {path}"))
 
 
 _CHAIN_CARRY_ID = re.compile(r"defer-[0-9a-f]{12}")

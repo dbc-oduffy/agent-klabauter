@@ -833,13 +833,14 @@ _REPORTED_STATES = ("unmoved", "both")
 
 @dataclass(frozen=True)
 class LegacyHomeReport:
-    """A legacy settings directory this box has not moved. `apply_command` is None while content sits in both."""
+    """The relationship between the legacy and canonical settings directories."""
 
     state: str
     legacy: Path
     new: Path
     check_command: str
     apply_command: Optional[str]
+    parked: tuple[Path, ...] = ()
 
 
 def _engine_root() -> Path:
@@ -863,14 +864,19 @@ def _cutover_state(base: Path) -> tuple[str, Path, Path]:
 def legacy_home_report(
     base: Optional[Path] = None, engine_root: Optional[Path] = None
 ) -> Optional[LegacyHomeReport]:
-    """The unmoved-legacy report for `base` (default: the box home), None when nothing is unmoved.
+    """Report an unmoved legacy directory or a migrated compatibility link.
 
     Read-only: the cutover tool's own state read (two directory scans, no spawn). Moves nothing.
     """
-    from coordinator_core._settings_home import home_dir
+    from coordinator_core._settings_home import _is_link, home_dir
 
     state, legacy, new = _cutover_state(base if base is not None else home_dir())
-    if state not in _REPORTED_STATES:
+    parked = ()
+    if _is_link(legacy) and new.is_dir() and legacy.is_dir() and legacy.samefile(new):
+        state = "migrated"
+        parked = tuple(sorted(path for path in legacy.parent.glob(f"{legacy.name}.retired-*")
+                              if path.is_dir() and not _is_link(path)))
+    elif state not in _REPORTED_STATES:
         return None
     root = engine_root if engine_root is not None else _engine_root()
     return LegacyHomeReport(
@@ -879,11 +885,17 @@ def legacy_home_report(
         new=new,
         check_command=_cutover_command("check", root),
         apply_command=_cutover_command("apply", root) if state == "unmoved" else None,
+        parked=parked,
     )
 
 
 def format_legacy_home_lines(report: LegacyHomeReport) -> list[str]:
     """Report lines for setup and doctor; the same text in both."""
+    if report.state == "migrated":
+        return [
+            f"Settings home migrated to {report.new}; {report.legacy} is a compatibility link.",
+            *(f"Legacy settings parked at {path}." for path in report.parked),
+        ]
     if report.state == "unmoved":
         return [
             f"settings home not moved: {report.legacy} holds the settings and {report.new} does not exist. "

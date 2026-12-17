@@ -115,11 +115,13 @@ def test_ask_file_blocked_write_raises_typed_degraded_error(tmp_path, monkeypatc
     real_write_text = Path.write_text
 
     def _write_text(self, *args, **kwargs):
-        if self.name == "ask-frozen.md":
+        if self.name.startswith("ask-frozen.md"):
             gate.hold()
         return real_write_text(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "write_text", _write_text)
+    monkeypatch.setattr(emit_op, "RECORD_INPUT_ATTEMPTS", 1)
+    monkeypatch.setattr(emit_op, "RECORD_INPUT_ATTEMPT_SECS", 0.2)
     target = tmp_path / "rec" / "ask-frozen.md"
     try:
         t0 = time.monotonic()

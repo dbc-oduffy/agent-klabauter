@@ -690,13 +690,28 @@ def default_guard_level(profile: str) -> str:
     return "warn"
 
 
+def _profile_default(track: str | None = None) -> str:
+    recorded = _registry_flat().get("coordinator.machine_profile")
+    if recorded in ("author", "consumer"):
+        if track is None:
+            present, _, market = _installed_coordinator()
+            doctrine = doctrine_root()
+            if present and market == LEGACY_MARKETPLACE:
+                author_box = doctrine is not None or doe_tree_from_evidence() is not None or _manifest_bearing_content_root() is not None
+                present = not _legacy_install_needs_replacement(present, market, author_box)
+            track = "update" if present or doctrine is not None else "fresh"
+        if track in ("update", "repair"):
+            return recorded
+    return detect_profile()
+
+
 def _git_user() -> str:
     rc, out = run(["git", "config", "user.name"], timeout=10)
     return out.strip() if rc == 0 else ""
 
 
-def build_decisions(permission_mode: str | None = None) -> list[Decision]:
-    profile = detect_profile()
+def build_decisions(permission_mode: str | None = None, *, track: str | None = None) -> list[Decision]:
+    profile = _profile_default(track)
     extras_on = _MODE_ADAPTATION.get(permission_mode or "", ("extras_on", ""))[0] == "extras_on"
     extra_default = "install" if extras_on else "skip"
     route = [Decision(
@@ -1784,7 +1799,7 @@ def step_registry_hygiene(ctx: Ctx) -> StepResult:
     if rag:
         notes.append("dangling example-retrieval-repo MCP: " + "; ".join(rag))
     if absent and not _authoring_tree_exists():
-        notes.append("no authoring tree on this box: machine_profile defaults to consumer")
+        notes.append("no authoring tree on this box")
     follow_up = "remove or repair the dangling example-retrieval-repo MCP registration" if rag else ""
     if not notes:
         return StepResult(INHERITED, "registry paths and example-retrieval-repo MCP registration resolve")
@@ -2560,6 +2575,12 @@ def _older_cache_dirs(live: Path | None) -> list[Path]:
     return older
 
 
+def _legacy_install_needs_replacement(present: bool, market: str | None, author_box: bool) -> bool:
+    return bool(present and market == LEGACY_MARKETPLACE and (
+        author_box or not (claude_dir() / "plugins" / "marketplaces" / LEGACY_MARKETPLACE).is_dir()
+    ))
+
+
 def detect_track(*, plan: bool = False) -> dict:
     """Which path the install takes: fresh | update | repair.
 
@@ -2588,9 +2609,7 @@ def detect_track(*, plan: bool = False) -> dict:
     doe_box = doe_tree_from_evidence() is not None
     author_box = doctrine is not None or doe_box or _manifest_bearing_content_root() is not None
     legacy_regs = _legacy_coordinator_claude_registrations() if author_box else []
-    legacy_broken = bool(present and market == LEGACY_MARKETPLACE
-                         and not (claude_dir() / "plugins" / "marketplaces" / LEGACY_MARKETPLACE).is_dir())
-    legacy_only = bool(present and market == LEGACY_MARKETPLACE and (author_box or legacy_broken))
+    legacy_only = _legacy_install_needs_replacement(present, market, author_box)
     if (not present or legacy_only) and doctrine is not None:
         ok, detail = engine_check()
         track = "update" if ok else "repair"
@@ -2731,7 +2750,19 @@ def step_engine_setup(ctx: Ctx) -> StepResult:
     rc, out = run(_py(str(script), "--i-am-agent", *_skip_hosts_args(ctx.answers)), timeout=600)
     detail = out.splitlines()[-1] if out else f"exited {rc}"
     if rc == 0:
-        return StepResult(RAN, detail)
+        lines = out.splitlines()
+        summary = next((line for line in reversed(lines)
+                        if line.startswith("===") and " setup: complete ===" in line), None)
+        if summary is None:
+            summary = next((line for line in reversed(lines) if line.startswith("PASS")), "engine setup exited 0")
+        identity = [
+            line for line in lines
+            if line.startswith("PASS [identity]")
+            or (line.startswith("[ADVISORY]") and
+                any(marker in line for marker in ("coordinator.machine_slug", "coordinator.contributor_slug", "identity registry")))
+            or line.strip().startswith(("Runtime will fall back to live resolution", "compute_machine()/compute_contributor()", "(hostname / git config user.email)"))
+        ]
+        return StepResult(RAN, "\n".join([summary, *(line for line in identity if line != summary)]))
     failed = _FAIL_LINE_RE.findall(out)
     ctx.engine_setup_device_only = bool(failed) and set(failed) == {"unimatrix-device"}
     ctx.failed_hosts = parse_hosts_line(out)
@@ -3101,7 +3132,8 @@ def build_plan(permission_mode: str | None, hosts: tuple[str, ...] = ("claude",)
         "shared_profile_effects": shared_profile_effects(),
         "track_step_runners": track_step_runners(env["track_steps"], env["doe_box"]),
         "mode_policy": mode_policy(permission_mode),
-        "decisions": [{**decision_json(d), "answered": recorded.get(d.id)} for d in build_decisions(permission_mode)],
+        "decisions": [{**decision_json(d), "answered": recorded.get(d.id)}
+                      for d in build_decisions(permission_mode, track=env["track"])],
         "tour": tour(),
         "steps": [{"id": s.id, "decision": STEP_DECISION.get(s.id), "risky": s.risky, "state": presence[s.id],
                    "implements": list(s.implements) or [f"exempt: {s.exempt}"]} for s in STEPS],

@@ -10693,7 +10693,7 @@ def compose_ask_script(
     b.append(
         f"  if (_parked && !_halted) _halted = _parked ==={_lit(_STAGE_WAIT_PARKED)} ? {{ halted: {_lit(HALT_PARKED)}, "
         "reason: 'parked: stage-wait: writes overlap live run ' + (_parkedWaiting?.blockers ?? []).join(', ') "
-        "+ '; parked until it lands', "
+        "+ (_parkedWaiting?.overlap_note ?? '') + '; parked until it lands', "
         "plan: _planRel, sizing: _sizingRel, run_id: _runId, waits_on: (_parkedWaiting?.blockers ?? []).slice().sort(), "
         "next_action: 'The engine resumes this run when ' "
         "+ ((_parkedWaiting?.blockers ?? []).join(', ') || 'the blocking run') + ' lands'"

@@ -1143,10 +1143,13 @@ def _held_notice(root: str, sid: str, header: dict, payload: bytes, cause: str, 
     return {**header, "held_noticed_at": now}
 
 
-def _predecessor_terminal(root: Path, predecessor: str, since: float) -> Optional[str]:
+def _predecessor_terminal(root: Path, predecessor: str, since: float, successor: Optional[str] = None) -> Optional[str]:
     from coordinator_core.ops.dispatch_emit import halted_run, unlanded_ask
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
+    # invariant: a predecessor retired in favour of `successor` is the mint's own replacement chain, never a stop.
+    if successor and halted_run._retired_for(halted_run._read(record_dir(root, predecessor)), successor):
+        return None
     stop = unlanded_ask._fresh_stop(root, predecessor, {})
     if stop is not None:
         return stop if stop not in ("landed", "complete", "unsafe-run-id", unlanded_ask.HELD, unlanded_ask.HOLD_UNREADABLE) else None
@@ -1165,9 +1168,13 @@ def _predecessor_disposition(header: dict, predecessor: str, holds: int) -> dict
     return {**header, "disposition": PREDECESSOR_NEVER_CLEARED, "predecessor": predecessor, "holds": holds}
 
 
-def _notify_predecessor_retired(root: str, sid: str, header: dict, payload: bytes, *, minted: bool) -> None:
+def _notify_predecessor_retired(
+    root: str, sid: str, header: dict, payload: bytes, *, minted: bool, start_run: Optional[str] = None,
+) -> None:
     predecessor = header["predecessor"]
     remedies = [f"workflow.cancel {predecessor} then the recovery gate (owned run)"]
+    if start_run:
+        remedies.insert(0, "dispatch.minted_run " + json.dumps({"run_id": start_run, "action": "start"}, separators=(",", ":")))
     if not minted:
         remedies.insert(0, f"ask_spool.withdraw {sid} (unminted entry)")
     try:
@@ -2256,7 +2263,7 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                     if isinstance(predecessor, str) and not protected:
                         since = float(header.get("minted_at") or header.get("spooled_at") or 0)
                         # invariant: same-handle halts use the sealed halt check above.
-                        stop = _predecessor_terminal(root, predecessor, since) if predecessor != run_id else None
+                        stop = _predecessor_terminal(root, predecessor, since, run_id) if predecessor != run_id else None
                         prior_holds = max(int(header.get("held_count") or 0), int(header.get("fire_attempts") or 0))
                         holds = prior_holds + (prior_holds < PREDECESSOR_HOLD_CAP)
                         terminal = obstruction and obstruction[0] in _STOP_KINDS
@@ -2272,7 +2279,10 @@ def _fire_recovery(root: Path, sid: str, path: str, do_fire: Callable[[Path, str
                             reason = obstruction[1] if terminal else f"predecessor never cleared: {predecessor}"
                             _rewrite(path, {**retired, "recovery_retired": reason}, payload)
                             _clear_owed_fire(repo, sid)
-                            _notify_predecessor_retired(repo, sid, retired, payload, minted=True)
+                            _notify_predecessor_retired(
+                                repo, sid, retired, payload, minted=True,
+                                start_run=run_id if disposition in (None, "minted") else None,
+                            )
                             return False
                         if blocked:
                             if predecessor_gate[0] != HOLD_UNREADABLE_KIND:
@@ -3410,7 +3420,7 @@ def run(
                     recovered and (record_dir(root, recovered) / "recovery-launch.jsonl").exists()
                 )
                 if isinstance(predecessor, str) and predecessor != recovered and not protected:
-                    stop = _predecessor_terminal(root, predecessor, float(header.get("spooled_at") or 0))
+                    stop = _predecessor_terminal(root, predecessor, float(header.get("spooled_at") or 0), recovered)
                     prior_holds = int(header.get("held_count") or 0)
                     holds = prior_holds + (prior_holds < PREDECESSOR_HOLD_CAP)
                     if stop or (

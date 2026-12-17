@@ -1773,8 +1773,16 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
         if run_id:
             from coordinator_core.session.record_homes import home_dir
             from coordinator_core.ops.review_prep import run_lineage
-            if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id) or run_key not in run_lineage(root, run_id):
+            lineage = run_lineage(root, run_id) if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", run_id) else frozenset()
+            if run_key not in lineage:
                 raise ValueError("review inventory belongs to a different run")
+            # invariant: the fire's own run id can be the controller ask, whose record dir holds no manifest; the child run
+            # of the same lineage that holds it is the one measured.
+            run_id = next(
+                (c for c in (run_id, run_key, *sorted(lineage))
+                 if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", c) and (Path(home_dir(str(root), "warp")) / c / "manifest.json").is_file()),
+                run_id,
+            )
             run_dir = Path(home_dir(str(root), "warp")) / run_id
             manifest = json.loads((run_dir / "manifest.json").read_bytes())
             _check_run_base(root, run_dir, run_id, manifest, params["base"])

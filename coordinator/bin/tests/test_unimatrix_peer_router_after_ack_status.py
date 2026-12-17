@@ -1,6 +1,7 @@
 """An after-ack native-discovery turn outcome reaches `unimatrix-send --status` for the sender's message id."""
 import asyncio
 import importlib.util
+import json
 import os
 import subprocess
 import sys
@@ -108,3 +109,28 @@ def test_status_cli_prints_the_after_ack_failure(home):
                          env=env, capture_output=True, text=True, timeout=60)
     assert out.returncode == 0, out.stderr
     assert "not handed" in out.stdout and "muse" in out.stdout and "after-ack-outcomes.jsonl (turn-failed)" in out.stdout
+
+
+def test_status_reconciles_router_restart_expiry_and_late_receipt(home):
+    from _unimatrix import observed_state
+
+    mid = "m-expired-after-acceptance"
+    log = ms.router_log_path(home)
+    log.parent.mkdir(parents=True)
+    log.write_text(f"17:00:00 SENT sender -> codex-root {mid}\n", encoding="utf-8")
+    status = ms.codex_outcomes_path(home)
+    status.write_text(json.dumps({"msg_id": mid, "event": "held", "peer": "codex-root"}) + "\n", encoding="utf-8")
+    assert ms.lookup(mid, home)["state"] == "queued"
+    with status.open("a", encoding="utf-8") as journal:
+        journal.write(json.dumps({"msg_id": mid, "event": "failed", "outcome": ms.HELD_EXPIRED_RESTART}) + "\n")
+    out = subprocess.run(
+        [sys.executable, "-B", str(BIN / "unimatrix-send.py"), "--status", mid],
+        capture_output=True, text=True, timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert out.returncode == 0, out.stderr
+    assert "never delivered" in out.stdout
+    assert observed_state.write_seen(mid + "-other", "codex", "session", home)
+    assert ms.lookup(mid, home)["state"] == "not_handed"
+    assert observed_state.write_seen(mid, "codex", "session", home)
+    assert ms.lookup(mid, home)["state"] == "seen"

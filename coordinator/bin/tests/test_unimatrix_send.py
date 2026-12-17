@@ -1,6 +1,9 @@
 """unimatrix-send.py points at SendMessage when the router is unreachable."""
 import importlib.util
+import json
+import os
 import re
+import subprocess
 import sys
 import tempfile
 import time
@@ -11,6 +14,54 @@ import pytest
 _spec = importlib.util.spec_from_file_location("unimatrix_send_c3", Path(__file__).resolve().parents[1] / "unimatrix-send.py")
 us = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(us)
+
+
+@pytest.mark.parametrize(("scenario", "headline"), [
+    ("pending", "pending recipient confirmation"),
+    ("refused", "undelivered"),
+    ("ambiguous", "delivery unconfirmed"),
+    ("ssh-ambiguous", "delivery unconfirmed"),
+    ("later-refusal", "delivery unconfirmed"),
+    ("late-receipt", "seen at hook"),
+    ("later-attempt", "handed to machine-a"),
+])
+def test_status_cli_reconciles_local_acceptance_with_exact_delivery_evidence(tmp_path, scenario, headline):
+    status = us._core_module("message_status")
+    mid = "96f1facf-f587-4d85-a661-1b666ad28ae3"
+    log = status.router_log_path(tmp_path)
+    log.parent.mkdir(parents=True)
+    log.write_text(f"17:00:00 SENT sender -> receiver.machine-a {mid}\n", encoding="utf-8")
+    local = {"msg_id": mid, "side": "router-sent", "ok": True, "observed": "handed"}
+    far = {"msg_id": mid, "attempt_id": "first", "side": "mirror-out", "box": "machine-a",
+           "ok": False, "observed": "not_handed", "error": "carrier negotiation timed out before send"}
+    rows = [local, {**far, "msg_id": mid + "-other", "digest": mid}]
+    if scenario != "pending":
+        outcome = {**far, "unconfirmed": scenario != "refused"}
+        if scenario == "ssh-ambiguous":
+            outcome.update(side=None, transport="ssh", observed="unknown")
+        rows.append(outcome)
+    if scenario == "later-attempt":
+        rows.extend([
+            {**far, "attempt_id": "second", "ok": True, "observed": "handed", "error": ""},
+            {**far, "unconfirmed": True},
+        ])
+    if scenario == "later-refusal":
+        rows.append({**far, "attempt_id": "second"})
+    status.deliveries_path(tmp_path).write_text(
+        "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8",
+    )
+    if scenario == "late-receipt":
+        assert status.observed_state.write_seen(mid, "claude", "receiver", tmp_path)
+    result = subprocess.run(
+        [sys.executable, "-B", str(Path(us.__file__)), "--status", mid],
+        env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)},
+        capture_output=True, text=True, timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines()[0].startswith(headline)
+    if scenario != "pending":
+        assert "id first" in result.stdout
 
 
 _ENTRIES = [

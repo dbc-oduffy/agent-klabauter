@@ -476,7 +476,7 @@ def _resolves_in_tree(tree_root: Path, entry: str) -> bool:
 def _package_init_attribute_names(tree_root: Path, cache=None) -> set[str]:
     """Names `coordinator_core/__init__.py` itself binds or declares
     exported, checked ONLY against `from coordinator_core import X` (the
-    ambiguous bare shape — see `_extract_top_level_imports`). Two sources,
+    ambiguous bare shape — see `_extract_top_level_imports`). Three sources,
     both read from the restricted tree's OWN copy of `__init__.py` (never
     the real source) so a mirror missing the file, or shipping a stale one,
     is judged on what it actually ships:
@@ -484,6 +484,7 @@ def _package_init_attribute_names(tree_root: Path, cache=None) -> set[str]:
       - every name bound by a module-level `import`/`from ... import` in
         `__init__.py` (covers the eager `OP_KEY_SCOPE`, `WORKTREE_SCOPED_OPS`
         re-export),
+      - every module-level function, class and assigned name,
       - every string literal listed in a module-level `__all__` assignment
         (covers the PEP 562 `__getattr__` lazy re-exports, which bind no
         name until first access and so have no `import` node to see).
@@ -527,10 +528,15 @@ def _init_attribute_names(source: str) -> set[str]:
         elif isinstance(node, ast.Import):
             for alias in node.names:
                 names.add(alias.asname or alias.name.split(".", 1)[0])
-        elif isinstance(node, ast.Assign) and any(
-            isinstance(t, ast.Name) and t.id == "__all__" for t in node.targets
-        ):
-            if isinstance(node.value, (ast.List, ast.Tuple)):
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names.add(node.name)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            for target in targets:
+                _bound_target_names(target, names)
+            if "__all__" in {t.id for t in targets if isinstance(t, ast.Name)} and isinstance(
+                node.value, (ast.List, ast.Tuple)
+            ):
                 for elt in node.value.elts:
                     if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
                         names.add(elt.value)

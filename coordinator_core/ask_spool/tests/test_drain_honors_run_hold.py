@@ -203,3 +203,17 @@ def test_an_unreadable_hold_is_never_counted_toward_the_predecessor_cap(settings
     _, after = replay.entry(fx)
     assert fx.fire.calls == fires
     assert not after.get("recovery_retired") and not after.get("disposition")
+
+
+def test_a_predecessor_retired_for_the_mint_is_no_stop_for_that_mint_only(repo) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    now = _now()
+    predecessor = f"ask-{_stamp(now - 7200, 'aaaaaa')}"
+    successor = f"ask-{_stamp(now - 600, 'cccccc')}"
+    other = f"ask-{_stamp(now - 500, 'dddddd')}"
+    marker = {"status": "superseded", "superseded_evidence": {"kind": halted_run.SUPERSEDED_BY_SUCCESSOR, "successor": successor}}
+    _run(repo, predecessor, now=now, stage="halted", marker=marker)
+    assert drain._predecessor_terminal(repo, predecessor, 0.0, successor) is None
+    assert drain._predecessor_terminal(repo, predecessor, 0.0, other) == "superseded"
+    assert drain._predecessor_terminal(repo, predecessor, 0.0) == "superseded"

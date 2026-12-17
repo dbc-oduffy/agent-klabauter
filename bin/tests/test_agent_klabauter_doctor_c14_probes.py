@@ -105,6 +105,12 @@ def _is_parseable_probe_result(r: object) -> bool:
 # ---------------------------------------------------------------------------
 
 
+def _stamp_engine(root: Path) -> None:
+    stamp = root / "coordinator_core" / "_engine_stamp"
+    stamp.parent.mkdir(parents=True)
+    stamp.write_text("fixture\n", encoding="utf-8")
+
+
 class TestRootPointerProbe:
     """_run_probe_root_pointer() — absent / matched / mismatched / None-root paths.
 
@@ -144,7 +150,9 @@ class TestRootPointerProbe:
             "agent-klabauter.root.pointer must carry required=False (WARN, not hard FAIL)"
         )
         assert isinstance(result.remediation, str) and len(result.remediation) > 0
-        assert "setup.py --agent-klabauter-live-root" in result.remediation, (
+        setup = Path(__file__).resolve().parents[2] / "scripts" / "setup.py"
+        assert setup.is_file()
+        assert f'"{setup}" --register-only' in result.remediation, (
             f"Remediation should name the cold-path-valid writer first, got: {result.remediation!r}"
         )
 
@@ -157,11 +165,11 @@ class TestRootPointerProbe:
         monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
 
         agent_klabauter_root = tmp_path / "agent-klabauter-checkout"
-        agent_klabauter_root.mkdir()
+        _stamp_engine(agent_klabauter_root)
 
         pointer_dir = tmp_path / "machine-local"
         pointer_dir.mkdir()
-        (pointer_dir / ".agent-klabauter-live-root").write_text(str(agent_klabauter_root))
+        (pointer_dir / ".agent-klabauter-root").write_text(str(agent_klabauter_root), encoding="utf-8")
 
         result = mod._run_probe_root_pointer(agent_klabauter_root)
 
@@ -182,13 +190,13 @@ class TestRootPointerProbe:
         monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
 
         agent_klabauter_root = tmp_path / "agent-klabauter-checkout"
-        agent_klabauter_root.mkdir()
+        _stamp_engine(agent_klabauter_root)
         other_root = tmp_path / "some-other-checkout"
-        other_root.mkdir()
+        _stamp_engine(other_root)
 
         pointer_dir = tmp_path / "machine-local"
         pointer_dir.mkdir()
-        (pointer_dir / ".agent-klabauter-live-root").write_text(str(other_root))
+        (pointer_dir / ".agent-klabauter-root").write_text(str(other_root), encoding="utf-8")
 
         result = mod._run_probe_root_pointer(agent_klabauter_root)
 
@@ -199,6 +207,7 @@ class TestRootPointerProbe:
         assert result.status == mod._DEGRADED, (
             f"Expected DEGRADED for a stale/mismatched pointer, got {result.status!r}"
         )
+        assert str(other_root) in result.detail and str(agent_klabauter_root) in result.detail
         assert result.required is False
 
     def test_pointer_none_root_valid_existing_dir_is_pass(
@@ -210,11 +219,11 @@ class TestRootPointerProbe:
         monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
 
         cold_root = tmp_path / "cold-checkout"
-        cold_root.mkdir()
+        _stamp_engine(cold_root)
 
         pointer_dir = tmp_path / "machine-local"
         pointer_dir.mkdir()
-        (pointer_dir / ".agent-klabauter-live-root").write_text(str(cold_root))
+        (pointer_dir / ".agent-klabauter-root").write_text(str(cold_root), encoding="utf-8")
 
         result = mod._run_probe_root_pointer(None)
 
@@ -238,7 +247,8 @@ class TestRootPointerProbe:
 
         pointer_dir = tmp_path / "machine-local"
         pointer_dir.mkdir()
-        (pointer_dir / ".agent-klabauter-live-root").write_text("/some/path/that/does/not/exist")
+        missing = tmp_path / "missing-checkout"
+        (pointer_dir / ".agent-klabauter-root").write_text(str(missing), encoding="utf-8")
 
         result = mod._run_probe_root_pointer(None)
 
@@ -252,7 +262,9 @@ class TestRootPointerProbe:
             f"got {result.status!r}; detail: {result.detail!r}"
         )
         assert result.required is False
-        assert "setup.py --agent-klabauter-live-root" in result.remediation
+        setup = Path(__file__).resolve().parents[2] / "scripts" / "setup.py"
+        assert f'"{setup}" --register-only' in result.remediation
+        assert str(missing) in result.detail
 
     def test_pointer_none_root_absent_pointer_is_degraded(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -273,6 +285,23 @@ class TestRootPointerProbe:
             f"Expected DEGRADED when no pointer exists at all, got {result.status!r}"
         )
         assert result.required is False
+
+    def test_retired_pointer_is_ignored(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        mod = _require_module()
+        monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+        root = tmp_path / "published-engine"
+        _stamp_engine(root)
+        pointer_dir = tmp_path / "machine-local"
+        pointer_dir.mkdir()
+        (pointer_dir / ".agent-klabauter-live-root").write_text(str(root), encoding="utf-8")
+
+        result = mod._run_probe_root_pointer(None)
+
+        assert result.status == mod._DEGRADED
+        assert result.data == {
+            "pointer_path": str(pointer_dir / ".agent-klabauter-root"),
+            "present": False,
+        }
 
 
 # ---------------------------------------------------------------------------

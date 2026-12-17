@@ -689,6 +689,23 @@ def test_a_moved_or_empty_box_reports_nothing(tmp_path: Path, agent_klabauter_ro
     assert legacy_home_report(_home_with(tmp_path, legacy=legacy, new=new), agent_klabauter_root) is None
 
 
+def test_compatibility_link_reports_migrated_home_and_parked_directory(tmp_path, agent_klabauter_root):
+    from coordinator_core._settings_home import _link_legacy_to_new
+    from coordinator_core.install.settings_home_report import format_legacy_home_lines, legacy_home_report
+
+    home = _home_with(tmp_path, legacy=False, new=True)
+    parked = home / f"{_LEGACY}.retired-20261217T151816Z"
+    parked.mkdir()
+    _link_legacy_to_new(home / _LEGACY, home / _NEW)
+    report = legacy_home_report(home, agent_klabauter_root)
+    assert report.state == "migrated"
+    assert report.apply_command is None
+    wording = "\n".join(format_legacy_home_lines(report))
+    assert "compatibility link" in wording
+    assert str(parked) in wording
+    assert "Nothing was moved" not in wording
+
+
 def test_a_fresh_box_gets_the_new_directory_and_never_the_legacy_one(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

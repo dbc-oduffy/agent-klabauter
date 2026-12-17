@@ -3699,6 +3699,13 @@ def reverify_on_mismatch(
             got = check_verdict(root, run_id, measured, git_root)
             if got.verdict in ("green", "red", "pre_existing", ENV_DEFECT):
                 return got
+            if got.verdict == "mismatch" and not _inflight_path(root, run_id).exists():
+                # invariant: the child writes its verdict, then releases the marker; a verdict that arrived with the
+                # marker gone is final, so a still-mismatching key can never match this record by waiting.
+                return replace(
+                    got, detail=f"{got.detail}; the re-run overlay finished and its verdict cannot match this landing: "
+                    f"re-measure it (dispatch.measured_rev) before re-sending",
+                )
             return stale if got.verdict == "inconclusive" else None
 
         waited = land_deadline.wait_in_step(probe)

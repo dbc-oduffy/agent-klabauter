@@ -1206,6 +1206,10 @@ def write_halt_marker(
             next_action, accepted = _parked_envelope(Path(record_dir), _norm(sizing_rel), plan_rel, waits_on, next_action), True
     if HALT_REASON_FIELD not in payload:
         payload[HALT_REASON_FIELD] = halt_reason_for(halted)
+    from coordinator_core.ops.dispatch_emit import em_owed_halt
+
+    if (owed_exit := em_owed_halt.hand_off(_root_or_parent(Path(record_dir)), Path(record_dir), halted, plan_rel, sizing_rel)) is not None:
+        next_action, accepted = owed_exit, True
     if not accepted and halted == HALT_RAG_CORPUS_DOWN and sizing_rel:
         next_action, accepted = refire_next_action_for(
             halted, run_id=Path(record_dir).name, sizing_rel=_norm(sizing_rel), detail=RESTORE_MESSAGE

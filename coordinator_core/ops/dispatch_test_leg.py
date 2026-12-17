@@ -417,6 +417,16 @@ def _record_matched_head_leg(
     # The matched-head leg vouches the landed rows' declared paths too: `recorded_blobs` lands a withheld
     # path only when its bytes equal the blob stamped here.
     covered += [p for p in declared or [] if isinstance(p, str)]
+    run_id = _manifest_run_id(plan_file, manifest)
+    if run_id is not None:
+        # invariant: a manifest with no rows and no review_declared_paths still stamps every path the run would land,
+        # else land_halted_run's freshness check never finds the product blob and re-starts the leg forever.
+        from coordinator_core.ops.dispatch_emit.run_write_set import run_write_set_full
+
+        try:
+            covered += run_write_set_full(root, run_id, "", peer_held=False)[0]
+        except (ValueError, OSError):
+            pass
     stamped = stamp_green_leg(stamped, root, covered, targets=targets)
     body = json.dumps(stamped, indent=2).encode("utf-8")
     own = _leg_record_path(plan_file)

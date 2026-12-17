@@ -9,6 +9,8 @@ which runs a script by absolute path, so this file carries a `__main__` taking r
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import dataclasses
 import os
 import sys
@@ -30,6 +32,26 @@ REFUSAL_BACKOFF_S = 300
 
 # recompose_script's reason prefix for a persisting storage stall: retryable, never a refusal.
 STALL_REASON_PREFIX = "pack-read-stall:"
+
+_BUILDING: contextvars.ContextVar[frozenset] = contextvars.ContextVar("halt_resume_building", default=frozenset())
+
+
+def _build_key(root, run_id: str) -> tuple[str, str]:
+    return os.path.normcase(os.path.abspath(root)), run_id
+
+
+def building(root, run_id: str) -> bool:
+    """True inside this context's own `build` of the run: its compose-time gate stages the run's manifest before the script exists."""
+    return _build_key(root, run_id) in _BUILDING.get()
+
+
+@contextlib.contextmanager
+def _building(root, run_id: str):
+    token = _BUILDING.set(_BUILDING.get() | {_build_key(root, run_id)})
+    try:
+        yield
+    finally:
+        _BUILDING.reset(token)
 
 
 def _jsonable(value):
@@ -230,10 +252,11 @@ def build(root, run_id: str) -> Optional[dict]:
             ask_sizing, resume = _read_resume_inputs(root, run_id, sizing_rel)
         resume_plan_rel = resume.plan_rel if resume else None
         verdict = {"ask_sizing": _jsonable(ask_sizing), "resume": _jsonable(resume), **lookup_note}
-        script = compose_ask_script(**_compose_kwargs(
-            root, rd, run_id, sizing_rel, fragments, ask_sizing, resume,
-            session_id=session_id, run_base=run_base, stop_after=stop_after,
-        ))
+        with _building(root, run_id):
+            script = compose_ask_script(**_compose_kwargs(
+                root, rd, run_id, sizing_rel, fragments, ask_sizing, resume,
+                session_id=session_id, run_base=run_base, stop_after=stop_after,
+            ))
         if fragments:
             asp.publish_bodies(rd / PROMPTS_DIR, fragments, _write_staged_prompt)
         target = rd / COMPOSED_SCRIPT_FILE

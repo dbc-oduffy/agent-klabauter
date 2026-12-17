@@ -201,3 +201,25 @@ def test_suspect_locality_still_gates(probe_env, monkeypatch):
 
     assert r.required is True
     assert r.skipped is False
+
+
+def test_missing_shim_uses_engine_generator_and_registered_owner_template(probe_env, tmp_path, monkeypatch):
+    import os
+    from coordinator_core import machine_resolver
+
+    mod = _require_module()
+    suffix = "ps1" if os.name == "nt" else "sh"
+    owner = tmp_path / "owner checkout"
+    template = owner / "coordinator" / "templates" / "shell" / f"claude-author-shim.{suffix}.tmpl"
+    template.parent.mkdir(parents=True)
+    template.write_text(_healthy_body(), encoding="utf-8")
+    monkeypatch.setattr(machine_resolver, "registry_get", lambda key: (
+        str(owner) if key == "engine.working_repos.content_root" else None
+    ))
+    result = mod._run_probe_launch_chain()
+    generator = _REPO_ROOT / "coordinator" / "bin" / "gen-claude-author-shim.py"
+    assert generator.is_file()
+    assert result.required
+    assert str(generator) in result.remediation
+    assert str(template) in result.remediation
+    assert result.data["template_path"] == str(template)

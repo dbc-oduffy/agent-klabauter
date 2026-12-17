@@ -38,11 +38,24 @@ def unsupported(prog: str, platform: str, reason: str) -> int:
 def require_psutil(prog: str) -> int | None:
     """Return None when psutil imports; otherwise print one stderr line and return 1."""
     try:
-        import psutil  # noqa: F401
+        _load_psutil()
     except ImportError:
         print(f"{prog}: psutil is required (pip install psutil)", file=sys.stderr)
         return 1
     return None
+
+
+def _load_psutil() -> types.ModuleType:
+    try:
+        return importlib.import_module("psutil")
+    except ModuleNotFoundError as exc:
+        if exc.name != "psutil":
+            raise
+        try:
+            _engine_module("coordinator_core")
+        except OSError:
+            raise exc
+        return importlib.import_module("psutil")
 
 
 def load_governor(path: Path | None = None) -> types.ModuleType:
@@ -162,7 +175,7 @@ def proc_table() -> list[ProcRow]:
 
 def proc_cmdline(pid: int) -> str:
     """Command line of one pid (one open); "" when unreadable or the process is gone."""
-    import psutil
+    psutil = _load_psutil()
 
     try:
         return " ".join(psutil.Process(pid).cmdline())
@@ -227,7 +240,7 @@ def memory_status_darwin(avail_mb_fn=None, vm_fn=None, swap_fn=None) -> MemorySt
     if avail_mb_fn is None:
         avail_mb_fn = _host_sampler().avail_mb
     if vm_fn is None or swap_fn is None:
-        import psutil
+        psutil = _load_psutil()
 
         vm_fn = vm_fn or (lambda: psutil.virtual_memory().total)
         swap_fn = swap_fn or (lambda: (lambda s: (s.total, s.used))(psutil.swap_memory()))
@@ -442,7 +455,7 @@ def admission_file() -> Path:
 
 def tree_rss_mb(pid: int) -> float:
     """RSS in MB of ``pid`` plus its descendants (psutil)."""
-    import psutil
+    psutil = _load_psutil()
 
     proc = psutil.Process(pid)
     total = proc.memory_info().rss
@@ -455,7 +468,7 @@ def tree_rss_mb(pid: int) -> float:
 
 
 def pid_alive(pid: int) -> bool:
-    import psutil
+    psutil = _load_psutil()
 
     return psutil.pid_exists(pid)
 
@@ -465,7 +478,7 @@ _CREATE_TIME_TOLERANCE_S = 1.0
 
 def pid_create_time(pid: int) -> float | None:
     """Process create_time (epoch seconds) of ``pid``, or None when unreadable or gone."""
-    import psutil
+    psutil = _load_psutil()
 
     try:
         return float(psutil.Process(pid).create_time())
@@ -482,7 +495,7 @@ _UNSTAMPED_MAX_AGE_S = 6 * 3600.0
 
 def pid_image(pid: int) -> str | None:
     """Executable name of ``pid`` (lower-case), or None when unreadable or gone."""
-    import psutil
+    psutil = _load_psutil()
 
     try:
         return str(psutil.Process(pid).name()).lower()
@@ -498,7 +511,7 @@ _MAX_DOOR_HOPS = 2
 
 def parent_pid(pid: int) -> int | None:
     """Parent pid of ``pid``, or None when unreadable or gone."""
-    import psutil
+    psutil = _load_psutil()
 
     try:
         return int(psutil.Process(pid).ppid())
@@ -818,7 +831,7 @@ def cgroup_pids(cgroup: str) -> list[int]:
 
 def cgroup_rss_mb(cgroup: str) -> float:
     """RSS in MB of every process listed in cgroup-v2 ``cgroup``; 0.0 off Linux or when unreadable."""
-    import psutil
+    psutil = _load_psutil()
 
     total = 0
     for pid in cgroup_pids(cgroup):
@@ -840,7 +853,7 @@ def resolve_job_pids(keys) -> dict:
     import os
     import time
 
-    import psutil
+    psutil = _load_psutil()
 
     labels = {key: re.compile(r"(?<![\w-])" + re.escape(key[1]) + r"(?![\w-])")
               for key in keys if isinstance(key[1], str) and len(key[1]) >= _MIN_RUN_LABEL}
@@ -1343,7 +1356,7 @@ def _proc_peak_mb(proc, platform: str) -> float | None:
 def tree_peak_mb(pid: int, platform: str | None = None) -> float | None:
     """Peak RAM in MiB summed over ``pid`` and its live descendants; None when ``pid`` is unreadable."""
     try:
-        import psutil
+        psutil = _load_psutil()
 
         root = psutil.Process(pid)
         procs = [root, *root.children(recursive=True)]

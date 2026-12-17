@@ -662,11 +662,12 @@ def test_record_file_write_raises_typed_timeout_within_bound_and_abandoned_write
     real_write = Path.write_text
 
     def _blocked_write(self, *a, **k):
-        if self.name == "ask.txt":
+        if self.name.startswith("ask.txt"):
             gate.wait(10)
         return real_write(self, *a, **k)
 
     monkeypatch.setattr(Path, "write_text", _blocked_write)
+    monkeypatch.setattr(emit_op, "RECORD_INPUT_ATTEMPT_SECS", 0.2)
     import shutil
 
     parent = tmp_path / "rec"
@@ -697,11 +698,14 @@ def test_a_raw_ask_emit_fails_typed_within_bound_and_rolls_back_while_the_ask_fi
     real_write = Path.write_text
 
     def _blocked_write(self, *a, **k):
-        if self.name == ASK_TEXT_FILE:
+        if self.name.startswith(ASK_TEXT_FILE):
             gate.wait(10)
         return real_write(self, *a, **k)
 
     monkeypatch.setattr(Path, "write_text", _blocked_write)
+    from coordinator_core.ops.dispatch_emit import op as emit_op
+
+    monkeypatch.setattr(emit_op, "RECORD_INPUT_ATTEMPT_SECS", 0.2)
     started = time.monotonic()
     try:
         with pytest.raises(TimeoutError):
@@ -713,6 +717,52 @@ def test_a_raw_ask_emit_fails_typed_within_bound_and_rolls_back_while_the_ask_fi
     root = ask_repo / RECORD_DIR_ROOT
     assert not root.exists() or not any(root.iterdir())
     shutil.rmtree(root, ignore_errors=True)
+
+
+def test_an_ask_file_write_stalled_past_the_old_budget_is_retried_and_lands(tmp_path, monkeypatch):
+    import threading
+
+    from coordinator_core.ops.dispatch_emit import op as emit_op
+
+    gate = threading.Event()
+    calls = []
+    real_write = Path.write_text
+
+    def _first_stalls(self, *a, **k):
+        if self.name.startswith("ask.md"):
+            calls.append(1)
+            if len(calls) == 1:
+                gate.wait(10)
+        return real_write(self, *a, **k)
+
+    monkeypatch.setattr(Path, "write_text", _first_stalls)
+    monkeypatch.setattr(emit_op, "RECORD_INPUT_ATTEMPT_SECS", 0.2)
+    target = tmp_path / "rec" / "ask.md"
+    target.parent.mkdir()
+    try:
+        emit_op._write_record_file_bounded(target, "the PM ask")
+    finally:
+        gate.set()
+    assert target.read_text(encoding="utf-8") == "the PM ask" and len(calls) == 2
+
+
+def test_an_ask_file_write_that_never_lands_refuses_naming_nothing_minted_and_resubmit_safe(tmp_path, monkeypatch):
+    import threading
+
+    from coordinator_core.ops.dispatch_emit import op as emit_op
+
+    gate = threading.Event()
+    real_write = Path.write_text
+    monkeypatch.setattr(Path, "write_text", lambda self, *a, **k: gate.wait(10) if self.name.startswith("ask.md") else real_write(self, *a, **k))
+    monkeypatch.setattr(emit_op, "RECORD_INPUT_ATTEMPT_SECS", 0.1)
+    target = tmp_path / "rec" / "ask.md"
+    target.parent.mkdir()
+    try:
+        with pytest.raises(TimeoutError) as caught:
+            emit_op._write_record_file_bounded(target, "the PM ask")
+    finally:
+        gate.set()
+    assert "nothing was minted" in str(caught.value) and "resubmit is safe" in str(caught.value)
 
 
 def test_record_file_write_lands_on_a_healthy_dir(tmp_path):

@@ -173,6 +173,24 @@ try:
 except Exception:  # noqa: BLE001 - same fail-open contract as the gate above
     pass
 
+_ENGINE_SITE_DIR_NAME = "engine-site"
+
+
+def _prepend_engine_site() -> None:
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        home = settings_home()
+        if (home / _ENGINE_SITE_DIR_NAME).is_dir():
+            from coordinator_core.install import engine_interpreter
+
+            engine_interpreter.prepend_site(home)
+    except Exception:
+        return
+
+
+_prepend_engine_site()
+
 # Op-scope parity surface — re-exported for cross-repo contract consumers (e.g. DoE shim).
 # DR § AC-1b: importable as `from coordinator_core import OP_KEY_SCOPE, WORKTREE_SCOPED_OPS`.
 # Sourced from the dependency-free op_scopes module (not coordinator_core.ipc) so that

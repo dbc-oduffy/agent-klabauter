@@ -25,9 +25,7 @@ from typing import NamedTuple, Optional, Sequence
 
 from coordinator_core import _settings_home
 
-# invariant: ipc._prepend_engine_site loads this module on every engine and hook start and calls only
-# stamp() and engine_site_dir(); the provisioning half (subprocess, shutil, hashlib, timeouts,
-# win_portability, write_surface) is imported inside its users and WRITE_SURFACE is built on first read.
+# Keep provisioning imports off the bootstrap path.
 _DIR_NAME = "engine-site"
 _STAMP_NAME = ".engine-site-stamp"
 _PROBE_TIMEOUT_S = 30
@@ -51,6 +49,14 @@ def stamp(home: Optional[Path] = None) -> Optional[tuple[int, int]]:
     """The major.minor engine-site was provisioned for, or None when unstamped. Zero spawn."""
     read = _read_stamp(home)
     return read[0] if read else None
+
+
+def prepend_site(home: Optional[Path] = None) -> None:
+    """Put engine-site on sys.path only when its interpreter stamp matches."""
+    if stamp(home) == tuple(sys.version_info[:2]):
+        site = str(engine_site_dir(home))
+        if site not in sys.path:
+            sys.path.insert(0, site)
 
 
 REMEDY = "python3 scripts/setup.py"

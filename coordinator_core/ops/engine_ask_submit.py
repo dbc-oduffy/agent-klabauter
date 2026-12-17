@@ -581,6 +581,8 @@ def _fire_state(reply: dict) -> str:
     fired = reply.get("fire")
     if "refused" in reply:
         return "refused"
+    if reply.get("status") == "emit_pending":
+        return "emit_pending"
     if reply.get("queued"):
         return "blocked"
     if isinstance(fired, dict):
@@ -640,6 +642,9 @@ def _guidance(reply: dict) -> None:
         else:
             action = f"Check existing workflow fire records for {ids} before retrying."
         advice = "The launch outcome is unknown."
+    elif state == "emit_pending":
+        action = f"Retry after {reply.get('retry_after')}s: {_start_call(run_id)}."
+        advice = "The emit is still running; the run is minted and nothing is lost."
     elif state == "native":
         action = f"Run native_call in this session for {ids}."
         advice = "This host starts the workflow through its native Workflow tool."
@@ -654,6 +659,9 @@ def _guidance(reply: dict) -> None:
         blockers = json.dumps(reply.get("blockers") or [])
         action = f"Wait for the engine to clear the blockers for spool {reply.get('spool_id')}: {blockers}."
         advice = "The engine owns the queued submission."
+    elif not reply.get("fire_params"):
+        action = f"Start the run with {_start_call(run_id)}."
+        advice = "The run is minted and not started."
     else:
         action = f"Start {ids} once with workflow.fire using this reply's fire_params."
         advice = "The run is minted and ready to start."
@@ -687,17 +695,22 @@ def _supply_xs_scout_values(reply: dict, params: dict, repo_root: Optional[Path]
         reply["fire_args"] = {**fire_args, SCOUT_VALUES_ARG: values}
 
 
+def _is_notice_reply(reply: dict) -> bool:
+    """True for a reply whose ``script_path`` is the hook's ``minted-notice-*`` script and that names a run."""
+    script, run_id = reply.get("script_path"), reply.get("run_id")
+    return bool(isinstance(script, str) and isinstance(run_id, str) and run_id
+                and Path(script).name.startswith("minted-notice-") and script.endswith(".workflow.mjs"))
+
+
 def _own_start_route(reply: dict, params: dict, repo_root: Optional[Path]) -> Optional[str]:
     """Point a reply whose ``script_path`` is the hook's ``minted-notice-*`` script at the run's own start script.
 
     Sets ``script_path``, ``sha256`` and ``fire_args`` from ``minted_run._start`` (no script wait: the submit op's
     budget holds no sleep). Returns the refusal text when the run cannot start yet, else None; a reply that is
     not a notice with a run id is left as is."""
-    script = reply.get("script_path")
-    run_id = reply.get("run_id")
-    if not (isinstance(script, str) and isinstance(run_id, str) and run_id
-            and Path(script).name.startswith("minted-notice-") and script.endswith(".workflow.mjs")):
+    if not _is_notice_reply(reply):
         return None
+    run_id = reply["run_id"]
     from coordinator_core.ops.dispatch_emit import minted_run
 
     call = _start_call(run_id)
@@ -705,6 +718,11 @@ def _own_start_route(reply: dict, params: dict, repo_root: Optional[Path]) -> Op
         started = minted_run._start(Path(params.get("cwd") or repo_root), run_id, wait=False)
     except Exception as exc:  # noqa: BLE001 - the minted run survives; the reply names the start call
         return f"{type(exc).__name__}: {exc}; {START_ROUTE_MARKER}{call}"
+    if started.get("status") == minted_run.STATUS_EMIT_PENDING:
+        reply.pop("script_path", None)
+        reply.pop("sha256", None)
+        reply["status"], reply["retry_after"] = started["status"], started.get("retry_after")
+        return str(started.get("refusal"))
     route = started.get("fire_params")
     if not started.get("ok") or not isinstance(route, dict):
         return f"{started.get('refusal') or 'no fire route for the run'}; {START_ROUTE_MARKER}{call}"
@@ -916,10 +934,16 @@ def _submit_reply(params: dict, repo_root: Optional[Path] = None) -> dict:
         return reply
     for key, value in named_receipt.items():
         reply.setdefault(key, value)
+    if not params.get("fire", True) and _is_notice_reply(reply):
+        reply.pop("script_path", None)
+        reply.pop("sha256", None)
+        _record_named_draft(reply, params)
+        return reply
     if (start_refusal := _own_start_route(reply, params, repo_root)) is not None:
         reply.pop("script_path", None)
         reply.pop("sha256", None)
-        reply["fire_error"] = start_refusal
+        if reply.get("status") != "emit_pending":
+            reply["fire_error"] = start_refusal
         return reply
     _record_named_draft(reply, params)
     if bound is not None and reply.get("run_id") and reply.get("script_path"):

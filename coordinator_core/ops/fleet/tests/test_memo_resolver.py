@@ -1030,6 +1030,119 @@ class TestPublishedSpellingOfCentralReceiver:
             assert repo == doe, (rid, keys)
 
 
+@pytest.mark.parametrize("mirror_marker", ["flat-plugin", "registry"])
+def test_content_alias_skips_a_published_candidate(tmp_path, monkeypatch, mirror_marker):
+    from coordinator_core.ops.fleet.memo_draft import _classify_receiver_for_draft
+    from coordinator_core.ops.fleet.memo_wire import WireRefusal, resolve_receiver
+
+    doctrine = tmp_path / _DOE_REPO
+    mirror = tmp_path / "agent-coordinator"
+    home = _make_claude_home(tmp_path, {_DOE_KEY: doctrine, "content_root": mirror})
+    monkeypatch.setenv("CLAUDE_HOME", str(home))
+    alias = "coordinator-content-repo-em"
+    _install_doe_manifest(home, mirror, {"identity": {
+        "centralReceiverIds": [_DOE_EM, "content-root-em", alias],
+        "redirectAliases": [alias],
+    }})
+    if mirror_marker == "flat-plugin":
+        (mirror / ".claude-plugin").mkdir()
+        (mirror / ".claude-plugin" / "plugin.json").write_text("{}", encoding="utf-8")
+    else:
+        _add_mirrors(home, {"agent_coordinator": {"path": str(mirror)}})
+
+    assert _classify_receiver_for_draft(alias, dry_run=True) == _DOE_EM
+    target = resolve_receiver(alias)
+    assert target.receiver_repo_path == doctrine
+    assert isinstance(resolve_receiver(str(mirror)), WireRefusal)
+    assert not (mirror / "cross-repo").exists()
+
+
+def test_engine_alias_uses_declared_owner_without_authoring_seed(tmp_path, monkeypatch):
+    from coordinator_core.ops.fleet import _memo_resolver
+    from coordinator_core.ops.fleet.memo_draft import _classify_receiver_for_draft
+    from coordinator_core.ops.fleet.memo_wire import resolve_receiver
+
+    mirror = tmp_path / "agent-klabauter"
+    owner = tmp_path / "engine-source"
+    home = _make_claude_home(tmp_path, {"agent_klabauter": mirror, "engine_source": owner})
+    monkeypatch.setenv("CLAUDE_HOME", str(home))
+    monkeypatch.setattr(_memo_resolver, "_klabauter_source_key", lambda: None)
+    alias = "agent-klabauter-em"
+    owner_id = "engine-source-em"
+    _add_mirrors(home, {"agent_klabauter": {"path": str(mirror), "owner": owner_id}})
+
+    assert _classify_receiver_for_draft(alias, dry_run=True) == owner_id
+    target = resolve_receiver(alias)
+    assert target.receiver_repo_path == owner
+    assert not (mirror / "cross-repo").exists()
+
+
+@pytest.mark.spawns_process
+@pytest.mark.parametrize("alias", ["agent-klabauter-em", "coordinator-content-repo-em"])
+def test_issue_six_alias_draft_and_send(tmp_path, monkeypatch, alias):
+    from coordinator_core.ops.fleet.memo_draft import _BODY_PLACEHOLDER, _memo_draft
+    from coordinator_core.ops.fleet.memo_send import _memo_send
+    from coordinator_core.ops.fleet.memo_wire import WireRefusal, resolve_receiver
+    from coordinator_core.ops.fleet.tests.test_memo_send import (
+        _delivered_text,
+        _make_receiver_git_repo,
+        _make_sender_git_repo,
+    )
+
+    sender = _make_sender_git_repo(tmp_path)
+    owner = _make_receiver_git_repo(tmp_path, name="working-owner")
+    mirror = tmp_path / "published-copy"
+    content_alias = alias == "coordinator-content-repo-em"
+    canonical = _DOE_EM if content_alias else "engine-source-em"
+    repos = {"sender_repo": sender}
+    if content_alias:
+        repos.update({"content_root": mirror, _DOE_KEY: owner})
+    else:
+        repos.update({"agent_klabauter": mirror, "engine_source": owner})
+    home = _make_claude_home(tmp_path, repos)
+    monkeypatch.setenv("CLAUDE_HOME", str(home))
+    if content_alias:
+        _install_doe_manifest(home, mirror, {"identity": {
+            "centralReceiverIds": [_DOE_EM, "content-root-em", alias],
+            "redirectAliases": [alias],
+        }})
+        _add_mirrors(home, {"agent_coordinator": {"path": str(mirror)}})
+    else:
+        _add_mirrors(home, {"agent_klabauter": {"path": str(mirror), "owner": canonical}})
+
+    drafted = _memo_draft({
+        "dry_run": False, "topic": "issue-six", "to": alias, "title": "Memo routing",
+        "kind": "fyi", "summary": "Verify routing to the working owner.",
+        "classify_receiver": True,
+    }, repo_root=sender / ".git")
+    assert drafted["exit_code"] == 0, drafted
+    outbox = sender / ".coordinator-local" / "memo-outbox"
+    draft = outbox / "issue-six.md"
+    body = "Disposable memo for the working owner's inbox.\n"
+    draft.write_text(draft.read_text(encoding="utf-8").replace(_BODY_PLACEHOLDER, body),
+                     encoding="utf-8")
+
+    sent = _memo_send({"dry_run": False, "topic": "issue-six"}, repo_root=sender)
+
+    assert sent["exit_code"] == 0 and not sent["failed"], sent
+    assert sent["acted"][0]["delivery_commit_sha"]
+    assert body.strip() in _delivered_text(owner)
+    assert not draft.exists()
+    receipt = (outbox / "sent" / "issue-six.md").read_text(encoding="utf-8")
+    assert "status: sent" in receipt and canonical in receipt
+    assert isinstance(resolve_receiver(str(mirror)), WireRefusal)
+    assert not (mirror / "cross-repo").exists()
+    mirror_link = tmp_path / "mirror-link"
+    try:
+        mirror_link.symlink_to(mirror, target_is_directory=True)
+    except OSError as exc:
+        if os.name != "nt":
+            raise
+        pytest.skip(f"Directory symlinks unavailable: {exc}")
+    assert isinstance(resolve_receiver(str(mirror_link)), WireRefusal)
+    assert not (mirror / "cross-repo").exists()
+
+
 class TestExternalWorkspaceReceiverRefused:
     """A receiver whose repo root is inside a registered external workspace is refused."""
 

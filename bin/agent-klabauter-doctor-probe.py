@@ -34,8 +34,8 @@ prerequisites before any selection is applied — see `_ensure_core_importable`)
                          frontmatter/schemas/ still matches DoE HEAD (DEGRADED on drift,
                          DEGRADED-as-INDETERMINATE when the DoE clone is unreadable,
                          SKIP when no DoE clone exists on this machine).
-  agent-klabauter.root.pointer    OPTIONAL — agent-klabauter-live-root pointer file present at
-                         <settings-home>/machine-local/.agent-klabauter-live-root and matches the resolved
+  agent-klabauter.root.pointer    OPTIONAL — published engine pointer file present at
+                         <settings-home>/machine-local/.agent-klabauter-root and matches the resolved
                          COORDINATOR_ENGINE_ROOT (DEGRADED, not hard FAIL, on absence/mismatch — without it,
                          per-invoke resolution falls back to a bash subprocess with a 5 s
                          timeout on Windows).
@@ -2287,20 +2287,44 @@ def _run_probe_launch_chain() -> _ProbeResult:
 
     tmpl_name = f"claude-author-shim.{'ps1' if is_windows else 'sh'}.tmpl"
     root = Path(str(content_root))
+    from coordinator_core.machine_resolver import registry_get
+
+    owner_roots = [root]
+    for key in ("engine.working_repos.content_root", "plugin.mirrors.coordinator-claude.live_path"):
+        if owner := registry_get(key):
+            owner_roots.append(Path(owner))
     tmpl = next(
-        (p for p in (root / "coordinator" / "templates" / "shell" / tmpl_name,
-                     root / "templates" / "shell" / tmpl_name) if p.is_file()),
-        root / "templates" / "shell" / tmpl_name,
-    )
-    gen = next(
-        (p for p in (root / "coordinator" / "bin" / "gen-claude-author-shim.py",
-                     root / "bin" / "gen-claude-author-shim.py") if p.is_file()),
+        (path / tmpl_name for owner in owner_roots
+         for path in (owner / "coordinator" / "templates" / "shell", owner / "templates" / "shell")
+         if (path / tmpl_name).is_file()),
         None,
     )
-    fix = (
-        f"python3 {gen or '<engine-clone>/coordinator/bin/gen-claude-author-shim.py'} "
-        f"--shell {'powershell' if is_windows else 'bash'} --template {tmpl}"
+    engine = Path(__file__).resolve().parents[1]
+    gen = next(
+        (p for p in (root / "coordinator" / "bin" / "gen-claude-author-shim.py",
+                     root / "bin" / "gen-claude-author-shim.py",
+                     engine / "coordinator" / "bin" / "gen-claude-author-shim.py",
+                     engine / "bin" / "gen-claude-author-shim.py") if p.is_file()),
+        None,
     )
+    data["generator_path"] = str(gen) if gen else None
+    data["template_path"] = str(tmpl) if tmpl else None
+    if gen is None:
+        fix = "Restore the engine's gen-claude-author-shim.py launcher."
+    else:
+        from shlex import quote
+
+        if is_windows:
+            def quote(value: str) -> str:
+                return "'" + value.replace("'", "''") + "'"
+        python = "python" if is_windows else "python3"
+        shell = "powershell" if is_windows else "bash"
+        fix = f"{python} {quote(str(gen))} --shell {shell}"
+        if tmpl is not None:
+            fix += f" --template {quote(str(tmpl))}"
+        else:
+            fix = (f"Obtain {tmpl_name} from the DoE content owner and supply its installed path "
+                   f"with --template when running {fix}.")
 
     if not shim.is_file():
         return _ProbeResult(
@@ -3532,189 +3556,38 @@ _ROOT_POINTER_PROBE = "agent-klabauter.root.pointer"
 
 
 def _run_probe_root_pointer(agent_klabauter_root: Path | None) -> _ProbeResult:
-    """Probe agent-klabauter.root.pointer — REQUIRED=False (WARN, not hard FAIL) on absence.
-
-    Checks that the agent-klabauter-live-root pointer file exists at
-    <settings-home>/machine-local/.agent-klabauter-live-root and that its content matches the
-    resolved COORDINATOR_ENGINE_ROOT.
-
-    Rationale (DEC-2, F17): without the pointer, COORDINATOR_ENGINE_ROOT resolution falls back to a
-    bash subprocess (coordinator-agent-klabauter-root.sh) with a 5 s timeout — on Windows this
-    bash-fallback subprocess spawn is the dominant per-invoke latency cost, hanging ~5 s
-    on every hook/invoke round-trip when the pointer is absent.
-
-    Verdict shape:
-      - Pointer present AND content matches resolved root -> PASS.
-      - Pointer present but content diverges from resolved root -> DEGRADED (actionable,
-        not hard FAIL) — stale pointer, same remediation as absent.
-      - Pointer absent -> DEGRADED (actionable, not hard FAIL) — remediation names the
-        cold-path-valid writer, `scripts/setup.py --agent-klabauter-live-root <path>`, first, with
-        gen-agent-klabauter-live-root-pointer.py kept only as the warm/registry-case alternative.
-      - agent_klabauter_root is None (probe 1 unresolved, the cold box): pointer existence is
-        still checked, and — because there is no resolved root to compare against —
-        the pointer content itself is validated as a single line naming an EXISTING
-        directory. Valid single-line existing-dir content -> PASS. Absent, multi-line,
-        or naming a path that does not exist -> DEGRADED with a finding saying which.
-
-    Negative-spec:
-      - Does NOT write the pointer file — read-only diagnostic. On a registry-resolved
-        (warm) box the writer is `gen-agent-klabauter-live-root-pointer.py`; on a cold box with no
-        registry to resolve from, the cold-path-valid writer is
-        `scripts/setup.py --agent-klabauter-live-root <path>` (coordinator-content-repo C1b names the warm writer;
-        this plan's C2 supplies the cold one).
-      - Does NOT emit BROKEN/hard-fail on absence on a warm box — a missing pointer
-        degrades per-invoke latency there, it does not break correctness (the ladder
-        fallback still resolves COORDINATOR_ENGINE_ROOT, just slowly). REQUIRED stays
-        false even on the cold-box content-validation arm: an invalid pointer with no
-        resolved root is still only a latency/actionability concern, not a correctness
-        break for a box where the registry DOES resolve.
-
-    Probe-authoring invariant: wraps all logic so unexpected exceptions become
-    a BROKEN verdict, never an unhandled crash.
-
-    Spec backlink: pln-agent-klabauter-windows-portability-a48fac § C14
-    """
+    """Check the published engine pointer used by engine_bootstrap."""
     try:
-        settings_home = _resolve_settings_home()
-        pointer_path = settings_home / "machine-local" / ".agent-klabauter-live-root"
-
-        if not pointer_path.exists():
-            return _ProbeResult(
-                probe=_ROOT_POINTER_PROBE,
-                status=_DEGRADED,
-                detail=(
-                    f"agent-klabauter-live-root pointer absent at {str(pointer_path)!r}. Without it, "
-                    "per-invoke COORDINATOR_ENGINE_ROOT resolution falls back to a bash subprocess "
-                    "with a 5 s timeout — this is the dominant latency cost on Windows "
-                    "per-invoke/hook round-trips."
-                ),
-                remediation=(
-                    "On a cold box (no registry to resolve from), run "
-                    f"scripts/setup.py --agent-klabauter-live-root <path> to populate {str(pointer_path)!r}. "
-                    "On a warm/registry-resolved box, gen-agent-klabauter-live-root-pointer.py is the "
-                    "install-time alternative."
-                ),
-                required=False,
-                data={"pointer_path": str(pointer_path), "present": False},
-            )
-
+        pointer_path = _resolve_settings_home() / "machine-local" / ".agent-klabauter-root"
+        data = {"pointer_path": str(pointer_path), "present": pointer_path.exists()}
+        engine = Path(__file__).resolve().parents[1]
+        python = "python" if os.name == "nt" else "python3"
+        remedy = f'Run {python} "{engine / "scripts" / "setup.py"}" --register-only from the installed engine.'
         try:
-            pointer_content = pointer_path.read_text(encoding="utf-8").strip()
+            content = pointer_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            detail = f"Engine root pointer absent at {pointer_path}."
         except (OSError, UnicodeDecodeError) as exc:
-            return _ProbeResult(
-                probe=_ROOT_POINTER_PROBE,
-                status=_DEGRADED,
-                detail=f"agent-klabauter-live-root pointer present but unreadable: {exc}",
-                remediation=(
-                    "Check permissions on the pointer file, or re-run the install-time "
-                    f"pointer writer (gen-agent-klabauter-live-root-pointer.py) to regenerate {str(pointer_path)!r}."
-                ),
-                required=False,
-                data={"pointer_path": str(pointer_path), "present": True},
-            )
-
-        if agent_klabauter_root is None:
-            # Cold box: nothing resolved to compare against, so the pointer content
-            # itself is the only signal — it must be a single line naming an
-            # existing directory, else there is nothing a cold-path caller could use.
-            content_lines = pointer_content.splitlines()
-            if len(content_lines) != 1:
+            detail = f"Engine root pointer unreadable at {pointer_path}: {exc}"
+        else:
+            data["content"] = content
+            target = Path(content)
+            if len(content.splitlines()) != 1 or not target.is_absolute():
+                detail = f"Engine root pointer at {pointer_path} must contain one absolute path."
+            elif not target.joinpath(*_ENGINE_STAMP_RELATIVE_PARTS).is_file():
+                detail = f"Engine root pointer at {pointer_path} names {target}, which does not contain a published engine stamp."
+            elif (agent_klabauter_root is not None and _engine_root_is_stamped(agent_klabauter_root)
+                  and target.resolve() != agent_klabauter_root.resolve()):
+                detail = f"Engine root pointer names {target} but the resolved published engine is {agent_klabauter_root}."
+            else:
                 return _ProbeResult(
-                    probe=_ROOT_POINTER_PROBE,
-                    status=_DEGRADED,
-                    detail=(
-                        f"agent-klabauter-live-root pointer at {str(pointer_path)!r} is not a single "
-                        f"line ({len(content_lines)} lines) — cannot be used as a "
-                        "cold-box COORDINATOR_ENGINE_ROOT source."
-                    ),
-                    remediation=(
-                        "Run scripts/setup.py --agent-klabauter-live-root <path> to rewrite "
-                        f"{str(pointer_path)!r} as a single line naming an existing "
-                        "directory."
-                    ),
-                    required=False,
-                    data={"pointer_path": str(pointer_path), "present": True, "content": pointer_content},
+                    probe=_ROOT_POINTER_PROBE, status=_PASS, required=False,
+                    detail=f"Engine root pointer at {pointer_path} names published engine {target}.",
+                    remediation="—", data=data,
                 )
-            if not Path(content_lines[0]).is_dir():
-                return _ProbeResult(
-                    probe=_ROOT_POINTER_PROBE,
-                    status=_DEGRADED,
-                    detail=(
-                        f"agent-klabauter-live-root pointer at {str(pointer_path)!r} names "
-                        f"{content_lines[0]!r}, which is not an existing directory — "
-                        "COORDINATOR_ENGINE_ROOT unresolved (see agent-klabauter.root.resolve)."
-                    ),
-                    remediation=(
-                        "Run scripts/setup.py --agent-klabauter-live-root <path> to rewrite "
-                        f"{str(pointer_path)!r} with a path to an existing AGENT_KLABAUTER_ROOT "
-                        "checkout."
-                    ),
-                    required=False,
-                    data={"pointer_path": str(pointer_path), "present": True, "content": pointer_content},
-                )
-            return _ProbeResult(
-                probe=_ROOT_POINTER_PROBE,
-                status=_PASS,
-                detail=(
-                    f"agent-klabauter-live-root pointer present at {str(pointer_path)!r} "
-                    f"(content: {pointer_content!r}), naming an existing directory; "
-                    "content-match against a resolved root skipped — "
-                    "COORDINATOR_ENGINE_ROOT unresolved (see agent-klabauter.root.resolve)."
-                ),
-                remediation="—",
-                required=False,
-                data={"pointer_path": str(pointer_path), "present": True, "content": pointer_content},
-            )
-
-        # Normalize both sides (str, no trailing separators) before comparing —
-        # avoid false-positive mismatches from trailing slashes / path separator style.
-        resolved_str = str(agent_klabauter_root).rstrip("/\\")
-        pointer_str = pointer_content.rstrip("/\\")
-
-        if pointer_str != resolved_str:
-            try:
-                pointer_resolved = Path(pointer_content).resolve()
-                same_target = pointer_resolved == agent_klabauter_root.resolve()
-            except Exception:
-                same_target = False
-            if not same_target:
-                return _ProbeResult(
-                    probe=_ROOT_POINTER_PROBE,
-                    status=_DEGRADED,
-                    detail=(
-                        f"agent-klabauter-live-root pointer content {pointer_content!r} does not match "
-                        f"resolved COORDINATOR_ENGINE_ROOT {resolved_str!r} — stale pointer."
-                    ),
-                    remediation=(
-                        "Run scripts/setup.py --agent-klabauter-live-root <path> to refresh "
-                        f"{str(pointer_path)!r} with the current COORDINATOR_ENGINE_ROOT. "
-                        "On a warm/registry-resolved box, gen-agent-klabauter-live-root-pointer.py is the "
-                        "install-time alternative."
-                    ),
-                    required=False,
-                    data={
-                        "pointer_path": str(pointer_path),
-                        "present": True,
-                        "content": pointer_content,
-                        "resolved_root": resolved_str,
-                    },
-                )
-
         return _ProbeResult(
-            probe=_ROOT_POINTER_PROBE,
-            status=_PASS,
-            detail=(
-                f"agent-klabauter-live-root pointer present at {str(pointer_path)!r} and matches "
-                f"resolved COORDINATOR_ENGINE_ROOT {resolved_str!r}."
-            ),
-            remediation="—",
-            required=False,
-            data={
-                "pointer_path": str(pointer_path),
-                "present": True,
-                "content": pointer_content,
-                "resolved_root": resolved_str,
-            },
+            probe=_ROOT_POINTER_PROBE, status=_DEGRADED, required=False,
+            detail=detail, remediation=remedy, data=data,
         )
     except Exception as exc:
         # Probe-authoring invariant: optional probe unexpected failure -> SKIP envelope.

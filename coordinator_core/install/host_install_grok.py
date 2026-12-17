@@ -301,12 +301,12 @@ def _grok_dir(home: Optional[Path], env: Mapping[str, str], platform: Optional[s
 LOCAL_ONLY_FILES = frozenset({".claude/settings.local.json"})
 LEGACY_MARKETPLACE = "coordinator-claude"
 #: Claude-only parts of the plugin tree that Grok's installed copy never keeps: directories by name, files by relative path.
-RAW_TREE_DIRS = frozenset({"tests", ".trash", BACKUP_DIR})
+RAW_TREE_DIRS = frozenset({".git", "tests", ".trash", BACKUP_DIR})
 RAW_TREE_FILES = frozenset({"hooks/hooks.json"})
 
 
 def raw_leftovers(root: Path) -> list[str]:
-    """Relative paths under `root` that belong to the raw Claude plugin tree only (a `tests/` or backup directory, `hooks/hooks.json`)."""
+    """Relative paths that must be removed from a Grok plugin copy."""
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
         base = Path(dirpath).relative_to(root)
@@ -314,7 +314,8 @@ def raw_leftovers(root: Path) -> list[str]:
             if d in RAW_TREE_DIRS:
                 found.append((base / d).as_posix())
                 dirnames.remove(d)
-        found.extend(rel for f in filenames if (rel := (base / f).as_posix()) in RAW_TREE_FILES)
+        found.extend(rel for f in filenames
+                     if (rel := (base / f).as_posix()) in RAW_TREE_FILES or f == ".git")
     return sorted(found)
 
 
@@ -322,7 +323,7 @@ def _strip_raw(root: Path) -> None:
     """Delete the raw-tree-only parts from an installed copy."""
     for rel in raw_leftovers(root):
         target = root / rel
-        if target.is_dir():
+        if not target.is_symlink() and target.is_dir():
             shutil.rmtree(target, ignore_errors=True)
         else:
             target.unlink(missing_ok=True)
@@ -335,10 +336,10 @@ def tree_digest(root: Path) -> Optional[str]:
         return None
     digest = hashlib.sha256()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d != ".git" and d not in RAW_TREE_DIRS)
+        dirnames[:] = sorted(d for d in dirnames if d not in RAW_TREE_DIRS)
         for name in sorted(filenames):
             path = Path(dirpath) / name
-            if path.relative_to(root).as_posix() in LOCAL_ONLY_FILES | RAW_TREE_FILES:
+            if name == ".git" or path.relative_to(root).as_posix() in LOCAL_ONLY_FILES | RAW_TREE_FILES:
                 continue
             try:
                 data = path.read_bytes()
@@ -368,7 +369,11 @@ def _read_registry(grok_dir: Path) -> Optional[dict]:
         repos = json.loads(path.read_bytes()).get("repos", {})
     except (OSError, ValueError, AttributeError):
         return None
-    ok = isinstance(repos, dict) and all(isinstance(v, dict) and isinstance(v.get("plugins", {}), dict) for v in repos.values())
+    ok = isinstance(repos, dict) and all(
+        Path(key).parts == (key,) and key != ".."
+        and isinstance(entry, dict) and isinstance(entry.get("plugins", {}), dict)
+        for key, entry in repos.items()
+    )
     return repos if ok else None
 
 
@@ -407,8 +412,8 @@ def _fault(entry: dict, source: Path, want: str) -> Optional[str]:
     installed = Path(str(entry.get("path")))
     if tree_digest(installed) != want:
         return "installed copy is missing or its bytes differ from the source"
-    if raw_leftovers(installed):
-        return "installed copy still carries the raw Claude plugin tree (tests or hooks/hooks.json)"
+    if leftovers := raw_leftovers(installed):
+        return f"installed copy still carries raw tree content: {', '.join(leftovers[:3])}"
     return None
 
 
@@ -653,10 +658,22 @@ def reconcile_plugin(
             failure = f"grok plugin install exited {code}: {out.strip()[:200]}"
     missing: tuple[str, ...] = ()
     if failure is None:
-        for installed in (_read_registry(grok_dir) or {}).values():
-            if name in installed.get("plugins", {}) and isinstance(installed.get("path"), str):
-                _strip_raw(Path(installed["path"]))
-        failure, missing = _verify(grok_dir, run, env, binary, name, source, want, before)
+        try:
+            for key, installed in (_read_registry(grok_dir) or {}).items():
+                if name in installed.get("plugins", {}) and isinstance(installed.get("path"), str):
+                    target = Path(installed["path"])
+                    if target.resolve() == source.resolve():
+                        failure = "installed copy points to the source checkout"
+                        break
+                    plugins = grok_dir / "installed-plugins"
+                    if target.is_symlink() or target.resolve() != plugins.resolve() / key:
+                        failure = "installed copy is outside its managed registry directory"
+                        break
+                    _strip_raw(target)
+        except OSError as exc:
+            failure = f"installed copy could not be cleaned: {exc}"
+        if failure is None:
+            failure, missing = _verify(grok_dir, run, env, binary, name, source, want, before)
     if failure is not None:
         try:
             _restore(grok_dir, backup, keys_before)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import os
 
 import pytest
 
@@ -12,6 +13,24 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from subprocess import CompletedProcess
+
+
+@pytest.mark.parametrize("stamp", [None, "0.0", "matching"])
+def test_package_import_uses_only_compatible_engine_site(tmp_path, stamp):
+    site = ei.engine_site_dir(tmp_path)
+    site.mkdir()
+    if stamp is not None:
+        minor = "%d.%d" % sys.version_info[:2] if stamp == "matching" else stamp
+        (site / ".engine-site-stamp").write_text(minor + "\n", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-S", "-c",
+         "import coordinator_core, sys; print(sys.argv[1] in sys.path)", str(site)],
+        cwd=Path(__file__).resolve().parents[3],
+        env={**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)},
+        capture_output=True, text=True, check=True,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.stdout.strip() == str(stamp == "matching")
 
 
 def _fake_pip(calls, *, rc: int = 0, populate: bool = True):

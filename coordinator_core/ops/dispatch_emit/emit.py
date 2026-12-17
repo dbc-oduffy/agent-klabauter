@@ -3131,7 +3131,7 @@ def _foreign_red_clause() -> str:
         "A target red in the live tree whose failure names a path a peer holds uncommitted "
         "is not yours: report it in your summary with the holders and the EM's remedy line "
         "(pause the holders and commit, or wait until they end; then re-run the same command), "
-        "and it is not a BLOCKED. Measure nothing at base and copy no tree."
+        "and it is not a BLOCKED. Measure nothing at base and copy no tree, bar the pinned replay below."
     )
 
 
@@ -3140,7 +3140,9 @@ def _isolated_arm_build_clause() -> str:
     return (
         "Build in the live tree and test it there: a footprint path another run has "
         "uncommitted lines in is not rebuilt wholesale. Edit only your own hunks into the "
-        "live path so a peer's lines survive. Clone, export or copy no tree."
+        "live path so a peer's lines survive. Clone, export or copy no tree. "
+        "Only exception: your row's own acceptance requires a check at a named commit. Then `git archive` "
+        "that commit into your row-owned scratch directory and run that check there; the fix stays in the live tree."
     )
 
 
@@ -6104,6 +6106,8 @@ def _run_row_helper_js(
         "  function _isPathOnly(s) {\n"
         "    return !/\\s/.test(s) && /[\\/\\\\]/.test(s) && /\\.(md|json)$/.test(s);\n"
         "  }\n"
+        # trap: a reply opens with narration; these labelled lines of the report carry the cause and what clears it.
+        "  const _REASON_NAMED_RE = /^(?:implemented|blocker|reason|cause|remaining|remedy)[*_`]{0,2}\\s*:[*_`]{0,2}/i;\n"
         "  function _reasonOf(result) {\n"
         "    const raw = typeof result === 'string';\n"
         "    const t = raw ? result : JSON.stringify(result ?? null);\n"
@@ -6118,6 +6122,8 @@ def _run_row_helper_js(
         "      if (own && !_isPathOnly(own)) return own.slice(0, 1000);\n"
         "      if (own && !pathOnly) pathOnly = own;\n"
         "    }\n"
+        "    const named = lines.map(tidy).filter((l) => _REASON_NAMED_RE.test(l) && !_isPathOnly(l.replace(_REASON_NAMED_RE, '').trim()));\n"
+        "    if (named.length) return named.join(' ').slice(0, 1000);\n"
         "    for (const l of lines) {\n"
         "      if (_REASON_STATUS_RE.test(l) || _DEP_ANY_STATUS_RE.test(l)) continue;\n"
         "      const o = tidy(l);\n"

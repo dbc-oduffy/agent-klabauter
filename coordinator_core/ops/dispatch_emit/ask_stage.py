@@ -1935,6 +1935,7 @@ def _renew_park(
     *,
     last_activity: Mapping[str, float],
     reason: str = "",
+    overlaps: Optional[Mapping[str, Sequence[str]]] = None,
 ) -> Optional[dict]:
     """Park `run_id` on `blockers`, keeping its run token. A started or past-deadline record is cleared
     first so the park takes a fresh deadline and the next wake's O_EXCL claim can win; the prior record's
@@ -1953,6 +1954,29 @@ def _renew_park(
         resume_action=prior.get("resume_action"),
         on_blocker_dead=prior.get("on_blocker_dead"),
     )
+
+
+#: Seconds a minted run must have waited before an unstarted one stops reserving files; younger may be mid-stage.
+UNSTARTED_MINT_QUIET_S = 600.0
+
+
+def _unstarted_mint(root: Path, rid: str) -> bool:
+    """True when `rid` is only minted: its run stage is absent or `minted` with no fire, no Workflow executing it, and it was minted over `UNSTARTED_MINT_QUIET_S` ago. Any unreadable source is False (the hold stays)."""
+    import time
+
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner, run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    try:
+        stage = read_run_stage(root, rid) or {}
+        if stage.get("stage") not in (None, "minted") or stage.get("fire_id") or "staged_at" in stage:
+            return False
+        minted = run_token.minted_at(root, rid)
+        if minted is None or time.time() - minted <= UNSTARTED_MINT_QUIET_S:
+            return False
+        return not co_tenant_owner._workflow_executing(root, rid)
+    except Exception:  # noqa: BLE001 - an unreadable source is no evidence the run is unstarted
+        return False
 
 
 def _without_blocker_withholds(root: Path, hits: Mapping[str, Sequence[str]]) -> dict[str, list[str]]:
@@ -2081,7 +2105,11 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
     if hits:
         from coordinator_core.ops.dispatch_emit import blocker_check
 
-        hits = {rid: paths for rid, paths in hits.items() if not blocker_check.run_terminal(root, rid)}
+        # invariant: a run only minted is started later and then checks overlap itself; holding it here deadlocks a chain that runs it after this run.
+        hits = {
+            rid: paths for rid, paths in hits.items()
+            if not blocker_check.run_terminal(root, rid) and not _unstarted_mint(root, rid)
+        }
     if hits:
         held = _held_token_records(root)
         hits = _recorded_run_ids(root, hits, held)
@@ -2108,7 +2136,10 @@ def _refuse_live_write_overlap(root: Path, run_id: str, writes: Sequence[str]) -
                 stage_wait.clear(root, run_id)
                 return None
         if cycle_refusal is None:
-            parked = _renew_park(root, run_id, blockers, writes, prior, last_activity=activity)
+            parked = _renew_park(
+                root, run_id, blockers, writes, prior, last_activity=activity,
+                overlaps={rid: hits[rid] for rid in blockers if rid in hits},
+            )
             if parked is not None:
                 return parked
         else:
@@ -3266,7 +3297,7 @@ def stage(
     if waiting is not None:
         raise StageWaiting(
             f"{STAGE_WAIT_PARKED}: writes overlap live run {', '.join(waiting['blockers'])}"
-            f"{_park_activity_note(waiting)}; parked until it lands or is released; "
+            f"{_park_activity_note(waiting)}{waiting.get('overlap_note') or ''}; parked until it lands or is released; "
             f"a blocker with old last activity known dead: {release_remedy(waiting['blockers'])}.",
             waiting,
         )

@@ -225,6 +225,7 @@ def park(
     reason: str = "",
     resume_action: Optional[str] = None,
     on_blocker_dead: Optional[str] = None,
+    overlaps: Optional[Mapping[str, Iterable[str]]] = None,
 ) -> Optional[dict]:
     """Write the run's one wait record naming `blockers`; None when no record home or run id resolves.
 
@@ -239,7 +240,9 @@ def park(
     blocker ref to its last-activity epoch; the record carries it as ISO UTC under `last_activity`, so a
     reader tells a live blocker from a dead one without the stage stamp. `sizing_rel` is the refire's
     sizing when the waiter's own token record is gone (a halted run discards it); `reason` tags a park
-    that is not a stage-write overlap (`co-tenant-wait`, `verdict-pin-wait`). Both are omitted from the record when empty."""
+    that is not a stage-write overlap (`co-tenant-wait`, `verdict-pin-wait`). Both are omitted from the record when empty.
+    `overlaps` (blocker ref -> overlapping paths) lands as `overlap` (first `OVERLAP_PATHS_SHOWN` paths and the count
+    of the rest per blocker) and `overlap_note`, the text a halt reason appends."""
     path = _path(root, run_id)
     normalised = [n for n in (_normalise_blocker(b) for b in blockers) if n is not None]
     unique = {(b["kind"], b["ref"]): b for b in normalised}
@@ -275,8 +278,26 @@ def park(
             record["sizing_rel"] = sizing_rel
         if reason:
             record["reason"] = reason
+        if overlaps:
+            record["overlap"], record["overlap_note"] = overlap_summary(overlaps)
         _write(path, record)
     return record
+
+
+#: Overlapping paths named per blocker in a park record and its reason.
+OVERLAP_PATHS_SHOWN = 3
+
+
+def overlap_summary(overlaps: Mapping[str, Iterable[str]]) -> tuple[dict, str]:
+    """`({ref: {paths, more}}, note)`: per blocker the first `OVERLAP_PATHS_SHOWN` sorted paths and the count of the rest."""
+    shown: dict = {}
+    parts = []
+    for ref in sorted(overlaps):
+        paths = sorted({p for p in overlaps[ref] if isinstance(p, str)})
+        head, more = paths[:OVERLAP_PATHS_SHOWN], max(0, len(paths) - OVERLAP_PATHS_SHOWN)
+        shown[ref] = {"paths": head, "more": more}
+        parts.append(f"{ref}: {', '.join(head)}" + (f" and {more} more" if more else ""))
+    return shown, " (overlapping paths - " + "; ".join(parts) + ")"
 
 
 def expired(root: Path, run_id: str, *, now: Optional[float] = None) -> bool:

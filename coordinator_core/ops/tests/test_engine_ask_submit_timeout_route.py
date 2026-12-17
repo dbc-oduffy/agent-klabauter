@@ -1,4 +1,4 @@
-"""A submit whose hook emit outran its budget replies with the minted run's own workflow.fire route."""
+"""A submit whose hook emit outran its budget replies with the minted run's own workflow.fire route; a fire=false one starts nothing, and a still-running emit answers emit-pending."""
 
 import json
 
@@ -20,12 +20,12 @@ def invoke(tmp_path, monkeypatch):
     own = tmp_path / "scratch" / "warp" / f"{RUN}.start.workflow.mjs"
     state = {"script": str(notice), "started": []}
     params = {"ask": "build the thing", "ask_source": "pm", "session_id": "sess-1",
-              "caller": "codex-em", "cwd": str(tmp_path), "fire": False}
+              "caller": "codex-em", "cwd": str(tmp_path), "fire": True}
 
     monkeypatch.setattr(submit, "_em_family", lambda _: None)
     monkeypatch.setattr(_engine_ask_gates, "submit_ask", lambda **kw: {
         "run_id": RUN, "script_path": state["script"], "sha256": NOTICE_SHA})
-    monkeypatch.setattr(workflow, "_workflow_fire", lambda *a: pytest.fail("a notice route must not fire"))
+    monkeypatch.setattr(workflow, "_workflow_fire", lambda *a: {"fire_id": "fire-1", "run_id": RUN})
 
     def start(root, run_id, **kwargs):
         state["started"].append((root, run_id, kwargs))
@@ -52,8 +52,7 @@ def test_a_notice_reply_is_rebuilt_on_the_runs_own_start_script(invoke, tmp_path
     assert (params["script_path"], params["expected"], params["args"]) == (
         own, OWN_SHA, {"repoRoot": str(tmp_path), "runToken": "tok"})
     assert "minted-notice" not in json.dumps(reply)
-    assert reply["fire_state"] == "minted" and "workflow.fire" in reply["next_action"]
-    assert "script_path" not in reply["next_action"] and OWN_SHA not in reply["next_action"]
+    assert reply["fire_state"] == "running" and "script_path" not in reply["next_action"]
 
 
 @pytest.mark.parametrize("refusal", ["emit-pending: the run's emit is still writing", "no-script: no script on disk"])
@@ -99,12 +98,22 @@ def test_a_fire_refusal_after_the_start_route_stdout_is_under_the_ceiling(invoke
     assert START_CALL in brief["next"] and brief["refused"] == "no-script-hash"
 
 
-def test_a_fire_false_route_reply_names_the_route_once_without_repeating_fire_params(invoke):
+def test_a_fire_false_notice_reply_mints_without_a_start_attempt(invoke):
+    reply, state = invoke(fire=False)
+    assert state["started"] == []
+    assert reply["run_id"] == RUN and reply["fire_state"] == "minted" and "fire_error" not in reply
+    assert not {"fire_params", "script_path", "sha256"} & set(reply)
+    assert reply["next_action"] == f'Start the run with dispatch.minted_run {{"run_id":"{RUN}","action":"start"}}.'
+
+
+def test_a_still_running_emit_answers_emit_pending_with_the_one_next_call_and_no_fire_error(invoke):
+    _, state = invoke()
+    state["reply"] = minted_run.emit_pending_reply(RUN)
     reply, _ = invoke()
-    action = reply["next_action"]
-    assert action.count("workflow.fire") == 1 and len(action) < 150
-    for repeated in (reply["fire_params"]["script_path"], OWN_SHA, "runToken"):
-        assert repeated not in action
+    assert reply["run_id"] == RUN and reply["status"] == "emit_pending" and reply["fire_state"] == "emit_pending"
+    assert "fire_error" not in reply and "refused" not in reply and not {"fire_params", "script_path"} & set(reply)
+    assert START_CALL in reply["next_action"] and "abandon" not in json.dumps(reply)
+    assert __import__("coordinator_core.invoke.__main__", fromlist=["x"])._submit_fire_error("engine_ask.submit", reply) is None
 
 
 def refusal_size(reply):

@@ -108,6 +108,17 @@ def test_bare_shape_still_gets_the_init_attribute_exemption(tmp_path):
     assert find_import_closure_violations(root)[1] == []
 
 
+def test_names_the_package_init_defines_itself_are_not_missing_modules(tmp_path):
+    root = _tree(
+        tmp_path,
+        {
+            "__init__.py": "_SITE = 'engine-site'\n_HOME: str = 'h'\n\n\ndef _prepend():\n    pass\n",
+            "consumer.py": "from coordinator_core import _HOME, _SITE, _prepend, absent\n",
+        },
+    )
+    assert [entry for _, entry in find_import_closure_violations(root)[1]] == ["absent"]
+
+
 def test_guarded_import_of_a_missing_submodule_is_still_exempt(tmp_path):
     root = _tree(
         tmp_path,

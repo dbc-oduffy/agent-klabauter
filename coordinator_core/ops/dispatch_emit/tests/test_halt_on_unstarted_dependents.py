@@ -164,3 +164,24 @@ def test_path_only_blocked_reply_names_its_report_in_the_halt():
         "_rows.B = _runRow('B', [_rows.A], null, run('B'));"
     )
     assert out["reason"] == f"dependents unstarted: B (held by A); A: blocker report {report}"
+
+
+_BLOCKED_REPORT = (
+    "I'll run the placement check first, exactly as given.\n\n"
+    "BLOCKED: .coordinator-local/subagent-share/x/work-C1/C1.md\n"
+    "Implemented: Typed refusal. CLIENT_DATA_ROOT is unset in the worker env.\n"
+    "Remedy: set CLIENT_DATA_ROOT, then refire C1.\n"
+    "<exit-status>BLOCKED</exit-status>"
+)
+
+
+def test_the_holders_reason_is_its_reported_cause_not_its_opening_narration():
+    """cockpit 164b57: the halt quoted "I'll run the placement check first" and hid the refusal and its remedy."""
+    rows = (
+        f"_rows['C1'] = _runRow('C1', [], null, run('C1', {json.dumps(_BLOCKED_REPORT)}));\n"
+        "_rows['C2'] = _runRow('C2', [_rows['C1']], null, run('C2'));\n"
+    )
+    out = _go(rows)
+    assert out["notStarted"] == ["C2"]
+    assert "CLIENT_DATA_ROOT is unset" in out["reason"] and "Remedy: set CLIENT_DATA_ROOT" in out["reason"]
+    assert "placement check first" not in out["reason"]

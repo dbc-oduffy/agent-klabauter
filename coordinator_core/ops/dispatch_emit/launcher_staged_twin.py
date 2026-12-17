@@ -549,7 +549,8 @@ def ensure_twin(
 
     An absent run script is recomposed from the run's kept records (``halt_resume_build.recompose_script``)
     and staged from; it is refused only when that recompose is impossible, naming a fresh ask as the remedy.
-    Trap: None means only "not a run manifest" or "script without an inline slot", never a missing script.
+    Trap: None means "not a run manifest", "script without an inline slot" or "that recompose is the caller"
+    (recomposing again would nest without end; the call after it finishes stages the twin), never a missing script.
     """
     run_id = manifest_run_id(sidecar_rel)
     if run_id is None:
@@ -561,8 +562,10 @@ def ensure_twin(
     try:
         lines = script.read_bytes().decode("utf-8").splitlines(keepends=True)
     except FileNotFoundError as exc:
-        from coordinator_core.ops.dispatch_emit.halt_resume_build import recompose_script
+        from coordinator_core.ops.dispatch_emit.halt_resume_build import building, recompose_script
 
+        if building(root, run_id):
+            return None
         text, why = recompose_script(Path(root), run_id)
         if text is None:
             raise refuse(

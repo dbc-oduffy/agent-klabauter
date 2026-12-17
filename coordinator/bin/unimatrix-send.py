@@ -1075,6 +1075,25 @@ def _print_status(msg_id) -> int:
     if result.get("evidence"):
         line += f" [{result.get('route')}; evidence {result['evidence']}]"
     print(line)
+    if result.get("local_acceptance"):
+        print(f"Local router accepted the message [evidence {result['local_acceptance']}]")
+    for index, attempt in enumerate(result.get("far_attempts", ()), start=1):
+        box = attempt["box"]
+        state = attempt["state"]
+        outcome = {
+            "handed": f"handed to {box}",
+            "queued": f"queued on {box}, not seen",
+            "not_handed": "failed",
+            "unknown": "delivery unconfirmed",
+        }[state]
+        if state in ("not_handed", "unknown") and attempt["error"]:
+            outcome += f": {attempt['error']}"
+        leg = attempt["transport"]
+        if box is not None:
+            leg = f"{leg} to {box}"
+        if attempt["attempt_id"]:
+            leg += f", id {attempt['attempt_id']}"
+        print(f"Far attempt {index} ({leg}) {outcome} [evidence {attempt['evidence']}]")
     return 0
 
 

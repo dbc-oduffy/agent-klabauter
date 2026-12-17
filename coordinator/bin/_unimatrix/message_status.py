@@ -2,7 +2,7 @@
 
 Sources are plain file reads: the receiver-written seen.jsonl, the Vibe spool and drained journal,
 deliveries.jsonl (relay and mirror legs), codex-outcomes.jsonl (router Codex edges) and Muse custody
-files. The furthest proven state of `observed_state.STATES` wins; `seen` comes only from a
+files. Remote outcomes supersede local router acceptance; `seen` comes only from a
 receiver-written receipt (a seen.jsonl row or a Muse in-model custody file).
 """
 import json
@@ -137,6 +137,8 @@ def _seen_candidates(key, home) -> list:
 
 def _relay_state(row) -> tuple:
     """invariant: a relay or bridge row is never above `queued`; a `seen` or `replied` in its `observed` key is ignored and the row is inferred from ok/side."""
+    if row.get("ok") is False and row.get("unconfirmed") is True:
+        return "unknown", "failed"
     observed = row.get("observed")
     if observed in ("handed", "queued", "not_handed", "unknown"):
         return observed, "observed"
@@ -151,10 +153,13 @@ def _relay_state(row) -> tuple:
 
 def _relay_candidates(key, home) -> list:
     path = deliveries_path(home)
+    rows = _rows(path, key)
+    exact = [row for row in rows if row.get("msg_id") == key]
+    matches = exact
+    if not exact and len(key) == 64 and all(char in "0123456789abcdef" for char in key):
+        matches = [row for row in rows if row.get("digest") == key]
     found = []
-    for row in _rows(path, key):
-        if row.get("msg_id") != key and row.get("digest") != key:
-            continue
+    for row in matches:
         state, kind = _relay_state(row)
         found.append((state, "relay", f"{path} ({kind})", row))
     return found
@@ -294,6 +299,11 @@ def describe(result) -> str:
     detail = result.get("detail") or {}
     if state == "handed" and result.get("far_box"):
         return f"handed to {result['far_box']}, seen not observable from this box"
+    if result.get("remote_outcome"):
+        if state == "not_handed":
+            return "undelivered"
+        if state == "unknown":
+            return "delivery unconfirmed"
     if result.get("route") == "after-ack":
         who = f"{detail.get('vendor')} {detail.get('target')}"
         if state == "not_handed":
@@ -301,7 +311,9 @@ def describe(result) -> str:
         if state == "handed":
             return f"delivered to {who}, seen not observable"
     if state == "handed" and result.get("route") == "router-log" and detail.get("event") == ROUTER_SENT_EVENT:
-        return f"handed to {detail.get('to')} by the router (SENT), seen not observable from this box"
+        return f"pending recipient confirmation for {detail.get('to')} after acceptance by the router (SENT)"
+    if state == "handed" and detail.get("side") == "router-sent":
+        return "pending recipient confirmation after local router acceptance"
     if state == "handed":
         return "handed to a session on this box, seen not observable"
     if state == "queued" and result.get("route") == "router-log" and detail.get("event") in ROUTER_DELIVERED_EVENTS:
@@ -323,25 +335,74 @@ def lookup(key, settings_home=None) -> dict:
     "evidence": "<path> (<row kind>)" or None, "detail": {...}, "far_box": <box name> or None}. Rank
     replied > seen > queued > handed > not_handed > unknown; within a rank the latest row is cited.
     `seen` only from a seen.jsonl row or a Muse in-model custody file; `replied` only from a Codex
-    `harvested` event. A `handed` row a bridge wrote for a far box sets `far_box`. Absence is `unknown`."""
+    `harvested` event. A `handed` row a bridge wrote for a far box sets `far_box`. Absence is `unknown`.
+    When present, `far_attempts` lists the latest outcome per recorded attempt in first-seen order.
+    `local_acceptance` cites independent router evidence for the message. An explicit SSH failure
+    can have an unrecorded destination (`box` is None)."""
     unknown = {"state": "unknown", "route": None, "evidence": None, "detail": {}, "far_box": None}
     if not isinstance(key, str) or not key.strip():
         return unknown
     key = key.strip()
     home = Path(settings_home) if settings_home is not None else delivery_home()
     best = None
+    local_acceptance = None
+    far_attempts = {}
     for source in (_seen_candidates, _vibe_candidates, _relay_candidates, _codex_candidates, _muse_candidates, _after_ack_candidates, _router_log_candidates):
         try:
             candidates = source(key, home)
         except OSError:
             continue
         for state, route, evidence, detail in candidates:
+            local_handoff = state == "handed" and (
+                    (route == "router-log" and detail.get("event") == ROUTER_SENT_EVENT)
+                    or (route == "relay" and detail.get("ok") is True
+                        and (detail.get("side") == "router-sent" or detail.get("transport") == "local")))
+            if local_handoff:
+                local_acceptance = evidence
+            box = detail.get("box")
+            known_box = isinstance(box, str) and box not in ("", "unknown")
+            transport = detail.get("transport")
+            # SSH identifies the far leg even when a failure row has no destination.
+            ssh_failure = transport == "ssh" and detail.get("ok") is False
+            mirror = detail.get("side") == "mirror-out"
+            bridge = (detail.get("side") is None and transport in ("ssh", "tunnel", "socket")
+                      and (known_box or ssh_failure)
+                      and (detail.get("observed") in ("handed", "queued", "not_handed", "unknown")
+                           or detail.get("unconfirmed") is True))
+            if (route == "relay" and detail.get("msg_id") == key and (mirror or bridge)
+                    and detail.get("ok") is (state in ("handed", "queued"))):
+                attempt_id = detail.get("attempt_id")
+                attempt_key = attempt_id if isinstance(attempt_id, str) and attempt_id else len(far_attempts)
+                far_attempts[attempt_key] = (
+                    (state, route, evidence, detail),
+                    {"state": state, "box": box if known_box else None, "transport": transport or "mirror-out",
+                     "error": detail.get("error"), "evidence": evidence, "attempt_id": attempt_id},
+                )
+                continue
+            if local_handoff and best and best[0] == "not_handed" and best[1] in ("after-ack", "codex"):
+                continue
             if best is None or RANK[state] >= RANK[best[0]] or (
                     route == "after-ack" and state == "not_handed" and RANK[best[0]] <= RANK["handed"]) or (
                     route == "codex" and codex_stage(detail) == "expired" and RANK[best[0]] <= RANK["queued"]):
                 best = (state, route, evidence, detail)
+    remote_outcome = False
+    if far_attempts:
+        # A refusal on a separate attempt cannot settle an earlier uncertain write.
+        outcome, _ = max(reversed(far_attempts.values()),
+                         key=lambda entry: (entry[0][0] != "not_handed", RANK[entry[0][0]]))
+        # A queue or receipt on another route is stronger than a sender-side transport result.
+        if best is None or (RANK[best[0]] <= RANK["handed"] and best[1] not in ("after-ack", "codex")):
+            best = outcome
+            remote_outcome = True
     if best is None:
         return unknown
     detail = dict(best[3])
-    far_box = detail.get("box") if best[0] == "handed" and best[1] == "relay" and detail.get("side") != "relay-in" else None
-    return {"state": best[0], "route": best[1], "evidence": best[2], "detail": detail, "far_box": far_box}
+    far_box = (detail.get("box") if best[0] == "handed" and best[1] == "relay" and detail.get("side") not in ("relay-in", "router-sent")
+               and detail.get("transport") != "local" else None)
+    result = {"state": best[0], "route": best[1], "evidence": best[2], "detail": detail, "far_box": far_box}
+    if far_attempts:
+        result["far_attempts"] = [attempt for _, attempt in far_attempts.values()]
+        result["remote_outcome"] = remote_outcome
+        if local_acceptance:
+            result["local_acceptance"] = local_acceptance
+    return result

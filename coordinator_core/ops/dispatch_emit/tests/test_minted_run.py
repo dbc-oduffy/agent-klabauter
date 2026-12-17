@@ -960,3 +960,21 @@ def test_start_args_keeps_the_run_script_for_a_launcher_naming_another_run(tmp_p
     _park_launcher(tmp_path, "scratch/warp/resume-ask-20261102T120000-other-a1b2c3.workflow.mjs")
     monkeypatch.setattr(minted_run, "_never_fired_launcher", lambda root, run_id: "resume-launcher")
     assert minted_run.start_args(tmp_path, RUN)["script_path"] == f"scratch/warp/{RUN}.workflow.mjs"
+
+
+def test_a_no_wait_start_with_a_live_emit_answers_emit_pending_not_script_missing(tmp_path):
+    _repo(tmp_path, script=False)
+    with minted_run.emit_scope(tmp_path, RUN):
+        out = minted_run.start_args(tmp_path, RUN, wait=False)
+    assert out["ok"] is False and out["status"] == minted_run.STATUS_EMIT_PENDING
+    assert out["refusal"].startswith(minted_run.REFUSAL_EMIT_PENDING)
+
+
+def test_a_no_wait_start_just_after_the_mint_with_no_emit_record_reads_emit_pending(tmp_path, monkeypatch):
+    _repo(tmp_path, script=False)
+    run_token.mint(tmp_path, RUN, f"scratch/warp/{RUN}.workflow.mjs")
+    out = minted_run.start_args(tmp_path, RUN, wait=False)
+    assert out["status"] == minted_run.STATUS_EMIT_PENDING
+    monkeypatch.setattr(minted_run, "EMIT_MINT_GRACE_SECS", 0.0)
+    aged = minted_run.start_args(tmp_path, RUN, wait=False)
+    assert aged["refusal"].startswith(minted_run.REFUSAL_NO_SCRIPT) and "after" not in aged["refusal"]

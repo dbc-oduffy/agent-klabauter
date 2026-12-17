@@ -329,6 +329,80 @@ def test_repeat_setup_is_current_and_spawns_nothing(tmp_path: Path) -> None:
     assert len(fake.calls) == before and (fake.dir / "config.toml").read_bytes() == config
 
 
+@pytest.mark.parametrize("git_file", [False, True])
+def test_repair_replaces_copy_with_git_metadata_and_keeps_source(tmp_path: Path, git_file: bool) -> None:
+    fake, source = FakeGrok(tmp_path), _plugin(tmp_path / "src")
+    assert _reconcile(tmp_path, fake, source).status == hig.PLUGIN_REGISTERED
+    (entry,) = fake._repos().values()
+    installed = Path(entry["path"])
+    for root in (source, installed):
+        git = root / ".git"
+        if git_file:
+            git.write_text("gitdir: elsewhere\n", encoding="utf-8")
+        else:
+            git.mkdir()
+            (git / "config").write_text("[core]\n", encoding="utf-8")
+    source_before = _tree(source)
+    assert hig.tree_digest(source) == hig.tree_digest(installed)
+    assert _reconcile(tmp_path, fake, source, check=True).status == hig.PLUGIN_WOULD_CHANGE
+    fake.calls.clear()
+    result = _reconcile(tmp_path, fake, source)
+    assert result.status == hig.PLUGIN_REGISTERED
+    assert [call[1] for call in _mutating(fake)] == ["uninstall", "install"]
+    assert not (installed / ".git").exists()
+    assert _tree(source) == source_before
+    fake.calls.clear()
+    assert _reconcile(tmp_path, fake, source).status == hig.PLUGIN_CURRENT
+    assert not fake.calls
+
+
+@pytest.mark.parametrize(
+    ("layout", "reason"),
+    [
+        ("external", "outside its managed registry directory"),
+        ("symlink", "outside its managed registry directory"),
+        ("absolute-key", "registry.json unreadable after install"),
+    ],
+)
+def test_reconcile_refuses_to_clean_an_unmanaged_copy(tmp_path: Path, layout: str, reason: str) -> None:
+    source = _plugin(tmp_path / "src")
+    outside = _plugin(tmp_path / "unmanaged")
+    (outside / ".git").write_text("gitdir: preserve-me\n", encoding="utf-8")
+    outside_before = _tree(outside)
+
+    class UnmanagedGrok(FakeGrok):
+        def _install(self, src):
+            code, output = super()._install(src)
+            repos = self._repos()
+            ((key, entry),) = repos.items()
+            managed = Path(entry["path"])
+            shutil.rmtree(managed)
+            if layout == "symlink":
+                managed.symlink_to(outside, target_is_directory=True)
+            else:
+                entry["path"] = str(outside)
+                if layout == "absolute-key":
+                    repos[str(outside)] = repos.pop(key)
+                self._save(repos)
+            return code, output
+
+    if layout == "symlink" and os.name == "nt":
+        probe = tmp_path / "probe-link"
+        try:
+            probe.symlink_to(outside, target_is_directory=True)
+        except OSError as exc:
+            pytest.skip(f"Directory symlinks unavailable: {exc}")
+        probe.unlink()
+    fake = UnmanagedGrok(tmp_path)
+
+    result = _reconcile(tmp_path, fake, source)
+
+    assert result.status == hig.PLUGIN_FAILED
+    assert reason in " ".join(result.notes)
+    assert _tree(outside) == outside_before
+    assert not fake._repos()
+
+
 def test_a_plugin_with_skills_and_commands_verifies_when_grok_loads_both(tmp_path: Path) -> None:
     fake, src = FakeGrok(tmp_path), _plugin(tmp_path / "src")
     (src / "commands").mkdir()
