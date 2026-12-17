@@ -137,6 +137,9 @@ SAME_HALT_REFIRE_CAP = 3
 #: Seconds a queued refire may go without a successor run before it is reported.
 SUCCESSOR_DEADLINE_S = 3600.0
 
+#: Age of a queued refire past which its withdrawal sends no notice; `dispatch.paused_runs` still lists the run.
+WITHDRAWN_NOTICE_MAX_AGE_S = 86400.0
+
 #: A halt kind or reason naming a land ref that is diverged from (or behind) its upstream.
 _DIVERGED_HALT = re.compile(r"land-ref-diverged|land-ref-behind-upstream|\d+ ahead of and \d+ behind|has unique local commits")
 
@@ -1624,6 +1627,8 @@ def _report_silent_refire(repo: _Repo, stem: str, run_id: str, sstate: dict, sum
     attempt = int(sstate.get("attempts") or 0)
     withdrawn = halt_pauses.withdrawn_refire(repo.root, run_id, queued_at)
     if withdrawn:
+        if now - queued_at > WITHDRAWN_NOTICE_MAX_AGE_S:
+            return
         line = f"ask {stem} run {run_id}: the engine's queued re-run (attempt {attempt}) ended: {withdrawn}. Instead: resume the run or re-ask."
         _enqueue_notice(repo, f"{stem}|{run_id}|{WITHDRAWN_REFIRE_CAUSE}|{attempt}", stem, run_id, WITHDRAWN_REFIRE_CAUSE, "unlanded_ask_refire_withdrawn", line, summary)
         return
@@ -1694,7 +1699,7 @@ def _remind(repo: _Repo, main: Path, now: float, flags: dict, tokens: list) -> N
     from coordinator_core.warm.live_runs import run_owner_holds, run_stage_live
 
     due = sorted(
-        ((k, e) for k, e in repo.notified.items() if _due(e, now) and e.get("cause") != RESTART_CAPPED_CAUSE),
+        ((k, e) for k, e in repo.notified.items() if _due(e, now) and e.get("cause") not in (RESTART_CAPPED_CAUSE, WITHDRAWN_REFIRE_CAUSE)),
         key=lambda kv: _last_reminder_check(kv[1]),
     )
     for key, entry in due[:EVAL_BUDGET]:

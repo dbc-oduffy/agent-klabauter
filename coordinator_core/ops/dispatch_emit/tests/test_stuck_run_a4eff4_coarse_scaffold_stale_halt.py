@@ -192,6 +192,25 @@ def test_pre_stage_lines_a_same_session_run_recorded_are_explained(repo):
 
 
 @pytest.mark.spawns_process
+@pytest.mark.parametrize("peer_em, accepted", [("EM1", True), ("EM2", False)])
+def test_pre_stage_bytes_a_sibling_ask_of_the_same_em_withheld_are_explained(repo, peer_em, accepted):
+    """example-retrieval-repo b505b8 over 804267, 2026-12-17: sibling asks, distinct driver sessions, the older run released."""
+    root, git = repo
+    pre = _body("own", extra="x = 1")
+    tree = pre + b"y = 2\n"
+    run_dir = _stage(root, git, RUN, "driver-1", pre_blob=pre)
+    _record(root, git, RUN, tree)
+    peer_dir = _stage(root, git, PEER, "driver-2")
+    sha = git("hash-object", "-w", "--stdin", data=pre)
+    (peer_dir / "withheld-own-delta.json").write_text(json.dumps({"paths": {PATH: {"blob": sha, "base": sha}}}), encoding="utf-8")
+    for rdir, ask, em in ((run_dir, "ask-20260101T000000-aaaaa1", "EM1"), (peer_dir, "ask-20260101T000000-aaaaa2", peer_em)):
+        _stage(root, git, ask, em)
+        (rdir / "run.json").write_text(json.dumps({"chain_parent": ask}), encoding="utf-8")
+    res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
+    assert (res.get("bytes") == tree) is accepted, res
+
+
+@pytest.mark.spawns_process
 def test_a_pre_stage_line_only_another_session_recorded_refuses(repo):
     root, git = repo
     pre = _body("own", extra="x = 1")

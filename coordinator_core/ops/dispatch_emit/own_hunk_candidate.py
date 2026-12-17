@@ -495,6 +495,43 @@ def _pre_stage_sha(rdir: Path, path: str) -> Optional[str]:
     return sha if isinstance(sha, str) and sha else None
 
 
+def _em_sessions(root: Path, run_id: str) -> frozenset:
+    """Sessions owning `run_id`'s lineage and the asks that chained it: a warp child's own stage names only its
+    driver, its `chain_parent` ask names the EM that submitted it."""
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    sessions: frozenset = frozenset()
+    for member in _lineage_ids(root, run_id):
+        sessions |= _owner_sessions(record_dir(root, member))
+        parent = (ledger.read_run(record_dir(root, member)) or {}).get(ledger.CHAIN_PARENT_FIELD)
+        if isinstance(parent, str) and ledger.safe_id(parent):
+            sessions |= _owner_sessions(record_dir(root, parent))
+    return sessions
+
+
+def _same_owner_recorded(root: Path, run_id: str, path: str, sha: str) -> bool:
+    """True when a recent run of the same owner session recorded or withheld exactly blob `sha` for `path`, whether it
+    still holds the path or was released or superseded: the bytes are that EM's engine work, not a hand edit."""
+    from coordinator_core.ops.dispatch_emit import stranded_sibling
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, _read_json_object
+
+    mine = _em_sessions(root, run_id)
+    if not mine:
+        return False
+    own = _lineage_ids(root, run_id)
+    for name, rdir in stranded_sibling.recent_run_dirs(Path(root) / RECORD_DIR_ROOT, run_id):
+        if name in own:
+            continue
+        held = (_read_json_object(rdir / "withheld-own-delta.json") or {}).get("paths")
+        entry = held.get(path) if isinstance(held, dict) else None
+        if not (isinstance(entry, dict) and entry.get("blob") == sha) and sha not in _recorded(rdir, path):
+            continue
+        if mine & _em_sessions(root, name):
+            return True
+    return False
+
+
 def _whole_file_own(
     root: Path, common: Path, run_id: str, path: str, head: bytes, tree: bytes, own_shas: set,
     peer_dirs: dict, parent_dir: Optional[Path],
@@ -502,7 +539,7 @@ def _whole_file_own(
     """The answer for a tree that is exactly a blob the run recorded but whose changed spans are too coarse to
     split: the run's whole file when every line it adds over HEAD is the run's. Added lines are explained by an
     earlier blob the run's lineage recorded (never the tree itself) or by a blob of a run with the same owner
-    session. Refused otherwise: a pre-stage added line (`stage-dirt.json`) nobody recorded is someone's hand edit
+    session, and the pre-stage blob itself when such a run recorded or withheld exactly it. Refused otherwise: a pre-stage added line (`stage-dirt.json`) nobody recorded is someone's hand edit
     (`refused: pre-stage-dirt`, with `unexplained`), and a peer of another owner session, live or not, whose
     recorded blob adds a line the tree also adds that nothing explains is named in `owner` with its count in
     `peers`. Lines of any length count; only HEAD's lines and blank ones do not. A peer whose blob is the tree
@@ -540,6 +577,9 @@ def _whole_file_own(
         if pre_lines is None:
             return {"refused": PRE_STAGE_DIRT, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": [], "unexplained": -1}
         unexplained = added(pre_lines) - explained
+        if unexplained and pre_lines != tree_lines and _same_owner_recorded(root, run_id, path, pre_sha):
+            explained.update(pre_lines)
+            unexplained = set()
         if unexplained:
             return {
                 "refused": PRE_STAGE_DIRT, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": [],

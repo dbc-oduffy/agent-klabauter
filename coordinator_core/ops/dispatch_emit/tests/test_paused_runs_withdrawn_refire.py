@@ -78,6 +78,27 @@ def test_the_notice_states_the_withdrawal_not_a_queued_retry(repo: Path) -> None
     assert not [e for e in ledger.notified.values() if e["cause"] == unlanded_ask.SILENT_REFIRE_CAUSE]
 
 
+def test_a_withdrawal_queued_days_ago_sends_no_notice_and_stays_listed(repo: Path) -> None:
+    """2026-12-17: 173 withdrawals of 8 to 11 December reached the Group EM one by one."""
+    _ledger(repo, queued_ago=unlanded_ask.WITHDRAWN_NOTICE_MAX_AGE_S + 60)
+    _withdrawn(repo)
+    ledger = unlanded_ask._Repo(repo)
+    before = dict(ledger.notified)
+    unlanded_ask._report_silent_refire(ledger, STEM, RUN, ledger.sizings[STEM], {}, time.time())
+    assert ledger.notified == before
+    assert RUN in {r["run_id"] for r in halt_pauses.paused_runs(repo)["pauses"]}
+
+
+def test_a_sent_withdrawal_notice_is_never_repeated(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = time.time()
+    _ledger(repo, queued_ago=300)
+    ledger = unlanded_ask._Repo(repo)
+    ledger.notified["w"] = {"run": RUN, "cause": unlanded_ask.WITHDRAWN_REFIRE_CAUSE}
+    monkeypatch.setattr(unlanded_ask, "_due", lambda entry, at: entry.get("cause") == unlanded_ask.WITHDRAWN_REFIRE_CAUSE)
+    monkeypatch.setattr(unlanded_ask, "_last_reminder_check", lambda entry: pytest.fail("a withdrawal notice came due again"))
+    unlanded_ask._remind(ledger, repo, now, {}, [])
+
+
 def _minted_recovery(repo: Path, **extra) -> None:
     spool.spool_ask(
         str(repo), json.dumps({"tool_input": {"args": {"resume_run_id": RUN, "sizing": STEM}}}).encode(),

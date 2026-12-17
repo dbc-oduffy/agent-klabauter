@@ -1050,6 +1050,7 @@ def _recompose(repo_root: Path, run_id: str, dry_run: bool) -> dict:
         return reply(run_id, ACTION_RECOMPOSE, refusal=refusal)
     if dry_run:
         return reply(run_id, ACTION_RECOMPOSE, note="dry-run: emit not re-run")
+    from coordinator_core.ops.dispatch_emit import halted_run
     from coordinator_core.ops.dispatch_emit.op import _dispatch_emit
 
     script_rel = f"{RUN_DIR_ROOT}/{run_id}{RUN_SCRIPT_SUFFIX}"
@@ -1061,7 +1062,8 @@ def _recompose(repo_root: Path, run_id: str, dry_run: bool) -> dict:
     run_token.discard(repo_root, run_id, wake=False)
     failure = None
     try:
-        emitted = _dispatch_emit(params, repo_root=repo_root)
+        with halted_run.rebuilding(run_id):
+            emitted = _dispatch_emit(params, repo_root=repo_root)
     except Exception as exc:  # noqa: BLE001 - the emit's own refusal types vary; the reply names it
         failure = f"{type(exc).__name__}: {exc}"
     else:

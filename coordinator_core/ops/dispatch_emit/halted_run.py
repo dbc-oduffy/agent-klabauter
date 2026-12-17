@@ -17,6 +17,7 @@ either rewrites it.
 from __future__ import annotations
 
 import atexit
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -115,6 +116,20 @@ def _norm(sizing_rel: str) -> str:
 #: (`dispatch.ask_stage`). Every other op reads unbounded: those ops scan many runs' markers, and one
 #: foreign marker stalled past the bound would fail the whole op (land_run and review prep failed -32603
 #: on unrelated runs' halted.json, 59a3f5 and 250289, 2026-11-22).
+_REBUILDING_RUN: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("halted_rebuilding_run", default=None)
+
+
+@contextlib.contextmanager
+def rebuilding(run_id: str):
+    """Within the block `run_id`'s script is being rebuilt with its token retired: it is not a successor that never
+    launched, so no refire close naming it is voided and it is never retired in favour of its predecessor."""
+    token = _REBUILDING_RUN.set(run_id)
+    try:
+        yield
+    finally:
+        _REBUILDING_RUN.reset(token)
+
+
 _BOUNDED_MARKER_READS: "contextvars.ContextVar[bool]" = contextvars.ContextVar("halted_marker_reads_bounded", default=False)
 
 
@@ -2837,6 +2852,8 @@ def _void_refire_supersede(root: Path, name: str, bound: dict) -> bool:
     if successor is None:
         return _void_successorless_refire_supersede(root, name, rd, marker, evidence, bound)
     if not isinstance(successor, str) or not safe_id(successor) or successor == name:
+        return False
+    if successor == _REBUILDING_RUN.get():
         return False
     stamp = _run_stamp(name)
     if any(
