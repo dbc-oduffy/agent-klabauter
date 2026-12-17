@@ -1,0 +1,107 @@
+"""A phase child gets its args positionally and refuses to start without them; a throwing child ends in a recorded halt."""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from coordinator_core.ops.dispatch_emit import ask_compose_split, ask_phase_children
+from coordinator_core.ops.dispatch_emit.ask_phase_children import PhaseGroup, child_js, driver_js
+
+_NODE = shutil.which("node")
+_RECORD = "state/warp/run-1"
+_AF = "Object.getPrototypeOf(async function(){}).constructor"
+_NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def test_the_driver_passes_args_as_the_second_positional_argument():
+    js = driver_js()
+    assert "}, childArgs);" in js
+    assert "args: childArgs" not in js
+
+
+def test_a_child_refuses_to_start_without_an_args_object():
+    child = child_js(PhaseGroup("stage-1", "const x = a;", ("a",), ("x",)))
+    guard, take = child.splitlines()[1:3]
+    assert "started without its args" in guard and take == "let { a } = args;"
+
+
+@pytest.mark.skipif(_NODE is None, reason="node is not installed")
+@pytest.mark.parametrize("args_literal", ["null", "undefined"])
+def test_a_child_started_with_no_args_throws_a_named_error(args_literal):
+    body = child_js(PhaseGroup("stage-1", "const x = a;", ("a",), ("x",))).split("\n", 1)[1]
+    code = f"new ({_AF})('args', {json.dumps(body)})({args_literal}).then(()=>console.log('RAN'),(e)=>console.log(e.message));"
+    done = subprocess.run([_NODE, "-e", code], capture_output=True, text=True, timeout=60, creationflags=_NO_CONSOLE)
+    assert done.stdout.strip() == "ask-phase-stage-1 started without its args"
+
+
+_PREFIX = (
+    "export const meta = { name: 'x' };\n"
+    "let _halted = null;\n"
+    "const _runId = 'run-1';\n"
+    "const _sizingRel = 'state/sizings/s.yaml';\n"
+    "function _refireNextAction() { if (_halted && !_halted.next_action) _halted.next_action = { kind: 'refire' }; }\n"
+    "async function _recordHaltNoToken() { globalThis.__recorded = _halted; return { committed: true }; }\n"
+)
+
+
+def _throwing_script(pad: int = 20_000) -> str:
+    body = [f"let _acc = 0;"] + [f"_acc = _acc + '{'p' * pad}'.length * 0 + {i};" for i in range(6)]
+    body += ["throw new Error('child exploded');", "return JSON.stringify({ acc: _acc });"]
+    return _PREFIX + "\n".join(body) + "\n"
+
+
+def _run_parent(tmp_path: Path, text: str, files: dict[str, str]) -> dict:
+    for rel, child in files.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(child, encoding="utf-8")
+    parent = tmp_path / "parent.mjs"
+    parent.write_text(text, encoding="utf-8")
+    runner = (
+        "const fs=require('fs');"
+        f"const AF={_AF};"
+        "const strip=(t)=>t.replace(/^export const meta/m,'const meta');"
+        "globalThis.workflow=async({scriptPath},args)=>new AF('args',strip(fs.readFileSync(scriptPath,'utf8')))(args);"
+        "new AF('args',strip(fs.readFileSync(process.argv[1],'utf8')))(JSON.parse(process.argv[2]))"
+        ".then((r)=>console.log(JSON.stringify({r,recorded:globalThis.__recorded??null})),"
+        "(e)=>console.log(JSON.stringify({error:String(e.message)})));"
+    )
+    done = subprocess.run(
+        [_NODE, "-e", runner, str(parent), json.dumps({"repo_root": tmp_path.as_posix()})],
+        capture_output=True, text=True, timeout=60, creationflags=_NO_CONSOLE,
+    )
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip())
+
+
+@pytest.mark.skipif(_NODE is None, reason="node is not installed")
+def test_a_throwing_phase_child_returns_a_recorded_run_failed_halt(monkeypatch, tmp_path):
+    monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 40_000)
+    result = ask_compose_split.split_over_cap(_throwing_script(), {}, _RECORD, repo_root=tmp_path.as_posix(), cap=60_000)
+    assert len(result.children) >= 2
+
+    out = _run_parent(tmp_path, result.parent, result.children)
+
+    halt = out["r"]["halted_by"]
+    assert halt["halted"] == "run_failed" and "child exploded" in halt["reason"]
+    assert out["r"]["run_id"] == "run-1" and out["r"]["sizing"] == "state/sizings/s.yaml"
+    assert halt["next_action"] == {"kind": "refire"}
+    assert out["r"]["halt_commit"] == {"committed": True}
+    assert out["recorded"]["halted"] == "run_failed"
+
+
+@pytest.mark.skipif(_NODE is None, reason="node is not installed")
+def test_a_script_without_the_halt_state_keeps_the_original_error(monkeypatch, tmp_path):
+    monkeypatch.setattr(ask_phase_children, "ASK_CHILD_CEILING_BYTES", 40_000)
+    bare = _throwing_script().replace("let _halted = null;\n", "").replace("const _runId = 'run-1';\n", "")
+    bare = bare.replace("_halted", "_hh")
+    result = ask_compose_split.split_over_cap(bare, {}, _RECORD, repo_root=tmp_path.as_posix(), cap=60_000)
+
+    out = _run_parent(tmp_path, result.parent, result.children)
+
+    assert "child exploded" in out["error"]

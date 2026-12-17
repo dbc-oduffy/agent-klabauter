@@ -141,3 +141,62 @@ def test_cause_log_stays_bounded_after_many_appends(mcp):
 
 def test_cause_log_resolves_from_settings_home(mcp, tmp_path):
     assert mcp.cause_log_path() == tmp_path / "host-hooks" / mcp.CAUSE_LOG_NAME
+
+
+def _stdio_survives(tmp_path, raw: bytes) -> tuple[bool, bytes]:
+    """Feed `raw` then a ping to the real server over stdio; (still answering the ping, its stderr tail)."""
+    import os
+    import subprocess
+    import sys
+    env = {**os.environ, "COORDINATOR_SETTINGS_HOME": str(tmp_path)}
+    ping = b'{"jsonrpc":"2.0","id":99,"method":"ping"}\n'
+    proc = subprocess.Popen([sys.executable, str(SCRIPT)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, env=env)
+    try:
+        out, err = proc.communicate(raw + ping, timeout=30)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        out, err = proc.communicate()
+    return any(json.loads(line).get("id") == 99 for line in out.splitlines() if line.startswith(b"{")), err[-300:]
+
+
+@pytest.mark.parametrize("raw", [
+    b'{"jsonrpc":"2.0","id":1,"method":"ping","x":"\xff\xfe"}\n',
+    b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":[1]}\n',
+    b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":"x"}\n',
+    b'{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"hook","arguments":"x"}}\n',
+], ids=["invalid-utf8", "params-list", "params-string", "arguments-string"])
+def test_malformed_message_never_ends_the_server(tmp_path, raw):
+    alive, err = _stdio_survives(tmp_path, raw)
+    assert alive, err
+
+
+def test_malformed_tools_call_is_answered_not_dropped(mcp):
+    reply = mcp.respond({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "hook", "arguments": "x"}}, None)
+    assert json.loads(reply["result"]["content"][0]["text"]) == {}
+
+
+def test_respond_failure_answers_an_error_and_logs_it(mcp, monkeypatch):
+    import io
+
+    def boom(message, engine_root):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(mcp, "respond", boom)
+    out = io.StringIO()
+    mcp.serve(io.StringIO('{"jsonrpc":"2.0","id":4,"method":"ping"}\n{"jsonrpc":"2.0","id":5,"method":"ping"}\n'), out, None)
+    replies = [json.loads(line) for line in out.getvalue().splitlines()]
+    assert [r["id"] for r in replies] == [4, 5] and all("error" in r for r in replies)
+    assert [r["cause"] for r in rows(mcp)] == ["exception", "exception"]
+
+
+def test_unhandled_exit_is_named_in_the_cause_log(mcp, monkeypatch):
+    def broken(stdin, stdout, engine_root):
+        raise OSError("pipe gone")
+
+    import io
+    monkeypatch.setattr(mcp, "serve", broken)
+    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO()))
+    monkeypatch.setattr("sys.stdout", SimpleNamespace(buffer=io.BytesIO()))
+    assert mcp.main([]) == 1
+    assert [(r["cause"], r["detail"]) for r in rows(mcp)] == [("server-exit", "OSError: pipe gone")]

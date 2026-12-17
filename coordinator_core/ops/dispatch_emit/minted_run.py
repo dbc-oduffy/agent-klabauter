@@ -1336,7 +1336,8 @@ def unreconciled_deferred_abandon_of_sizing(repo_root: Path, sizing_rel: str) ->
 
     rel = run_token.normalize_sizing_rel(Path(repo_root), sizing_rel) or sizing_rel
     try:
-        entries = [e.name for e in os.scandir(Path(repo_root) / RECORD_DIR_ROOT) if e.is_dir()]
+        with os.scandir(Path(repo_root) / RECORD_DIR_ROOT) as it:
+            entries = [e.name for e in it if e.is_dir() and os.path.exists(os.path.join(e.path, DEFERRED_MARKER))]
     except OSError:
         return None
     for name in sorted(entries):

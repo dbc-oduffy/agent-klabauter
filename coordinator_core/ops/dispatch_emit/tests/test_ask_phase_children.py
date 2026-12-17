@@ -89,7 +89,7 @@ def test_driver_runs_children_in_order_and_refuses_bad_returns(tmp_path):
         const [parent, childrenJson, mode] = process.argv.slice(2);
         const children = JSON.parse(childrenJson);
         const calls = [];
-        const workflow = async ({ scriptPath, args }) => {
+        const workflow = async ({ scriptPath }, args) => {
           const rel = scriptPath.replace('/repo/', '');
           calls.push({ rel, args });
           if (mode === 'bad') return 'not json';

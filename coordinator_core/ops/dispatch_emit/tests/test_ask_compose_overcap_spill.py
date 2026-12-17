@@ -226,7 +226,7 @@ _RECORD = "state/warp/run-1"
 _RUNNER = (
     "const fs=require('fs');const AF=Object.getPrototypeOf(async function(){}).constructor;"
     "const strip=(t)=>t.replace(/^export const meta/m,'const meta');"
-    "globalThis.workflow=async({scriptPath,args})=>new AF('args',strip(fs.readFileSync(scriptPath,'utf8')))(args);"
+    "globalThis.workflow=async({scriptPath},args)=>new AF('args',strip(fs.readFileSync(scriptPath,'utf8')))(args);"
     "new AF('args',strip(fs.readFileSync(process.argv[1],'utf8')))(JSON.parse(process.argv[2])).then((r)=>console.log(r));"
 )
 

@@ -904,8 +904,8 @@ def live_engine_refusal(repo_root: Path) -> Optional[str]:
         return None
     return (
         "{0} is the running engine checkout; fast-forward {1} (publish handover){2}. "
-        "Fix: run python3 coordinator/bin/publish.py, which holds the publish handover "
-        "and moves the engine".format(root, DEFERRED_TO_ROLL, cause)
+        "Fix: run python coordinator_core/warm/engine_roll.py --clone {0}, which holds the "
+        "handover and moves the engine".format(root, DEFERRED_TO_ROLL, cause)
     )
 
 
@@ -926,7 +926,9 @@ def _put_back(repo_root: Path, saved: "dict[str, Optional[bytes]]") -> None:
                 pass
 
 
-def fast_forward_consumer(repo_root: Path, *, ignore_dirty: Sequence[str] = ()) -> RefreshResult:
+def fast_forward_consumer(
+    repo_root: Path, *, ignore_dirty: Sequence[str] = (), own_hold: bool = False
+) -> RefreshResult:
     """Fetch, then fast-forward a clean mirror that is strictly behind its upstream.
 
     INVARIANT: a dirty or diverged checkout is reported, never merged; ahead-only is
@@ -940,6 +942,7 @@ def fast_forward_consumer(repo_root: Path, *, ignore_dirty: Sequence[str] = ()) 
     A dirty tree still fetches and counts: a fetch never touches the worktree.
     TRAP: an ignored path may be the live engine stamp (the client token); the restore
     is skipped while a publish handover is held, and undone if the ff does not land.
+    `own_hold=True`: the caller is that handover's holder (`warm.engine_roll`); it lifts only that skip.
     """
     repo_root = Path(repo_root)
     try:
@@ -996,7 +999,7 @@ def fast_forward_consumer(repo_root: Path, *, ignore_dirty: Sequence[str] = ()) 
             return replace(result(False, refusal), deferred_to_roll=True)
         saved: "dict[str, Optional[bytes]]" = {}
         if ignored_dirty:
-            if _handover_held(repo_root):
+            if not own_hold and _handover_held(repo_root):
                 return result(False, "{0} holds a publish handover; not merged".format(repo_root))
             for rel in ignored_dirty:
                 try:

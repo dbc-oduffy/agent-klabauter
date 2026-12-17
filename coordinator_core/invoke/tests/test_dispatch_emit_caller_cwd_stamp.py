@@ -1,0 +1,46 @@
+"""dispatch.emit is none-scoped: the invoke client stamps the caller's cwd (else `--repo`) into its params so a
+warm engine anchors a relative sizing_path on the caller's tree, never on its own cwd."""
+
+import json
+
+import pytest
+
+from coordinator_core.invoke.__main__ import _dispatch_argv
+from coordinator_core.ops.dispatch_emit import op
+
+SIZING = "state/sizings/2026-12/x.yaml"
+
+
+def _run(monkeypatch, tmp_path, op_name, params, extra=()):
+    async def observe(msg, *, caller):
+        return {"jsonrpc": "2.0", "id": 1, "result": msg["params"]}
+
+    monkeypatch.setattr("coordinator_core.invoke.dispatch.dispatch_message", observe)
+    out, err, code = _dispatch_argv([op_name, json.dumps(params), *extra], str(tmp_path), allow_warm=False)
+    assert code == 0, err
+    received = json.loads(out)
+    return received.get("result", received)
+
+
+def test_emit_stamps_caller_cwd_and_the_op_anchors_a_relative_sizing(tmp_path, monkeypatch):
+    got = _run(monkeypatch, tmp_path, "dispatch.emit", {"sizing_path": SIZING})
+    assert got["_caller_cwd"] == str(tmp_path)
+    anchored = op._anchor_relative_paths(got)
+    assert anchored["sizing_path"] == str(tmp_path / SIZING)
+
+
+def test_emit_repo_flag_names_the_anchor(tmp_path, monkeypatch):
+    (tmp_path / "other").mkdir()
+    got = _run(monkeypatch, tmp_path, "dispatch.emit", {"sizing_path": SIZING}, ("--repo", "other"))
+    assert got["_caller_cwd"] == str((tmp_path / "other").resolve())
+
+
+def test_emit_keeps_a_caller_given_stamp(tmp_path, monkeypatch):
+    got = _run(monkeypatch, tmp_path, "dispatch.emit", {"sizing_path": SIZING, "_caller_cwd": "Z:/given"})
+    assert got["_caller_cwd"] == "Z:/given"
+
+
+@pytest.mark.parametrize("op_name", ["ping"])
+def test_other_none_scoped_op_gets_no_stamp(tmp_path, monkeypatch, op_name):
+    got = _run(monkeypatch, tmp_path, op_name, {})
+    assert "_caller_cwd" not in got

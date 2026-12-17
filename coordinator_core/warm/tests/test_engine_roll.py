@@ -1,0 +1,104 @@
+"""The running engine is moved by a roll: hold, drain, fast-forward, swap; a refusal moves nothing."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from coordinator_core.warm import breadcrumb, engine_converge, engine_roll, handover, live_runs, pair_stop
+
+
+def _result(**kw):
+    base = dict(ok=False, reason="", behind=1, ahead=0, dirty=False, fast_forwarded=False, deferred_to_roll=False)
+    return SimpleNamespace(**{**base, **kw})
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    monkeypatch.setenv(breadcrumb.RUNTIME_BASE_ENV, str(tmp_path / "rt"))
+    monkeypatch.delenv(breadcrumb.PUBLISH_HOLDER_TOKEN_ENV, raising=False)
+    clone = tmp_path / "clone"
+    (clone / "coordinator_core").mkdir(parents=True)
+    (clone / "coordinator_core" / "_engine_source_head").write_text("sha:old\n")
+    state = SimpleNamespace(clone=clone, calls=[], swaps=[], waiting=[], answered=True)
+
+    def held():
+        return breadcrumb.publish_marker_held(breadcrumb.svc_dir(clone)), breadcrumb.handover_pending_held(clone)
+
+    def ff(root, *, own_hold=False):
+        state.calls.append((own_hold, held()))
+        if not own_hold:
+            return _result(deferred_to_roll=True, reason="deferred to roll")
+        (clone / "coordinator_core" / "_engine_source_head").write_text("sha:new\n")
+        return _result(ok=True, behind=0, fast_forwarded=True)
+
+    def swap(root, **kw):
+        state.swaps.append((held(), kw))
+        return state.answered
+
+    state.ff, state.held = ff, held
+    monkeypatch.setattr(live_runs, "drain_for_handover", lambda root, **k: (state.waiting, k["bound_s"]))
+    monkeypatch.setattr(pair_stop, "probe_pair_terminable", lambda root, **k: [])
+    monkeypatch.setattr(handover, "start_successor_pair_in_hold", swap)
+    return state
+
+
+def test_a_behind_running_engine_is_moved_and_swapped_under_both_holds(env):
+    out = engine_roll.roll(env.clone, fast_forward=env.ff)
+    assert out["outcome"] == "rolled" and out["ok"] is True, out
+    assert env.calls == [(False, (False, False)), (True, (True, True))]
+    (holds, kw), = env.swaps
+    assert holds == (True, True)
+    assert kw["old_source_head"].strip() == b"sha:old"
+    assert env.held() == (False, False)
+
+
+def test_a_leg_still_in_flight_moves_nothing_and_releases_the_hold(env):
+    env.waiting = [live_runs.LiveRun("repo", "run-x", "staged", "t")]
+    out = engine_roll.roll(env.clone, fast_forward=env.ff)
+    assert out["outcome"] == "roll_waiting" and "run-x" in out["reason"]
+    assert env.calls == [(False, (False, False))] and env.swaps == []
+    assert env.held() == (False, False)
+
+
+def test_a_dirty_clone_is_reported_without_a_hold(env):
+    out = engine_roll.roll(env.clone, fast_forward=lambda root, **k: _result(dirty=True, reason="dirty"))
+    assert out["outcome"] == "refused_dirty" and env.swaps == []
+
+
+def test_a_clone_moved_by_someone_else_inside_the_hold_starts_no_successor(env):
+    def ff(root, *, own_hold=False):
+        return _result(ok=True, behind=0) if own_hold else _result(deferred_to_roll=True)
+
+    out = engine_roll.roll(env.clone, fast_forward=ff)
+    assert out["outcome"] == "level" and env.swaps == [] and env.held() == (False, False)
+
+
+def test_a_second_roll_stands_down_for_a_live_hold(env):
+    with breadcrumb.hold_handover_pending(env.clone):
+        out = engine_roll.roll(env.clone, fast_forward=env.ff)
+    assert out["outcome"] == "roll_busy" and env.swaps == []
+
+
+def test_an_unanswered_successor_is_reported_and_then_retried_on_a_level_clone(env, monkeypatch):
+    env.answered = False
+    assert engine_roll.roll(env.clone, fast_forward=env.ff)["outcome"] == "successor_unanswered"
+    env.answered = True
+    monkeypatch.setattr(engine_roll, "pinned_back", lambda clone: b"sha:new\n")
+    out = engine_roll.roll(env.clone, fast_forward=lambda root, **k: _result(ok=True, behind=0))
+    assert out["outcome"] == "rolled"
+    assert env.swaps[-1][1]["new_source_head"] == b"sha:new\n"
+
+
+def test_the_updater_starts_a_roll_when_the_running_engine_is_behind(tmp_path):
+    clone = tmp_path / "clone"
+    (clone / ".git").mkdir(parents=True)
+    started: list = []
+    out = engine_converge.run_convergence_pass(
+        clone=clone,
+        fast_forward=lambda c: _result(deferred_to_roll=True, reason="deferred to roll"),
+        record_to=tmp_path / "r.json",
+        start_roll=lambda c: started.append(c) or True,
+    )
+    assert started == [clone] and out["outcome"] == "roll_due" and out["roll_started"] is True

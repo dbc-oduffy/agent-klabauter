@@ -329,6 +329,51 @@ def _declared_floor(run: _Run, path: str, head_raw: Optional[bytes], worktree: b
     return post, ""
 
 
+def _stage_bytes_are_chains(run: _Run, path: str, recorded: bytes) -> bool:
+    """True when the path's pre-stage snapshot proves the bytes the run started from were its own chain's: the
+    snapshot names the path and its bytes equal the recorded pin (LF form), or its blob is a print of the path
+    by a run of this lineage (write prints or withheld prints). False when the snapshot is absent, silent on
+    the path, or its bytes are nobody's in the lineage."""
+    try:
+        from coordinator_core.ops.dispatch_emit import run_lineage, run_write_prints, stage_dirt_snapshot
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        if run.rdir is None:
+            return False
+        pre = stage_dirt_snapshot.pre_stage_blobs(run.rdir).get(path)
+        raw = stage_dirt_snapshot.pre_stage_bytes(run.rdir, pre) if pre else None
+        if raw is None:
+            return False
+        if raw.replace(b"\r\n", b"\n") == recorded.replace(b"\r\n", b"\n"):
+            return True
+        for rid in sorted(run_lineage.run_lineage_ids(run.root, run.run_id)):
+            if (run_write_prints.read(run.root, rid) or {}).get(path) == pre:
+                return True
+            try:
+                held = json.loads((record_dir(run.root, rid) / "withheld-prints.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(held, dict) and held.get(path) == pre:
+                return True
+        return False
+    except Exception:  # noqa: BLE001 -- unproven stage bytes supersede nothing
+        return False
+
+
+def _worktree_is_last_print(run: _Run, path: str, worktree: bytes, recorded: bytes) -> bool:
+    """True when the worktree bytes are exactly the run's last recorded write print of ``path`` and the bytes the
+    run staged from are proven its chain's (``_stage_bytes_are_chains``): the run wrote them after the recorded
+    blob, so they supersede it. A foreign edit made during the refire is as exposed as in ``_declared_floor``."""
+    try:
+        from coordinator_core.ops.dispatch_emit import run_write_prints
+        from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+
+        printed = (run_write_prints.read(run.root, run.run_id) or {}).get(path)
+        return bool(printed) and printed == blob_sha(worktree) and _stage_bytes_are_chains(run, path, recorded)
+    except Exception:  # noqa: BLE001 -- an unreadable print supersedes nothing
+        return False
+
+
 def _recorded_peer_refusal(run: _Run, path: str, head_image: bytes, recorded: bytes, worktree: bytes) -> str:
     """The reason a recorded blob is refused over a peer's claim (unreadable claims, or an added block touching a peer span); '' when clear."""
     from coordinator_core.ops.dispatch_emit.own_delta_peer_claims import occurrence_spans, peer_claims
@@ -408,6 +453,10 @@ def _derive_one(run: _Run, path: str, declared: bool = False) -> OwnDelta:
             if _recorded_blocks_held(head_image, recorded, wt_image):
                 refusal = _recorded_peer_refusal(run, path, head_image, recorded, wt_image)
                 if not refusal:
+                    if _worktree_is_last_print(run, path, worktree, recorded):
+                        image, why = _declared_floor(run, path, head_raw, worktree)
+                        if image is not None and image != head_image:
+                            return OwnDelta(path, image, SOURCE_FLOOR)
                     return OwnDelta(path, recorded, SOURCE_RECORDED)
                 reasons.append(refusal)
             else:

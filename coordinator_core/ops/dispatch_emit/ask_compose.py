@@ -2657,7 +2657,16 @@ _RESTORE_EVICTED_RELAY_SCHEMA = {
 }
 
 
-_XS_VERDICT_RELAY_SCHEMA = {"type": "object"}
+#: trap: with no declared properties the relay may answer `{}`, which the caller reads as "no verdict".
+_XS_VERDICT_RELAY_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "fast": {"type": ["boolean", "null"]},
+        "verify": {"type": ["object", "string", "null"]},
+        "error": {"type": ["string", "null"]},
+    },
+    "required": ["fast", "verify", "error"],
+}
 
 
 def _op_relay_call(
@@ -6517,7 +6526,7 @@ def _same_sizing_predecessors(root: Path, want_sizing: str, run_id: str) -> list
 
     prefix = f"warp-{PurePosixPath(want_sizing).stem}-"
     try:
-        names = [p.name for p in (root / _emit.record_homes.home_rel("warp")).iterdir() if p.is_dir() and p.name.startswith(prefix)]
+        names = [p.name for p in (root / _emit.record_homes.home_rel("warp")).iterdir() if p.name.startswith(prefix) and p.is_dir()]
     except OSError:
         return []
     out = []

@@ -33,17 +33,22 @@ def _composable_resume(marker: dict, run_id: str) -> bool:
 def working_exit(root, run_id: str) -> dict:
     """`{"call": "resume"|"abandon"|"none", "command": str}`: the call that exits `run_id`'s state.
 
-    `none` (empty command): the run is executing (a live fire or a live owning session) or already landed or closed.
+    `none` (empty command): the run is executing (a live fire, or a live owning session while its marker is not a
+    resumable `halted`) or already landed or closed.
     `resume`: a `halted.json` of any kind from which a resume script composes. `abandon`: every other run."""
     from coordinator_core.warm.live_runs import run_owner_holds
 
     base = Path(root)
-    if halted_run.fire_live(base, run_id) or run_owner_holds(base, run_id):
+    if halted_run.fire_live(base, run_id):
         return {"call": CALL_NONE, "command": ""}
     try:
         marker = halted_run._read(record_dir(base, run_id)) or {}
     except (OSError, ValueError):
         marker = {}
+    # A `halted` marker outranks the owner's stale non-terminal stage: nothing resumed it, so no workflow runs.
+    halted_resumable = marker.get("status") == halted_run.STATUS_HALTED and _composable_resume(marker, run_id)
+    if not halted_resumable and run_owner_holds(base, run_id):
+        return {"call": CALL_NONE, "command": ""}
     if marker.get("status") in (halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED):
         return {"call": CALL_NONE, "command": ""}
     if (read_run_stage(base, run_id) or {}).get("stage") == "landed":

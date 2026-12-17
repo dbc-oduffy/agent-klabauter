@@ -292,3 +292,46 @@ def test_a_repeat_claim_replaces_the_entry_and_appends_a_newer_event(repo):
     assert [e["sha256"] for e in held] == [out["sha256"]]
     assert [e.content_hash for e in _sink_events(repo)][-1] == out["sha256"]
     assert len(_sink_events(repo)) == 2
+
+
+def _engine_worker(repo, *, row="C1", request="16", thread=THREAD, stdout_thread=THREAD, fire="fire1", extra_fire=False):
+    """A worker as the engine records it: attribution keyed by request id with no thread, stdout and journal in its fire dir."""
+    from coordinator_core.codex_runner import worker_attribution
+
+    hub = Path(session_core.sessions_dir(str(repo)))
+    registry = hub / "workflow-fires"
+    registry.mkdir(parents=True, exist_ok=True)
+    for name in (fire, "fire0") if extra_fire else (fire,):
+        (registry / f"{name}.json").write_text(
+            json.dumps({"fire_id": name, "run_id": RUN, "state": "running", "caller_session_id": FIRE_OWNER}),
+            encoding="utf-8",
+        )
+    fire_dir = hub / "workflow-fires" / "headless" / fire
+    worker_dir = fire_dir / "agents" / request
+    worker_dir.mkdir(parents=True)
+    (worker_dir / "stdout.jsonl").write_text(
+        json.dumps({"type": "thread.started", "thread_id": stdout_thread}) + "\n", encoding="utf-8")
+    (fire_dir / "journal.jsonl").write_text(
+        json.dumps({"type": "agent", "id": request, "options": {"label": f"work:{row}"}}) + "\n", encoding="utf-8")
+    worker_attribution.write_attribution(None, RUN, request, FIRE_OWNER, run_dir=worker_dir)
+
+
+def test_a_worker_recorded_by_request_id_claims_its_own_row(repo):
+    _engine_worker(repo, extra_fire=True)
+    out = _claim(repo, agent_id=THREAD)
+    assert out["ok"] is True and out["claimed"] == DECLARED
+    assert [(e.agent_id, e.session_id) for e in _thread_events(repo)] == [(THREAD, FIRE_OWNER)]
+
+
+def test_a_worker_recorded_by_request_id_for_another_row_is_refused(repo):
+    _engine_worker(repo, row="C2")
+    out = _claim(repo, agent_id=THREAD)
+    assert out["ok"] is False and "no recorded owning session" in out["error"]
+    assert _thread_events(repo) == []
+
+
+def test_a_caller_whose_thread_is_not_the_workers_stdout_thread_is_refused(repo):
+    _engine_worker(repo, stdout_thread="01a26b32-be99-77a3-9265-e9b946e7a999")
+    out = _claim(repo, agent_id=THREAD)
+    assert out["ok"] is False and "no recorded owning session" in out["error"]
+    assert _thread_events(repo) == []

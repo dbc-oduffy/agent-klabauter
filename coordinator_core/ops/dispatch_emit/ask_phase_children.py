@@ -6,12 +6,14 @@ holds one group's stage body. Every top-level script that runs the ask embeds `d
 unchanged, so whichever script is top-level (the parent, the M+ leg, the fan launcher, the deferred
 script) runs the children itself. Composition stays pure: nothing here touches disk.
 
-Args contract: the driver starts each child with `workflow({ scriptPath, args })`, where `args` is
+Args contract: the driver starts each child with `workflow({ scriptPath }, args)`, where `args` is
 the JSON object of the child's `carried_in` keys read from the running state (the manifest's
 `prelude_args`, the caller's `args`, then each earlier child's `carried_out`). A child returns JSON
 text of exactly its `carried_out` keys; the driver parses it and merges it into the state.
 
-Trap: a child never calls `workflow()` (nesting is one level deep), so a child needing a staged part
+Trap: `args` is the second positional argument; an `args:` key inside the first argument reaches the child as
+`null` (probe wf_ad120ff7-a74), so every child refuses to start on a non-object `args`. A child never calls
+`workflow()` (nesting is one level deep), so a child needing a staged part
 gets its text through a `carried_in` key the parent read for it. A child body must not redeclare a
 `carried_in` name and must declare every `carried_out` name at its top level.
 """
@@ -104,7 +106,12 @@ def _check_groups(groups: Iterable[PhaseGroup], prelude_args: Mapping[str, objec
 def child_js(group: PhaseGroup) -> str:
     """The child script text: carried-in locals, the group's body, then a JSON return of its carried-out keys."""
     head = f"export const meta = {{ name: 'ask-phase-{group.name}', description: 'Ask phase child {group.name}' }};\n"
-    take = f"let {{ {', '.join(group.carried_in)} }} = args;\n" if group.carried_in else ""
+    take = (
+        f"if (args === null || typeof args !== 'object') throw new Error('ask-phase-{group.name} started without its args');\n"
+        f"let {{ {', '.join(group.carried_in)} }} = args;\n"
+        if group.carried_in
+        else ""
+    )
     give = "return JSON.stringify({ " + ", ".join(group.carried_out) + " });\n"
     return head + take + group.body_js.rstrip("\n") + "\n" + give
 
@@ -146,7 +153,7 @@ async function _runPhaseChildren(manifest, args) {
       if (!(key in state)) throw new Error('phase child ' + child.rel + ' needs ' + key + ', which no earlier phase returned');
       childArgs[key] = state[key];
     }
-    const text = await workflow({ scriptPath: root + '/' + child.rel, args: childArgs });
+    const text = await workflow({ scriptPath: root + '/' + child.rel }, childArgs);
     let out;
     try {
       out = JSON.parse(text);

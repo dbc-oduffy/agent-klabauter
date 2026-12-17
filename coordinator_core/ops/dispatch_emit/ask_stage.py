@@ -160,6 +160,7 @@ from coordinator_core.ops.dispatch_emit.wave_map import (
     cap_waves,
     priority_report,
     dag_from_waves,
+    transitive_dependents,
 )
 from coordinator_core.ops.dispatch_emit.spine_read import load_rows_memo as load_rows
 from coordinator_core.ops._brief_premise import (
@@ -1231,6 +1232,53 @@ def _route_undeclared_writes(rows: list, owed: list) -> tuple[list, list, tuple[
                 )
             )
     return [r for r in rows if r.id not in behind], new_owed, tuple(roots)
+
+
+#: `OwedRow.reason` of a row `workflow.revise park_rows` holds out of dispatch; it stays open for a later unpark.
+PARKED_ROW_REASON = "parked"
+
+
+def _route_parked_rows(rows: list, owed: list, parked: Mapping[str, str]) -> tuple[list, list]:
+    """`(rows, owed)`: each staged row in `parked` (`{row id: reason}`) moves to `owed` as `parked`, and each
+    row transitively behind one (`wave_map.transitive_dependents`, the edges `dispatch.emit` holds) moves with
+    it as `withheld_by_owed_dependency`. A parked id not among `rows` is ignored; no row is dropped."""
+    roots = {r.id for r in rows if r.id in parked}
+    if not roots:
+        return rows, owed
+    behind = transitive_dependents(list(rows), set(roots))
+    new_owed = list(owed)
+    for row in rows:
+        if row.id in roots:
+            new_owed.append(OwedRow(id=row.id, reason=PARKED_ROW_REASON, detail=parked[row.id]))
+        elif row.id in behind:
+            new_owed.append(
+                OwedRow(
+                    id=row.id,
+                    reason="withheld_by_owed_dependency",
+                    detail=f"behind parked row(s) {', '.join(behind[row.id])}",
+                )
+            )
+    return [r for r in rows if r.id not in roots and r.id not in behind], new_owed
+
+
+def _parked_chain(root: Path, run_id: str) -> dict[str, str]:
+    """`{row: reason}` parked on `run_id`'s `resumed_from` chain; empty when none or unreadable."""
+    from coordinator_core.ops.dispatch_emit import run_park_rows
+
+    try:
+        return run_park_rows.read_chain(root, run_id)
+    except (OSError, ValueError, KeyError):
+        return {}
+
+
+def _recorded_stages_parked_row(record: Path, root: Path, run_id: str) -> bool:
+    """True when the recorded manifest still stages a row parked since, so an `already_staged` reply would
+    launch it; the caller restages instead."""
+    parked = _parked_chain(root, run_id)
+    manifest = _recorded_manifest(record) if parked else None
+    return manifest is not None and any(
+        isinstance(r, Mapping) and str(r.get("id")) in parked for r in manifest.get("rows") or ()
+    )
 
 
 def _declared_delete_brief_clause(run_id: str, row_id: str, writes: Sequence[str]) -> str:
@@ -2663,6 +2711,7 @@ def stage(
     ]
     rows, owed = _demote_unregistered_memo_rows(rows, owed, raw_by_id, classify_receiver)
     rows, owed, writes_replan_ids = _route_undeclared_writes(rows, owed)
+    rows, owed = _route_parked_rows(rows, owed, _parked_chain(root, run_id))
     try:
         check_cross_repo_writes(rows, root, approved=cross_repo_approved, session_id=session_id)
     except CrossRepoWriteError as exc:
@@ -4803,7 +4852,11 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             recorded = ask_stage_receipt.landed(
                 prior_dir, digest, spine_sha, slot_sha=slot_sha, order_entries=order_entries
             )
-            if recorded is not None and not _recorded_misses_resume_rows(prior_dir, params.get("only_rows")):
+            if (
+                recorded is not None
+                and not _recorded_misses_resume_rows(prior_dir, params.get("only_rows"))
+                and not _recorded_stages_parked_row(prior_dir, root, run_id)
+            ):
                 _publish_run_basis(prior_dir, root, run_id)
                 again = {"manifest_handle": recorded, ask_stage_receipt.ALREADY_STAGED_KEY: True}
                 _, again_twin = reply_sidecar.handle_and_twin(root, prior_dir / "manifest.json", source_receipt=again)

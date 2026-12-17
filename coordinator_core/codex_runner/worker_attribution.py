@@ -106,6 +106,14 @@ def read_attribution_for(run_id: str, row_id: str, max_age_s: float = DEFAULT_MA
     return data if data is not None and _fresh(data, max_age_s, time.time()) else None
 
 
+def read_attributions_for_run(run_id: str, max_age_s: float = DEFAULT_MAX_AGE_S) -> list[dict[str, Any]]:
+    """Every fresh record of ``run_id``, whatever its row key (the engine keys a worker by its broker request id)."""
+    run_dir = _root(ATTRIBUTION_DIR) / _slug(run_id, "run_id")
+    now = time.time()
+    records = (_load(path) for path in sorted(run_dir.glob("*.json"))) if run_dir.is_dir() else ()
+    return [data for data in records if data is not None and _fresh(data, max_age_s, now)]
+
+
 def read_attribution(thread_id: str, max_age_s: float = DEFAULT_MAX_AGE_S) -> dict[str, Any] | None:
     """The newest fresh record whose thread_id matches, else None."""
     tid = _thread(thread_id)

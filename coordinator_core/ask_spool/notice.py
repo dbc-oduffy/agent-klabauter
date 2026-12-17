@@ -440,6 +440,20 @@ def run_disposition(repo_root: str, run_id: str, spool_id: Optional[str] = None)
     return stage
 
 
+def _halted_resume_call(repo_root: Optional[str], run_id: str) -> Optional[str]:
+    """The `dispatch.resume_paused` call for `run_id` when its marker reads `halted` and no fire or resumed marker
+    drives it (`run_exit.working_exit` names the resume), else None. Read-only; an unreadable record answers None."""
+    if not repo_root or not run_id or _UNSAFE.search(run_id) is not None:
+        return None
+    try:
+        from coordinator_core.ops.dispatch_emit.run_exit import CALL_RESUME, working_exit
+
+        exit_ = working_exit(Path(repo_root), run_id)
+    except Exception:  # noqa: BLE001 - the notice falls back to the stage line
+        return None
+    return exit_["command"] if exit_.get("call") == CALL_RESUME and exit_.get("command") else None
+
+
 def resume_launcher(repo_root: Optional[str], run_id: str) -> Optional[tuple]:
     """`(record_dir, script)` of the parked resume launcher a consumed-halt (`resumed`) run owes a fire, else None.
 
@@ -523,6 +537,9 @@ def _line(n: dict, repo_root: Optional[str] = None) -> str:
     if status == "unstarted":
         stage = run_disposition(repo_root, n["run_id"]) if repo_root else None
         if stage and stage != "minted":
+            resume = _halted_resume_call(repo_root, n["run_id"])
+            if resume:
+                return "Your run %s is halted, not running. Resume it: %s" % (n["run_id"], resume)
             return "Your run %s was minted and not started; it is now %s, nothing to start." % (n["run_id"], stage)
         call = _start_call(repo_root, n["run_id"])
         return "Your run %s is minted, not started.%s" % (n["run_id"], f" Start it: {call}" if call else "")
@@ -540,6 +557,9 @@ def _line(n: dict, repo_root: Optional[str] = None) -> str:
     # may since be halted, landed or superseded, so its current stage decides, never the notice.
     stage = run_disposition(repo_root, n["run_id"], n.get("spool_id")) if repo_root else None
     if stage and stage != "minted":
+        resume = _halted_resume_call(repo_root, n["run_id"])
+        if resume:
+            return "Your spooled ask %s minted run %s, now halted, not running. Resume it: %s" % (n["spool_id"], n["run_id"], resume)
         return "Your spooled ask %s minted run %s; it is now %s, nothing to start." % (n["spool_id"], n["run_id"], stage)
     # A drain-minted run has no launcher: left unstarted, it is halted abandoned_at_minted in 30 minutes.
     call = _start_call(repo_root, n["run_id"]) if n.get("unstarted") and stage == "minted" else None

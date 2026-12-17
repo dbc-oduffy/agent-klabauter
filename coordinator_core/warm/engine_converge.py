@@ -10,7 +10,9 @@ git. The thread runs `run_convergence_pass`: resolve the clone as
 (fetch, then ff-only when clean and strictly behind), and write the outcome to
 `<machine-local>/engine-converge.json`. A fast-forward changes
 `coordinator_core/_engine_stamp`, so the next client token mismatches and
-`warm.skew` evicts the stale server; no handover code lives here.
+`warm.skew` evicts the stale server. The checkout a server runs from is never moved
+here: that result reads `deferred_to_roll`, and the pass starts `warm.engine_roll` as
+a detached process that holds the handover and rewrites the record with its outcome.
 
 INVARIANT: a dirty or diverged clone is recorded as refused and never touched.
 The fetch is a remote round trip and is exempt from the process bar only because
@@ -60,7 +62,7 @@ def record_path() -> Path:
     return machine_local_dir() / RECORD_NAME
 
 
-def _default_fast_forward(clone: Path):
+def _default_fast_forward(clone: Path, *, own_hold: bool = False):
     lib = str(clone / "coordinator" / "lib")
     if lib not in sys.path:
         sys.path.insert(0, lib)
@@ -70,8 +72,29 @@ def _default_fast_forward(clone: Path):
     # trap: a warm handover that times out pins the OLD `_engine_source_head` back on disk; ignoring
     # only `_engine_stamp` left that record as dirt and the clone never fast-forwarded again.
     return fast_forward_consumer(
-        clone, ignore_dirty=tuple(sorted("coordinator_core/" + name for name in REGENERATED_BASENAMES))
+        clone,
+        ignore_dirty=tuple(sorted("coordinator_core/" + name for name in REGENERATED_BASENAMES)),
+        own_hold=own_hold,
     )
+
+
+def _start_roll(clone: Path) -> bool:
+    from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
+    from coordinator_core.warm.engine_roll import SCRIPT
+
+    return spawn_detached(str(clone), str(clone / SCRIPT), ["--clone", str(clone)])
+
+
+def _roll_due(clone: Path, result) -> bool:
+    """True when only the handover holder may finish this: the running engine is behind, or is level with
+    the old source-head record still pinned by a swap that never completed."""
+    if getattr(result, "deferred_to_roll", False):
+        return True
+    if _outcome(result) != "level":
+        return False
+    from coordinator_core.warm.engine_roll import pinned_back
+
+    return pinned_back(clone) is not None
 
 
 def _outcome(result) -> str:
@@ -99,12 +122,14 @@ def run_convergence_pass(
     clone: Optional[Path] = None,
     fast_forward: Optional[Callable[[Path], object]] = None,
     record_to: Optional[Path] = None,
+    start_roll: Optional[Callable[[Path], bool]] = None,
     clock: Callable[[], float] = time.time,
 ) -> dict:
     """One bounded question: is the engine clone behind its upstream, and if
     clean, fast-forward it. Returns the recorded payload; never raises.
     """
     payload: dict = {"checked_at": clock(), "pid": os.getpid()}
+    roll_due = False
     try:
         if clone is None:
             from coordinator_core.warm.skew import _default_engine_clone
@@ -127,12 +152,20 @@ def run_convergence_pass(
                 fast_forwarded=bool(getattr(result, "fast_forwarded", False)),
                 dirty=bool(getattr(result, "dirty", False)),
             )
+            roll_due = _roll_due(clone, result)
+            if roll_due:
+                payload["outcome"] = "roll_due"
     except Exception as exc:  # noqa: BLE001 -- a background pass must never raise
         payload.update(outcome="error", ok=False, reason=f"{type(exc).__name__}: {exc}")
     try:
         _record(record_to if record_to is not None else record_path(), payload)
     except Exception as exc:  # noqa: BLE001 -- an unwritable record must not kill the pass
         payload["record_error"] = f"{type(exc).__name__}: {exc}"
+    if roll_due:  # after the record: the roll process overwrites it with its own outcome
+        try:
+            payload["roll_started"] = bool((start_roll or _start_roll)(clone))
+        except Exception as exc:  # noqa: BLE001 -- a failed spawn is retried by the next pass
+            payload["roll_started"], payload["reason"] = False, f"{type(exc).__name__}: {exc}"
     return payload
 
 

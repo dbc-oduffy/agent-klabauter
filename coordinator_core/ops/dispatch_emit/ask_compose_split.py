@@ -52,6 +52,16 @@ _MUTATORS = (
     r"|\[[^\]\n]*\]\s*=(?!=)|\.[\w$]+\s*=(?!=)|\+\+|--)"
 )
 _Deliver = Callable[[str], str]
+#: The parent's catch for a phase child that throws: the failure becomes a recorded `run_failed` halt the run returns,
+#: through `_recordHaltNoToken` when the prefix declares it; a throw in this handler leaves the original error.
+_PHASE_FAILURE_JS = (
+    "let _pm='phase child failed: '+String((_phaseErr&&_phaseErr.message)||_phaseErr).slice(0,500);"
+    "if(typeof _halted==='undefined'||typeof _runId==='undefined')throw _phaseErr;"
+    "_halted={halted:'run_failed',reason:_pm,sizing:typeof _sizingRel==='undefined'?null:_sizingRel,run_id:_runId};"
+    "let _hc=null;try{if(typeof _refireNextAction==='function')_refireNextAction();"
+    "if(typeof _recordHaltNoToken==='function')_hc=await _recordHaltNoToken();}catch(_e2){_hc={error:'halt record not written: '+String((_e2&&_e2.message)||_e2).slice(0,300)};}"
+    "return {halted_by:_halted,halt_commit:_hc,sizing:_halted.sizing,run_id:_runId};"
+)
 
 
 class SplitRefused(Exception):
@@ -645,8 +655,8 @@ def _split_at(
         raise SplitRefused("the parent driver's return line changed shape")
     parent = (
         parent[: -len(ret_line)]
-        + "const _askSt=await _runPhaseChildren(_PHASE_MANIFEST,Object.assign({},"
-        + f"typeof args==='object'&&args?args:{{}},{{{','.join(seed_items)}}}));\n"
+        + "let _askSt;try{_askSt=await _runPhaseChildren(_PHASE_MANIFEST,Object.assign({},"
+        + f"typeof args==='object'&&args?args:{{}},{{{','.join(seed_items)}}}));}}catch(_phaseErr){{{_PHASE_FAILURE_JS}}}\n"
         + f"return _askSt.{RET_KEY};\n"
     )
     size = len(deliver(parent).encode("utf-8"))

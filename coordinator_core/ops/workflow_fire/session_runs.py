@@ -210,6 +210,15 @@ def resolve_run_fire(repo_root: Path | str | None, run_id: str) -> FireOwnership
     return _ownership(repo_root, run_id, scan)
 
 
+def fire_record_of_run(repo_root: Path | str | None, run_id: str, fire_id: str) -> dict | None:
+    """The registry record of ``fire_id`` when it names ``run_id``, else None. Read-only; never picks among fires."""
+    scan, _ = _scan_registry(repo_root)
+    for candidate, record in (scan.by_run.get(run_id, ()) if scan is not None else ()):
+        if candidate == fire_id:
+            return dict(record)
+    return None
+
+
 def fire_records_by_run(repo_root: Path) -> dict[str, FireOwnership]:
     """Typed owner of every run id the registry names; empty when the registry is unreadable.
 

@@ -1,0 +1,169 @@
+"""Move the running engine checkout to its upstream and swap the warm pair onto it.
+
+`percolate.dest_refresh.fast_forward_consumer` refuses the running engine unless a publish handover is
+held. This is the holder for a box whose round published from another clone, and for a box a peer's
+publish left behind: hold new ops, drain the legs in flight for a bounded time, fast-forward under the
+publish marker, then `handover.start_successor_pair_in_hold`, which stops the old pair only once the
+successor answers. Run as its own process (`python engine_roll.py --clone PATH`): the server it replaces
+cannot wait out its own stop. It lives under `warm` because the published engine ships no `percolate.round`.
+
+INVARIANT: a dirty, diverged or unfetchable clone is reported and never touched; a lapsed drain moves
+nothing and the next pass tries again.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+#: Longest a roll parks new ops while legs in flight finish; a lapse moves nothing.
+ROLL_DRAIN_BOUND_SECS = 20.0
+#: Longest the swap waits for the successor to answer before leaving the old pair serving.
+ROLL_LATE_BUDGET_SECS = 60.0
+SCRIPT = "coordinator_core/warm/engine_roll.py"
+
+
+class _NotMoved(Exception):
+    """Raised inside the hold when the checkout did not move, so no successor is started."""
+
+    def __init__(self, result) -> None:
+        super().__init__(getattr(result, "reason", "") or "already level")
+        self.result = result
+
+
+def _preload() -> None:
+    """Import every module the swap uses before the checkout under this process changes."""
+    from coordinator_core.ops.ceremony import detached_spawn  # noqa: F401
+    from coordinator_core.warm import (  # noqa: F401
+        breadcrumb,
+        client,
+        fail_open_friction,
+        front_door,
+        handover,
+        live_runs,
+        pair_stop,
+        skew,
+        supervisor,
+        swap_window_report,
+        telemetry,
+    )
+
+
+def pinned_back(clone: Path) -> Optional[bytes]:
+    """HEAD's `_engine_source_head` bytes when the record on disk differs (a swap whose successor never
+    answered leaves the old one pinned), else None."""
+    from coordinator_core.git.run import run_git
+    from coordinator_core.warm import skew
+
+    disk = skew.read_engine_source_head_bytes(clone)
+    shown = run_git(["-C", str(clone), "show", "HEAD:coordinator_core/_engine_source_head"])
+    head = (shown.stdout or "").strip() if shown.returncode == 0 else ""
+    if disk is None or not head or disk.strip() == head.encode("utf-8"):
+        return None
+    return (head + "\n").encode("utf-8")
+
+
+def _swap(clone: Path, move: Callable[[], Optional[bytes]]) -> dict:
+    """Run `move` under the handover and publish holds, then swap the pair. `move` raises `_NotMoved` to
+    end without a swap; its return, when not None, is the new source-head record."""
+    from coordinator_core.warm import breadcrumb, handover, live_runs, pair_stop, skew
+
+    if breadcrumb.publish_marker_held(breadcrumb.svc_dir(clone)) or breadcrumb.handover_pending_held(clone):
+        return {"outcome": "roll_busy", "ok": False, "reason": "another publish handover holds this engine"}
+    with breadcrumb.hold_handover_pending(clone):
+        waiting, held_s = live_runs.drain_for_handover(clone, bound_s=ROLL_DRAIN_BOUND_SECS)
+        if waiting:
+            return {"outcome": "roll_waiting", "ok": False, "reason": live_runs.format_refusal(waiting, held_s)}
+        with breadcrumb.hold_publish_marker(clone, holder="engine-roll"):
+            blocked = pair_stop.probe_pair_terminable(clone)
+            if blocked:
+                return {
+                    "outcome": "roll_blocked",
+                    "ok": False,
+                    "reason": "; ".join(f"pid={p} role={r} {why}" for p, r, why in blocked),
+                }
+            old_stamp = skew.read_engine_stamp_bytes(clone)
+            old_head = skew.read_engine_source_head_bytes(clone)
+            new_head = move()
+            swapped = handover.start_successor_pair_in_hold(
+                clone,
+                old_stamp=old_stamp,
+                old_source_head=old_head,
+                new_source_head=new_head,
+                late_budget_secs=ROLL_LATE_BUDGET_SECS,
+            )
+    if swapped:
+        return {"outcome": "rolled", "ok": True, "reason": ""}
+    return {
+        "outcome": "successor_unanswered",
+        "ok": False,
+        "reason": "the checkout moved but the new server did not answer; the old one still serves",
+    }
+
+
+def roll(clone: Path, *, fast_forward: Optional[Callable] = None) -> dict:
+    """Bring `clone` level with its upstream and its warm pair onto the result. Never raises."""
+    clone = Path(clone)
+    payload: dict = {"clone": str(clone)}
+    try:
+        _preload()
+        from coordinator_core.warm import engine_converge
+
+        ff = fast_forward or engine_converge._default_fast_forward
+        first = ff(clone)
+        new_head: Optional[bytes] = None
+        deferred = bool(getattr(first, "deferred_to_roll", False))
+        if not deferred:
+            if getattr(first, "ok", False) and not first.behind and not getattr(first, "fast_forwarded", False):
+                new_head = pinned_back(clone)
+            if new_head is None:
+                payload.update(
+                    outcome=engine_converge._outcome(first), ok=bool(first.ok), reason=first.reason or ""
+                )
+                return payload
+
+        def move() -> Optional[bytes]:
+            if deferred:
+                result = ff(clone, own_hold=True)
+                if not getattr(result, "fast_forwarded", False):
+                    raise _NotMoved(result)
+            return new_head
+
+        try:
+            payload.update(_swap(clone, move))
+        except _NotMoved as exc:
+            payload.update(
+                outcome=engine_converge._outcome(exc.result), ok=bool(exc.result.ok), reason=str(exc)
+            )
+    except Exception as exc:  # noqa: BLE001 -- the outcome is recorded, never raised at a caller
+        payload.update(outcome="error", ok=False, reason=f"{type(exc).__name__}: {exc}")
+    return payload
+
+
+def main(argv: Optional[list] = None) -> int:
+    import argparse
+
+    from coordinator_core.warm import engine_converge, skew
+
+    parser = argparse.ArgumentParser(description="Roll the running engine checkout to its upstream.")
+    parser.add_argument("--clone", required=True)
+    clone = Path(parser.parse_args(argv).clone)
+    payload = {"checked_at": time.time(), **roll(clone)}
+    head = skew.read_engine_source_head_bytes(clone) or b""
+    payload["source_head"] = head.decode("utf-8", "replace").strip()
+    try:
+        engine_converge._record(engine_converge.record_path(), payload)
+    except OSError as exc:
+        payload["record_error"] = str(exc)
+    print(json.dumps(payload))
+    return 0 if payload.get("ok") else 1
+
+
+if __name__ == "__main__":
+    # trap: run as a script, sys.path[0] is `warm/`, whose module names must not shadow anything.
+    _here = Path(__file__).resolve().parent
+    sys.path[:] = [str(_here.parents[1])] + [p for p in sys.path if Path(p or ".").resolve() != _here]
+    sys.exit(main())

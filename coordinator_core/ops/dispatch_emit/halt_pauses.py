@@ -845,6 +845,11 @@ def resume_paused(params: dict, root) -> dict:
         reply["reconciled"] = reconciled
     if deferred_records is not None:
         reply["records"] = deferred_records
+    from coordinator_core.ops.dispatch_emit import run_park_rows
+
+    held = run_park_rows.read_chain(base, run_id)
+    if held:
+        reply["parked_rows"] = [{"row": row, "reason": why} for row, why in sorted(held.items())]
     route = _native_resume_fields(str(script), fire_args, run_id)
     if route.get("native") and journaled != halt_resume_record.provider_prompt_sha256():
         return _err(

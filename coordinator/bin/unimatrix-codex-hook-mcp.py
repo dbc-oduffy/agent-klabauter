@@ -20,6 +20,7 @@ import io
 import json
 import os
 import re
+import signal
 import sys
 import threading
 import time
@@ -250,7 +251,8 @@ def _tool_result(text: str) -> dict:
 
 def respond(message: dict, engine_root: str | None) -> dict | None:
     """The JSON-RPC response for one message; None for a notification."""
-    method, msg_id, params = message.get("method"), message.get("id"), message.get("params") or {}
+    method, msg_id, params = message.get("method"), message.get("id"), message.get("params")
+    params = params if isinstance(params, dict) else {}
     if msg_id is None:
         return None
     if method == "initialize":
@@ -264,7 +266,8 @@ def respond(message: dict, engine_root: str | None) -> dict | None:
                              "inputSchema": {"type": "object", "properties": {"event": {"type": "object"}},
                                              "required": ["event"]}}]}
     elif method == "tools/call":
-        event = (params.get("arguments") or {}).get("event")
+        arguments = params.get("arguments")
+        event = arguments.get("event") if isinstance(arguments, dict) else None
         if params.get("name") != TOOL or not isinstance(event, dict):
             out: dict = {}
         else:
@@ -291,7 +294,13 @@ def serve(stdin, stdout, engine_root: str | None) -> None:
             continue
         if not isinstance(message, dict):
             continue
-        reply = respond(message, engine_root)
+        try:
+            reply = respond(message, engine_root)
+        except Exception as exc:  # noqa: BLE001 -- invariant: one bad message never ends the server; Codex does not restart it
+            record_cause("exception", f"respond: {type(exc).__name__}: {exc}", None, 0.0)
+            msg_id = message.get("id")
+            reply = None if msg_id is None else {"jsonrpc": "2.0", "id": msg_id,
+                                                 "error": {"code": -32603, "message": type(exc).__name__}}
         if reply is not None:
             stdout.write(json.dumps(reply) + "\n")
             stdout.flush()
@@ -300,11 +309,20 @@ def serve(stdin, stdout, engine_root: str | None) -> None:
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     engine_root = args[args.index("--engine-root") + 1] if "--engine-root" in args[:-1] else None
-    stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8")
+    # trap: a Codex-less console Ctrl+C/Ctrl+Break would raise KeyboardInterrupt here and end a server Codex never restarts.
+    for name in ("SIGINT", "SIGBREAK"):
+        with contextlib.suppress(Exception):
+            signal.signal(getattr(signal, name), signal.SIG_IGN)
+    # trap: strict decoding made one invalid byte on stdin end the server for the rest of the Codex thread.
+    stdin = io.TextIOWrapper(sys.stdin.buffer, encoding="utf-8", errors="replace")
     stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", newline="\n")
     # trap: a body that prints to stdout would corrupt the JSON-RPC stream; bodies only ever see stderr.
     sys.stdout = sys.stderr
-    serve(stdin, stdout, engine_root)
+    try:
+        serve(stdin, stdout, engine_root)
+    except BaseException as exc:  # noqa: BLE001 -- name the exit: a dead server is a silent "tool call failed" on every later hook
+        record_cause("server-exit", f"{type(exc).__name__}: {exc}", None, 0.0)
+        return 0 if isinstance(exc, BrokenPipeError) else 1
     return 0
 
 

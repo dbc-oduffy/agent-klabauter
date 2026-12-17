@@ -112,10 +112,75 @@ def _placed_worker_owner(root: Path, run_id: str, row_id: str, agent_id: str) ->
     except (ValueError, worker_attribution.WorkerRecordRefusal):
         return ""
     if not attribution or attribution.get("thread_id") != thread:
-        return ""
+        return _engine_keyed_worker_owner(root, run_id, row_id, thread)
     ownership = session_runs.resolve_run_fire(root, run_id)
     owner = (ownership.record or {}).get("caller_session_id") if ownership.status == session_runs.UNIQUE else None
     return owner.strip() if isinstance(owner, str) else ""
+
+
+def _stdout_thread(worker_dir: Path) -> str:
+    """The thread id of the worker's own ``thread.started`` event in its captured stdout, else ``""``."""
+    try:
+        with open(worker_dir / "stdout.jsonl", encoding="utf-8") as stream:
+            for _ in range(20):
+                event = json.loads(stream.readline() or "null")
+                if isinstance(event, dict) and event.get("type") == "thread.started":
+                    return str(uuid.UUID(str(event.get("thread_id"))))
+    except (OSError, ValueError):
+        pass
+    return ""
+
+
+def _journal_labels_request(fire_dir: Path, request_id: str, row_id: str) -> bool:
+    """True when the fire's journal starts agent ``request_id`` with the label ``work:<row_id>``."""
+    from coordinator_core.ops.dispatch_emit.work_label import parse_work_label
+
+    try:
+        with open(fire_dir / "journal.jsonl", encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and entry.get("type") == "agent" and str(entry.get("id")) == request_id:
+                    options = entry.get("options")
+                    label = options.get("label") if isinstance(options, dict) else None
+                    return isinstance(label, str) and parse_work_label(label) == row_id
+    except OSError:
+        pass
+    return False
+
+
+def _engine_keyed_worker_owner(root: Path, run_id: str, row_id: str, thread: str) -> str:
+    """The owning session of a worker whose attribution record is keyed by broker request id, else ``""``.
+
+    The engine keys a record by the request id and may not yet know the thread. Such a record proves the
+    claim only when its own run dir holds the worker's stdout naming ``thread`` (or the record names it) and
+    the same fire's journal labels that request ``work:<row_id>``; the owner is that fire's caller session."""
+    from coordinator_core.codex_runner import worker_attribution
+    from coordinator_core.ops.workflow_fire import session_runs
+
+    try:
+        records = worker_attribution.read_attributions_for_run(run_id)
+    except worker_attribution.WorkerRecordRefusal:
+        return ""
+    for record in records:
+        request_id, worker_dir = record.get("row_id"), record.get("run_dir")
+        if not (isinstance(request_id, str) and isinstance(worker_dir, str) and worker_dir):
+            continue
+        worker_dir = Path(worker_dir)
+        fire_dir = worker_dir.parent.parent
+        if worker_dir.name != request_id or worker_dir.parent.name != "agents":
+            continue
+        if record.get("thread_id") not in (None, thread) or _stdout_thread(worker_dir) != thread:
+            continue
+        if not _journal_labels_request(fire_dir, request_id, row_id):
+            continue
+        fire = session_runs.fire_record_of_run(root, run_id, fire_dir.name)
+        owner = (fire or {}).get("caller_session_id")
+        if isinstance(owner, str) and owner.strip():
+            return owner.strip()
+    return ""
 
 
 def _record(rdir: Path, entry: dict) -> None:

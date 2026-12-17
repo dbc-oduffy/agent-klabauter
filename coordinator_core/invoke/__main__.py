@@ -1565,6 +1565,10 @@ def _dispatch_argv_body(
             params.setdefault("cwd", str(repo_root))
     else:
         repo_root = None
+        if args.op == "dispatch.emit" and isinstance(params, dict):
+            # Trap: dispatch.emit is none-scoped, so a warm engine resolves a relative sizing_path/plan_path
+            # against its own cwd; the op anchors them on this stamp, which `--repo` (else the caller's cwd) names.
+            params.setdefault("_caller_cwd", str(Path(cwd, args.repo).resolve()) if args.repo else cwd)
 
     if args.params_file == "-" and args.op == "dispatch.land_run" and repo_root is not None:
         from coordinator_core.ops.dispatch_emit import terminal_commit_params_channel as _tcpc
