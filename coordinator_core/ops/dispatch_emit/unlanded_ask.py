@@ -2108,7 +2108,7 @@ def _tick_body(root: Path, now: float) -> list:
 
 
 def _ran_here(main: Path, run_id: str) -> bool:
-    """True when this box holds the stage record of the run and of every resume-edge ancestor with a halt record here.
+    """True when this box holds the stage record of the run and of every ancestor it resumes or supersedes that has a halt record here.
 
     `run-stage.json` is never committed, so a halt record that arrived by git from another box (its run ran there)
     has none here, and this box must not refire that run, nor a retry it minted of one before this check existed."""
@@ -2131,7 +2131,7 @@ def _ran_here(main: Path, run_id: str) -> bool:
                 run = json.loads((dir_ / "run.json").read_text(encoding="utf-8")) if (dir_ / "run.json").is_file() else {}
             except Exception:  # noqa: BLE001 - unreadable is not proof the run ran here
                 return False
-            nxt.extend(v for k in _RESUME_KEYS if isinstance(v := (run if isinstance(run, dict) else {}).get(k), str))
+            nxt.extend(v for k in (*_RESUME_KEYS, "supersedes") if isinstance(v := (run if isinstance(run, dict) else {}).get(k), str))
         if not nxt:
             return True
         frontier = nxt

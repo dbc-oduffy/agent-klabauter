@@ -42,3 +42,12 @@ def test_a_local_lineage_ran_here_and_an_absent_ancestor_record_is_no_evidence(t
     _record(tmp_path, RUN, stage=True, run={"resumes_ask": "ask-20261201T000000-gone00"})
     _record(tmp_path, retry, stage=True, run={"resumed_from": RUN})
     assert unlanded_ask._ran_here(tmp_path, retry) is True
+
+
+def test_a_recovery_chain_linked_only_by_supersedes_is_traced_to_its_imported_root(tmp_path):
+    a, b, c = (f"warp-2026-12-17-face-eb7e4d-2-20261218T00{n}00-{t}" for n, t in (("2", "82d315"), ("3", "ed4329"), ("4", "b2b90b")))
+    _record(tmp_path, RUN, stage=False)
+    _record(tmp_path, a, stage=True, run={"supersedes": RUN})
+    _record(tmp_path, b, stage=True, run={"supersedes": a})
+    _record(tmp_path, c, stage=True, run={"supersedes": b})
+    assert [unlanded_ask._ran_here(tmp_path, r) for r in (a, b, c)] == [False, False, False]
