@@ -1460,8 +1460,15 @@ def _refusal_why(run_id: str, res: Mapping, owner: str, repo_root: Optional[Path
     """What a refused attribution says: the hunks, the owner or the evidence that is missing, and the next call."""
     lines = res.get("lines") or "all"
     if res.get("refused") == "pre-stage-dirt":
+        count = res.get("unexplained")
+        if not isinstance(count, int) or count < 0:
+            return (
+                f"hunks {lines}: the pre-stage blob the run recorded cannot be read back (missing object or a check-in "
+                "form git's filters leave unproved), so what was dirty before the run staged is unknown; evidence "
+                "missing; next: re-stage the file clean, then re-send review.prep"
+            )
         return (
-            f"hunks {lines}: {res.get('unexplained')} line(s) already dirty before the run staged are recorded by no run "
+            f"hunks {lines}: {count} line(s) already dirty before the run staged are recorded by no run "
             "of its lineage or owner session, so they may be hand edits and no owner is recorded; evidence missing; "
             "next: have the owner commit or record those lines, or re-stage the file clean, then re-send review.prep"
         )

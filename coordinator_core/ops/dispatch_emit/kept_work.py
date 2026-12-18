@@ -57,11 +57,16 @@ _SHA40 = re.compile(r"[0-9a-f]{40}")
 def checkin_form(root: Path, rel: str, data: bytes) -> Optional[bytes]:
     """The bytes ``git add`` would hash for ``data`` at ``rel`` (``git.commit._checkin_bytes``), or
     None when that conversion is refused (``FilterUnsupported``)."""
+    from coordinator_core.git import checkin_attrs
     from coordinator_core.git.commit import FilterUnsupported, _checkin_bytes
+    from coordinator_core.git.content_hash import _repo_autocrlf_true
 
     try:
         return _checkin_bytes(Path(root), rel, data)
     except FilterUnsupported:
+        # No attribute and core.autocrlf off: git stores CR bytes verbatim, so the raw bytes are the form.
+        if checkin_attrs.checkin_disposition(Path(root), rel) == checkin_attrs.UNSET and not _repo_autocrlf_true(Path(root)):
+            return data
         return None
 
 
