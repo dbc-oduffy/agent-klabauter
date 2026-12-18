@@ -29,7 +29,7 @@ _SIZING_SCHEMA_PATH = (
 )
 _BOARD_URL = re.compile("https://" + ARTIFACT_URL_RE.pattern)
 _MAX_MANIFEST_BYTES = 256 * 1024
-_MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024
+_TAIL_WINDOW_BYTES = 8 * 1024 * 1024
 _SHA256 = re.compile("[0-9a-f]{64}")
 
 
@@ -68,53 +68,70 @@ def _published_manifest(root: Path, harvest: str, board_id: str) -> tuple[dict, 
     return evidence, published_by
 
 
-def _require_current_evidence(board_id: str, evidence: dict, published_by: datetime) -> None:
+def _current_reads(paths: list[Path], board_id: str, session_id: str, *, window: int | None) -> dict:
+    """The board's current reads as harvest.json evidence; `window` bytes from each transcript's tail, None for the whole stream."""
     from coordinator_core.canvas_harvest.lift import lift
+
+    before = [path.stat() for path in paths]
+    if any(not stat.S_ISREG(info.st_mode) for info in before):
+        raise ValueError("expected regular session transcripts")
+    current = lift(paths, board_id, tail_bytes=window, unbounded=window is None)
+    after = [path.stat() for path in paths]
+    if any(
+        (old.st_mtime_ns, old.st_size, old.st_ino) != (new.st_mtime_ns, new.st_size, new.st_ino)
+        for old, new in zip(before, after)
+    ):
+        raise ValueError("session transcripts changed during validation")
+    read, comments = current.artifact_read, current.comments
+    if current.error or not read or not read.version or comments is None:
+        raise ValueError("a versioned frame read and complete comments read are required")
+    if current.session_id and current.session_id != session_id:
+        raise ValueError("session identity mismatch")
+    comments_read_at = model._instant(comments.read_at)
+    if comments_read_at is None:
+        raise ValueError("comments read has no timestamp")
+    frames = [{"path": frame.path, "sha256": frame.sha256} for frame in read.frames]
+    if any(_SHA256.fullmatch(frame["sha256"]) is None for frame in frames):
+        raise ValueError("invalid frame digest")
+    thread_ids = model.thread_ids(comments.threads)
+    if any(not isinstance(thread_id, str) or not thread_id for thread_id in thread_ids):
+        raise ValueError("invalid comment thread identity")
+    return {
+        "read_at": comments_read_at,
+        "version": read.version,
+        "frames": frames,
+        "thread_ids": thread_ids,
+        "latest_comment_at": model.latest_comment_at(comments.threads),
+    }
+
+
+def _require_current_evidence(board_id: str, evidence: dict, published_by: datetime) -> None:
     from coordinator_core.group_em.human_entry import transcript_paths
     from coordinator_core.ops.session_context import resolve_current_session_id
 
     session_id = resolve_current_session_id()
     paths = transcript_paths(session_id) if session_id else []
+    # The newest reads sit at the tail; a tail that lacks them (frames read earlier) widens to the whole stream.
     try:
-        before = [path.stat() for path in paths]
-        if any(not stat.S_ISREG(info.st_mode) for info in before):
-            raise ValueError("expected regular session transcripts")
-        if sum(info.st_size for info in before) > _MAX_TRANSCRIPT_BYTES:
-            raise ValueError("session transcript size limit exceeded")
-        current = lift(paths, board_id)
-        after = [path.stat() for path in paths]
-        if any(
-            (old.st_mtime_ns, old.st_size, old.st_ino) != (new.st_mtime_ns, new.st_size, new.st_ino)
-            for old, new in zip(before, after)
-        ):
-            raise ValueError("session transcripts changed during validation")
-        read, comments = current.artifact_read, current.comments
-        if current.error or not read or not read.version or comments is None:
-            raise ValueError("a versioned frame read and complete comments read are required")
-        if current.session_id and current.session_id != session_id:
-            raise ValueError("session identity mismatch")
-        comments_read_at = model._instant(comments.read_at)
-        if comments_read_at is None:
-            raise ValueError("comments read has no timestamp")
-        frames = [{"path": frame.path, "sha256": frame.sha256} for frame in read.frames]
-        if any(_SHA256.fullmatch(frame["sha256"]) is None for frame in frames):
-            raise ValueError("invalid frame digest")
-        thread_ids = model.thread_ids(comments.threads)
-        if any(not isinstance(thread_id, str) or not thread_id for thread_id in thread_ids):
-            raise ValueError("invalid comment thread identity")
-        expected = {
-            "version": read.version,
-            "frames": frames,
-            "thread_ids": thread_ids,
-            "latest_comment_at": model.latest_comment_at(comments.threads),
-        }
-    except (model.HarvestError, OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
+        sizes = sum(path.stat().st_size for path in paths)
+        windows = [_TAIL_WINDOW_BYTES, None] if sizes > _TAIL_WINDOW_BYTES else [None]
+    except OSError as exc:
         raise MutateAbort(f"design_approval: current main-loop evidence unavailable: {exc}") from None
-    if any(key not in evidence for key in expected):
+    expected = None
+    for window in windows:
+        try:
+            found = _current_reads(paths, board_id, session_id, window=window)
+        except (model.HarvestError, OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
+            if window is None:
+                raise MutateAbort(f"design_approval: current main-loop evidence unavailable: {exc}") from None
+            continue
+        comments_read_at = found.pop("read_at")
+        if all(key in evidence and evidence[key] == value for key, value in found.items()) and comments_read_at <= published_by:
+            return
+        expected = found
+    if expected is not None and any(key not in evidence for key in expected):
         raise MutateAbort("design_approval: harvest.json is missing revision or comment evidence")
-    # A newer comments read can carry edits that preserve thread IDs and creation times.
-    if comments_read_at > published_by or any(evidence[key] != value for key, value in expected.items()):
-        raise MutateAbort("design_approval: harvest.json is stale or invalid; harvest the current board reads")
+    raise MutateAbort("design_approval: harvest.json is stale or invalid; harvest the current board reads")
 
 
 def record(repo_root, sizing_rel: str, *, board_url: str) -> dict:

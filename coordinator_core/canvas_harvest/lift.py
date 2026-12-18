@@ -539,12 +539,15 @@ class _State:
 
 
 def lift(
-    transcripts, artifact_id: str, *, reader_agent_id: Optional[str] = None, require_frames: bool = True
+    transcripts, artifact_id: str, *, reader_agent_id: Optional[str] = None, require_frames: bool = True,
+    tail_bytes: Optional[int] = None, unbounded: bool = False,
 ) -> model.Lifted:
     """The main-loop reads of `artifact_id` found in `transcripts`, in order; raises HarvestError when partial or absent.
 
     `reader_agent_id` admits sidechain records whose `agentId` equals it; every other sidechain stays skipped.
     `require_frames=False` skips the listed-paths-all-read refusal (probe needs only version and comments).
+    `tail_bytes` reads only the last that-many bytes of each transcript, from its first whole line;
+    `unbounded` streams every transcript whole with no byte ceiling. Either lifts the default ceiling.
     """
     paths = [Path(p) for p in transcripts]
     if not paths:
@@ -557,9 +560,10 @@ def lift(
             total += path.stat().st_size
         except OSError:
             continue
-    if total > _MAX_TRANSCRIPT_BYTES:
+    ceiling = 1 << 62 if unbounded or tail_bytes is not None else _MAX_TRANSCRIPT_BYTES
+    if total > ceiling:
         raise model.HarvestError(model.RECORD_TOO_LARGE, "aggregate transcript bytes exceed ceiling")
-    remaining = _MAX_TRANSCRIPT_BYTES
+    remaining = ceiling
     for path in paths:
         pending: dict = {}
         try:
@@ -571,6 +575,12 @@ def lift(
         with handle:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 raise model.HarvestError(model.UNSAFE_PATH, "transcript is not a regular file")
+            if tail_bytes is not None:
+                start = max(0, os.fstat(handle.fileno()).st_size - tail_bytes)
+                if start:
+                    handle.seek(start - 1)
+                    if handle.read(1) != b"\n":
+                        handle.readline()
             while line := handle.readline(remaining + 1):
                 remaining -= len(line)
                 if remaining < 0:

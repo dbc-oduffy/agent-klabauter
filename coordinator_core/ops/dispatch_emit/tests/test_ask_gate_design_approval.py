@@ -282,3 +282,29 @@ def test_matching_manifest_without_current_session_read_is_refused(repo, unrelat
     _planned(repo)
     _read_board(repo, **unrelated_read)
     assert "main-loop" in _refused(repo)
+
+
+PAD = json.dumps({"type": "user", "message": {"content": "x" * (17 * 1024 * 1024)}}) + "\n"
+
+
+def test_a_transcript_over_the_old_cap_with_reads_before_the_tail_is_recorded(repo):  # noqa: F811
+    _planned(repo)
+    with (repo / "read.jsonl").open("a", encoding="utf-8") as transcript:
+        transcript.write(PAD)
+    assert _call(repo, record=RECORD)["recorded"]["ok"] is True
+    assert _block(repo)["approval"]["by"] == "pm"
+
+
+def test_a_transcript_over_the_old_cap_with_reads_in_the_tail_is_recorded(repo):  # noqa: F811
+    _planned(repo)
+    reads = (repo / "read.jsonl").read_text(encoding="utf-8")
+    (repo / "read.jsonl").write_text(PAD + reads, encoding="utf-8")
+    assert _call(repo, record=RECORD)["recorded"]["ok"] is True
+
+
+def test_a_large_transcript_still_refuses_stale_evidence(repo):  # noqa: F811
+    _planned(repo)
+    with (repo / "read.jsonl").open("a", encoding="utf-8") as transcript:
+        transcript.write(PAD)
+    _read_board(repo, append=True, version="v2")
+    assert "stale" in _refused(repo)
