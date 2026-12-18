@@ -9,7 +9,8 @@ every callee; None means the current UTC time.
 Callee signatures (the contract rows C2 to C5 build to):
 
     lift.lift(transcripts: list[Path], artifact_id: str, *, reader_agent_id: str | None = None,
-              require_frames: bool = True) -> model.Lifted
+              require_frames: bool = True, tail_bytes: int | None = None, unbounded: bool = False)
+        -> model.Lifted   (_lift tries the tail window, then the whole stream)
     record.write_record(lifted: model.Lifted, out_dir: Path, now: datetime, *, account: str | None = None,
                         reader_agent_id: str | None = None)
         -> model.RecordWrite   (account lands in harvest.json as harvest.account)
@@ -32,6 +33,28 @@ from pathlib import Path
 from typing import Optional
 
 from coordinator_core.canvas_harvest import model
+
+_TAIL_WINDOW_BYTES = 8 * 1024 * 1024
+
+
+def _lift(transcripts, artifact_id, **kwargs) -> model.Lifted:
+    """The lift of the transcripts' tail window, else of their whole stream: no transcript size refuses a read."""
+    from coordinator_core.canvas_harvest import lift
+
+    total = 0
+    for path in transcripts:
+        try:
+            total += Path(path).stat().st_size
+        except OSError:
+            continue
+    if total > _TAIL_WINDOW_BYTES:
+        try:
+            lifted = lift.lift(transcripts, artifact_id, tail_bytes=_TAIL_WINDOW_BYTES, **kwargs)
+        except model.HarvestError:
+            lifted = None
+        if lifted is not None and lifted.error is None:
+            return lifted
+    return lift.lift(transcripts, artifact_id, unbounded=True, **kwargs)
 
 
 def _resolve_inputs(url, session_id, transcript):
@@ -83,7 +106,7 @@ def harvest(
     if reader and transcript is None:
         raise ValueError("reader requires a transcript")
     artifact_id, sid, transcripts = _resolve_inputs(url, session_id, transcript)
-    from coordinator_core.canvas_harvest import lift, record
+    from coordinator_core.canvas_harvest import record
 
     reader_agent_id = None
     watched = list(transcripts)
@@ -97,7 +120,7 @@ def harvest(
         raise model.HarvestError(model.READER_NOT_NAMED if reader else model.NO_TRANSCRIPT, str(exc)) from None
     if reader:
         reader_agent_id = reader_mod.named_reader(transcripts[0], artifact_id)
-    lifted = lift.lift(transcripts, artifact_id, reader_agent_id=reader_agent_id)
+    lifted = _lift(transcripts, artifact_id, reader_agent_id=reader_agent_id)
     try:
         if [record.file_stamp(path) for path in watched] != before:
             raise ValueError("transcript or reader metadata changed during harvest")
@@ -121,9 +144,7 @@ def probe(url, out_dir, *, session_id=None, transcript=None, now: Optional[datet
     out_dir = Path(out_dir)
     now = now or datetime.now(timezone.utc)
     artifact_id, sid, transcripts = _resolve_inputs(url, session_id, transcript)
-    from coordinator_core.canvas_harvest import lift
-
-    lifted = lift.lift(transcripts, artifact_id, require_frames=False)
+    lifted = _lift(transcripts, artifact_id, require_frames=False)
     if lifted.error is not None:
         _raise_unreadable(lifted, artifact_id, out_dir, sid, now)
     from coordinator_core.canvas_harvest import probe_stamp
