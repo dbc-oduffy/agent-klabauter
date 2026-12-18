@@ -12345,7 +12345,7 @@ def _chain_emit_params_js(
     if research:
         return (
             f"{{ from_sizing: {sizing_js}, session_id: _SESSION_ID, "
-            f"target_root: REPO_ROOT, {lineage}...(_crossRepoApproved ? {{ cross_repo_approved: true }} : {{}}){tail_js} }}"
+            f"target_root: REPO_ROOT, {lineage}{LAUNCHER_CHILD_EMIT_PARAM}: true, ...(_crossRepoApproved ? {{ cross_repo_approved: true }} : {{}}){tail_js} }}"
         )
     return (
         f"{{ ask: true, sizing_path: {sizing_js}, session_id: _SESSION_ID, "

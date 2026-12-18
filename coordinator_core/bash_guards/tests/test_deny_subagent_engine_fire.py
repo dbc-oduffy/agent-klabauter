@@ -145,3 +145,44 @@ def test_a_chain_emit_whose_parent_already_has_a_child_is_denied(tmp_path):
 def test_an_emit_that_is_not_a_chain_hand_off_from_a_real_run_is_denied(tmp_path, params):
     _warp_run(tmp_path, _PARENT)
     assert _denies(guard.check(_chain_payload(tmp_path, params)))
+
+
+def _research_emit_literals(script: str) -> list[str]:
+    out = []
+    start = script.find("{ from_sizing:")
+    while start != -1:
+        depth = 0
+        for end in range(start, len(script)):
+            depth += (script[end] == "{") - (script[end] == "}")
+            if depth == 0:
+                break
+        out.append(script[start:end + 1])
+        start = script.find("{ from_sizing:", end)
+    return out
+
+
+def _params_of(literal: str) -> dict:
+    import re
+
+    params = {k: True for k in re.findall(r"(\w+):", literal) if k not in ("cross_repo_approved",)}
+    params["chain_parent"] = _PARENT
+    params["launcher_child"] = "launcher_child: true" in literal
+    return params
+
+
+def test_every_research_chain_leg_emit_passes_the_guard_from_an_unchained_run(tmp_path):
+    from coordinator_core.ops.dispatch_emit import ask_compose as ac
+
+    _warp_run(tmp_path, _PARENT)
+    kw = {"head": "H", "anchor": "A", "run_id": "r1"}
+    scripts = {
+        "in_run": ac._research_chain_js(**kw),
+        "launcher_child": ac._research_chain_js(launcher_child=True, **kw),
+        "split_leg": ac._research_split_chain_js(launcher_child=True, **kw),
+        "pure_leg": ac._pure_research_chain_js(launcher_child=True, **kw),
+    }
+    for name, script in scripts.items():
+        literals = _research_emit_literals(script)
+        assert literals, name
+        for literal in literals:
+            assert guard.check(_chain_payload(tmp_path, _params_of(literal))) is None, (name, literal)
