@@ -59,6 +59,35 @@ def test_rejects_unsafe_or_non_file_writes(path):
     assert is_admitted_write(path) is False
 
 
+_PROSE = (
+    "coordinator_core/bash_guards/tests/test_guard_band_membership.py, test_guard_matchers_ratchet.py, ... "
+    "test_folded_guard_transport_parity.py (enumeration/pin edits)"
+)
+
+
+@pytest.mark.parametrize("entry", [_PROSE, "a.py, b.py", "a.py (edits)", "x" * 256 + ".py", "d/" + "x" * 256])
+def test_prose_and_overlong_entries_are_not_admitted(entry):
+    assert is_admitted_write(entry) is False
+
+
+def test_a_255_character_name_is_still_admitted():
+    assert is_admitted_write("d/" + "x" * 255) is True
+
+
+def test_split_footprint_entry_splits_a_comma_list_and_refuses_the_remainder_by_name():
+    from coordinator_core.ops.dispatch_emit.ask_footprint import partition_footprint, split_footprint_entry
+
+    assert split_footprint_entry("a/b.py") == (["a/b.py"], [])
+    admitted, refused = split_footprint_entry(_PROSE)
+    assert admitted == ["coordinator_core/bash_guards/tests/test_guard_band_membership.py"]
+    assert refused == [
+        "test_guard_matchers_ratchet.py", "... test_folded_guard_transport_parity.py (enumeration/pin edits)",
+    ]
+    assert split_footprint_entry("some words (edits)") == ([], ["some words (edits)"])
+    assert split_footprint_entry(3) == ([], ["3"])
+    assert partition_footprint(["a/b.py", "a/b.py", "x, y"]) == (["a/b.py"], ["x", "y"])
+
+
 def test_js_predicate_embeds_the_same_pattern():
     js = admit_writes_js()
     assert js.startswith("((w) => typeof w === 'string'")

@@ -70,9 +70,16 @@ _BASH_CASES = {
         "ln -s $(command -v nosuchtool) scratch/a && echo x > scratch/a",
         False,
     ),
+    "guard-recursive-grep-repo-root": ("grep -rn needle .", False),
+    "guard-self-clone-into-repo": ("git clone https://example.invalid/x.git sub/x", False),
+    "guard-msys-ps-wait": ("until ! ps -ef | grep -q runner; do sleep 5; done", False),
+    "guard-codex-exec-windows-sandbox": ("codex exec --json x", False),
     "refuse-unrecordable-detached-spawn": ("nohup $CMD &", False),
     "deny-subagent-engine-fire": ("coordinator-invoke engine_ask.submit", True),
 }
+
+#: Bash guards that deny only on win32; the live case pins the guard module's own platform.
+_WIN32_ONLY_GUARDS = frozenset({"guard-msys-ps-wait", "guard-codex-exec-windows-sandbox"})
 
 #: Registered guards that are hook handlers, not Bash-dispatcher entries.
 _HOOK_GUARDS = frozenset(
@@ -358,6 +365,12 @@ def test_registered_guard_denies_a_live_harmful_input(guard, world, tmp_path, mo
             assert out.get("guardLevel") == "floor", json.dumps(out)[:300]
     else:
         cmd, subagent = _BASH_CASES[guard]
+        if guard in _WIN32_ONLY_GUARDS:
+            import importlib
+
+            win_mod = importlib.import_module("coordinator_core.bash_guards." + guard.replace("-", "_"))
+            monkeypatch.setattr(win_mod, "sys", SimpleNamespace(platform="win32"))
+            monkeypatch.delenv("COORDINATOR_ALLOW_CODEX_EXEC_WITHOUT_UNELEVATED_SANDBOX", raising=False)
         if guard == "guard-disk-fill":
             from coordinator_core.bash_guards import guard_disk_fill
 

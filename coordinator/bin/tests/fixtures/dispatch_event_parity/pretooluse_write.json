@@ -1,0 +1,10 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "parity-fixture-write-0001",
+  "cwd": "/placeholder-rewritten-by-the-check",
+  "tool_name": "Write",
+  "tool_input": {
+    "file_path": "parity-fixture.txt",
+    "content": "parity-fixture\n"
+  }
+}

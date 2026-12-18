@@ -61,8 +61,13 @@ CONFINEMENT_DENY_NAMES = [
     "block-editor-kill-by-name",
     "deny-kill-by-port-or-tree",
     "block-whole-filesystem-scan",
+    "guard-recursive-grep-repo-root",
+    "guard-self-clone-into-repo",
+    "guard-msys-ps-wait",
+    "guard-codex-exec-windows-sandbox",
     "guard-uncapped-pytest-plugin",
     "block-approval-sentinel-creation",
+    "block-doctrine-guard-lowering",
     "block-worktree-sentinel-creation",
     "block-home-root-bash-write",
     "block-drive-root-new-dir-bash-write",
@@ -480,8 +485,8 @@ def test_every_crash_trigger_guard_is_a_registered_fail_closed_guard():
 # ---------------------------------------------------------------------------
 
 _SIX_COMBINATIONS = [
-    ("grep-via-bash-guard / grep-via-bash-rewrite", 'grep -rn "TODO" .', False),
-    ("grep-via-bash-guard / grep-via-bash-rewrite", 'grep -rn "TODO" .', True),
+    ("grep-via-bash-guard / grep-via-bash-rewrite", 'grep -rn "TODO" src', False),
+    ("grep-via-bash-guard / grep-via-bash-rewrite", 'grep -rn "TODO" src', True),
     (
         "multiprobe-banner / multiprobe-banner-rewrite",
         'echo "=== SESSION FACTS ==="; pwd; whoami; date',

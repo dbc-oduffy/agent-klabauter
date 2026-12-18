@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "parity-fixture-workflow-0001",
+  "cwd": "/placeholder-rewritten-by-the-check",
+  "tool_name": "Workflow",
+  "tool_input": {
+    "script": "export default async function run(ctx) { return 'parity-fixture'; }"
+  }
+}

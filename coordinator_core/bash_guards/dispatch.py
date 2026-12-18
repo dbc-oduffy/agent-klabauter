@@ -2528,6 +2528,22 @@ def _build_guard_chain(
         check as _check_drive_root_new_dir_bash_write,
         MATCHERS as _matchers_drive_root_new_dir_bash_write,
     )
+    from coordinator_core.bash_guards.guard_recursive_grep_repo_root import (
+        check as _check_recursive_grep_repo_root,
+        MATCHERS as _matchers_recursive_grep_repo_root,
+    )
+    from coordinator_core.bash_guards.guard_self_clone_into_repo import (
+        check as _check_self_clone_into_repo,
+        MATCHERS as _matchers_self_clone_into_repo,
+    )
+    from coordinator_core.bash_guards.guard_msys_ps_wait import (
+        check as _check_msys_ps_wait,
+        MATCHERS as _matchers_msys_ps_wait,
+    )
+    from coordinator_core.bash_guards.guard_codex_exec_windows_sandbox import (
+        check as _check_codex_exec_windows_sandbox,
+        MATCHERS as _matchers_codex_exec_windows_sandbox,
+    )
     from coordinator_core.bash_guards.block_symlink_escape_bash_write import (
         check as _check_symlink_escape_bash_write,
         MATCHERS as _matchers_symlink_escape_bash_write,
@@ -3056,6 +3072,39 @@ def _build_guard_chain(
             GuardBand.CONFINEMENT_DENY,
             AdvisoryValue.NOT_COST_ARGUED,
             matchers=tuple(_matchers_whole_filesystem_scan),
+        ),
+        # Production Bash legs ported native: a grep storm, a clone into a work tree, and the two win32 legs.
+        GuardEntry(
+            "guard-recursive-grep-repo-root",
+            lambda: _check_recursive_grep_repo_root(payload),
+            False,
+            GuardBand.CONFINEMENT_DENY,
+            AdvisoryValue.NOT_COST_ARGUED,
+            matchers=tuple(_matchers_recursive_grep_repo_root),
+        ),
+        GuardEntry(
+            "guard-self-clone-into-repo",
+            lambda: _check_self_clone_into_repo(payload),
+            False,
+            GuardBand.CONFINEMENT_DENY,
+            AdvisoryValue.NOT_COST_ARGUED,
+            matchers=tuple(_matchers_self_clone_into_repo),
+        ),
+        GuardEntry(
+            "guard-msys-ps-wait",
+            lambda: _check_msys_ps_wait(payload),
+            False,
+            GuardBand.CONFINEMENT_DENY,
+            AdvisoryValue.NOT_COST_ARGUED,
+            matchers=tuple(_matchers_msys_ps_wait),
+        ),
+        GuardEntry(
+            "guard-codex-exec-windows-sandbox",
+            lambda: _check_codex_exec_windows_sandbox(payload),
+            False,
+            GuardBand.CONFINEMENT_DENY,
+            AdvisoryValue.NOT_COST_ARGUED,
+            matchers=tuple(_matchers_codex_exec_windows_sandbox),
         ),
         # pytest -p <ad-hoc plugin> outside the capped launcher: an uncapped recursive spawn.
         GuardEntry(

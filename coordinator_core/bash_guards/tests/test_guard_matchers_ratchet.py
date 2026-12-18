@@ -313,6 +313,21 @@ EXPECTED: Dict[str, _Expected] = {
     "block-drive-root-new-dir-bash-write": _Expected(
         ("Bash", "PowerShell"),
     ),
+    "guard-recursive-grep-repo-root": _Expected(
+        ("Bash", "PowerShell"),
+    ),
+    "guard-self-clone-into-repo": _Expected(
+        ("Bash", "PowerShell"),
+    ),
+    "guard-msys-ps-wait": _Expected(
+        ("Bash",),
+        BASH_ONLY_BY_CONSTRUCTION,
+        "Detects an MSYS ps/pgrep/pidof wait under Git Bash; in PowerShell `ps` is Get-Process, "
+        "which sees native processes, so the PowerShell tool is not a surface it can meaningfully watch.",
+    ),
+    "guard-codex-exec-windows-sandbox": _Expected(
+        ("Bash", "PowerShell"),
+    ),
     "head-tail-plumbing-rewrite": _Expected(
         ("Bash", "PowerShell"),
     ),
@@ -515,9 +530,9 @@ def test_discovery_found_the_expected_scope():
     `guard_move_from_inside_cwd`, and 43 -> 44 with
     `block_push_pr_non_owned_remote`, and 44 -> 45 with
     `block_drive_root_new_dir_bash_write`, and 46 -> 47 with
-    `guard_disk_fill`, and 40 -> 41 with `block_empty_source_push`, and 41 -> 42 with `block_held_push`, and 42 -> 43 with `block_kill_by_port_or_tree`, and 45 -> 46 with `block_symlink_escape_bash_write`, and 46 -> 47 with `deny_subagent_engine_fire`, and 47 -> 48 with `block_doctrine_guard_lowering`."""
+    `guard_disk_fill`, and 40 -> 41 with `block_empty_source_push`, and 41 -> 42 with `block_held_push`, and 42 -> 43 with `block_kill_by_port_or_tree`, and 45 -> 46 with `block_symlink_escape_bash_write`, and 46 -> 47 with `deny_subagent_engine_fire`, and 47 -> 48 with `block_doctrine_guard_lowering`, and 48 -> 52 with `guard_recursive_grep_repo_root`, `guard_self_clone_into_repo`, `guard_msys_ps_wait` and `guard_codex_exec_windows_sandbox`."""
     stems = _scoped_module_stems()
-    assert len(stems) == 48, sorted(stems)
+    assert len(stems) == 52, sorted(stems)
     assert "block_stash_destruction" in stems
     assert "guard_powershell_via_bash" in stems
     assert "block_dev_repo_sentinel_removal" not in stems
@@ -544,9 +559,9 @@ def test_every_registered_guard_is_classified():
     `block_drive_root_new_dir_bash_write`; 74 -> 75 with
     `block-external-workspace-vcs-write`; 75 -> 76 with `xs-lane-shell-write`; 76 -> 78 with
     `block-em-post-fire-product-write` and `block-em-halted-withheld-commit`; 78 -> 77 retiring
-    `block-em-halted-withheld-commit`; 77 -> 78 with `guard-disk-fill`; 69 after the DR-475 (307ea22403) reclassification; 71 -> 72 with `block-empty-source-push`; 72 -> 73 with `stale-temp-index-base`; 73 -> 74 with `block-held-push`; 74 -> 75 with `deny-kill-by-port-or-tree`; 77 -> 78 with `block-symlink-escape-bash-write`; 78 -> 79 with `deny-subagent-engine-fire`; 79 -> 80 with `background-suite-mutex`."""
+    `block-em-halted-withheld-commit`; 77 -> 78 with `guard-disk-fill`; 69 after the DR-475 (307ea22403) reclassification; 71 -> 72 with `block-empty-source-push`; 72 -> 73 with `stale-temp-index-base`; 73 -> 74 with `block-held-push`; 74 -> 75 with `deny-kill-by-port-or-tree`; 77 -> 78 with `block-symlink-escape-bash-write`; 78 -> 79 with `deny-subagent-engine-fire`; 79 -> 80 with `background-suite-mutex`; 81 -> 85 with `guard-recursive-grep-repo-root`, `guard-self-clone-into-repo`, `guard-msys-ps-wait` and `guard-codex-exec-windows-sandbox`."""
     actual = _actual_matchers()
-    assert len(actual) == 81, sorted(actual)
+    assert len(actual) == 85, sorted(actual)
     assert set(actual) == set(EXPECTED)
 
 
@@ -587,7 +602,7 @@ def test_every_entry_is_in_exactly_one_partition_bucket():
             bucket3 += 1
         else:
             raise AssertionError("%r has an unrecognised kind %r" % (guard_id, exp.kind))
-    assert bucket1 + bucket2 + bucket3 == len(EXPECTED) == 81
+    assert bucket1 + bucket2 + bucket3 == len(EXPECTED) == 85
     assert bucket3 == 2, (
         "expected 2 dual-declaring-but-Bash-detecting entries (`stale-write`, "
         "`stale-temp-index-base`; `stale-write` "
@@ -622,7 +637,7 @@ def test_held_cohort_kinds_are_uniform_and_distinct_from_by_construction():
     not_yet_converted = {
         gid for gid, exp in EXPECTED.items() if exp.kind == NOT_YET_CONVERTED
     }
-    assert len(by_construction) == 14
+    assert len(by_construction) == 15
     assert len(not_yet_converted) == 0
     assert by_construction.isdisjoint(not_yet_converted)
     assert set(held).isdisjoint(by_construction)

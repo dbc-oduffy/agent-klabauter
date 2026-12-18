@@ -5598,6 +5598,7 @@ def _fire_allow_emitted_workflow_fire_control() -> Optional[Dict[str, Any]]:
         scratch_dir = Path(scratch)
         script = scratch_dir / "run.mjs"
         script.write_text("console.log(1)")
+        script.with_name(script.name + ".emitted.json").write_text(_json.dumps({"sha256": "0" * 64}))
         payload = {"tool_name": "Workflow", "tool_input": {"scriptPath": str(script)}, "cwd": str(scratch_dir)}
         return _to_envelope_or_none(
             _run_maybe_async(_hook_allow_emitted_workflow_fire._handler(payload))

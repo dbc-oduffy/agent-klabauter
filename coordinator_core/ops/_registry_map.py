@@ -151,6 +151,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "hooks.nudge_plan_test_surface_tier":     "coordinator_core.hooks.nudge_plan_test_surface_tier",
     "hooks.preuse_agent_dispatch":            "coordinator_core.hooks.preuse_agent_dispatch",
     "hooks.preuse_skill_dispatch":            "coordinator_core.hooks.preuse_skill_dispatch",
+    "hooks.preuse_workflow_dispatch":         "coordinator_core.hooks.preuse_workflow_dispatch",
     "hooks.preuse_search_dispatch":           "coordinator_core.hooks.preuse_search_dispatch",
     "hooks.preuse_monitor_dispatch":          "coordinator_core.hooks.preuse_monitor_dispatch",
     "hooks.preuse_sendmessage_dispatch":      "coordinator_core.hooks.preuse_sendmessage_dispatch",

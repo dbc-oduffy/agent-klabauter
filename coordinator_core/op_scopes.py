@@ -161,6 +161,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "hooks.nudge_plan_test_surface_tier":     "none",
     "hooks.preuse_agent_dispatch":            "none",
     "hooks.preuse_skill_dispatch":            "none",
+    "hooks.preuse_workflow_dispatch":         "none",
     "hooks.preuse_search_dispatch":           "none",
     "hooks.preuse_monitor_dispatch":          "none",
     "hooks.preuse_sendmessage_dispatch":      "none",

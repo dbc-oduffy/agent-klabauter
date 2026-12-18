@@ -175,11 +175,13 @@ def test_aewf_allows_on_verifying_receipt(tmp_path):
     assert "my-plan.md" in hso["additionalContext"]
 
 
-def test_aewf_silent_for_inline_script():
+def test_aewf_warns_without_a_decision_for_inline_script():
     result = aewf._handler(
         {"tool_name": "Workflow", "tool_input": {"script": "console.log(1)"}}
     )
-    assert result == {}
+    hso = result["hookSpecificOutput"]
+    assert "permissionDecision" not in hso
+    assert aewf.HAND_ROLLED_WARNING in hso["additionalContext"]
 
 
 def test_swi_strips_worktree_isolation():

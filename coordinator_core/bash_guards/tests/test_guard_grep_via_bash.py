@@ -588,7 +588,8 @@ class TestProjectRagRecommendation:
 
     def test_chain_at_served_repo_root_still_names_example_retrieval_repo(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Through the production entrypoint, `rewrite-repo-root-search` claims the command
-        before this guard; the served-repo answer must still point at example-retrieval-repo."""
+        before this guard; the served-repo answer must still point at example-retrieval-repo. The ported
+        `guard-recursive-grep-repo-root` may now deny this command; the example-retrieval-repo pointer must survive that deny."""
         import json
 
         from coordinator_core.bash_guards import dispatch
@@ -599,5 +600,4 @@ class TestProjectRagRecommendation:
         out = dispatch.evaluate_payload_json(json.dumps(payload))
         assert out is not None
         text = json.dumps(out)
-        assert "permissionDecision\": \"deny" not in text
         assert "project_semantic_search" in text

@@ -33,11 +33,47 @@ ADMIT_WRITE_PATTERN = (
 )
 
 _ADMIT_RE = re.compile(ADMIT_WRITE_PATTERN)
+_PROSE_RE = re.compile(r"[,()]|[^/]{256}")
 
 
 def is_admitted_write(path: object) -> bool:
-    """True when `path` is a repo-relative, in-tree, glob-free file path (lexical; no I/O)."""
-    return isinstance(path, str) and _ADMIT_RE.fullmatch(path) is not None
+    """True when `path` is a repo-relative, in-tree, glob-free file path (lexical; no I/O).
+
+    Also refuses prose: a comma or parenthesis, or a 256-character run without a slash (past any
+    filesystem's name limit), never belongs to a path entry.
+    """
+    return isinstance(path, str) and _ADMIT_RE.fullmatch(path) is not None and _PROSE_RE.search(path) is None
+
+
+def split_footprint_entry(entry: object) -> tuple[list, list]:
+    """``(admitted, refused)`` for one worker footprint/evidence entry.
+
+    An admitted entry is returned whole. A comma-joined list is split on commas: a piece that is
+    admitted and names a directory (carries a ``/``) is admitted; every other piece, and a non-string
+    entry, is refused by its text (the whole entry when it has no comma). Lexical; no I/O.
+    """
+    if is_admitted_write(entry):
+        return [entry], []
+    if not isinstance(entry, str) or "," not in entry:
+        return [], [entry if isinstance(entry, str) else repr(entry)]
+    admitted: list = []
+    refused: list = []
+    for piece in (p.strip() for p in entry.split(",")):
+        if not piece:
+            continue
+        (admitted if "/" in piece and is_admitted_write(piece) else refused).append(piece)
+    return admitted, refused
+
+
+def partition_footprint(entries: Sequence[object]) -> tuple[list, list]:
+    """``(admitted, refused)`` over *entries* by `split_footprint_entry`, each deduplicated in first-seen order."""
+    admitted: dict = {}
+    refused: dict = {}
+    for entry in entries:
+        ok, bad = split_footprint_entry(entry)
+        admitted.update(dict.fromkeys(ok))
+        refused.update(dict.fromkeys(bad))
+    return list(admitted), list(refused)
 
 
 def admit_writes_js() -> str:

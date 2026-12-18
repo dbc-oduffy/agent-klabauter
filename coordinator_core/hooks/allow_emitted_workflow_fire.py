@@ -21,13 +21,17 @@ wrapped in a broad exception guard; a surprise means the operator is still
 asked.
 
 NEVER DENIES. This op removes friction on the sanctioned path; it adds no
-block — that job belongs to `block_workflow_foreign_emission` alone.
+block — that job belongs to `block_workflow_foreign_emission` alone. A fire
+with no receipt at all (inline `script`, or a `scriptPath` with no
+`.emitted.json`, outside the plugin's own `workflows/`/`pipelines/`) gets an
+`additionalContext` warning naming the emitter route and no decision.
 
 Per-payload-shape decision table (`tool_input` key -> decision), unchanged
 from source:
   - `scriptPath`, receipt verifies      -> allow, reason names plan + emitter
-  - `scriptPath`, no/bad/stale receipt  -> silent (normal prompt)
-  - `script` (inline text)              -> silent (hand-rolled, no receipt possible)
+  - `scriptPath`, bad/stale receipt     -> silent (normal prompt)
+  - `scriptPath`, no receipt file       -> hand-rolled warning (normal prompt)
+  - `script` (inline text)              -> hand-rolled warning (no receipt possible)
   - `name` (a saved workflow)           -> silent (resolved by the tool's own store)
   - `resumeFromRunId`                   -> whatever `scriptPath` says
 
@@ -54,8 +58,10 @@ import json
 from pathlib import Path
 from typing import Mapping, Optional
 
-from coordinator_core._hook_envelope import allow_advisory, no_advisory, payload_of
+from coordinator_core._hook_envelope import allow_advisory, context_only, no_advisory, payload_of
 from coordinator_core.ipc import register_op
+
+HAND_ROLLED_WARNING = "Hand-rolled Workflow, no receipt. Emit it: `emit-dispatch-workflow --plan <plan>`."
 
 
 def _session_id(params: dict) -> "str | None":
@@ -97,6 +103,42 @@ def _compose_allow_reason(plan: str, emitter: str, restamped: bool) -> str:
         f"Receipt verifies: {stamp} from {plan} by session {emitter}. "
         "Hand-rolled or edited scripts prompt."
     )
+
+
+def _is_shipped_workflow(script: Path, params: dict) -> bool:
+    """A script under the caller plugin's `workflows/` or `pipelines/` tree is reviewed plugin source,
+    never hand-rolled; matched on the resolved path so `..` traversal stays hand-rolled."""
+    from coordinator_core.warm.caller_context import resolve_caller_context
+
+    plugin_root = resolve_caller_context(params).plugin_root
+    if not plugin_root:
+        return False
+    try:
+        resolved = script.resolve()
+        root = Path(plugin_root).resolve()
+        return any(resolved.is_relative_to(root / tree) for tree in ("workflows", "pipelines"))
+    except (OSError, ValueError):
+        return False
+
+
+def _is_hand_rolled(params: dict) -> bool:
+    """A fire with no receipt to check at all: an inline `script`, or a `scriptPath` with no
+    `.emitted.json` beside it. A present-but-stale receipt is an edited emission, refused by
+    `block_workflow_foreign_emission`, not hand-rolled."""
+    if params.get("tool_name") != "Workflow":
+        return False
+    tool_input = params.get("tool_input")
+    if not isinstance(tool_input, Mapping):
+        return False
+    if tool_input.get("script"):
+        return True
+    script_path = tool_input.get("scriptPath")
+    if not script_path:
+        return False
+    script = resolve_script_path(script_path, params.get("cwd"))
+    if _is_shipped_workflow(script, params):
+        return False
+    return not script.with_name(script.name + ".emitted.json").is_file()
 
 
 def _decide(params: dict) -> Optional[str]:
@@ -146,8 +188,9 @@ def _handler(params: dict, repo_root=None) -> dict:
     params = payload_of(params)
     try:
         reason = _decide(params)
+        hand_rolled = reason is None and _is_hand_rolled(params)
     except Exception:
         return no_advisory()
     if reason is None:
-        return no_advisory()
+        return context_only("PreToolUse", HAND_ROLLED_WARNING) if hand_rolled else no_advisory()
     return allow_advisory("PreToolUse", reason)

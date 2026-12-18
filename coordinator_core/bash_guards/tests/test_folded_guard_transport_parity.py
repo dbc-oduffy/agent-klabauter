@@ -273,7 +273,7 @@ _SHAPE_COMMANDS: "Dict[Shape, list]" = {
         # `plan_for` fully answers a bare recursive grep -- the guard's own
         # decline predicate returns None on the warm side. See
         # `_INTENDED_DIVERGENCES` below.
-        ("answerable_bare", "Bash", "grep -rn foo .", "decline"),
+        ("answerable_bare", "Bash", "grep -rn foo src", "decline"),
     ],
     Shape.MULTI_PROBE_BANNER: [
         ("banner", "Bash", 'echo "=== status ==="; git status; pwd', "deny"),

@@ -73,6 +73,14 @@ GUARD_DENY_CLASS: Dict[str, str] = {
     "block-drive-root-new-dir-write": BOX_DEGRADING,
     "block-drive-root-new-dir-bash-write": BOX_DEGRADING,
     "block-symlink-escape-bash-write": BOX_DEGRADING,
+    #: Native ports of production Bash legs, denied in production today: a grep storm wedges the box's file
+    #: cache; a clone into a work tree or session scratchpad fills the disk with full checkouts.
+    "guard-recursive-grep-repo-root": BOX_DEGRADING,
+    "guard-self-clone-into-repo": BOX_DEGRADING,
+    #: win32 only: a ps/pgrep wait that passes at once runs the next stage early over a live runner; a codex
+    #: exec without the unelevated override raises a UAC prompt per exec on the PM's desktop.
+    "guard-msys-ps-wait": DISRUPTIVE,
+    "guard-codex-exec-windows-sandbox": DISRUPTIVE,
     #: PM-ruled exception (DR-502), R1: "ignoring the guard's warning is a sign that the guard
     #: needs to be reinstated for CLAUDE.md and for rules." An EM write to CLAUDE.md-class and
     #: rules files is denied unless a fresh doctrine-edit sentinel is in the git dir.

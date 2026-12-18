@@ -258,6 +258,18 @@ def _floored(command: str, **extra: Any) -> Case:
     return case
 
 
+def _in_work_tree(command: str, *, module: str = "", platform: str = "") -> Case:
+    """`command` run with cwd a tmp git work tree; `platform` pins a win32-only guard's `sys.platform`."""
+
+    def case(root: Path, mp: pytest.MonkeyPatch) -> dict:
+        (root / ".git").mkdir(exist_ok=True)
+        if platform:
+            mp.setattr(_guard(module).sys, "platform", platform)
+        return _cmd(command, cwd=str(root))
+
+    return case
+
+
 def _under_root(template: str, *, drive: bool = False, existing: bool = False, descendant: bool = False) -> Case:
     """`template` formatted with `{top}` = a not-yet-existing entry directly under a tmp home/drive root.
 
@@ -379,6 +391,44 @@ FIXTURES: dict[str, GuardFixtures] = {
     _G + "check_test_suite_invocation": {
         "deny": [_plain("pytest")],
         "allow": [_plain("ls")],
+    },
+    _G + "guard_recursive_grep_repo_root": {
+        "deny": [_in_work_tree("grep -rn needle .")],
+        "allow": [_in_work_tree("grep needle file.txt"), _in_work_tree("git status")],
+    },
+    _G + "guard_self_clone_into_repo": {
+        "deny": [_in_work_tree("git clone https://example.invalid/x.git sub/x")],
+        "allow": [_in_work_tree("git clone https://example.invalid/x.git scratch/x"), _in_work_tree("git status")],
+    },
+    _G + "guard_msys_ps_wait": {
+        "deny": [
+            _in_work_tree(
+                "until ! ps -ef | grep -q runner; do sleep 5; done",
+                module="guard_msys_ps_wait",
+                platform="win32",
+            )
+        ],
+        "allow": [
+            _in_work_tree("ps -ef | grep runner", module="guard_msys_ps_wait", platform="win32"),
+            _in_work_tree(
+                "until ! ps -ef | grep -q runner; do sleep 5; done",
+                module="guard_msys_ps_wait",
+                platform="linux",
+            ),
+        ],
+    },
+    _G + "guard_codex_exec_windows_sandbox": {
+        "deny": [
+            _in_work_tree("codex exec --json x", module="guard_codex_exec_windows_sandbox", platform="win32")
+        ],
+        "allow": [
+            _in_work_tree(
+                'codex exec -c windows.sandbox="unelevated" --json x',
+                module="guard_codex_exec_windows_sandbox",
+                platform="win32",
+            ),
+            _in_work_tree("codex exec --json x", module="guard_codex_exec_windows_sandbox", platform="linux"),
+        ],
     },
     _G + "guard_deploy_dirty_tree": {
         "deny": [_deploy(["peer.txt"])],

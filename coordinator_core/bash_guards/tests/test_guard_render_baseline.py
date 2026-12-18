@@ -62,6 +62,10 @@ _SILENT_FOR_EM: Dict[str, str] = {
     "block-clone-shaped-cruft": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
     "block-symlink-escape-bash-write": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
     "refuse-unrecordable-detached-spawn": "no corpus row renders an EM-audience message for this guard yet; pinned until one does",
+    "guard-recursive-grep-repo-root": "no corpus row renders an EM-audience message for this guard yet; pinned until one does (deny text pinned by test_production_bash_leg_ports)",
+    "guard-self-clone-into-repo": "no corpus row renders an EM-audience message for this guard yet; pinned until one does (deny text pinned by test_production_bash_leg_ports)",
+    "guard-msys-ps-wait": "fires only on win32; deny text pinned by test_production_bash_leg_ports",
+    "guard-codex-exec-windows-sandbox": "fires only on win32; deny text pinned by test_production_bash_leg_ports",
 }
 
 _SESSION_RE = re.compile(r"guard-message-corpus-audience-[a-z]+-[0-9a-f]{32}")

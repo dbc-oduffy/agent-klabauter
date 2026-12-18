@@ -1,0 +1,9 @@
+{
+  "hook_event_name": "PreToolUse",
+  "session_id": "parity-fixture-deny-bash-grep-0001",
+  "cwd": "/placeholder-rewritten-by-the-check",
+  "tool_name": "Bash",
+  "tool_input": {
+    "command": "rg -uuu parity-fixture ."
+  }
+}

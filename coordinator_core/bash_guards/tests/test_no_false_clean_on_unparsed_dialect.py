@@ -168,6 +168,11 @@ _PS_COMMAND_FOR: Dict[str, Callable[[Any], str]] = {
     "block_drive_root_new_dir_bash_write": (
         lambda mod: "New-Item -Path ~/drive-root-dialect-probe/a -ItemType Directory"
     ),
+    "guard_recursive_grep_repo_root": lambda mod: "grep -rn foo .",
+    "guard_self_clone_into_repo": (
+        lambda mod: "git clone https://example.invalid/x.git dialect-probe/x"
+    ),
+    "guard_codex_exec_windows_sandbox": lambda mod: "codex exec --json x",
     "guard_head_tail_rewrite": (
         lambda mod: "Get-Content foo.log | Select-Object -First 20"
     ),
@@ -261,6 +266,8 @@ _ENTRY_OVERRIDE: Dict[str, str] = {}
 _PAYLOAD_OVERRIDES: Dict[str, Dict[str, Any]] = {
     # A repo-root search only speaks when cwd holds `.git`; pin the checkout, not the runner's cwd.
     "rewrite_repo_root_search": {"cwd": str(Path(__file__).resolve().parents[3])},
+    "guard_recursive_grep_repo_root": {"cwd": str(Path(__file__).resolve().parents[3])},
+    "guard_self_clone_into_repo": {"cwd": str(Path(__file__).resolve().parents[3])},
     "block_reviewer_bash_outside_allowlist": {
         "agent_id": "deadbeef0123",
         "agent_type": "coordinator:code-reviewer",
@@ -359,6 +366,12 @@ _MONKEYPATCH_FOR: Dict[str, Callable[[Any, pytest.MonkeyPatch], Dict[str, Any]]]
     )[-1],
     "p4_verb_fence": lambda mod, mp: (
         mp.setattr(mod, "_is_p4_gated", lambda cwd: True),
+        {},
+    )[-1],
+    # Active only on win32; pin the platform so the guard reaches a verdict on every host.
+    "guard_codex_exec_windows_sandbox": lambda mod, mp: (
+        mp.setattr(mod.sys, "platform", "win32"),
+        mp.delenv(mod.OVERRIDE_KEY, raising=False),
         {},
     )[-1],
 }

@@ -28,6 +28,7 @@ a function that moved calls its siblings through its new module, so patch it the
 
 from __future__ import annotations
 
+import dataclasses
 import json
 
 from collections.abc import Iterable, Mapping
@@ -38,6 +39,7 @@ from coordinator_core import dispatch_abandon
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.session import landing_hold, record_homes
 from coordinator_core.ops.dispatch_emit import halt_product_gates, process_artifact_policy, review_edits, run_artifacts
+from coordinator_core.ops.dispatch_emit.ask_footprint import is_admitted_write, partition_footprint
 from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
 from coordinator_core.ops.dispatch_emit import halted_run, land_deadline, row_returns, stage_dirt_snapshot
 from coordinator_core.ops.dispatch_emit.halt_report_reason import resolve_halt_reasons
@@ -144,6 +146,20 @@ def withheld_cause(
     if path in mismatched:
         return "print-mismatch"
     return "no-recorded-print" if halted.get("halted") == LEDGER_HALT_KIND else "not-ledger-check-halt"
+
+
+def _admit_chunk_footprint(chunk: Any, refused: list) -> Any:
+    """``chunk`` with every footprint entry (paths, declared, optional) passed through ``partition_footprint``; entries refused by it are appended to ``refused``. A chunk with nothing to refuse is returned as is."""
+    fields = {}
+    for name in ("paths", "declared", "optional"):
+        entries = getattr(chunk, name, None)
+        if not entries:
+            continue
+        admitted, bad = partition_footprint(entries)
+        if bad or admitted != list(entries):
+            fields[name] = tuple(admitted)
+        refused.extend(bad)
+    return dataclasses.replace(chunk, **fields) if fields else chunk
 
 
 def _split_run_state(paths: list, record_dir_rel: str, record_ignored: bool) -> tuple[list, list]:
@@ -1336,6 +1352,10 @@ def _land(
     report_cache: dict = {}
     inband = row_returns.inband_reports(params)
     row_returns.seed_report_cache(worktree_root, finished, inband, report_cache)
+    refused_footprint: list = []
+    finished = [_admit_chunk_footprint(c, refused_footprint) for c in finished]
+    if refused_footprint:
+        base["refused_footprint"] = list(dict.fromkeys(refused_footprint))
     for chunk in finished:
         if chunk.id == KEPT_REVIEW_CHUNK_ID:
             continue
@@ -1484,7 +1504,10 @@ def _land(
     ], live_ids)
     run_written = run_written + measured_only
     request, _ = _run_request(worktree_root, params.get("script_path"))
-    request_owned = {p: c.id for c in (request.chunks if request is not None else ()) for p in c.paths}
+    request_chunks = [_admit_chunk_footprint(c, refused_footprint) for c in (request.chunks if request is not None else ())]
+    if refused_footprint:
+        base["refused_footprint"] = list(dict.fromkeys(refused_footprint))
+    request_owned = {p: c.id for c in request_chunks for p in c.paths}
     coded, coded_error = _coded_rows(worktree_root, halted)
     coded_reply: dict = {"coded_rows_unreadable": coded_error} if coded_error else {}
     uncoded_dirt = [
@@ -1808,7 +1831,7 @@ def _land(
         verdict = review_edits.partition(
             review_written, changed=snapshot.changed, ignored=snapshot.ignored,
             committed=set(paths) | set(deleted), sibling_declared=sibling, contested=set(),
-            present=lambda p: (worktree_root / p).is_file(),
+            present=lambda p: is_admitted_write(p) and (worktree_root / p).is_file(),
         )
         # A halted run lands its halt record and declared writes only; review edits stay in the tree.
         unlanded = {p: HALT_RUN_REASON for p in sorted({*verdict.halt, *verdict.land})}

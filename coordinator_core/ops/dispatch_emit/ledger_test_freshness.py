@@ -16,6 +16,13 @@ from typing import Iterator, Mapping, Optional, Sequence, Tuple
 TESTS_RAN_AT_KEY = "tests_ran_at"
 STALE_TESTS_REASON = "met without a test run after the last edit of its writes"
 _RED_STATUSES = ("fail", "error")
+_UNTESTABLE_SUFFIXES = frozenset({".md", ".markdown", ".txt", ".rst"})
+
+
+def _nothing_testable(writes: Sequence[str]) -> bool:
+    """True when `writes` is non-empty and every one is a docs or data file: no scoped test exists to run, so
+    the write's presence is the evidence. A directory, a `.py` or any other suffix is testable."""
+    return bool(writes) and all(Path(str(w)).suffix.lower() in _UNTESTABLE_SUFFIXES for w in writes)
 
 
 def _newest_under(root: Path) -> Optional[Tuple[float, str]]:
@@ -460,6 +467,8 @@ def stale_tests_refusal(
     record names, is refused. A missing hash is never a match. None also when no
     write exists or every write's bytes equal HEAD (a no-net restore). A naive stamp is refused, never assumed UTC.
     """
+    if _nothing_testable(writes):
+        return None
     newest = _newest_write(repo_root, _net_writes(repo_root, writes))
     if newest is None:
         return None

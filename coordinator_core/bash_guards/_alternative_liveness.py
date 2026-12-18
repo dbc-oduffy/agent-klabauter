@@ -173,6 +173,10 @@ from coordinator_core.bash_guards import guard_plumbing_and_loops
 from coordinator_core.bash_guards import block_home_root_bash_write
 from coordinator_core.bash_guards import block_drive_root_new_dir_bash_write
 from coordinator_core.bash_guards import guard_doctrine_surface_bash_write
+from coordinator_core.bash_guards import guard_recursive_grep_repo_root
+from coordinator_core.bash_guards import guard_self_clone_into_repo
+from coordinator_core.bash_guards import guard_msys_ps_wait
+from coordinator_core.bash_guards import guard_codex_exec_windows_sandbox
 from coordinator_core.bash_guards import guard_repo_setup_claude_home_refusal
 from coordinator_core.bash_guards import guard_host_subagent_bash_ban
 from coordinator_core.bash_guards import guard_host_subagent_bash_spawn_shapes
@@ -693,6 +697,24 @@ def _trigger_doctrine_surface_bash_write() -> Optional[Dict[str, Any]]:
         )
 
 
+def _trigger_in_throwaway_repo(module: Any, cmd: str, platform: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Fire ``module.check`` for ``cmd`` with cwd a throwaway git work tree, and
+    ``module.sys.platform`` pinned to ``platform`` for a win32-only guard."""
+    root = tempfile.mkdtemp(prefix="altlive-repo-")
+    try:
+        os.mkdir(os.path.join(root, ".git"))
+        saved = module.sys.platform if platform else None
+        if platform:
+            module.sys.platform = platform
+        try:
+            return module.check(_payload(cmd, agent_id=None, cwd=root))
+        finally:
+            if platform:
+                module.sys.platform = saved
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def _trigger_block_perforce_submit() -> Optional[Dict[str, Any]]:
     """``block_perforce_submit.check`` denies only on an armed box (machine
     registry names a Perforce server); force ``_armed`` open for the probe."""
@@ -823,6 +845,18 @@ LIVE_TRIGGERS: Dict[str, Callable[[], Optional[Dict[str, Any]]]] = {
     ),
     "block_drive_root_new_dir_bash_write": lambda: block_drive_root_new_dir_bash_write.check(
         _payload("mkdir ~/drive-root-liveness-probe/a", agent_id=None)
+    ),
+    "guard_recursive_grep_repo_root": lambda: _trigger_in_throwaway_repo(
+        guard_recursive_grep_repo_root, "grep -rn altlive-probe ."
+    ),
+    "guard_self_clone_into_repo": lambda: _trigger_in_throwaway_repo(
+        guard_self_clone_into_repo, "git clone https://example.invalid/x.git altlive-probe/x"
+    ),
+    "guard_msys_ps_wait": lambda: _trigger_in_throwaway_repo(
+        guard_msys_ps_wait, "until ! ps -ef | grep -q altlive-probe; do sleep 5; done", "win32"
+    ),
+    "guard_codex_exec_windows_sandbox": lambda: _trigger_in_throwaway_repo(
+        guard_codex_exec_windows_sandbox, "codex exec --json altlive-probe", "win32"
     ),
     "guard_repo_setup_claude_home_refusal": lambda: guard_repo_setup_claude_home_refusal.check(
         _payload(

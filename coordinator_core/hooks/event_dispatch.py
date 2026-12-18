@@ -6,13 +6,14 @@ seeded from the existing per-family aggregators, which stay registered and are t
 calls; no leg is re-folded here. `merge_envelopes` is the one merge rule: first deny wins and
 short-circuits, otherwise the first rewrite is kept and advisory text concatenates in table order.
 
-`dispatch_event` is a stub returning `no_advisory()`: the body (run every matching op in-process
-under `_preuse_phases.run_phased`'s deadline, then merge) and the registry set members belong to the
-op's registering row. Stdlib plus the dependency-free envelope leaf only at import.
+`dispatch_event` runs every matching op in-process, in table order, under one
+`_preuse_phases.run_phased` frame, stops at the first deny, and merges the envelopes. Stdlib plus
+the dependency-free envelope leaf at import; the op machinery loads lazily inside the chain.
 """
 
 from __future__ import annotations
 
+import inspect
 import re
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional, Tuple
@@ -62,8 +63,21 @@ class EventRow:
 
 EVENT_TABLE: Tuple[EventRow, ...] = (
     EventRow("PreToolUse", "Bash|PowerShell", ("hooks.preuse_bash_dispatch",), False, BLOCKING),
+    EventRow("PreToolUse", "Agent|Workflow", ("hooks.guard_brief_prescribed_method",), False, BLOCKING),
+    EventRow("PreToolUse", "Agent|Workflow", ("hooks.nudge_em_agent_dispatch",), True, RECONSTRUCTABLE),
     EventRow("PreToolUse", "Agent", ("hooks.preuse_agent_dispatch",), False, BLOCKING),
+    EventRow("PreToolUse", "Read|Grep|Glob", ("hooks.preuse_search_dispatch",), False, BLOCKING),
+    EventRow(
+        "PreToolUse",
+        "Read|Grep|Bash|Workflow",
+        ("hooks.em_submit_injection",),
+        True,
+        RECONSTRUCTABLE,
+    ),
+    EventRow("PreToolUse", "Monitor", ("hooks.preuse_monitor_dispatch",), True, RECONSTRUCTABLE),
+    EventRow("PreToolUse", "SendMessage", ("hooks.preuse_sendmessage_dispatch",), False, BLOCKING),
     EventRow("PreToolUse", "Skill", ("hooks.preuse_skill_dispatch",), True, RECONSTRUCTABLE),
+    EventRow("PreToolUse", "Workflow", ("hooks.preuse_workflow_dispatch",), False, BLOCKING),
     EventRow(
         "PreToolUse",
         "Write|Edit|MultiEdit|NotebookEdit",
@@ -71,8 +85,6 @@ EVENT_TABLE: Tuple[EventRow, ...] = (
         False,
         BLOCKING,
     ),
-    EventRow("PreToolUse", "Read|Grep|Glob", ("hooks.preuse_search_dispatch",), False, BLOCKING),
-    EventRow("PreToolUse", "SendMessage", ("hooks.preuse_sendmessage_dispatch",), False, BLOCKING),
     EventRow(
         "PostToolUse",
         "Write|Edit|MultiEdit|NotebookEdit|Agent|Workflow",
@@ -156,10 +168,62 @@ def merge_envelopes(event: str, envelopes: Iterable[Any]) -> dict:
     return context_only(event, context)
 
 
+def _call_op(op: str, event: dict) -> Any:
+    """Run one op's registered handler in-process; an op that raises (bar a deadline stop) answers
+    nothing, so one broken leg never blanks the frame."""
+    from coordinator_core.hooks._preuse_phases import DeadlineStop
+    from coordinator_core.ipc import get_op_handler
+
+    try:
+        handler = get_op_handler(op)
+        if handler is None:
+            return None
+        out = handler(event)
+        if inspect.isawaitable(out):
+            import asyncio
+
+            out = asyncio.run(_await(out))
+        return out
+    except DeadlineStop:
+        raise
+    except Exception as exc:  # noqa: BLE001 - per-leg fail-open
+        import sys
+
+        print(f"[event_dispatch] {op} skipped (fail-open): {type(exc).__name__}", file=sys.stderr)
+        return None
+
+
+async def _await(awaitable: Any) -> Any:
+    return await awaitable
+
+
+def _chain(event: dict) -> dict:
+    from coordinator_core.bash_guards.leg_attribution import leg
+    from coordinator_core.hooks._preuse_phases import check_deadline, hold_verdict
+
+    name = event.get("hook_event_name") or ""
+    envelopes: list[Any] = []
+    for op in ops_for(name, event.get("tool_name")):
+        check_deadline(op)
+        with leg(op):
+            out = _call_op(op, event)
+        envelopes.append(out)
+        if _is_deny(out):
+            hold_verdict(out)
+            break
+    return merge_envelopes(name, envelopes)
+
+
 def dispatch_event(event: dict) -> dict:
     """Contract: `event` is the flat hook payload (`hook_event_name`, `tool_name`, ...); returns the
-    merged envelope of every op `ops_for(hook_event_name, tool_name)` names. Stub: answers `no_advisory()`."""
-    return no_advisory()
+    merged envelope of every op `ops_for(hook_event_name, tool_name)` names, run in table order under
+    one `run_phased` frame and stopping at the first deny. A deadline stop answers the held deny,
+    else `no_advisory()`."""
+    from coordinator_core.hooks._preuse_phases import run_phased
+
+    if not isinstance(event, dict) or not ops_for(event.get("hook_event_name") or "", event.get("tool_name")):
+        return no_advisory()
+    return run_phased(OP_NAME, event, _chain)
 
 
 @register_op(OP_NAME)
