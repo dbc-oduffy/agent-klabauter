@@ -2055,6 +2055,8 @@ def _tick_body(root: Path, now: float) -> list:
             _report_restart_capped(repo, stem, run_id, halted, text, sizing, sstate, summary, main)
             actions.append({"action": "restart-capped", "run_id": run_id, "sizing": sizing})
             continue
+        if not _ran_here(main, run_id):
+            continue
         attempt = int(sstate.get("attempts") or 0) + 1
         witness = witness or ({"kind": "external_gate_cleared", "ref": info["plan"], "run_id": run_id,
                                "gates": sorted(set(required_gates))} if gate_cleared
@@ -2103,6 +2105,17 @@ def _tick_body(root: Path, now: float) -> list:
     actions += _notify(repo, now) if repo.notified else []
     repo.save()
     return actions
+
+
+def _ran_here(main: Path, run_id: str) -> bool:
+    """True when this box holds the run's stage record. `run-stage.json` is never committed, so a halt record that
+    arrived by git from another box (its run ran there) has none here, and this box must not refire that run."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    try:
+        return bool(read_run_stage(main, run_id))
+    except Exception:  # noqa: BLE001 - unreadable is not proof the run ran here
+        return False
 
 
 def _recorded_refusal(root: Path, run_id: str, now: float) -> Optional[str]:
