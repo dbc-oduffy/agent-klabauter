@@ -28,6 +28,15 @@ def test_a_bare_handoff_id_resolves_to_the_live_baton_carrying_it(tmp_path):
     assert resolution["via"] == "handoff frontmatter handoff_id"
 
 
+def test_a_successor_whose_filename_lacks_its_id_slug_still_resolves(tmp_path):
+    successor_id = "hnd-agent-klabauter-em-verified-recover-3c79b9"
+    _baton(tmp_path, "state/handoffs/2026-12/2026-12-18-agent-klabauter-em-engine-runs-stalled-on-subagen.md", successor_id)
+
+    result = pickup_brief.resolve_artifact(successor_id, tmp_path)
+
+    assert result["plan_id_resolution"]["resolved"].endswith("2026-12-18-agent-klabauter-em-engine-runs-stalled-on-subagen.md")
+
+
 def test_a_bare_handoff_id_matching_no_baton_is_not_found_after_trying_the_handoff_tier(tmp_path):
     _baton(tmp_path, "state/handoffs/2026-12/2026-12-14-agent-klabauter-audit-fixes-other.md", "hnd-agent-klabauter-audit-fixes-other-aaaa11")
 

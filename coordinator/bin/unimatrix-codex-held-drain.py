@@ -51,14 +51,18 @@ def drain(payload, home=None, spool=None) -> tuple:
     """(additionalContext text, claimed msg ids) for the hook `payload`'s session; ("", []) when nothing is held.
 
     `home` is the settings home (resolved from COORDINATOR_SETTINGS_HOME or this script's install location when None).
-    An empty spool costs one directory scan."""
+    The pending paths are scanned once, before resolving a peer name."""
     if (payload or {}).get("agent_id") or (payload or {}).get("parent_session_id"):
         return "", []
     try:
+        payload = payload or {}
+        sid = str(payload.get("session_id") or "")
+        if not sid or "/" in sid or "\\" in sid or ".." in sid:
+            return "", []
         spool = spool or _spool_module()
         home = home or spool.resolve_settings_home(__file__)
-        sid = str((payload or {}).get("session_id") or "")
-        if not sid or "/" in sid or "\\" in sid or ".." in sid or not spool.has_pending(home):
+        paths = spool.pending_paths(home)
+        if not paths:
             return "", []
         name = None
         record_path = Path(home) / "host-sessions" / "codex" / f"{sid}.json"
@@ -66,7 +70,7 @@ def drain(payload, home=None, spool=None) -> tuple:
             name = json.loads(record_path.read_text(encoding="utf-8")).get("name") or None
         except (OSError, ValueError, AttributeError):
             pass
-        records = spool.claim(home, thread_id=sid, peer=name)
+        records = spool.claim(home, thread_id=sid, peer=name, paths=paths)
         if not records:
             return "", []
         _journal_delivered(home, name, records)

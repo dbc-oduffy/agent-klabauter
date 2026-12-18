@@ -70,6 +70,13 @@ RETRY_NOTE = "ssh retried once after connect timeout"
 _NOT_CONNECTED = re.compile(r"^(?:ssh: connect to host |ssh: Could not resolve hostname |"
                             r"Connection timed out during banner exchange|Host key verification failed)", re.I | re.M)
 ROUTES_TRIED = 4
+# The probe sends as the engine-notice sender; a far send that lacks the flag (argparse) or a far router that
+# refuses the fixed sender is an older install, not a delivery fault.
+_ENGINE_NOTICE_SKEW = re.compile(r"unrecognized arguments:[^\n]*--engine-notice|"
+                                 r"agent-klabauter-engine[^\n]*(?:not a registered session|unknown)|"
+                                 r"engine notices require", re.I)
+SKEW_NOTE = ("far box's installed unimatrix-send/router predates --engine-notice (version skew); "
+             "sync its bin/lib from agent-klabauter")
 
 READ_KEY = object()  # main(required=READ_KEY) reads REQUIRED_KEY; an explicit set or None (any one box) skips the read
 
@@ -260,7 +267,7 @@ foreach ($python in 'py', 'python', 'python3') {{
     & $exe.Source @prefix -c 'import sys; sys.exit(sys.version_info < (3, 11))'
     if ($LASTEXITCODE -ne 0) {{ continue }}
     foreach ($recipient in @({recipients})) {{
-        & $exe.Source @prefix $sender --to $recipient {literal(text)}
+        & $exe.Source @prefix $sender --to $recipient --engine-notice {literal(text)}
         if ($LASTEXITCODE -eq 0) {{ exit 0 }}
     }}
     exit $LASTEXITCODE
@@ -301,9 +308,9 @@ def probe_box(member: dict, target: tuple[str, str], *, run_ssh: Any, fetch_rece
         text = shlex.quote(probe)
         base = send_command or far_send_command()
         again = "s" if send_command is None else base
-        command = f"{base} --to {shlex.quote(addresses[0])} {text}"
+        command = f"{base} --to {shlex.quote(addresses[0])} --engine-notice {text}"
         for address in addresses[1:]:
-            command += f" || {again} --to {shlex.quote(address)} {text}"
+            command += f" || {again} --to {shlex.quote(address)} --engine-notice {text}"
     res = run_ssh(member, key, command)
     retried = False
     reached = None
@@ -336,7 +343,10 @@ def probe_box(member: dict, target: tuple[str, str], *, run_ssh: Any, fetch_rece
             sleep(interval)
     tail = f"; {note}" if note else ""
     if send_failed:
-        return box, MISSING, "send", ((_text(res.stderr) or _text(res.stdout)).strip()[:200] or f"rc {res.returncode}") + tail
+        said = (_text(res.stderr) or _text(res.stdout)).strip()
+        if _ENGINE_NOTICE_SKEW.search(_text(res.stderr) + "\n" + _text(res.stdout)):
+            return box, MISSING, "send", f"{SKEW_NOTE}: {said[:120]}" + tail
+        return box, MISSING, "send", (said[:200] or f"rc {res.returncode}") + tail
     return box, MISSING, "relay-in", f"no receipt for {sid} within {timeout:g}s{tail}"
 
 

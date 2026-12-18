@@ -7,11 +7,13 @@ Run (from repo root):
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 
 import yaml
 
 import coordinator_core.ops.sizing_record_pm_resolution as mod
+from coordinator_core import ipc
 from coordinator_core.authz.classification import OP_CLASSIFICATION
 from coordinator_core.op_scopes import _OP_KEY_SCOPE
 from coordinator_core.ops._registry_map import OP_MODULE_MAP
@@ -128,6 +130,35 @@ def test_reserved_and_owned_keys_refused(tmp_path: Path) -> None:
         assert r["exit_code"] == 1, (key, r)
     assert "sizing.record_xl_exit" in _run(tmp_path, "xl_exit")["error"]
     assert p.read_text(encoding="utf-8") == before
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_registered_writer_routes_canvas_approval_without_mutation(tmp_path: Path, legacy: bool) -> None:
+    quote = "Approved. Ship the canvas."
+    pm_block = ["pm_resolution:", "  decided_on: '2026-10-05'", f"  canvas_approved: {quote}"] if legacy else None
+    path = _seed(tmp_path, pm_block)
+    before = path.read_bytes()
+
+    def invoke(key, pm_quote, **extra):
+        reply = asyncio.run(ipc.dispatch_message({
+            "jsonrpc": "2.0", "id": 1, "method": "sizing.record_pm_resolution",
+            "params": {"sizing": _REL, "key": key, "pm_quote": pm_quote, **extra},
+            "_origin_worktree": str(tmp_path),
+        }))
+        return reply["result"]
+
+    result = invoke("canvas_approved", quote)
+    assert result["exit_code"] == 1 and result["applied"] is False, result
+    for name in ("dispatch.ask_gate", "sizing_path", "record.kind", "design_approval",
+                 "board_url", "pm_ruling", "ruling_ref"):
+        assert name in result["error"]
+    assert path.read_bytes() == before
+    assert invoke("canvas_approved", "A new ruling", supersede=True)["exit_code"] == 1
+    assert path.read_bytes() == before
+    assert invoke("post_size_prompt", _QUOTE)["applied"] is True
+    saved = _doc(path)["pm_resolution"]
+    assert saved["post_size_prompt"] == _QUOTE
+    assert saved.get("canvas_approved") == (quote if legacy else None)
 
 
 def test_bad_key_shape_refused(tmp_path: Path) -> None:

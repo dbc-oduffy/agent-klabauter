@@ -140,8 +140,10 @@ def test_bridge_mapped_far_from_still_resolves_to_its_mirror(bridge):
     (bridge.sessions_dir / "8.json").write_text(json.dumps(
         {"pid": 8, "unimatrixMirror": True, "unimatrixRemote": "boxlan", "macSocketPath": FAR_CC_MSG,
          "messagingSocketPath": POSIX_EP}))
-    out, _ = _bridge_localize(bridge, frame_from(FAR_CC_MSG))
+    frame = {**frame_from(FAR_CC_MSG), "msg_id": "relay-probe", "original_sent_at": 1234.5}
+    out, _ = _bridge_localize(bridge, frame)
     assert out["from"] == "uds:" + POSIX_EP
+    assert out["msg_id"] == "relay-probe" and out["original_sent_at"] == 1234.5
 
 
 @pytest.mark.parametrize("remote", ["boxlan", "me@boxlan", "me@192.168.0.175"])

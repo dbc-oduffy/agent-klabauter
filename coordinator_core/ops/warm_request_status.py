@@ -196,13 +196,11 @@ def _journaled_answer(key: str) -> dict:
         from coordinator_core.warm import breadcrumb, dispatch_ack
         from coordinator_core.warm.engine_root import current_engine_clone
 
-        journal = dispatch_ack.journal_dir_under(breadcrumb.svc_dir(current_engine_clone()))
-        outcome = dispatch_ack.read_outcome(journal, key)
-        if outcome is not None:
-            return {**outcome, "engine_boot_ns": None, "engine_pid": None}
-        leg = _test_leg_answer(journal, key)
-        if leg is not None:
-            return leg
+        root = current_engine_clone()
+        answer = _journal_answer(root, key)
+        if answer is not None:
+            return answer
+        journal = dispatch_ack.journal_dir_under(breadcrumb.svc_dir(root))
         resolution = dispatch_ack.reconcile_intent(journal, key)
         if resolution is not None:
             verdict = resolution.get("verdict")
@@ -250,6 +248,7 @@ def _warm_request_status(params: dict, repo_root: Path | None = None) -> dict:
         roots = _candidate_roots()
     except Exception:  # noqa: BLE001 -- discovery never fails a poll
         return _journaled_answer(key)
+    resident_miss = None
     for root in roots:
         try:
             answer = _dial_resident_engine(root, key, expect_engine)
@@ -262,13 +261,17 @@ def _warm_request_status(params: dict, repo_root: Path | None = None) -> dict:
                 leg = None
             if leg is not None:
                 return leg
-        if answer is not None:
+        if answer is not None and answer["state"] not in ("not_received", "unknowable"):
             return answer
+        if answer is not None and resident_miss is None:
+            resident_miss = answer
     for root in roots:
         try:
             answer = _journal_answer(root, key)
         except Exception:  # noqa: BLE001 -- an unreadable journal is no answer
             answer = None
         if answer is not None:
+            if resident_miss is not None and answer["state"] == "unknowable" and not answer.get("journaled"):
+                continue
             return answer
-    return _journaled_answer(key)
+    return resident_miss if resident_miss is not None else _journaled_answer(key)

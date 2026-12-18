@@ -10,7 +10,8 @@ Callee signatures (the contract rows C2 to C5 build to):
 
     lift.lift(transcripts: list[Path], artifact_id: str, *, reader_agent_id: str | None = None,
               require_frames: bool = True) -> model.Lifted
-    record.write_record(lifted: model.Lifted, out_dir: Path, now: datetime, *, account: str | None = None)
+    record.write_record(lifted: model.Lifted, out_dir: Path, now: datetime, *, account: str | None = None,
+                        reader_agent_id: str | None = None)
         -> model.RecordWrite   (account lands in harvest.json as harvest.account)
     probe_stamp.stamp_probe(lifted: model.Lifted, out_dir: Path, session_id: str, now: datetime,
                             *, artifact_id: str | None = None) -> Path   (the harvest.json written)
@@ -82,19 +83,33 @@ def harvest(
     if reader and transcript is None:
         raise ValueError("reader requires a transcript")
     artifact_id, sid, transcripts = _resolve_inputs(url, session_id, transcript)
-    from coordinator_core.canvas_harvest import lift
+    from coordinator_core.canvas_harvest import lift, record
 
     reader_agent_id = None
+    watched = list(transcripts)
     if reader:
         from coordinator_core.canvas_harvest import reader as reader_mod
 
+        watched.append(transcripts[0].with_suffix(".meta.json"))
+    try:
+        before = [record.file_stamp(path) for path in watched]
+    except (OSError, ValueError) as exc:
+        raise model.HarvestError(model.READER_NOT_NAMED if reader else model.NO_TRANSCRIPT, str(exc)) from None
+    if reader:
         reader_agent_id = reader_mod.named_reader(transcripts[0], artifact_id)
     lifted = lift.lift(transcripts, artifact_id, reader_agent_id=reader_agent_id)
+    try:
+        if [record.file_stamp(path) for path in watched] != before:
+            raise ValueError("transcript or reader metadata changed during harvest")
+    except (OSError, ValueError) as exc:
+        raise model.HarvestError(model.READER_NOT_NAMED if reader else model.NO_TRANSCRIPT, str(exc)) from None
     if lifted.error is not None:
         _raise_unreadable(lifted, artifact_id, out_dir, sid, now)
-    from coordinator_core.canvas_harvest import account, record, render
+    if sid and lifted.session_id and sid != lifted.session_id:
+        raise model.HarvestError(model.NO_SESSION_ID, "read belongs to a different session")
+    from coordinator_core.canvas_harvest import account, render
 
-    result = record.write_record(lifted, out_dir, now, account=account.current_login())
+    result = record.write_record(lifted, out_dir, now, account=account.current_login(), reader_agent_id=reader_agent_id)
     if not render.write_settled_skeleton(lifted, out_dir):
         return result
     return model.RecordWrite(

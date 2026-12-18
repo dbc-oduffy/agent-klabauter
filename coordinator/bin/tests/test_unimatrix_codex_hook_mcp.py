@@ -9,7 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from coordinator_core.agent_pipe import codex_held_spool as spool
+
 SCRIPT = Path(__file__).resolve().parent.parent / "unimatrix-codex-hook-mcp.py"
+BIN = SCRIPT.parent
+SESSION = "parent-session"
+MESSAGE = "held for the parent"
 DENY = {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
                                "permissionDecisionReason": "no"}}
 
@@ -215,3 +220,91 @@ def test_a_changed_hook_body_is_reloaded_and_a_broken_one_keeps_the_old(mcp, tmp
     assert mcp._load("_b", "body.py").V == 22
     body.write_text("V = 333\n")
     assert mcp._load("_b", "body.py").V == 333
+
+
+# Held-message handoff through the PostToolUse dispatch.
+@pytest.fixture
+def hook(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("codex_hook_mcp", SCRIPT)
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    bridge = server._load("_coordinator_external_session", "coordinator-external-session.py")
+    spool.append(tmp_path, spool.HeldRecord("held", "sender", MESSAGE, thread_id=SESSION, peer="parent-peer"))
+
+    def call(tool, thread=SESSION):
+        response = server.respond({
+            "id": 1, "method": "tools/call", "params": {
+                "name": "hook", "_meta": {"threadId": thread}, "arguments": {
+                    "event": {"hook_event_name": "PostToolUse", "session_id": SESSION, "tool_name": tool},
+                },
+            },
+        }, None)
+        return json.loads(response["result"]["content"][0]["text"])
+
+    return call, bridge, spool.spool_dir(tmp_path)
+
+
+@pytest.mark.complete
+def test_shell_drains_without_resolving_or_calling_engine(hook, monkeypatch):
+    call, bridge, _ = hook
+
+    def unexpected(*_args):
+        pytest.fail("shell hook reached the warm-engine path")
+
+    monkeypatch.setattr(bridge, "_engine_root", unexpected)
+    monkeypatch.setattr(bridge, "handle", unexpected)
+    assert MESSAGE in call("shell")["hookSpecificOutput"]["additionalContext"]
+    assert call("shell") == {}
+
+
+@pytest.mark.complete
+@pytest.mark.parametrize("tool", [
+    "close_agent", "multi_agent_v1close_agent",
+    "mcp__project-rag__project_symbol", "mcp__example_retrieval_repo__project_file",
+])
+def test_engine_consumers_still_run_after_claim(hook, monkeypatch, tmp_path, tool):
+    call, bridge, directory = hook
+    monkeypatch.setattr(bridge, "_engine_root", lambda _: tmp_path)
+
+    def handle(root, event, payload, _env):
+        assert (root, event, payload["tool_name"]) == (tmp_path, "PostToolUse", tool)
+        assert (directory / "held.hooked").exists()
+        return {"hookSpecificOutput": {"additionalContext": "engine context"}}, []
+
+    monkeypatch.setattr(bridge, "handle", handle)
+    context = call(tool)["hookSpecificOutput"]["additionalContext"]
+    assert context.startswith("engine context\n\n")
+    assert MESSAGE in context
+
+
+@pytest.mark.complete
+def test_subagent_cannot_claim_parents_message(hook):
+    call, _, directory = hook
+    assert call("shell", thread="child-session") == {}
+    assert (directory / "held.json").is_file()
+    assert not (directory / "held.hooked").exists()
+    assert MESSAGE in call("shell")["hookSpecificOutput"]["additionalContext"]
+    assert (directory / "held.hooked").is_file()
+
+
+@pytest.mark.complete
+def test_close_agent_preserves_claim_on_engine_timeout(hook, monkeypatch, tmp_path):
+    call, bridge, directory = hook
+    release = threading.Event()
+
+    def slow_round_trip(*_args):
+        release.wait(1)
+        return {"result": {"output": {}}}
+
+    monkeypatch.setattr(bridge, "_engine_root", lambda _: tmp_path)
+    monkeypatch.setattr(bridge, "_round_trip", slow_round_trip)
+    monkeypatch.setattr(bridge, "DEADLINE_SECS", 0.01)
+    try:
+        output = call("close_agent")
+    finally:
+        release.set()
+    assert "late-response" in output["systemMessage"]
+    assert MESSAGE in output["hookSpecificOutput"]["additionalContext"]
+    assert (directory / "held.hooked").is_file()

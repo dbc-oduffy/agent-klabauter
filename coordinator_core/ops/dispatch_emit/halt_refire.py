@@ -42,6 +42,8 @@ ROUTE_ABANDON = "abandon"
 # `dispatch.resume_paused`, then `workflow.fire` on its reply: a halted run that already holds an emitted resume script.
 ROUTE_RESUME = "resume"
 EXIT_ROUTES = (ROUTE_REVIEW_ONLY, ROUTE_REVISE, ROUTE_ADOPT, ROUTE_LANDED, ROUTE_ABANDON, ROUTE_RESUME)
+# Halt field naming a cause a same-sizing refire re-derives unchanged (XS run with no scoped test target); its value is the cause text.
+REFIRE_FUTILE_KEY = "refire_futile"
 # plan-blitz's `agentIncidents[].kind` for a roster it could not read: a refire re-enters the same read.
 ROSTER_UNREADABLE_KIND = "roster-unreadable"
 # plan-blitz `trackAgent` labels and incident kinds of a reviewer reply with no usable verdict; a refire can clear it,
@@ -720,6 +722,13 @@ def refire_next_action_js(
             "  }",
             "  if (_causeUnchangedByRefire()) {",
             f"    if (!(_halted.next_action && _halted.next_action.kind === {j(EXIT_KIND)})) _halted['next_action'] = _rosterExit();",
+            "    return;",
+            "  }",
+            f"  if (typeof _halted[{j(REFIRE_FUTILE_KEY)}] === 'string' && _halted[{j(REFIRE_FUTILE_KEY)}]) {{",
+            f"    if (!(_halted.next_action && _halted.next_action.kind === {j(EXIT_KIND)})) _halted['next_action'] = {{",
+            f"      kind: {j(EXIT_KIND)}, route: {j(ROUTE_REVISE)},",
+            f"      call: 'workflow.revise {{run_id: ' + {run_id_js} + ', note: <name a scoped test target for the code this run wrote>}}',",
+            f"      reason: 'The cause is unchanged by a refire: ' + _halted[{j(REFIRE_FUTILE_KEY)}] + '. Revise the run to name a test target.' }};",
             "    return;",
             "  }",
             f"  let _hk = {kind_js};",

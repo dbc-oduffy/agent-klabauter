@@ -96,7 +96,7 @@ def test_sizing_plan_spine_writes_are_declared_writes(tmp_path, monkeypatch):
     (tmp_path / "docs" / "plans" / "p.md").write_text("x", encoding="utf-8")
     monkeypatch.setattr(
         "coordinator_core.ops.dispatch_emit.cross_plan_write_overlap._declared_write_paths",
-        lambda plan: {"pkg/mod.py"},
+        lambda plan, **_k: {"pkg/mod.py"},
     )
     _live(tmp_path, {"run-a": {"pkg"}})
     assert mod._declared_writes(tmp_path, {"args": {}}, {"plan": "docs/plans/p.md"}) == ["pkg/mod.py"]
@@ -358,8 +358,10 @@ DEAD_RUN = "warp-2026-11-02-antigravity-reply-pipe-1b4dab-20261102T151348-56719e
 
 
 def _deferred_run(tmp_path, monkeypatch, notification: str) -> Path:
-    """A minted run with no submission and no launch record under its own script (started inside a
-    deferred-emit script), plus its owner session's transcript holding `notification`."""
+    """A minted run with a submission record naming its owner session and no launch record under its own
+    script, plus that session's transcript holding `notification`."""
+    import json
+
     from coordinator_core import warp_live
     from coordinator_core.ops.dispatch_emit import run_token
 
@@ -374,6 +376,9 @@ def _deferred_run(tmp_path, monkeypatch, notification: str) -> Path:
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
     (project / "s1.jsonl").write_text(notification + "\n", encoding="utf-8")
     run_token.mint(tmp_path, DEAD_RUN, f"scratch/warp/{DEAD_RUN}.workflow.mjs", session_id="s1")
+    submission = warp_live._submission_path(tmp_path, DEAD_RUN)  # a token with no submission and no launch reads unfired, never ended
+    submission.parent.mkdir(parents=True, exist_ok=True)
+    submission.write_text(json.dumps({"session_id": "s1"}), encoding="utf-8")
     _live(tmp_path, {DEAD_RUN: {"pkg/mod.py"}})
     return tmp_path
 
@@ -707,7 +712,7 @@ def test_a_staged_unhalted_run_with_a_live_owner_is_still_denied(tmp_path, monke
 
 def _own_run(monkeypatch, own: str) -> None:
     monkeypatch.setattr(
-        "coordinator_core.ops.dispatch_emit.halted_run.halted_run_to_resume", lambda root, rel: own
+        "coordinator_core.ops.dispatch_emit.halted_run.halted_run_to_resume", lambda root, rel, run_id=None: own
     )
 
 

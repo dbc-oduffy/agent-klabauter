@@ -198,7 +198,7 @@ def test_the_prune_never_drops_the_row_of_a_still_held_id(tmp_path, monkeypatch)
 
 
 def test_a_stale_hooked_row_no_live_box_holds_is_reaped_at_startup(tmp_path, monkeypatch):
-    """A row the hook claimed under a router that then died, older than MAX_AGE_S, is gone after the next router starts, and its held id is journalled delivered-hook."""
+    """A row the hook claimed under a router that then died, older than INFLIGHT_AGE_BOUND_S, is gone after the next router starts, and its held id is journalled delivered-hook."""
     spool = _spool_module()
 
     async def go():
@@ -209,7 +209,7 @@ def test_a_stale_hooked_row_no_live_box_holds_is_reaped_at_startup(tmp_path, mon
         assert [c.msg_id for c in claimed] == [mid]
         hooked = _spool(tmp_path) / f"{mid}.hooked"
         assert hooked.exists()
-        old = time.time() - spool.MAX_AGE_S - 60
+        old = time.time() - pr.INFLIGHT_AGE_BOUND_S - 60
         os.utime(hooked, (old, old))
         monkeypatch.setattr(r, "_take_hooked", lambda peer, box: False)  # the first router is dead: it reaps nothing while its tasks unwind
         await _stop(r)

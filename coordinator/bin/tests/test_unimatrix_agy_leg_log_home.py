@@ -1,5 +1,10 @@
 """A pending agy leg started without AGY_LEG_LOG keeps its log and spool under settings-home unimatrix/agy-legs, never the engine tree."""
 import importlib.util
+import json
+import os
+import subprocess
+import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -72,3 +77,64 @@ def test_explicit_log_override_still_wins_and_the_spool_follows_it(leg, tmp_path
 def test_explicit_spool_override_still_wins(leg, tmp_path, monkeypatch):
     monkeypatch.setenv("AGY_LEG_SPOOL", str(tmp_path / "custom.queue.jsonl"))
     assert leg.spool_path() == str(tmp_path / "custom.queue.jsonl")
+
+
+def test_hook_and_leg_concurrent_writes_share_the_cap(leg, tmp_path):
+    spec = importlib.util.spec_from_file_location("agy_pretool_log", BIN / "unimatrix-agy-hook-pretool.py")
+    hook = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(hook)
+    path = Path(leg.log_path())
+    path.write_bytes(b"x" * (1024 * 1024 + 1))
+    gate = threading.Barrier(2)
+
+    def write_hook():
+        gate.wait(timeout=3)
+        for _ in range(10):
+            hook.log_hook(CONV, "PreToolUse", path.parent)
+
+    thread = threading.Thread(target=write_hook)
+    thread.start()
+    gate.wait(timeout=3)
+    for _ in range(10):
+        leg.log("leg-line")
+    thread.join(timeout=3)
+    assert not thread.is_alive()
+    data = path.read_text(encoding="utf-8")
+    assert len(data.encode()) <= 1024 * 1024
+    assert data.count("hook PreToolUse\n") == data.count("leg-line\n") == 10
+
+
+def test_hook_executable_and_leg_writer_share_the_cap(leg, tmp_path):
+    path = Path(leg.log_path())
+    path.write_bytes(b"x" * (leg.LOG_MAX_BYTES + 1))
+    # Exercise the actual hook executable without attaching a lifecycle engine.
+    for index in range(3):
+        result = subprocess.run(
+            [sys.executable, str(BIN / "unimatrix-agy-hook-pretool.py"),
+             "--event", "PostToolUse", "--engine-root", str(tmp_path)],
+            input=json.dumps({"conversationId": CONV}), text=True,
+            capture_output=True, check=True, timeout=5,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        assert json.loads(result.stdout) == {}
+        assert path.stat().st_size <= leg.LOG_MAX_BYTES
+        leg.log(f"leg-line-{index}")
+        assert path.stat().st_size <= leg.LOG_MAX_BYTES
+    data = path.read_text(encoding="utf-8")
+    assert data.count("hook PostToolUse\n") == 3
+    assert all(f"leg-line-{index}\n" in data for index in range(3))
+
+
+def test_retired_log_lock_blocks_hook_creation_but_keeps_leg_writes(leg):
+    path = Path(leg.log_path())
+    leg.log("old writer")
+    with leg._delivery()._locked(path):
+        leg.mark_child_log_retired(path)
+        path.unlink()
+
+    leg.append_log(path, "late hook", allow_create=lambda: True)
+    assert not path.exists()
+    leg.log("replacement writer")
+    leg.append_log(path, "active hook", allow_create=lambda: True)
+    assert "replacement writer" in path.read_text()
+    assert "active hook" in path.read_text()

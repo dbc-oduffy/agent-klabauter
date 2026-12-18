@@ -299,6 +299,65 @@ def test_a_seen_receipt_outranks_a_router_sent_record(home):
     assert ms.lookup(SENT_MID, home)["state"] == "seen"
 
 
+FIFA_239 = "cb3bc725-782e-46bf-aefe-14a2c5d9ddb6"
+
+
+def _status_cli(key, cwd):
+    result = subprocess.run(
+        [sys.executable, "-B", str(BIN / "unimatrix-send.py"), "--status", key],
+        cwd=cwd, capture_output=True, text=True, timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+@pytest.mark.parametrize("destination", ["Machine-b", None, "unknown"])
+def test_status_cli_keeps_fifa_239_local_acceptance_and_far_attempt_outcomes(home, tmp_path, destination):
+    local = {"at": 1, "msg_id": FIFA_239, "side": "router-sent", "target": "peer.Machine-b", "box": "Machine-b",
+             "ok": True, "observed": "handed"}
+    far = {"at": 2, "msg_id": FIFA_239, "digest": DIGEST,
+           "transport": "ssh", "ok": False, "observed": "not_handed",
+           "error": "ssh exit 255: Connection refused"}
+    if destination is not None:
+        far["box"] = destination
+    later = {**far, "at": 3, "box": "Machine-b", "ok": True, "observed": "handed", "error": ""}
+    _deliveries(home, [local, far])
+    first = _status_cli(FIFA_239, tmp_path)
+    assert "handed to Machine-b" not in first
+    assert "Local router accepted" in first
+    leg = "ssh to Machine-b" if destination == "Machine-b" else "ssh"
+    failure = f"Far attempt 1 ({leg}) failed: ssh exit 255: Connection refused"
+    assert failure in first
+
+    _deliveries(home, [local, far, later])
+    retried = _status_cli(FIFA_239, tmp_path)
+    assert "Local router accepted" in retried
+    assert failure in retried
+    assert "Far attempt 2 (ssh to Machine-b) handed to Machine-b" in retried
+
+    # Negotiation failed before the send. Only the successful plain SSH outcome is journaled.
+    _router_log(home, [f"14:17:00 SENT local-peer -> peer.machine-a {FIFA_239}"])
+    _deliveries(home, [{**local, "target": "peer.machine-a"}, {**later, "box": "machine-a"}])
+    fallback = _status_cli(FIFA_239, tmp_path)
+    assert "Far attempt 1 (ssh to machine-a) handed to machine-a" in fallback
+    assert "failed" not in fallback
+
+
+def test_status_cli_does_not_infer_attempts_from_legacy_or_unrelated_rows(home, tmp_path):
+    _router_log(home, [f"14:16:59 SENT local-peer -> peer.Machine-b {FIFA_239}"])
+    _deliveries(home, [
+        {"msg_id": FIFA_239, "ok": False, "transport": "ssh", "box": "Machine-b", "error": "legacy"},
+        {"msg_id": FIFA_239, "ok": False, "transport": "ssh", "error": "boxless legacy"},
+        {"msg_id": FIFA_239, "ok": True, "transport": "ssh", "observed": "handed"},
+        {"msg_id": "other", "ok": False, "transport": "ssh", "box": "Machine-b",
+         "observed": "not_handed", "target": FIFA_239},
+    ])
+    status = _status_cli(FIFA_239, tmp_path)
+    assert "by the router (SENT)" in status
+    assert "Far attempt" not in status
+
+
 def test_a_router_sent_journal_row_reports_handed_after_the_log_window_rolls_past_it(home):
     _router_log(home, ["19:40:00 SENT other -> someone-else 00000000-0000-0000-0000-000000000000"])
     _deliveries(home, [{"side": "router-sent", "at": 1.0, "ok": True, "observed": "handed",

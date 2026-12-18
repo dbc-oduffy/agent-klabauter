@@ -61,6 +61,10 @@ _OWNED_KEYS = {
         "with xl_exit, em_rationale and ruling_ref"
     ),
     "fork": "the top-level `fork` field is authoritative; this op does not write it",
+    "canvas_approved": (
+        "use dispatch.ask_gate with sizing_path, record.kind=design_approval, "
+        "record.board_url, record.pm_ruling and record.ruling_ref"
+    ),
 }
 
 _PARAMS_HINT = (

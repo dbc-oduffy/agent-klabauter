@@ -7243,7 +7243,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
             remedy += ". " + sibling_claims.reland_remedy(warp_run_deliverable.record_sizing_rel(root, sibling_run_id))
         from coordinator_core.ops.dispatch_emit.landing_targeted_tests import _is_await, retest_step
 
-        waiting = _li_claims.retest_await(findings, params)
+        waiting = _li_claims.retest_await(findings, params, root, rid if isinstance(rid, str) else None)
         if waiting and all(_is_await(f) for f in findings):
             return _error(
                 f"landing awaiting the run's retest verdict; poll: {waiting['poll']}",

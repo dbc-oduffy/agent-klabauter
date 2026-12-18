@@ -226,12 +226,12 @@ def _engine_root(args: 'list[str]') -> Path:
 _HELD_DRAIN: list = []
 
 
-def held_drain(payload: dict) -> str:
-    """additionalContext for the held Unimatrix messages this Codex session's PostToolUse claims; '' when none or on any fault.
+def held_response(payload: dict) -> tuple:
+    """Return held context and its final-response receipt writer, if supported.
 
     invariant: the claim renames each spool row to `.hooked`, so the router records the delivery and never re-sends it."""
     if payload.get("agent_id") or payload.get("parent_session_id"):
-        return ''
+        return '', None
     try:
         if not _HELD_DRAIN:
             import importlib.util
@@ -241,10 +241,19 @@ def held_drain(payload: dict) -> str:
             spec.loader.exec_module(module)
             _HELD_DRAIN.append(module)
         module = _HELD_DRAIN[0]
+        if hasattr(module, 'drain_for_response'):
+            return module.drain_for_response(payload)
         # trap: a settings home installed before codex_held_spool was published carries only held_context().
-        return module.drain(payload)[0] if hasattr(module, 'drain') else module.held_context(payload)
+        text = module.drain(payload)[0] if hasattr(module, 'drain') else module.held_context(payload)
+        return text, None
     except Exception:  # noqa: BLE001 -- the drain never breaks the hook
-        return ''
+        return '', None
+
+
+def held_drain(payload: dict) -> str:
+    """Return held context when it is the complete hook response."""
+    text, receipt = held_response(payload)
+    return '' if receipt is not None and receipt(text) is False else text
 
 
 def with_held(output: dict, held: str) -> dict:
@@ -255,6 +264,14 @@ def with_held(output: dict, held: str) -> dict:
     prior = nested.get('additionalContext')
     return {**output, 'hookSpecificOutput': {**nested, 'hookEventName': 'PostToolUse',
                                              'additionalContext': f'{prior}\n\n{held}' if prior else held}}
+
+
+def settle_held(output: dict, held: str, receipt) -> dict:
+    """Persist the final response correlation before returning additionalContext."""
+    response = with_held(output, held)
+    if receipt is not None and receipt(response['hookSpecificOutput']['additionalContext']) is False:
+        return output
+    return response
 
 
 def handle(root: Path, event: str, payload: dict, env: dict) -> 'tuple[dict, list]':
@@ -280,15 +297,18 @@ def handle(root: Path, event: str, payload: dict, env: dict) -> 'tuple[dict, lis
 def main(argv: 'list[str] | None' = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     held = ''
+    receipt = None
     try:
         event = args[args.index('--event') + 1]
         root = _engine_root(args)
         if event not in EVENTS or not root.is_absolute():
             raise ValueError('absolute engine root and lifecycle event are required')
         payload = json.load(sys.stdin)
-        held = held_drain(payload) if event == 'PostToolUse' else ''
+        if event == 'PostToolUse':
+            held, receipt = held_response(payload)
         output, notices = handle(root, event, payload, dict(os.environ))
-        output = with_held(output, held)
+        output = settle_held(output, held, receipt)
+        held, receipt = '', None
         for notice in notices:
             sys.stderr.write(f'{notice}\n')
         sys.stdout.write(json.dumps(output) + '\n')
@@ -296,7 +316,7 @@ def main(argv: 'list[str] | None' = None) -> int:
     except BaseException as exc:  # noqa: BLE001 -- a hook must never break the session
         text = _degrade_text(exc)
         sys.stderr.write(f'external session context unavailable: degraded: {text}\n')
-        sys.stdout.write(json.dumps(with_held({'systemMessage': f'{HOOK}: degraded: {text}'}, held)) + '\n')
+        sys.stdout.write(json.dumps(settle_held({'systemMessage': f'{HOOK}: degraded: {text}'}, held, receipt)) + '\n')
         return 0
 
 

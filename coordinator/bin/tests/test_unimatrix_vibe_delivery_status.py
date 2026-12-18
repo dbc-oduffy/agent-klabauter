@@ -1,8 +1,16 @@
 """Behavior pins for per-message Vibe delivery status: spool id, journal carry-over, --status verb."""
 import importlib.util
 import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, closing
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -20,6 +28,70 @@ send = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(send)
 
 SID = "1f0e6d2e-8a41-4c66-9b2e-000000000003"
+
+_STATUS_READER = """
+import io
+import json
+import os
+import sqlite3
+import sys
+from pathlib import Path
+
+sys.path.insert(0, sys.argv[1])
+opened = Path.open
+journal_bytes = 0
+
+class CountedJournal(io.BufferedReader):
+    def read(self, *args):
+        global journal_bytes
+        data = super().read(*args)
+        journal_bytes += len(data)
+        return data
+
+    def readline(self, *args):
+        global journal_bytes
+        data = super().readline(*args)
+        journal_bytes += len(data)
+        return data
+
+def track(path, *args, **kwargs):
+    if path.name.endswith(".drained.jsonl"):
+        return CountedJournal(opened(path, "rb", buffering=0))
+    return opened(path, *args, **kwargs)
+
+Path.open = track
+statements = []
+trace = len(sys.argv) > 3
+if trace:
+    connect = sqlite3.connect
+    attempts = []
+    def tracked_connect(database, *args, **kwargs):
+        if ".receipts.sqlite3" in str(database):
+            assert kwargs.get("timeout") == 0
+            attempts.append(database)
+        db = connect(database, *args, **kwargs)
+        if ".receipts.sqlite3" in str(database):
+            db.set_trace_callback(statements.append)
+        return db
+    sqlite3.connect = tracked_connect
+    if sys.argv[3] == "readonly":
+        open_file = os.open
+        def refuse_write(path, flags, *args, **kwargs):
+            if str(path).endswith(".receipts.sqlite3") and flags & os.O_WRONLY:
+                raise PermissionError("read-only receipt store")
+            return open_file(path, flags, *args, **kwargs)
+        os.open = refuse_write
+import runpy
+sys.argv = [str(Path(sys.argv[1]) / "unimatrix-send.py"), "--status", sys.argv[2]]
+try:
+    runpy.run_path(sys.argv[0], run_name="__main__")
+except SystemExit as exc:
+    assert exc.code in (0, None)
+print(f"journal_bytes={journal_bytes}")
+if trace:
+    assert len(attempts) <= 2
+    print(json.dumps(statements))
+"""
 
 
 @pytest.fixture(autouse=True)
@@ -57,6 +129,346 @@ def test_status_verb_prints_queued_then_seen_then_unknown(_home, capsys):
     assert capsys.readouterr().out.startswith("seen at hook [vibe; evidence ")
     assert send.main(["--status", "unknown-id"]) == 0
     assert capsys.readouterr().out.strip() == "unknown"
+
+
+def test_fresh_status_process_reads_only_new_journal_bytes(_home):
+    from _unimatrix.adapters.vibe import journal_path
+
+    old = spool_append(SID, "original", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    journal = journal_path(SID, _home)
+    original_size = journal.stat().st_size
+
+    def lookup(msg_id):
+        result = subprocess.run(
+            [sys.executable, "-c", _STATUS_READER, str(BIN), msg_id],
+            capture_output=True, text=True, check=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        status, count = result.stdout.splitlines()
+        assert status.startswith("queued, not seen [vibe; evidence ") and "(drained)" in status
+        return int(count.removeprefix("journal_bytes="))
+
+    assert lookup(old) == original_size
+    unchanged = lookup(old)
+    new = spool_append(SID, "new", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    total = journal.stat().st_size
+    after_append = lookup(new)
+    old_again = lookup(old)
+    assert (unchanged, after_append, old_again) == (0, total - original_size, 0)
+
+
+@pytest.mark.parametrize("history_size", [64, 4096])
+def test_receipt_store_page_cost_of_fresh_point_lookups(_home, history_size):
+    from _unimatrix.adapters import vibe
+
+    shell = shutil.which("sqlite3")
+    if shell is None:
+        pytest.skip("SQLite shell required for pager statistics")
+    old = spool_append(SID, "original", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    vibe._journal_append(SID, [{"id": f"history-{i}", "text": "x" * 160}
+                               for i in range(history_size)], _home)
+    assert message_status(old, _home)["state"] == "drained"
+    journal = vibe.journal_path(SID, _home)
+    store = journal.with_suffix(".receipts.sqlite3")
+    with closing(sqlite3.connect(store)) as db:
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+
+    def measure(msg_id):
+        # Replay the fresh production reader's exact SQL against its pre-call
+        # receipt database to obtain SQLite's pager read/write counters.
+        replay = store.with_suffix(".replay.sqlite3")
+        shutil.copyfile(store, replay)
+        result = subprocess.run(
+            [sys.executable, "-c", _STATUS_READER, str(BIN), msg_id, "trace"],
+            capture_output=True, text=True, check=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        status, count, statements = result.stdout.splitlines()
+        assert "(drained)" in status
+        sql = json.loads(statements)
+        assert any("WHERE id =" in statement for statement in sql)
+        stats = subprocess.run(
+            [shell, "-batch", "-bail", "-init", os.devnull, str(replay)],
+            input=".stats on\n" + "\n".join(statement + ";" for statement in sql),
+            capture_output=True, text=True, check=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout
+        misses = re.findall(r"Page cache misses:\s+(\d+)", stats)
+        writes = re.findall(r"Page cache writes:\s+(\d+)", stats)
+        assert misses and writes
+        return (int(count.removeprefix("journal_bytes=")),
+                sum(map(int, misses)) * page_size, sum(map(int, writes)) * page_size)
+
+    initial = journal.stat().st_size
+    unchanged = measure(old)
+    new = spool_append(SID, "new", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    appended = measure(new)
+    print(f"history={history_size} store={store.stat().st_size} "
+          f"unchanged(journal,db-read,db-write)={unchanged} append={appended}")
+    assert unchanged[0] == unchanged[2] == 0
+    assert appended[0] == journal.stat().st_size - initial
+    assert 0 < unchanged[1] <= 16 * page_size
+    assert 0 < appended[1] <= 32 * page_size
+    assert 0 < appended[2] <= 32 * page_size
+
+
+def test_receipt_index_rebuilds_after_shrink_and_replacement(_home):
+    from _unimatrix.adapters.vibe import journal_path
+
+    path = journal_path(SID, _home)
+    path.parent.mkdir(parents=True)
+    old = b'{"id":"old","text":"original receipt"}\n'
+    path.write_bytes(old + old)
+    assert message_status("old", _home)["state"] == "drained"
+    path.write_bytes(b'{"id":"short","text":"short"}\n')
+    assert message_status("old", _home)["state"] == "not found"
+    assert message_status("short", _home)["state"] == "drained"
+    replacement = path.with_suffix(".replacement")
+    replacement.write_bytes(old)
+    replacement.replace(path)
+    assert message_status("short", _home)["state"] == "not found"
+    assert message_status("old", _home)["state"] == "drained"
+
+
+def test_busy_receipt_index_reads_only_the_uncommitted_tail(_home, monkeypatch):
+    from _unimatrix.adapters import vibe
+
+    first = spool_append(SID, "indexed", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    assert message_status(first, _home)["state"] == "drained"
+    last = spool_append(SID, "new", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    path = vibe.journal_path(SID, _home)
+    rows = vibe._complete_journal_rows
+    offsets = []
+
+    def track(journal, size):
+        offsets.append(journal.tell())
+        return rows(journal, size)
+
+    monkeypatch.setattr(vibe, "_complete_journal_rows", track)
+    db = sqlite3.connect(path.with_suffix(".receipts.sqlite3"))
+    try:
+        db.execute("BEGIN IMMEDIATE")
+        assert message_status(first, _home)["state"] == "drained"
+        assert message_status(last, _home)["state"] == "drained"
+    finally:
+        db.close()
+    assert len(offsets) == 1 and offsets[0] > 0
+
+
+def test_busy_receipt_commit_does_not_scan_history_again(_home, monkeypatch):
+    from _unimatrix.adapters import vibe
+
+    first = spool_append(SID, "indexed", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    assert message_status(first, _home)["state"] == "drained"
+    path = vibe.journal_path(SID, _home)
+    prefix = path.stat().st_size
+    last = spool_append(SID, "new", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    rows = vibe._complete_journal_rows
+    offsets = []
+
+    def track(journal, size):
+        offsets.append(journal.tell())
+        return rows(journal, size)
+
+    monkeypatch.setattr(vibe, "_complete_journal_rows", track)
+    db = sqlite3.connect(path.with_suffix(".receipts.sqlite3"))
+    try:
+        db.execute("BEGIN")
+        assert db.execute("SELECT offset FROM progress").fetchone() == (prefix,)
+        assert message_status(last, _home)["state"] == "drained"
+        assert offsets == [prefix]
+        assert db.execute("SELECT offset FROM progress").fetchone() == (prefix,)
+    finally:
+        db.close()
+    assert message_status(last, _home)["state"] == "drained"
+    assert offsets == [prefix, prefix]
+
+
+def test_unavailable_receipt_store_preserves_source_lookup(_home):
+    from _unimatrix.adapters.vibe import journal_path
+
+    mid = spool_append(SID, "source receipt", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    blocked = journal_path(SID, _home).with_suffix(".receipts.sqlite3")
+    blocked.mkdir()
+    assert message_status(mid, _home)["state"] == "drained"
+    assert message_status("missing", _home)["state"] == "not found"
+    blocked.rmdir()
+    assert message_status(mid, _home)["state"] == "drained"
+    assert blocked.is_file()
+
+
+def test_read_only_receipt_store_keeps_incremental_lookup(_home, monkeypatch):
+    from _unimatrix.adapters import vibe
+
+    first = spool_append(SID, "indexed", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    assert message_status(first, _home)["state"] == "drained"
+    path = vibe.journal_path(SID, _home)
+    prefix = path.stat().st_size
+    store = path.with_suffix(".receipts.sqlite3")
+    last = spool_append(SID, "new", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    open_file = os.open
+    rows = vibe._complete_journal_rows
+    offsets = []
+
+    def refuse_write(file, flags, *args, **kwargs):
+        if file == store and flags & os.O_WRONLY:
+            raise PermissionError("read-only store")
+        return open_file(file, flags, *args, **kwargs)
+
+    def track(journal, size):
+        offsets.append(journal.tell())
+        return rows(journal, size)
+
+    monkeypatch.setattr(os, "open", refuse_write)
+    monkeypatch.setattr(vibe, "_complete_journal_rows", track)
+    assert message_status(first, _home)["state"] == "drained"
+    assert message_status(last, _home)["state"] == "drained"
+    assert offsets == [prefix]
+
+
+@pytest.mark.parametrize("availability", ["busy", "readonly", "unavailable"])
+def test_fresh_status_readers_preserve_receipts_when_index_cannot_refresh(_home, availability):
+    from _unimatrix.adapters import vibe
+
+    old = spool_append(SID, "original", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    journal = vibe.journal_path(SID, _home)
+    first_bytes = journal.stat().st_size
+    vibe._journal_append(SID, [{"id": f"history-{i}", "text": "x" * 160}
+                               for i in range(256)], _home)
+    assert message_status(old, _home)["state"] == "drained"
+    store = journal.with_suffix(".receipts.sqlite3")
+    prefix = journal.stat().st_size
+    new = spool_append(SID, "appended", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    total = journal.stat().st_size
+
+    def lookup(msg_id):
+        result = subprocess.run(
+            [sys.executable, "-c", _STATUS_READER, str(BIN), msg_id, availability],
+            capture_output=True, text=True, check=True, timeout=10,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        status, count, _ = result.stdout.splitlines()
+        assert "(drained)" in status
+        return int(count.removeprefix("journal_bytes="))
+
+    with ExitStack() as stack:
+        if availability == "busy":
+            db = stack.enter_context(closing(sqlite3.connect(store)))
+            db.execute("BEGIN IMMEDIATE")
+        elif availability == "unavailable":
+            store.unlink()
+            store.mkdir()
+
+        counts = (lookup(old), lookup(new), lookup(old))
+        print(f"index={availability} journal_bytes(old,new,old)={counts}")
+        if availability == "unavailable":
+            assert counts == (first_bytes, total, first_bytes)
+            store.rmdir()
+        else:
+            assert counts == (0, total - prefix, 0)
+            with closing(sqlite3.connect(store)) as reader:
+                assert reader.execute("SELECT offset FROM progress").fetchone() == (prefix,)
+
+    assert message_status(new, _home)["state"] == "drained"
+    assert message_status(old, _home)["state"] == "drained"
+    with closing(sqlite3.connect(store)) as db:
+        assert db.execute("SELECT offset FROM progress").fetchone() == (total,)
+
+
+def test_live_writer_keeps_the_indexed_prefix_even_past_the_old_trim_limit(_home):
+    from _unimatrix.adapters.vibe import journal_path
+
+    first = spool_append(SID, "indexed", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    assert message_status(first, _home)["state"] == "drained"
+    path = journal_path(SID, _home)
+    before = path.stat()
+    prefix = path.read_bytes()
+    last = spool_append(SID, "x" * (1 << 20), settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    assert path.stat().st_ino == before.st_ino
+    with path.open("rb") as journal:
+        assert journal.read(len(prefix)) == prefix
+    assert [row["id"] for row in journal_rows(SID, _home)] == [first, last]
+
+
+def test_receipt_checkpoint_replays_after_a_process_exits_before_commit(_home):
+    old = spool_append(SID, "old", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    assert message_status(old, _home)["state"] == "drained"
+    new = spool_append(SID, "new", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    code = """
+import os
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from _unimatrix.adapters import vibe
+
+update = vibe._update_receipts
+def interrupt(db, source):
+    update(db, source)
+    os._exit(42)
+
+vibe._update_receipts = interrupt
+vibe.message_status(sys.argv[2])
+"""
+    killed = subprocess.run(
+        [sys.executable, "-c", code, str(BIN), new], timeout=10,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    assert killed.returncode == 42
+    assert [row["id"] for row in journal_rows(SID, _home)] == [old, new]
+    assert message_status(new, _home)["state"] == "drained"
+
+
+def test_concurrent_refreshes_keep_newer_receipts(_home, monkeypatch):
+    from _unimatrix.adapters import vibe
+
+    old = spool_append(SID, "old", settings_home=_home)["msg_id"]
+    drain(SID, _home)
+    update = vibe._update_receipts
+    first_parsed = Event()
+    second_started = Event()
+    allow_commit = Event()
+
+    def pause_first(db, journal):
+        update(db, journal)
+        if not first_parsed.is_set():
+            first_parsed.set()
+            assert allow_commit.wait(5)
+
+    monkeypatch.setattr(vibe, "_update_receipts", pause_first)
+    with ThreadPoolExecutor(max_workers=2) as readers:
+        first = readers.submit(message_status, old, _home)
+        try:
+            assert first_parsed.wait(5)
+            new = spool_append(SID, "new", settings_home=_home)["msg_id"]
+            drain(SID, _home)
+
+            def lookup_new():
+                second_started.set()
+                return message_status(new, _home)
+
+            second = readers.submit(lookup_new)
+            assert second_started.wait(5)
+        finally:
+            allow_commit.set()
+        assert first.result(timeout=5)["state"] == second.result(timeout=5)["state"] == "drained"
+    assert [row["id"] for row in journal_rows(SID, _home)] == [old, new]
 
 
 hook_spec = importlib.util.spec_from_file_location("vibe_drain_seen", BIN / "unimatrix-vibe-hook-preagent-drain.py")

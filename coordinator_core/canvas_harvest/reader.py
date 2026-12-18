@@ -27,10 +27,10 @@ Read one claude.ai canvas completely and report nothing else.
 
 Canvas: {url}
 
-1. If the Artifact and ArtifactComments tools are deferred, load them with ToolSearch first.
-2. Call Artifact to list the files of the canvas above.
-3. Call Artifact ONCE with a `paths` input that names every file whose path starts with project/ (every project/** path), reading them all in that single call.
-4. Call ArtifactComments on the canvas above. If the result carries a `cursor`, call it again with that cursor, and repeat until a result carries no cursor.
+1. If the canvas tools are deferred, load them with ToolSearch first.
+2. Call Artifact to list the files of the canvas above, or use mcp__claude-artifacts__list_files. Use the same tool family throughout. {mcp_slug}
+3. Call Artifact or mcp__claude-artifacts__read_file ONCE with a `paths` input naming every listed project/** file, excluding entries marked `of_type`.
+4. Call ArtifactComments on the canvas above, or use mcp__claude-artifacts__read_comments with the same slug. If the result carries a `cursor`, repeat with that cursor until a result carries no cursor.
 5. Perform no write action of any kind: no edit, no comment, no reply, no resolve.
 6. Reply with only the word "done".
 """
@@ -45,10 +45,14 @@ def dispatch(url: str) -> dict:
     artifact_id = model.artifact_id_from_url(url)
     if artifact_id is None:
         raise ValueError(f"not a canvas artifact url: {url!r}")
+    from coordinator_core.canvas_harvest.lift import _mcp_slug
+
+    slug = _mcp_slug(artifact_id)
+    mcp_slug = f"For MCP calls, pass slug {slug}." if slug else "Use the native tools for this URL."
     return {
         "subagent_type": "general-purpose",
         "description": READER_DESCRIPTION_PREFIX + artifact_id,
-        "prompt": _PROMPT.format(url=_CANVAS_URL.format(id=artifact_id)),
+        "prompt": _PROMPT.format(url=_CANVAS_URL.format(id=artifact_id), mcp_slug=mcp_slug),
         "harvest_argv": [
             "<coordinator-bin>/canvas-harvest",
             "harvest",

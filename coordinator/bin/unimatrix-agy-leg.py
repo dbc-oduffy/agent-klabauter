@@ -52,6 +52,7 @@ def _delivery():
     return agy_spool
 
 LOG = None  # explicit override; None resolves through log_path() at call time
+LOG_MAX_BYTES = 1024 * 1024
 METHOD = "/exa.language_server_pb.LanguageServerService/SendUserCascadeMessage"
 
 
@@ -69,8 +70,30 @@ def log_path() -> str:
 
 def log(*a):
     """Append one line to the leg log; callers pass no token (it is never a log argument)."""
-    with open(log_path(), "a", encoding="utf-8") as f:
-        f.write(time.strftime("%H:%M:%S ") + " ".join(str(x) for x in a) + "\n")
+    append_log(log_path(), " ".join(str(x) for x in a))
+
+
+def append_log(path, message, *, allow_create=None):
+    """Append a capped log line, evaluating optional creation permission under the log lock."""
+    line = (time.strftime("%H:%M:%S ") + message).encode("utf-8", errors="replace")
+    if len(line) >= LOG_MAX_BYTES:
+        line = line[:LOG_MAX_BYTES - 1].decode("utf-8", errors="ignore").encode("utf-8")
+    line += b"\n"
+    with _delivery()._locked(path):
+        if allow_create is not None and not os.path.lexists(path):
+            if os.path.getsize(f"{path}.lock") > 1 or not allow_create():
+                return
+        with open(path, "ab") as stream:
+            if os.fstat(stream.fileno()).st_size + len(line) > LOG_MAX_BYTES:
+                stream.truncate(0)
+            stream.write(line)
+
+
+def mark_child_log_retired(path):
+    """Record retirement in the held log lock file, beyond the Windows lock byte."""
+    with open(f"{path}.lock", "r+b", buffering=0) as lock:
+        lock.seek(1)
+        lock.write(b"\x01")
 
 
 def base_urls():

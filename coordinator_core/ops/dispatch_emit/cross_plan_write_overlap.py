@@ -76,9 +76,9 @@ def _write_paths_from_rows(rows) -> set:
     return paths
 
 
-def _declared_write_paths(plan_path: Path) -> set:
+def _declared_write_paths(plan_path: Path, *, schema_preflight: bool = True) -> set:
     try:
-        rows = read_spine(plan_path)
+        rows = read_spine(plan_path, schema_preflight=schema_preflight)
     except Exception:
         return set()
     return _write_paths_from_rows(rows)

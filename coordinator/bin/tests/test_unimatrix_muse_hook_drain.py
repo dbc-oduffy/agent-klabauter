@@ -170,6 +170,44 @@ def test_a_message_queued_mid_turn_arrives_on_the_next_post_tool_use(root):
     assert not hook(root, "PostToolUse")
 
 
+@pytest.mark.parametrize("event", ["PostToolUse", "PreLLMCall"])
+def test_empty_drain_queue_skips_ancestor_walk(root, monkeypatch, event):
+    muse, sid, *_ = root
+    hook(root, "SessionStart")
+    walks = []
+    original_ancestor = muse._ancestor
+
+    def reject_owner(pid):
+        walks.append(pid)
+        return False
+
+    monkeypatch.setattr(muse, "_ancestor", reject_owner)
+    assert not hook(root, event)
+    assert walks == []
+    assert send(root, "pending")["queued"]
+    assert not hook(root, event)
+    assert walks == [os.getpid()]
+    assert (muse._legs() / f"{sid}.queue").is_file()
+    monkeypatch.setattr(muse, "_ancestor", original_ancestor)
+    assert hook(root, event) == [{"hookSpecificOutput": {
+        "hookEventName": event, "additionalContext": "[unimatrix from codex.box] pending"}}]
+    assert not hook(root, event)
+
+
+@pytest.mark.parametrize("prompt_submitted", [True, False])
+def test_pre_llm_delivers_once_without_post_tool_drain(root, prompt_submitted):
+    hook(root, "SessionStart")
+    if prompt_submitted:
+        assert not hook(root, "UserPromptSubmit")
+    receipt = send(root, "after prompt")
+    assert receipt["queued"]
+    queued = Path(receipt["custody"])
+    assert hook(root, "PreLLMCall") == [{"hookSpecificOutput": {
+        "hookEventName": "PreLLMCall", "additionalContext": "[unimatrix from codex.box] after prompt"}}]
+    assert not hook(root, "PreLLMCall")
+    assert not queued.exists() and queued.with_suffix(".delivered").is_file()
+
+
 def test_a_drain_renames_queued_to_delivered_and_keeps_the_delivered_record(root):
     muse, sid, *_ = root
     hook(root, "SessionStart")

@@ -5,6 +5,8 @@ from __future__ import annotations
 from coordinator_core.session_hub_path import session_dir_for
 
 import asyncio
+import hashlib
+import json
 import subprocess
 from pathlib import Path
 
@@ -175,3 +177,75 @@ def test_real_dispatch_claims_every_file_past_the_default_cap(monkeypatch, tmp_p
     log = session_dir_for(tmp_path / ".git", "sid-canvas") /"touch-record.jsonl"
     events = [touch_record.decode_line(x) for x in touch_record.iter_complete_lines(log.read_bytes())]
     assert len(events) == n
+
+
+@pytest.mark.parametrize(
+    ("case", "reason"),
+    [
+        ("complete", ""),
+        ("missing-file", model.FRAMES_READ_INCOMPLETE),
+        ("unrelated-board", model.NO_MAIN_LOOP_READ),
+        ("failed", model.READ_ERROR_UNCLASSIFIED),
+        ("unmatched", model.NO_MAIN_LOOP_READ),
+        ("sidechain", model.NO_MAIN_LOOP_READ),
+        ("foreign-provider", model.NO_MAIN_LOOP_READ),
+        ("write-tool", model.NO_MAIN_LOOP_READ),
+    ],
+)
+def test_registered_harvest_of_mcp_transcript(monkeypatch, tmp_path, case, reason):
+    frame = b"<html>Board</html>"
+    sha256 = hashlib.sha256(frame).hexdigest()
+    (tmp_path / "board.html").write_bytes(frame)
+    path = "project/board.html"
+    url = "https://claude.ai/artifact/other" if case == "unrelated-board" else URL
+    files = [{"path": path}]
+    if case == "missing-file":
+        files.append({"path": "project/unread.html"})
+    prefix = "mcp__other-provider__" if case == "foreign-provider" else "mcp__claude-artifacts__"
+    transcript = tmp_path / "read.jsonl"
+    rows = []
+    for tool, inputs, payload in (
+        ("list_files", {}, {"file_list": {"url": url, "ver": "v1", "files": files}}),
+        (
+            "read_file",
+            {"path": path},
+            {"file_read": {"url": url, "ver": "v1", "path": path, "saved_to": "board.html", "sha256": sha256}},
+        ),
+        ("read_all_comments", {}, {"threads": []}),
+    ):
+        tid = f"toolu_{tool}"
+        name = "publish_files" if case == "write-tool" else tool
+        rows.append({
+            "isSidechain": case == "sidechain",
+            "message": {"content": [{"type": "tool_use", "name": prefix + name, "id": tid,
+                                     "input": {"url": url, **inputs}}]},
+        })
+        rows.append({
+            "isSidechain": case == "sidechain",
+            "message": {"content": [{
+                "type": "tool_result", "tool_use_id": tid + "_other" if case == "unmatched" else tid,
+                "is_error": case == "failed", "content": [{"type": "text", "text": "result"}],
+            }]},
+            "toolUseResult": payload,
+        })
+    transcript.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    out = tmp_path / "harvest"
+    monkeypatch.setitem(ipc._REGISTRY, "canvas.harvest", op._handler)
+    envelope = asyncio.run(ipc.dispatch_message({
+        "jsonrpc": "2.0", "id": 1, "method": "canvas.harvest",
+        "params": _ok_params(out=str(out), transcript=str(transcript), session_id="mcp-replay"),
+        "_origin_worktree": str(tmp_path),
+    }))
+    result = envelope["result"]
+    manifest = out / "harvest.json"
+    assert result["reason"] == reason
+    assert result["ok"] is (case == "complete")
+    if case == "complete":
+        record = json.loads(manifest.read_text(encoding="utf-8"))
+        assert record["artifact"]["id"] == "abc"
+        assert record["harvest"]["version"] == "v1"
+        assert record["harvest"]["thread_ids"] == []
+        assert record["harvest"]["frames"] == [{"path": path, "sha256": sha256}]
+        assert (out / "frames" / path).read_bytes() == frame
+    else:
+        assert not manifest.exists()

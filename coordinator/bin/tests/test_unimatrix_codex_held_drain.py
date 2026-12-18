@@ -113,12 +113,12 @@ def test_script_prints_hook_json_and_empty_object(home):
     assert run().stdout.strip() == "{}"
 
 
-def test_stale_row_is_never_drained(home):
-    _hold(home, "old", "hours old", time.time() - spool.MAX_AGE_S - 60)
+def test_an_aged_row_is_still_claimed(home):
+    _hold(home, "old", "hours old", time.time() - 6 * 3600)
     _hold(home, "fresh", "recent", time.time() - 5)
     text, ids = drain_mod.drain({"session_id": SID})
-    assert ids == ["fresh"] and "hours old" not in text
-    assert (spool.spool_dir(home) / "old.json").exists()
+    assert ids == ["old", "fresh"] and "hours old" in text
+    assert (spool.spool_dir(home) / "old.hooked").exists()
 
 
 def test_row_lacking_peer_is_never_claimed(home):
@@ -127,8 +127,8 @@ def test_row_lacking_peer_is_never_claimed(home):
     assert (spool.spool_dir(home) / "nopeer.json").exists()
 
 
-def test_inflight_bound_is_the_one_shared_constant():
-    assert spool.MAX_AGE_S == spool.INFLIGHT_AGE_BOUND_S == 900.0
+def test_the_spool_carries_no_age_bound():
+    assert not hasattr(spool, "MAX_AGE_S") and not hasattr(spool, "INFLIGHT_AGE_BOUND_S")
 
 
 def _mcp_server():

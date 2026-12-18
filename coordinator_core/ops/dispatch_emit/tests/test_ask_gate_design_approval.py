@@ -2,12 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
+import json
+from datetime import datetime, timezone
+
 import pytest
 import yaml
 
+from coordinator_core import ipc
+from coordinator_core.canvas_harvest import record as harvest_record
+from coordinator_core.group_em import human_entry
+from coordinator_core.ops import canvas_harvest
 from coordinator_core.ops.dispatch_emit import design_route
 from coordinator_core.ops.dispatch_emit.ask_gate import _handler
-from coordinator_core.ops.dispatch_emit.ask_stage import AskStageError, stage
+from coordinator_core.ops.dispatch_emit.ask_stage import AskStageError, _handler as stage_handler, stage
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import REL, _put
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import repo as _bare_repo
 
@@ -19,6 +28,7 @@ HARVEST = "docs/design/canvas-fixture/harvest/harvest.json"
 PM_RULING = "Approved. Ship the canvas."
 RULING_REF = "chat 2026-10-16 23:40"
 RECORD = {"kind": "design_approval", "board_url": BOARD_URL, "pm_ruling": PM_RULING, "ruling_ref": RULING_REF}
+SESSION = "canvas-replay"
 
 PLAN = f"""---
 deliverable_id: dlv-fixture-abc123
@@ -42,9 +52,59 @@ BLOCK = {"route": "canvas", "authority": "PM", "board_url": None, "approval": No
 
 
 @pytest.fixture
-def repo(_bare_repo):
+def repo(_bare_repo, monkeypatch):
     (_bare_repo / ".git").mkdir()
+    monkeypatch.setenv("COORDINATOR_SESSION_ID", SESSION)
+    monkeypatch.setattr(human_entry, "transcript_paths", lambda sid: [_bare_repo / "read.jsonl"] if sid == SESSION else [])
+    monkeypatch.setitem(ipc._REGISTRY, "canvas.harvest", canvas_harvest._handler)
+    monkeypatch.setitem(ipc._REGISTRY, "dispatch.ask_gate", _handler)
+    monkeypatch.setitem(ipc._REGISTRY, "dispatch.ask_stage", stage_handler)
     return _bare_repo
+
+
+def _read_board(
+    repo, *, version="v1", comment_at="2026-12-17T12:00:00Z", comment="Review comment",
+    observed_at=None, url=BOARD_URL, frame_text=None, append=False, sidechain=False,
+):
+    frame_path = "project/board.html"
+    frame = (frame_text or f"<html>{version}</html>").encode()
+    (repo / "board.html").write_bytes(frame)
+    board = {"url": url, "ver": version}
+    rows = []
+    for tool, inputs, payload in (
+        ("list_files", {}, {"file_list": {**board, "files": [{"path": frame_path}]}}),
+        ("read_file", {"path": frame_path}, {"file_read": {
+            **board, "path": frame_path, "saved_to": "board.html", "sha256": hashlib.sha256(frame).hexdigest(),
+        }}),
+        ("read_all_comments", {}, {"threads": [{
+            "id": "thread-1", "comments": [{"text": comment, "created_at": comment_at}],
+        }]}),
+    ):
+        rows.extend((
+            {"message": {"content": [{
+                "type": "tool_use", "name": f"mcp__claude-artifacts__{tool}", "id": f"toolu_{tool}",
+                "input": {"url": url, **inputs},
+            }]}},
+            {"message": {"content": [{
+                "type": "tool_result", "tool_use_id": f"toolu_{tool}", "content": "result",
+            }]}, "toolUseResult": payload, "sessionId": SESSION,
+             "timestamp": observed_at or "2000-01-01T00:00:00Z"},
+        ))
+    with (repo / "read.jsonl").open("a" if append else "w", encoding="utf-8") as transcript:
+        transcript.writelines(json.dumps({**row, "isSidechain": sidechain}) + "\n" for row in rows)
+
+
+def _rpc(repo, method, params):
+    reply = asyncio.run(ipc.dispatch_message({
+        "jsonrpc": "2.0", "id": 1, "method": method, "params": params, "_origin_worktree": str(repo),
+    }))
+    assert "result" in reply, reply
+    return reply["result"]
+
+
+def _harvest(repo, url=BOARD_URL):
+    result = _rpc(repo, "canvas.harvest", {"mode": "harvest", "url": url, "out": str((repo / HARVEST).parent)})
+    assert result["ok"], result
 
 
 def _planned(repo, block=BLOCK, harvested: bool = True) -> None:  # noqa: F811
@@ -52,16 +112,16 @@ def _planned(repo, block=BLOCK, harvested: bool = True) -> None:  # noqa: F811
     (repo / "docs" / "plans").mkdir(parents=True, exist_ok=True)
     (repo / "pkg").mkdir(exist_ok=True)
     (repo / PLAN_REL).write_text(PLAN, encoding="utf-8", newline="\n")
+    _read_board(repo)
     if harvested:
-        (repo / HARVEST).parent.mkdir(parents=True, exist_ok=True)
-        (repo / HARVEST).write_text("{}", encoding="utf-8")
+        _harvest(repo)
 
 
 def _call(repo, record=None, **extra):  # noqa: F811
     params = {"sizing_path": REL, "writes": ["pkg/a.py"], **extra}
     if record is not None:
         params["record"] = record
-    return _handler(params, repo)
+    return _rpc(repo, "dispatch.ask_gate", params)
 
 
 def _block(repo):  # noqa: F811
@@ -76,6 +136,7 @@ def test_halt_record_refire_stages_the_planned_rows(repo) -> None:  # noqa: F811
 
     reply = _call(repo, record=RECORD)
     assert reply["recorded"] == {"ok": True, "pm_ruling": PM_RULING, "ruling_ref": RULING_REF}
+    assert reply["design_route"]["approved"] is True
     block = _block(repo)
     assert block["board_url"] == BOARD_URL
     assert block["approval"]["by"] == "pm" and block["approval"]["at"].endswith("Z")
@@ -84,7 +145,8 @@ def test_halt_record_refire_stages_the_planned_rows(repo) -> None:  # noqa: F811
     refire = _call(repo, run_id="canvas-b")
     assert refire["halt"] is None and refire["resume_plan"] == PLAN_REL
     assert refire["resume_rows"] == ["C1"]
-    assert [r.id for r in stage(repo, run_id="canvas-b", plan_rel=PLAN_REL).rows] == ["C1"]
+    staged = _rpc(repo, "dispatch.ask_stage", {"run_id": "canvas-b", "plan_path": PLAN_REL, "writes": ["pkg/a.py"]})
+    assert "manifest_handle" in staged, staged
 
 
 def test_a_bare_string_block_is_upgraded_to_the_full_block(repo) -> None:  # noqa: F811
@@ -166,3 +228,57 @@ def test_an_already_approved_canvas_is_refused(repo) -> None:  # noqa: F811
 def test_a_missing_harvest_is_refused(repo) -> None:  # noqa: F811
     _planned(repo, harvested=False)
     assert "harvest.json" in _refused(repo)
+
+
+@pytest.mark.parametrize("new_read", [
+    {"version": "v2"}, {"frame_text": "<html>Changed</html>"}, {"comment_at": "2026-12-17T12:15:00Z"},
+    {"comment": "Edited without a new creation time"},
+])
+def test_approval_stays_blocked_until_current_evidence_is_published(repo, monkeypatch, new_read):
+    _planned(repo)
+    if "comment" in new_read:
+        new_read = {**new_read, "observed_at": datetime.now(timezone.utc).isoformat()}
+    _read_board(repo, append=True, **new_read)
+    assert "stale" in _refused(repo)
+    replace_bytes = harvest_record.replace_bytes
+    observed = []
+
+    def pause_at_publication(path, data):
+        if path != repo / HARVEST:
+            return replace_bytes(path, data)
+        assert "stale" in _refused(repo)
+        assert _block(repo)["approval"] is None
+        written = replace_bytes(path, data)
+        assert _block(repo)["approval"] is None
+        observed.append(_call(repo, record=RECORD)["recorded"]["ok"])
+        return written
+
+    monkeypatch.setattr(harvest_record, "replace_bytes", pause_at_publication)
+    _harvest(repo)
+    assert observed == [True]
+    assert _block(repo)["board_url"] == BOARD_URL
+    assert _block(repo)["approval"]["by"] == "pm"
+    assert [r.id for r in stage(repo, run_id="canvas-current", plan_rel=PLAN_REL).rows] == ["C1"]
+
+
+@pytest.mark.parametrize("content", ["{}", "{bad json", " " * (256 * 1024 + 1)],
+                         ids=["missing-fields", "broken-json", "over-limit"])
+def test_malformed_manifest_is_refused(repo, content):
+    _planned(repo)
+    (repo / HARVEST).write_text(content, encoding="utf-8")
+    assert "harvest.json" in _refused(repo)
+
+
+def test_unrelated_harvest_is_refused(repo):
+    _planned(repo, harvested=False)
+    other_url = "https://claude.ai/artifact/other"
+    _read_board(repo, url=other_url)
+    _harvest(repo, other_url)
+    assert "board" in _refused(repo)
+
+
+@pytest.mark.parametrize("unrelated_read", [{"url": "https://claude.ai/artifact/other"}, {"sidechain": True}])
+def test_matching_manifest_without_current_session_read_is_refused(repo, unrelated_read):
+    _planned(repo)
+    _read_board(repo, **unrelated_read)
+    assert "main-loop" in _refused(repo)

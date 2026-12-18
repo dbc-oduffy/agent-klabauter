@@ -34,7 +34,12 @@ STATE_RUNNING = "running"
 STATE_PUSHED = "pushed"
 STATE_QUEUED = "queued"
 STATE_FAILED = "failed"
-JOB_STATES = (STATE_LAUNCHING, STATE_RUNNING, STATE_PUSHED, STATE_QUEUED, STATE_FAILED)
+STATE_BLOCKED = "blocked"
+STATE_SUPERSEDED = "superseded"
+JOB_STATES = (
+    STATE_LAUNCHING, STATE_RUNNING, STATE_PUSHED, STATE_QUEUED, STATE_FAILED,
+    STATE_BLOCKED, STATE_SUPERSEDED,
+)
 
 LAUNCH_IN_FLIGHT = "in_flight"
 LAUNCH_FAILED = "failed"
@@ -59,6 +64,9 @@ class PushJob(TypedDict, total=False):
     last_stderr: str
     branch: str
     sha: str
+    launched_branch: str
+    launched_sha: str
+    reason: str
     updated_at: float
 
 
@@ -110,9 +118,42 @@ def _head_identity(root: Path) -> tuple:
     from coordinator_core.git.git_state import head_branch, head_sha
 
     try:
-        return head_branch(root) or "", head_sha(root) or ""
+        return head_branch(root) or "", head_sha(root, fresh=True) or ""
     except Exception:  # noqa: BLE001 -- identity is advisory in the record
         return "", ""
+
+
+def job_matches_head(job: dict, branch: Optional[str], sha: Optional[str]) -> bool:
+    """Match records with attempt provenance. Legacy branch and SHA describe launch."""
+    return bool(
+        branch and sha and "launched_branch" in job
+        and (job.get("branch"), job.get("sha")) == (branch, sha)
+    )
+
+
+def _head_file_stamp(root: Path) -> Optional[tuple]:
+    from coordinator_core.git.git_dir import resolve_git_dir
+
+    try:
+        stat = (resolve_git_dir(root) / "HEAD").stat()
+    except OSError:
+        return None
+    return stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+def branch_block_reason(root: Path, branch: str) -> Optional[str]:
+    """Report the policy decline and the branch owner's publication route."""
+    from coordinator_core.hooks.auto_push import branch_gate
+
+    allowed, reason = branch_gate(branch, str(root))
+    if allowed:
+        return None
+    if branch == "main":
+        return (
+            "main is blocked by automatic push policy. Publish by PR merge. "
+            "The release-notes step owns its post-merge exception."
+        )
+    return reason
 
 
 def launch_push_job(root: Union[Path, str]) -> str:
@@ -137,6 +178,8 @@ def launch_push_job(root: Union[Path, str]) -> str:
             "launched_at": time.time(),
             "branch": branch,
             "sha": sha,
+            "launched_branch": branch,
+            "launched_sha": sha,
         }
         _write_job(root_path, record)
         from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
@@ -202,6 +245,7 @@ def run_job(root: Union[Path, str]) -> int:
     pushed or queued, 1 for a definitive failure."""
     root_path = Path(root)
     prior = read_push_job(root_path) or {}
+    stamp = _head_file_stamp(root_path)
     branch, sha = _head_identity(root_path)
     record: dict = {
         "pid": os.getpid(),
@@ -210,24 +254,51 @@ def run_job(root: Union[Path, str]) -> int:
         "attempt": 1,
         "state": STATE_RUNNING,
         "launched_at": prior.get("launched_at") or time.time(),
-        "branch": prior.get("branch") or branch,
-        "sha": prior.get("sha") or sha,
+        "launched_branch": prior.get("launched_branch", prior.get("branch", branch)),
+        "launched_sha": prior.get("launched_sha", prior.get("sha", sha)),
+        "branch": branch,
+        "sha": sha,
     }
     _write_job(root_path, record)
     budget = _attempt_budget(root_path)
     last_stderr = ""
     for attempt in range(1, PUSH_JOB_MAX_ATTEMPTS + 1):
+        if _head_file_stamp(root_path) != stamp or _head_identity(root_path) != (branch, sha):
+            record["state"] = STATE_SUPERSEDED
+            record.pop("last_stderr", None)
+            _write_job(root_path, record)
+            return 0
         record["attempt"] = attempt
         record["state"] = STATE_RUNNING
+        reason = branch_block_reason(root_path, branch) if branch else None
+        if reason is not None:
+            record.update(state=STATE_BLOCKED, reason=reason)
+            record.pop("last_stderr", None)
+            _write_job(root_path, record)
+            return 0
         _write_job(root_path, record)
         began = time.monotonic()
         try:
             outcome = _run_one_attempt(root_path, budget)
         except Exception as exc:  # noqa: BLE001 -- an engine fault is retried like a timeout, never a verdict
+            outcome = None
             last_stderr = f"{type(exc).__name__}: {exc}"[-_MAX_STDERR_CHARS:]
-        else:
+        landed_sha = outcome.landed_sha if outcome is not None else None
+        # A changed HEAD file also catches a switch away and back during the ladder.
+        if _head_file_stamp(root_path) != stamp or _head_identity(root_path) != (branch, landed_sha or sha):
+            record["state"] = STATE_SUPERSEDED
+            record.pop("last_stderr", None)
+            _write_job(root_path, record)
+            return 0
+        if outcome is not None:
+            if "push:branch-policy" in outcome.skipped:
+                record.update(state=STATE_BLOCKED, reason=outcome.message)
+                record.pop("last_stderr", None)
+                _write_job(root_path, record)
+                return 0
             if not outcome.failed and not outcome.unconfirmed:
                 record["state"] = STATE_PUSHED
+                record["sha"] = landed_sha or sha
                 record.pop("last_stderr", None)
                 _write_job(root_path, record)
                 return 0

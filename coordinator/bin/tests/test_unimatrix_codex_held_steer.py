@@ -4,6 +4,8 @@ import importlib.util
 import time
 from pathlib import Path
 
+import pytest
+
 BIN = Path(__file__).resolve().parents[1]
 
 
@@ -140,6 +142,51 @@ def test_no_steer_adapter_falls_back_to_hold(tmp_path, monkeypatch):
         assert resp["held"] is True and fake.steers == []
         assert resp["steer_skipped"] == "no-adapter" and "deliver_by" not in resp  # no steer to retry: no bound promised
         assert resp["deliver_when"] == f"at the start of {NAME}'s next turn"
+        assert f" STEER-SKIPPED {NAME} {resp['msg_id']} no-adapter" in _log(tmp_path)
+        await fake.run_turn()
+        await _spin()
+        await fake.run_turn()
+        await first
+        await _drain(r)
+
+    asyncio.run(go())
+
+
+@pytest.mark.designed_red  # trap: needs unimatrix-send held_line to name a non-steerable hold; halted-run target
+def test_tui_held_peer_logs_the_skip_and_its_held_reply_carries_no_deliver_by(tmp_path, monkeypatch):
+    async def go():
+        fake = Fake()
+        r = _router(fake, tmp_path, monkeypatch)
+        first = asyncio.create_task(_send(r, "one"))
+        await _spin()
+        monkeypatch.setattr(r, "thread_held", lambda target: True)
+        resp = await _send(r, "two")
+        assert resp["held"] is True and "deliver_by" not in resp and fake.steers == []
+        assert resp["steer_skipped"] == "tui-held"
+        assert resp["deliver_when"] == f"at the start of {NAME}'s next turn"
+        assert f" STEER-SKIPPED {NAME} {resp['msg_id']} tui-held" in _log(tmp_path)
+        assert "HOLD-OVERDUE" not in _log(tmp_path)
+        send = _load("unimatrix-send.py", "unimatrix_send_tui_held")
+        line = send.held_line(NAME, resp)
+        assert "delivers at next turn" in line and "hold ages out" not in line and "tui-held" in line
+        await fake.run_turn()
+        await _spin()
+        await fake.run_turn()
+        await first
+        await _drain(r)
+
+    asyncio.run(go())
+
+
+def test_a_steer_returning_no_turn_id_logs_the_skip_and_keeps_the_deliver_by(tmp_path, monkeypatch):
+    async def go():
+        fake = Fake(steer_result=None)
+        r = _router(fake, tmp_path, monkeypatch)
+        first = asyncio.create_task(_send(r, "one"))
+        await _spin()
+        resp = await _send(r, "two")
+        assert "deliver_by" in resp and "steer_skipped" not in resp
+        assert f" STEER-SKIPPED {NAME} {resp['msg_id']} no-turn-id" in _log(tmp_path)
         await fake.run_turn()
         await _spin()
         await fake.run_turn()

@@ -3,8 +3,9 @@
 
 Codex runs a `command` hook through the session's PowerShell (`pwsh -NoProfile -Command`, ~0.5s CPU)
 plus a python and a conhost on every firing. An `mcp_tool` hook is a call on this already-running
-stdio server instead: PreToolUse goes to unimatrix-host-guard's in-process guard(), every other event
-to coordinator-external-session's warm round trip. Each body loads once, and again when its file changes.
+stdio server instead: PreToolUse calls unimatrix-host-guard in process, PostToolUse drains held
+messages, and lifecycle consumers use coordinator-external-session's warm round trip. Each body loads
+once, and again when its file changes.
 
 An mcp_tool input template cannot carry an optional field, so the subagent marker `agent_id` is
 restored here from the call's `_meta.threadId` (else the transcript file's thread id): Codex gives a
@@ -42,6 +43,7 @@ TOOL = "hook"
 SERVER_NAME = "coordinator-hooks"
 PROTOCOL_VERSION = "2025-06-18"
 _THREAD_RE = re.compile(r"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$", re.I)
+_POST_TOOL_ENGINE_CONSUMERS = re.compile(r"close_agent|multi_agent_v1close_agent|mcp__project[-_]rag__.*")
 _MODULES: dict = {}
 _STAMPS: dict = {}
 _DEGRADED_TTL_S = 60
@@ -87,7 +89,9 @@ def _load(name: str, filename: str) -> Any:
         assert spec is not None and spec.loader is not None
         module = importlib.util.module_from_spec(spec)
         try:
-            spec.loader.exec_module(module)
+            # Read source directly so a same-size replacement within a second cannot reuse stale bytecode.
+            path = HERE / filename
+            exec(compile(path.read_bytes(), str(path), "exec"), module.__dict__)
         except Exception:  # noqa: BLE001 -- a half-written install keeps the loaded body
             if name not in _MODULES:
                 raise
@@ -210,7 +214,13 @@ def answer(event: dict, meta: dict | None, engine_root: str | None, notes: list 
                 shim.mark_if_delivered(nag, out)
         return out
     bridge = _load("_coordinator_external_session", "coordinator-external-session.py")
-    held = bridge.held_drain(payload) if name == "PostToolUse" else ""
+    held = ""
+    if name == "PostToolUse":
+        held = bridge.held_drain(payload)
+        # Legacy payloads omitted tool_name; preserve their lifecycle path.
+        tool = payload.get("tool_name")
+        if tool is not None and not _POST_TOOL_ENGINE_CONSUMERS.fullmatch(str(tool)):
+            return bridge.with_held({}, held)
     try:
         root = bridge._engine_root(["--engine-root", engine_root] if engine_root else [])
         output, _notices = bridge.handle(root, name, payload, dict(os.environ))

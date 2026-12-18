@@ -12,7 +12,7 @@ URL = "https://claude.ai/artifact/QiKJeVwbA9aE4sWUPVgY6x"
 AID = model.artifact_id_from_url(URL)
 
 
-def _transcript(tmp_path, *, version_read: bool = True, comments_read: bool = True):
+def _transcript(tmp_path, *, version_read: bool = True, comments_read: bool = True, mcp: bool = False):
     rows = []
 
     def call(tid, name, inp, result, text, ts) -> None:
@@ -25,7 +25,8 @@ def _transcript(tmp_path, *, version_read: bool = True, comments_read: bool = Tr
 
     if version_read:
         call(
-            "t1", "Artifact", {"action": "read", "url": URL, "prompt": "list frames"},
+            "t1", "mcp__claude-artifacts__read_artifact" if mcp else "Artifact",
+            {"url": URL} if mcp else {"action": "read", "url": URL, "prompt": "list frames"},
             {
                 "read": {"code": 200, "url": URL, "title": "T"},
                 "artifactRead": {"slug": "c006f6d2-346d-4532-bc32-36540689938d", "ver": "1792714957-e4db"},
@@ -35,7 +36,8 @@ def _transcript(tmp_path, *, version_read: bool = True, comments_read: bool = Tr
         )
     if comments_read:
         call(
-            "t2", "ArtifactComments", {"action": "read", "url": URL},
+            "t2", "mcp__claude-artifacts__read_comments" if mcp else "ArtifactComments",
+            {"url": URL} if mcp else {"action": "read", "url": URL},
             {"foreign": True, "threads": []}, "No comment threads on this artifact yet.", "2026-01-01T10:01:00Z",
         )
     path = tmp_path / "t.jsonl"
@@ -43,8 +45,9 @@ def _transcript(tmp_path, *, version_read: bool = True, comments_read: bool = Tr
     return path
 
 
-def test_artifact_read_version_and_empty_comments_lift(tmp_path: Path) -> None:
-    lifted = lift_mod.lift([_transcript(tmp_path)], AID, require_frames=False)
+@pytest.mark.parametrize("mcp", [False, True])
+def test_artifact_read_version_and_empty_comments_lift(tmp_path: Path, mcp: bool) -> None:
+    lifted = lift_mod.lift([_transcript(tmp_path, mcp=mcp)], AID, require_frames=False)
     assert lifted.version is not None and lifted.version.version == "1792714957-e4db"
     assert lifted.comments is not None and list(lifted.comments.threads) == []
 

@@ -6,12 +6,16 @@ The single writer of `design_route.board_url` and `design_route.approval`; ask_g
 
 from __future__ import annotations
 
+import json
+import os
 import re
-from datetime import datetime, timezone
+import stat
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import yaml
 
+from coordinator_core.canvas_harvest import model
 from coordinator_core.design_registry import ARTIFACT_URL_RE
 from coordinator_core.frontmatter.primitives import write_fm_nested_field
 from coordinator_core.frontmatter.schema_validate import format_validation_errors, validate_frontmatter
@@ -24,10 +28,93 @@ _SIZING_SCHEMA_PATH = (
     Path(__file__).resolve().parent.parent.parent / "frontmatter" / "schemas" / "sizing-object.schema.json"
 )
 _BOARD_URL = re.compile("https://" + ARTIFACT_URL_RE.pattern)
+_MAX_MANIFEST_BYTES = 256 * 1024
+_MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024
+_SHA256 = re.compile("[0-9a-f]{64}")
 
 
 def _err(message: str) -> dict:
     return {"exit_code": 1, "error": message}
+
+
+def _published_manifest(root: Path, harvest: str, board_id: str) -> tuple[dict, datetime]:
+    path = contained_path(root / harvest, [root])
+    if path is None:
+        raise MutateAbort("design_approval: harvest.json escapes the repository")
+    try:
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise ValueError("expected a regular file")
+        with path.open("rb") as stream:
+            data = stream.read(_MAX_MANIFEST_BYTES + 1)
+            written_at = datetime.fromtimestamp(os.fstat(stream.fileno()).st_mtime, timezone.utc)
+        if len(data) > _MAX_MANIFEST_BYTES:
+            raise ValueError("size limit exceeded")
+        manifest = json.loads(data.decode("utf-8"))
+        artifact, evidence = manifest["artifact"], manifest["harvest"]
+        if manifest["schema"] != model.SCHEMA or not isinstance(evidence, dict):
+            raise ValueError("invalid harvest record")
+        if not isinstance(artifact["id"], str) or not isinstance(artifact["url"], str):
+            raise ValueError("invalid artifact identity")
+        harvested_at = model._instant(evidence["harvested_at"])
+        if harvested_at is None:
+            raise ValueError("invalid publication time")
+        published_by = min(written_at, harvested_at + timedelta(seconds=1))
+    except FileNotFoundError:
+        raise MutateAbort(f"design_approval: {harvest} is missing; harvest the board first") from None
+    except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError) as exc:
+        raise MutateAbort(f"design_approval: invalid harvest.json: {exc}") from None
+    if artifact["id"] != board_id or artifact["url"] != f"claude.ai/artifact/{board_id}":
+        raise MutateAbort("design_approval: harvest.json belongs to a different board")
+    return evidence, published_by
+
+
+def _require_current_evidence(board_id: str, evidence: dict, published_by: datetime) -> None:
+    from coordinator_core.canvas_harvest.lift import lift
+    from coordinator_core.group_em.human_entry import transcript_paths
+    from coordinator_core.ops.session_context import resolve_current_session_id
+
+    session_id = resolve_current_session_id()
+    paths = transcript_paths(session_id) if session_id else []
+    try:
+        before = [path.stat() for path in paths]
+        if any(not stat.S_ISREG(info.st_mode) for info in before):
+            raise ValueError("expected regular session transcripts")
+        if sum(info.st_size for info in before) > _MAX_TRANSCRIPT_BYTES:
+            raise ValueError("session transcript size limit exceeded")
+        current = lift(paths, board_id)
+        after = [path.stat() for path in paths]
+        if any(
+            (old.st_mtime_ns, old.st_size, old.st_ino) != (new.st_mtime_ns, new.st_size, new.st_ino)
+            for old, new in zip(before, after)
+        ):
+            raise ValueError("session transcripts changed during validation")
+        read, comments = current.artifact_read, current.comments
+        if current.error or not read or not read.version or comments is None:
+            raise ValueError("a versioned frame read and complete comments read are required")
+        if current.session_id and current.session_id != session_id:
+            raise ValueError("session identity mismatch")
+        comments_read_at = model._instant(comments.read_at)
+        if comments_read_at is None:
+            raise ValueError("comments read has no timestamp")
+        frames = [{"path": frame.path, "sha256": frame.sha256} for frame in read.frames]
+        if any(_SHA256.fullmatch(frame["sha256"]) is None for frame in frames):
+            raise ValueError("invalid frame digest")
+        thread_ids = model.thread_ids(comments.threads)
+        if any(not isinstance(thread_id, str) or not thread_id for thread_id in thread_ids):
+            raise ValueError("invalid comment thread identity")
+        expected = {
+            "version": read.version,
+            "frames": frames,
+            "thread_ids": thread_ids,
+            "latest_comment_at": model.latest_comment_at(comments.threads),
+        }
+    except (model.HarvestError, OSError, ValueError, TypeError, AttributeError, KeyError, RecursionError) as exc:
+        raise MutateAbort(f"design_approval: current main-loop evidence unavailable: {exc}") from None
+    if any(key not in evidence for key in expected):
+        raise MutateAbort("design_approval: harvest.json is missing revision or comment evidence")
+    # A newer comments read can carry edits that preserve thread IDs and creation times.
+    if comments_read_at > published_by or any(evidence[key] != value for key, value in expected.items()):
+        raise MutateAbort("design_approval: harvest.json is stale or invalid; harvest the current board reads")
 
 
 def record(repo_root, sizing_rel: str, *, board_url: str) -> dict:
@@ -35,7 +122,7 @@ def record(repo_root, sizing_rel: str, *, board_url: str) -> dict:
 
     Refuses, leaving the sizing bytes unchanged: a non-canvas or malformed block, an already-approved
     sizing, a blank board_url, a board_url that is not exactly `https://claude.ai/artifact/<id>`, and a
-    missing `<harvest>/harvest.json`. The stored approval is `{by, at}` only: the PM's verbatim
+    missing, invalid or stale `<harvest>/harvest.json`. The stored approval is `{by, at}` only: the PM's verbatim
     ruling is not persisted here."""
     root = Path(repo_root)
     if not isinstance(board_url, str) or not board_url.strip():
@@ -43,6 +130,7 @@ def record(repo_root, sizing_rel: str, *, board_url: str) -> dict:
     url = board_url.strip()
     if _BOARD_URL.fullmatch(url) is None:
         return _err("design_approval: board_url must be exactly https://claude.ai/artifact/<id>")
+    board_id = model.artifact_id_from_url(url)
     path = Path(sizing_rel)
     if not path.is_absolute():
         path = root / path
@@ -70,9 +158,11 @@ def record(repo_root, sizing_rel: str, *, board_url: str) -> dict:
             raise MutateAbort(f"design_approval: route is {block['route']}; only a canvas route takes an approval")
         if block["approval"] is not None:
             raise MutateAbort("design_approval: the canvas is already approved")
+        if block["board_url"] is not None and block["board_url"] != url:
+            raise MutateAbort("design_approval: the sizing names a different board")
         harvest = design_route.board_paths(doc, sizing_rel)["harvest"] + "harvest.json"
-        if not (root / harvest).is_file():
-            raise MutateAbort(f"design_approval: {harvest} is missing; harvest the board first")
+        evidence, published_by = _published_manifest(root, harvest, board_id)
+        _require_current_evidence(board_id, evidence, published_by)
         block["board_url"] = url
         block["approval"] = {"by": "pm", "at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")}
         dumped = yaml.safe_dump(block, default_flow_style=False, sort_keys=False, allow_unicode=True, width=100000)

@@ -76,7 +76,7 @@ def test_every_far_box_arrives_exits_zero_and_skips_this_box(local_box):
     assert rc == 0
     assert out.splitlines() == ["mini: arrived", "example-fleet: arrived"]
     assert [b for b, _, _ in w.ssh] == ["mini", "example-fleet"]
-    assert all(" --to group-em-de.machine-a 'inbound-gate-probe from " in c for _, _, c in w.ssh)
+    assert all(" --to group-em-de.machine-a --engine-notice 'inbound-gate-probe from " in c for _, _, c in w.ssh)
     assert w.ssh[0][1] == "key-mini"
 
 
@@ -305,6 +305,58 @@ def test_a_failed_send_with_no_receipt_is_missing_at_the_send_hop():
     assert (status, hop) == (gate.MISSING, "send") and "router not reachable" in detail
 
 
+def test_every_posix_probe_address_sends_as_an_engine_notice():
+    seen = []
+
+    def run_ssh(member, key, command):
+        seen.append(command)
+        return subprocess.CompletedProcess([command], 0, b"", b"")
+
+    gate.probe_box({"box": "mini"}, ("n", SID), run_ssh=run_ssh, fetch_receipts=lambda s, t: [], key="k", timeout=1,
+                   interval=1, sleep=lambda s: None, local_box="machine-a", send_command="my-send")
+    assert seen[0].count("my-send --to ") == 4 and seen[0].count(" --engine-notice ") == 4
+
+
+def test_the_windows_probe_carries_the_engine_notice_flag_for_every_recipient(monkeypatch):
+    import base64
+    mux = gate._sibling("lib/unimatrix_box_mux.py", "unimatrix_inbound_gate_mux")
+    monkeypatch.setattr(mux, "far_platform", lambda box: "win32")
+    seen = []
+
+    def run_ssh(member, key, command):
+        seen.append(command)
+        return subprocess.CompletedProcess([command], 0, b"", b"")
+
+    gate.probe_box({"box": "machine-a"}, ("n", SID), run_ssh=run_ssh, fetch_receipts=lambda s, t: [], key="k",
+                   timeout=1, interval=1, sleep=lambda s: None, local_box="machine-b")
+    script = base64.b64decode(seen[0].rsplit(" ", 1)[1]).decode("utf-16le")
+    assert "--to $recipient --engine-notice '" in script
+
+
+@pytest.mark.parametrize("stderr", [
+    b"unimatrix-send: error: unrecognized arguments: --engine-notice",
+    b"undelivered: agent-klabauter-engine is not a registered session, so a reply to it could not be delivered; not sent",
+])
+def test_a_far_install_that_predates_engine_notice_is_named_version_skew_at_the_send_hop(stderr):
+    def run_ssh(member, key, command):
+        return subprocess.CompletedProcess([command], 2, b"", stderr)
+
+    _, status, hop, detail = gate.probe_box({"box": "mini"}, ("n", SID), run_ssh=run_ssh,
+                                            fetch_receipts=lambda s, t: [], key="k", timeout=1, interval=1,
+                                            sleep=lambda s: None)
+    assert (status, hop) == (gate.MISSING, "send") and "version skew" in detail
+
+
+def test_an_ordinary_send_failure_is_not_called_version_skew():
+    def run_ssh(member, key, command):
+        return subprocess.CompletedProcess([command], 1, b"", b"undelivered: n: no session is registered")
+
+    _, _, _, detail = gate.probe_box({"box": "mini"}, ("n", SID), run_ssh=run_ssh,
+                                     fetch_receipts=lambda s, t: [], key="k", timeout=1, interval=1,
+                                     sleep=lambda s: None)
+    assert "version skew" not in detail and "no session is registered" in detail
+
+
 def test_the_poll_budget_is_receipts_reads_not_a_clock():
     reads = []
     gate.probe_box({"box": "mini"}, ("n", SID), run_ssh=lambda m, k, c: subprocess.CompletedProcess([c], 0, b"", b""),
@@ -409,9 +461,9 @@ def test_route_comes_from_the_control_alias_and_key_never_unimatrix_zero(tmp_pat
 
 
 def test_the_alias_takes_the_key_files_own_spelling_on_a_case_insensitive_filesystem(tmp_path):
-    (tmp_path / "unimatrix_control_machine_b").write_text("k")
+    (tmp_path / "unimatrix_control_machine-b").write_text("k")
     assert gate.control_route("Machine-b", tmp_path) == (
-        "unimatrix-control-machine-b", str(tmp_path / "unimatrix_control_machine_b"))
+        "unimatrix-control-machine-b", str(tmp_path / "unimatrix_control_machine-b"))
 
 
 def test_a_box_with_no_control_key_is_missing_at_the_route_hop_never_a_fake_arrive(tmp_path):

@@ -4566,6 +4566,7 @@ def _test_verdict_limit_route_js() -> str:
 
 _WAVE_TESTS_GATE_FN = "_waveTestsGreen"
 XS_VERIFY_VERDICT_OP = "dispatch.xs_verify_verdict"
+from coordinator_core.ops.dispatch_emit.xs_verify_verdict import NO_TARGET_WHY as _XS_NO_TARGET_WHY  # noqa: E402
 _WAVE_TEST_FILE_RE_JS = r"/(?:^|\/)test_[^\/]*\.py$|_test\.py$/"
 WAVE_REDS_VAR = "_waveReds"
 _WAVE_FAILING_IDS_CLAUSE = (
@@ -11584,6 +11585,7 @@ def compose_ask_script(
         "if (_xsFast) { try { "
         "const _xp = { mode: 'verify', is_xs_zero_doc: true, "
         "missing: typeof _vMissing !== 'undefined' ? _vMissing : null, fh_deferred: false, test_wanted: !!_testWanted, tests: _verifyTests, "
+        f"review_code_paths: Array.isArray(_manifest?.{_REVIEW_CODE_KEY}) ? _manifest.{_REVIEW_CODE_KEY} : null, "
         f"reverify_clean: _reverifyClean, owed_ids: _vOwedIds(), judged: {'true' if judged else 'false'} }}; "
         f"const _xv = typeof engineOp === 'function' ? await engineOp({_lit(XS_VERIFY_VERDICT_OP)}, _xp) : await "
         + _op_relay_call(
@@ -11893,6 +11895,8 @@ def compose_ask_script(
     b.append(
         "    const _owedById = new Map((_manifest?.owed ?? []).map((o) => [o.id, o]));\n"
         "    const _blkItems = (_emptyVerdict || !_ledger) ? [] : _ledgerBlocking(_ledger);\n"
+        # invariant: only the XS verdict's no-target not_met is refire-futile: the same sizing re-derives the same empty target set.
+        f"    const _xsFutile = _blkItems.length > 0 && _missingIds.length === 0 && _blkItems.every((i) => i.evidence === {_lit(_XS_NO_TARGET_WHY)});\n"
         "    const _allOwed = _blkItems.length > 0 "
         "&& _blkItems.every((i) => Array.isArray(i.owed_by) && i.owed_by.length > 0 && i.owed_by.every((id) => _owedById.has(id))) "
         "&& _missingIds.length === 0 && _blockedChunks.length === 0 && _incompleteChunks.every((id) => _owedById.has(id));\n"
@@ -11915,6 +11919,7 @@ def compose_ask_script(
         f": (_ledger ? [..._ledgerBlocking(_ledger), ..._missingIds.map((id) => ({{ id, status: {_lit(VERIFY_ITEM_MISSING)}, evidence: {_lit(VERIFY_ITEM_MISSING + ': schema violation, the verify reply held no item for this owed row after one re-ask; the row was not judged and judge.status never credits it')} }}))] : []), "
         f"...(_emptyVerdict ? {{ {VERIFY_LEG_EMPTY.replace('-', '_')}: true }} : {{}}), "
         f"...(_missingIds.length ? {{ missing_item_ids: _missingIds }} : {{}}), "
+        f"...(_xsFutile ? {{ {_halt_refire.REFIRE_FUTILE_KEY}: {_lit(_XS_NO_TARGET_WHY)} }} : {{}}), "
         f"conflicts: _ledger?.conflicts ?? [], ledger: {_lit(ledger_rel)}, {_PIVOT_HALT_SPREAD_JS}sizing: _sizingRel, run_id: _runId, "
         f"{HALT_PLAN_FIELD}: _planRel, {SELF_CORRECTION_FIELD}: _ledgerSc, "
         "next_action: _allOwed ? (_owedRunIds.length ? 'The engine ran owed row(s) ' + _owedRunIds.join(', ') + ' and recorded each, releasing its dependents. ' : '') "

@@ -537,18 +537,33 @@ class RetestAwait(Finding):
     are unchanged; ``retest_await`` is the one reader that tells it apart."""
 
 
-def retest_await(findings: Sequence[Finding], params: Mapping) -> Optional[dict]:
+def _source_remedy(worktree_root: Optional[Path], params: Mapping, run_id: Optional[str]) -> str:
+    """``retest_remedy`` with a concrete params source: when ``params`` names no task-output file, the run's
+    params file (or an existing task-output file) from ``_retest_input`` replaces the placeholder text."""
+    raw = params.get("task_output_path") if isinstance(params, Mapping) else None
+    if (isinstance(raw, str) and raw.strip()) or worktree_root is None:
+        return retest_remedy(params)
+    source = _retest_input(worktree_root, params, run_id)
+    if source is None:
+        return retest_remedy(params)
+    flag, value = source
+    value = value.replace("\\", "/")
+    return f"{RETEST_LAUNCHER} {flag} {json.dumps(value) if ' ' in value else value}"
+
+
+def retest_await(
+    findings: Sequence[Finding], params: Mapping,
+    worktree_root: Optional[Path] = None, run_id: Optional[str] = None,
+) -> Optional[dict]:
     """``{awaiting, poll, rerun}`` when ``findings`` is the gate's running-retest answer, else None.
     ``poll`` reads the record to a verdict; ``rerun`` restarts it, owed only once the poll reports
-    the retest abandoned past its deadline. A landing that reads it re-invokes after the poll and
+    the retest abandoned past its deadline. With ``worktree_root`` the commands name the run's
+    concrete params source. A landing that reads it re-invokes after the poll and
     never blocks in the engine."""
     if not any(isinstance(f, RetestAwait) for f in findings):
         return None
-    return {
-        "awaiting": "retest",
-        "poll": retest_remedy(params) + " --poll",
-        "rerun": retest_remedy(params),
-    }
+    remedy = _source_remedy(worktree_root, params, run_id)
+    return {"awaiting": "retest", "poll": remedy + " --poll", "rerun": remedy}
 
 
 def landing_test_gate(
@@ -628,7 +643,7 @@ def run_unrun_owed(
     ):
         tested.extend(unrun_finding(n, params) for n in nodes)
         return tested
-    poll = retest_remedy(params) + " --poll"
+    poll = _source_remedy(worktree_root, params, run_id) + " --poll"
     tested.extend(
         RetestAwait(
             "", TARGETED_TESTS_FAILED,
@@ -979,7 +994,7 @@ def _landing_test_gate_body(
                 + "re-run: " + retest_remedy(params),
             )], "failed"
         await_detail = (
-            "the run's retest is still running; poll: " + retest_remedy(params) + " --poll"
+            "the run's retest is still running; poll: " + _source_remedy(worktree_root, params, run_id) + " --poll"
         )
         return [remedy_or_halt(
             TARGETED_TESTS_FAILED, _in_leg_attempt,

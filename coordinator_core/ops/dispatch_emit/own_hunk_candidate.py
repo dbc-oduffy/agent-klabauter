@@ -884,6 +884,29 @@ def _joint_replay(root: Path, run_id: str, path: str, head: bytes, tree: bytes) 
     return {"bytes": alone, "excluded": [{"lines": "all", "owner": ",".join(owners)}]}
 
 
+def _sibling_blob_split(
+    root: Path, common: Path, run_id: str, path: str, head: bytes, tree: bytes, parent_dir: Optional[Path]
+) -> Optional[dict]:
+    """HEAD plus the run's own hunks via a named peer's recorded blob of `path`, else None. An unreadable
+    blob is skipped; the chain parent's blobs are this run's, never a peer's."""
+    from coordinator_core.git.git_objects import read_object
+    from coordinator_core.ops.dispatch_emit import kept_work, sibling_blob_split
+
+    dirs = _peer_dirs(root, run_id, path)
+    if parent_dir is not None:
+        dirs.pop(parent_dir.name, None)
+    peer_blobs: dict = {}
+    for name, rdir in dirs.items():
+        blobs = []
+        for sha in sorted(_recorded(rdir, path)):
+            obj = read_object(common, sha)
+            if obj is not None and obj[0] == "blob":
+                blobs.append(kept_work.checkin_form(root, path, obj[1]))
+        if blobs:
+            peer_blobs[name] = blobs
+    return sibling_blob_split.split(head, tree, peer_blobs) if peer_blobs else None
+
+
 def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, declared: Optional[bool]) -> dict:
     from coordinator_core.git.git_dir import resolve_git_common_dir
     from coordinator_core.git.git_objects import read_object
@@ -916,9 +939,11 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
             for sha in sorted(lineage | printed)
         )
         if not exact:
-            return _joint_replay(root, run_id, path, head, tree) or {
-                "refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []
-            }
+            return (
+                _joint_replay(root, run_id, path, head, tree)
+                or _sibling_blob_split(root, common, run_id, path, head, tree, parent_dir)
+                or {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
+            )
         ops, coarse = rhc.anchored_opcodes(head_keys, tree_keys, line_budget=rhc.MAX_DIFFLIB_LINES)
         if coarse:
             whole = _whole_file_own(

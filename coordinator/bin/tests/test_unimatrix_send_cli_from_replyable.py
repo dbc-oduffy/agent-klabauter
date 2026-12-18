@@ -70,6 +70,25 @@ def test_the_parent_binding_stays_ahead_of_from(run, monkeypatch):
     assert rc == 0 and fake.reqs[0]["as_session"] == "L" and "as_session_explicit" not in fake.reqs[0]
 
 
+def test_engine_notice_uses_only_the_fixed_sender_under_inherited_identity(run, monkeypatch):
+    monkeypatch.setenv("COORDINATOR_PARENT_SESSION_ID", "parent-native-id")
+    monkeypatch.setenv("CODEX_THREAD_ID", "runner-native-id")
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_RUN_ID", "inherited-run")
+    monkeypatch.setenv("COORDINATOR_WORKFLOW_ROW_ID", "inherited-row")
+    rc, fake = run(["--engine-notice", "--to", "peer", "hello"], own="runner")
+    assert rc == 0
+    assert fake.reqs == [
+        {"op": "send", "to": "peer", "text": "hello", "as": "agent-klabauter-engine", "engine_notice": True}
+    ]
+
+
+def test_engine_notice_cannot_override_the_from_contract(run, capsys):
+    with pytest.raises(SystemExit) as exc:
+        run(["--engine-notice", "--from", "other", "--to", "peer", "hello"], own="runner")
+    assert exc.value.code == 2
+    assert "--engine-notice" in capsys.readouterr().err
+
+
 def test_held_line_states_the_900s_tracking_bound():
     line = us.held_line("codex-a", {"pending": 1, "oldest_age_s": 0, "deliver_by": 1.0})
     assert "900s inflight bound" in line and "late echo reads delivered" in line

@@ -2166,6 +2166,10 @@ _BRIEF_PRECEDENCE_CLAUSE = (
     "`state/warp/<run>/relayed-ask.md`), `state/warp/<run>/pm-intent.md` once the run is staged, "
     "and `state/warp/<run>/requirements.md`. "
     "The newest PM chat turn (or newest `baton.pm_turns` entry) is never that ask. "
+    "A newest turn about launching, waiting, holding or stopping (\"can we not launch it now?\", \"hold on\") "
+    "is context on timing, never an order not to proceed: you were dispatched, so the run is launched; do the task. "
+    "An EM note in the run's revise notes or `requirements.md` that answers such a turn binds over it; "
+    "read them before treating any chat turn as a stop. "
     "When none of those files is found, say so in your report; never "
     "substitute the newest PM turn."
 )

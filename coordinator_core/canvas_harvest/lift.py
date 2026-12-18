@@ -1,6 +1,6 @@
 """canvas_harvest.lift - one sequential transcript read yields a session's main-loop reads of one artifact.
 
-Reads each transcript once in binary, parses only lines that hold an Artifact tool name or a
+Reads each transcript once in binary, parses only lines that hold an artifact tool name or a
 tool-use id already seen, skips sidechain records (except those of the one named
 `reader_agent_id`) and a final line with no newline (a record mid-write), and never spawns.
 The result is whole or a named model.HarvestError.
@@ -15,6 +15,15 @@ from typing import Optional
 from coordinator_core.canvas_harvest import model
 
 _TOOL_NAMES = ("Artifact", "ArtifactComments")
+_MCP_PREFIX = "mcp__claude-artifacts__"
+_MCP_PREFIX_BYTES = _MCP_PREFIX.encode()
+_MCP_READS = {
+    "list_files": ("Artifact", "list"),
+    "read_artifact": ("Artifact", "read"),
+    "read_file": ("Artifact", "read"),
+    "read_comments": ("ArtifactComments", "read"),
+    "read_all_comments": ("ArtifactComments", "read"),
+}
 _READ_ACTIONS = frozenset(  # actions that read; any other action is a write and is skipped
 {"read", "list", "files", "get", "view", "comments"})
 
@@ -219,7 +228,7 @@ def lift(
             for line in handle:
                 if not line.endswith(b"\n"):
                     break
-                has_call = b"Artifact" in line and b'"tool_use"' in line
+                has_call = (b"Artifact" in line or _MCP_PREFIX_BYTES in line) and b'"tool_use"' in line
                 if not has_call and not (pending and any(tid in line for tid in pending)):
                     continue
                 entry = _loads(line)
@@ -237,11 +246,21 @@ def lift(
                 for block in content:
                     if not isinstance(block, dict):
                         continue
-                    if block.get("type") == "tool_use" and block.get("name") in _TOOL_NAMES:
+                    if block.get("type") == "tool_use":
+                        name = block.get("name")
+                        tool_id = block.get("id")
+                        if not isinstance(name, str) or not isinstance(tool_id, str) or not tool_id:
+                            continue
                         inp = block.get("input")
                         inp = inp if isinstance(inp, dict) else {}
-                        pending[str(block.get("id", "")).encode("utf-8")] = {
-                            "name": block["name"],
+                        if name not in _TOOL_NAMES:
+                            mcp_read = _MCP_READS.get(name.removeprefix(_MCP_PREFIX)) if name.startswith(_MCP_PREFIX) else None
+                            if mcp_read is None:
+                                continue
+                            name, action = mcp_read
+                            inp = {**inp, "action": action}
+                        pending[tool_id.encode("utf-8")] = {
+                            "name": name,
                             "input": inp,
                             "by_input": _input_binds(inp, artifact_id),
                         }

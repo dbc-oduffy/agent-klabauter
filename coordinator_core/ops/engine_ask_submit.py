@@ -175,7 +175,8 @@ def _with_bound_identity(params: dict, repo_root: Optional[Path]) -> dict:
                       and HEADLESS_EM_TOKEN_ENV not in env)
     cold_native_alias = (isinstance(env_sid, str) and bool(env_sid.strip()) and native_sid == env_sid
                          and HEADLESS_EM_TOKEN_ENV not in env)
-    if isinstance(env_sid, str) and env_sid.strip() and not (cold_native_alias or warm_agy_alias):
+    warm_stamped_alias = in_warm_served_request() and HEADLESS_EM_TOKEN_ENV not in env
+    if isinstance(env_sid, str) and env_sid.strip() and not (cold_native_alias or warm_agy_alias or warm_stamped_alias):
         family = next((f for f in HEADLESS_EM_FAMILIES if headless_em_grant_matches(env, env_sid, f)), None)
         if family is None:
             return params

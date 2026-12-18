@@ -577,7 +577,7 @@ def test_fetch_live_agents_sources_peer_roster_not_a_subprocess() -> None:
         box_wide=False,
     )
     assert agents == [
-        {"sessionId": "peer-1", "status": "busy", "cwd": REPO_ROOT, "name": None}
+        {"sessionId": "peer-1", "status": "busy", "cwd": REPO_ROOT, "name": None, "role": "em"}
     ]
 
 
@@ -736,14 +736,14 @@ def test_classify_peer_threads_its_activity_epoch_onto_the_verdict(tmp_path: Pat
 
 def test_the_projection_carries_the_peer_name_it_used_to_drop(monkeypatch: pytest.MonkeyPatch) -> None:
     row = types.SimpleNamespace(
-        session_id="peer-1", status="idle", cwd=REPO_ROOT, name="agent-klabauter-65"
+        session_id="peer-1", status="idle", cwd=REPO_ROOT, name="agent-klabauter-65", role="em"
     )
     monkeypatch.setattr(read_pass.peer_roster, "build_roster", lambda **_: [row])
 
     projected = read_pass.fetch_live_agents(REPO_ROOT)
 
     assert projected == [
-        {"sessionId": "peer-1", "status": "idle", "cwd": REPO_ROOT, "name": "agent-klabauter-65"}
+        {"sessionId": "peer-1", "status": "idle", "cwd": REPO_ROOT, "name": "agent-klabauter-65", "role": "em"}
     ]
 
 

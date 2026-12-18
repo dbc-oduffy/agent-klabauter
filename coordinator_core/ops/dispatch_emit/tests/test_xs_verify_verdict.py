@@ -142,3 +142,29 @@ def test_num_is_nan_for_non_numeric_shapes() -> None:
 def test_verify_string_tests_run_counts_as_ran() -> None:
     tests = {"status": "pass", "tests_run": "2", "tests_failed": "0"}
     assert _verify(tests=tests)["verify"]["items"][0]["status"] == "met"
+
+
+def test_verify_non_code_run_meets_owed_rows_with_recorded_na_reason() -> None:
+    reply = _verify(judged=True, test_wanted=False, tests=None, review_code_paths=[])
+    assert reply["fast"] is True
+    v = reply["verify"]
+    assert all(i["status"] == "met" and i["evidence"] == op.NO_CODE_NA for i in v["items"])
+    assert v["judge"]["status"] == "met" and v["judge"]["reason"] == op.NO_CODE_NA
+    assert v["judge"]["falsifier"]["verdict"] == "not_present" and v["judge"]["falsifier"]["output_anchor"]
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"review_code_paths": ["coordinator_core/x.py"]},
+        {"review_code_paths": None},
+        {"reverify_clean": False},
+        {"missing": "x.json"},
+    ],
+)
+def test_verify_code_run_without_target_stays_not_met(over) -> None:
+    reply = _verify(test_wanted=False, tests=None, **over)
+    item = reply["verify"]["items"][0]
+    assert item["status"] == "not_met"
+    if "missing" not in over and over.get("reverify_clean", True):
+        assert item["evidence"] == op.NO_TARGET_WHY

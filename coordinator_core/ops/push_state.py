@@ -23,7 +23,6 @@ from coordinator_core.git.git_dir import resolve_git_common_dir
 from coordinator_core.git.git_objects import read_ref_loose_or_packed
 from coordinator_core.git.git_state import head_branch, head_sha
 from coordinator_core.git.run import run_git
-from coordinator_core.hooks.auto_push import branch_gate
 from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops.push_outstanding import owned_push_remote
@@ -81,33 +80,36 @@ def _read_last_error(common_dir: Path, branch: str) -> Optional[str]:
     return rest.split(_STDERR_SEP, 1)[0].strip() or None
 
 
-def _live_job(root: Path, head: Optional[str]) -> Optional[dict]:
-    """The push-job record when it is bound to `head` and still unfinished (running or queued), else None."""
+def _live_job(root: Path, branch: str, head: str) -> Optional[dict]:
+    """Read an attempt whose branch and commit match this status."""
     try:
-        from coordinator_core.warm.push_background import STATE_QUEUED, STATE_RUNNING, read_push_job
+        from coordinator_core.warm.push_background import (
+            STATE_FAILED, STATE_QUEUED, STATE_RUNNING, job_matches_head, read_push_job,
+        )
 
         job = read_push_job(root)
     except Exception:  # noqa: BLE001 -- a readback never fails on the job file
         return None
-    if job is None or job.get("sha") != head or job.get("state") not in (STATE_RUNNING, STATE_QUEUED):
+    if not job or not job_matches_head(job, branch, head):
+        return None
+    if job.get("state") not in (STATE_RUNNING, STATE_QUEUED, STATE_FAILED):
         return None
     return job
 
 
-def _is_retrying(root: Path, head: Optional[str] = None) -> bool:
-    """True while the warm cadence holds `root` due or in failure backoff, or its push job is running or queued.
+def _is_retrying(root: Path, branch: str, job: Optional[dict]) -> bool:
+    """Read retry state for the current branch from its job or the loaded cadence.
 
     The cadence module is read only when already loaded; a cold process has no
     cadence state, so it never imports it. The job file is read from disk.
     """
-    if head is not None and _live_job(root, head) is not None:
+    if job is not None and job.get("state") != "failed":
         return True
     cadence = sys.modules.get("coordinator_core.warm.push_cadence")
     if cadence is None:
         return False
     try:
-        with cadence._cadence_lock:
-            return root in cadence._due_repos or root in cadence._backoff
+        return cadence.is_retrying_branch(root, branch)
     except Exception:  # noqa: BLE001 -- a readback never fails on cadence internals
         return False
 
@@ -181,8 +183,10 @@ def push_state(root: Path) -> dict:
     if head is None:
         return _not_pushed(f"{branch} has no commits yet")
 
-    if not branch_gate(branch, str(root))[0]:
-        return _not_pushed(f"{branch} is not an owned work branch")
+    from coordinator_core.warm.push_background import branch_block_reason
+
+    if reason := branch_block_reason(root, branch):
+        return _not_pushed(reason)
 
     remote, why = owned_push_remote(root, branch)
     if remote is None:
@@ -201,8 +205,8 @@ def push_state(root: Path) -> dict:
             ahead=0,
         )
 
-    retrying = _is_retrying(root, head)
-    job = _live_job(root, head)
+    job = _live_job(root, branch, head)
+    retrying = _is_retrying(root, branch, job)
     last_error = (job.get("last_stderr") or None) if job else None
     if last_error is None:
         last_error = _read_last_error(common_dir, branch)

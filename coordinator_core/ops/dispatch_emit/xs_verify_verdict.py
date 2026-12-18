@@ -11,6 +11,10 @@ from coordinator_core.ops.dispatch_emit.xs_review_waiver import xs_falsifier_ran
 OP_NAME = "dispatch.xs_verify_verdict"
 _DEFAULT_COMMAND = "verify.host_test_leg"
 _JUDGE_REASON = "XS host test leg and review passed"
+#: A code-touching XS run with no scoped test target: a refire re-derives the same empty target set.
+NO_TARGET_WHY = "the XS run names no scoped test target"
+#: Recorded reason a run whose writes are all non-code owes no test leg.
+NO_CODE_NA = "test leg not applicable: every write is non-code (no importable source), so no scoped test target is owed"
 
 
 def _num(value: Any) -> float:
@@ -119,10 +123,33 @@ def _verify(params: dict) -> dict:
                 },
             }
         return {"fast": True, "verify": verdict}
+    code_paths = params.get("review_code_paths")
+    if not wanted and not missing and params.get("reverify_clean") and isinstance(code_paths, list) and not code_paths:
+        verdict["items"] = [
+            {"id": i, "status": "met", "wired": True, "command": _DEFAULT_COMMAND, "observed": NO_CODE_NA, "evidence": NO_CODE_NA}
+            for i in owed
+        ]
+        if judged:
+            verdict["judge"] = {
+                "status": "met",
+                "differs_from_baseline": True,
+                "observation": NO_CODE_NA,
+                "reason": NO_CODE_NA,
+                "sidecar_path": None,
+                "observed": [{"kind": "command", "ref": _DEFAULT_COMMAND, "result": NO_CODE_NA}],
+                "falsifier": {
+                    "present": False,
+                    "ran": False,
+                    "verdict": "not_present",
+                    "output": NO_CODE_NA,
+                    "output_anchor": NO_CODE_NA,
+                },
+            }
+        return {"fast": True, "verify": verdict}
     if missing:
         why = f"verify artifact missing: {missing}"
     elif not wanted:
-        why = "the XS run names no scoped test target"
+        why = NO_TARGET_WHY
     elif tests is None:
         why = "the scoped test leg returned no result"
     elif tests.get("status") != "pass":
@@ -155,7 +182,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
 
     Params `{mode: "waiver", arm, xs_tail, leg, declares_falsifier, test_targets, review_code_paths}` reply
     `{waived: false, xs_diff_lines, falsifier_ran}` (the review waiver is retired). Params `{mode: "verify", is_xs_zero_doc, missing, fh_deferred,
-    test_wanted, tests, reverify_clean, owed_ids, judged}` reply `{fast: true, verify}` (a met or not_met verdict,
+    test_wanted, tests, reverify_clean, owed_ids, judged, review_code_paths}` (an empty `review_code_paths` list with
+    no test target meets every owed row as test-leg not applicable) reply `{fast: true, verify}` (a met or not_met verdict,
     with the judge object when `judged`) or `{fast: false}` when the verify agent path applies. Spawns no process
     and writes nothing; bad input replies `{error}`."""
     params = params if isinstance(params, dict) else {}

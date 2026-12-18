@@ -602,27 +602,36 @@ _HANDOFF_DIRS = ("state/handoffs", "archive/handoffs")
 
 def _handoffs_with_handoff_id(repo_root: Path, bare_id: str) -> tuple[list[Path], list[Path]]:
     """(live, archive) handoffs whose frontmatter `handoff_id` equals `bare_id`.
-    Narrowed by filename to the id's title slug, then confirmed on the head."""
+    Narrowed by filename to the id's title slug, then confirmed on the head;
+    when that finds nothing, every `.md` under the handoff dirs is head-scanned
+    (a successor's filename may reuse its predecessor's slug)."""
     m = _HANDOFF_ID_RE.fullmatch(bare_id)
     if m is None:
         return [], []
-    slug = m.group(1)
+    glob = f"*{m.group(1)}*.md"
     pattern = re.compile(r"^handoff_id:\s*[\"']?%s[\"']?\s*$" % re.escape(bare_id), re.MULTILINE)
-    found: list[list[Path]] = []
-    for rel_dir in _HANDOFF_DIRS:
-        hits: list[Path] = []
-        base = repo_root / rel_dir
-        if base.is_dir():
-            for candidate in sorted(base.rglob(f"*{slug}*.md")):
-                try:
-                    with open(candidate, "rb") as fh:
-                        head = fh.read(_PLAN_ID_HEAD_BYTES).decode("utf-8", "replace")
-                except OSError:
-                    continue
-                end = head.find("\n---", 3)
-                if head.startswith("---") and pattern.search(head if end == -1 else head[:end]):
-                    hits.append(candidate)
-        found.append(hits)
+
+    def scan(file_glob: str) -> list[list[Path]]:
+        found: list[list[Path]] = []
+        for rel_dir in _HANDOFF_DIRS:
+            hits: list[Path] = []
+            base = repo_root / rel_dir
+            if base.is_dir():
+                for candidate in sorted(base.rglob(file_glob)):
+                    try:
+                        with open(candidate, "rb") as fh:
+                            head = fh.read(_PLAN_ID_HEAD_BYTES).decode("utf-8", "replace")
+                    except OSError:
+                        continue
+                    end = head.find("\n---", 3)
+                    if head.startswith("---") and pattern.search(head if end == -1 else head[:end]):
+                        hits.append(candidate)
+            found.append(hits)
+        return found
+
+    found = scan(glob)
+    if not any(found):
+        found = scan("*.md")
     return found[0], found[1]
 
 

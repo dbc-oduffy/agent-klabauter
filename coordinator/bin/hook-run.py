@@ -370,11 +370,34 @@ def _serve(op_name: str, advisory: bool) -> int:
     # `WORKTREE_SCOPED_OPS` (that set's parity-check contract clause (1)) --
     # never stamp a central/none-scoped op. An unresolvable worktree passes
     # None, which `dispatch_from_hook` omits rather than carrying as "".
+    # The origin resolves through the event cwd, CLAUDE_PROJECT_DIR and the process cwd, in that
+    # order, and never through this door's own repo: an event from outside any git worktree must not
+    # be judged by the engine repo's guards. With none resolvable the door emits {} (a stderr note
+    # only), matching production for a non-git origin, and never dispatches.
     origin_worktree = None
     if op_name in WORKTREE_SCOPED_OPS:
         event_cwd = event.get("cwd")
+        candidates = []
         if isinstance(event_cwd, str) and event_cwd:
-            origin_worktree = show_toplevel(event_cwd)
+            candidates.append(event_cwd)
+        project_dir = os.environ.get("CLAUDE_PROJECT_DIR")
+        if project_dir:
+            candidates.append(project_dir)
+        try:
+            candidates.append(os.getcwd())
+        except OSError:
+            pass
+        for candidate in candidates:
+            origin_worktree = show_toplevel(candidate)
+            if origin_worktree:
+                break
+        if not origin_worktree:
+            msg = "no origin worktree resolvable: no git worktree encloses the event cwd, CLAUDE_PROJECT_DIR or the process cwd"
+            sys.stderr.write("hook-run: %s: %s\n" % (op_name, msg))
+            if advisory:
+                return 0
+            sys.stdout.write("{}\n")
+            return 0
 
     try:
         result = dispatch_from_hook(op_name, params, origin_worktree=origin_worktree)
