@@ -1453,7 +1453,10 @@ def _op_may_mutate(method: Any) -> bool:
         from coordinator_core.authz.classification import OpClass, classify
 
         return classify(method) is not OpClass.COMPUTE_ONLY
-    except Exception:  # noqa: BLE001 -- fail closed, see docstring
+    except Exception as exc:  # noqa: BLE001 -- fail closed, see docstring
+        import logging
+
+        logging.getLogger(__name__).warning("op class of %r unreadable (%s): answering MUTATING", method, exc)
         return True
 
 
@@ -1606,6 +1609,15 @@ _EMIT_INDETERMINATE_MESSAGE = (
 )
 
 
+#: A `JOURNALED_LATE_OUTCOME` op's indeterminate text: the handler outlives the budget and the engine
+#: journals its outcome, so the poll (not a re-run) reads what it did.
+_LATE_OUTCOME_INDETERMINATE_MESSAGE = (
+    "warm dispatch indeterminate: this op was written to the warm engine and may still be running past "
+    "the op budget; the engine journals its outcome under the request key. Run the printed "
+    "warm.request_status poll (state finished carries the op's late result); do not re-run before it answers."
+)
+
+
 #: Commit-class keyed ops: their poll answers a `land_record` verdict (committed / not_committed /
 #: inconclusive) with a `retry` gate; the indeterminate text points the caller at that gate.
 _COMMIT_CLASS_METHODS = frozenset({"ceremony.commit_v2", "session.safe_commit_offer"})
@@ -1633,6 +1645,8 @@ def _indeterminate_text_for(method: Any) -> str:
 
         if evidence_class(method) is EvidenceClass.FIRE_AND_FORGET:
             return _FIRE_AND_FORGET_INDETERMINATE_MESSAGE
+        if evidence_class(method) is EvidenceClass.JOURNALED_LATE_OUTCOME:
+            return _LATE_OUTCOME_INDETERMINATE_MESSAGE
     except Exception:  # noqa: BLE001 -- fail closed, see docstring
         pass
     return _MUTATION_INDETERMINATE_MESSAGE
@@ -1838,6 +1852,28 @@ def _indeterminate_envelope(
         "id": msg.get("id"),
         "error": error,
     }
+
+
+def _with_reconcile_poll(response: dict, dispatch_key: Optional[str]) -> dict:
+    """`response` with the exact `warm.request_status` poll for `dispatch_key` appended when it is a
+    server-minted `WARM_DISPATCH_INDETERMINATE` timeout that names none (the server does not see the key).
+    Any other reply passes through unchanged; never raises."""
+    try:
+        error = response.get("error")
+        if not dispatch_key or not isinstance(error, dict) or error.get("code") != WARM_DISPATCH_INDETERMINATE:
+            return response
+        data = error.get("data") if isinstance(error.get("data"), dict) else {}
+        if data.get("dispatch_key") or "Reconcile:" in str(error.get("message", "")):
+            return response
+        command = _poll_command_for(dispatch_key, _delivering_engine())
+        error = {
+            **error,
+            "message": f"{error.get('message', '')} Reconcile: {command} (finished carries the op's late result).",
+            "data": {**data, "dispatch_key": dispatch_key, "reconcile_command": command, "reconcile": _RECONCILE_POLL_METHOD},
+        }
+        return {**response, "error": error}
+    except Exception:  # noqa: BLE001 -- the poll text is a courtesy; the envelope stands
+        return response
 
 
 #: Total wall budget of one reconcile poll (open + write + read), over the door the op rode; a poll
@@ -2880,7 +2916,7 @@ def _try_warm_dispatch_inner(
                 continue
             _last_cold_bucket = COLD_BUCKET_SPAWN_TRIGGERING_MISS
             return None
-        return response
+        return _with_reconcile_poll(response, dispatch_key)
 
     _last_cold_bucket = COLD_BUCKET_DRAIN_WINDOW_ZERO_BYTE_CLOSE
     return None

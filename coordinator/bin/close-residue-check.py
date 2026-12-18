@@ -5,13 +5,14 @@ Default invocation: ``close-residue-check.py`` from the repo (cwd), session id f
 refused. Stdout is one JSON object; the human reason goes to stderr.
 
 Interim path: the tree is dirty and no other live session shares the repo -> refuse, listing the
-dirty paths. Presence path: when the engine residue op answers (``session.residue_plan``, else
-residue fields on ``session.safe_commit_offer``), its ``groups`` are surfaced for the commit agent
+dirty paths. Presence path: when the ``session.safe_commit_offer`` dry run answers, its groups
+(the session's own ``safe_paths`` plus its ``adoption_groups``) are surfaced for the commit agent
 and its ``gitignore_candidates`` are reported; paths outside every group remain residue. The
 helper never commits, deletes, or ignores anything.
 
-Residue contract consumed (presence-checked, every key optional): ``groups`` is a list of
-``{"paths": [...], "message": "..."}``; ``gitignore_candidates`` is a list of path strings.
+Offer contract consumed (presence-checked, every key optional): ``safe_paths`` is a list of path
+strings; ``adoption_groups`` is a list of ``{"paths": [...], "message": "..."}``;
+``gitignore_candidates`` is a list of path strings.
 
 Stdout bound: stdout carries at most ``STDOUT_BYTE_CAP`` bytes of JSON. Over that, the full verdict is
 written to a receipt file outside the repo, named by ``full_receipt_path``, and the stdout lists are
@@ -85,14 +86,20 @@ def _invoke(op: str, params: dict) -> dict | None:
 
 def engine_residue(repo: Path, session_id: str) -> dict | None:
     """The engine's residue answer, or ``None`` when no residue-bearing op is reachable."""
-    params = {"cwd": str(repo), "session_id": session_id}
-    plan = _invoke("session.residue_plan", params)
-    if plan is not None:
-        return plan
-    offer = _invoke("session.safe_commit_offer", {**params, "dry_run": True})
-    if offer is not None and ("groups" in offer or "gitignore_candidates" in offer):
-        return offer
-    return None
+    offer = _invoke("session.safe_commit_offer", {"cwd": str(repo), "session_id": session_id, "dry_run": True})
+    if offer is None or offer.get("error"):
+        return None
+    return residue_from_offer(offer)
+
+
+def residue_from_offer(offer: dict) -> dict:
+    """The offer's commit groups: the session's own ``safe_paths``, then its ``adoption_groups``."""
+    groups = []
+    own = [p for p in offer.get("safe_paths") or [] if isinstance(p, str)]
+    if own:
+        groups.append({"paths": own, "message": "session's own claimed paths"})
+    groups.extend(g for g in offer.get("adoption_groups") or [] if isinstance(g, dict))
+    return {"groups": groups, "gitignore_candidates": list(offer.get("gitignore_candidates") or [])}
 
 
 def _norm(path: str) -> str:
@@ -101,7 +108,7 @@ def _norm(path: str) -> str:
 
 def peers_in_repo(repo: Path, session_id: str) -> list[str] | None:
     """Other live sessions whose cwd is in ``repo``; ``None`` when the roster is unreachable."""
-    roster = _invoke("session.peer_roster", {"repo_root": str(repo), "session_id": session_id})
+    roster = _invoke("session.peer_roster", {"repo_root": str(repo)})
     if roster is None or not isinstance(roster.get("rows"), list):
         return None
     root = _norm(str(repo))

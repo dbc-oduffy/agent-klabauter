@@ -874,81 +874,16 @@ class TestDiscoveryRowFields:
         assert all(r.send_via is None and r.messaging_available for r in rows.values())
 
 
-class _FakeProc:
-    def __init__(self, pid: int, create_time) -> None:
-        self.info = {"pid": pid, "create_time": create_time}
+def test_roster_liveness_reads_named_pids_never_enumerates_the_box(monkeypatch):
+    from coordinator_core.session import core, peer_roster as pr
 
+    def no_scan(*_a, **_k):
+        raise AssertionError("whole-box process_iter scan")
 
-class _FakePsutil:
-    """Counts process_iter calls and refuses any per-PID Process construction."""
-
-    class NoSuchProcess(Exception):
-        pass
-
-    def __init__(self, table: dict) -> None:
-        self.table = table
-        self.iter_calls = 0
-
-    def process_iter(self, attrs=None):
-        self.iter_calls += 1
-        return [_FakeProc(pid, born) for pid, born in self.table.items()]
-
-    def Process(self, pid):  # noqa: N802 - mirrors psutil's name
-        raise AssertionError("per-PID psutil.Process constructed on the roster path")
-
-
-class TestOneProcessSnapshotPerBuildRoster:
-    @pytest.mark.parametrize("os_name", ["nt", None])
-    @pytest.mark.parametrize("size", [3, 40])
-    def test_one_enumeration_whatever_the_roster_size(
-        self, monkeypatch: pytest.MonkeyPatch, os_name, size: int
-    ) -> None:
-        from coordinator_core.session import core
-
-        snap = {f"sid-{i}": _record(f"n-{i}", f"/s/{i}.sock", pid=100 + i, start_epoch=1000.0) for i in range(size)}
-        fake = _FakePsutil({100 + i: 1000.0 for i in range(size)})
-        monkeypatch.setattr(core, "psutil", fake)
-        if os_name == "nt":
-            monkeypatch.setattr(core, "_IS_WINDOWS", True)
-        monkeypatch.setattr(peer_roster, "_process_alive", _REAL_PROCESS_ALIVE)
-        monkeypatch.setattr(hr, "snapshot", lambda: snap)
-        monkeypatch.setattr(hr, "self_record", lambda: None)
-
-        rows = peer_roster.build_roster(box_wide=True)
-
-        assert len(rows) == size
-        assert fake.iter_calls == 1
-        peer_roster.build_roster(box_wide=True)
-        assert fake.iter_calls == 2
-
-    def test_pid_reuse_and_dead_pid_are_dropped_unreadable_kept(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from coordinator_core.session import core
-
-        snap = {
-            "sid-live": _record("live", "/s/a.sock", pid=11, start_epoch=1000.0),
-            "sid-reused": _record("reused", "/s/b.sock", pid=22, start_epoch=1000.0),
-            "sid-dead": _record("dead", "/s/c.sock", pid=33, start_epoch=1000.0),
-            "sid-denied": _record("denied", "/s/d.sock", pid=44, start_epoch=1000.0),
-        }
-        fake = _FakePsutil({11: 1001.0, 22: 9000.0, 44: None})
-        monkeypatch.setattr(core, "psutil", fake)
-        monkeypatch.setattr(peer_roster, "_process_alive", _REAL_PROCESS_ALIVE)
-        monkeypatch.setattr(hr, "snapshot", lambda: snap)
-        monkeypatch.setattr(hr, "self_record", lambda: None)
-
-        assert {r.session_id for r in peer_roster.build_roster(box_wide=True)} == {"sid-live", "sid-denied"}
-        assert fake.iter_calls == 1
-
-    def test_snapshot_is_discarded_after_the_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        from coordinator_core.session import core
-
-        snap = {"sid-a": _record("a", "/s/a.sock", pid=11, start_epoch=1000.0)}
-        fake = _FakePsutil({11: 1000.0})
-        monkeypatch.setattr(core, "psutil", fake)
-        monkeypatch.setattr(peer_roster, "_process_alive", _REAL_PROCESS_ALIVE)
-        monkeypatch.setattr(hr, "snapshot", lambda: snap)
-        monkeypatch.setattr(hr, "self_record", lambda: None)
-
-        assert len(peer_roster.build_roster(box_wide=True)) == 1
-        fake.table = {}
-        assert peer_roster.build_roster(box_wide=True) == []
+    monkeypatch.setattr(core.psutil, "process_iter", no_scan)
+    calls = []
+    monkeypatch.setattr(core, "stable_pid_alive", lambda pid, lstart, epoch, **k: calls.append(pid) or True)
+    real = _REAL_PROCESS_ALIVE
+    with pr._liveness_snapshot():
+        assert real(5, 100.0) and real(5, 100.0) and real(6, 100.0)
+    assert calls == [5, 6]

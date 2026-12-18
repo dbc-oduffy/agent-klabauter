@@ -443,24 +443,21 @@ def _worker_rows(
 
 
 class _LivenessSnapshot:
-    """A lazily taken `core.pid_create_time_snapshot()`, shared by one roster call."""
+    """Per-pid liveness answers shared by one roster call: each (pid, epoch) is read once.
+
+    invariant: reads only the pids the roster names; a whole-box `process_iter` costs seconds on Windows.
+    """
 
     def __init__(self) -> None:
-        self._taken = False
-        self._map: Optional[Dict[int, Optional[int]]] = None
+        self._seen: Dict[tuple, bool] = {}
 
-    def get(self) -> Optional[Dict[int, Optional[int]]]:
-        if not self._taken:
-            from coordinator_core.session import core
+    def alive(self, pid: int, start_epoch: float) -> bool:
+        from coordinator_core.session import core
 
-            self._taken = True
-            try:
-                self._map = core.pid_create_time_snapshot()
-            except core.MissingPsutilError:
-                raise
-            except Exception:
-                self._map = None
-        return self._map
+        key = (pid, int(round(start_epoch)))
+        if key not in self._seen:
+            self._seen[key] = core.stable_pid_alive(pid, "", str(key[1]))
+        return self._seen[key]
 
 
 _ACTIVE_SNAPSHOT: contextvars.ContextVar[Optional[_LivenessSnapshot]] = contextvars.ContextVar(
@@ -487,14 +484,14 @@ def _liveness_snapshot() -> Iterator[None]:
 def _process_alive(pid: int, start_epoch: float) -> bool:
     """True iff `pid` is a live process born at `start_epoch`; in-process, no spawn.
 
-    Inside `_liveness_snapshot()` the check reads the shared pid->create_time map; outside it,
-    or when the enumeration itself failed, it reads the one pid directly.
+    Inside `_liveness_snapshot()` each pid is read once per call; outside it, every call reads the pid.
     """
     from coordinator_core.session import core
 
     active = _ACTIVE_SNAPSHOT.get()
-    snapshot = active.get() if active is not None else None
-    return core.stable_pid_alive(pid, "", str(int(round(start_epoch))), snapshot=snapshot)
+    if active is not None:
+        return active.alive(pid, start_epoch)
+    return core.stable_pid_alive(pid, "", str(int(round(start_epoch))))
 
 
 def _normalize_path(path: str) -> str:

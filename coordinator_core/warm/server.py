@@ -252,6 +252,11 @@ from coordinator_core.warm.client import (
 )
 from coordinator_core.warm import dispatch_ack
 
+# invariant: the op-class table is resident from boot. `_op_may_mutate` imports it lazily on a failure
+# branch and answers MUTATING when that import fails, so a first import on a loaded or mid-edit tree
+# labels a read-only op's timeout as a mutation.
+from coordinator_core.authz import classification as _op_classification  # noqa: F401
+
 
 def _push_cadence() -> Any:
     """`warm.push_cadence`, imported on first use.
