@@ -128,3 +128,47 @@ def test_a_door_entry_whose_submission_names_another_tool_use_is_not_fired(tmp_p
     fires = _Fires()
     drain.run(str(tmp_path), evaluate=Engine(tmp_path), fire=fires)
     assert RUN_A not in [run for run, _ in fires.calls]
+
+
+def _door_coalesced_resume(root: Path, token_session: str):
+    """The 8c shape: the timed-out evaluation minted a sizing's run (live token, stage minted, launcher beside it)."""
+    from coordinator_core.ask_spool.tests.test_drain import SIZING, _live_refire, _spool_sizing, _write_sizing
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import write_run_stage
+
+    _write_sizing(root, plan=None)
+    _live_refire(root, RUN_A)
+    run_token.mint(root, RUN_A, "scratch/warp/x.js", session_id=token_session, sizing_rel=SIZING)
+    write_run_stage(root, RUN_A, "minted")
+    (root / "scratch" / "warp" / RUN_A / "x.workflow.mjs").write_text("// run\n", encoding="utf-8")
+    (root / "scratch" / "warp" / f"{RUN_A}.workflow.mjs").write_text("// run\n", encoding="utf-8")
+    sid = _spool_sizing(root, "tuD")
+    path = record.entry_path(str(root), sid)
+    header, payload = record.read_entry(path)
+    drain._rewrite(path, {**header, "reason": DOOR}, payload)
+    return sid
+
+
+def test_a_door_entry_coalesced_into_its_own_unlaunched_run_fires_it(tmp_path, monkeypatch):
+    from coordinator_core import warp_live
+
+    monkeypatch.setattr(warp_live, "run_has_no_runner", lambda root, run_id, **kw: True)
+    _route(monkeypatch, native_route.HEADLESS)
+    sid = _door_coalesced_resume(tmp_path, "sess1")
+    fires = _Fires()
+    drain.run(str(tmp_path), evaluate=Engine(tmp_path), fire=fires)
+    assert [run for run, _ in fires.calls] == [RUN_A]
+    assert _minted(tmp_path, sid)["coalesced_into"] == RUN_A
+
+
+def test_a_door_entry_coalesced_into_another_sessions_run_is_not_fired_but_names_the_start(tmp_path, monkeypatch):
+    from coordinator_core import warp_live
+    from coordinator_core.ask_spool.tests.test_drain import _notices
+
+    monkeypatch.setattr(warp_live, "run_has_no_runner", lambda root, run_id, **kw: True)
+    _route(monkeypatch, native_route.HEADLESS)
+    _door_coalesced_resume(tmp_path, "other")
+    fires = _Fires()
+    drain.run(str(tmp_path), evaluate=Engine(tmp_path), fire=fires)
+    assert fires.calls == []
+    assert [n for n in _notices(tmp_path) if n.get("run_id") == RUN_A and n.get("unstarted") is True]

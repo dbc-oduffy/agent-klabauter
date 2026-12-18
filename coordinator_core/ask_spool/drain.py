@@ -795,6 +795,42 @@ def _unlaunched_spool_run(
     return isinstance(spooler, str) and bool(spooler) and _session_positively_dead(root, spooler)
 
 
+def _run_owner_sessions(root: Path, run_id: str) -> set:
+    """Sessions the run records as its owner: its live token's, and its `run.json` verified EM route's. Never raises."""
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    owners: set = set()
+    try:
+        owners.add((run_token._read_rec(root, run_id) or {}).get("session_id"))
+    except Exception:  # noqa: BLE001 - an unreadable token names no owner
+        pass
+    try:
+        route = json.loads((record_dir(root, run_id) / "run.json").read_text(encoding="utf-8")).get("verified_em_route")
+        owners.add(route.get("session_id") if isinstance(route, dict) else None)
+    except Exception:  # noqa: BLE001 - an unreadable record names no owner
+        pass
+    return {o for o in owners if isinstance(o, str) and o}
+
+
+def _orphaned_door_run(root: Path, sid: str, header: dict, run_id: object) -> bool:
+    """True when the run a door-timeout entry coalesced into is its own spooler's, unlaunched, and the drain can start it.
+
+    The C door told the spooling session SPOOLED, so it holds no launcher for a run the timed-out evaluation minted (a
+    resume child carries no submission, so `_unlaunched_spool_run` cannot tie it to the entry). A run another session owns
+    is left to its owner."""
+    if not isinstance(run_id, str) or not _SAFE_NAME.match(run_id) or header.get("minted_here"):
+        return False
+    spooler = header.get("session_id")
+    if not (isinstance(spooler, str) and spooler and str(header.get("reason") or "").startswith(_DOOR_REASON_PREFIX)):
+        return False
+    if notice.run_disposition(str(root), run_id, sid) not in (None, "minted") or not _unlaunched_run(root, run_id):
+        return False
+    if spooler not in _run_owner_sessions(root, run_id):
+        return False
+    return notice.resume_launcher(str(root), run_id) is not None or _minted_script(root, header, run_id).is_file()
+
+
 def _parent_launcher(root: Path, header: dict, run_id: str) -> Optional[str]:
     """The `ask-parent-*.launcher.workflow.mjs` a door-timeout multi-ask run's submission names, when the file exists:
     that one script starts every ask of the submission. None for any other entry or a single-ask run."""
@@ -3843,6 +3879,10 @@ def run(
                     _owe_fire(repo_root, sid, 0.0)
         if coalesced:
             stamped["coalesced_into"] = run_id
+            if _orphaned_door_run(root, sid, header, run_id):
+                stamped["minted_here"] = True  # the spooler holds no launcher for its own coalesced run: the engine fires it
+                if header.get("queued"):
+                    _owe_fire(repo_root, sid, 0.0)
         else:
             taken.add(run_id)
             _stamp(root, run_id, sid)
@@ -3860,7 +3900,7 @@ def run(
         fields = {"status": "coalesced" if coalesced else "minted", "run_id": run_id}
         if stamped.get("minted_here") and stamped.get("queued"):
             fields["status"] = "queued"
-        elif minted_now and notice.run_disposition(repo_root, run_id, sid) in (None, "minted"):
+        elif (minted_now or (coalesced and not stamped.get("minted_here") and _unlaunched_run(root, run_id))) and notice.run_disposition(repo_root, run_id, sid) in (None, "minted"):
             fields["unstarted"] = True  # minted here, so no session holds a launcher for it; a terminal run has nothing to start
         if _notify(repo_root, header, fields):
             counts["notified"] += 1

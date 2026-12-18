@@ -14,6 +14,13 @@ from coordinator_core.warm import engine_converge, push_cadence
 _REPO_LIB = Path(__file__).resolve().parents[3] / "coordinator" / "lib"
 
 
+@pytest.fixture(autouse=True)
+def _no_real_install_refresh(monkeypatch):
+    from coordinator_core.warm import engine_roll
+
+    monkeypatch.setattr(engine_roll, "refresh_installs", lambda clone: {"stubbed": True})
+
+
 def test_a_convergence_pass_signals_no_process(tmp_path, monkeypatch):
     from coordinator_core.warm import pair_stop
 
@@ -33,6 +40,47 @@ def test_a_convergence_pass_signals_no_process(tmp_path, monkeypatch):
         clone=clone, fast_forward=lambda c: _Result(), record_to=tmp_path / "rec.json"
     )
     assert payload["outcome"] == "fast_forwarded"
+
+
+def test_a_self_advanced_clone_refreshes_installs_once(tmp_path):
+    clone = tmp_path / "clone"
+    (clone / ".git").mkdir(parents=True)
+    seen = []
+
+    class _Ff:
+        ok = True
+        fast_forwarded = True
+
+    payload = engine_converge.run_convergence_pass(
+        clone=clone, fast_forward=lambda c: _Ff(), record_to=tmp_path / "r.json",
+        refresh=lambda c: seen.append(c) or {"launcher": "rebuilt"},
+    )
+    assert seen == [clone] and payload["installs"] == {"launcher": "rebuilt"}
+
+
+def test_a_level_clone_and_a_raising_refresh_are_safe(tmp_path):
+    clone = tmp_path / "clone"
+    (clone / ".git").mkdir(parents=True)
+
+    class _Level:
+        ok = True
+        fast_forwarded = False
+
+    class _Ff(_Level):
+        fast_forwarded = True
+
+    def _boom(c):
+        raise RuntimeError("x")
+
+    level = engine_converge.run_convergence_pass(
+        clone=clone, fast_forward=lambda c: _Level(), record_to=tmp_path / "r.json",
+        refresh=lambda c: pytest.fail("level must not refresh"),
+    )
+    assert "installs" not in level
+    boom = engine_converge.run_convergence_pass(
+        clone=clone, fast_forward=lambda c: _Ff(), record_to=tmp_path / "r.json", refresh=_boom,
+    )
+    assert boom["outcome"] == "fast_forwarded" and "RuntimeError" in boom["installs"]["error"]
 
 
 def test_non_git_clone_is_recorded_not_raised(tmp_path):

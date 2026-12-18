@@ -98,6 +98,16 @@ def _roll_due(clone: Path, result) -> bool:
     return pinned_back(clone) is not None
 
 
+def _refresh_installs(clone: Path, refresh: Optional[Callable[[Path], dict]]) -> dict:
+    """The installs a roll refreshes (Unimatrix copy, launcher), for a checkout this pass advanced itself."""
+    try:
+        if refresh is None:
+            from coordinator_core.warm.engine_roll import refresh_installs as refresh
+        return refresh(clone)
+    except Exception as exc:  # noqa: BLE001 -- a background pass must never raise
+        return {"error": f"{type(exc).__name__}: {exc}"}
+
+
 def _outcome(result) -> str:
     reason = getattr(result, "reason", "") or ""
     if getattr(result, "ok", False):
@@ -124,6 +134,7 @@ def run_convergence_pass(
     fast_forward: Optional[Callable[[Path], object]] = None,
     record_to: Optional[Path] = None,
     start_roll: Optional[Callable[[Path], bool]] = None,
+    refresh: Optional[Callable[[Path], dict]] = None,
     clock: Callable[[], float] = time.time,
 ) -> dict:
     """One bounded question: is the engine clone behind its upstream, and if
@@ -156,6 +167,8 @@ def run_convergence_pass(
             roll_due = _roll_due(clone, result)
             if roll_due:
                 payload["outcome"] = "roll_due"
+            elif payload["outcome"] == "fast_forwarded":
+                payload["installs"] = _refresh_installs(clone, refresh)
     except Exception as exc:  # noqa: BLE001 -- a background pass must never raise
         payload.update(outcome="error", ok=False, reason=f"{type(exc).__name__}: {exc}")
     try:
