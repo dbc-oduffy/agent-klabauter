@@ -54,12 +54,65 @@ def live_predecessor_run(
             continue
         parked = stage_wait.read(root, run_id) is not None
         if run_token.is_live(root, run_id) or parked:
-            if not parked and never_started(root, run_id):
-                continue
             if _landed_under_successor(root, run_id, bound):
                 continue
-            return run_id
+            if not parked and never_started(root, run_id):
+                continue
+            tip, landed = _refire_tip(root, run_id)
+            if landed:
+                continue
+            return tip if tip != run_id and run_token.is_live(root, tip) else run_id
     return None
+
+
+def _refire_tip(root: Path, run_id: str) -> tuple[str, bool]:
+    """Follow `run_id`'s `superseded-by-refire` successor chain to its tip: `(tip, tip_landed)`. A chain
+    that cycles, breaks or reads unreadable answers `(run_id, False)` so the wait stands on `run_id`."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    seen = {run_id}
+    current = run_id
+    try:
+        while True:
+            marker = halted_run.read_strict(record_dir(root, current))
+            if marker is None:
+                return current, False
+            if marker.get("status") == halted_run.STATUS_LANDED:
+                return current, current != run_id
+            evidence = halted_run._refire_evidence(marker)
+            successor = evidence.get("successor") if evidence else None
+            if not isinstance(successor, str) or not successor:
+                return current, False
+            if successor in seen:
+                return run_id, False
+            seen.add(successor)
+            current = successor
+    except Exception:  # noqa: BLE001 -- an unreadable record keeps the wait
+        return run_id, False
+
+
+def never_started(root: Path, run_id: str) -> bool:
+    """True when `run_id` will not land without someone starting it: a token minted past the heartbeat window with no
+    executing Workflow and no heartbeat (`blocker_check._never_fired`), or a halted marker with no fire record. A
+    parked run is the caller's to exclude. False on any unreadable source."""
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    try:
+        if blocker_check._never_fired(root, run_id):
+            return True
+        return _halted_without_fire(root, run_id)
+    except Exception:  # noqa: BLE001 -- an unreadable source keeps the wait
+        return False
+
+
+def _halted_without_fire(root: Path, run_id: str) -> bool:
+    from coordinator_core.ops.dispatch_emit import halted_run, staged_stall
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if halted_run.read_strict(record_dir(root, run_id)) is None:
+        return False
+    return not staged_stall.fire_records_for_run(root, run_id)
 
 
 def _landed_under_successor(root: Path, run_id: str, sizing_rel: str) -> bool:
@@ -108,26 +161,3 @@ def queued_predecessor_ask(root: Path, plan_rel: str, exclude_run_id: Optional[s
         if key and key.startswith("sizing:") and run_token.normalize_sizing_rel(root, key[len("sizing:"):]) == want:
             return SPOOL_REF_PREFIX + spool_id
     return None
-
-
-def never_started(root: Path, run_id: str) -> bool:
-    """True when `run_id` will not land without someone starting it: a token minted past the heartbeat window with no
-    executing Workflow and no heartbeat (`blocker_check._never_fired`), or a halted marker with no fire record. A
-    parked run is the caller's to exclude. False on any unreadable source."""
-    from coordinator_core.ops.dispatch_emit import blocker_check
-
-    try:
-        if blocker_check._never_fired(root, run_id):
-            return True
-        return _halted_without_fire(root, run_id)
-    except Exception:  # noqa: BLE001 -- an unreadable source keeps the wait
-        return False
-
-
-def _halted_without_fire(root: Path, run_id: str) -> bool:
-    from coordinator_core.ops.dispatch_emit import halted_run, staged_stall
-    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-
-    if halted_run.read_strict(record_dir(root, run_id)) is None:
-        return False
-    return not staged_stall.fire_records_for_run(root, run_id)

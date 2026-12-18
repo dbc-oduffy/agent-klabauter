@@ -68,7 +68,8 @@ def test_router_mints_no_name_for_a_child_session(tmp_path, monkeypatch):
     top = _entry(name="agent-klabauter-7f44", nameSource="derived")
     mint([_child(), top, _child(sessionId="aaaa1111-0000-0000-0000-000000000000", nameSource="auto")], record=True)
     memo = protocol.read_minted_memo(tmp_path / "state")
-    assert memo == {SID: "agent-klabauter-7f44"}
+    assert {k: v for k, v in memo.items() if not k.startswith("proc:")} == {SID: "agent-klabauter-7f44"}
+    assert not any(k.startswith("proc:31108") for k in memo)  # invariant: the top row's own process key is no child alias
     retitled = _child(nameSource="auto")
     assert mint([retitled]) == [retitled]
     assert mint([_entry()])[0]["name"] == MINTED
@@ -81,7 +82,7 @@ def _roster_names(router, tmp_path, monkeypatch, entries):
                            peer_readiness=lambda: {}, transport_sources={})
     fake._misrouted_mirror = lambda entry: False
     fake.external_codex_sendable = router.Router.external_codex_sendable.__get__(fake)
-    fake._external_session_snapshot = router.Router._external_session_snapshot.__get__(fake)
+    fake._host_session_snapshot = router.Router._host_session_snapshot.__get__(fake)
     fake._session_rows = lambda: entries
     fake._minted_rows = router.Router._minted_rows.__get__(fake)
     names, rows = router.Router.roster_rows.__get__(fake)("cli")

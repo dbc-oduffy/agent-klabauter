@@ -43,3 +43,24 @@ def test_the_stage_record_is_read_once_per_live_sibling(tmp_path: Path, monkeypa
     large = _stage_reads(tmp_path, monkeypatch, 18)
     assert small <= 6 + 2
     assert large <= 18 + 2
+
+
+def _registry_snapshots(tmp_path: Path, monkeypatch, count: int) -> int:
+    from coordinator_core.session import harness_registry, liveness
+
+    root = tmp_path / f"snap{count}"
+    root.mkdir()
+    subprocess.run(["git", "init", "-q", str(root)], check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    _live_siblings(root, count)
+    snapshots: list = []
+    real = harness_registry.snapshot
+    monkeypatch.setattr(harness_registry, "snapshot", lambda: snapshots.append(1) or real())
+    monkeypatch.setattr(liveness, "_REGISTRY_SNAPSHOT_TTL_SEC", 0.0)  # an expired TTL re-reads per probe unless the scope holds one
+    assert peer_hunk_gate.co_declared_peer_holds(root, "ask-own", [PATH], [PATH]) == []
+    return len(snapshots)
+
+
+def test_one_registry_snapshot_serves_every_sibling_probe(tmp_path: Path, monkeypatch) -> None:
+    # invariant: a registry snapshot costs ~1.2s on a 10k-row host registry; the gate pays it once, not per sibling or TTL expiry.
+    assert _registry_snapshots(tmp_path, monkeypatch, 6) <= 1
+    assert _registry_snapshots(tmp_path, monkeypatch, 18) <= 1

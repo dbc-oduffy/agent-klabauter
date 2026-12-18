@@ -237,3 +237,16 @@ def test_locate_selective_answers_none_past_the_name_cap_and_inside_it_matches_t
     one = git_index.locate_selective(repo, ["a.txt"])
     assert one is not None and set(one) == {"a.txt"}
     assert one == parse_index_identity(repo, {"a.txt"})
+
+
+def test_locate_entries_matches_the_walk_for_many_unsorted_and_missing_paths(tmp_path):
+    _git(tmp_path, "init", "-q")
+    names = [f"d{i % 7}/f{i:03d}.txt" for i in range(120)]
+    for name in names:
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_text(name, encoding="utf-8")
+    _git(tmp_path, "add", "-A")
+    wanted = [*reversed(names[::3]), "zz/missing.txt", "a0/missing.txt", names[1]]
+    found = git_index.locate_entries(tmp_path, wanted)
+    assert found == parse_index_identity(tmp_path, set(wanted))
+    assert set(found) == {*names[::3], names[1]}

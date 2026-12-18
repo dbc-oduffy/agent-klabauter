@@ -510,6 +510,17 @@ def foreign_claims(
     return [p for p in changed if any(c not in own for c in claims.get(p, []))]
 
 
+def _run_self_sessions(repo_root: Path, run_id: str, session_id: str) -> set:
+    """``land_run._firing_sessions`` | ``_prior_pass_sessions`` of ``run_id``, read once per call scope. Callers copy: the set is shared."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import land_run
+
+    return call_io_scope.memo(
+        "review-prep-run-selves", f"{repo_root}\0{run_id}\0{session_id}",
+        lambda: land_run._firing_sessions(repo_root, run_id, session_id or None) | land_run._prior_pass_sessions(repo_root, run_id),
+    )
+
+
 def lineage_self_sessions(repo_root: Path, run_id: str, session_id: str = "") -> set:
     """The sessions that are the run's own hand: ``land_run._firing_sessions`` and ``_prior_pass_sessions``
     of ``run_id`` and of every run in its ``run_lineage`` (a recovery fire's predecessor), plus
@@ -519,7 +530,7 @@ def lineage_self_sessions(repo_root: Path, run_id: str, session_id: str = "") ->
         from coordinator_core.ops.dispatch_emit import land_run
 
         for rid in sorted(run_lineage(repo_root, run_id)):
-            own |= land_run._firing_sessions(repo_root, rid, None) | land_run._prior_pass_sessions(repo_root, rid)
+            own |= _run_self_sessions(repo_root, rid, "")
     except Exception as exc:  # noqa: BLE001 -- an unreadable lineage names no extra self session
         print(f"review_prep: run lineage self sessions unreadable: {exc!r}", file=sys.stderr)
     return own
@@ -2445,6 +2456,19 @@ MAX_ADOPTED_UNDECLARED = 16
 _TOUCH_CLOCK_SLACK_S = 2.0
 
 
+def _line_ts_before(line: bytes, since: float) -> bool:
+    """True when ``line``'s ``ts`` field reads cleanly and precedes ``since``: such a line cannot count, so
+    it is never decoded. Trap: any line whose ``ts`` is absent or unparsable answers False and is decoded."""
+    at = line.find(b'"ts":')
+    end = line.find(b",", at)
+    if at < 0 or end < 0:
+        return False
+    try:
+        return float(line[at + 5 : end]) < since
+    except ValueError:
+        return False
+
+
 def run_touched_paths(repo_root: Path, run_id: str, session_id: str, marker_ns: int) -> List[str]:
     """The run's own recorded touches: the paths of its last measurement (``measured_rev.touched_paths``)
     plus every non-read touch event at or after the stage marker in the sink of each self session and of
@@ -2461,11 +2485,14 @@ def run_touched_paths(repo_root: Path, run_id: str, session_id: str, marker_ns: 
     since = marker_ns / 1e9 - _TOUCH_CLOCK_SLACK_S
     try:
         hub = core.sessions_dir(str(repo_root))
-        selves = land_run._firing_sessions(repo_root, run_id, session_id or None) | land_run._prior_pass_sessions(
-            repo_root, run_id
-        )
+        selves = _run_self_sessions(repo_root, run_id, session_id)
     except Exception:  # noqa: BLE001 -- no session view means no recorded session touches
         return sorted(out)
+    try:
+        with os.scandir(os.path.join(hub, ".agents")) as it:
+            agent_dirs: Optional[set] = {e.name for e in it}
+    except OSError:
+        agent_dirs = None  # trap: an unlistable agents dir filters nothing; each sink is statted as before
     for sid in sorted(selves):
         session_dir = os.path.join(hub, sid) if hub else ""
         if not session_dir:
@@ -2474,16 +2501,19 @@ def run_touched_paths(repo_root: Path, run_id: str, session_id: str, marker_ns: 
         try:
             for row in Path(session_dir, "dispatched-agents.txt").read_text(encoding="utf-8").splitlines():
                 agent_id = row.split("\t", 1)[0]
-                if agent_id:
+                if agent_id and (agent_dirs is None or agent_id in agent_dirs):
                     sink_dirs.append(os.path.join(hub, ".agents", agent_id))
         except OSError:
             pass
         for sink_dir in sink_dirs:
             try:
-                if os.stat(touch_record.sink_path(sink_dir)).st_mtime < since:
+                sink = os.path.join(sink_dir, touch_record.RECORD_FILENAME)
+                if os.stat(sink).st_mtime < since:
                     continue
-                for member in touch_record.discover_family(touch_record.sink_path(sink_dir)):
+                for member in touch_record.discover_family(sink):
                     for line in touch_record.iter_complete_lines(member.read_bytes()):
+                        if _line_ts_before(line, since):
+                            continue
                         try:
                             event = touch_record.decode_line(line)
                         except touch_record.MalformedRecordLine:
@@ -2551,6 +2581,15 @@ def undeclared_split(
     A path in the run's own ``measured_rev.touched_paths`` is adopted whatever the snapshot, the
     declared-clean shortcut and the claim lookup say (only a live peer's hold drops it), and more than
     ``MAX_ADOPTED_UNDECLARED`` of them raises ``MeasuredOverflow`` naming them, never an empty list."""
+    from coordinator_core.ops.dispatch_emit.halted_hold_release import release_scope
+
+    with release_scope():
+        return _undeclared_split(repo_root, run_id, declared, session_id, plan_path)
+
+
+def _undeclared_split(
+    repo_root: Path, run_id: str, declared: Sequence[str], session_id: str, plan_path: str
+) -> Tuple[List[str], List[str]]:
     from coordinator_core.ops.dispatch_emit import measured_rev, stage_dirt_snapshot
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.run_write_set import _without_peer_held
@@ -2757,11 +2796,7 @@ def _without_foreign_claimed(
         from coordinator_core.ops.dispatch_emit import land_run
         from coordinator_core.session import claim_index, touch_record
 
-        selves = (
-            land_run._firing_sessions(repo_root, run_id, session_id or None)
-            | land_run._prior_pass_sessions(repo_root, run_id)
-            | lineage_self_sessions(repo_root, run_id)
-        )
+        selves = _run_self_sessions(repo_root, run_id, session_id) | lineage_self_sessions(repo_root, run_id)
         table = land_run._bounded_claim_lookup(claim_index, list(found), str(repo_root))
         kinds = getattr(table, "recorded_kind", None) or {}
 

@@ -2608,7 +2608,7 @@ class Router:
     def _footer_route_projection(self) -> dict:
         """Project exact local session IDs from one roster snapshot."""
         ready = self.peer_readiness()
-        snapshot = self._host_session_snapshot()
+        snapshot = self._host_session_snapshot(local_only=True)
         _, agents = self.roster_rows("", ready, snapshot=snapshot, include_session_ids=True, local_only=True)
         peer_addresses = {address for peer in self.peers.values()
                           for address in (peer["name"], peer["target"], *peer.get("aliases", ()))}
@@ -4895,11 +4895,15 @@ class Router:
                 names.add(e["name"])
         return sorted(names)
 
-    def _host_session_snapshot(self, loaded=None) -> tuple:
+    def _host_session_snapshot(self, loaded=None, *, local_only=False) -> tuple:
+        """`(loaded rows, eligible host sessions)`; `local_only` leaves mirror rows out of `eligible`.
+
+        invariant: a `local_only` listing drops mirrors afterwards (`roster_rows`), so the idle footer projection never pays the per-mirror verdict."""
         loaded = self._session_rows() if loaded is None else self._minted_rows(loaded)
         roster = _roster()
         candidates = [entry for entry in loaded
-                      if isinstance(entry.get("name"), str) and entry["name"] not in self.peers
+                      if not (local_only and (entry.get(roster.FAR_SOCKET_FIELD) or entry.get("unimatrixRemote")))
+                      and isinstance(entry.get("name"), str) and entry["name"] not in self.peers
                       and entry["name"] not in self.transport_sources and not roster.transport_row(entry)
                       and isinstance(entry.get("pid"), int) and roster.pid_alive(entry["pid"])]
         uuids = {}

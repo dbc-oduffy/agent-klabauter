@@ -73,7 +73,7 @@ async def _until(predicate):
         await asyncio.sleep(0.01)
 
 
-def test_an_echoed_and_answered_send_leaves_enqueued_injected_harvested_and_lookup_reads_replied(tmp_path, monkeypatch):
+def test_an_echoed_and_answered_send_leaves_enqueued_injected_harvested_and_lookup_reads_queued(tmp_path, monkeypatch):
     async def go():
         gate = asyncio.Event()
 
@@ -92,9 +92,9 @@ def test_an_echoed_and_answered_send_leaves_enqueued_injected_harvested_and_look
         await asyncio.wait_for(asyncio.gather(*r.tasks), BOUND_S)
         events, rows = _events(home, msg_id)
         assert events == ["enqueued", "injected", "harvested"]
-        assert all(set(row) == {"at", "peer", "msg_id", "event"} for row in rows)
+        assert all(set(row) == {"at", "peer", "msg_id", "event"} | ({"forwarded"} if row["event"] == "harvested" else set()) for row in rows)
         found = message_status.lookup(msg_id, home)
-        assert found["state"] == "replied" and found["route"] == "codex"
+        assert found["state"] == "queued" and found["route"] == "codex"  # invariant: the Router never forwards a Codex final answer, so a harvest is queued, not replied
         assert "codex-outcomes.jsonl" in found["evidence"]
 
     asyncio.run(go())
@@ -185,7 +185,7 @@ def test_an_unknown_id_or_one_the_router_never_journaled_reads_unknown_never_not
         for key in ("000000000000", msg_id[:6], "deadbeefdeadbeef"):
             found = message_status.lookup(key, home)
             assert found["state"] == "unknown" and found["evidence"] is None
-        assert message_status.lookup(msg_id, home)["state"] == "replied"
+        assert message_status.lookup(msg_id, home)["state"] == "queued"
 
     asyncio.run(go())
 

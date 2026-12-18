@@ -1,4 +1,4 @@
-"""Batch-shape falsifier for _external_session_snapshot: offline fixtures, no CLI, socket or live DB."""
+"""Batch-shape falsifier for _host_session_snapshot: offline fixtures, no CLI, socket or live DB."""
 import importlib.util
 import json
 import sqlite3
@@ -123,7 +123,7 @@ def test_batched_snapshot_names_equal_per_target_reference(harness):
     router, home = harness
     rows = _roster_105(home)
     expected = [e["name"] for e in _reference(router, rows)]
-    _, eligible = router._external_session_snapshot(rows)
+    _, eligible = router._host_session_snapshot(rows)
     got = [e["name"] for e in eligible]
     assert got == expected
     assert "local-child" not in got and "missing-row" not in got and "mismatch" not in got
@@ -137,7 +137,7 @@ def test_snapshot_opens_state_db_once(harness, monkeypatch):
     router, home = harness
     rows = _roster_105(home)
     calls = _count_connects(monkeypatch)
-    router._external_session_snapshot(rows)
+    router._host_session_snapshot(rows)
     assert len(calls) == 1, "sqlite3.connect calls per snapshot: %d" % len(calls)
 
 
@@ -145,7 +145,7 @@ def test_snapshot_without_local_codex_row_opens_no_db(harness, monkeypatch):
     router, home = harness
     rows = [e for e in _roster_105(home) if e.get("vendor") != "codex" or e.get("unimatrixRemote")]
     calls = _count_connects(monkeypatch)
-    router._external_session_snapshot(rows)
+    router._host_session_snapshot(rows)
     assert len(calls) == 0
 
 
@@ -156,7 +156,7 @@ def _snapshot_cpu(router, home, count):
     best = None
     for _ in range(5):
         start = time.process_time()
-        router._external_session_snapshot(rows)
+        router._host_session_snapshot(rows)
         spent = time.process_time() - start
         best = spent if best is None else min(best, spent)
     return best

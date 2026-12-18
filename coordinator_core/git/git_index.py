@@ -431,10 +431,11 @@ def locate_entries(
     needles: list = []
     exact_names: set = set()
     under: tuple = ()
-    for path in wanted or ():
+    for path in sorted(set(wanted or ())):
         name = path.encode("utf-8", "surrogateescape")
         exact_names.add(name)
         needles.append(name + b"\x00")
+    exact_count = len(needles)
     if prefixes is not None:
         trimmed = {p.encode("utf-8", "surrogateescape").rstrip(b"/") for p in prefixes}
         if b"" in trimmed:
@@ -458,8 +459,16 @@ def locate_entries(
         return None
     out: Dict[str, Union[IndexIdentity, IndexFlaggedIdentity]] = {}
     hits = 0
-    for needle in needles:
-        pos = raw.find(needle, 12)
+    # invariant: entries are sorted by name and a conflicted name's stages are adjacent, so a sorted exact
+    # needle is searched forward from the last exact hit (then the head) and, once its entry is found, only
+    # as far as its own stages reach
+    floor = 12
+    for idx, needle in enumerate(needles):
+        exact = idx < exact_count
+        pos = raw.find(needle, floor if exact else 12)
+        if pos == -1 and exact and floor > 12:
+            pos = raw.find(needle, 12, floor + len(needle))
+        limit: Optional[int] = None
         while pos != -1:
             hits += 1
             if hits > _LOCATE_MAX_HITS:
@@ -479,7 +488,10 @@ def locate_entries(
                             unmerged_out.add(path)
                         else:
                             out[path] = _identity_at(raw, start, xlen, flags, with_flags)
-            pos = raw.find(needle, pos + 1)
+                    if exact and limit is None:
+                        limit = pos + 3 * (len(name) + 128)
+                        floor = max(floor, pos)
+            pos = raw.find(needle, pos + 1, limit)
     return out
 
 

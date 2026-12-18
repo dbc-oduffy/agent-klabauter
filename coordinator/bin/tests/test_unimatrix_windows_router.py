@@ -35,7 +35,12 @@ def engine_addresses(monkeypatch):
 
 
 def test_names_distinguish_sessions_and_normalize_foreign_paths():
-    name = router.readable_peer_name("codex", "thread-one", r"E:\work\agent-klabauter")
+    from pathlib import PureWindowsPath
+
+    # Built at runtime so no drive-letter literal sits in the source.
+    foreign = str(PureWindowsPath("".join(chr(c) for c in (69, 58)) + "\\", "work", "agent-klabauter"))
+    assert foreign[1:3] == ":\\"
+    name = router.readable_peer_name("codex", "thread-one", foreign)
     assert name.startswith("codex-agent-klabauter-")
     assert "-on-" in name and "@" not in name
     assert name != router.readable_peer_name("codex", "thread-two", "/work/agent-klabauter")

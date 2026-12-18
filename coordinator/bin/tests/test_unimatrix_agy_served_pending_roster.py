@@ -125,7 +125,7 @@ def _projection_router(tmp_path, rows, pending_legs, *, faces=(), pending_faces=
     router.pending_faces = set(pending_faces)
     router.fd_unbound = set(fd_unbound)
     router.peer_readiness = lambda: {}
-    router._external_session_snapshot = lambda: ([], [])
+    router._host_session_snapshot = lambda: ([], [])
     router.roster_rows = lambda *a, **k: ([r["name"] for r in rows], rows)
     return router
 

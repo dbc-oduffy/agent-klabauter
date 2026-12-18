@@ -334,7 +334,7 @@ def _router_readiness(peers):
     spec = importlib.util.spec_from_file_location("vibe_ready_router", BIN / "unimatrix-peer-router.py")
     router = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(router)
-    hub = types.SimpleNamespace(peers=peers, dead_holders=set(), codex_home=None,
+    hub = types.SimpleNamespace(peers=peers, dead_holders=set(), discovered=set(), codex_home=None,
                                 _orphaned_agy_targets=lambda: set(), _vibe_root_ready=router.Router._vibe_root_ready)
     return router.Router.peer_readiness(hub)
 

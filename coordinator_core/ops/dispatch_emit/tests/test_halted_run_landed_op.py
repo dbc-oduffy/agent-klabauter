@@ -608,6 +608,13 @@ def test_shas_param_must_be_a_list_of_hex(repo):
     assert not _call(root, run_id="A", shas=[])["ok"]
 
 
+def test_a_missing_sha_refusal_names_the_sha_param(repo):
+    root, first, _ = repo
+    _seed(root, {"A": {"status": "halted"}})
+    out = _call(root, run_id="A", commit_sha=first)
+    assert not out["ok"] and "takes the commit as sha" in out["error"]
+
+
 def test_withheld_check_ignores_run_without_withheld_paths(repo):
     root, first, _ = repo
     _solo(root)

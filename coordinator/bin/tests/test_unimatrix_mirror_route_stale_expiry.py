@@ -47,7 +47,7 @@ def _mismatch(route):
 
 
 def _listed(hub):
-    names, _rows = hub.roster_rows(snapshot=hub._external_session_snapshot())
+    names, _rows = hub.roster_rows(snapshot=hub._host_session_snapshot())
     return NAME in names
 
 

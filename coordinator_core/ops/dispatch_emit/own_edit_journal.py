@@ -154,21 +154,19 @@ def _linked_dirs(root: Path, record_dir: Path) -> List[Path]:
 
 
 def _tagged_listing(base: Path, tag: str) -> List[str]:
-    """Names under `base` carrying `tag` as a `-`-delimited segment after the first (`...-tag` or `...-tag-...`); one directory listing indexed by segment per `base` per open `call_io_scope`, [] when unreadable."""
+    """Names under `base` carrying `tag` as a `-`-delimited segment after the first (`...-tag` or `...-tag-...`); one directory listing per `base` and one tag filter per open `call_io_scope`, [] when unreadable."""
     from coordinator_core.git import call_io_scope
 
-    def by_segment() -> Dict[str, List[str]]:
-        index: Dict[str, List[str]] = {}
+    def names() -> List[str]:
         try:
-            names = os.listdir(base)
+            return os.listdir(base)
         except OSError:
-            return index
-        for name in names:
-            for segment in set(name.split("-")[1:]):
-                index.setdefault(segment, []).append(name)
-        return index
+            return []
 
-    return call_io_scope.memo("warp-record-names", str(base), by_segment).get(tag, [])
+    def tagged() -> List[str]:
+        return [n for n in call_io_scope.memo("warp-record-listing", str(base), names) if tag in n and tag in n.split("-")[1:]]
+
+    return call_io_scope.memo("warp-record-names", f"{base}\0{tag}", tagged)
 
 
 def _sizing_siblings(root: Path, record_dir: Path, run: dict) -> List[Path]:

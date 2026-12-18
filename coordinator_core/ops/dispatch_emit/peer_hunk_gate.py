@@ -343,8 +343,11 @@ def co_declared_peer_holds(
 ) -> list:
     """`_co_declared_peer_holds` with the landing paths bound as the wanted set, so every sibling
     spine read inside the gate answers only the rows touching them."""
+    from coordinator_core.session import liveness
+
     paths = list(landing_paths)
-    with _spine_wanted({_norm(p) for p in paths if p} - {""}):
+    # invariant: one registry snapshot serves every sibling's liveness probe in this call (a per-probe TTL re-read costs ~1.2s on a 5k-row registry)
+    with liveness.session_snapshot_scope(), _spine_wanted({_norm(p) for p in paths if p} - {""}):
         return _co_declared_peer_holds(
             worktree_root, own_run_id, paths, own_declared, own_plan=own_plan, minted_before=minted_before,
         )

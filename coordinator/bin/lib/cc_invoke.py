@@ -636,7 +636,13 @@ _resolve_agent_klabauter_root = _resolve_engine_root
 # session on the box. Exporting both names costs nothing and closes that window.
 # In the mirror this line transforms into a self-assignment, which is a harmless
 # no-op. Remove it only once no published engine references the old spelling.
-_resolve_agent_klabauter_root = _resolve_agent_klabauter_root
+_resolve_agent_klabauter_root = _resolve_agent_klabauter_root  # invariant: callers restored to the agent-klabauter spelling import this name
+
+
+def resolve_colocated_agent_klabauter_root(script_file: str) -> str:
+    return resolve_colocated_agent_klabauter_root(script_file)
+
+
 def resolve_colocated_agent_klabauter_root(script_file: str) -> str:
     """Resolve the engine root for a CLI that lives INSIDE the engine checkout itself.
 

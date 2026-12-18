@@ -103,7 +103,7 @@ def test_local_only_roster_rows_drop_mirror_names_and_keep_local_ones(box):
              "sessionId": "local-sid", "pidDomain": roster.pid_domain(), "vendor": "codex"}
     (box / "sessions" / f"{os.getpid()}.local.json").write_text(json.dumps(local))
     router = _bare_router(box)
-    snapshot = router._external_session_snapshot()
+    snapshot = router._host_session_snapshot()
     names_local = {r["name"] for r in router.roster_rows("cli", {}, snapshot=snapshot, local_only=True)[1]}
     assert not any(n.startswith("mirror-") for n in names_local)
 

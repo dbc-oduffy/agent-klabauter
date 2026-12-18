@@ -1728,6 +1728,8 @@ def _shas_param(params: dict) -> tuple[list, Optional[str]]:
         if not isinstance(extra, list):
             return [], f"{OP_NAME} requires shas to be a list"
         shas.extend(extra)
+    if not shas and params.get("sha") is None and extra is None:
+        return [], f"{OP_NAME} takes the commit as sha (or a shas list)"
     if not shas or any(not isinstance(s, str) or not _SHA_PREFIX.fullmatch(s) for s in shas):
         return [], f"{OP_NAME} requires a lowercase hex sha of 4 to 40 characters"
     return list(dict.fromkeys(shas)), None

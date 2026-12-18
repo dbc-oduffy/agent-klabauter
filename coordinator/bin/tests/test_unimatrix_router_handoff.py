@@ -89,7 +89,7 @@ class Box:
         _swap(self.src / "unimatrix-roster.py", ENDPOINT_ANCHOR, ENDPOINT_NAMESPACED)
         self.dest.mkdir(parents=True)
         (self.dest / "peers.json").write_text(
-            json.dumps({"peers": [{"name": PEER, "vendor": "agy", "target": "conversation-handoff"}]}),
+            json.dumps({"peers": [{"name": PEER, "vendor": "agy", "target": "conversation-handoff", "role": "em"}]}),
             encoding="utf-8")
         spec = importlib.util.spec_from_file_location("unimatrix_router_handoff_probe", self.src / "unimatrix-peer-router.py")
         self.router = importlib.util.module_from_spec(spec)

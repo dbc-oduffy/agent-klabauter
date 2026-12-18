@@ -40,8 +40,9 @@ class FakeReader:
         self.raw = raw
         self.auth_token = "tok"
 
-    async def read(self):
-        return self.raw
+    async def read(self, n=-1):
+        raw, self.raw = self.raw, b""
+        return raw
 
 
 class FakeWriter:

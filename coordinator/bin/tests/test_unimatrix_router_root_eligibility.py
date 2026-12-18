@@ -103,6 +103,13 @@ def test_turn_rechecks_per_uuid_source_before_native_adapter(router) -> None:
  assert obj.peer_readiness()['root-face'] is False
  assert 'not an independently sendable root' in asyncio.run(obj.turn('root-face','message'))
 
+_REAL_CONTRACT=R._contract
+
+class _over(SimpleNamespace):
+ """A fake contract whose unset attributes fall through to the real protocol module."""
+ def __getattr__(self,name):
+  return getattr(_REAL_CONTRACT(),name)
+
 def test_lock_discovery_applies_same_positive_root_classifier(tmp_path: Path,monkeypatch: pytest.MonkeyPatch) -> None:
  locks=tmp_path/'locks';locks.mkdir();metadata=rows(tmp_path)
  for sid in [ROOT,CHILD,UNKNOWN]:(locks/(sid+'.lock')).write_text('inert lock fixture')
@@ -131,7 +138,7 @@ def fallback_roster(router,tmp_path: Path,monkeypatch: pytest.MonkeyPatch):
  monkeypatch.setattr(roster,'listed_row',lambda d,rows=():d.get('pid') in (700,701))
  monkeypatch.setattr(roster,'proc_start',lambda pid:'birth-'+str(pid))
  monkeypatch.setattr(roster,'pid_domain',lambda:'test-domain')
- monkeypatch.setattr(R,'_contract',lambda:SimpleNamespace(
+ monkeypatch.setattr(R,'_contract',lambda:_over(
   mirror_addresses=lambda e:[e.get('name'),e.get('unimatrixFarName')],
   projected_addresses=lambda e:e.get('aliases',[]),
   build_frame=lambda *a,**k:{'msg_id':'fixture-msg'},stamp=lambda f,*a,**k:f,

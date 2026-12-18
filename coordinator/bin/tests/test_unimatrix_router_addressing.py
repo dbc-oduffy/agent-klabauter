@@ -3,6 +3,7 @@ import asyncio
 import importlib.util
 import json
 import os
+import secrets
 import shutil
 import tempfile
 from pathlib import Path
@@ -62,6 +63,8 @@ class Harness:
                "unimatrixBox": box, "vendor": "claude", "sessionId": f"far-{len(self.servers)}",
                **roster.supervisor_fields(), **roster.far_seen_fields()}
         (self.sessions / f"{len(self.servers)}.json").write_text(json.dumps(row))
+        # trap: a Windows recipient_token raises on a missing key, so a mirror row needs its key file as refresh_mirror_key writes it.
+        roster.write_peer_key(str(self.sessions / roster.key_name(row["pid"], endpoint)), {"peerToken": secrets.token_hex(16)})
 
     async def delivered(self):
         await asyncio.sleep(0.1)

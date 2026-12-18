@@ -214,6 +214,21 @@ def session_snapshot_scope() -> Iterator[None]:
                 _scope_verdicts.clear()
 
 
+def _scoped_registry_snapshot() -> Optional[dict]:
+    """The `session_snapshot_scope` block's one registry snapshot, read on first use; `None` outside a block."""
+    global _scope_snapshot
+    if _scope_depth <= 0:
+        return None
+    held = _scope_snapshot
+    if held is None:
+        try:
+            held = harness_registry.snapshot()
+        except Exception:
+            held = {}
+        _scope_snapshot = held
+    return held
+
+
 def _cached_registry_lookup(sid: str) -> "Optional[harness_registry.RegistryRecord]":
     """``harness_registry.lookup(sid)`` via a 2 s-TTL-memoized ``snapshot()``
     (see cache docstring above) -- ``session_live`` is the ONLY caller; other
@@ -232,15 +247,9 @@ def _cached_registry_lookup(sid: str) -> "Optional[harness_registry.RegistryReco
     "registry_dir", ...)`` for up to the TTL. Still production-safe
     (spawn-per-call or warm-with-TTL); this is a test-suite-only staleness
     window."""
-    global _registry_snapshot_cache, _registry_snapshot_cache_at, _scope_snapshot
-    if _scope_depth > 0:
-        held = _scope_snapshot
-        if held is None:
-            try:
-                held = harness_registry.snapshot()
-            except Exception:
-                held = {}
-            _scope_snapshot = held
+    global _registry_snapshot_cache, _registry_snapshot_cache_at
+    held = _scoped_registry_snapshot()
+    if held is not None:
         return held.get(sid)
     now = time.monotonic()
     ttl = _registry_snapshot_ttl_override or _REGISTRY_SNAPSHOT_TTL_SEC
@@ -1650,10 +1659,12 @@ def live_session_verdicts(
     # Belt-and-braces over C1's own AC11 contract (harness_registry never
     # raises to its caller): an unexpected exception here must still degrade
     # to "no registry data" rather than propagate.
-    try:
-        registry = harness_registry.snapshot()
-    except Exception:
-        registry = {}
+    registry = _scoped_registry_snapshot()
+    if registry is None:
+        try:
+            registry = harness_registry.snapshot()
+        except Exception:
+            registry = {}
     pid_index = _pid_index(registry)
     verdicts: dict[str, "SessionVerdict"] = {}
     for sdir_path in basep.iterdir():

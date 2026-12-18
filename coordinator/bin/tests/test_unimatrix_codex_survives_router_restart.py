@@ -120,7 +120,7 @@ def _hook_box(tmp_path, monkeypatch):
 def test_the_hook_binds_the_codex_thread_holder_not_a_non_codex_parent(tmp_path, monkeypatch):
     hook, registry = _hook_box(tmp_path, monkeypatch)
     peers = tmp_path / "peers.json"
-    out = hook.run({"session_id": THREAD, "cwd": CWD}, peers, registry)
+    out = hook.run({"session_id": THREAD, "cwd": CWD, "source": "cli"}, peers, registry)
     assert "bound to Codex thread" in out["systemMessage"]
     rows = json.loads(peers.read_text(encoding="utf-8"))
     assert [r["codexPid"] for r in rows if r["target"] == THREAD] == [424226]

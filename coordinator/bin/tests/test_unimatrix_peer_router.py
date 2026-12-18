@@ -2053,9 +2053,9 @@ def test_peer_send_to_a_local_session_from_a_codex_peer_carries_the_registered_n
 
 
 @portable
-def test_transport_send_from_an_unregistered_cli_is_refused_not_stamped_with_an_unreplyable_face(dirs, monkeypatch):
-    # `cli.<box>` names no row, so a receiver's reply could never route back: nothing is delivered.
-    r, sent, resp = _frames_sent_to(dirs, monkeypatch, FAR_ROW, "cli", expect_ok=False)
+def test_transport_send_from_an_unregistered_name_is_refused_not_stamped_with_an_unreplyable_face(dirs, monkeypatch):
+    # trap: a bare `cli` sender is the bare_cli carve-out and is stamped with its face; any other unregistered name refuses.
+    r, sent, resp = _frames_sent_to(dirs, monkeypatch, FAR_ROW, "ghost", expect_ok=False)
     assert sent == [] and "not a registered session" in resp["error"]
 
 

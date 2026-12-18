@@ -142,8 +142,12 @@ def _run_argv(
         baseline_export.export_env(cwd) if _is_export_root(Path(cwd)) else os.environ,
         cwd=cwd,
     )
-    if (Path(cwd) / "coordinator_core" / "__init__.py").is_file():
-        env["COORDINATOR_ENGINE_ROOT"] = str(cwd)
+    home = next((d for d in (Path(cwd), *Path(cwd).parents) if (d / "coordinator_core" / "__init__.py").is_file()), None)
+    if home is not None:
+        env["COORDINATOR_ENGINE_ROOT"] = str(home)
+        # trap: from a subproject cwd sys.path[0] is that subdir, so the engine's PYTHONPATH supplies a foreign coordinator_core.
+        kept = [e for e in env.get("PYTHONPATH", "").split(os.pathsep) if e and e != str(home)]
+        env["PYTHONPATH"] = os.pathsep.join([str(home), *kept])
     run_holder: Optional[Path] = None
     try:
         if "pytest" in argv and not scoped_pytest.has_basetemp(argv):
