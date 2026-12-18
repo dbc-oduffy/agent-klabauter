@@ -765,8 +765,9 @@ def _closed_for_fresh_refire(root: Path, run_id: Optional[str], successor: Optio
     """True when `run_id` ran under a different engine stamp than the running one and was just closed as
     superseded-by-refire, so the emit mints fresh instead of rebinding onto it. An unstamped run, an unknown
     running engine, or a marker no longer halted or resumed answers False: the rebind stands.
-    `successor` is the run id this emit mints; the close records it so an unlaunched script voids the close."""
-    if not isinstance(run_id, str) or not run_id:
+    `successor` is the run id this emit mints; the close records it so an unlaunched script voids the close. An
+    in-place rebuild (`successor` is the run itself) never closes the run it is rebuilding."""
+    if not isinstance(run_id, str) or not run_id or successor == run_id:
         return False
     from coordinator_core.ops.dispatch_emit import halt_resume_record
     from coordinator_core.ops.dispatch_emit.halted_run import mark_superseded_by_refire, ran_under_engine
@@ -777,7 +778,7 @@ def _closed_for_fresh_refire(root: Path, run_id: Optional[str], successor: Optio
         return False
     return mark_superseded_by_refire(
         rd, prior_engine=prior, engine=current, at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        successor=successor if successor != run_id else None,
+        successor=successor,
     )
 
 
