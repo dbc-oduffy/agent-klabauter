@@ -596,6 +596,40 @@ def _same_session_explained(
     return found & wanted
 
 
+TRIVIAL_LINE_ALNUM = 12
+COMMON_LINE_OWNERS = 3
+CONTIGUOUS_RUN = 3
+
+
+def _real_matches(tree_lines: list, wanted: set, peer_lines: list, holders: dict) -> int:
+    """How many of the tree's added lines `wanted` (not yet explained) are real evidence that the peer blob
+    `peer_lines` wrote them: a line short on alphanumerics or held by `COMMON_LINE_OWNERS` or more peers' blobs is
+    shared by coincidence (`}`, `return None`, `import json`) and counts only inside a run of `CONTIGUOUS_RUN` or more
+    consecutive non-blank tree lines the blob also holds consecutively; any other shared line counts alone."""
+    mine = {ln for ln in peer_lines if ln} & wanted
+    if not mine:
+        return 0
+    seq = [ln for ln in tree_lines if ln]
+    theirs = [ln for ln in peer_lines if ln]
+    pairs = set(zip(theirs, theirs[1:]))
+    real = {
+        ln for ln in mine
+        if sum(c.isalnum() for c in ln.decode("utf-8", errors="replace")) >= TRIVIAL_LINE_ALNUM
+        and holders.get(ln, 0) < COMMON_LINE_OWNERS
+    }
+    run: list = []
+    for i, ln in enumerate(seq):
+        if ln in mine and run and (seq[i - 1], ln) in pairs:
+            run.append(ln)
+            continue
+        if len(run) >= CONTIGUOUS_RUN:
+            real.update(run)
+        run = [ln] if ln in mine else []
+    if len(run) >= CONTIGUOUS_RUN:
+        real.update(run)
+    return len(real)
+
+
 def _whole_file_own(
     root: Path, common: Path, run_id: str, path: str, head: bytes, tree: bytes, own_shas: set,
     peer_dirs: dict, parent_dir: Optional[Path],
@@ -661,6 +695,7 @@ def _whole_file_own(
             }
     differing: dict = {}
     tied: list = []
+    candidates: list = []
     for name, rdir in sorted(peer_dirs.items()):
         if name in same or (parent_dir is not None and name == parent_dir.name):
             if parent_dir is None or name != parent_dir.name:
@@ -669,10 +704,21 @@ def _whole_file_own(
                     tied.append(name)
             continue
         shas = _recorded(rdir, path)
-        shared = 0
+        unreadable = 0
+        blobs: list = []
         for sha in sorted(shas):
             lines = _stripped(root, common, path, sha)
-            shared += 1 if lines is None else len((added(lines) & tree_added) - explained)
+            if lines is None:
+                unreadable += 1
+            else:
+                blobs.append(lines)
+        candidates.append((name, unreadable, blobs))
+    holders: dict = {}
+    for _name, _bad, blobs in candidates:
+        for line in {ln for lines in blobs for ln in lines} & tree_added:
+            holders[line] = holders.get(line, 0) + 1
+    for name, unreadable, blobs in candidates:
+        shared = unreadable + sum(_real_matches(tree_lines, tree_added - explained, lines, holders) for lines in blobs)
         if shared:
             differing[name] = shared
     if differing:

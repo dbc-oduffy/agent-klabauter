@@ -1,0 +1,145 @@
+"""`own_hunk_candidate.candidate`: a line that is short or recorded by many peers is no evidence that a peer wrote a
+coarse hunk; a contiguous run or a distinctive line from one peer still names that peer."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+
+import pytest
+
+from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc
+from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+from coordinator_core.win_portability import no_console_creationflags
+
+pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
+
+PATH = "pkg/big.py"
+RUN = "ask-20261218T023150-b6681d"
+OWNERS = 30
+COMMON = 'raise NotImplementedError("subclass must implement")'
+DISTINCT = "result = compute_unique_marker_value(alpha_channel)"
+
+
+def _rows(middle: str) -> list:
+    return [f"head_{i} = {i}" for i in range(600)] + [f"{middle}_{i} = {i}" for i in range(300)] + [
+        f"tail_{i} = {i}" for i in range(600)
+    ]
+
+
+def _text(rows: list) -> bytes:
+    return ("\n".join(rows) + "\n").encode("utf-8")
+
+
+def _head() -> bytes:
+    return _text(_rows("m"))
+
+
+def _tree(extras: list) -> bytes:
+    rows = _rows("own")
+    for n, line in enumerate(extras):
+        rows.insert(50 + 7 * n, line)
+    return _text(rows)
+
+
+def _peer_blob(extras: list) -> bytes:
+    return _text(_rows("m") + extras)
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    root = tmp_path / "repo"
+    (root / "pkg").mkdir(parents=True)
+
+    def git(*args, data=None):
+        return subprocess.run(["git", *args], cwd=str(root), input=data, capture_output=True, check=True,
+                              **no_console_creationflags()).stdout.decode().strip()
+
+    git("init", "-q")
+    git("config", "user.email", "t@example.com")
+    git("config", "user.name", "t")
+    git("config", "core.autocrlf", "false")
+    (root / PATH).write_bytes(_head())
+    git("add", ".")
+    git("commit", "-q", "-m", "seed")
+    (root / RECORD_DIR_ROOT / RUN).mkdir(parents=True)
+    return root, git
+
+
+def _peer(repo, n: int, extras: list) -> str:
+    root, git = repo
+    name = f"ask-20261001T0000{n:02d}-a0{n:04x}"
+    sha = git("hash-object", "-w", "--stdin", data=_peer_blob(extras))
+    rdir = root / RECORD_DIR_ROOT / name
+    rdir.mkdir(parents=True)
+    (rdir / "kept.json").write_text(json.dumps({"chunks": {"C1": {"paths": {PATH: sha}}}}), encoding="utf-8")
+    return name
+
+
+def _own(repo, tree: bytes) -> bytes:
+    root, git = repo
+    sha = git("hash-object", "-w", "--stdin", data=tree)
+    (root / RECORD_DIR_ROOT / RUN / "kept.json").write_text(
+        json.dumps({"chunks": {"C1": {"paths": {PATH: sha}}}}), encoding="utf-8")
+    return tree
+
+
+def _coincident_owners(repo) -> list:
+    return [_peer(repo, n, [COMMON, f"v_{n} = 1"]) for n in range(OWNERS)]
+
+
+def _extras(*more: str) -> list:
+    return [COMMON, *[f"v_{n} = 1" for n in range(OWNERS)], *more]
+
+
+def test_thirty_owners_sharing_only_trivial_lines_name_nobody(repo):
+    root, _git = repo
+    _coincident_owners(repo)
+
+    start = time.perf_counter()
+    res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras())), declared=True)
+    elapsed = time.perf_counter() - start
+
+    assert res.get("refused") != ohc.COARSE and "peers" not in res
+    assert res == {"bytes": _tree(_extras()), "excluded": []}
+    assert elapsed < 0.5
+
+
+def test_a_distinctive_line_names_exactly_its_owner(repo):
+    root, _git = repo
+    _coincident_owners(repo)
+    real = _peer(repo, OWNERS, [DISTINCT])
+
+    res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras(DISTINCT))), declared=True)
+
+    assert res["refused"] == ohc.COARSE and res["owner"] == real
+    assert res["peers"] == {real: 1}
+
+
+def test_a_contiguous_run_of_short_lines_names_its_owner(repo):
+    root, _git = repo
+    _coincident_owners(repo)
+    run = ["a_1 = 1", "b_2 = 2", "c_3 = 3"]
+    real = _peer(repo, OWNERS, run)
+    tree_rows = _rows("own")
+    tree_rows[100:100] = run
+    tree = _text(tree_rows)
+
+    res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, tree), declared=True)
+
+    assert res["refused"] == ohc.COARSE and res["owner"] == real
+    assert res["peers"] == {real: 3}
+
+
+def test_short_lines_scattered_in_the_tree_are_not_a_run(repo):
+    root, _git = repo
+    real = _peer(repo, 0, ["a_1 = 1", "b_2 = 2", "c_3 = 3"])
+    tree_rows = _rows("own")
+    for n, line in enumerate(["a_1 = 1", "b_2 = 2", "c_3 = 3"]):
+        tree_rows.insert(100 + 9 * n, line)
+
+    res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _text(tree_rows)), declared=True)
+
+    assert real not in str(res.get("owner", "")) and "bytes" in res
