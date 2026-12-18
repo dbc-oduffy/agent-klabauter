@@ -653,6 +653,70 @@ def _recent(rdir) -> bool:
     return time.time() - born < LONE_LINE_PEER_AGE_S
 
 
+REPLAY_ROUND_CAP = 512
+
+
+def _replay_explained(
+    root: Path, run_id: str, path: str, head: bytes, wanted: set, sessions: frozenset, same: dict,
+) -> set:
+    """The stripped lines of `wanted` that a replay of the owner session's own journaled edits to `path` writes,
+    starting from HEAD's text and from each whole-file write the session journaled: each `old` that occurs exactly
+    once (or a `replace_all`) is applied until a round applies nothing. Example-Game-Repo 755d8c: one line built by three edits from three runs of one session, so no single
+    entry's `new` held the line. Every text the replay passes through is derived from HEAD by that session's
+    edits alone, so each of its lines is that session's work, a state equal to the tree included: the trap on a
+    blob equal to the tree is about a recorded copy, which proves no authorship; a replay from HEAD does."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal, stranded_sibling
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
+
+    if not sessions or not wanted:
+        return set()
+    dirs = {m: record_dir(root, m) for m in _lineage_ids(root, run_id)} | dict(same)
+    for name, rdir in stranded_sibling.recent_run_dirs(Path(root) / RECORD_DIR_ROOT, run_id, SAME_SESSION_SCAN_CAP):
+        if name not in dirs and sessions & _owner_sessions(rdir):
+            dirs[name] = rdir
+    key = journal.norm_path(path)
+    edits: list = []
+    bases = [head.decode("utf-8", errors="replace").replace("\r\n", "\n")]
+    seen: set = set()
+    for rdir in dirs.values():
+        for e in journal.entries(rdir).get(key, []):
+            sig = (e.get("old"), e.get("new"), bool(e.get("replace_all")))
+            if sig in seen:
+                continue
+            seen.add(sig)
+            if e.get("old"):
+                edits.append(e)
+            elif e.get("kind") == "write":
+                bases.append(str(e.get("new") or "").replace("\r\n", "\n"))
+    found: set = set()
+    for base in bases:
+        found |= _replay_from(base, edits, wanted)
+        if wanted <= found:
+            break
+    return found & wanted
+
+
+def _replay_from(text: str, edits: list, wanted: set) -> set:
+    """Every stripped line of every state a greedy unique-match replay of `edits` passes through from `text`."""
+    pending = list(edits)
+    found: set = set()
+    for _ in range(REPLAY_ROUND_CAP):
+        applied = False
+        for entry in list(pending):
+            old, new = entry["old"].replace("\r\n", "\n"), str(entry.get("new") or "").replace("\r\n", "\n")
+            hits = text.count(old)
+            if hits == 1 or (hits and entry.get("replace_all")):
+                text = text.replace(old, new)
+                pending.remove(entry)
+                applied = True
+                found.update(ln.strip() for ln in _key(text.encode("utf-8")))
+                if wanted <= found:
+                    return found
+        if not applied:
+            break
+    return found
+
+
 def _whole_file_own(
     root: Path, common: Path, run_id: str, path: str, head: bytes, tree: bytes, own_shas: set,
     peer_dirs: dict, parent_dir: Optional[Path],
@@ -716,6 +780,10 @@ def _whole_file_own(
             unexplained -= _same_session_explained(
                 root, common, run_id, path, tree_lines, unexplained,
                 mine | _em_sessions(root, run_id), _lineage_ids(root, run_id) | set(same),
+            )
+        if unexplained and pre_lines != tree_lines:
+            unexplained -= _replay_explained(
+                root, run_id, path, head, unexplained, mine | _em_sessions(root, run_id), same,
             )
         if unexplained:
             return {

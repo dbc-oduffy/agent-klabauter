@@ -135,3 +135,33 @@ def test_pre_stage_lines_the_runs_own_journal_wrote_are_explained(repo):
     journal.append(root / RECORD_DIR_ROOT / RUN, PATH, "write", "", pre.decode())
     res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
     assert res == {"bytes": tree, "excluded": []}
+
+
+def _composite(repo, old_session):
+    """`x = 1` before the stage: an older run wrote the file with `x = `, this run's journal completes it; no single
+    entry holds the line, and the diff is too coarse to split."""
+    root, git = repo
+    pre = _body("own", extra="x = 1")
+    tree = pre + b"y = 2\n"
+    _stage(root, RUN, "S1", pre_blob=pre, git=git)
+    _record(root, git, root / RECORD_DIR_ROOT / RUN, tree)
+    old = _stage(root, OLD, old_session)
+    journal.append(old, PATH, "write", "", _body("own", extra="x = ").decode())
+    journal.append(root / RECORD_DIR_ROOT / RUN, PATH, "edit", " = \n", " = 1\n")
+    _age_out(root, old)
+    return root, tree
+
+
+@pytest.mark.spawns_process
+def test_a_line_built_by_edits_of_two_same_session_runs_is_explained_by_their_replay(repo):
+    """Example-Game-Repo 755d8c manifest-schema.ts: one line built by three edits from three runs of one session."""
+    root, tree = _composite(repo, "S1")
+    res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
+    assert res == {"bytes": tree, "excluded": []}
+
+
+@pytest.mark.spawns_process
+def test_a_replay_needing_another_sessions_edit_still_refuses(repo):
+    root, tree = _composite(repo, "S2")
+    res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
+    assert "bytes" not in res and res["refused"] == ohc.PRE_STAGE_DIRT
