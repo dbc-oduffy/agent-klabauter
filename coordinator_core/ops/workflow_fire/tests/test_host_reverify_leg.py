@@ -4,6 +4,7 @@ import hashlib
 import json
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
@@ -700,3 +701,30 @@ def test_review_reverify_batch_stamps_each_inventory_with_the_run_it_was_asked_f
     assert reply["inventories"][0]["slice_prefix"] == run_prep_slice_prefix("run-a", base)
     assert review_reverify.prefix_belongs_to_run(run_prep_slice_prefix("run-a", base), "run-a", base)
     assert not review_reverify.prefix_belongs_to_run(foreign_prefix, "run-a", base)
+
+
+def test_an_empty_inventory_falls_back_to_the_manifests_declared_test_targets(tmp_path, monkeypatch):
+    """Example-Game-Repo 37933f: a nested project's tests (tools/x/tests) are in no inventory; the manifest declares them."""
+    from coordinator_core.session.record_homes import home_dir
+
+    repo = tmp_path / "product"
+    (repo / "tools" / "x" / "tests").mkdir(parents=True)
+    (repo / "tools" / "x" / "tests" / "test_wrap.py").write_text("def test_x():\n    pass\n", encoding="utf-8")
+    run_dir = Path(home_dir(str(repo), "warp")) / "run"
+    run_dir.mkdir(parents=True)
+    (run_dir / "manifest.json").write_text(json.dumps({"test_targets": ["tools/x/tests/test_wrap.py"]}), encoding="utf-8")
+    monkeypatch.setattr(headless, "_invoke_source", lambda *_args: {"inventories": [{
+        "edited": ["tools/x/wrap.py"], "created": [], "owned": [], "tripwires": [],
+        "tripwires_not_selected": [], "error": None,
+    }], "error": None})
+    seen = []
+
+    def _leg(_root, _out, _artifacts, selected, *_rest):
+        seen.extend(selected)
+        return 0, {"tests_run": len(selected), "status": "pass", "status_after": "pass"}
+
+    monkeypatch.setattr(headless, "_run_pinned_test_leg", _leg)
+    receipt = headless._reverify_test_leg(
+        {"base": "a" * 40, "slice_prefixes": ["prep"], "run_key": "run"}, str(repo), tmp_path / "operations", 30)
+    assert seen == ["tools/x/tests/test_wrap.py"]
+    assert "no runnable Python test target" not in str((receipt or {}).get("reverify_error"))

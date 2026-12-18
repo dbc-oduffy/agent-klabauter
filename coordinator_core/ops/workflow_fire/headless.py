@@ -1685,14 +1685,15 @@ def _test_infra_failure(root: Path, artifacts: Path, targets: list[str], measure
             "summary": f"test_infra_failure: pytest exit {bad_code} ({meaning}) for target(s): {', '.join(bad)}"}
 
 
-def _declared_code_paths(repo: str, run_key: str) -> list[str]:
-    """The run manifest's `review_code_paths`, [] when the manifest is absent, unreadable or declares none."""
+def _declared_code_paths(repo: str, run_key: str, key: str = "review_code_paths") -> list[str]:
+    """The run manifest's `key` list (`review_code_paths` by default), [] when the manifest is absent, unreadable
+    or declares none."""
     from coordinator_core.session.record_homes import home_dir
     try:
         data = json.loads((Path(home_dir(str(repo), "warp")) / run_key / "manifest.json").read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
         return []
-    paths = data.get("review_code_paths") if isinstance(data, dict) else None
+    paths = data.get(key) if isinstance(data, dict) else None
     return [p for p in paths if isinstance(p, str)] if isinstance(paths, list) else []
 
 
@@ -1746,12 +1747,18 @@ def _reverify_test_leg(params: dict, repo: str, artifacts: Path, timeout: float,
     ):
         return None  # Mixed-language reverify retains its existing Node test route.
     root = Path(repo).resolve()
-    selected = []
-    for target in targets:
+
+    def runnable(target: str) -> bool:
         path = (root / target).resolve()
-        if (not Path(target).is_absolute() and not target.startswith("-") and path.is_relative_to(root)
-                and path.is_file() and path.name.startswith("test_") and path.suffix == ".py"):
-            selected.append(target)
+        return (not Path(target).is_absolute() and not target.startswith("-") and path.is_relative_to(root)
+                and path.is_file() and path.name.startswith("test_") and path.suffix == ".py")
+
+    selected = [target for target in targets if runnable(target)]
+    if edited and not errors and not selected:
+        # The inventory finds no test for a nested project (Example-Game-Repo 37933f: tools/likeness-prototype/tests);
+        # the run manifest's own `test_targets` are the run's declared cover.
+        selected = [target for target in _declared_code_paths(repo, run_key, "test_targets") if runnable(target)]
+        targets = list(dict.fromkeys(targets + selected))
     receipt = {"edited": edited, "failing": [], "failing_detail": [], "reverted": [],
                "status_before": "indeterminate" if errors or edited else "not_run",
                "reverify_error": "; ".join(errors) if errors else None, "tests_run": 0,
