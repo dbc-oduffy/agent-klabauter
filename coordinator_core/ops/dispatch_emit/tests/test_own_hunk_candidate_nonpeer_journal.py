@@ -126,3 +126,12 @@ def test_a_same_session_journal_equal_to_the_tree_explains_nothing(repo):
     root, pre, tree = _setup(repo, "S1", old_text=_body("own", extra="x = 1") + b"y = 2\n")
     res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
     assert "bytes" not in res and res["refused"] == ohc.PRE_STAGE_DIRT
+
+
+@pytest.mark.spawns_process
+def test_pre_stage_lines_the_runs_own_journal_wrote_are_explained(repo):
+    """755d8c: an unrecorded copy restored its earlier fires' edits; its own journal still holds them."""
+    root, pre, tree = _setup(repo, "S2")
+    journal.append(root / RECORD_DIR_ROOT / RUN, PATH, "write", "", pre.decode())
+    res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
+    assert res == {"bytes": tree, "excluded": []}

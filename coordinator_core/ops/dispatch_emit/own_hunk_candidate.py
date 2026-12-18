@@ -679,6 +679,12 @@ def _whole_file_own(
         lines = _stripped(root, common, path, sha)
         if lines is not None and lines != tree_lines:
             explained.update(lines)
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+
+    for entry in own_edit_journal.entries(record_dir(root, run_id)).get(own_edit_journal.norm_path(path), []):
+        lines = [ln.strip() for ln in _key(str(entry.get("new") or "").encode("utf-8"))]
+        if lines != tree_lines:
+            explained.update(lines)
     mine = _owner_sessions(record_dir(root, run_id))
     for member in _lineage_ids(root, run_id):
         mine |= _owner_sessions(record_dir(root, member))
