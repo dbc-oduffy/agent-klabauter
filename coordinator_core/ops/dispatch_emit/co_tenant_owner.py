@@ -118,12 +118,13 @@ def _workflow_executing(root: Path, run_id: str) -> bool:
 
 
 def _recent_heartbeat(root: Path, run_id: str) -> bool:
-    """True when the run's run-stage record shows a non-`halted` stage or a `last_activity_at` inside the heartbeat window: weak evidence, which only turns a not-live verdict into indeterminate."""
+    """True when the run's run-stage record shows a `last_activity_at` inside the heartbeat window, or a non-`halted`
+    stage with no stamp at all: weak evidence, which only turns a not-live verdict into indeterminate. A `staged` or
+    `minted` stage whose stamp is past the window is no heartbeat (the engine itself reads it died_mid_stage): Mac
+    c7b973 waited forever on a9c691, staged, launcherless and its producers dead."""
     from datetime import datetime, timezone
 
     stage = ask_contract.read_run_stage(root, run_id) or {}
-    if stage.get("stage") in ("staged", "minted"):
-        return True
     if stage.get("last_activity_at") is None and isinstance(stage.get("stage"), str) and stage["stage"] not in ("halted", "landed"):
         return True
     try:

@@ -26,7 +26,10 @@ _PARAMS = (
     Field("reason", "str"),
 )
 
-_CHECK_PARAMS = (Field("run_id", "nonempty_str", required=True),)
+_CHECK_PARAMS = (
+    Field("run_id", "nonempty_str", required=True),
+    Field("row_id", "nonempty_str", required=False),
+)
 
 _DEFAULT_DETAIL = "cancelled by workflow.cancel; fire the sizing fresh"
 _UNBOUND_DETAIL = (
@@ -182,7 +185,9 @@ def row_start_stop(root: Path, run_id: str) -> Optional[dict]:
 
 @register_op("workflow.cancelled_check")
 def _cancelled_check_handler(params: dict, repo_root: Optional[Path] = None) -> dict:
-    """JSON-RPC "workflow.cancelled_check": params `run_id` (str, required). Read-only.
+    """JSON-RPC "workflow.cancelled_check": params `run_id` (str, required), `row_id` (str, optional). Read-only.
+
+    With `row_id` and no cancel, the reply adds `parked: {row, reason}` when the run's park chain names the row.
 
     Replies `row_start_stop(...)` (`{cancelled: true, run_id, error}`) for a live cancel, a superseded run or
     a run with a cancelled `superseded_by` successor, else
@@ -198,7 +203,26 @@ def _cancelled_check_handler(params: dict, repo_root: Optional[Path] = None) -> 
     if not safe_id(run_id):
         return {"error": f"workflow.cancelled_check: run_id {run_id!r} is not a safe run id"}
     root = main_worktree_root(Path(repo_root))
-    return row_start_stop(root, run_id) or {"cancelled": False, "run_id": run_id}
+    stop = row_start_stop(root, run_id)
+    if stop is not None:
+        return stop
+    reply = {"cancelled": False, "run_id": run_id}
+    row_id = params.get("row_id")
+    if row_id:
+        reason = _parked_reason(root, run_id, row_id)
+        if reason:
+            reply["parked"] = {"row": row_id, "reason": reason}
+    return reply
+
+
+def _parked_reason(root: Path, run_id: str, row_id: str) -> Optional[str]:
+    """The park reason `row_id` carries on `run_id`'s `resumed_from` chain, else None; a read failure reads as not parked."""
+    from coordinator_core.ops.dispatch_emit import run_park_rows
+
+    try:
+        return run_park_rows.read_chain(root, run_id).get(row_id)
+    except (OSError, ValueError, KeyError):
+        return None
 
 
 @register_op("workflow.cancel")

@@ -99,15 +99,26 @@ def test_a_held_token_older_than_the_halt_marker_with_no_live_workflow_and_no_he
 
 
 def test_disagreeing_evidence_is_indeterminate_and_parks(repo) -> None:
-    """Token held but minted before the halt marker, no workflow proof, yet the run-stage reads staged: the sources disagree."""
+    """Token held but minted before the halt marker, no workflow proof, yet the run-stage reads staged and was stamped
+    inside the heartbeat window: the sources disagree."""
     _hold(repo)
     rd = repo / "state" / "warp" / HOLDER
     (rd / "halted.json").write_text(json.dumps({"status": "halted", "run_artifacts": {"withheld": {PEER: "kept"}}}), encoding="utf-8")
-    (rd / ask_contract.RUN_STAGE_FILE).write_text(json.dumps({"stage": "staged", "last_activity_at": STALE}), encoding="utf-8")
+    fresh = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    (rd / ask_contract.RUN_STAGE_FILE).write_text(json.dumps({"stage": "staged", "last_activity_at": fresh}), encoding="utf-8")
     assert co_tenant_owner.holder_liveness(repo, HOLDER) == co_tenant_owner.INDETERMINATE
     assert co_tenant_owner.owner_of(repo, PEER, exclude_run_id=WAITER) == {"run_id": HOLDER, "state": co_tenant_owner.INDETERMINATE}
     out = co_tenant_owner.resolve(repo, WAITER, _exc())
     assert out["parked"] == co_tenant_owner.PARKED and out["owner"] == HOLDER
+
+
+def test_a_staged_stage_stamped_long_ago_is_no_heartbeat(repo) -> None:
+    """Mac c7b973 behind a9c691: token minted before the halt, nothing executing, stage still `staged` from hours ago."""
+    _hold(repo)
+    rd = repo / "state" / "warp" / HOLDER
+    (rd / "halted.json").write_text(json.dumps({"status": "halted", "run_artifacts": {"withheld": {PEER: "kept"}}}), encoding="utf-8")
+    (rd / ask_contract.RUN_STAGE_FILE).write_text(json.dumps({"stage": "staged", "last_activity_at": STALE}), encoding="utf-8")
+    assert co_tenant_owner.holder_liveness(repo, HOLDER) == co_tenant_owner.NOT_LIVE
 
 
 def test_a_live_workflow_with_no_held_token_is_indeterminate_not_absent(repo) -> None:
