@@ -3472,13 +3472,23 @@ def _legacy_clear(root: Path, git_root: Path, run_id: str, data: dict, measured:
     return True
 
 
-def _newer_than_measured(root: Path, run_id: str, measured_at: object) -> str:
+def _newer_than_measured(root: Path, run_id: str, measured_at: object, verified: Optional[dict] = None) -> str:
     """`<path> written after measured_at` for the run-owned worktree path whose mtime is newest past the
     verdict's `measured_at` stamp, `measured_at absent or unreadable` when the stamp cannot be read, `""` when
     no run-owned path is newer. Session-local files (a reviewer's sidecar) and the run's own records (its plan,
     delivery doc, state/ files) are not under test and never stale it: Example-Game-Repo f71e47's landing rewrote its plan
-    doc on every attempt, so a green verdict read stale forever and each re-send spawned another overlay."""
+    doc on every attempt, so a green verdict read stale forever and each re-send spawned another overlay.
+    Content, not mtime, decides for a footprint path: a path whose current blob is the one the verdict was keyed
+    to (`verified`, `{path: blob}`) is unchanged however newly a halt's park or restore rewrote it, and a file
+    under the run's own record dir is the run's record, never under test."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
     from coordinator_core.ops.dispatch_emit.halted_record_commit import is_halt_record_path
+
+    verified = verified or {}
+    try:
+        record_rel = record_dir(root, run_id).resolve().relative_to(root.resolve()).as_posix() + "/"
+    except (OSError, ValueError):
+        record_rel = None
 
     try:
         stamp = datetime.fromisoformat(str(measured_at)).timestamp() if measured_at else None
@@ -3488,7 +3498,9 @@ def _newer_than_measured(root: Path, run_id: str, measured_at: object) -> str:
         return "measured_at absent or unreadable"
     newest, newest_at = "", stamp
     for rel in dict.fromkeys([*_own_write_set(root, run_id), *_printed_writes(root, run_id)]):
-        if rel.startswith(".coordinator-local/") or is_halt_record_path(rel):
+        if rel.startswith(".coordinator-local/") or is_halt_record_path(rel) or rel in verified:
+            continue
+        if record_rel and rel.replace("\\", "/").startswith(record_rel):
             continue
         try:
             mtime = (root / rel).stat().st_mtime
@@ -3542,7 +3554,7 @@ def check_verdict(root: Path, run_id: str, measured: dict, git_root: Optional[Pa
     if moved:
         return OverlayVerdict("mismatch", f"the overlay verdict was keyed to a different {moved}", seeds)
     if isinstance(stored, dict):
-        newer = _newer_than_measured(root, run_id, data.get("measured_at"))
+        newer = _newer_than_measured(root, run_id, data.get("measured_at"), current["own_blobs"])
         if newer:
             return OverlayVerdict("mismatch", f"{STALE_DETAIL}: {newer}", seeds)
     verdict = data.get("verdict")

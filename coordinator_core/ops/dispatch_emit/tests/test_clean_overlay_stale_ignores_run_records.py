@@ -34,3 +34,25 @@ def test_a_plan_doc_rewritten_after_the_verdict_does_not_stale_it(tmp_path, monk
 def test_a_product_file_rewritten_after_the_verdict_still_stales_it(tmp_path, monkeypatch) -> None:
     measured_at = _setup(tmp_path, monkeypatch)
     assert cov._newer_than_measured(tmp_path, RUN, measured_at) == f"{TEST} written after measured_at"
+
+
+def test_a_footprint_file_rewritten_with_its_verified_bytes_does_not_stale_it(tmp_path, monkeypatch) -> None:
+    measured_at = _setup(tmp_path, monkeypatch)
+    verified = {TEST: "a" * 40}
+    assert cov._newer_than_measured(tmp_path, RUN, measured_at, verified) == ""
+
+
+def test_a_footprint_file_absent_from_the_verified_blobs_still_stales_it(tmp_path, monkeypatch) -> None:
+    measured_at = _setup(tmp_path, monkeypatch)
+    assert cov._newer_than_measured(tmp_path, RUN, measured_at, {"other.py": "b" * 40}) == f"{TEST} written after measured_at"
+
+
+def test_a_file_nested_in_the_runs_record_dir_does_not_stale_it(tmp_path, monkeypatch) -> None:
+    measured_at = _setup(tmp_path, monkeypatch)
+    nested = f"state/warp/{RUN}/end-of-run/game-dev.md"
+    (tmp_path / nested).parent.mkdir(parents=True, exist_ok=True)
+    (tmp_path / nested).write_text("x", encoding="utf-8")
+    old = time.time() - 120
+    os.utime(tmp_path / TEST, (old, old))
+    monkeypatch.setattr(cov, "_own_write_set", lambda root, run_id: [TEST, PLAN, nested])
+    assert cov._newer_than_measured(tmp_path, RUN, measured_at) == ""

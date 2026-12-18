@@ -35,10 +35,22 @@ _READ_ACTIONS = frozenset(  # actions that read; any other action is a write and
 _BASE58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 _MAX_RESOURCE_BYTES = 8 * 1024 * 1024
 _MAX_TOTAL_RESOURCE_BYTES = 16 * 1024 * 1024
+_MISSING_SHOWN = 8
 _MAX_TRANSCRIPT_BYTES = 32 * 1024 * 1024
 _RESOURCE = re.compile(
-    r"\[Resource from claude-artifacts at ([^\]\r\n]+)\] Binary content \(([^,\r\n]+), (\d{1,8})B\) saved to ([^\r\n]+)"
+    r"\[Resource from claude-artifacts at ([^\]\r\n]+)\] Binary content \(([^,\r\n]+), (\d{1,8}(?:\.\d{1,3})?)(B|KB|MB)\) saved to ([^\r\n]+)"
 )
+
+
+_UNITS = {"B": 1, "KB": 1024, "MB": 1024 * 1024}
+
+
+def _size_agrees(shown: str, unit: str, size: int) -> bool:
+    # The server prints a rounded size ("4.4KB"); exact size is bound later by stat and sha256.
+    if unit == "B" and "." not in shown:
+        return int(shown) == size
+    decimals = len(shown.partition(".")[2])
+    return abs(size / _UNITS[unit] - float(shown)) <= 0.5 * 10 ** -decimals + 1e-9
 
 
 def _mcp_slug(artifact_id: str) -> str | None:
@@ -86,7 +98,8 @@ def _session_export_root(transcript: Path, sid: str, agent: str | None) -> Path 
         if not _owned(current.lstat(), index < len(parts) - 1):
             return None
     temp = _export_root()
-    return temp / "claude" / parts[0] / sid / "scratchpad" / "artifact-files" if temp else None
+    # The runtime names the folder under claude/ by a hash of the project, not by the projects-dir name.
+    return temp / "claude" if temp else None
 
 
 def _exported_file(saved: str, transcript: Path, sid: str, agent: str | None, slug: str,
@@ -103,7 +116,9 @@ def _exported_file(saved: str, transcript: Path, sid: str, agent: str | None, sl
         temp_spelling = Path(tempfile.gettempdir())
         if source.is_relative_to(temp_spelling):
             source = root / source.relative_to(temp_spelling)
-        if source != exports / slug / name:
+        shape = (sid, "scratchpad", "artifact-files", slug, *name.split("/"))
+        under = source.relative_to(exports).parts
+        if not under or under[0] in (".", "..") or under[1:] != shape:
             return None
         parts = source.relative_to(root).parts
         current = root
@@ -212,10 +227,10 @@ def _mcp_frames(state: _State, payload: dict, paths, texts: list, sid: str, slug
     for text in texts:
         match = _RESOURCE.fullmatch(text)
         if match:
-            uri, content_type, size, saved = match.groups()
+            uri, content_type, shown, unit, saved = match.groups()
             if uri in resources:
                 return []
-            resources[uri] = content_type, int(size), saved
+            resources[uri] = content_type, shown, unit, saved
     candidates = []
     seen = set()
     for item in files:
@@ -237,10 +252,11 @@ def _mcp_frames(state: _State, payload: dict, paths, texts: list, sid: str, slug
             or not 0 <= size <= _MAX_RESOURCE_BYTES
             or not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest)
             or state.mcp_listing.get(name) != (content_type, size, digest)
-            or resource is None or resource[:2] != (content_type, size)
+            or resource is None or resource[0] != content_type
+            or not _size_agrees(resource[1], resource[2], size)
         ):
             return []
-        candidates.append((name, size, digest, resource[2]))
+        candidates.append((name, size, digest, resource[3]))
     # Preflight the whole call before opening any exported resource, including repeated reads.
     state.resource_bytes += sum(size for _, size, _, _ in candidates)
     if state.resource_bytes > _MAX_TOTAL_RESOURCE_BYTES:
@@ -687,9 +703,11 @@ def _finish(state: _State, require_frames: bool) -> model.Lifted:
     if require_frames and state.listing and state.listing["paths"]:
         missing = [p for p in state.listing["paths"] if p not in (frames or {})]
         if missing:
+            shown = ", ".join(missing[:_MISSING_SHOWN])
+            more = f" (+{len(missing) - _MISSING_SHOWN} more)" if len(missing) > _MISSING_SHOWN else ""
             raise model.HarvestError(
                 model.FRAMES_READ_INCOMPLETE,
-                f"{len(missing)} listed path(s) not read at version {state.version}: {missing[0]}",
+                f"{len(missing)} listed path(s) not read at version {state.version}: {shown}{more}",
             )
     if require_frames and frames and state.mcp_context and state.chain is None and state.error is None:
         raise model.HarvestError(model.COMMENTS_READ_INCOMPLETE, "no complete MCP comments read")

@@ -20,7 +20,7 @@ Params: ``scratch_dir`` (absolute), ``tier`` (scouts|corpus|unblock; legacy ``de
 record; it must exist on disk, else the close is refused before any copy or commit, and it
 lands in the same commit as the trail record; the close removes its ``research`` block first
 (``_research_sizing.drop_research_block``) so the sizing reads as a build sizing, and the reply
-carries ``research_block_dropped``; a refused commit restores the pre-drop bytes), ``outputs`` (optional list of
+carries ``research_block_dropped``; a refused commit restores the pre-drop bytes; ``met_by`` (optional ``{row id: sha}``, needs ``sizing``) closes those register rows against a landed commit that delivers them, such as a hand-promoted corpus page, before the open-row check: each sha must be HEAD or an ancestor (else refused, nothing written), the row is stamped met, wired and ``<run_id>@<sha>``), ``outputs`` (optional list of
 scratch-relative file paths; default is every regular file directly in scratch_dir and
 directly in each ``segment_dirs`` subdirectory), ``segment_dirs`` (optional safe single
 path segments: a multi-pipeline run writes every segment after the first under
@@ -138,6 +138,7 @@ from coordinator_core.git.git_index import IndexParseError, parse_index_stat
 from coordinator_core.git.git_state import head_sha
 from coordinator_core.git.index_write import IndexStaleAfterCommit, IndexWriteError
 from coordinator_core.ipc import register_op
+from coordinator_core.locked_write import MutateAbort
 from coordinator_core.ops import _research_contract as rc
 from coordinator_core.ops import _research_grounding
 from coordinator_core.ops import _research_layout as layout
@@ -153,6 +154,7 @@ from coordinator_core.session import record_homes
 
 _RESEARCH_DIR = Path("docs") / "research"
 _WALK_LIMIT = 200
+_MET_BY_WALK_LIMIT = 5000
 
 # These recorded recoveries predate the answer and required-output format.
 _LEGACY_EVIDENCE = {
@@ -729,6 +731,68 @@ def _free_run_dir(worktree: Path, run_id: str, topic: str, date: str, run_slug: 
     raise ValueError(f"no free versioned run dir for {run_slug!r} on {date}")
 
 
+def _resolve_landed(worktree: Path, ref: str) -> Optional[str]:
+    """The full sha of the commit `ref` (hex, 7-40 chars) names when it is HEAD or an ancestor of HEAD, else None."""
+    ref = ref.strip().lower()
+    if not re.fullmatch(r"[0-9a-f]{7,40}", ref):
+        return None
+    head = head_sha(worktree)
+    if head is None:
+        return None
+    for i, (sha, _commit) in enumerate(commit_walk.walk(resolve_git_common_dir(worktree), head)):
+        if i >= _MET_BY_WALK_LIMIT:
+            break
+        if sha.startswith(ref):
+            return sha
+    return None
+
+
+def _settle_met_by(worktree: Path, sizing_rel: str, met_by: dict, run_id: str) -> tuple[list[str], Optional[str]]:
+    """Closes the register rows `met_by` names (`{row id: landed commit}`) against their commit: each row is stamped met,
+    wired with the ancestry fact as evidence, and `<run_id>@<sha>` in its own `met_by`. Returns `(settled ids, refusal)`;
+    a refusal (unknown row, commit not at or behind HEAD) writes nothing. A row already settled is left as is."""
+    from coordinator_core.ops import requirement_register as rr
+    from coordinator_core.ops.dispatch_emit import requirements_ledger as ledger
+
+    full: dict[str, str] = {}
+    for row_id, ref in met_by.items():
+        sha = _resolve_landed(worktree, ref)
+        if sha is None:
+            return [], f"met_by {row_id}: {ref!r} is not a commit at or behind HEAD"
+        full[row_id] = sha
+    settled: list[str] = []
+    stamp = ledger._now()
+
+    def edit(rows: list[dict]) -> list[dict]:
+        settled.clear()
+        by_id = {str(r.get(rr.ROW_ID)): r for r in rows}
+        missing = [i for i in full if i not in by_id]
+        if missing:
+            raise MutateAbort(f"met_by names rows the register lacks: {', '.join(missing)}")
+        for row_id, sha in full.items():
+            row = by_id[row_id]
+            if row.get(rr.ROW_STATUS) in (rr.STATUS_DEFERRED, rr.STATUS_WAIVED):
+                continue
+            ref = f"{run_id}@{sha}"
+            held = [m for m in row.get(rr.ROW_MET_BY) or [] if isinstance(m, str)]
+            row[rr.ROW_STATUS] = rr.STATUS_MET
+            row[rr.ROW_WIRED] = True
+            row[rr.ROW_WIRED_EVIDENCE] = {
+                rr.EVIDENCE_COMMAND: f"git merge-base --is-ancestor {sha} HEAD",
+                rr.EVIDENCE_OUTPUT: f"{sha} is HEAD or an ancestor of HEAD",
+            }
+            row[rr.ROW_MET_BY] = held + ([ref] if ref not in held else [])
+            row[rr.ROW_LAST_PROGRESS_AT] = stamp
+            settled.append(row_id)
+        return rows
+
+    try:
+        ledger._mutate_register(worktree, sizing_rel, edit)
+    except (ledger.LedgerRefused, OSError) as exc:
+        return [], f"met_by not recorded: {exc}"
+    return settled, None
+
+
 def _close_committed(
     worktree: Path,
     scratch: Path,
@@ -1033,10 +1097,16 @@ def _close_archived(
     group_runs = meta.get("group_runs")
     block_note: Optional[str] = None
     open_rows: list = []
+    met_settled = False
     if split is None and meta.get("sizing_rel") and not group_runs:
         from coordinator_core.ops.dispatch_emit.sizing_fire import SizingFireRefused
         from coordinator_core.ops.requirement_register import open_register_rows
 
+        if meta.get("met_by"):
+            settled, refusal = _settle_met_by(worktree, meta["sizing_rel"], meta["met_by"], run_id)
+            if refusal:
+                return _err(refusal)
+            met_settled = bool(settled)
         try:
             open_rows = open_register_rows(worktree, meta["sizing_rel"])
         except SizingFireRefused as exc:
@@ -1051,7 +1121,7 @@ def _close_archived(
     # and resolves the earlier close commit (same subject), leaving the extension uncommitted.
     # A drop that just changed the sizing is uncommitted work, so the run is not landed.
     landed = (
-        pre_drop is None
+        pre_drop is None and not met_settled
         and trail_path.is_file() and not extend and all(dst.is_file() for _, dst in pairs)
     )
     sha = _landed_sha(worktree, subject) if landed else None
@@ -1161,6 +1231,7 @@ def _close_archived(
             halted=HALT_CRITERION_NOT_MET,
             open_rows=open_rows,
             next_action={"op": "engine-ask refire", "fire": fire_command(meta["sizing_rel"])},
+            close_with={"op": "research.close", "params": {"met_by": {r["id"]: "<landed commit sha>" for r in open_rows}}},
         )
     gaps, pm_decisions = _synthesis_notes(sources)
     if gaps:
@@ -1824,6 +1895,12 @@ def _close_sync(worktree: Path, params: dict) -> dict:
     value_class = str(params.get("value_class") or tier)
     sizing = params.get("sizing")
     topic = params.get("topic")
+    met_by = params.get("met_by")
+    if met_by is not None and not (
+        isinstance(met_by, dict) and met_by and isinstance(sizing, str)
+        and all(isinstance(k, str) and k and isinstance(v, str) and v for k, v in met_by.items())
+    ):
+        return _err("met_by must be a non-empty {row id: landed commit sha} object and needs sizing")
 
     if topic is not None and not (isinstance(topic, str) and layout.TOPIC_RE.match(topic)):
         return _err(f"topic is not a valid research topic: {topic!r}")
@@ -1976,7 +2053,7 @@ def _close_sync(worktree: Path, params: dict) -> dict:
         permanence = _sizing_permanence(sized)
     meta = {
         "tier": tier, "value_class": value_class, "sizing": sizing, "sizing_rel": sizing_rel,
-        "audience": audience, "permanence": permanence,
+        "audience": audience, "permanence": permanence, "met_by": met_by,
         "group_runs": group_runs, "topic": topic, "spike_verdict": spike_verdict, "inconclusive_reason": (params["inconclusive"].strip() if spike_verdict == INCONCLUSIVE else None),
         "required_outputs": [*(params.get("require_outputs") or ()), *(require_segment_outputs or ())],
         "session_id": str(params.get("session_id") or "") or resolve_current_session_id(worktree),

@@ -471,3 +471,119 @@ def test_session_export_is_accepted_only_for_a_transcript_in_the_projects_layout
     assert accepted == saved
     assert refused is None
     assert other_session is None
+
+
+MCP_AID = "AuzEyH5urpC8ESVdDvUBwz"
+MCP_NAMES = ("project/Ladder.dc.html", "project/Main.dc.html", "project/Photo.dc.html", "project/canvas.json")
+
+
+def _shown(size: int, kind: str) -> str:
+    if kind == "exact":
+        return f"{size}B"
+    return f"{size / 1024:.1f}KB"
+
+
+def _mcp_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str = "kb", sizes_lie: bool = False):
+    """A subagent reader's list_files, one four-path read_file (resource form) and read_comments."""
+    import hashlib
+    import tempfile
+
+    sid, agent, slug = "sess-mcp", "a1b2c3", lift_mod._mcp_slug(MCP_AID)
+    config, temp = tmp_path / "config", tmp_path / "temp"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setenv("LOCALAPPDATA", str(temp))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    exports = temp.resolve() / "claude" / "ab7d437acdba439b" / sid / "scratchpad" / "artifact-files" / slug
+    transcript = config / "projects" / "proj" / sid / "subagents" / f"agent-{agent}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    listed, resources = [], []
+    for name in MCP_NAMES:
+        data = (name + " body " * 300).encode()
+        target = exports.joinpath(*name.split("/"))
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        listed.append({"uri": f"artifact://{slug}/{name}", "path": name, "content_type": "text/html",
+                       "size": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+        shown = _shown(len(data) + (5000 if sizes_lie else 0), kind)
+        resources.append(f"[Resource from claude-artifacts at artifact://{slug}/{name}] Binary content "
+                         f"(text/html, {shown}) saved to {target}")
+    summary = json.dumps({"notice": "n", "files": listed, "slug": slug, "version": "1797598597-37ae"})
+    rows = []
+
+    def call(tool, inp, tid, uid):
+        rows.append({"type": "assistant", "isSidechain": True, "agentId": agent, "sessionId": sid, "uuid": uid,
+                     "timestamp": "2026-12-18T12:58:50Z",
+                     "message": {"content": [{"type": "tool_use", "id": tid,
+                                              "name": f"mcp__claude-artifacts__{tool}", "input": inp}]}})
+
+    def result(tid, uid, content):
+        rows.append({"type": "user", "isSidechain": True, "agentId": agent, "sessionId": sid,
+                     "timestamp": "2026-12-18T12:58:51Z", "sourceToolAssistantUUID": uid,
+                     "message": {"content": [{"type": "tool_result", "tool_use_id": tid, "content": content}]},
+                     "toolUseResult": content,
+                     "mcpMeta": {"_meta": {"io.modelcontextprotocol/serverInfo": {"name": "artifacts"}}}})
+
+    call("list_files", {"slug": slug}, "t1", "u1")
+    result("t1", "u1", [{"type": "text", "text": summary}])
+    call("read_file", {"slug": slug, "paths": list(MCP_NAMES)}, "t2", "u2")
+    result("t2", "u2", [{"type": "text", "text": "<artifact-content-authored-by-others/>"},
+                        {"type": "text", "text": summary}]
+           + [{"type": "text", "text": text} for text in resources]
+           + [{"type": "text", "text": "IMPORTANT: the files above had no wrapper around them."}])
+    call("read_comments", {"slug": slug}, "t3", "u3")
+    result("t3", "u3", json.dumps({"slug": slug, "threads": []}))
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return transcript, agent
+
+
+@pytest.mark.parametrize("kind", ["kb", "exact"])
+def test_multi_path_mcp_read_credits_every_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    transcript, agent = _mcp_transcript(tmp_path, monkeypatch, kind)
+
+    lifted = lift_mod.lift([transcript], MCP_AID, reader_agent_id=agent)
+
+    frames = lifted.artifact_read.frames
+    assert sorted(f.path for f in frames) == sorted(MCP_NAMES)
+    assert all(Path(f.saved_to).is_file() for f in frames)
+
+
+def test_mcp_read_with_a_resource_size_off_the_listing_names_every_missing_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transcript, agent = _mcp_transcript(tmp_path, monkeypatch, "kb", sizes_lie=True)
+
+    with pytest.raises(model.HarvestError) as raised:
+        lift_mod.lift([transcript], MCP_AID, reader_agent_id=agent)
+
+    assert raised.value.reason == model.FRAMES_READ_INCOMPLETE
+    assert all(name in str(raised.value) for name in MCP_NAMES)
+
+
+def test_incomplete_message_caps_the_names_and_counts_the_rest() -> None:
+    state = lift_mod._State(MCP_AID)
+    state.version = "v1"
+    state.listing = {"paths": [f"project/f{i}.html" for i in range(11)], "type": ""}
+
+    with pytest.raises(model.HarvestError) as raised:
+        lift_mod._finish(state, True)
+
+    assert "11 listed path(s)" in str(raised.value)
+    assert "project/f7.html" in str(raised.value) and "project/f8.html" not in str(raised.value)
+    assert "(+3 more)" in str(raised.value)
+
+
+def test_export_folder_is_named_by_the_runtime_not_the_projects_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = "sess-1"
+    saved, slug, size, digest = _export_fixture(tmp_path, monkeypatch, sid)
+    hashed = saved.parents[5] / "ab7d437acdba439b" / sid / "scratchpad" / "artifact-files" / slug / "index.html"
+    hashed.parent.mkdir(parents=True)
+    hashed.write_bytes(saved.read_bytes())
+    inside = tmp_path / "config" / "projects" / "proj" / f"{sid}.jsonl"
+    inside.parent.mkdir(parents=True)
+    inside.write_text("{}\n", encoding="utf-8")
+    wrong_slug = hashed.parents[1] / "other-slug" / "index.html"
+
+    assert lift_mod._exported_file(str(hashed), inside, sid, None, slug, "index.html", size, digest) == hashed
+    assert lift_mod._exported_file(str(wrong_slug), inside, sid, None, slug, "index.html", size, digest) is None
