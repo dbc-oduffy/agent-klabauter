@@ -35,8 +35,8 @@ def test_evict_records_bytes_and_writes_nothing_to_the_tree(tmp_path: Path) -> N
     assert (root / "tracked.py").read_bytes() == BAD
     assert (root / "new.py").read_bytes() == BAD
     assert (root / "peer.py").read_bytes() == b"peer broken\n"
-    assert idx["tracked.py"] == {"blob": blob_sha(BAD), "head": blob_sha(BAD), "base": None}
-    assert idx["new.py"] == {"blob": blob_sha(BAD), "head": blob_sha(BAD), "base": None}
+    assert idx["tracked.py"] == {"blob": blob_sha(BAD), "head": None, "base": None}
+    assert idx["new.py"] == {"blob": blob_sha(BAD), "head": None, "base": None}
     assert "peer.py" not in idx
     assert (rec / "withheld-blobs" / blob_sha(BAD)).read_bytes() == BAD
     assert json.loads((rec / "evicted.json").read_text()) == idx
@@ -55,7 +55,7 @@ def test_restore_refuses_on_drift_and_leaves_tree(tmp_path: Path) -> None:
     root, rec = _setup(tmp_path)
     hte.evict(root, rec, ["tracked.py", "new.py"])
     (root / "tracked.py").write_bytes(b"someone else\n")
-    (root / "new.py").unlink()
+    (root / "new.py").write_bytes(b"someone else too\n")
     out = hte.restore(root, rec, owned_paths=["tracked.py", "new.py"])
     assert out == {
         "restored": [],
@@ -63,7 +63,15 @@ def test_restore_refuses_on_drift_and_leaves_tree(tmp_path: Path) -> None:
         "refused": {},
     }
     assert (root / "tracked.py").read_bytes() == b"someone else\n"
-    assert not (root / "new.py").exists()
+    assert (root / "new.py").read_bytes() == b"someone else too\n"
+
+
+def test_restore_puts_back_an_untracked_path_the_tree_no_longer_holds(tmp_path: Path) -> None:
+    root, rec = _setup(tmp_path)
+    hte.evict(root, rec, ["new.py"])
+    (root / "new.py").unlink()
+    out = hte.restore(root, rec, owned_paths=["new.py"])
+    assert out["restored"] == ["new.py"] and (root / "new.py").read_bytes() == BAD
 
 
 def test_restore_without_index_is_empty(tmp_path: Path) -> None:
@@ -185,9 +193,41 @@ def test_second_evict_records_the_bytes_the_tree_holds_now(tmp_path: Path) -> No
     hte.evict(root, rec, ["tracked.py"])
     (root / "tracked.py").write_bytes(HEAD)
     again = hte.evict(root, rec, ["tracked.py"])
-    assert again["tracked.py"] == {"blob": blob_sha(HEAD), "head": blob_sha(HEAD), "base": None}
+    assert again["tracked.py"] == {"blob": blob_sha(HEAD), "head": None, "base": None}
     assert (root / "tracked.py").read_bytes() == HEAD
     assert hte.restore(root, rec, owned_paths=["tracked.py"])["restored"] == []
+
+
+def test_evict_head_is_the_head_blob_for_a_tracked_path_and_none_for_an_untracked_one(tmp_path: Path) -> None:
+    repo, rec, _ = _evicted_world(tmp_path)
+    (repo / "t.py").write_bytes(b"a = 2\n")
+    (repo / "n.py").write_bytes(b"n = 1\n")
+    idx = hte.evict(repo, rec, ["t.py", "n.py"])
+    assert idx["t.py"] == {"blob": blob_sha(b"a = 2\n"), "head": blob_sha(b"a = 1\n"), "base": blob_sha(b"a = 1\n")}
+    assert idx["n.py"] == {"blob": blob_sha(b"n = 1\n"), "head": None, "base": None}
+    assert (repo / "t.py").read_bytes() == b"a = 2\n"
+    # the tree holds the parked blob: restore leaves it; a tree reset to HEAD restores; a third blob drifts
+    assert hte.restore(repo, rec, owned_paths=["t.py"])["restored"] == []
+    (repo / "t.py").write_bytes(b"a = 1\n")
+    assert hte.restore(repo, rec, owned_paths=["t.py"], run_id=RUN)["restored"] == ["t.py"]
+    assert (repo / "t.py").read_bytes() == b"a = 2\n"
+    (repo / "t.py").write_bytes(b"a = 3\n")
+    assert hte.restore(repo, rec, owned_paths=["t.py"])["drift"] == {"t.py": "restore-drift"}
+
+
+def test_evict_committed_heads_override_and_restamp_heads_reports_only_changes(tmp_path: Path) -> None:
+    repo, rec, _ = _evicted_world(tmp_path)
+    (repo / "t.py").write_bytes(b"a = 2\n")
+    stamped = blob_sha(b"committed\n")
+    idx = hte.evict(repo, rec, ["t.py"], committed_heads={"t.py": stamped})
+    assert idx["t.py"]["head"] == stamped
+    assert hte.restamp_heads(rec, {"t.py": stamped, "absent.py": "x"}) == []
+    before = (rec / "evicted.json").read_text()
+    assert hte.restamp_heads(rec, {"t.py": blob_sha(b"a = 1\n")}) == ["t.py"]
+    assert json.loads((rec / "evicted.json").read_text())["t.py"]["head"] == blob_sha(b"a = 1\n")
+    assert hte.restamp_heads(rec, {"t.py": None}) == ["t.py"]
+    assert json.loads((rec / "evicted.json").read_text())["t.py"]["head"] is None
+    assert before != (rec / "evicted.json").read_text()
 
 
 def _declare(repo, run_id, paths) -> None:

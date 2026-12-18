@@ -2061,10 +2061,14 @@ def _land(
         drifted = {p for p in _drift_paths(reply.get("blob_drift")) if p in product or p in gone}
         if drifted:
             withheld.update({p: "blob-drift" for p in sorted(drifted)})
-            product = [p for p in product if p not in drifted]
-            gone = [p for p in gone if p not in drifted]
             paths = [p for p in paths if p not in drifted]
             deleted = [p for p in deleted if p not in drifted]
+            drifted |= set(reclose_pairs(worktree_root, paths, deleted, withheld, own_attributed))
+            product = [p for p in product if p not in drifted]
+            gone = [p for p in gone if p not in drifted]
+            art_paths = [p for p in art_paths if p not in drifted]
+            for p in drifted:
+                own_blobs.pop(p, None)
             if (worktree_root / record_dir_rel).is_dir():
                 halted_run.record_withheld(worktree_root / record_dir_rel, withheld)
                 _stamp_ignored_excluded(worktree_root / record_dir_rel, ignored_excluded)
@@ -2101,10 +2105,15 @@ def _land(
                 return _error("ceremony.commit_v2 is not registered", **base)
             if not isinstance(reply, dict):
                 return _error(f"unexpected commit_v2 reply: {reply!r}", **base)
+    restamped: list = []
+    if eviction is not None and eviction.evicted and reply.get("committed"):
+        restamped = _restamp_evicted_heads(worktree_root, reply.get("sha"), eviction.evicted, record_dir_rel)
     extra: dict = {
         **review_reply, **peer_held_by, **baton_reply, **coded_reply, **kept_reply, **extra_evicted,
         **ownerless_reply, **foreign_hunks_reply, **record_reply,
     }
+    if restamped:
+        extra["evicted_head_restamped"] = restamped
     publish_error = reply.get("error") or reply.get("refused")
     extra.update(own_delta_receipt_reply(
         own_delta_rel, written=own_delta_written, write_error=own_delta_write_error,
@@ -2148,6 +2157,60 @@ def _land(
     if tfind:
         extra["advisory"] = landing_targeted_tests.advisory_entries(tfind)
     return {**reply, "paths": paths + deleted, **extra, **code_writes, **base}  # paths: everything the commit names
+
+
+def _committed_heads(worktree_root: Path, sha: str, paths: list) -> Optional[dict]:
+    """``{path: blob sha in commit sha's tree, None when absent}``; None when git cannot answer."""
+    out = _run_git(worktree_root, "ls-tree", "-z", sha, "--", *paths)
+    if out is None:
+        return None
+    heads: dict = {p: None for p in paths}
+    for entry in out.split("\0"):
+        meta, _, rel = entry.partition("\t")
+        fields = meta.split()
+        if rel in heads and len(fields) == 3:
+            heads[rel] = fields[2]
+    return heads
+
+
+def _restamp_evicted_heads(worktree_root: Path, sha: object, evicted: list, record_dir_rel: str) -> list:
+    """After the halt commit ``sha``, stamp each evicted path's ``head`` with the blob that commit's tree
+    carries (a ref-CAS retry rebuilds on a moved HEAD, so the HEAD blob read at eviction can differ).
+    ``evicted.json`` is a local record, never a halt-record commit path (the record-only leak guard
+    refuses it), so the file is rewritten in the tree and not committed. Returns the paths restamped."""
+    from coordinator_core.ops.dispatch_emit import halt_tree_evict
+
+    if not isinstance(sha, str) or not sha:
+        return []
+    heads = _committed_heads(worktree_root, sha, list(evicted))
+    if heads is None:
+        return []
+    return halt_tree_evict.restamp_heads(worktree_root / record_dir_rel, heads)
+
+
+def reclose_pairs(root: Path, paths: list, deleted: list, withheld: dict, own: Iterable[str]) -> list:
+    """Re-run the test/product pair closure over the landing set ``paths`` (in place) after a late withhold,
+    to a fixed point; each path that leaves joins ``withheld`` with its reason. Returns the paths removed."""
+    from coordinator_core.ops.dispatch_emit.halt_landed_closure import close_landing
+    from coordinator_core.ops.dispatch_emit.halted_record_eviction import withhold_tests_of_withheld_product
+
+    removed: list = []
+    own_set = set(own)
+    while True:  # each round only removes paths, so the loop ends at the fixed point however deep the chain
+        before = list(paths)
+        withhold_tests_of_withheld_product(root, paths, withheld)
+        closed, _pulled, closed_withheld = close_landing(
+            root, list(paths), deleted, sorted(own_set), withheld,
+        )  # whole own set: a withheld own partner must be seen to split; a pulled path is never added back
+        kept = set(closed) & set(paths)
+        dropped = [p for p in paths if p not in kept]
+        for p in dropped:
+            withheld[p] = closed_withheld.get(p, HALT_PRODUCT_REASON)
+        paths[:] = [p for p in paths if p in kept]
+        removed.extend(p for p in before if p not in paths and p not in removed)
+        if len(paths) == len(before):
+            break
+    return removed
 
 
 def _own_delta_image(
