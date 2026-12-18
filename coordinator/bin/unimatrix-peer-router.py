@@ -5881,7 +5881,8 @@ class Router:
         endpoint, refusal = self.relay_route(endpoint, to)
         if refusal:
             return {"ok": False, "error": refusal}
-        refused = "" if unbound else self._unsendable_source(source, bound_target, rows)
+        bare_cli = source == "cli" and not bound_target and not any(r.get("name") == "cli" for r in rows)
+        refused = "" if unbound or bare_cli else self._unsendable_source(source, bound_target, rows)
         if refused:
             return {"ok": False, "error": refused}
         transport = None

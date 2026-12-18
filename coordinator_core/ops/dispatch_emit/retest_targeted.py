@@ -730,6 +730,9 @@ def _launch_plan(root: Path, tests: list[str], *, keep_tier: bool = False) -> "t
             if not (pin.command and pin.defect is None):
                 return str(ti.InterpreterPinDefect(config, pin))
             base = [pin.command, *base[1:]]
+    elif _declared_bare_python(config) and runs_pytest:
+        # trap: a detached child's PATH can put a system python3 (no pytest) ahead of the engine's.
+        base = [sys.executable, *base[1:]]
     return (base if keep_tier else _drop_tier_options(base)), groups
 
 
@@ -2045,7 +2048,13 @@ def _child(args, root, path, log_path, run_id, params, tests, dropped, drop_note
     if log_used and status in ("fail", "error") and 1 in codes:
         failed = _failed_node_ids(log_path, root)
         record[landing_retest.FAILED_TESTS_PARAM] = failed
-        if status == "fail":
+        if status == "fail" and not failed:
+            # invariant: a failing verdict names its node ids; with none parsable it is infra, never a test failure.
+            status = record["status"] = "error"
+            reason = (reason + "; " if reason else "") + "pytest failed but the log names no failing node id"
+            record["reason"] = reason
+            record[landing_targeted_tests.ZERO_RUN_CAUSE_KEY] = NODELESS_FAIL_CAUSE
+        elif status == "fail":
             record.update(_classify_reds(root, run_id, params, log_path, failed))
     _stamp_dropped(record, dropped, drop_note)
     if log_used:

@@ -106,6 +106,7 @@ class _Plan:
         self.cfg = cfg
         self.files = {}
         self.unmapped = set()
+        self.command_skill_outs = set()
         self.suffixes = tuple(token_suffixes)
 
     def miss(self, kind, source, reason) -> None:
@@ -269,6 +270,7 @@ def _command_skills(plan, plugin_root) -> None:
             head[i] = f"name: {name}"
         _ensure_description(head, body, name)
         text = _join_frontmatter(head, body)
+        plan.command_skill_outs.add(out)
         if len(text.encode("utf-8")) > plan.cfg["max_text_bytes"]:
             _put_split_skill(plan, name, text, src)
         else:
@@ -359,7 +361,10 @@ def _skills(plan, plugin_root) -> None:
         if i is None:
             head.insert(0, f"name: {name}")
         out_dir = f"skills/{name}"
-        _put_skill_md(plan, f"{out_dir}/SKILL.md", _join_frontmatter(head, body), f"{src}/SKILL.md")
+        if f"{out_dir}/SKILL.md" in plan.command_skill_outs:
+            plan.miss("skill", f"{src}/SKILL.md", f"output path {out_dir}/SKILL.md already produced by another source")
+        else:
+            _put_skill_md(plan, f"{out_dir}/SKILL.md", _join_frontmatter(head, body), f"{src}/SKILL.md")
         for rel, p in _walk(child):
             if rel != "SKILL.md":
                 plan.put_file(f"{out_dir}/{rel}", p, "skill-file", f"{src}/{rel}")
@@ -1376,16 +1381,24 @@ Coordinator skills and agents are authored against Claude Code tool names; use t
 """
 
 
+TOOL_SURFACE_SKILL = "agy-tool-surface-mapping"
+TOOL_SURFACE_SKILL_DESCRIPTION = "Map Claude Code tool names (Read, Bash, Agent, Workflow, ...) to Agy native tools"
+TOOL_SURFACE_POINTER = f"Skills and agents use Claude Code tool names; read the `{TOOL_SURFACE_SKILL}` skill for the Agy equivalents.\n"
+
+
 def _rules(plan, plugin_root) -> None:
     found = _doctrine_source(plugin_root)
     source = found[1] if found else f"global-doctrine/{DOCTRINE_NAMES[0]}"
-    if getattr(plan, "host", None) == "agy":
+    if plan.cfg.get("rules_tool_surface"):
         head = [f"trigger: {plan.cfg['rules_trigger']}"]
-        data = _join_frontmatter(head, AGY_TOOL_SURFACE_MAPPING).encode("utf-8")
+        skill_head = [f"name: {TOOL_SURFACE_SKILL}", f"description: {TOOL_SURFACE_SKILL_DESCRIPTION}"]
+        skill = _join_frontmatter(skill_head, AGY_TOOL_SURFACE_MAPPING).encode("utf-8")
+        data = _join_frontmatter(head, TOOL_SURFACE_POINTER).encode("utf-8")
         cap = plan.cfg["max_text_bytes"]
-        if len(data) > cap:
-            plan.miss("oversize", source, f"{len(data)} bytes exceeds the {cap}-byte cap")
+        if len(skill) > cap:
+            plan.miss("oversize", source, f"{len(skill)} bytes exceeds the {cap}-byte cap")
             return
+        plan.put(f"skills/{TOOL_SURFACE_SKILL}/SKILL.md", skill, "skill", source)
         plan.put(plan.cfg["rules_path"], data, "rules", source)
         return
     text = _doctrine_text(plugin_root)
@@ -1483,7 +1496,7 @@ def _prepare_out(out_dir, plugin_root):
     return out
 
 
-def generate(plugin_root, out_dir, host: str = "agy"):
+def generate(plugin_root, out_dir, host: str = "agy") -> dict:
     """Write `host`'s plugin tree for `plugin_root` into `out_dir`.
 
     Returns {"written": [sorted posix rel paths, UNMAPPED.json included],
@@ -1501,7 +1514,7 @@ def generate(plugin_root, out_dir, host: str = "agy"):
     plan = _Plan(cfg, cfg.get("token_suffixes", ()))
     plan.host = host
     plan.out_dir = out_dir.resolve().as_posix()
-    if not cfg:
+    if not cfg.get("manifest_path"):
         for kind, source in _inventory(plugin_root):
             plan.miss(kind, source, NO_MAP)
     else:

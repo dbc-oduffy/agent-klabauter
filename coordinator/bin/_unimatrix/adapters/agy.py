@@ -315,6 +315,178 @@ async def agy_turn(leg_sock, tpath, text, interval=1.0, sender=None, wait_reply=
     return await await_reply(tpath, baseline, is_alive, interval)
 
 
+_CHILD_LOG_RETRY_LIMIT = 32
+_CHILD_LOG_SCAN_LIMIT = 128
+_child_log_scan_lock = threading.Lock()
+_child_log_scan = None
+
+
+def _log_owner(record):
+    """Read a leg record that can establish log ownership."""
+    try:
+        owner = json.loads(record.read_bytes())
+    except ValueError:
+        return None
+    if (not isinstance(owner, dict) or owner.get("mode") == "pending"
+            or owner.get("conversation", record.stem) != record.stem):
+        return None
+    pids = [owner.get("pid")]
+    if owner.get("agy_pid") is not None:
+        pids.append(owner["agy_pid"])
+    if record.suffix == ".child-log":
+        previous = owner.get("previous_pids", [])
+        if not isinstance(previous, list):
+            return None
+        pids.extend(previous)
+    return pids if all(type(pid) is int and pid > 0 for pid in pids) else None
+
+
+def _child_log_busy(state, conv, pids):
+    if any(_proc.pid_alive(pid) for pid in pids) or _proc.agy_presence_held(conv):
+        return True
+    spool = agy_spool.spool_path(state, conv)
+    try:
+        if spool.lstat().st_size:
+            return True
+    except FileNotFoundError:
+        pass
+    if (state / f"{conv}.queue.wake").exists() or any(state.glob(f"{conv}.queue.claimed.*")):
+        return True
+    doorbell = state / f"{conv}.doorbell"
+    try:
+        for item in doorbell.iterdir():
+            if item.name not in {"delivery.lock", "publish.lock"}:
+                return True
+            # Delivery leaves its lock files behind after draining.
+            try:
+                with item.open("r+b" if sys.platform == "win32" else "rb") as lock:
+                    if not _transport.lock_file(lock):
+                        return True
+                    _transport.unlock_file(lock)
+            except FileNotFoundError:
+                continue
+    except FileNotFoundError:
+        pass
+    return False
+
+
+def _child_log_info(log, busy):
+    try:
+        return log.lstat()
+    except FileNotFoundError:
+        if not busy:
+            return None
+        # Give a writer that has not opened the log yet a pinned inode.
+        log.touch(exist_ok=False)
+        return log.lstat()
+
+
+def _retire_child_route(record):
+    custody = record.with_suffix(".child-log")
+    pin = custody.with_suffix(".child-log-link")
+    log = record.with_suffix(".log")
+    with agy_spool._locked(record.with_suffix(".start")), agy_spool._locked(log):
+        pids = _log_owner(record)
+        busy = pids and _child_log_busy(record.parent, record.stem, pids)
+        if os.path.lexists(custody):
+            previous = _log_owner(custody)
+            # Both generations can still write to the conversation's log path.
+            if not pids or not previous:
+                return False
+            if busy or _child_log_busy(record.parent, record.stem, previous):
+                info = _child_log_info(log, True)
+                if stat.S_ISREG(info.st_mode):
+                    if not set(pids).issubset(previous):
+                        owner = json.loads(record.read_bytes())
+                        owner["previous_pids"] = sorted(set(previous) - set(pids))
+                        agy_spool._leg()._roster().write_json_atomic(custody, owner)
+                    try:
+                        pinned = os.path.samestat(info, pin.lstat())
+                    except FileNotFoundError:
+                        pinned = False
+                    if not pinned:
+                        next_pin = pin.with_suffix(".child-log-link-next")
+                        next_pin.unlink(missing_ok=True)
+                        os.link(log, next_pin)
+                        os.replace(next_pin, pin)
+                return False
+            pin.unlink(missing_ok=True)
+            custody.unlink()
+        else:
+            pin.unlink(missing_ok=True)
+        if pids:
+            info = _child_log_info(log, busy)
+            if info is None:
+                agy_spool._leg().mark_child_log_retired(log)
+            elif info and stat.S_ISREG(info.st_mode):
+                if busy:
+                    # Pin the inode across passes, including unlink and inode reuse.
+                    os.link(log, pin)
+                    os.replace(record, custody)
+                    return True
+                agy_spool._leg().mark_child_log_retired(log)
+                log.unlink()
+        record.unlink()
+        return True
+
+
+def _retry_child_log(custody):
+    conv = custody.stem
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", conv):
+        return
+    state = custody.parent
+    pin = custody.with_suffix(".child-log-link")
+    log = custody.with_suffix(".log")
+    with agy_spool._locked(custody.with_suffix(".start")), agy_spool._locked(log):
+        if os.path.lexists(custody.with_suffix(".json")):
+            return
+        pids = _log_owner(custody)
+        if not pids or _child_log_busy(state, conv, pids):
+            return
+        try:
+            info = log.lstat()
+        except FileNotFoundError:
+            agy_spool._leg().mark_child_log_retired(log)
+        else:
+            try:
+                same_log = stat.S_ISREG(info.st_mode) and os.path.samestat(info, pin.lstat())
+            except FileNotFoundError:
+                same_log = False
+            if same_log:
+                agy_spool._leg().mark_child_log_retired(log)
+                log.unlink()
+        pin.unlink(missing_ok=True)
+        custody.unlink()
+
+
+def _child_log_retry_batch(state):
+    """Advance the router's directory scan even when an individual retry fails."""
+    global _child_log_scan
+    batch = []
+    with _child_log_scan_lock:
+        if _child_log_scan is not None and _child_log_scan[0] != state:
+            _child_log_scan[1].close()
+            _child_log_scan = None
+        try:
+            if _child_log_scan is None:
+                _child_log_scan = (state, os.scandir(state))
+            for _ in range(_CHILD_LOG_SCAN_LIMIT):
+                entry = next(_child_log_scan[1], None)
+                if entry is None:
+                    _child_log_scan[1].close()
+                    _child_log_scan = None
+                    break
+                if entry.name.endswith(".child-log"):
+                    batch.append(Path(entry.path))
+                    if len(batch) == _CHILD_LOG_RETRY_LIMIT:
+                        break
+        except OSError:
+            if _child_log_scan is not None:
+                _child_log_scan[1].close()
+                _child_log_scan = None
+    return batch
+
+
 def reap_child_legs(state=None, env=None) -> list[str]:
     """Remove the leg record of every conversation agy's store proves a subagent child; returns the conversation ids reaped.
 
@@ -327,14 +499,18 @@ def reap_child_legs(state=None, env=None) -> list[str]:
         records = sorted(state.glob("*.json"))
     except OSError:
         return reaped
+    for custody in _child_log_retry_batch(state):
+        try:
+            _retry_child_log(custody)
+        except OSError:
+            continue
     for record in records:
         conv = record.stem
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", conv):
             continue
         try:
             child = bool(evidence_for("agy", {"conversationId": conv}, os.environ if env is None else env).get("parent_cascade_id"))
-            if child:
-                record.unlink()
+            if child and _retire_child_route(record):
                 reaped.append(conv)
         except OSError:
             continue

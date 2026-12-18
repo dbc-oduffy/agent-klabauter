@@ -90,10 +90,18 @@ def test_pass_writes_verdict_the_gate_accepts(repo, tmp_path: Path) -> None:
 def test_fail_writes_status_fail_and_exits_1(repo, tmp_path: Path) -> None:
     rc = retest_targeted.main(
         ["--from-task-output", str(_task_output(tmp_path)), "--tests", "test_a.py", "--repo-root", str(repo), "--detached-child"],
-        run=lambda argv, cwd, **_kw: 1,
+        run=_failing_run,
     )
     assert rc == 1
     assert li.fresh_targeted_verdict(repo, RUN_ID)["status"] == "fail"
+
+
+def _failing_run(argv, cwd, *, log=None, append=False, **_kw) -> int:
+    """A pytest session whose log names its failing node id."""
+    if log is not None:
+        with open(log, "ab" if append else "wb") as sink:
+            sink.write(b"FAILED test_a.py::test_a - assert 0\n1 failed in 0.1s\n")
+    return 1
 
 
 def test_caused_node_ids_name_the_tests(repo, tmp_path: Path) -> None:

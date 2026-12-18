@@ -78,3 +78,14 @@ def test_non_export_root_without_config_is_not_redirected(tmp_path):
     other.mkdir(parents=True)
     (tmp_path / "coordinator.local.md").write_text(f'---\nfast_test_cmd: "{CMD}"\n---\n', encoding="utf-8")
     assert rt._config_root(other) == other
+
+
+def test_a_bare_python_command_in_the_home_repo_runs_on_the_engines_interpreter(tmp_path):
+    import sys
+
+    repo = _repo(tmp_path, configured=True)
+    (repo / "coordinator_core").mkdir()
+    (repo / "test_a.py").write_text("def test_a():\n    pass\n", encoding="utf-8")
+    plan = rt._launch_plan(repo, ["test_a.py"])
+    assert not isinstance(plan, str), plan
+    assert plan[0][0] == sys.executable and plan[0][1:3] == ["-m", "pytest"]

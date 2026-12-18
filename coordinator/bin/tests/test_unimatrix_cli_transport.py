@@ -275,6 +275,28 @@ def test_cli_send_with_no_registered_session_stamps_the_transport_face_never_cli
     assert 'from="cli.' not in content
 
 
+def test_send_as_an_unregistered_name_other_than_cli_still_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the bare `cli` default skips the registered-source check; any other unregistered name is refused."""
+    monkeypatch.setattr(router._transport(), "endpoint_exists", lambda ep: True)
+    sessions = tmp_path / "sessions"
+    write_session(sessions, "mirror.json", "mac-peer", router.endpoint_path("mac-mirror", tmp_path),
+                  macSocketPath="/tmp/cc-socks/mac-peer.sock", farPid=80954)
+    r = router.Router([], sessions_dir=sessions, state_dir=tmp_path / "state", endpoint_dir=tmp_path)
+    delivered = []
+
+    async def face(source, to):
+        return "unimatrix-transport-abc-on-box"
+
+    async def deliver(peer, endpoint, frame):
+        delivered.append(frame)
+
+    r._transport_face, r._deliver_as_peer = face, deliver
+    r.endpoint_of = lambda name: "/tmp/face.sock"
+    reply = asyncio.run(r._dispatch({"op": "send", "as": "ghost", "to": "mac-peer", "text": "hello"}))
+    assert not reply["ok"] and "not sent" in reply["error"], reply
+    assert delivered == []
+
+
 def _vibe_shell(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sid: str, registered: bool, request):
     """A live Vibe root whose process is this shell's parent; returns the loaded unimatrix-send module."""
     spec = importlib.util.spec_from_file_location(

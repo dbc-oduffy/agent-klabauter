@@ -701,6 +701,9 @@ def test_sessionstart_with_a_pending_leg_adds_no_first_action_note(home, monkeyp
 
 
 def test_sessionstart_with_a_live_leg_gives_only_the_registration_note(home, agy_env, monkeypatch, capsys):
+    monkeypatch.setattr(pre, "agy_ancestor_pid", os.getpid)
+    loader = sess.load_sibling
+    monkeypatch.setattr(sess, "load_sibling", lambda n: pre if n == "unimatrix-agy-hook-pretool" else loader(n))
     texts = _main_texts(monkeypatch, capsys, {"conversationId": CONV})
     assert json.loads(record_path(home).read_text()).get("mode", "live") == "live"
     assert texts == [sess.NOTE]
@@ -878,6 +881,20 @@ def test_tool_hooks_leave_the_spool_for_the_next_preinvocation_and_every_hook_lo
     assert len(_preinvocation(monkeypatch, capsys)["injectSteps"]) == 1
     events = [line.split()[2] for line in (d / f"{CONV}.log").read_text().splitlines()]
     assert events == ["PostToolUse", "PreToolUse", "PreInvocation", "drain"]
+
+
+def test_pretool_replaces_an_oversized_legacy_log(home, monkeypatch, capsys):
+    directory = home / "unimatrix" / "agy-legs"
+    directory.mkdir(parents=True, exist_ok=True)
+    log = directory / f"{CONV}.log"
+    log.write_bytes(b"x" * (1024 * 1024 + 1))
+    monkeypatch.setattr(pre, "decide", lambda *a, **k: dict(pre.PASS))
+    for _ in range(3):
+        monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(run_payload())))
+        assert pre.main([]) == 0
+        assert json.loads(capsys.readouterr().out)["decision"] == "allow"
+    assert log.stat().st_size <= 1024 * 1024
+    assert log.read_bytes().count(b"hook PreToolUse\n") == 3
 
 
 def test_live_leg_spool_is_left_to_the_leg(home, capsys, monkeypatch):
@@ -1345,9 +1362,12 @@ def test_sessionstart_records_the_agy_ancestor_and_workspace_cwd(home, agy_env, 
 def test_sessionstart_with_no_agy_ancestor_records_none(home, agy_env, monkeypatch, capsys):
     tree = {HOOK_PID: (LAUNCHER_PID, "python.exe"), LAUNCHER_PID: (1, "cmd.exe")}
     _sess_with_tree(monkeypatch, tree, {"conversationId": CONV})
-    sess.main()
-    assert json.loads(record_path(home).read_text())["agy_pid"] is None
-    assert capsys.readouterr().err == ""
+    assert sess.main() == 0
+    assert not record_path(home).exists()
+    output = capsys.readouterr()
+    notes = json.loads(output.out).get("injectSteps", [])
+    assert all(step["systemMessage"]["systemMessage"] != sess.NOTE for step in notes)
+    assert output.err == ""
 
 
 @pytest.mark.parametrize("payload,expected", [
@@ -1585,7 +1605,8 @@ def test_a_failed_enrollment_heal_logs_a_hook_line_and_the_reply_still_returns(h
         raise RuntimeError("enroll broke")
 
     monkeypatch.setattr(sess, "register_external_session", boom)
-    monkeypatch.setattr(pre, "load_sibling", lambda name: sess)
+    loader = pre.load_sibling
+    monkeypatch.setattr(pre, "load_sibling", lambda name: sess if name == "unimatrix-agy-hook-sessionstart" else loader(name))
     import _unimatrix.session_role as sr
     monkeypatch.setattr(sr, "may_enroll", lambda host, payload: True)
     monkeypatch.setattr(sess, "payload_cwd", lambda payload: str(home))

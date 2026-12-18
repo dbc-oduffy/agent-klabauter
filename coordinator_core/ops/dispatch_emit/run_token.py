@@ -606,6 +606,7 @@ def mint(
     if own_launcher_id is not None:
         record["launcher_id"] = own_launcher_id
     replaced_halted = replaced is not None and _predates_halt(repo_root, replaced)
+    halt_carry = replaced_halted and _predates_halt(repo_root, replaced, (_halted_status(),))
     if carry_prior and replaced is not None and _fresh(replaced) and not replaced_halted:
         holder = replaced.get("launcher_pid")
         is_own_launcher = own_launcher_id is not None and replaced.get("launcher_id") == own_launcher_id
@@ -617,7 +618,7 @@ def mint(
             session = replaced.get("session_id")
             raise RunInFlight(run_id, session if isinstance(session, str) else None, holder)
     if (
-        carry_prior and replaced is not None and _fresh(replaced) and not replaced_halted
+        carry_prior and replaced is not None and _fresh(replaced) and (not replaced_halted or halt_carry)
         and isinstance(replaced.get("sha256"), str) and isinstance(replaced.get("script_path"), str)
     ):
         carried = _prior_entries(replaced, include_own=True)

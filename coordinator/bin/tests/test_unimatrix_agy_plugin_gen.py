@@ -220,7 +220,7 @@ def test_claude_only_tool_names_are_rewritten_in_matchers(plugin, tmp_path: Path
 
 def test_mcp_matcher_maps_to_call_mcp_tool_and_filters_on_the_server(plugin, tmp_path: Path) -> None:
     hooks = {"hooks": {"PostToolUse": [
-        {"matcher": "mcp__project-rag__.*|Agent|SendMessage|AskUserQuestion|Workflow",
+        {"matcher": "mcp__example-retrieval-repo__.*|Agent|SendMessage|AskUserQuestion|Workflow",
          "hooks": [{"type": "command", "command": _door_cmd("a")}]},
         {"matcher": "Bash", "hooks": [{"type": "command", "command": _door_cmd("b")}]},
     ]}}
@@ -342,18 +342,45 @@ def test_commands_become_skills_and_skill_folder_matches_frontmatter_name(plugin
     assert ("skill", "skills/flat.md") in _unmapped(report)
 
 
+@pytest.mark.parametrize("host", ["agy", "vibe"])
+def test_command_skill_is_not_replaced_by_a_same_named_source_skill_stub(plugin, tmp_path: Path, host) -> None:
+    commands = ("distill", "update-docs", "workday-complete", "workweek-complete")
+    for name in commands:
+        (plugin / "commands" / f"{name}.md").write_text(
+            f"---\ndescription: D\n---\nFirst step for {name}.\nLast step for {name}.\n", encoding="utf-8"
+        )
+        folder = plugin / "skills" / name
+        folder.mkdir()
+        (folder / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: D\n---\nOpen commands/{name}.md\n", encoding="utf-8"
+        )
+    out = tmp_path / "out"
+    report = gen.generate(plugin, out, host)
+    for name in commands:
+        projected = f"skills/{name}/SKILL.md"
+        text = (out / projected).read_text(encoding="utf-8")
+        source = (plugin / "commands" / f"{name}.md").read_text(encoding="utf-8")
+        assert text.split("\n---\n", 1)[1] == source.split("\n---\n", 1)[1]
+        assert ("skill", projected) in _unmapped(report)
+    assert (out / "skills" / "real-name" / "SKILL.md").is_file()
+
+
 def test_rules_written_at_table_path_and_unknown_surface_reported(plugin, tmp_path: Path) -> None:
     out = tmp_path / "out"
     report = gen.generate(plugin, out, "agy")
     rules = gen.load_table()["agy"]["rules_path"]
     text = (out / rules).read_text(encoding="utf-8")
-    assert text.startswith("---\ntrigger: always_on\n---\n## Agy Tool & Surface Mapping\n")
+    assert text.startswith("---\ntrigger: always_on\n---\n")
     assert "# doctrine" not in text and "- rule" not in text
-    assert "`Read` -> `read_file`" in text
-    assert "`SendMessage` -> `send_message`" in text and "`unimatrix-send.py`" in text
-    assert "`WebSearch` / `WebFetch` -> `search_web`" in text and "`call_mcp_tool`" in text
-    assert "find_by_name" not in text and "grep_search" not in text
-    assert len(text.encode("utf-8")) <= gen.load_table()["agy"]["max_text_bytes"]
+    assert gen.TOOL_SURFACE_SKILL in text and "read_file" not in text and len(text) < 300
+    skill = (out / "skills" / gen.TOOL_SURFACE_SKILL / "SKILL.md").read_text(encoding="utf-8")
+    assert skill.startswith(f"---\nname: {gen.TOOL_SURFACE_SKILL}\n")
+    assert "## Agy Tool & Surface Mapping" in skill
+    assert "`Read` -> `read_file`" in skill
+    assert "`SendMessage` -> `send_message`" in skill and "`unimatrix-send.py`" in skill
+    assert "`WebSearch` / `WebFetch` -> `search_web`" in skill and "`call_mcp_tool`" in skill
+    assert "find_by_name" not in skill and "grep_search" not in skill
+    assert len(skill.encode("utf-8")) <= gen.load_table()["agy"]["max_text_bytes"]
     assert ("surface", "extras") in _unmapped(report)
     assert json.loads((out / "UNMAPPED.json").read_text(encoding="utf-8"))["unmapped"] == report["unmapped"]
 

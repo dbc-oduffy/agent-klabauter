@@ -49,3 +49,29 @@ def test_fail_with_a_node_id_stays_a_fail_naming_it(tmp_path: Path, monkeypatch)
     record = _dual(tmp_path, monkeypatch, "FAILED tests/test_a.py::test_y - assert 0\n")
     assert record["status"] == "fail"
     assert record[landing_retest.FAILED_TESTS_PARAM] == ["tests/test_a.py::test_y"]
+
+
+def test_a_working_tree_retest_that_fails_naming_no_node_is_infra_not_a_test_failure(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("COORDINATOR_FAST_TEST_CMD", "pytest -q")
+    root = tmp_path / "repo"
+    rec = root / "state" / "warp" / "run-nodeless"
+    rec.mkdir(parents=True)
+    (rec / "manifest.json").write_text(json.dumps({"review_declared_paths": ["src/own.py"]}), encoding="utf-8")
+    (root / "test_a.py").write_text("", encoding="utf-8")
+    out = tmp_path / "task.output"
+    out.write_text(json.dumps({"next_action": {"params": {"run_id": "run-nodeless", "targeted_test_paths": ["test_a.py"]}}}), encoding="utf-8")
+
+    def _run(argv, cwd, *, log=None, timeout=None, append=False):
+        with open(log, "ab" if append else "wb") as sink:
+            if "--collect-only" in argv:
+                sink.write(b"test_a.py::t0\n")
+                return 0
+            sink.write(b"ImportError: cannot import name 'TypeAlias' from 'typing'\n")
+        return 1
+
+    retest_targeted.main(
+        ["--from-task-output", str(out), "--repo-root", str(root), "--detached-child"], run=_run, dirty=lambda r: [],
+    )
+    record = json.loads(landing_retest.fresh_verdict_path(root, "run-nodeless").read_text(encoding="utf-8"))
+    assert record["status"] == "error", record
+    assert record["zero_run_cause"] == retest_targeted.NODELESS_FAIL_CAUSE
