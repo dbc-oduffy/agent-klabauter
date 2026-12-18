@@ -2751,7 +2751,8 @@ def _without_foreign_claimed(
     """``found`` narrowed to dirt the run positively wrote: a path stays only when a self session
     (``land_run._firing_sessions`` plus prior-pass sessions) holds a write claim on it. A path with no
     claimant, only foreign claimants, an unanswerable lookup, or a failing attribution is foreign and
-    is dropped: absence of a witness is never evidence the run wrote it. One claim lookup; spawns nothing."""
+    is dropped: absence of a witness is never evidence the run wrote it. A claimed path a live or halted
+    sibling run owns (``_halted_sibling_owned``) is dropped too. One claim lookup; spawns nothing."""
     try:
         from coordinator_core.ops.dispatch_emit import land_run
         from coordinator_core.session import claim_index, touch_record
@@ -2769,23 +2770,31 @@ def _without_foreign_claimed(
             return [s for s in claimants if touch_record.kind_blocks_a_peer_commit(kinds.get(path, {}).get(s))]
 
         claimed = [path for path in found if any(s in selves for s in writers(path))]
-        sibling = _sibling_declared(repo_root, claimed, run_id) | _cotenant_named(repo_root, claimed, run_id)
+        sibling = (
+            _sibling_declared(repo_root, claimed, run_id)
+            | _cotenant_named(repo_root, claimed, run_id)
+            | _halted_sibling_owned(repo_root, claimed, run_id)
+        )
         return [path for path in claimed if path not in sibling]
     except Exception:  # noqa: BLE001 -- no witness is foreign: a failing attribution drops every candidate
         return []
 
 
 def _without_sibling_owned(repo_root: Path, paths: Sequence[str], run_id: str) -> List[str]:
-    """``paths`` minus those a live sibling run declares or records that this run's own edit journal never
-    wrote: a measured set can hold a sibling's file (shared session), and a sibling's file is the sibling's.
-    An unknowable sibling view drops nothing."""
+    """``paths`` minus those a live or halted-unlanded sibling run declares or records that this run's own
+    edit journal never wrote: a measured set can hold a sibling's file (shared session), and a sibling's file
+    is the sibling's. An unknowable sibling view drops nothing."""
     if not paths:
         return list(paths)
     try:
         from coordinator_core.ops.dispatch_emit import own_edit_journal
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
-        sibling = _sibling_declared(repo_root, paths, run_id) | _cotenant_named(repo_root, paths, run_id)
+        sibling = (
+            _sibling_declared(repo_root, paths, run_id)
+            | _cotenant_named(repo_root, paths, run_id)
+            | _halted_sibling_owned(repo_root, paths, run_id)
+        )
         if not sibling:
             return list(paths)
         journal = own_edit_journal.entries(record_dir(repo_root, run_id))
@@ -2847,6 +2856,66 @@ def _cotenant_named(repo_root: Path, paths: Sequence[str], run_id: str) -> set:
         recorded.update(e["path"] for e in run_write_prints.print_log(repo_root, name) if not e["dropped"])
         named |= wanted & {wrd._norm(p) for p in recorded}
     return named
+
+
+def _halted_sibling_owned(repo_root: Path, paths: Sequence[str], run_id: str) -> set:
+    """Those of ``paths`` a halted, unlanded sibling run owns: declared by exact path in its manifest, or in
+    its own edit journal, withheld set or kept fingerprints. A path this run's own edit journal wrote is its
+    own and never listed. A run in this run's lineage, and a landed, resumed or token-only run, owns
+    nothing here (``warp_run_deliverable._halted`` is true only for a ``halted`` marker). No spawn; the
+    record reads are memoised per call scope. Raises on an unreadable view."""
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops import warp_run_deliverable as wrd
+    from coordinator_core.ops.dispatch_emit import kept_work, own_edit_journal, run_withhold, stranded_sibling
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, record_dir
+    from coordinator_core.ops.dispatch_emit.halted_record_request import _manifest_doc
+
+    wanted = {wrd._norm(p) for p in paths}
+    base = Path(repo_root) / RECORD_DIR_ROOT
+    peers = call_io_scope.memo(
+        "review-prep-peer-dirs", f"{base}\0{run_id}", lambda: stranded_sibling.recent_run_dirs(base, run_id)
+    )
+    kin = _own_kin(repo_root, run_id, [name for name, _ in peers])
+
+    def journaled(rdir: Path) -> set:
+        # trap: ``entries`` walks the lineage (a sizing-sibling scan per run dir); the sibling's own file is the evidence
+        try:
+            raw = own_edit_journal.journal_path(rdir).read_bytes().decode("utf-8", errors="replace")
+        except OSError:
+            return set()
+        out: set = set()
+        for line in raw.splitlines():
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and isinstance(rec.get("path"), str):
+                out.add(own_edit_journal.norm_path(rec["path"]))
+        return out
+
+    def recorded(rdir: Path) -> frozenset:
+        kept = kept_work.kept_fingerprints(rdir)
+        return frozenset(
+            wrd._norm(p)
+            for p in (
+                *stranded_sibling._declared_paths(_manifest_doc(rdir)),
+                *journaled(rdir),
+                *run_withhold.read([rdir]),
+                *(p for p, shas in kept.items() if shas),
+            )
+        )
+
+    named: set = set()
+    for name, rdir in peers:
+        if not wanted - named:
+            break
+        if name in kin or not wrd._halted(repo_root, name):
+            continue
+        named |= wanted & call_io_scope.memo("review-prep-halted-owned", str(rdir), lambda rdir=rdir: recorded(rdir))
+    if not named:
+        return named
+    own = own_edit_journal.entries(record_dir(repo_root, run_id))
+    return {p for p in named if not own.get(own_edit_journal.norm_path(p))}
 
 
 def _unfrozen_reply(

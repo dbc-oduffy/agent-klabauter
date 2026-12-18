@@ -555,7 +555,7 @@ def _own_activity_epoch(
     (`_freshest_run_artifact_epoch`); None when neither exists."""
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
 
-    stage = read_run_stage(root, run_id) or {}
+    stage = _read_stage(root, run_id) or {}
     seen = _stamp_epoch(stage.get("last_activity_at"))
     if seen is None:
         seen = _stamp_epoch(stage.get("started_at"))
@@ -689,6 +689,23 @@ def run_activity_epoch(
     return mine
 
 
+_TAIL_STAGES: ContextVar[Optional[dict]] = ContextVar("wrd_tail_stages", default=None)
+
+
+def _read_stage(root: Path, run_id: str) -> Optional[dict]:
+    """`read_run_stage`, answered once per run while `_live_peer_tail` weighs it: its staleness, wall and
+    activity checks each read the same stage record."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+
+    held = _TAIL_STAGES.get()
+    if held is None:
+        return read_run_stage(root, run_id)
+    key = (str(root), run_id)
+    if key not in held:
+        held[key] = read_run_stage(root, run_id)
+    return held[key]
+
+
 def _stale_at_minted(root: Path, run_id: str, now: Optional[float] = None) -> bool:
     """`_stale_at` for stage `minted` and `MINTED_STALE_SECONDS`; False for a run carrying `plan_started_at`
     or a refire launch whose script still exists (invariant: such a run's stage stays `minted` across an
@@ -696,7 +713,7 @@ def _stale_at_minted(root: Path, run_id: str, now: Optional[float] = None) -> bo
     unstarted, unexpired record (`_parked_stage_wait`)."""
     from coordinator_core.ops.dispatch_emit.ask_contract import PLAN_STARTED_FIELD, read_run_stage
 
-    stage = read_run_stage(root, run_id)
+    stage = _read_stage(root, run_id)
     if stage and stage.get(PLAN_STARTED_FIELD):
         return False
     if _refire_launched(root, run_id):
@@ -748,7 +765,7 @@ def _stale_at(root: Path, run_id: str, stage_name: str, bound: float, now: Optio
 
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
 
-    stage = read_run_stage(root, run_id)
+    stage = _read_stage(root, run_id)
     if not stage or stage.get("stage") != stage_name:
         return False
     if _stamp_epoch(stage.get("last_activity_at")) is None and _stamp_epoch(stage.get("started_at")) is None:
@@ -816,7 +833,7 @@ def _past_wall_timeout(root: Path, run_id: str, now: Optional[float] = None) -> 
 
     from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
 
-    stage = read_run_stage(root, run_id)
+    stage = _read_stage(root, run_id)
     if not stage or stage.get("stage") in ("halted", "landed"):
         return None
     started = _stamp_epoch(stage.get(WALL_START_FIELD))
@@ -1055,6 +1072,14 @@ def _live_peer_run(
 
 def _live_peer_tail(root: Path, run_id: str, sid: str, cwd: Optional[str]) -> bool:
     """The record-reading tail of `_live_peer_run`; a SizingFireRefused run is halted before the stale and wall branches."""
+    token = _TAIL_STAGES.set({})
+    try:
+        return _live_peer_checks(root, run_id, sid, cwd)
+    finally:
+        _TAIL_STAGES.reset(token)
+
+
+def _live_peer_checks(root: Path, run_id: str, sid: str, cwd: Optional[str]) -> bool:
     from coordinator_core.session import touch_record
 
     if _halted(root, run_id, include_superseded=True) or _landed(root, run_id):
