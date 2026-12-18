@@ -381,6 +381,24 @@ def test_its_owner_reopens_a_cancelled_run_and_a_refire_then_resumes_it(tmp_path
     assert hr.halted_run_to_resume(root, SIZING, run_id=RUN) == RUN
 
 
+def test_the_refire_of_a_reopened_run_reads_live_once_its_fire_runs(tmp_path):
+    """Example-Game-Repo 3c561b: after the reopen, fire 4b9e71d6 was running, yet workflow.revise answered run_live false
+    and handed back a refire, because the reopened halt never gave way to the fire that resumed it."""
+    import os
+    import time
+
+    from coordinator_core.ops.workflow_fire.fire import _pid_birth
+
+    root = _root(tmp_path)
+    d = _live_run(root)
+    _cancel(root)
+    assert run_cancel.reopen(root, RUN, "continue") is True
+    _fire(root, RUN, pid=os.getpid(), pid_birth=_pid_birth(os.getpid()), reserved_at=time.time() + 1)
+
+    assert hr.supersede_if_resume_fire_live(root, RUN) is True
+    assert hr.read_strict(d)["status"] == hr.STATUS_RESUMED
+
+
 def test_reopen_of_a_run_that_is_not_cancelled_writes_nothing(tmp_path):
     root = _root(tmp_path)
     d = _live_run(root)

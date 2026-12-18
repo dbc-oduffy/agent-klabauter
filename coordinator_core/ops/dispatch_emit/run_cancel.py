@@ -56,7 +56,8 @@ def cancelled_refusal(record_dir: Path) -> Optional[str]:
 def reopen(root: Path, run_id: str, reason: str) -> bool:
     """Its owner continues a run `workflow.cancel` stopped (Example-Game-Repo 3c561b: a fire was cancelled to stop a bad
     recompose, and the run's revisions and writes had to survive). The `cancelled` marker becomes a `reopened` halt
-    that a refire resumes as a full pass; the cancel moves to the marker's history. False when the run is not
+    that a refire resumes as a full pass; the cancel moves to the marker's history. The reopen stamps a resume
+    request, so the refire's live fire supersedes the marker to `resumed` and workflow.revise reads the run live. False when the run is not
     cancelled: nothing is written."""
     from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
@@ -69,6 +70,7 @@ def reopen(root: Path, run_id: str, reason: str) -> bool:
         reason=f"reopened by its owner after workflow.cancel: {reason}",
         extra={"run_artifacts": marker["run_artifacts"]} if marker.get("run_artifacts") else None,
     )
+    halted_run.stamp_resume_requested(record_dir)
     return True
 
 
