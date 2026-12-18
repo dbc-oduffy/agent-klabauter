@@ -18,6 +18,8 @@ Wire params:
                                 with status absent or ``applied``. An ``APPROVED_AFTER_FIX``
                                 review is clear only with a non-empty ``applied_findings`` (alias
                                 ``appliedFindings``) list or such a ledger; bare, it blocks.
+                                A non-clear review with a ``heldBy``/``held_by`` holder is never
+                                cleared by a ledger; the reply names the holder.
     base_ref (str, optional) — git ref or sha every anchor check reads in place of the working
                                tree (precedence: a git-grep stage's own ref > a claim's
                                ``baseline_ref`` > this). Absent, the newest ``base_ref.json`` run
@@ -207,6 +209,15 @@ def _approved_after_fix(review: dict, read: Optional[tuple]) -> bool:
         if isinstance(applied, list) and any(isinstance(x, str) and x.strip() for x in applied):
             return True
     return False
+
+
+def _holder(review: dict) -> Optional[str]:
+    """The holder a non-clear review names in ``heldBy``/``held_by``; a held review stays held past any ledger."""
+    for key in ("heldBy", "held_by"):
+        value = review.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
 
 
 def _ledger_clear(review: dict, repo_root: Optional[Path]) -> bool:
@@ -652,9 +663,10 @@ def readiness_verdict(
                 "(answered_by: {kind: fix-row, row: <id>}); a PM decision lands as a fix row "
                 "or a ruled_out disposition; a disclosure or ruling file does not clear it",
             ))
-        if _clear(review.get("verdict")) or _approved_after_fix(review, read):
+        holder = _holder(review)
+        if _clear(review.get("verdict")) or (holder is None and _approved_after_fix(review, read)):
             continue
-        if _ledger_verdict(review) and _rows_clear(read):
+        if holder is None and _ledger_verdict(review) and _rows_clear(read):
             continue
         if (
             premise_rows
@@ -663,7 +675,8 @@ def readiness_verdict(
         ):
             # Its findings are the premise rows; judged below, pulls only if a row blocks.
             continue
-        judgment.append(f"{review.get('reviewer')}: {review.get('verdict')!r}")
+        held = f" held by {holder}" if holder else ""
+        judgment.append(f"{review.get('reviewer')}: {review.get('verdict')!r}{held}")
         judgment_source.append("review")
         if str(review.get("verdict")).strip().lower() == "warn":
             advisory_findings += _uncleared_count(read)

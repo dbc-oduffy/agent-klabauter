@@ -1348,3 +1348,25 @@ def test_reply_is_identical_with_and_without_the_pin_write(tmp_path, monkeypatch
     assert notes and "pin not recorded" in notes[0]
     _validate({**failed, "notes": notes})
     assert len(_pin_rows(tmp_path)) == 1
+
+
+_HOLDER = "coordinator:apm"
+
+
+@pytest.mark.parametrize("key", ["heldBy", "held_by"])
+@pytest.mark.parametrize("with_ledger", [False, True])
+def test_blocked_review_held_by_a_holder_is_not_ready_and_names_the_holder(tmp_path, key, with_ledger):
+    common = _plan(tmp_path)
+    entry = {"reviewer": "coordinator:staff-eng", "verdict": "BLOCKED", key: _HOLDER}
+    if with_ledger:
+        entry["ledger"] = _ledger(tmp_path, [{"id": "F1", "verified": True}])
+    reply = op._handler({"plan": REL, "reviews": [entry]}, common)
+    assert reply["verdict"] != "ready"
+    assert _HOLDER in reply["reason"]
+    assert any(_HOLDER in item for item in reply["blocking"])
+
+
+def test_ledger_cleared_blocked_review_without_a_holder_stays_ready(tmp_path):
+    ledger = _ledger(tmp_path, [{"id": "F1", "verified": True}])
+    assert _verdict_for(tmp_path, _review("BLOCKED", ledger)) == "ready"
+    assert _verdict_for(tmp_path, _review("BLOCKED", ledger, heldBy="  ")) == "ready"

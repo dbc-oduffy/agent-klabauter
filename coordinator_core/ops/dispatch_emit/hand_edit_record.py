@@ -40,3 +40,25 @@ def record_hand_edits(root: Path, run_id: str, paths: object, session_id: str = 
             fh.write(json.dumps({"kind": HAND_EDIT_KIND, "path": k, "blob": blobs[k], "at": time.time(),
                                  "session_id": session_id}, sort_keys=True) + "\n")
     return {"recorded": blobs}
+
+
+def blobs(rd: Path, path: str) -> set:
+    """Blob shas of `path` an EM recorded as a hand edit in the run dir `rd`. invariant: unlike a print, such a blob
+    explains lines even when it equals the tree: the EM asserted those bytes as the run's own."""
+    from coordinator_core.ops.dispatch_emit import run_write_prints
+
+    key = run_write_prints._norm(path)
+    out: set = set()
+    try:
+        raw = (Path(rd) / HAND_EDITS_FILE).read_text(encoding="utf-8")
+    except OSError:
+        return out
+    for line in raw.splitlines():
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("kind") == HAND_EDIT_KIND and run_write_prints._norm(str(row.get("path"))) == key:
+            if isinstance(row.get("blob"), str) and row["blob"]:
+                out.add(row["blob"])
+    return out

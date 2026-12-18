@@ -165,3 +165,21 @@ def test_a_replay_needing_another_sessions_edit_still_refuses(repo):
     root, tree = _composite(repo, "S2")
     res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
     assert "bytes" not in res and res["refused"] == ohc.PRE_STAGE_DIRT
+
+
+@pytest.mark.spawns_process
+def test_pre_stage_lines_an_em_hand_edit_recorded_equal_to_the_tree_are_explained(repo):
+    """Example-Game-Repo 6c9fe2: the hand edit's blob is the tree; only the hand-edit record credits those pre-stage lines."""
+    from coordinator_core.ops.dispatch_emit import hand_edit_record
+
+    root, git = repo
+    pre = _body("own", extra="x = 1")
+    tree = pre + b"y = 2\n"
+    rdir = _stage(root, RUN, "S1", pre_blob=pre, git=git)
+    _record(root, git, rdir, tree)
+    res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
+    assert res["refused"] == ohc.PRE_STAGE_DIRT
+    sha = git("hash-object", "-w", "--stdin", data=tree)
+    (rdir / hand_edit_record.HAND_EDITS_FILE).write_text(
+        json.dumps({"kind": hand_edit_record.HAND_EDIT_KIND, "path": PATH, "blob": sha}) + "\n", encoding="utf-8")
+    assert ohc.candidate(root, RUN, PATH, _body(), tree, declared=True) == {"bytes": tree, "excluded": []}
