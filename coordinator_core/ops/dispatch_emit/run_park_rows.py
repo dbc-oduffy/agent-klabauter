@@ -21,7 +21,8 @@ _ROW_RE = re.compile(r"^[A-Za-z0-9_@+][A-Za-z0-9_.@+-]*$")
 
 
 def validate(raw: object) -> list[dict]:
-    """Normalise ``[{row, reason}]``; raise ``ValueError`` naming the first bad entry."""
+    """Normalise ``[{row, reason, release?}]``; raise ``ValueError`` naming the first bad entry. ``release: true``
+    un-parks the row (3c561b: parking C7 held its write-overlap dependent C5 too, and nothing could undo it)."""
     if not isinstance(raw, (list, tuple)):
         raise ValueError("park_rows must be a list of {row, reason}")
     if len(raw) > MAX_ENTRIES:
@@ -38,7 +39,10 @@ def validate(raw: object) -> list[dict]:
         reason = reason.strip() if isinstance(reason, str) else ""
         if not reason:
             raise ValueError(f"park_rows[{i}].reason is empty")
-        out.append({"row": row, "reason": reason[:REASON_CAP]})
+        release = entry.get("release", False)
+        if not isinstance(release, bool):
+            raise ValueError(f"park_rows[{i}].release must be true or false")
+        out.append({"row": row, "reason": reason[:REASON_CAP], **({"release": True} if release else {})})
     return out
 
 
@@ -49,7 +53,8 @@ def record(dir_: Path, entries: list[dict], at: str) -> Path:
     sink = Path(dir_) / PARKED_ROWS_FILE
     sink.parent.mkdir(parents=True, exist_ok=True)
     for e in entries:
-        line = json.dumps({"row": e["row"], "reason": e["reason"], "at": at}, ensure_ascii=False)
+        line = json.dumps({"row": e["row"], "reason": e["reason"], "at": at, **({"released": True} if e.get("release") else {})},
+                          ensure_ascii=False)
         append_line(sink, (line + "\n").encode("utf-8"))
     declare_write(sink)
     return sink
@@ -65,7 +70,7 @@ def read_chain(root: Path, run_id: str) -> dict[str, str]:
 
 
 def read(record_dirs: Iterable[Path]) -> dict[str, str]:
-    """``{row: reason}`` across the dirs; later line wins per row; never raises."""
+    """``{row: reason}`` across the dirs; later line wins per row, and a ``released`` line drops the row; never raises."""
     merged: dict[str, str] = {}
     for d in record_dirs:
         try:
@@ -80,6 +85,8 @@ def read(record_dirs: Iterable[Path]) -> dict[str, str]:
             if not isinstance(obj, dict):
                 continue
             row, reason = obj.get("row"), obj.get("reason")
-            if isinstance(row, str) and row and isinstance(reason, str) and reason:
+            if isinstance(row, str) and row and obj.get("released") is True:
+                merged.pop(row, None)
+            elif isinstance(row, str) and row and isinstance(reason, str) and reason:
                 merged[row] = reason
     return merged
