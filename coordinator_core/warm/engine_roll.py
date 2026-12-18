@@ -120,6 +120,41 @@ def level_stamp(clone: Path) -> None:
         skew.replace_engine_stamp_bytes(clone, (head + "\n").encode("utf-8"))
 
 
+def refresh_installs(clone: Path) -> dict:
+    """Bring the settings-home installs level with `clone`: the Unimatrix installed copy (router and relays)
+    and the `coordinator-invoke` launcher. Each leg reports its own outcome; never raises."""
+    out: dict = {}
+    try:
+        from coordinator_core._settings_home import settings_home
+
+        home = settings_home()
+    except Exception as exc:  # noqa: BLE001
+        return {"error": f"{type(exc).__name__}: {exc}"}
+    try:
+        from coordinator_core.install import klabauter_freshness_apply
+
+        done = klabauter_freshness_apply.refresh_unimatrix_if_stale(clone, home)
+        out["unimatrix"] = (
+            "current"
+            if done is None
+            else f"refreshed {len(done.get('copied') or [])} file(s), router {'restarted' if done.get('router') else 'kept'}"
+        )
+    except Exception as exc:  # noqa: BLE001
+        out["unimatrix"] = f"error: {type(exc).__name__}: {exc}"
+    try:
+        from coordinator_core.install import door_install
+
+        bin_dst = home / "bin"
+        drift = door_install.launcher_engine_stamp_drift(bin_dst, clone)
+        if drift:
+            door_install.install_door(bin_dst, clone, check_only=False)
+        still = door_install.launcher_engine_stamp_drift(bin_dst, clone)
+        out["launcher"] = f"stale: {still}" if still else ("rebuilt" if drift else "current")
+    except (Exception, SystemExit) as exc:  # noqa: BLE001 -- a failed compile exits via SystemExit
+        out["launcher"] = f"error: {type(exc).__name__}: {exc}"
+    return out
+
+
 def _swap(clone: Path, move: Callable[[], Optional[bytes]], *, now: bool = False) -> dict:
     """Run `move` under the handover and publish holds, then swap the pair. `move` raises `_NotMoved` to
     end without a swap; its return, when not None, is the new source-head record."""
@@ -162,7 +197,7 @@ def _swap(clone: Path, move: Callable[[], Optional[bytes]], *, now: bool = False
     }
 
 
-def roll(clone: Path, *, fast_forward: Optional[Callable] = None, now: bool = False) -> dict:
+def _roll(clone: Path, *, fast_forward: Optional[Callable] = None, now: bool = False) -> dict:
     """Bring `clone` level with its upstream and its warm pair onto the result. Never raises.
 
     Moves nothing while a hold is set or, unless `now`, while a headless fire is live on this box."""
@@ -216,6 +251,17 @@ def roll(clone: Path, *, fast_forward: Optional[Callable] = None, now: bool = Fa
             )
     except Exception as exc:  # noqa: BLE001 -- the outcome is recorded, never raised at a caller
         payload.update(outcome="error", ok=False, reason=f"{type(exc).__name__}: {exc}")
+    return payload
+
+
+def roll(
+    clone: Path, *, fast_forward: Optional[Callable] = None, now: bool = False, refresh: Optional[Callable] = None
+) -> dict:
+    """`_roll`, then, on an `ok` outcome (rolled or already level), the settings-home installs brought level
+    with `clone` under `installs`. A refused or failed roll leaves them alone."""
+    payload = _roll(clone, fast_forward=fast_forward, now=now)
+    if payload.get("ok"):
+        payload["installs"] = (refresh or refresh_installs)(Path(clone))
     return payload
 
 

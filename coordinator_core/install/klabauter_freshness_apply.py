@@ -220,6 +220,14 @@ def _run_unimatrix(checkout: Path, settings_home: Path, engine_root: Optional[Pa
     )
 
 
+def refresh_unimatrix_if_stale(checkout: Path, settings_home: Path) -> Optional[dict]:
+    """Refresh the installed Unimatrix copy (router and relays) when it differs from `checkout` or a live
+    router runs other code; `{"copied", "router"}`, or None when nothing was stale."""
+    if not (unimatrix_stale(checkout, settings_home) or _router_stale(checkout, settings_home)):
+        return None
+    return _run_unimatrix(checkout, settings_home, None)
+
+
 def _run_bin_shims(checkout: Path, settings_home: Path, engine_root: Optional[Path]) -> None:
     from coordinator_core.hooks.support import bin_impl_drift
 

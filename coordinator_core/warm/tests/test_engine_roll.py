@@ -44,6 +44,10 @@ def env(tmp_path, monkeypatch):
     state.fires = []
     monkeypatch.setattr(engine_roll, "live_fire_pids", lambda: list(state.fires))
     monkeypatch.setattr(engine_roll, "hold_path", lambda: tmp_path / "hold.json")
+    state.refreshed = []
+    monkeypatch.setattr(
+        engine_roll, "refresh_installs", lambda root: state.refreshed.append(root) or {"unimatrix": "current"}
+    )
     return state
 
 
@@ -190,3 +194,69 @@ def test_the_session_probe_reads_what_launchctl_answers(monkeypatch, code, refus
     monkeypatch.setattr(detached_spawn.os, "getuid", lambda: 501, raising=False)
     monkeypatch.setattr(detached_spawn.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=code))
     assert detached_spawn.desktop_session_refused() is refused
+
+
+def test_a_rolled_engine_has_its_installs_refreshed_after_the_swap(env):
+    out = engine_roll.roll(env.clone, fast_forward=env.ff)
+    assert out["outcome"] == "rolled" and out["installs"] == {"unimatrix": "current"}
+    assert env.refreshed == [env.clone] and len(env.swaps) == 1
+
+
+def test_a_level_engine_still_has_its_installs_refreshed(env):
+    out = engine_roll.roll(env.clone, fast_forward=lambda root, **k: _result(ok=True, behind=0))
+    assert out["outcome"] == "level" and env.refreshed == [env.clone]
+
+
+@pytest.mark.parametrize("first", [_result(ok=False, dirty=True, reason="dirty"), _result(ok=False, reason="diverged")])
+def test_a_refused_roll_refreshes_no_installs(env, first):
+    out = engine_roll.roll(env.clone, fast_forward=lambda root, **k: first)
+    assert out["ok"] is False and env.refreshed == [] and "installs" not in out
+
+
+def test_refresh_installs_runs_the_unimatrix_refresh_and_rebuilds_a_drifted_launcher(tmp_path, monkeypatch):
+    from coordinator_core import _settings_home
+    from coordinator_core.install import door_install, klabauter_freshness_apply as kfa
+
+    monkeypatch.setattr(_settings_home, "settings_home", lambda: tmp_path / "home")
+    seen = []
+    monkeypatch.setattr(
+        kfa, "refresh_unimatrix_if_stale", lambda co, home: seen.append(("unimatrix", co, home)) or {"copied": ["a"], "router": None}
+    )
+    drift = ["built for 000b3b0f"]
+    monkeypatch.setattr(door_install, "launcher_engine_stamp_drift", lambda b, e: drift[0] if drift else None)
+    monkeypatch.setattr(door_install, "install_door", lambda b, e, check_only: seen.append(("door", b, e)) or drift.clear())
+
+    out = engine_roll.refresh_installs(tmp_path / "clone")
+
+    assert seen == [("unimatrix", tmp_path / "clone", tmp_path / "home"), ("door", tmp_path / "home" / "bin", tmp_path / "clone")]
+    assert out == {"unimatrix": "refreshed 1 file(s), router kept", "launcher": "rebuilt"}
+
+
+def test_refresh_installs_leaves_a_current_launcher_alone_and_reports_a_failed_leg(tmp_path, monkeypatch):
+    from coordinator_core import _settings_home
+    from coordinator_core.install import door_install, klabauter_freshness_apply as kfa
+
+    monkeypatch.setattr(_settings_home, "settings_home", lambda: tmp_path / "home")
+
+    def boom(co, home):
+        raise OSError("disk")
+
+    monkeypatch.setattr(kfa, "refresh_unimatrix_if_stale", boom)
+    monkeypatch.setattr(door_install, "launcher_engine_stamp_drift", lambda b, e: None)
+    monkeypatch.setattr(door_install, "install_door", lambda *a, **k: pytest.fail("a current launcher is not rebuilt"))
+
+    out = engine_roll.refresh_installs(tmp_path / "clone")
+
+    assert out == {"unimatrix": "error: OSError: disk", "launcher": "current"}
+
+
+def test_refresh_unimatrix_if_stale_runs_only_for_a_stale_copy_or_router(tmp_path, monkeypatch):
+    from coordinator_core.install import klabauter_freshness_apply as kfa
+
+    ran = []
+    monkeypatch.setattr(kfa, "_run_unimatrix", lambda co, home, root: ran.append(co) or {"copied": [], "router": None})
+    for stale, router, expect in [((), False, None), (("x",), False, {"copied": [], "router": None}), ((), True, {"copied": [], "router": None})]:
+        monkeypatch.setattr(kfa, "unimatrix_stale", lambda co, home, s=stale: s)
+        monkeypatch.setattr(kfa, "_router_stale", lambda co, home, r=router: r)
+        assert kfa.refresh_unimatrix_if_stale(tmp_path, tmp_path) == expect
+    assert len(ran) == 2

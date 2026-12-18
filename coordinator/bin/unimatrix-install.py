@@ -4482,7 +4482,7 @@ def _record_enrolled_source(dest, host, root) -> None:
     path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _enroll_source(host, plugin_root=None, dest=None) -> "EnrollSource":
+def _enroll_source(host, plugin_root=None, dest=None, engine_root=None) -> "EnrollSource":
     """Choose the one root feeding template, standing doctrine and skills for `host`'s enrollment.
 
     Rungs: (1) `plugin_root` or CLAUDE_PLUGIN_ROOT (a failing explicit root raises at once), (2) the content-root
@@ -4511,6 +4511,11 @@ def _enroll_source(host, plugin_root=None, dest=None) -> "EnrollSource":
         found = _source_from_root(cand, f"beside install {cand}")
         if found:
             return found
+    for cand in ((Path(engine_root) / "coordinator", Path(engine_root)) if engine_root else ()):
+        searched.append(str(cand))
+        found = _source_from_root(cand, f"engine install {cand}")
+        if found:
+            return found
     recorded = _read_enrolled_source(dest, host)
     if recorded is not None:
         searched.append(f"last enrolled {recorded}")
@@ -4522,13 +4527,19 @@ def _enroll_source(host, plugin_root=None, dest=None) -> "EnrollSource":
     state = f"pointer value '{pointer}'" if pointer else "no pointer value"
     raise EnrollSourceUnresolved(
         f"no --plugin-root, no CLAUDE_PLUGIN_ROOT; {state}; pointer files read: {', '.join(pointer_files)}; "
-        f"searched: {'; '.join(searched)}")
+        f"searched: {'; '.join(searched)}. {_ENROLL_SOURCE_REMEDY}")
 
 
-def _chosen_enroll_source(label, host, plugin_root, dest, out) -> "EnrollSource | None":
+_ENROLL_SOURCE_REMEDY = (
+    "remedy: name one plugin root holding skills/live-peers/SKILL.md, templates/unimatrix/peer-doctrine.md and "
+    "global-doctrine/ (or templates/global-doctrine/): rerun with CLAUDE_PLUGIN_ROOT=<root> in the environment "
+    "(setup.py --host <h> --enroll-runtime) or pass --plugin-root <root> to unimatrix-install.py --enroll-runtime --hosts <h>")
+
+
+def _chosen_enroll_source(label, host, plugin_root, dest, out, engine_root=None) -> "EnrollSource | None":
     """`_enroll_source` for an enroller: None after printing `<label> runtime: plugin source unresolved: <detail>`."""
     try:
-        return _enroll_source(host, plugin_root, dest)
+        return _enroll_source(host, plugin_root, dest, engine_root)
     except EnrollSourceUnresolved as exc:
         print(f"{label} runtime: plugin source unresolved: {exc}", file=out)
         return None
@@ -4566,6 +4577,43 @@ def resolve_engine_root():
         return str(Path(root)), "published klabauter (repos.agent_klabauter)"
     return None, ("repos.agent_klabauter unset or not a stamped engine build; "
                   "run: machine-local set repos.agent_klabauter <published klabauter root>")
+
+
+def running_stamped_engine() -> "str | None":
+    """The stamped engine build this script runs from, or None. An unstamped checkout is never an answer."""
+    for candidate in (_BIN_DIR.parent.parent, _BIN_DIR.parent):
+        try:
+            if (candidate / "coordinator" / "templates" / "bin" / "_machine_local.py").is_file() and (
+                    candidate / "coordinator_core" / "_engine_stamp").read_bytes().strip():
+                return str(candidate)
+        except OSError:
+            continue
+    return None
+
+
+def record_running_engine(out) -> "str | None":
+    """Record the running stamped engine as repos.agent_klabauter; return its root, or None when not recorded.
+
+    Used only by a first install that found no registered engine; a registry value already present is never touched."""
+    root = running_stamped_engine()
+    if not root:
+        return None
+    reader = Path(root) / "coordinator" / "templates" / "bin" / "_machine_local.py"
+    if not reader.is_file():
+        return None
+    try:
+        done = subprocess.run([sys.executable, str(reader), "set", "repos.agent_klabauter", root],
+                              capture_output=True, text=True, timeout=30,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.SubprocessError) as exc:
+        print(f"engine root: could not record repos.agent_klabauter = {root}: {exc}", file=out)
+        return None
+    if done.returncode != 0:
+        print(f"engine root: could not record repos.agent_klabauter = {root}: "
+              f"{(done.stderr or done.stdout or '').strip()[:200]}", file=out)
+        return None
+    print(f"engine root: recorded repos.agent_klabauter = {root}", file=out)
+    return root
 
 
 def trust_codex_hook(hooks_path, timeout=30, *, dest_dir=None) -> tuple[bool, str]:
@@ -4720,7 +4768,7 @@ def enroll_codex_runtime(engine_root, *, consent=False, check=False, dest_dir=No
             print(f"Codex runtime: {line}", file=out)
         if mcp.mcp not in ("current", "present", "would-write", "would-replace", "drift"):
             return 7
-        source = _chosen_enroll_source("Codex", "codex", plugin_root, dest, out)
+        source = _chosen_enroll_source("Codex", "codex", plugin_root, dest, out, engine_root=root)
         if source is None:
             return 7
         peer_block = render_peer_doctrine(dest, source.template, source.skills, host="codex")
@@ -4819,7 +4867,7 @@ def enroll_agy_runtime(engine_root, *, consent=False, check=False, dest_dir=None
         print(f"Agy runtime: hooks={'drift' if hooks_drift else 'current'} plugin={'current' if plugin_ok else 'drift'} mcp={mcp.mcp}", file=out)
         if mcp.mcp not in ("current", "present", "would-write", "would-repair", "drift"):
             return 7
-        source = _chosen_enroll_source("Agy", "agy", plugin_root, dest, out)
+        source = _chosen_enroll_source("Agy", "agy", plugin_root, dest, out, engine_root=root)
         if source is None:
             return 7
         if check:
@@ -4911,7 +4959,7 @@ def enroll_grok_runtime(engine_root, *, consent=False, check=False, dest_dir=Non
         if trust.mcp not in ("current", "would-write"):
             return _grok_missing(out, f"folder trust {trust.mcp}: {'; '.join(trust.notes) or trust.config_path}",
                                  f"repair or remove {trust.config_path} (valid TOML), then rerun: python scripts/setup.py --i-am-agent")
-        source = _chosen_enroll_source("Grok", "grok", plugin_root, dest, out)
+        source = _chosen_enroll_source("Grok", "grok", plugin_root, dest, out, engine_root=root)
         if source is None:
             return _grok_missing(out, "plugin source unresolved",
                                  "pass --plugin-root <coordinator checkout> or run: machine-local set repos.agent_klabauter <published klabauter root>")
@@ -4992,7 +5040,7 @@ def _skills_only_runtime(label, host, engine_root, check, dest_dir, out, plugin_
     if not host_present(host):
         print(f"{label} runtime: CLI absent; staged, enrolled when it appears", file=out)
         return 7
-    source = _chosen_enroll_source(label, host, plugin_root, dest, out)
+    source = _chosen_enroll_source(label, host, plugin_root, dest, out, engine_root=root)
     if source is None:
         return 7
     selected, skills_root = str(source.root), source.skills
@@ -5952,6 +6000,8 @@ def main(argv=None, version_text=None, dest_dir=None, out=None, hooks_path=None,
     dest = Path(dest_dir) if dest_dir else settings_home() / "unimatrix"
     digest_before = router_closure_digest(dest)
     engine_root, provenance = resolve_engine_root()
+    if not engine_root and record_running_engine(out):
+        engine_root, provenance = resolve_engine_root()
     if not engine_root:
         print(f"REFUSE: engine root unresolved ({provenance}); the install source is the engine checkout's "
               f"coordinator/bin, never this script's own directory", file=out)

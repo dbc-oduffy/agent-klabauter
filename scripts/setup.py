@@ -992,6 +992,27 @@ def _pip_missing_hint(pip_output: str, python: str) -> str | None:
     )
 
 
+#: First pip that builds a pyproject-only tree in editable mode (PEP 660).
+_PIP_MIN_PEP660 = (21, 3)
+
+
+def _pip_too_old_for_editable(python: str) -> str | None:
+    """The pip version string when `python`'s pip predates PEP 660 editable builds (Xcode's /usr/bin/python3
+    ships 21.2.4), else None. An unreadable pip answers None: the install itself reports it."""
+    try:
+        proc = subprocess.run(
+            [python, "-m", "pip", "--version"], capture_output=True, text=True, timeout=60,
+            encoding="utf-8", errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.match(r"pip (\d+)\.(\d+)", proc.stdout or "")
+    if proc.returncode != 0 or not match:
+        return None
+    version = (int(match.group(1)), int(match.group(2)))
+    return f"{version[0]}.{version[1]}" if version < _PIP_MIN_PEP660 else None
+
+
 def _run_pip(argv: list[str]) -> subprocess.CompletedProcess:
     """Run a pip subprocess bounded by `PACKAGE_INSTALL_SECS`, the `install`
     timeout family's member for one `pip install` (Review: code-reviewer
@@ -1694,8 +1715,20 @@ def provision_deps(
             if index == 0:
                 engine_py = candidate.path
             continue
-        if _satisfied(candidate.path):
-            what = "and coordinator_core " if installs_engine else ""
+        # trap: a non-installer interpreter whose pip cannot do an editable pyproject build (Xcode's
+        # /usr/bin/python3) gets the deps only; the engine is served by the installer's own interpreter.
+        engine_leg = installs_engine
+        old_pip = _pip_too_old_for_editable(candidate.path) if installs_engine and index > 0 else None
+        if old_pip:
+            engine_leg = False
+            print(
+                f"[ADVISORY] [deps] {candidate.label} ({candidate.path}) has pip {old_pip}, older than "
+                f"{_PIP_MIN_PEP660[0]}.{_PIP_MIN_PEP660[1]} (no PEP 660 editable build): coordinator_core "
+                "is not installed under it; only its deps are provisioned."
+            )
+        if (_satisfied(candidate.path) if engine_leg or not installs_engine
+                else deps_importable(candidate.path, import_names)):
+            what = "and coordinator_core " if engine_leg else ""
             print(
                 f"PASS [deps] {' '.join(import_names)} {what}already installed "
                 f"under {candidate.label} ({candidate.path}) — no-op."
@@ -1703,7 +1736,7 @@ def provision_deps(
             resolved = candidate.path
         else:
             pip_argv = [candidate.path, "-m", "pip", "install", *dep_specs]
-            if installs_engine:
+            if engine_leg:
                 pip_argv += ["-e", str(agent_klabauter_root)]
             if container_optin_honoured:
                 # The opt-in's sole mechanism. Appended to the pip ARGV only — never
@@ -1741,7 +1774,10 @@ def provision_deps(
                 )
                 _exit_flushed(EXIT_INTERPRETER_UNSUPPORTED)
 
-            if pip_proc.returncode != 0 or not _satisfied(candidate.path):
+            if pip_proc.returncode != 0 or not (
+                _satisfied(candidate.path) if engine_leg or not installs_engine
+                else deps_importable(candidate.path, import_names)
+            ):
                 print(
                     f"FAIL [deps] machine-level install failed under {candidate.path} — "
                     "see output above.",
@@ -1756,7 +1792,7 @@ def provision_deps(
             print(f"PASS [deps] {candidate.label} ({candidate.path}) provisioned and verified.")
             resolved = candidate.path
 
-        if installs_engine:
+        if engine_leg:
             # Plan C8: the engine's editable-install finder -> plain-path
             # .pth conversion.
             conv_result = convert_editable_finder_to_plain_path(
@@ -6242,6 +6278,22 @@ def _vibe_catalog_root() -> "Path | None":
     return next((c for c in (base / "skills", base / "coordinator" / "skills") if c.is_dir()), None)
 
 
+#: The tree this setup.py runs from; the engine whose wiring script a `next:` hint names.
+RUNNING_ENGINE_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _hint_wirer(agent_klabauter_root_resolved: Path) -> Path:
+    """The `unimatrix-install.py` a `next:` hint names: the running stamped engine's own copy,
+    else the resolved root's. Never an inherited operator env such as COORDINATOR_CLONE_ROOT."""
+    running = RUNNING_ENGINE_ROOT / "coordinator" / "bin" / "unimatrix-install.py"
+    try:
+        if running.is_file() and _engine_root_module()._load_shim()._is_stamped_engine_root(RUNNING_ENGINE_ROOT):
+            return running
+    except (ImportError, AttributeError, OSError):  # a missing or older shim falls back to the resolved root
+        pass
+    return agent_klabauter_root_resolved / "coordinator" / "bin" / "unimatrix-install.py"
+
+
 def install_foreign_hosts(
     agent_klabauter_root_resolved: Path, args: Args, check: bool = False, hosts: Optional[Sequence[str]] = None
 ) -> int:
@@ -6323,7 +6375,7 @@ def install_foreign_hosts(
                 print(f"  note: {note}")
             for item in hp.unreachable:
                 if "wiring is DoE's" in item:
-                    wirer = agent_klabauter_root_resolved / "coordinator" / "bin" / "unimatrix-install.py"
+                    wirer = _hint_wirer(agent_klabauter_root_resolved)
                     print(f"  next: python3 {wirer} --install --hosts {host}  (writes {item.split(':')[0]})")
                 else:
                     print(f"  unreachable: {item}")

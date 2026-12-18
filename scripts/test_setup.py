@@ -5065,3 +5065,61 @@ def test_device_enrol_reports_a_timeout_as_timeout_and_a_failed_exit_as_fail(mon
     assert setup_mod.enroll_device_in_unimatrix(Path("/nonexistent"), "py") is False
     err = capsys.readouterr().err
     assert "FAIL [unimatrix-device]" in err and "TIMEOUT" not in err
+
+
+@pytest.mark.parametrize(
+    ("stdout", "returncode", "too_old"),
+    [
+        ("pip 21.2.4 from /Library/x/site-packages/pip (python 3.9)", 0, "21.2"),
+        ("pip 21.3.1 from /x/pip (python 3.9)", 0, None),
+        ("pip 24.0 from /x/pip (python 3.12)", 0, None),
+        ("garbled", 0, None),
+        ("pip 20.0 from /x/pip (python 3.8)", 1, None),
+    ],
+)
+def test_pip_too_old_for_editable_reads_the_pep660_floor(setup_mod, monkeypatch, stdout, returncode, too_old):
+    monkeypatch.setattr(
+        setup_mod.subprocess, "run", lambda argv, **k: setup_mod.subprocess.CompletedProcess(argv, returncode, stdout=stdout)
+    )
+    assert setup_mod._pip_too_old_for_editable("/usr/bin/python3") == too_old
+
+
+def test_provision_deps_old_pip_second_interpreter_gets_deps_only_not_a_failed_editable(
+    setup_mod, monkeypatch, tmp_path, capsys
+):
+    """Xcode's /usr/bin/python3 (pip 21.2.4) refuses `-e` on a pyproject-only tree; the installer's own
+    interpreter serves the engine, so the old-pip candidate is provisioned with deps and an advisory."""
+    root = tmp_path / "root"
+    root.mkdir()
+    _fixture_pyproject(root)
+    _stub_settings_home(setup_mod, monkeypatch, tmp_path)
+    xcode = "/usr/bin/python3"
+    _stub_candidates(
+        setup_mod, monkeypatch, sys.executable,
+        setup_mod.InterpreterCandidate(label="bare python3", path=xcode, consumers=("hooks",)),
+    )
+    monkeypatch.setattr(setup_mod, "_is_externally_managed", lambda interpreter: False)
+    monkeypatch.setattr(setup_mod, "_pip_too_old_for_editable", lambda python: "21.2.4" if python == xcode else None)
+    monkeypatch.setattr(setup_mod, "_engine_installed", lambda interpreter, names, engine_root: interpreter != xcode)
+    state = {"deps": False}
+    monkeypatch.setattr(setup_mod, "deps_importable", lambda interpreter, names: state["deps"])
+    calls = []
+
+    def _fake_run_pip(argv):
+        calls.append(argv)
+        if argv[0] == xcode and "-e" in argv:
+            return setup_mod.subprocess.CompletedProcess(
+                argv, 1, stdout="editable mode currently requires a setuptools-based build"
+            )
+        state["deps"] = True
+        return setup_mod.subprocess.CompletedProcess(argv, 0, stdout="Successfully installed")
+
+    monkeypatch.setattr(setup_mod, "_run_pip", _fake_run_pip)
+    conversions = _stub_editable_finder_conversion(setup_mod, monkeypatch)
+
+    engine_py, _ = setup_mod.provision_deps(root, sys.executable)
+
+    assert engine_py == sys.executable
+    assert [c[0] for c in calls] == [xcode] and "-e" not in calls[0]
+    assert conversions == [(sys.executable, root)]
+    assert "[ADVISORY]" in capsys.readouterr().out
