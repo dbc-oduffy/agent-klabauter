@@ -3266,7 +3266,8 @@ class Router:
     async def _dispatch(self, req) -> dict:
         """`_dispatch_folded`; a send reply also carries what the sender's own Codex outbox held and any undelivered report."""
         resp = await self._dispatch_folded(req)
-        if isinstance(req, dict) and req.get("op") == "send" and isinstance(resp, dict):
+        if (isinstance(req, dict) and req.get("op") == "send"
+                and req.get("engine_notice") is not True and isinstance(resp, dict)):
             self._annotate_send(req, resp)
         return resp
 
@@ -3649,6 +3650,10 @@ class Router:
                                       for n, p in listed.items() if p.get("vendor") == "codex"}}
         if op == "send":
             peer, text = req.get("to"), req.get("text")
+            engine_notice = req.get("engine_notice") is True
+            if engine_notice and (req.get("as") != "agent-klabauter-engine" or
+                                  any(key in req for key in ("as_target", "as_session", "as_session_explicit"))):
+                return {"ok": False, "error": "engine notices require the fixed agent-klabauter-engine sender"}
             try:
                 await self._rebind_on_send(req)
             except Exception as exc:  # noqa: BLE001 - a rebind fault never blocks the send
@@ -3656,7 +3661,7 @@ class Router:
             by_target = {}
             for name, peer_row in self.peers.items():
                 target = peer_row.get("target")
-                if target == req.get("as_target") and target in by_target and (
+                if not engine_notice and target == req.get("as_target") and target in by_target and (
                         self.peers[by_target[target]]["vendor"] != peer_row["vendor"]):
                     return {"ok": False, "error": "sender session ID belongs to multiple registered hosts"}
                 if name not in self.superseded or target not in by_target:
@@ -3687,6 +3692,8 @@ class Router:
             return_binding = None
             via_face = False
             if isinstance(peer, str) and (peer in self.transport_sources or peer in self.transport_origins):
+                if engine_notice:
+                    return {"ok": False, "error": "engine notices require a session destination"}
                 # A transport face is never a delivery target: a reply to it goes to the session it carried.
                 # A face a previous router carried is known only by its persisted origin, resolved live.
                 origin = self.transport_origins.get(peer) or self.transport_sources.get(peer)
@@ -3706,7 +3713,8 @@ class Router:
                 peer = origin
                 via_face = True
             # A peer's own shell knows its thread/conversation id, not the name the router gave it.
-            sender = by_target.get(req.get("as_target")) or str(req.get("as") or "cli")
+            sender = "agent-klabauter-engine" if engine_notice else (
+                by_target.get(req.get("as_target")) or str(req.get("as") or "cli"))
             as_session = req.get("as_session")
             as_target = req.get("as_target")
             session_bound = False
@@ -3718,7 +3726,7 @@ class Router:
                 # An explicit --from fails closed: it never degrades to the unreplyable cli sender, and a missing as_target never binds it.
                 return {"ok": False, "error": f"--from {as_session!r} is not a live session bound to this caller; "
                         "it names a session this shell does not belong to"}
-            reply_to = None
+            reply_to = "" if engine_notice else None
             worker_key = None
             if sender not in self.peers and not session_bound and isinstance(as_target, str) and as_target:
                 root = await asyncio.to_thread(self.codex_subagent_root, as_target)
@@ -3745,7 +3753,7 @@ class Router:
                         worker_key = (req.get("run"), req.get("row"))
                         if reply_to:  # the parent's address is the reply route: it must be a registered name
                             reply_to = self._reply_name(reply_to, reply_to, self._session_rows())
-            if sender not in self.peers and not session_bound and not reply_to and not as_target:
+            if not engine_notice and sender not in self.peers and not session_bound and not reply_to and not as_target:
                 alias = self._reply_name(sender, None, self._session_rows())
                 if alias:
                     sender = alias
@@ -3786,6 +3794,8 @@ class Router:
             if peer not in self.peers and isinstance(peer, str):
                 if not isinstance(text, str) or is_ack(text):
                     return {"ok": False, "error": "empty or acknowledgement text is not handed off"}
+                if engine_notice:
+                    return await self._transport_send_to_session(sender, peer, text, engine_notice=True)
                 receipt_key = None
                 if worker_key:
                     receipt_key = (*worker_key, peer, hashlib.sha256(text.encode("utf-8")).hexdigest())
@@ -3839,7 +3849,7 @@ class Router:
             if stale and ((req.get("to") != peer and not via_face) or not self.peers[peer].get("address_version")):
                 return {"ok": False, "error": STALE_CODEX_ERROR}
             vendor = self.peers[peer]["vendor"]
-            deliver_only = sender in self.peers and vendor == "agy"
+            deliver_only = not engine_notice and sender in self.peers and vendor == "agy"
             hold_final = vendor == "codex" and not stale
             on_reply = self._log_final_answer_dropped(peer, sender) if hold_final else None
 
@@ -5816,7 +5826,7 @@ class Router:
         cwd = held.get("cwd") or self.peers.get(source, {}).get("cwd") or ""
         return source, (held.get("repo") or (Path(str(cwd)).name if cwd else ""))
 
-    async def _transport_send_to_session(self, source, to, text, *, bound_target=None) -> dict:
+    async def _transport_send_to_session(self, source, to, text, *, bound_target=None, engine_notice=False) -> dict:
         rows = self._session_rows()
         target = self.resolve_send_target(to, rows=rows)
         endpoint = target.get("endpoint", "")
@@ -5827,27 +5837,29 @@ class Router:
         endpoint, refusal = self.relay_route(endpoint, to)
         if refusal:
             return {"ok": False, "error": refusal}
-        refused = self._unsendable_source(source, bound_target, rows)
+        refused = "" if engine_notice else self._unsendable_source(source, bound_target, rows)
         if refused:
             return {"ok": False, "error": refused}
         transport = None
         try:
+            # Engine notices use an unbound face so a same-named roster row cannot receive replies.
+            origin = "" if engine_notice else source
             if self.transport_sources and not self.draining and not self.transport_lock.locked():
-                binding = self._transport_binding(source, to, rows)
+                binding = self._transport_binding(origin, to, rows)
                 transport = self._existing_transport(binding)
             if transport is None:
                 token = self._send_rows.set(rows)
                 try:
-                    transport = await self._transport_face(source, to)
+                    transport = await self._transport_face(origin, to)
                 finally:
                     self._send_rows.reset(token)
             self._transport_started(transport)
-            content = f"[{source} via Unimatrix transport] {text}"
-            if self._daemon_addressed_identity(source):
+            content = text if engine_notice else f"[{source} via Unimatrix transport] {text}"
+            if not engine_notice and self._daemon_addressed_identity(source):
                 content += f"\n[reply to this Codex at its listed address: unimatrix-send --to {source}]"
             box = _contract().local_box()
-            route, repo = self._sender_route(source, rows)
-            stamped = (far_session_name(route) if far else route) or transport
+            route, repo = ("", "") if engine_notice else self._sender_route(source, rows)
+            stamped = source if engine_notice else (far_session_name(route) if far else route) or transport
             frame = _sender_role().escape_frame(
                 _contract().build_frame(self.endpoint_of(transport), stamped, content, from_box=box,
                                         from_repo=repo if route else None))
@@ -5857,7 +5869,7 @@ class Router:
             registered = (bound_target and peer.get("target") == bound_target
                           and self._registered_codex_binding(peer) is not None)
             before = (self.last_refusal, self.last_resolved_far, self.last_resolved_row, self.last_transport_identity)
-            named = registered or self.resolve_sender(source, rows=rows)
+            named = not engine_notice and (registered or self.resolve_sender(source, rows=rows))
             if not far:  # resolve_sender's last answer belongs to the far path; a local send must not clobber it
                 (self.last_refusal, self.last_resolved_far,
                  self.last_resolved_row, self.last_transport_identity) = before
@@ -5865,7 +5877,7 @@ class Router:
                 frame = routable_from(frame, self.stamp_address(source, True) if named else transport)
             elif named:
                 frame = routable_from(frame, self.stamp_address(source, False, rows=rows))  # frame["from"] stays the face
-            frame = _contract().stamp(frame, transport, "transport", source, os.getpid(), from_box=box)
+            frame = _contract().stamp(frame, transport, "transport", origin, os.getpid(), from_box=box)
             await self._deliver_as_peer(transport, endpoint, frame)
         except Exception as exc:
             return {"ok": False, "error": f"transport delivery to {to} failed: {exc}"}

@@ -343,6 +343,44 @@ def test_fresh_close_credits_reserved_child_and_keeps_build_obligation(repo, tmp
     assert (repo / parent_sizing).read_bytes() == parent_before
 
 
+def _scouts_close(repo, tmp_path, digests):
+    _reserved_split(repo)
+    path = repo / _SIZING
+    sizing = yaml.safe_load(path.read_bytes())
+    sizing["research"]["questions"] = ["G1: single-view ray-cast vs triangulation, grazing", "G2: lid-edge drift in mm"]
+    path.write_text(yaml.safe_dump(sizing), encoding="utf-8")
+    _git(repo, "add", _SIZING)
+    _git(repo, "commit", "-qm", "questions")
+    scratch = tmp_path / "scratch-pipeline-research-1"
+    scratch.mkdir()
+    for name, text in digests.items():
+        (scratch / name).write_text(text, encoding="utf-8")
+    return _close(repo, tmp_path, "pipeline-research-1", sizing=_SIZING, tier="scouts",
+                  value_class="corpus", outputs=None)
+
+
+def test_scouts_digests_answer_the_split_headings_whatever_they_title_themselves(repo, tmp_path):
+    out = _scouts_close(repo, tmp_path, {
+        "digest-g1-single-view-ray-cast-vs-triangulation-grazing.md":
+            "# Scout one\n\nSingle-view lifting errs at grazing angles.\n\n## Sources\n\n- a paper\n",
+        "digest-g2-lid-edge-drift-in-mm.md": "Lid edge moves about 1 mm.\n",
+    })
+    assert out["exit_code"] == 0, out
+    run_dir = (repo / out["trail"]).parent
+    text = (run_dir / "synthesis.md").read_text(encoding="utf-8")
+    assert "## G1: single-view ray-cast vs triangulation, grazing\n" in text
+    assert "### Scout one" in text and "#### Sources" in text
+    assert "Evidence: outputs/digest-g2-lid-edge-drift-in-mm.md" in text
+    assert (run_dir / "outputs" / "digest-g2-lid-edge-drift-in-mm.md").is_file()
+
+
+def test_scouts_digest_missing_a_question_still_refuses(repo, tmp_path):
+    out = _scouts_close(repo, tmp_path, {
+        "digest-g1-single-view-ray-cast-vs-triangulation-grazing.md": "Only one answer.\n",
+    })
+    assert out["exit_code"] == 1 and out["evidence_reason"] == "missing_answer", out
+
+
 @pytest.mark.parametrize("producer", [_ASK, "pipeline-research-1"])
 def test_legacy_evidence_replays_from_commit_without_scratch(repo, producer):
     _reserved_split(repo, legacy=True)

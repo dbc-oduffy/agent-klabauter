@@ -1108,6 +1108,7 @@ def main(argv=None) -> int:
     p.add_argument("--resend", metavar="MSG_ID", help="re-send the kept text of a message the router reported undelivered (once per id; only its original sender)")
     p.add_argument("--from", dest="sender_from", metavar="NAME", default=None,
                    help="a stable replyable name for an anonymous cli sender; replies to it route to that name's inbox")
+    p.add_argument("--engine-notice", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--endpoint-dir", default=None)
     p.add_argument("--broadcast-box", metavar="TEXT", default=None,
                    help="EM-only, for box-wide outages only: send TEXT to every live session on this box, one receipt per recipient; rate-limited per sender, never crosses boxes")
@@ -1115,6 +1116,14 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     global _SHOW_ROLES
     _SHOW_ROLES = bool(a.roles and a.list)
+    if a.engine_notice:
+        if not (a.to and a.text) or any((a.sender_from is not None, a.sid, a.list, a.roles,
+                                        a.gem, a.status is not None, a.resend is not None,
+                                        a.broadcast_box is not None)):
+            p.error("--engine-notice requires --to NAME and message text with no other send mode")
+        r = _router()
+        ctl = r.endpoint_path(r.ROUTER_ENDPOINT_SEED, a.endpoint_dir)
+        return _send_one(r, ctl, a.to, " ".join(a.text), engine_notice=True)
     if a.broadcast_box is not None:
         clash = [n for n, v in (("message text", a.text), ("--to", a.to), ("--list", a.list), ("--gem", a.gem),
                                 ("--status", a.status)) if v]
@@ -1345,10 +1354,13 @@ def _earlier_route_line(resp, callers=None) -> str:
     return f"earlier not handed off: {_resend_route(ids)}" if ids else ""
 
 
-def _send_one(r, ctl, to, text, sender_from="") -> int:
+def _send_one(r, ctl, to, text, sender_from="", *, engine_notice=False) -> int:
     """Send `text` to `to` through the router, print the receipt line and then the reply's footer notices; returns the exit code."""
     seen = []
-    rc = _send_one_reply(r, ctl, to, text, seen, sender_from)
+    if engine_notice:
+        rc = _send_one_reply(r, ctl, to, text, seen, engine_notice=True)
+    else:
+        rc = _send_one_reply(r, ctl, to, text, seen, sender_from)
     for line in footer_lines(seen[0]) if seen else ():
         print(line)
     return rc
@@ -1380,7 +1392,7 @@ def _resend(r, ctl, msg_id) -> int:
     return 0
 
 
-def _send_one_reply(r, ctl, to, text, seen, sender_from="") -> int:
+def _send_one_reply(r, ctl, to, text, seen, sender_from="", *, engine_notice=False) -> int:
     """The send itself: prints the receipt line and appends the router's reply to `seen`; `sender_from` names an anonymous cli sender so replies reach its inbox."""
     started = time.time() - 1  # one second of slack: the bridge stamps `at` on its own clock read, after ours
     # Resolved before the send: a misrouted mirror is unmirrored by the roster sync while the bridge
@@ -1388,25 +1400,28 @@ def _send_one_reply(r, ctl, to, text, seen, sender_from="") -> int:
     to_mirror_name = _mirror_name(to)
     # trap: a send the router folds may unmirror the roster entry; the snapshot keeps it findable after the reply.
     before_send = _session_entries() if not to_mirror_name else []
-    # The router binds the reply address before the Grok adapter queues the text.
-    try:
-        target = own_target()
-    except ValueError as exc:
-        print(f"undelivered: {to}: {exc}", file=sys.stderr)
-        return 1
-    req = {"op": "send", "to": to, "text": text, "as_target": target, "as": "cli"}
-    if me := (own_session_name() or _vibe_route(target) or _muse_route(target) or _codex_route(target)):
-        req["as_session"] = me
-    elif os.environ.get("COORDINATOR_PARENT_SESSION_ID") and (inherited := _parent_binding(os.environ, _session_entries())[0]):
-        req["as_session"], req["as_target"] = inherited, os.environ["COORDINATOR_PARENT_SESSION_ID"]
-    elif sender_from:
-        req["as_session"], req["as_session_explicit"] = sender_from, True
-    if sender_from and req.get("as_session") and req["as_session"] != sender_from:
-        print(f"undelivered: {to}: --from {sender_from} differs from this session's resolved name {req['as_session']}", file=sys.stderr)
-        return 1
-    wr = _core_module("worker_records")
-    if (run_id := os.environ.get(wr.RUN_ENV)) and (row_id := os.environ.get(wr.ROW_ENV)):
-        req["run"], req["row"] = run_id, row_id
+    if engine_notice:
+        req = {"op": "send", "to": to, "text": text, "as": "agent-klabauter-engine", "engine_notice": True}
+    else:
+        # The router binds the reply address before the Grok adapter queues the text.
+        try:
+            target = own_target()
+        except ValueError as exc:
+            print(f"undelivered: {to}: {exc}", file=sys.stderr)
+            return 1
+        req = {"op": "send", "to": to, "text": text, "as_target": target, "as": "cli"}
+        if me := (own_session_name() or _vibe_route(target) or _muse_route(target) or _codex_route(target)):
+            req["as_session"] = me
+        elif os.environ.get("COORDINATOR_PARENT_SESSION_ID") and (inherited := _parent_binding(os.environ, _session_entries())[0]):
+            req["as_session"], req["as_target"] = inherited, os.environ["COORDINATOR_PARENT_SESSION_ID"]
+        elif sender_from:
+            req["as_session"], req["as_session_explicit"] = sender_from, True
+        if sender_from and req.get("as_session") and req["as_session"] != sender_from:
+            print(f"undelivered: {to}: --from {sender_from} differs from this session's resolved name {req['as_session']}", file=sys.stderr)
+            return 1
+        wr = _core_module("worker_records")
+        if (run_id := os.environ.get(wr.RUN_ENV)) and (row_id := os.environ.get(wr.ROW_ENV)):
+            req["run"], req["row"] = run_id, row_id
     try:
         resp = r.request_line(ctl, req)
     except OSError as e:
@@ -1429,7 +1444,7 @@ def _send_one_reply(r, ctl, to, text, seen, sender_from="") -> int:
             except Exception as exc:
                 print(f"warning: send refusal not recorded for the worker row: {exc}", file=sys.stderr)
         print(f"undelivered: {to}: " + error, file=sys.stderr)
-        if (parent := os.environ.get("COORDINATOR_PARENT_SESSION_ID")) \
+        if not engine_notice and (parent := os.environ.get("COORDINATOR_PARENT_SESSION_ID")) \
                 and "no unique live sender binding" in str(resp.get("error", "")):
             body = json.dumps({"phase": "REQUEST", "session_id": parent, "declared_peak_mb": "<MB>"}, separators=(",", ":"))
             print(f"next: coordinator-invoke groupem.admission_post '{body}' (replace \"<MB>\" with the integer peak)", file=sys.stderr)

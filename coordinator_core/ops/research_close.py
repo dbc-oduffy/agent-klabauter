@@ -307,6 +307,46 @@ def _build_digest(scratch: Path) -> Optional[str]:
     return None
 
 
+def _answer_from_scout_digests(worktree: Path, scratch: Path, sizing_rel: str, value_class: Optional[str]) -> None:
+    """Rewrite a scouts split child's ``digest.md`` (archived as ``synthesis.md``) into the answer contract.
+
+    trap: scouts write one ``digest-<question slug>.md`` per question under headings of their own choosing;
+    the split's answer contract wants ``## <question>`` plus ``Evidence:``. When the digests do not already
+    carry every question heading, each question's section wraps its digest (headings demoted below ``##``)
+    and cites it; a question with no digest of that slug leaves the digest untouched, so the verifier refuses.
+    """
+    from coordinator_core.ops.dispatch_emit.research_build_split import research_answer_headings
+    from coordinator_core.ops.dispatch_emit.research_emit import _slug
+
+    digest = scratch / "digest.md"
+    try:
+        research = _research_contract(_yaml_mapping((worktree / sizing_rel).read_bytes()), value_class)
+    except (ResearchEvidenceRefused, OSError):
+        return
+    if not digest.is_file() or research.get("value_class") == rc.SPIKE_CLASS:
+        return
+    headings = research_answer_headings(research)
+    present = {" ".join(m.split()) for m in re.findall(r"(?m)^ {0,3}##[ \t]+(.*?)[ \t]*$", digest.read_text(encoding="utf-8"))}
+    if all(h in present for h in headings):
+        return
+    raw = research.get("questions") or ()
+    texts = [q.get("text") if isinstance(q, dict) else q for q in raw]
+    by_heading = {" ".join(str(t).split()): str(t) for t in texts if isinstance(t, str)}
+    sections = []
+    for heading in headings:
+        source = by_heading.get(heading)
+        path = scratch / f"digest-{_slug(source)}.md" if source else None
+        if path is None or not path.is_file():
+            return
+        body = re.sub(r"(?m)^( {0,3})(#{1,6})(?=[ \t])", lambda m: m[1] + "##" + m[2], path.read_text(encoding="utf-8")).rstrip("\n")
+        sections.append(f"## {heading}\n\n{body}\n\nEvidence: outputs/{path.name}")
+    text = "\n\n".join(sections)
+    grounding = _grounding_text(scratch)
+    if grounding:
+        text += "\n\n## Grounding\n\n" + grounding.rstrip("\n")
+    digest.write_text(text + "\n", encoding="utf-8", newline="\n")
+
+
 def _resolve_outputs(
     scratch: Path, outputs: Optional[list], segment_dirs: list[str],
     halted: frozenset = frozenset(),
@@ -830,6 +870,9 @@ def _close_archived(
         archive_root = worktree / _RESEARCH_DIR
     if split is not None and not local and meta["tier"] == "scouts":
         outputs = [*outputs, *(p.name for p in sorted(scratch.glob("digest-*.md")) if p.is_file())]
+        _answer_from_scout_digests(
+            worktree, scratch, split[1].slice_sizing, meta["value_class"],
+        )
     sources, problem = _resolve_outputs(scratch, outputs, segment_dirs, halted)
     if problem:
         return _err(problem)

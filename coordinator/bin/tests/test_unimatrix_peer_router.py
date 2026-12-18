@@ -2059,6 +2059,53 @@ def test_transport_send_from_an_unregistered_cli_is_refused_not_stamped_with_an_
     assert sent == [] and "not a registered session" in resp["error"]
 
 
+def _engine_notice_send(dirs, monkeypatch, **req):
+    """(response, delivered frames) for a send to the local session `em` with `req` merged over an engine notice."""
+    sent = []
+    (dirs / "sessions" / "em.json").write_text(json.dumps(
+        {"name": "em", "pid": os.getpid(), "messagingSocketPath": str(dirs / "em.sock"), "startedAt": 1}))
+    r = pr.Router([], sessions_dir=dirs / "sessions", state_dir=dirs / "state", endpoint_dir=dirs / "eps",
+                  adapters={})
+
+    async def capture(peer, endpoint, frame):
+        sent.append(frame)
+    monkeypatch.setattr(r, "_deliver_as_peer", capture)
+    monkeypatch.setattr(r, "_transport_face", lambda source, destination: asyncio.sleep(0, "transport-x"))
+    resp = run(r._dispatch({"op": "send", "to": "em", "text": "probe", **req}))
+    return resp, sent, r
+
+
+@portable
+def test_an_engine_notice_from_agent_klabauter_engine_is_delivered_stamped_agent_klabauter_engine_with_an_unbound_face(dirs, monkeypatch):
+    resp, sent, r = _engine_notice_send(dirs, monkeypatch, **{"as": "agent-klabauter-engine", "engine_notice": True})
+    assert resp["ok"] is True and len(sent) == 1, resp
+    assert "not a registered session" not in str(resp)
+    content = sent[0]["message"]["content"]
+    assert 'from-name="agent-klabauter-engine"' in content and "probe" in content and "via Unimatrix transport" not in content
+    assert r.transport_sources.get("transport-x", "") == ""  # no session is bound to reply through the face
+
+
+@portable
+@pytest.mark.parametrize("sender", ["cli", "em", "someone-else"])
+def test_an_engine_notice_from_any_other_sender_is_refused(dirs, monkeypatch, sender):
+    resp, sent, _r = _engine_notice_send(dirs, monkeypatch, **{"as": sender, "engine_notice": True})
+    assert resp["ok"] is False and "engine notices require the fixed agent-klabauter-engine sender" in resp["error"]
+    assert sent == []
+
+
+@portable
+@pytest.mark.parametrize("extra", [{"as_target": "t1"}, {"as_session": "em"}, {"as_session_explicit": True}])
+def test_an_engine_notice_carrying_a_session_binding_is_refused(dirs, monkeypatch, extra):
+    resp, sent, _r = _engine_notice_send(dirs, monkeypatch, **{"as": "agent-klabauter-engine", "engine_notice": True, **extra})
+    assert resp["ok"] is False and "fixed agent-klabauter-engine sender" in resp["error"] and sent == []
+
+
+@portable
+def test_a_non_notice_send_from_agent_klabauter_engine_is_still_refused(dirs, monkeypatch):
+    resp, sent, _r = _engine_notice_send(dirs, monkeypatch, **{"as": "agent-klabauter-engine"})
+    assert resp["ok"] is False and "not a registered session" in resp["error"] and sent == []
+
+
 def _transport_router(dirs, monkeypatch):
     """A router with transport `t` bridging source session `em` and destination `other`; deliveries captured."""
     sent = []
