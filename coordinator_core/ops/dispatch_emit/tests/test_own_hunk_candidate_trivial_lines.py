@@ -4,6 +4,7 @@ coarse hunk; a contiguous run or a distinctive line from one peer still names th
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 
@@ -143,3 +144,14 @@ def test_short_lines_scattered_in_the_tree_are_not_a_run(repo):
     res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _text(tree_rows)), declared=True)
 
     assert real not in str(res.get("owner", "")) and "bytes" in res
+
+
+def test_one_distinctive_line_from_a_week_old_peer_names_nobody(repo):
+    root, _git = repo
+    old = _peer(repo, OWNERS, [DISTINCT])
+    stale = time.time() - ohc.LONE_LINE_PEER_AGE_S - 3600
+    os.utime(root / RECORD_DIR_ROOT / old, (stale, stale))
+
+    res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras(DISTINCT))), declared=True)
+
+    assert res.get("refused") != ohc.COARSE and "peers" not in res

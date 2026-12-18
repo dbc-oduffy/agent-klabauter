@@ -20,7 +20,9 @@ share: the further staged paths that must leave because a withheld path's defini
 
 from __future__ import annotations
 
+import os
 import re
+import time
 from pathlib import Path
 from typing import Iterator, Optional, Sequence
 
@@ -599,6 +601,9 @@ def _same_session_explained(
 TRIVIAL_LINE_ALNUM = 12
 COMMON_LINE_OWNERS = 3
 CONTIGUOUS_RUN = 3
+#: A peer whose record matches only one added line is named only while its record dir changed this recently:
+#: one shared line from a weeks-old run is coincidence, not an unlanded edit (Mac c7b973: 12 November runs, 1 line each).
+LONE_LINE_PEER_AGE_S = 7 * 86400
 
 
 def _real_matches(tree_lines: list, wanted: set, peer_lines: list, holders: dict) -> int:
@@ -628,6 +633,13 @@ def _real_matches(tree_lines: list, wanted: set, peer_lines: list, holders: dict
     if len(run) >= CONTIGUOUS_RUN:
         real.update(run)
     return len(real)
+
+
+def _recent(rdir) -> bool:
+    try:
+        return time.time() - os.stat(rdir).st_mtime < LONE_LINE_PEER_AGE_S
+    except (OSError, TypeError):
+        return True
 
 
 def _whole_file_own(
@@ -712,13 +724,15 @@ def _whole_file_own(
                 unreadable += 1
             else:
                 blobs.append(lines)
-        candidates.append((name, unreadable, blobs))
+        candidates.append((name, unreadable, blobs, rdir))
     holders: dict = {}
-    for _name, _bad, blobs in candidates:
+    for _name, _bad, blobs, _dir in candidates:
         for line in {ln for lines in blobs for ln in lines} & tree_added:
             holders[line] = holders.get(line, 0) + 1
-    for name, unreadable, blobs in candidates:
+    for name, unreadable, blobs, rdir in candidates:
         shared = unreadable + sum(_real_matches(tree_lines, tree_added - explained, lines, holders) for lines in blobs)
+        if shared == 1 and not unreadable and not _recent(rdir):
+            continue
         if shared:
             differing[name] = shared
     if differing:

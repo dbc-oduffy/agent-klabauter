@@ -57,6 +57,7 @@ def write(
     gate_text_sha256: Optional[Mapping] = None,
     slot_sha: str = "",
     order_entries: Optional[Sequence[str]] = None,
+    test_selection: Optional[Mapping[str, str]] = None,
 ) -> None:
     """Atomically write the receipt (ASCII JSON, trailing newline). Call it after manifest.json landed.
     `spine_sha` fingerprints the plan spine the manifest was staged from; `family_report`'s
@@ -64,7 +65,7 @@ def write(
     `gate_text_sha256`, when non-empty, maps row id to the sha256 of the row text the ruling gate judged.
     `slot_sha`, when non-empty, fingerprints the slot grant state the manifest was staged under.
     `order_entries`, when given, fingerprints the sizing-wide dependency order instead of this run's
-    `order.jsonl`."""
+    `order.jsonl`. `test_selection`, when non-empty, maps each test target to the reason it was selected."""
     body = {"digest": digest, "manifest_handle": dict(handle)}
     if slot_sha:
         body["slot_sha"] = slot_sha
@@ -75,6 +76,8 @@ def write(
         body["spine_sha"] = spine_sha
     if gate_text_sha256:
         body["gate_text_sha256"] = {str(k): str(v) for k, v in gate_text_sha256.items()}
+    if test_selection:
+        body["test_selection"] = {str(k): str(v) for k, v in test_selection.items()}
     for key in ("family_routes", "warnings"):
         if (family_report or {}).get(key):
             body[key] = family_report[key]

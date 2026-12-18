@@ -20,6 +20,7 @@ from coordinator_core.ops.dispatch_emit import test_caller_widen as tcw
 class Selection(NamedTuple):
     tests: tuple
     skipped: tuple
+    reasons: Mapping[str, str] = {}
 
 
 def _in_surface(path: str, surface: Sequence[str]) -> bool:
@@ -51,21 +52,29 @@ def select(
     unchanged_since: Callable[[str], bool],
 ) -> Selection:
     """Tests to run for `edited`; a test whose `passed_at` sha has no surface edits since
-    lands in `skipped` instead."""
+    lands in `skipped` instead. `reasons` keys every member of both: `edited-test`,
+    `imports:<module>` (the first edited module, in edit order, that references it), or
+    `skipped:passed-at:<sha>` for a skipped one."""
     kept = [p for p in edited if _in_surface(p, surface)]
     modules = grep_modules(kept, surface)
     by_module = tcw.referencers(modules, tcw.parse_grep(referencers_text)) if modules else {}
-    wanted = set()
+    wanted: dict = {}
     for p in kept:
         if tcw.is_test_path(p) and p.endswith(".py"):
-            wanted.add(p)
+            wanted[p] = "edited-test"
         else:
-            wanted.update(by_module.get(p, ()))
-    tests, skipped = [], []
+            for t in by_module.get(p, ()):
+                wanted.setdefault(t, f"imports:{p}")
+    tests, skipped, reasons = [], [], {}
     for t in sorted(wanted):
         sha = passed_at.get(t)
-        (skipped if sha and unchanged_since(sha) else tests).append(t)
-    return Selection(tuple(tests), tuple(skipped))
+        if sha and unchanged_since(sha):
+            skipped.append(t)
+            reasons[t] = f"skipped:passed-at:{sha}"
+        else:
+            tests.append(t)
+            reasons[t] = wanted[t]
+    return Selection(tuple(tests), tuple(skipped), reasons)
 
 
 def _git(root: Path, args: list) -> Optional[str]:
@@ -118,7 +127,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return memo[sha]
 
     sel = select(edited, args.surface, text, passed_at, unchanged_since)
-    print(json.dumps({"tests": list(sel.tests), "skipped": list(sel.skipped), "edited": edited}))
+    print(json.dumps({"tests": list(sel.tests), "skipped": list(sel.skipped), "edited": edited, "reasons": dict(sel.reasons)}))
     return 0
 
 
