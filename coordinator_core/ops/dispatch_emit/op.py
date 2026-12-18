@@ -326,7 +326,6 @@ from coordinator_core.ops.dispatch_emit.pipeline_contract import (
     RUN_ID_PREFIX,
     PipelineEmitRefused,
     PipelineInputs,
-    ResearchRouteIneligible,
     MANIFEST_SUFFIX,
     PIPELINES_DIR,
     segment_name,
@@ -2350,47 +2349,20 @@ def _research_route_setup(
                 root, scratch_rel, members_brief, shape["pipelines"],
                 [f"{scratch_rel.rstrip('/')}/{key}/{synthesis}" for key, _ in repo_segments],
             )
-    try:
-        pairs = research_emit.segments_for(
-            shape,
-            brief_rel=members_brief,
-            scratch_rel=scratch_rel,
-            questions=questions,
-            sources=research.get("sources") or (),
-            targets=targets,
-            mode=mode,
-            repo_segments=repo_segments,
-            compare_brief=compare_brief,
-            seed_briefs=seed_briefs,
-            gap_briefs=gap_briefs,
-            ue_route=research_emit.ue_route_state(root)[0],
-            topic="\n".join(
-                [str(ask or ""), sizing_intent, *(q["text"] if isinstance(q, dict) else str(q) for q in questions)]
-            ),
-        )
-    except ResearchRouteIneligible as ineligible:
-        from coordinator_core.ops.dispatch_emit.sizing_fire import SizingHandBack
-
-        from coordinator_core.sizing_route_table import _BASE_ROUTE_BY_TSHIRT
-
-        why = "; ".join(ineligible.reasons)
-        tshirt = (loaded_sizing.get("estimate") or {}).get("tshirt") if isinstance(loaded_sizing.get("estimate"), dict) else None
-        eligible_route = _BASE_ROUTE_BY_TSHIRT.get(str(tshirt), ineligible.eligible_route)
-        step = (
-            f"sizing-assemble --amend-route {sizing_rel} --route {eligible_route}"
-            if sizing_rel
-            else f"route this ask to {eligible_route}"
-        )
-        raise SizingHandBack(f"research route ineligible: {why}. next_action: {step}") from ineligible
-    missing_sources = research_emit.missing_source_segments(shape, pairs)
-    if missing_sources:
-        selected = [str(s) for s in research.get("sources") or ()] or list(shape["pipelines"])
-        kept = [s for s in selected if s not in missing_sources]
-        raise PipelineEmitRefused([
-            f"selected research source {src!r} gets no segment: the UE route drops the web pipeline for an Unreal topic, "
-            f"so the run would silently skip it; remedy: sizing-assemble --research-source {','.join(kept)}"
-            for src in missing_sources
-        ])
+    pairs = research_emit.segments_for(
+        shape,
+        brief_rel=members_brief,
+        scratch_rel=scratch_rel,
+        questions=questions,
+        sources=research.get("sources") or (),
+        targets=targets,
+        mode=mode,
+        repo_segments=repo_segments,
+        compare_brief=compare_brief,
+        seed_briefs=seed_briefs,
+        gap_briefs=gap_briefs,
+        ue_route=research_emit.ue_route_state(root)[0],
+    )
     given_flags ={str(k): str(v) for k, v in (params.get("flags") or {}).items()}
     segments = []
     reasons: list[str] = []

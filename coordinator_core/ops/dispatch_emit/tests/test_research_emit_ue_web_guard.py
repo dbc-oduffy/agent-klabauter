@@ -1,4 +1,4 @@
-"""research route in a UE-declared repo: ue-addon scout target, no web pipeline, no web brief; non-UE unchanged."""
+"""research route in a UE-declared repo: ue-addon scout target ahead of a kept web pipeline, no web brief for UE; non-UE unchanged."""
 
 from __future__ import annotations
 
@@ -40,9 +40,9 @@ def test_ue_default_scout_target_is_the_addon_route(ue, tmp_path: Path) -> None:
     assert out[0]["targets"] == [{"target": rc.UE_SOURCE, "ref": ""}]
 
 
-def test_ue_explicit_web_target_is_rerouted_not_kept(ue, tmp_path: Path) -> None:
+def test_ue_explicit_web_target_is_kept_behind_the_ue_target(ue, tmp_path: Path) -> None:
     out = re_.normalize_scout_questions(tmp_path, [{"text": "How does Lumen work?", "target": "web"}])
-    assert out[0]["targets"] == [{"target": rc.UE_SOURCE, "ref": ""}]
+    assert out[0]["targets"] == [{"target": rc.UE_SOURCE, "ref": ""}, {"target": "web", "ref": ""}]
 
 
 def test_ue_target_line_names_unreal_without_empty_ref(ue, tmp_path: Path) -> None:
@@ -77,24 +77,22 @@ def test_ue_unroutable_keeps_an_explicit_web_target_as_web_and_skips_the_bare_qu
     assert [s["question"] for s in skipped] == [2]
 
 
-def test_ue_unroutable_brief_sending_ue_to_the_web_is_still_refused(ue_unroutable, tmp_path: Path) -> None:
-    with pytest.raises(PipelineEmitRefused):
-        re_._write_brief(tmp_path, "s/brief.md", "Research Unreal Lumen with WebSearch.\n")
-    assert not (tmp_path / "s/brief.md").exists()
+def test_ue_unroutable_brief_naming_the_web_is_written(ue_unroutable, tmp_path: Path) -> None:
+    re_._write_brief(tmp_path, "s/brief.md", "Research Unreal Lumen with WebSearch.\n")
+    assert (tmp_path / "s/brief.md").is_file()
 
 
-def test_ue_segments_drop_the_web_pipeline() -> None:
+def test_ue_segments_keep_the_web_pipeline() -> None:
     names = [p for p, _ in _seg(SHAPE_WEB, ue_route=ROUTE)]
-    assert names == ["scouts"]
+    assert names == ["web", "scouts"]
 
 
 def test_non_ue_segments_keep_the_web_pipeline() -> None:
     assert [p for p, _ in _seg(SHAPE_WEB)] == ["web", "scouts"]
 
 
-def test_ue_shape_with_only_web_is_refused() -> None:
-    with pytest.raises(PipelineEmitRefused):
-        _seg(SHAPE_WEB_ONLY, ue_route=ROUTE)
+def test_ue_shape_with_only_web_composes_web() -> None:
+    assert [p for p, _ in _seg(SHAPE_WEB_ONLY, ue_route=ROUTE)] == ["web"]
 
 
 def test_ue_deep_roster_fallback_is_the_addon_member_not_web() -> None:
@@ -104,10 +102,10 @@ def test_ue_deep_roster_fallback_is_the_addon_member_not_web() -> None:
     assert all(m["agent_type"] != rc.SOURCE_SPECIALIST["web"] for m in roster)
 
 
-def test_ue_deep_roster_replaces_a_named_web_source() -> None:
+def test_ue_deep_roster_leads_with_the_addon_and_keeps_a_named_web_source() -> None:
     (_, inputs), = _seg(SHAPE_DEEP, ue_route=ROUTE, sources=("web", "repo"))
     slugs = [m["slug"] for m in inputs.lists["roster"]]
-    assert "web" not in slugs and rc.UE_SOURCE in slugs and "repo" in slugs
+    assert slugs.index(rc.UE_SOURCE) < slugs.index("web") and "repo" in slugs
 
 
 def test_non_ue_deep_roster_fallback_stays_web() -> None:
@@ -115,14 +113,8 @@ def test_non_ue_deep_roster_fallback_stays_web() -> None:
     assert {"slug": "web", "agent_type": rc.SOURCE_SPECIALIST["web"]} in inputs.lists["roster"]
 
 
-def test_ue_brief_sending_ue_to_the_web_is_refused_and_unwritten(ue, tmp_path: Path) -> None:
-    with pytest.raises(PipelineEmitRefused):
-        re_._write_brief(tmp_path, "s/brief.md", "Research Unreal Lumen with WebSearch.\n")
-    assert not (tmp_path / "s/brief.md").exists()
-
-
-def test_ue_brief_that_forbids_the_web_is_written(ue, tmp_path: Path) -> None:
-    re_._write_brief(tmp_path, "s/brief.md", "Research Unreal Lumen. No WebSearch for an Unreal fact.\n")
+def test_ue_brief_naming_the_web_is_written(ue, tmp_path: Path) -> None:
+    re_._write_brief(tmp_path, "s/brief.md", "Research Unreal Lumen with WebSearch.\n")
     assert (tmp_path / "s/brief.md").is_file()
 
 

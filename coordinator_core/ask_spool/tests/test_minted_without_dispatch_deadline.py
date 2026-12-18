@@ -396,3 +396,23 @@ def test_an_already_halted_run_is_not_rewritten(tmp_path):
     drain.run(str(tmp_path), now=time.time() + LATE)
     assert _marker(tmp_path, run_id)["halted"] == "other"
     assert _halts(tmp_path) == []
+
+
+def test_a_resumed_marker_is_never_overwritten_by_the_died_mid_stage_sweep(tmp_path):
+    rec = _died(tmp_path, stage="staged")
+    kept = {"status": "resumed", "halted": "ledger-check", "blocking": ["R1"]}
+    (rec / "halted.json").write_text(json.dumps(kept), encoding="utf-8")
+    drain._sweep_stalled_launcher_children(str(tmp_path), time.time() + STAGED_LATE)
+    assert json.loads((rec / "halted.json").read_text(encoding="utf-8")) == kept
+
+
+def test_a_run_silent_past_the_lookback_is_untouched_though_its_dir_was_just_touched(tmp_path):
+    weeks = time.time() - 17 * 24 * 3600
+    old = datetime.fromtimestamp(weeks, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    rec = tmp_path / RECORD_DIR_ROOT / DIED
+    rec.mkdir(parents=True)
+    write_run_stage_at(rec, "minted", session_id="sess-died", now=old)
+    assert stamp_plan_phase_at(rec)
+    write_run_stage_at(rec, "staged", now=old)
+    drain._sweep_stalled_launcher_children(str(tmp_path), time.time() + STAGED_LATE)
+    assert _marker(tmp_path, DIED) is None

@@ -7,7 +7,7 @@ class of the installed example-game-repo-control route table, in a UE repo, gets
 Forwarder contract. `evaluate(payload, env=None, repo_root=None) -> dict` is the one body behind the
 registered op and the seam a thin external hook script forwards to. It returns `{}` (no advisory) or
 a PreToolUse `additionalContext` envelope. A non-Agent tool, a non-UE repo, no installed example-game-repo
-manifest, a example-game-repo/game-dev `subagent_type`, a specialist missing from the installed roster, a
+manifest, a example-game-repo/game-dev `subagent_type`, a web-research `subagent_type` (`WEB_RESEARCH_TYPES`), a specialist missing from the installed roster, a
 prompt whose declared writes (`declared_writes`) are all docs/tests/yaml/`.py`, a pytest/Python-only prompt with no UE path
 and any internal error all return `{}`. No subprocess; the table and roster come from agent_route's
 memoised `_plugin_table`.
@@ -23,6 +23,21 @@ from coordinator_core.hooks.guard_agent_route_admission import _path_tokens
 from coordinator_core.ipc import register_op
 
 EXEMPT_PREFIXES = ("example-game-repo-control:", "game-dev:")
+# invariant: a web-research dispatch is never rerouted to a specialist; the specialist carries no
+# WebSearch/WebFetch, so following the advisory would drop the web leg (PM 2026-12-18: an Unreal
+# topic may use the internet).
+WEB_RESEARCH_TYPES = frozenset({
+    "web-fetch",
+    "coordinator:lean-web",
+    "coordinator:lean-web-editor",
+    "coordinator:lean-web-researcher",
+    "coordinator:research-scout",
+    "coordinator:research-specialist",
+    "coordinator:research-synthesizer",
+    "coordinator:external-pattern-checker",
+    "coordinator:spike-worker",
+    "coordinator:notebooklm-research-scout",
+})
 
 
 _WRITES_HEADING_RE = re.compile(r"^#+\s*Files you may write\b", re.IGNORECASE)
@@ -98,7 +113,7 @@ def _evaluate(params: dict, repo_root) -> dict:
     from coordinator_core.hooks.block_unenumerated_agent_type import resolve_subagent_type
 
     subagent_type = resolve_subagent_type(dict(tool_input))
-    if subagent_type.startswith(EXEMPT_PREFIXES):
+    if subagent_type.startswith(EXEMPT_PREFIXES) or subagent_type in WEB_RESEARCH_TYPES:
         return no_advisory()
 
     from coordinator_core.ops.dispatch_emit import agent_route

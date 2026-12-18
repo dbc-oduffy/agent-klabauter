@@ -193,3 +193,8 @@ def test_declared_writes_reads_only_the_heading_section() -> None:
 
 def test_registered_op_dispatches(world) -> None:
     assert f"route to {SPECIALIST}" in _text(guard._handler(_payload(world["repo"])))
+
+
+@pytest.mark.parametrize("subagent_type", ["coordinator:lean-web-researcher", "web-fetch", "coordinator:research-specialist"])
+def test_a_web_research_dispatch_is_never_rerouted_to_a_specialist(world, subagent_type) -> None:
+    assert guard.evaluate(_payload(world["repo"], subagent_type=subagent_type)) == {}

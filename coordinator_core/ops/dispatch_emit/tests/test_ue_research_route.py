@@ -163,22 +163,6 @@ def test_band_proof_refuses_each_malformed_block(doc) -> None:
     assert isinstance(urr.band_search_refusal(doc), str)
 
 
-@pytest.mark.parametrize("text,expect", [
-    ("Research how AActor ticking works using WebSearch.", True),
-    ("Look up the Niagara emitter API at https://dev.epicgames.com/documentation using WebFetch.", True),
-    ("Seed: Niagara emitter docs at https://dev.epicgames.com/documentation, read from the corpus.", True),
-    ("Search the web for Unreal Engine 5 Lumen settings.", True),
-    ("Unreal research: use project_semantic_search source=unreal; no WebSearch or WebFetch for an Unreal fact.", False),
-    ("Never use the web for Blueprint facts.", False),
-    ("Research the python packaging flow using WebSearch.", False),
-    ("Unreal Blueprint nodes, answered from the corpus.", False),
-    ("", False),
-    (None, False),
-])
-def test_brief_sends_ue_to_web(text, expect) -> None:
-    assert urr.brief_sends_ue_to_web(text) is expect
-
-
 def test_ue_bands_unsearched_is_a_belt_cause() -> None:
     assert ac.BELT_CAUSE_UE_BANDS_UNSEARCHED == "ue_bands_unsearched"
     assert ac.BELT_CAUSE_UE_BANDS_UNSEARCHED in ac.BELT_CAUSES

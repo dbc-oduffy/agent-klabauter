@@ -2972,6 +2972,11 @@ def _sweep_stalled_launcher_children(repo_root: str, now: float) -> None:
             if seen is None:
                 seen = wrd._stamp_epoch(stage.get("started_at"))
             age = now - (seen if seen is not None else mtime)
+            # invariant: the sweep halts only a run that went silent inside the lookback and carries no marker. A
+            # record dir's mtime moves when a pull or checkout touches it, so a run idle for weeks re-entered the
+            # window, and its `resumed` marker (with its blocking items) was overwritten (Example-Game-Repo, 84 records).
+            if age > MINTED_SWEEP_LOOKBACK_SECONDS or (root / RECORD_DIR_ROOT / run_id / "halted.json").exists():
+                continue
             if died:
                 cause = (
                     f"died mid-stage: run-stage at {name} with plan started or a phase set and no terminal record; "

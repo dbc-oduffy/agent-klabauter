@@ -1,8 +1,7 @@
 """Deterministic routing of research legs in a UE-declared repo to the ue-addon entry point.
 
 `route_for` names the agent every research leg takes, `ROUTING_CLAUSE` is the one prompt line that
-carries it, `band_search_refusal` judges the `ue_bands_searched` proof block of a research-found doc, and
-`brief_sends_ue_to_web` flags a composed brief that points UE research at the web. Pure path and JSON
+carries it, `band_search_refusal` judges the `ue_bands_searched` proof block of a research-found doc. Pure path and JSON
 reads, no subprocess.
 """
 from __future__ import annotations
@@ -184,23 +183,6 @@ _UE_TOPIC_STANDALONE = re.compile(
 def topic_is_ue(text: Any) -> bool:
     """Whether `text` names an Unreal topic as a standalone term; a hyphenated identifier (`ue-addon`, `example-game-workbench-repo`) is not a topic mention."""
     return isinstance(text, str) and _UE_TOPIC_STANDALONE.search(text) is not None
-
-
-_WEB_TOOL = re.compile(r"\bWebSearch\b|\bWebFetch\b|\bweb[- ]?search\b|\bsearch the web\b|\bbrowse the web\b|\bthe open web\b|https?://", re.IGNORECASE)
-_NEGATED_WEB = re.compile(
-    r"\b(?:no|never|not|without|don't|do not|must not|avoid)\b[^.\n]{0,60}(?:WebSearch|WebFetch|web[- ]?search|the web|open web)",
-    re.IGNORECASE,
-)
-
-
-def brief_sends_ue_to_web(text: Any) -> bool:
-    """Whether `text` names a UE topic and also directs research at the web (a web tool, a web-search phrase or a URL) in a non-negated sentence."""
-    if not isinstance(text, str) or not _UE_TOPIC.search(text):
-        return False
-    for sentence in re.split(r"(?<=[.!?])\s+|\n+", text):
-        if _WEB_TOOL.search(sentence) and not _NEGATED_WEB.search(sentence):
-            return True
-    return False
 
 
 def main(argv: Optional[list[str]] = None) -> int:

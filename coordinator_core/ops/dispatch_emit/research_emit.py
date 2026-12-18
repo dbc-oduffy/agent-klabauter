@@ -18,8 +18,8 @@ beside a content root it is handed; the only writes are ask.md and brief.md unde
 the per-segment `<key>/brief.md` and `repo-compare/brief.md` files `bind_repo_targets` writes there and the
 `seeds-<pipeline>/brief.md` files `bind_seed_briefs` writes; a repo seed is cloned by its segment's scope stage, never here.
 
-In a UE-declared repo (`ue_route_for`) the scouts' default target is the ue-addon route, the `web` pipeline is dropped and
-no brief written here may send UE research to the web.
+In a UE-declared repo (`ue_route_for`) the scouts' default target is the ue-addon route, the `web` pipeline is kept beside it and
+a brief written here may name the web.
 """
 
 from __future__ import annotations
@@ -39,9 +39,8 @@ from coordinator_core.ops import _research_trail
 from coordinator_core.ops._path_guard import safe_id
 from coordinator_core.ops.dispatch_emit import ue_research_route as _ue_route
 from coordinator_core.ops.dispatch_emit.pipeline_contract import (
-    FAN_OUT_OVER, FanOut, HaltCount, Manifest, PipelineEmitRefused, PipelineInputs, ResearchRouteIneligible,
+    FAN_OUT_OVER, FanOut, HaltCount, Manifest, PipelineEmitRefused, PipelineInputs,
 )
-from coordinator_core.ops.dispatch_emit.research_eligibility import FALLBACK_ROUTE, NO_PIPELINE_REASON, eligible_pipelines, web_restricted
 
 __all__ = ["bind_seed_briefs", "REPO_PIPELINE", "REPO_COMPARE_PIPELINE", "bind_repo_targets", "compare_output", "ASK_FILE", "BRIEF_FILE", "CORPUS_DEFAULT_LISTS", "LIST_KEY_SHAPES", "corpus_default_lists", "list_key_refusals", "MAX_SLUG_LEN", "multi_ask_preamble", "normalize_scout_questions", "notebook_slot_map", "notebooks_roster", "probe_allowlist", "ask_digest", "run_id_for", "WEBSEARCH_BUDGET", "live_research_runs", "websearch_budget_warning", "bind_context", "bind_output_paths", "claims_output", "gate_notebooklm", "halt_legs", "scout_slugs", "segments_for", "write_ask", "research_block"]
 
@@ -388,13 +387,10 @@ def _normalize_target(
     allowlist: Mapping[str, bool] | None,
     ue: Optional[Mapping] = None,
     ue_unroutable: bool = False,
-    ue_web: bool = True,
 ) -> tuple[rc.ScoutTarget | None, str]:
     """One target entry as a `ScoutTarget` and "", or None and the refusal.
 
-    With `ue` (a UE repo's route) a web target is the UE target; the UE target is refused without it.
-    With `ue_unroutable` (a UE repo whose route cannot resolve) the UE target is admitted and a web target stays web.
-    With `ue_web` false (a non-Unreal topic) a web target stays web under `ue`.
+    A web target stays web in a UE repo; the UE target is refused without `ue` or `ue_unroutable`.
     """
     target, ref = _split_entry(entry)
     if not isinstance(target, str) or not isinstance(ref, str):
@@ -406,7 +402,7 @@ def _normalize_target(
     if target in ("web", rc.UE_SOURCE):
         if ref:
             return None, f"a {target} target takes no ref"
-        return {"target": rc.UE_SOURCE if ue and ue_web else target, "ref": ""}, ""
+        return {"target": target, "ref": ""}, ""
     if target == "repo":
         path = Path(ref) if ref and Path(ref).is_absolute() else root / ref
         if not ref.strip() or not path.exists():
@@ -428,7 +424,7 @@ def normalize_scout_questions(
 ) -> list[rc.ScoutQuestion]:
     """Each question as a `ScoutQuestion`: a str is one web target; a mapping is validated.
 
-    In a UE repo the default and web target become the UE target only for a question whose text is an Unreal topic or empty (`web_restricted`).
+    In a UE repo a bare question's default target is the UE target when its text is an Unreal topic or empty; an explicit web target stays and the UE target is placed ahead of it.
 
     In a UE repo whose route cannot resolve (`ue_route_state`) each UE target (a bare question's, or an
     explicit `unreal` one) is dropped and appended to `skipped` (question number, target, reason, remedy),
@@ -450,7 +446,8 @@ def normalize_scout_questions(
     for index, raw in enumerate(questions):
         label = f"scout question {index + 1}"
         qtext = raw if isinstance(raw, str) else raw.get("text") if isinstance(raw, Mapping) else None
-        ue_q = web_restricted(qtext if isinstance(qtext, str) else "")
+        qstr = qtext if isinstance(qtext, str) else ""
+        ue_q = not qstr.strip() or _ue_route.topic_is_ue(qstr)
         default_target = rc.UE_SOURCE if (ue or unroutable) and ue_q else rc.DEFAULT_SCOUT_TARGET
         if isinstance(raw, str):
             if unroutable and ue_q:
@@ -484,7 +481,7 @@ def normalize_scout_questions(
                 reasons.append(f"{label} need {need!r} is not one of {', '.join(rc.TARGET_NEEDS)}")
                 bad = True
                 continue
-            normal, reason = _normalize_target(root, entry, allowlist, ue, bool(unroutable), ue_q)
+            normal, reason = _normalize_target(root, entry, allowlist, ue, bool(unroutable))
             if isinstance(reason, _ProbeDefect):
                 if need == "required":
                     reasons.append(f"{label} requires a local probe that cannot run: {reason}")
@@ -503,6 +500,10 @@ def normalize_scout_questions(
                 needs.append(need)
         if bad:
             continue
+        if (ue or unroutable) and ue_q and targets and not any(t["target"] == rc.UE_SOURCE for t in targets) and any(
+            t["target"] == rc.DEFAULT_SCOUT_TARGET for t in targets
+        ):
+            targets.insert(0, {"target": rc.UE_SOURCE, "ref": ""})
         if dropped and not targets:
             continue
         if unroutable and any(t["target"] == rc.UE_SOURCE for t in targets):
@@ -998,10 +999,6 @@ def _ref_slug(ref: str) -> str:
 
 
 def _write_brief(root: Path, rel: str, text: str) -> None:
-    if any(ue_route_state(root)) and _ue_route.brief_sends_ue_to_web(text):
-        raise PipelineEmitRefused([
-            f"brief {rel} would send Unreal Engine research to the web; UE research routes to the ue-addon, never the web"
-        ])
     target = root / rel
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(text, encoding="utf-8", newline="\n")
@@ -1141,7 +1138,7 @@ def bind_gap_briefs(
 def _deep_roster(sources: Sequence[str], ue_route: Optional[Mapping[str, str]] = None) -> list[dict[str, str]]:
     roster = [{"slug": role, "agent_type": rc.UNBLOCK_ROLE_AGENT_TYPE} for role in rc.UNBLOCK_ROLES]
     if ue_route:
-        sources = [rc.UE_SOURCE, *(s for s in sources if s != "web")]
+        sources = [rc.UE_SOURCE, *(s for s in sources if s != rc.UE_SOURCE)]
     for source in sources or ("web",):
         agent_type = ue_route["agent_type"] if ue_route and source == rc.UE_SOURCE else rc.SOURCE_SPECIALIST.get(source)
         if agent_type and not any(m["slug"] == source for m in roster):
@@ -1167,15 +1164,6 @@ def _has_local_target(question: str | Mapping) -> bool:
     return any(_split_entry(e)[0] == "local" for e in entries if isinstance(e, (str, Mapping)))
 
 
-def missing_source_segments(shape: Mapping[str, Any], pairs: Sequence[tuple[str, Any]]) -> list[str]:
-    """Pipelines in `shape["pipelines"]`, in order, that no `(pipeline, inputs)` pair of `pairs` carries.
-
-    A repo pipeline expanded into keyed segments counts as covered: each keyed segment's pipeline is `repo`.
-    """
-    present = {pipeline for pipeline, _ in pairs}
-    return [p for p in shape["pipelines"] if p not in present]
-
-
 def segments_for(
     shape: rc.ShapeResult,
     *,
@@ -1190,7 +1178,6 @@ def segments_for(
     seed_briefs: Mapping[str, str] | None = None,
     gap_briefs: Mapping[str, str] | None = None,
     ue_route: Mapping[str, str] | None = None,
-    topic: str = "",
 ) -> list[tuple[str, PipelineInputs]]:
     """One `(pipeline, PipelineInputs)` per manifest in `shape["pipelines"]`, in order.
 
@@ -1205,18 +1192,13 @@ def segments_for(
     `repo` pipeline expands to one keyed segment per `(key, brief_rel)` entry, followed by one
     `repo-compare` segment bound to `compare_brief`, omitted when that is "". A pipeline named in
     `seed_briefs` binds that brief in place of `brief_rel`; one in `gap_briefs` binds that brief
-    over both. With `ue_route` (a UE repo's route) the `web` pipeline is dropped, and the unblock
-    roster's specialist is the route's agent in place of the web one; a shape left with no pipeline is refused.
-    `ue_route` applies only when `web_restricted(topic)`: a non-Unreal `topic` keeps the web pipeline in a UE repo.
+    over both. With `ue_route` (a UE repo's route) every shape pipeline keeps its segment, `web` included, and the unblock
+    roster leads with the route's agent ahead of the named sources.
     """
-    if not web_restricted(topic):
-        ue_route = None
     seed_briefs = {**(seed_briefs or {}), **(gap_briefs or {})}
     shaped_flags = shape.get("flags") or {}
     segments: list[tuple[str, PipelineInputs]] = []
-    pipelines = eligible_pipelines(shape, ue_route)
-    if not pipelines:
-        raise ResearchRouteIneligible([NO_PIPELINE_REASON], FALLBACK_ROUTE)
+    pipelines = list(shape["pipelines"])
     for pipeline in pipelines:
         flags: dict[str, str | bool] = dict(shaped_flags.get(pipeline) or {})
         lists: dict[str, tuple] = {}
