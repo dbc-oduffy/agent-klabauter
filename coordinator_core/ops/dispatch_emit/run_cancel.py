@@ -20,6 +20,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, ref
 from coordinator_core.ops.dispatch_emit.request_validation import Field, validate_params
 
 CANCELLED = "cancelled"
+REOPENED = "reopened"
 
 _PARAMS = (
     Field("run_id", "nonempty_str", required=True),
@@ -50,6 +51,25 @@ def cancelled_refusal(record_dir: Path) -> Optional[str]:
         f"run {Path(record_dir).name} was cancelled by workflow.cancel; no further stage starts. "
         "Fire its sizing fresh (`args.fresh: true`)."
     )
+
+
+def reopen(root: Path, run_id: str, reason: str) -> bool:
+    """Its owner continues a run `workflow.cancel` stopped (Example-Game-Repo 3c561b: a fire was cancelled to stop a bad
+    recompose, and the run's revisions and writes had to survive). The `cancelled` marker becomes a `reopened` halt
+    that a refire resumes as a full pass; the cancel moves to the marker's history. False when the run is not
+    cancelled: nothing is written."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    record_dir = Path(root) / RECORD_DIR_ROOT / run_id
+    if cancelled_refusal(record_dir) is None:
+        return False
+    marker = halted_run.read_strict(record_dir) or {}
+    halted_run.write_halt_marker(
+        record_dir, halted=REOPENED, sizing_rel=halted_run.bound_sizing_rel(Path(root), run_id),
+        reason=f"reopened by its owner after workflow.cancel: {reason}",
+        extra={"run_artifacts": marker["run_artifacts"]} if marker.get("run_artifacts") else None,
+    )
+    return True
 
 
 def cancelled_stop(root: Path, run_id: str) -> Optional[dict]:

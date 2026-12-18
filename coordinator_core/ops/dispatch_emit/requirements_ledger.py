@@ -156,6 +156,7 @@ _PARAMS = (
     Field("release_withhold", "list"),
     Field("accept_partial", "list"),
     Field("park_rows", "list"),
+    Field("reopen", "nonempty_str"),
     Field("add_paths", "list"),
     Field("add_writes", "list"),
     Field("widen_row", "list"),
@@ -5264,6 +5265,13 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         landed_sha, verdict_refused = _land_on_verdict(root, params["run_id"], dir_, ledger, params["ledger_verdict"])
         if verdict_refused:
             widen_refused.append({"input": "ledger_verdict", "reason": verdict_refused})
+    reopened = False
+    if params.get("reopen"):
+        from coordinator_core.ops.dispatch_emit import run_cancel
+
+        reopened = run_cancel.reopen(root, params["run_id"], params["reopen"])
+        if not reopened:
+            widen_refused.append({"input": "reopen", "reason": "the run is not cancelled; nothing to reopen"})
     halted_run.reconcile_phantom_resumed(dir_, root)  # a phantom `resumed` marker is halted again, so the re-emit below finds a sizing
     halted_run.supersede_emit_halt_by_live_stage(root, params["run_id"])  # a stale emit-failure halt over a run its stage shows executing
     halted_run.mark_revised(dir_, _now())
@@ -5308,6 +5316,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
         out["widened"] = outcome["widened"]
     if params.get("stop_after"):
         out["stop_after"] = params["stop_after"]
+    if reopened:
+        out["reopened"] = True
     if params.get("base_ref"):
         out["base_ref"] = params["base_ref"]
     if "exit_criterion" in outcome:
@@ -5415,6 +5425,8 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     ):
         out["next"] = retained
         out["note"] = "Revision recorded. Reconcile the original submit receipt and fire registry before continuing this mint."
+    elif not live and _cancelled_note(dir_):
+        out["note"] = _cancelled_note(dir_)
     elif not live:
         out.update(_refire(
             ledger.sizing_rel, root, unclaimed=refire_claims, halted=halted,
@@ -6419,6 +6431,17 @@ def _parked_successor_reply(
             "fire next.call to emit it."
         ),
     )
+
+
+def _cancelled_note(dir_: Path) -> Optional[str]:
+    """The reply note for a revision recorded on a run `workflow.cancel` stopped: no refire call resumes it, so none
+    is returned; the owner passes `reopen` to continue the run in place (Example-Game-Repo 3c561b), or fires the sizing fresh."""
+    from coordinator_core.ops.dispatch_emit import run_cancel
+
+    if run_cancel.cancelled_refusal(dir_) is None:
+        return None
+    return ("Revision recorded on a cancelled run: no refire resumes it. To continue this run in place, keeping its "
+            "plan, writes and revisions, send workflow.revise with `reopen: \"<reason>\"`; or fire the sizing fresh.")
 
 
 def _named_refire_call(dir_: Path, run_id: str, stop_after: Optional[str]) -> Optional[str]:

@@ -355,3 +355,34 @@ def test_strict_params_refuse_unknown_keys_and_missing_run_id(tmp_path):
     assert "error" in run_cancel._handler({"run_id": RUN, "bogus": 1}, repo_root=root)
     assert "error" in run_cancel._handler({}, repo_root=root)
     assert "error" in run_cancel._handler({"run_id": RUN}, repo_root=None)
+
+
+def test_its_owner_reopens_a_cancelled_run_and_a_refire_then_resumes_it(tmp_path):
+    """Example-Game-Repo 3c561b: a fire was cancelled to stop a bad recompose; the run's revisions and writes had to survive."""
+    from coordinator_core.ops.dispatch_emit import resume_gate
+    from coordinator_core.ops.dispatch_emit.requirements_ledger import _cancelled_note
+
+    root = _root(tmp_path)
+    d = _live_run(root)
+    (d / "parked_rows.jsonl").write_text('{"row": "C8", "reason": "post-landing", "at": "t"}\n', encoding="utf-8")
+    _cancel(root)
+    with pytest.raises(resume_gate.ResumeRefused):
+        resume_gate.check_terminal_markers(root, RUN)
+    assert "reopen" in _cancelled_note(d)
+
+    assert run_cancel.reopen(root, RUN, "continue with C7 accepted partial") is True
+
+    resume_gate.check_terminal_markers(root, RUN)
+    marker = hr.read_strict(d)
+    assert marker["halted"] == run_cancel.REOPENED and "continue with C7" in marker["reason"]
+    assert any(h.get("halted") == run_cancel.CANCELLED for h in marker.get("history", []))
+    assert run_cancel.cancelled_refusal(d) is None and _cancelled_note(d) is None
+    assert (d / "parked_rows.jsonl").exists()
+    assert hr.halted_run_to_resume(root, SIZING, run_id=RUN) == RUN
+
+
+def test_reopen_of_a_run_that_is_not_cancelled_writes_nothing(tmp_path):
+    root = _root(tmp_path)
+    d = _live_run(root)
+    assert run_cancel.reopen(root, RUN, "x") is False
+    assert hr.read_strict(d) is None
