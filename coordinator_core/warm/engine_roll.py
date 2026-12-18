@@ -8,7 +8,7 @@ successor answers. Run as its own process (`python engine_roll.py --clone PATH`)
 cannot wait out its own stop. It lives under `warm` because the published engine ships no `percolate.round`.
 
 INVARIANT: a dirty, diverged or unfetchable clone is reported and never touched; a lapsed drain moves
-nothing and the next pass tries again. A live headless fire runs its code from the checkout, so a roll waits
+nothing and the next pass tries again. A live headless fire, or a run a session drives in-session, runs its code from the checkout, so a roll waits
 while the box has one, and while a hold is set (`--hold REASON`, cleared by `--release-hold`); `--now` skips
 only the live-fire wait.
 """
@@ -79,7 +79,7 @@ def live_fire_pids() -> list[int]:
 
 
 def _standing_wait(now: bool) -> Optional[dict]:
-    """The payload naming why this box may not move yet (a set hold, else a live fire), or None."""
+    """The payload naming why this box may not move yet (a set hold, a live fire, else a live in-session run), or None."""
     held = hold_path()
     if held.exists():
         try:
@@ -91,6 +91,17 @@ def _standing_wait(now: bool) -> Optional[dict]:
     if pids:
         listed = ", ".join(str(p) for p in pids)
         return {"outcome": "roll_waiting_fires", "ok": False, "reason": f"live fires run from this engine: pid {listed}"}
+    if now:
+        return None
+    from coordinator_core.warm import live_runs
+
+    driven = live_runs.find_session_driven_runs()
+    if driven:
+        return {
+            "outcome": "roll_waiting_fires",
+            "ok": False,
+            "reason": f"live in-session runs: {live_runs.format_session_runs(driven)}",
+        }
     return None
 
 
@@ -121,8 +132,8 @@ def level_stamp(clone: Path) -> None:
 
 
 def refresh_installs(clone: Path) -> dict:
-    """Bring the settings-home installs level with `clone`: the Unimatrix installed copy (router and relays)
-    and the `coordinator-invoke` launcher. Each leg reports its own outcome; never raises."""
+    """Bring the settings-home installs level with `clone`: the Unimatrix installed copy (router and relays),
+    the installer copy under the Vibe home and the `coordinator-invoke` launcher. Each leg reports its own outcome; never raises."""
     out: dict = {}
     try:
         from coordinator_core._settings_home import settings_home
@@ -141,6 +152,13 @@ def refresh_installs(clone: Path) -> dict:
         )
     except Exception as exc:  # noqa: BLE001
         out["unimatrix"] = f"error: {type(exc).__name__}: {exc}"
+    try:
+        from coordinator_core.install import klabauter_freshness_apply
+
+        upgraded = klabauter_freshness_apply.refresh_installer_copies(clone, home)
+        out["vibe"] = f"refreshed {len(upgraded)} installer copy(ies)" if upgraded else "current"
+    except Exception as exc:  # noqa: BLE001
+        out["vibe"] = f"error: {type(exc).__name__}: {exc}"
     try:
         from coordinator_core.install import door_install
 
@@ -200,7 +218,7 @@ def _swap(clone: Path, move: Callable[[], Optional[bytes]], *, now: bool = False
 def _roll(clone: Path, *, fast_forward: Optional[Callable] = None, now: bool = False) -> dict:
     """Bring `clone` level with its upstream and its warm pair onto the result. Never raises.
 
-    Moves nothing while a hold is set or, unless `now`, while a headless fire is live on this box."""
+    Moves nothing while a hold is set or, unless `now`, while a headless fire or an in-session run is live on this box."""
     clone = Path(clone)
     payload: dict = {"clone": str(clone)}
     try:

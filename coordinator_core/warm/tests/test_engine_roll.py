@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import shutil
+from pathlib import Path
+
 import pytest
 
 from coordinator_core.warm import breadcrumb, engine_converge, engine_roll, handover, live_runs, pair_stop
@@ -218,6 +221,7 @@ def test_refresh_installs_runs_the_unimatrix_refresh_and_rebuilds_a_drifted_laun
     from coordinator_core.install import door_install, klabauter_freshness_apply as kfa
 
     monkeypatch.setattr(_settings_home, "settings_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(kfa, "refresh_installer_copies", lambda co, home: [])
     seen = []
     monkeypatch.setattr(
         kfa, "refresh_unimatrix_if_stale", lambda co, home: seen.append(("unimatrix", co, home)) or {"copied": ["a"], "router": None}
@@ -229,7 +233,7 @@ def test_refresh_installs_runs_the_unimatrix_refresh_and_rebuilds_a_drifted_laun
     out = engine_roll.refresh_installs(tmp_path / "clone")
 
     assert seen == [("unimatrix", tmp_path / "clone", tmp_path / "home"), ("door", tmp_path / "home" / "bin", tmp_path / "clone")]
-    assert out == {"unimatrix": "refreshed 1 file(s), router kept", "launcher": "rebuilt"}
+    assert out == {"unimatrix": "refreshed 1 file(s), router kept", "vibe": "current", "launcher": "rebuilt"}
 
 
 def test_refresh_installs_leaves_a_current_launcher_alone_and_reports_a_failed_leg(tmp_path, monkeypatch):
@@ -242,12 +246,13 @@ def test_refresh_installs_leaves_a_current_launcher_alone_and_reports_a_failed_l
         raise OSError("disk")
 
     monkeypatch.setattr(kfa, "refresh_unimatrix_if_stale", boom)
+    monkeypatch.setattr(kfa, "refresh_installer_copies", lambda co, home: [])
     monkeypatch.setattr(door_install, "launcher_engine_stamp_drift", lambda b, e: None)
     monkeypatch.setattr(door_install, "install_door", lambda *a, **k: pytest.fail("a current launcher is not rebuilt"))
 
     out = engine_roll.refresh_installs(tmp_path / "clone")
 
-    assert out == {"unimatrix": "error: OSError: disk", "launcher": "current"}
+    assert out == {"unimatrix": "error: OSError: disk", "vibe": "current", "launcher": "current"}
 
 
 def test_refresh_unimatrix_if_stale_runs_only_for_a_stale_copy_or_router(tmp_path, monkeypatch):
@@ -260,3 +265,53 @@ def test_refresh_unimatrix_if_stale_runs_only_for_a_stale_copy_or_router(tmp_pat
         monkeypatch.setattr(kfa, "_router_stale", lambda co, home, r=router: r)
         assert kfa.refresh_unimatrix_if_stale(tmp_path, tmp_path) == expect
     assert len(ran) == 2
+
+
+REAL_INSTALLER = Path(__file__).resolve().parents[3] / "coordinator" / "bin" / "unimatrix-install.py"
+OLD_MARK = b"\n# shipped earlier\n"
+
+
+def _installer_checkout(root):
+    src = root / "coordinator" / "bin"
+    src.mkdir(parents=True)
+    shutil.copy(REAL_INSTALLER, src / "unimatrix-install.py")
+    return root
+
+
+def _isolate_vibe_home(monkeypatch, kfa, home):
+    module = kfa._load_unimatrix_installer
+    monkeypatch.setattr(kfa, "_load_unimatrix_installer", lambda co: _patched(module(co), home))
+
+
+def _patched(module, home):
+    registry = SimpleNamespace(home=lambda spec: home, spec=lambda name: name)
+    module._load_host_registry = lambda: registry
+    module._engine_holds_blob = lambda src, data: data.endswith(OLD_MARK)
+    return module
+
+
+def test_refresh_installs_brings_a_stale_vibe_installer_copy_level_and_leaves_a_missing_one_alone(tmp_path, monkeypatch):
+    from coordinator_core import _settings_home
+    from coordinator_core.install import door_install, klabauter_freshness_apply as kfa
+
+    clone = _installer_checkout(tmp_path / "clone")
+    vibe = tmp_path / "vibe"
+    monkeypatch.setattr(_settings_home, "settings_home", lambda: tmp_path / "home")
+    monkeypatch.setattr(kfa, "refresh_unimatrix_if_stale", lambda co, home: None)
+    monkeypatch.setattr(door_install, "launcher_engine_stamp_drift", lambda b, e: None)
+    _isolate_vibe_home(monkeypatch, kfa, vibe)
+
+    assert engine_roll.refresh_installs(clone)["vibe"] == "current"
+    assert not vibe.exists()
+
+    copy = vibe / "coordinator" / "unimatrix-install.py"
+    copy.parent.mkdir(parents=True)
+    shipped = (clone / "coordinator" / "bin" / "unimatrix-install.py").read_bytes()
+    copy.write_bytes(shipped + OLD_MARK)
+    assert engine_roll.refresh_installs(clone)["vibe"] == "refreshed 1 installer copy(ies)"
+    assert copy.read_bytes() == shipped
+    assert engine_roll.refresh_installs(clone)["vibe"] == "current"
+
+    copy.write_bytes(shipped + b"\n# edited locally\n")
+    assert engine_roll.refresh_installs(clone)["vibe"] == "current"
+    assert copy.read_bytes().endswith(b"# edited locally\n")

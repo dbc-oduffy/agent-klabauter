@@ -228,6 +228,16 @@ def refresh_unimatrix_if_stale(checkout: Path, settings_home: Path) -> Optional[
     return _run_unimatrix(checkout, settings_home, None)
 
 
+def refresh_installer_copies(checkout: Path, settings_home: Path) -> list:
+    """Upgrade each existing copy of the Unimatrix installer (beside the vendored scripts, under the Vibe home) that is
+    an unmodified shipped revision and differs from `checkout`'s; never creates one. Returns the upgraded paths."""
+    src = Path(checkout) / "coordinator" / "bin"
+    if not (src / UNIMATRIX_INSTALLER_RELPATH[-1]).is_file():
+        return []
+    module = _load_unimatrix_installer(checkout)
+    return module.upgrade_installer_copies(src, Path(settings_home) / UNIMATRIX_DEST_DIRNAME)
+
+
 def _run_bin_shims(checkout: Path, settings_home: Path, engine_root: Optional[Path]) -> None:
     from coordinator_core.hooks.support import bin_impl_drift
 

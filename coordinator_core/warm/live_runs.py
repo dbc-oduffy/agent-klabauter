@@ -347,6 +347,18 @@ def _owner_state(repo_root: Path, run_id: str, data: dict) -> tuple[str, str]:
     positive process-gone witness (`dead`), and an unjudged owner falls back to the session registry."""
     from coordinator_core.warm.owner_liveness import owner_alive
 
+    recorded = _recorded_owner_state(repo_root, run_id)
+    if recorded is not None:
+        return recorded
+    session = owner_alive(session_id=data.get("session_id"))
+    return session.state, session.basis
+
+
+def _recorded_owner_state(repo_root: Path, run_id: str) -> Optional[tuple[str, str]]:
+    """`(state, basis)` from the recorded fire pid/birth and submission transcript alone, `live` or `dead`
+    on a verdict, else None. Never reads the session registry (a cold read of it costs seconds)."""
+    from coordinator_core.warm.owner_liveness import owner_alive
+
     try:
         fires, transcript = _owner_inputs(repo_root, run_id)
         verdicts = [
@@ -362,8 +374,7 @@ def _owner_state(repo_root: Path, run_id: str, data: dict) -> tuple[str, str]:
         hit = next((v for v in verdicts if v.state == wanted), None)
         if hit is not None:
             return wanted, hit.basis
-    session = owner_alive(session_id=data.get("session_id"))
-    return session.state, session.basis
+    return None
 
 
 def _minted_without_fire_past_grace(repo_root: Path, run_id: str, stage: str, data: dict) -> bool:
@@ -439,6 +450,94 @@ def find_live_runs(
             found.append(LiveRun(name, rec.parent.name, stage, str(data.get("last_activity_at") or "")))
     found.sort(key=lambda r: (r.repo, r.run_id))
     return found
+
+
+@dataclass(frozen=True)
+class SessionRun:
+    repo: str
+    run_id: str
+    stage: str
+    session_id: str
+    basis: str
+
+
+# Owner signals that show execution now.
+_ACTIVE_BASES = frozenset({"pid+birth", "descendant", "heartbeat", "transcript-fresh"})
+
+
+def find_session_driven_runs(
+    repos: Optional[Mapping[str, str]] = None,
+    *,
+    now: Optional[datetime] = None,
+    window: timedelta = FRESHNESS_WINDOW,
+) -> list[SessionRun]:
+    """Runs a Claude session drives through the Workflow tool right now, which a roll must not swap under.
+
+    A run counts when it holds a run token (minted at emit, spent at its terminal commit), its stage is
+    not terminal, no ended `halted.json` marker and no later warp run of its sizing supersedes it, and its
+    owner is not shown dead: stage activity inside `window`, or an executing signal (recorded fire pid,
+    heartbeat or fresh transcript) for a long stage that stamps nothing. The session registry is never read. A run halted at an EM row, parked, landed or
+    finished holds no token or reads terminal, so it never counts. Records only: one token listing per
+    repo, then reads for the token-holding runs alone. Sorted by repo, run_id.
+    """
+    from coordinator_core.ops.dispatch_emit import run_token
+    from coordinator_core.warm.owner_liveness import process_table_batch
+
+    if repos is None:
+        repos = _registered_repos()
+    cutoff = (now or datetime.now(timezone.utc)) - window
+    found: list[SessionRun] = []
+    seen_roots: set[str] = set()
+    with process_table_batch():
+        for key, root in repos.items():
+            try:
+                root_key = os.path.normcase(str(Path(root).resolve()))
+                if root_key in seen_roots:
+                    continue
+                seen_roots.add(root_key)
+                held = {r["run_id"] for r in run_token.held_records(Path(root)) if isinstance(r.get("run_id"), str)}
+                warp_dir = Path(record_homes.home_dir(str(root), "warp"))
+            except (OSError, KeyError, TypeError, ValueError):
+                continue
+            name = key[len("repos."):] if key.startswith("repos.") else key
+            warp_starts: Optional[dict] = None
+            for run_id in sorted(held):
+                if run_id != Path(run_id).name:
+                    continue
+                rec = warp_dir / run_id / "run-stage.json"
+                data = _read_stage(rec)
+                stage = data.get("stage") if data else None
+                if not isinstance(stage, str) or not stage or stage in _TERMINAL_STAGES:
+                    continue
+                if _record_terminal(Path(root), run_id, stage):
+                    continue
+                if warp_starts is None:
+                    warp_starts = {}
+                    try:
+                        with os.scandir(warp_dir) as entries:
+                            names = [e.name for e in entries]
+                    except OSError:
+                        names = []
+                    for sibling in names:
+                        m = _WARP_DIR_RE.match(sibling)
+                        if m:
+                            warp_starts.setdefault(m["stem"], []).append((m["ts"], sibling))
+                if _superseded(rec, data, warp_starts):
+                    continue
+                state, basis = _recorded_owner_state(Path(root), run_id) or ("unknown", "no-signal")
+                ts = _parse_ts(data.get("last_activity_at"))
+                if ts is not None and ts >= cutoff and state == "unknown":
+                    basis = "fresh-activity"
+                elif not (state == "live" and basis in _ACTIVE_BASES):
+                    continue
+                found.append(SessionRun(name, run_id, stage, str(data.get("session_id") or ""), basis))
+    found.sort(key=lambda r: (r.repo, r.run_id))
+    return found
+
+
+def format_session_runs(runs: list[SessionRun]) -> str:
+    """One clause per run: repo, run id and its owner session."""
+    return "; ".join(f"{r.repo} {r.run_id} (owner session {r.session_id or 'unknown'}, {r.stage})" for r in runs)
 
 
 def format_refusal(runs: list[LiveRun], held_s: float = 0.0) -> str:
