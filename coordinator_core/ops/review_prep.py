@@ -1439,7 +1439,24 @@ def _owners(entries: Sequence[Mapping]) -> str:
     return ",".join(sorted({str(e.get("owner") or "") for e in entries}))
 
 
-def _refusal_why(run_id: str, res: Mapping, owner: str, repo_root: Optional[Path] = None) -> str:
+def _hand_edit_remedy(repo_root: Optional[Path], run_id: str, path: str) -> str:
+    """The call that records an EM's hand edit of a run-declared `path` as the run's write print, else the re-run advice."""
+    rerun = "re-run the chunk that wrote them so it records the file"
+    if repo_root is None or not path:
+        return rerun
+    try:
+        from coordinator_core.ops.dispatch_emit import measured_rev
+
+        declared = {p.replace("\\", "/") for p in measured_rev._run_landing_paths(repo_root, run_id)}
+    except Exception:  # noqa: BLE001 -- no declared-set evidence: keep the re-run advice
+        return rerun
+    if path.replace("\\", "/") not in declared:
+        return rerun
+    call = json.dumps({"run_id": run_id, "hand_edit_paths": [path]}, separators=(",", ":"))
+    return f"if the file is your own hand edit of this run's declared path, coordinator-invoke dispatch.restore_evicted '{call}' to record it as the run's write (no re-run)"
+
+
+def _refusal_why(run_id: str, res: Mapping, owner: str, repo_root: Optional[Path] = None, path: str = "") -> str:
     """What a refused attribution says: the hunks, the owner or the evidence that is missing, and the next call."""
     lines = res.get("lines") or "all"
     if res.get("refused") == "pre-stage-dirt":
@@ -1469,7 +1486,7 @@ def _refusal_why(run_id: str, res: Mapping, owner: str, repo_root: Optional[Path
         remedy = (
             f"coordinator-invoke dispatch.resume_paused '{{\"run_id\":\"{run_id}\"}}' to re-record the run's blobs"
             if halted
-            else "re-run the chunk that wrote them so it records the file"
+            else _hand_edit_remedy(repo_root, run_id, path)
         )
         return (
             f"hunks {lines}: the diff against HEAD is too coarse to split and no blob recorded by this run or its "
@@ -1832,7 +1849,7 @@ def _own_hunk_views(
             )
             owner = _owners(foreign) or ("" if res.get("owner") in (None, own_hunk_candidate.UNKNOWN_OWNER) else str(res["owner"]))
             views[path] = _PathView(
-                None, False, proved, (("dropped" if proved else "refused", owner),), "" if proved else _refusal_why(run_id, res, owner, repo_root)
+                None, False, proved, (("dropped" if proved else "refused", owner),), "" if proved else _refusal_why(run_id, res, owner, repo_root, path)
             )
             continue
         try:

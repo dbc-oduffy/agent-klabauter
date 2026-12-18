@@ -266,6 +266,26 @@ def _derive_live_copy(tracked: Path, live: Path, notes: "list[str]", repo_root: 
     return False
 
 
+def _published_path_is_tracked(repo_root: Path, published: Path) -> bool:
+    """True when the repo index tracks `published`; read from .git/index, no git spawn. Any
+    uncertainty (unreadable index, path outside the repo) answers False so nothing is written."""
+    try:
+        from coordinator_core.git.git_index import locate_entries
+
+        rel = published.relative_to(repo_root).as_posix()
+        return rel in (locate_entries(repo_root, [rel]) or {})
+    except Exception:
+        return False
+
+
+def _derive_published_copy(tracked: Path, published: Path, notes: "list[str]", repo_root: Path) -> bool:
+    """Write the in-repo published copy only when the index tracks it; an untracked path is
+    left alone so the hook never leaves dirt that blocks a merge."""
+    if not _published_path_is_tracked(repo_root, published):
+        return False
+    return _derive_live_copy(tracked, published, notes, repo_root)
+
+
 _COMMAND_TOOLS = frozenset({"Bash", "PowerShell"})
 _AUTHORING_TREE_MARKER = "global-doctrine"
 
@@ -377,11 +397,11 @@ def evaluate(payload: dict) -> "Optional[Message]":
         tracked = _tracked_path(repo_root)
         if tracked is not None:
             _derive_live_copy(tracked, _live_path(), notes)
-            _derive_live_copy(tracked, _published_path(repo_root, tracked), notes, repo_root)
+            _derive_published_copy(tracked, _published_path(repo_root, tracked), notes, repo_root)
         for rules_tracked in _tracked_rules_files(repo_root):
             rules_live = _live_rules_dir() / rules_tracked.name
             _derive_live_copy(rules_tracked, rules_live, notes)
-            _derive_live_copy(
+            _derive_published_copy(
                 rules_tracked, _published_rules_dir(repo_root) / rules_tracked.name, notes, repo_root
             )
         _retire_superseded_rules(repo_root, notes)
@@ -398,7 +418,7 @@ def evaluate(payload: dict) -> "Optional[Message]":
             tracked = _tracked_path(repo_root)
             if tracked is not None:
                 _derive_live_copy(tracked, _live_path(), notes)
-                _derive_live_copy(tracked, _published_path(repo_root, tracked), notes, repo_root)
+                _derive_published_copy(tracked, _published_path(repo_root, tracked), notes, repo_root)
         else:
             rules_dir = _tracked_rules_dir(repo_root)
             try:
@@ -414,7 +434,7 @@ def evaluate(payload: dict) -> "Optional[Message]":
 
             if under_rules_dir and resolved.suffix == ".md" and resolved.is_file():
                 _derive_live_copy(resolved, _live_rules_dir() / resolved.name, notes)
-                _derive_live_copy(
+                _derive_published_copy(
                     resolved, _published_rules_dir(repo_root) / resolved.name, notes, repo_root
                 )
             else:

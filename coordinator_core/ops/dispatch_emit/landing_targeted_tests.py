@@ -905,10 +905,11 @@ def base_red_cleared(worktree_root: Path, params: Mapping, verdict: Optional[Map
 
 
 def _baseline_failing(baseline: Mapping) -> list[str]:
-    """Every failing id a baseline names outside ``caused`` (``pre_existing``, ``foreign``, ``unverified``)."""
+    """Every failing id a baseline names outside ``caused`` (``pre_existing``, ``foreign``, ``unverified``,
+    ``unmeasured``)."""
     return [
         str(i.get("id") if isinstance(i, Mapping) else i)
-        for key in ("pre_existing", "foreign", "unverified") for i in (baseline.get(key) or [])
+        for key in ("pre_existing", "foreign", "unverified", "unmeasured") for i in (baseline.get(key) or [])
     ]
 
 

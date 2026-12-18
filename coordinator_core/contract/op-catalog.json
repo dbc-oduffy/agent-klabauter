@@ -2656,7 +2656,7 @@
       "timeout_s": 30.0
     },
     {
-      "description": "Restore the run's evicted own delta; `refused` (a non-null string naming each path and both blobs) appears\nonly when every path was skipped for a reason other than own-edit or foreign drift.",
+      "description": "Restore the run's evicted own delta; `refused` (a non-null string naming each path and both blobs) appears\nonly when every path was skipped for a reason other than own-edit or foreign drift.\nWith `hand_edit_paths` (list) it instead records the EM's hand edit of those run-declared paths as the run's own write print (halted or not).",
       "module": "coordinator_core.ops.dispatch_emit.restore_evicted_op",
       "name": "dispatch.restore_evicted",
       "op_class": "mutating",

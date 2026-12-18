@@ -1244,14 +1244,17 @@ def _evaluate(
     ceiling: FrozenSet[str],
     head: Optional[Tuple[FrozenSet[str], FrozenSet[str]]] = None,
 ) -> List[str]:
-    """`head` is (paths tracked at HEAD, paths dirty vs HEAD). A register row whose
-    path is absent at HEAD, or dirty vs HEAD and no longer matching, is not a violation:
-    both the HEAD export and the shared tree stay green. None means strict."""
+    """`head` is (paths tracked at HEAD, paths dirty vs HEAD). A raw writer absent at HEAD or
+    dirty vs HEAD is not judged, and neither is a register row for such a path: the gate
+    reads committed content, so both the HEAD export and the shared tree stay green.
+    None means strict."""
     violations: List[str] = []
     found = scan_raw_writers(root)
     found_set = set(found)
 
     for rel in found:
+        if head is not None and (rel not in head[0] or rel in head[1]):
+            continue  # peer work in the shared tree (untracked or dirty vs HEAD) never reddens the live gate
         content = (root / rel).read_bytes()
         if _rule_covers(rel, content) is not None:
             continue

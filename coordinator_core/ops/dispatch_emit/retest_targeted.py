@@ -1021,7 +1021,7 @@ def _seal_if_running(path: Path, run_id: str, tests: list[str], reason: str) -> 
     _write_record(path, sealed)
 
 
-#: Record key mapping each failing node id to ``caused``, ``foreign`` or ``pre_existing``.
+#: Record key mapping each failing node id to ``caused``, ``foreign``, ``pre_existing`` or ``unmeasured``.
 NODE_VERDICTS_KEY = "node_verdicts"
 
 
@@ -1058,10 +1058,11 @@ def _classify_reds(
     working-tree retest, or ``{}`` when no verdict can be told. A node whose failure text names none of the run's
     landing paths is ``foreign`` (non-blocking) only on positive evidence: a live co-tenant holds its test file
     (``undeclared-dirt``, that run its owner) or its failure text names a path a live peer holds
-    (``peer-held-path``). Every other red stays ``caused`` and maps to ``run_id``.
-    invariant: a red with no owner evidence and no red at the cached HEAD baseline is the run's. A red listed in a
-    clean-tree suite-run record at exactly HEAD is ``pre_existing`` and stamps ``head_red``/``head_sha``; the
-    measurement reads the banked record (no second tree, no spawn, no re-run).
+    (``peer-held-path``). A red listed in a clean-tree suite-run record at exactly HEAD is ``pre_existing`` and
+    stamps ``head_red``/``head_sha``; the measurement reads the banked record (no second tree, no spawn, no re-run).
+    invariant: ``caused`` needs positive evidence -- the failure text names a landing path, or a clean HEAD record
+    shows the node green. With no clean HEAD record an unowned red is ``unmeasured`` (reason in
+    ``unmeasured_reason``), which never blocks the run.
     No landing path set (nothing to attribute against) classifies nothing."""
     writes, _source = _landing_paths(root, run_id, params)
     if not ids or not writes:
@@ -1073,12 +1074,15 @@ def _classify_reds(
     peer = _peer_held_reds(root, root, log, run_id, writes, unowned) if unowned else {}
     foreign = [i for i in rest if found.get(i) or i in peer]
     unattributed = [i for i in ids if i not in foreign]
-    head_red, head_sha = retest_head_baseline.head_red_ids(root, unattributed) if unattributed else (set(), None)
+    head_red, head_sha, measured = (
+        retest_head_baseline.head_red_ids(root, unattributed) if unattributed else (set(), None, False)
+    )
     pre_existing = [i for i in unattributed if landing_targeted_tests.norm_node_id(i) in head_red]
-    caused = [i for i in unattributed if i not in pre_existing]
+    unmeasured = [] if measured else [i for i in unattributed if i not in pre_existing and i not in own]
+    caused = [i for i in unattributed if i not in pre_existing and i not in unmeasured]
     verdicts = {
         **{i: "caused" for i in caused}, **{i: "foreign" for i in foreign},
-        **{i: "pre_existing" for i in pre_existing},
+        **{i: "pre_existing" for i in pre_existing}, **{i: "unmeasured" for i in unmeasured},
     }
     baseline = {
         "method": "retest-log", "caused": caused, "foreign": foreign, "pre_existing": pre_existing,
@@ -1088,10 +1092,13 @@ def _classify_reds(
         },
         "evidence": sorted([*foreign, *pre_existing]),
     }
+    if unmeasured:
+        baseline["unmeasured"] = unmeasured
+        baseline["unmeasured_reason"] = "no-clean-head-record" if head_sha else "head-unreadable"
     if head_sha is not None:
         baseline.update({"head_red": sorted(pre_existing), "head_sha": head_sha, "head_red_source": "suite-run-record"})
     attribution = {
-        **{i: run_id for i in caused}, **{i: found.get(i) for i in foreign}, **{i: None for i in pre_existing},
+        **{i: run_id for i in caused}, **{i: found.get(i) for i in foreign}, **{i: None for i in [*pre_existing, *unmeasured]},
     }
     return {"baseline": baseline, NODE_VERDICTS_KEY: verdicts, CO_TENANT_OWNER_KEY: attribution}
 
@@ -1104,7 +1111,7 @@ RE_COLLECT_KEY = "re_collect"
 
 def _landable_when_uncaused(record: dict) -> bool:
     """True when ``record`` names failing ids, a ``baseline`` with empty ``caused``, and a ``node_verdicts``
-    entry of ``foreign`` or ``pre_existing`` for every failing id. A missing or unreadable classification is
+    entry of ``foreign``, ``pre_existing`` or ``unmeasured`` for every failing id. A missing or unreadable classification is
     False (the record stays ``fail``)."""
     ids = record.get(landing_retest.FAILED_TESTS_PARAM)
     baseline = record.get("baseline")
@@ -1113,7 +1120,7 @@ def _landable_when_uncaused(record: dict) -> bool:
         return False
     if baseline.get("caused") != []:
         return False
-    return all(verdicts.get(str(i)) in ("foreign", "pre_existing") for i in ids)
+    return all(verdicts.get(str(i)) in ("foreign", "pre_existing", "unmeasured") for i in ids)
 
 
 def _land_if_uncaused(record: dict) -> str:

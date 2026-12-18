@@ -32,6 +32,17 @@ def env(tmp_path: Path, monkeypatch):
     live_rules.mkdir(parents=True)
     published = repo / "coordinator" / "templates" / "global-doctrine" / "rules"
     published.mkdir(parents=True)
+    import subprocess
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    git("init", "-q")
+    for name in ("rules.md", "context7.md"):
+        (published / name).write_text("placeholder", encoding="utf-8")
+        git("add", "-f", "--", f"coordinator/templates/global-doctrine/rules/{name}")
+    (published / "context7.md").unlink()
     monkeypatch.setattr(mod, "_resolve_doctrine_repo_root", lambda: repo)
     monkeypatch.setattr(mod, "_live_rules_dir", lambda: live_rules)
     monkeypatch.setattr(mod, "_live_path", lambda: tmp_path / "home" / "CLAUDE.md")

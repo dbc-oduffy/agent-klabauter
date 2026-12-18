@@ -40,6 +40,24 @@ def _edit(repo: Path, claude: str, rules: str = "rules v1", name: str = "AGENTS.
     (repo / "global-doctrine" / "rules" / "rules.md").write_text(rules, encoding="utf-8")
 
 
+def _git(repo: Path, *args: str) -> None:
+    import subprocess
+
+    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True,
+                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def _track(repo: Path, *rels: str) -> None:
+    """Make the repo index track each published path (placeholder content)."""
+    if not (repo / ".git").exists():
+        _git(repo, "init", "-q")
+    for rel in rels:
+        target = repo / "coordinator" / "templates" / "global-doctrine" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("placeholder", encoding="utf-8")
+        _git(repo, "add", "-f", "--", target.relative_to(repo).as_posix())
+
+
 def _session_start():
     return mod.evaluate({"hook_event_name": "SessionStart"})
 
@@ -76,6 +94,7 @@ def _published(repo: Path, name: str) -> Path:
 def test_session_start_publishes_agents_md_and_never_the_retired_template(world, tmp_path):
     repo, home, settings = world
     _edit(repo, "doctrine one")
+    _track(repo, "AGENTS.md")
     assert not _published(repo, "CLAUDE.md").exists()
 
     _session_start()
@@ -86,11 +105,31 @@ def test_session_start_publishes_agents_md_and_never_the_retired_template(world,
     assert (tmp_path / "claude-CLAUDE.md").read_bytes() == source
 
 
+def test_untracked_published_path_is_never_written_or_recreated(world, tmp_path):
+    repo, home, settings = world
+    _edit(repo, "doctrine one")
+
+    result = _session_start()
+    assert not _published(repo, "AGENTS.md").exists()
+    assert not _published(repo, "rules/rules.md").exists()
+    assert result is None or "templates/global-doctrine" not in result.prose
+    assert (tmp_path / "claude-CLAUDE.md").read_text(encoding="utf-8") == "doctrine one"
+
+    _track(repo, "AGENTS.md")
+    _session_start()
+    assert _published(repo, "AGENTS.md").read_text(encoding="utf-8") == "doctrine one"
+    _published(repo, "AGENTS.md").unlink()
+    _git(repo, "rm", "-q", "--cached", "--", "coordinator/templates/global-doctrine/AGENTS.md")
+    _session_start()
+    assert not _published(repo, "AGENTS.md").exists()
+
+
 def test_session_start_leaves_a_tracked_retired_template_untouched(world):
     repo, home, settings = world
     _edit(repo, "doctrine one")
+    _track(repo, "AGENTS.md")
     retired = _published(repo, "CLAUDE.md")
-    retired.parent.mkdir(parents=True)
+    retired.parent.mkdir(parents=True, exist_ok=True)
     retired.write_text("old template", encoding="utf-8")
 
     _session_start()
@@ -102,6 +141,7 @@ def test_session_start_leaves_a_tracked_retired_template_untouched(world):
 def test_legacy_claude_md_source_still_publishes_under_its_own_name(world, tmp_path):
     repo, home, settings = world
     _edit(repo, "legacy doctrine", name="CLAUDE.md")
+    _track(repo, "CLAUDE.md")
 
     _session_start()
 
@@ -124,6 +164,7 @@ def test_agents_md_wins_over_legacy_claude_md_when_both_exist(world, tmp_path):
 def test_post_tool_use_edit_of_agents_md_triggers_the_same_derivation(world, tmp_path):
     repo, home, settings = world
     _edit(repo, "doctrine one")
+    _track(repo, "AGENTS.md")
 
     result = mod.evaluate({"hook_event_name": "PostToolUse", "tool_name": "Edit",
                            "tool_input": {"file_path": str(repo / "global-doctrine" / "AGENTS.md")}})

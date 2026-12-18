@@ -122,6 +122,22 @@ def _ancestors(ps: Any, pid: int, snap: Any = None) -> list:
     return chain
 
 
+_MSYS_WRAPPERS = frozenset({"timeout", "bash", "sh", "env", "nohup", "setsid"})
+
+
+def _broken_chain_note(ps: Any, pid: int, snap: Any = None) -> str:
+    """'; parent chain broken at pid N (<image>); ...' when `pid`'s walk ends at an MSYS wrapper whose
+    recorded parent no longer exists; else ''. Diagnostic only: it never admits a pid."""
+    try:
+        top = _ancestors(ps, pid, snap)[-1]
+        name = top.name()
+        if os.path.splitext(name.lower())[0] not in _MSYS_WRAPPERS or top.parent() is not None:
+            return ""
+    except (ps.NoSuchProcess, ps.AccessDenied, IndexError):
+        return ""
+    return f"; parent chain broken at pid {top.pid} ({name}); launch without an MSYS wrapper such as timeout"
+
+
 def _record_dir(repo_root: Any, root: Any) -> Path:
     return Path(repo_root) / _RECORDS / f"{root.pid}-{int(root.create_time())}"
 
@@ -327,7 +343,7 @@ def stop_own_child(
             under, reason = (True, "") if guarded_root else _descends_from(ps, pid, root_proc, snap)
             other_session = bool(reason)
             if not under and not reason:
-                reason = _recorded_refusal(target, root_proc, repo_root)
+                reason = _recorded_refusal(target, root_proc, repo_root) + _broken_chain_note(ps, pid, snap)
         ledgered = False
         if reason:
             ledgered, ledger_reason = _ledger_admits(target, caller_session_id)

@@ -1861,10 +1861,13 @@ def _classify(tmp_path: Path, monkeypatch, owners=None, named="pkg/peer_mod.py")
     return out, landing_targeted_tests.failed_targeted_tests({"status": "fail", **out})
 
 
-def test_a_red_naming_no_run_path_with_no_owner_evidence_stays_caused_and_blocks(tmp_path: Path, monkeypatch) -> None:
+def test_a_red_naming_no_run_path_with_no_head_measurement_is_unmeasured_and_does_not_block(tmp_path: Path, monkeypatch) -> None:
     out, gate = _classify(tmp_path, monkeypatch)
-    assert out["node_verdicts"] == {_GATE: "caused"} and out["co_tenant_owner"] == {_GATE: RUN_ID}
-    assert gate[1] != "pre-existing-only"
+    assert out["node_verdicts"] == {_GATE: "unmeasured"} and out["co_tenant_owner"] == {_GATE: None}
+    assert out["baseline"]["caused"] == [] and out["baseline"]["unmeasured"] == [_GATE]
+    assert out["baseline"]["unmeasured_reason"] == "head-unreadable"
+    assert gate[0] == []
+    assert retest_targeted._landable_when_uncaused({"failed_tests": [_GATE], **out})
 
 
 def test_a_foreign_red_records_its_owner_and_does_not_block(tmp_path: Path, monkeypatch) -> None:
@@ -1930,22 +1933,38 @@ def test_a_head_red_in_the_runs_own_path_is_still_pre_existing(tmp_path: Path, m
         lambda root: None,
         lambda root: _suite_record(root, head_sha="d" * 40),
         lambda root: _suite_record(root, dirty_paths=["pkg/mine.py"]),
-        lambda root: _suite_record(root, ids=["gate/test_gate.py::test_other"]),
     ],
-    ids=["no-record", "other-sha", "dirty-record", "id-not-listed"],
+    ids=["no-record", "other-sha", "dirty-record"],
 )
-def test_without_a_clean_head_record_listing_it_a_red_stays_caused(tmp_path: Path, monkeypatch, setup) -> None:
+def test_without_a_clean_head_record_an_unowned_red_is_unmeasured(tmp_path: Path, monkeypatch, setup) -> None:
     _fake_head(tmp_path)
     setup(tmp_path)
     out, gate = _classify(tmp_path, monkeypatch)
+    assert out["node_verdicts"] == {_GATE: "unmeasured"} and out["co_tenant_owner"] == {_GATE: None}
+    assert out["baseline"]["caused"] == [] and out["baseline"]["head_red"] == []
+    assert out["baseline"]["unmeasured_reason"] == "no-clean-head-record"
+    assert gate[0] == []
+
+
+def test_a_red_green_in_the_clean_head_record_stays_caused(tmp_path: Path, monkeypatch) -> None:
+    _fake_head(tmp_path)
+    _suite_record(tmp_path, ids=["gate/test_gate.py::test_other"])
+    out, gate = _classify(tmp_path, monkeypatch)
     assert out["node_verdicts"] == {_GATE: "caused"} and out["co_tenant_owner"] == {_GATE: RUN_ID}
-    assert out["baseline"]["pre_existing"] == [] and out["baseline"]["head_red"] == []
-    assert gate[1] != "pre-existing-only"
+    assert "unmeasured" not in out["baseline"]
+    assert gate[1] != "pre-existing-only" and gate[0]
+
+
+def test_a_red_naming_a_run_path_stays_caused_without_a_head_record(tmp_path: Path, monkeypatch) -> None:
+    _fake_head(tmp_path)
+    out, gate = _classify(tmp_path, monkeypatch, named="pkg/mine.py")
+    assert out["node_verdicts"] == {_GATE: "caused"} and "unmeasured" not in out["baseline"]
+    assert gate[0]
 
 
 def test_an_unreadable_head_leaves_head_red_absent(tmp_path: Path, monkeypatch) -> None:
     out, _gate = _classify(tmp_path, monkeypatch)
-    assert out["node_verdicts"] == {_GATE: "caused"}
+    assert out["node_verdicts"] == {_GATE: "unmeasured"}
     assert "head_red" not in out["baseline"] and "head_sha" not in out["baseline"]
 
 

@@ -50,6 +50,7 @@ from __future__ import annotations
 import ast
 import os
 import re
+import subprocess
 from functools import lru_cache
 
 from coordinator_core.ops.generator_census.assemble import _is_test_scaffolding
@@ -286,8 +287,47 @@ def _holds_counted_literal(text: str) -> bool:
     return bool(_JOIN_PATTERN.search(kept))
 
 
+def _head_py_texts():
+    """``(rel under coordinator_core/, text)`` for every scanned ``.py`` blob in HEAD's tree, in two spawns;
+    None outside a git checkout (a git-less export holds only tracked files, so its disk walk is HEAD)."""
+    if not os.path.exists(os.path.join(_REPO_ROOT, ".git")):
+        return None
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    listing = subprocess.run(
+        ["git", "ls-tree", "-r", "-z", "HEAD", "--", "coordinator_core/"],
+        cwd=_REPO_ROOT, capture_output=True, check=True, creationflags=flags,
+    ).stdout
+    wanted = []
+    for rec in listing.split(b"\0"):
+        if not rec:
+            continue
+        meta, path = rec.split(b"\t", 1)
+        rel = path.decode("utf-8", "surrogateescape")
+        kind, sha = meta.split()[1:3]
+        if kind != b"blob" or not rel.endswith(".py") or _is_test_scaffolding(rel):
+            continue
+        if os.path.join(_REPO_ROOT, *rel.split("/")) in _EXCLUDED_FILES:
+            continue
+        wanted.append((rel, sha.decode()))
+    batch = subprocess.run(
+        ["git", "cat-file", "--batch"], cwd=_REPO_ROOT, capture_output=True, check=True, creationflags=flags,
+        input="".join(f"{sha}\n" for _, sha in wanted).encode(),
+    ).stdout
+    pos = 0
+    for rel, _sha in wanted:
+        nl = batch.index(b"\n", pos)
+        size = int(batch[pos:nl].split()[2])
+        yield rel[len("coordinator_core/"):], batch[nl + 1:nl + 1 + size].decode("utf-8", "replace")
+        pos = nl + 1 + size + 1
+
+
 @lru_cache(maxsize=1)
 def _sites_with_literal() -> frozenset[str]:
+    """Sites in HEAD's tree in a checkout -- a peer's uncommitted or untracked file in the shared tree never
+    reddens the gate -- else the on-disk tree."""
+    head = _head_py_texts()
+    if head is not None:
+        return frozenset(rel for rel, text in head if _holds_counted_literal(text))
     hits = set()
     for fpath in _iter_py_files():
         try:

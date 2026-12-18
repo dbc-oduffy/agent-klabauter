@@ -586,3 +586,17 @@ def test_kill_denial_names_the_rule_and_the_op():
     label, where = kill_guard._decide(cmd, os.getcwd())
     text = str(kill_guard._deny_record(label, where))
     assert "DENY-KILL-BY-PORT-OR-TREE" in text and "coordinator-invoke proc.stop_own_child" in text
+
+
+def test_msys_timeout_wrapper_with_dead_parent_is_refused_naming_the_broken_link(tmp_path):
+    ps = _session_world()
+    ps.add(50, 999, "timeout.exe", 110.0)  # parent 999 exited: the measured MSYS fork chain
+    ps.add(51, 50, "timeout.exe", 110.0)
+    ps.add(52, 51, "python.exe", 110.0)
+    out = wc.stop_own_child(52, caller_pid=30, ps=ps, repo_root=tmp_path)
+    assert "not a descendant" in out["refused"]
+    assert "parent chain broken at pid 50 (timeout.exe)" in out["refused"]
+    assert not ps.procs[52].stopped
+    # an unrelated orphan python (not behind a wrapper) gets no wrapper hint
+    ps.add(53, 998, "python.exe", 110.0)
+    assert "broken" not in wc.stop_own_child(53, caller_pid=30, ps=ps, repo_root=tmp_path)["refused"]
