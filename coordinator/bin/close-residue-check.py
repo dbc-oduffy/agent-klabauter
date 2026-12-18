@@ -99,7 +99,10 @@ def residue_from_offer(offer: dict) -> dict:
     if own:
         groups.append({"paths": own, "message": "session's own claimed paths"})
     groups.extend(g for g in offer.get("adoption_groups") or [] if isinstance(g, dict))
-    return {"groups": groups, "gitignore_candidates": list(offer.get("gitignore_candidates") or [])}
+    out = {"groups": groups, "gitignore_candidates": list(offer.get("gitignore_candidates") or [])}
+    if isinstance(offer.get("sole_em"), bool):
+        out["sole_em"] = offer["sole_em"]
+    return out
 
 
 def _norm(path: str) -> str:
@@ -165,6 +168,10 @@ def evaluate(
     residue = get_engine(repo, session_id)
     if residue is None:
         verdict.update(refuse=True, reason="dirty-tree", residue=dirty)
+        return verdict
+
+    if residue.get("sole_em") is False:
+        verdict.update(sole_em=False, reason="peers-live", engine="present", note="engine offer: not the sole live EM")
         return verdict
 
     groups = [g for g in residue.get("groups") or [] if isinstance(g, dict) and g.get("paths")]

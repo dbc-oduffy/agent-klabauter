@@ -978,3 +978,36 @@ def test_read_marker_for_a_changed_generation_does_not_suppress(tmp_path, monkey
     (run_dir / "result.json").write_text(json.dumps({"run_id": run_id, "state": "phase-failed"}), encoding="utf-8")
     worker._notify_claimed(run_dir, "codex-test", marker)
     assert len(sent) == 1
+
+
+def _handoff_brief_stdout(scaffold):
+    return json.dumps({"judgment_points": [], "directives": [],
+                       "artifact": {"path": "state/handoffs/pred.md", "lineage": {"output_path": scaffold}}})
+
+
+def test_handoff_brief_follow_up_pins_resolved_artifact_and_apply_replays_it(ceremony_request, tmp_path, monkeypatch):
+    scaffold = tmp_path / "state" / "handoffs" / "new.md"
+    scaffold.parent.mkdir(parents=True)
+    scaffold.write_text("---\ntitle: PLACEHOLDER\n---\nbody\n", encoding="utf-8")
+    ceremony_request.update(ceremony="handoff", phase="brief", session_id="sess-1", repo_root=str(tmp_path))
+    ceremony_request.pop("artifact_path", None)
+    monkeypatch.setattr(worker, "_run_entrypoint",
+                        lambda *a: {"exit_code": 0, "stdout": _handoff_brief_stdout(str(scaffold)), "stderr": ""})
+    brief = worker.perform(ceremony_request)
+    assert brief["follow_up"]["params"]["artifact_path"] == "state/handoffs/pred.md"
+    assert brief["fill_owed"] and brief["ceremony_completed"] is False
+
+    seen = []
+    monkeypatch.setattr(worker, "_run_entrypoint", lambda cli, argv, cwd: seen.append(argv) or
+                        {"exit_code": 0, "stdout": _handoff_brief_stdout(str(scaffold)), "stderr": ""})
+    apply_req = {**ceremony_request, "phase": "apply", "decisions": {}}
+    apply_req.pop("artifact_path", None)
+    result = worker.perform(apply_req)
+    assert "state/handoffs/pred.md" in seen[0]
+    assert result["ceremony_completed"] is False
+    pin = worker._pin_file(apply_req)
+    assert pin.exists()
+
+    scaffold.write_text("---\ntitle: Real\n---\nbody\n", encoding="utf-8")
+    assert worker.perform(apply_req)["ceremony_completed"] is True
+    assert not pin.exists()

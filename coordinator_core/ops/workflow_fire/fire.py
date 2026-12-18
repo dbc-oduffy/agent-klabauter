@@ -104,6 +104,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
 import warnings
@@ -2258,6 +2259,9 @@ def fire_workflow(
             break
         time.sleep(_LIVENESS_POLL_INTERVAL_S)
 
+    if exit_code is None and not wait:
+        reap_in_background(process)
+
     started_at = time.time()
     # A fast exit is not proof that no work ran. Keep the handle and digest even
     # for failures, so retry cannot silently launch the same workflow twice.
@@ -2307,6 +2311,16 @@ def fire_workflow(
 
         return refresh_record(record_path, saved)
     return saved
+
+
+def reap_in_background(process) -> None:
+    """On POSIX, wait a still-running child on a daemon thread so its exit never leaves a zombie."""
+    if os.name != "posix" or process is None or getattr(process, "returncode", 0) is not None:
+        return
+    wait = getattr(process, "wait", None)
+    if wait is None:
+        return
+    threading.Thread(target=lambda: wait(), name=f"reap-{getattr(process, 'pid', '?')}", daemon=True).start()
 
 
 def fire_status(fire_id: str, cwd: Optional[str] = None) -> Optional[dict]:

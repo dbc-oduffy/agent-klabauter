@@ -305,7 +305,7 @@ def _pid_and_source(payload: Mapping[str, Any]) -> Tuple[int, str]:
     if pid is not None:
         return pid, "caller-env"
     # TRAP: in the warm server this is the server itself, which no session owns; it anchors
-    # nothing and the session-cap leg fails closed.
+    # nothing, so the session-cap leg skips and logs instead of denying.
     return os.getpid(), "guard-process"
 
 
@@ -646,7 +646,11 @@ def _cap_leg(
         )
     if snapshot_out is not None:
         snapshot_out.append(rows)
-    caller = _caller_pid(payload)
+    caller, source = _pid_and_source(payload)
+    if source == "guard-process":
+        # invariant: no caller identity reached the guard, so no session can be charged; an
+        # identity-plumbing gap never denies the session's work (check() logs it).
+        return None, None, None, 0
     anchor = census_mod.resolve_anchor({"pid": caller}, primitives, snapshot=rows)
     if anchor is None and not heavy:
         return None, None, None, 0
@@ -933,6 +937,9 @@ def _admit(payload: Dict[str, Any], command: str, cls, config) -> Any:
         )
         if envelope is not None:
             return denied(LEG_SESSION_CAP, envelope, anchor, census)
+        if anchor is None and _pid_and_source(payload)[1] == "guard-process":
+            _append_log(_record(payload, command, cls, "session-cap-unattributed",
+                                "session cap unchecked: no caller pid reached the guard"))
 
     if heavy and snapshot:
         _flag_runaway_workers(config, payload, command, cls, anchor, census, snapshot[0])

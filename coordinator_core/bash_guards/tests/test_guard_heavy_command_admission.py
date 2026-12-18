@@ -1246,8 +1246,14 @@ class TestForwardedCallerPid:
         monkeypatch.setenv("CLAUDE_PID", "999999")
         assert guard._pid_and_source(_payload("tsc")) == (CALLER.pid, "payload")
 
-    def test_no_forwarded_pid_falls_back_to_the_guard_process_and_fails_closed(self, host, monkeypatch):
+    def test_no_forwarded_pid_admits_and_logs_unattributed(self, host, monkeypatch, tmp_path):
         assert guard._pid_and_source(self._no_pid())[1] == "guard-process"
+        assert _enveloped(guard.check)(self._no_pid("python -m pytest -q tests")) is None
+        line = _log_lines(tmp_path)[-1]
+        assert line["kind"] == "session-cap-unattributed" and line["pid_source"] == "guard-process"
+
+    def test_a_pid_with_no_session_ancestor_still_denies(self, host, monkeypatch):
+        monkeypatch.setenv("CLAUDE_PID", "999999")
         out = _enveloped(guard.check)(self._no_pid())
         assert out is not None and "no session anchor" in _reason(out)
 

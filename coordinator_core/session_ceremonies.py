@@ -150,12 +150,32 @@ def _completed(request: dict, result: dict) -> bool:
                     }))
     if name in ("pickup", "handoff"):
         readiness = (result.get("decision_object") or {}).get("pickup_readiness") or {}
+        if name == "handoff" and _owed_fill(request, result):
+            return False
         return phase == "apply" and readiness.get("verdict") != "conflict"
     if name in ("workday_start", "workday_complete") and phase == "finish":
         from coordinator_core.ceremony_common.run import ledger, spec
         native = ledger.run_dir(Path(request["repo_root"]), spec.load_spec(name).run_dir_name, request["run_id"])
         return (native / "finished.json").is_file() and not any(row.get("status") == "failed" for row in ledger.read(native))
     return False
+
+
+def _pin_file(request: dict) -> Path | None:
+    sid = request.get("session_id")
+    if not sid or not re.fullmatch(r"[A-Za-z0-9_.-]+", sid) or sid in (".", ".."):
+        return None
+    return Path(request["repo_root"]) / ".coordinator-local" / "subagent-share" / sid / "handoff-pinned-artifact.json"
+
+
+def _owed_fill(request: dict, result: dict) -> list:
+    """Reasons the handoff scaffold this run minted or resolved is still unfilled; empty when filled."""
+    lineage = ((result.get("decision_object") or {}).get("artifact") or {}).get("lineage") or {}
+    out = lineage.get("output_path")
+    if not out:
+        return []
+    from coordinator_core.baton_assemble.apply import _unfilled_scaffold_reasons
+
+    return _unfilled_scaffold_reasons(Path(request["repo_root"]), out)
 
 
 def native_invocation(request: dict) -> tuple[str, list[str]]:
@@ -279,6 +299,14 @@ def _native_pending_workflows(stdout: str, exit_code: object) -> list:
 def perform(request: dict) -> dict:
     if request["phase"] == "advance":
         return _advance(request)
+    if request["ceremony"] == "handoff" and request["phase"] == "apply" and not request.get("artifact_path"):
+        pin = _pin_file(request)
+        try:
+            pinned = json.loads(pin.read_text(encoding="utf-8")).get("artifact_path") if pin else None
+        except (OSError, ValueError, AttributeError):
+            pinned = None
+        if pinned:
+            request = {**request, "artifact_path": pinned}
     entrypoint, argv = native_invocation(request)
     output = _run_entrypoint(entrypoint, argv, request["repo_root"])
     stdout = output.get("stdout", "")
@@ -294,6 +322,20 @@ def perform(request: dict) -> dict:
     if request["ceremony"] == "handoff" and request["phase"] == "brief" and output.get("exit_code") == 0:
         from coordinator_core.baton_assemble import handoff_apply_advice
 
+        resolved = (((result["decision_object"] or {}).get("artifact") or {}).get("path")
+                    or request.get("artifact_path") or "")
+        request = {**request, "artifact_path": resolved}
+        result["artifact_path"] = resolved
+        pin = _pin_file(request)
+        if pin and resolved:
+            try:
+                pin.parent.mkdir(parents=True, exist_ok=True)
+                _write_json(pin, {"artifact_path": resolved})
+            except OSError:
+                pass
+        owed = _owed_fill(request, result)
+        if owed:
+            result["fill_owed"] = owed
         advice = handoff_apply_advice(
             result["decision_object"] or {}, request.get("artifact_path") or "", request.get("title"),
             root=Path(request["repo_root"]), session_id=request.get("session_id"),
@@ -339,6 +381,10 @@ def perform(request: dict) -> dict:
         "A successful phase or workflow driver does not certify ceremony completion."
     )
     result["ceremony_completed"] = _completed(request, result)
+    if request["ceremony"] == "handoff" and request["phase"] == "apply" and result["ceremony_completed"]:
+        pin = _pin_file(request)
+        if pin:
+            pin.unlink(missing_ok=True)
     return result
 
 

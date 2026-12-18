@@ -554,6 +554,8 @@ def start(script_path: str, *, cwd: str | None = None, notify_to: str | None = N
                     _refresh_owner_workflow(record)
                 break
             time.sleep(fire._LIVENESS_POLL_INTERVAL_S)
+        else:
+            fire.reap_in_background(child)
         return record
     except Exception as exc:
         driver_exit = None

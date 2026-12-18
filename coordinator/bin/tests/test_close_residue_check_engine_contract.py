@@ -62,3 +62,11 @@ def test_the_offers_own_paths_and_adoption_groups_are_the_commit_groups(monkeypa
 def test_an_errored_offer_reads_as_no_engine(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(crc, "_invoke", _engine({"session.safe_commit_offer": {"error": "no session"}}, []))
     assert crc.engine_residue(tmp_path, "me") is None
+
+
+def test_an_offer_that_says_not_sole_em_never_refuses_on_its_adoption_groups(monkeypatch, tmp_path: Path) -> None:
+    offer = {"safe_paths": [], "adoption_groups": [{"paths": ["state/warp/x.json"], "message": "m"}], "sole_em": False}
+    monkeypatch.setattr(crc, "_invoke", _engine({"session.safe_commit_offer": offer}, []))
+    verdict = crc.evaluate(tmp_path, "me", sole_em=True, get_dirty=lambda _r: ["state/warp/x.json", "stray.txt"])
+    assert verdict["refuse"] is False
+    assert verdict["reason"] == "peers-live"
