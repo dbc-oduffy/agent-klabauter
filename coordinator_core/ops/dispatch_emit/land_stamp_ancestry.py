@@ -6,6 +6,9 @@ Invariants:
   - The trial (`merge-tree --write-tree`) runs in the object store, so a conflict is refused
     before the worktree or index is touched. The real merge only starts after a clean trial, and
     nothing here ever calls `merge --abort` (it would revert peers' uncommitted edits).
+  - A conflicting trial refuses only when a conflicted path is one the run writes; a conflict
+    wholly outside the run's writes is `behind` (the caller lands without the merge and carries
+    the advisory), since a branch merely behind the engine does not endanger the run's own commit.
   - Nothing raises; an unreadable stamp or a trial that cannot run is `unknown` and the caller
     lands with an advisory.
 """
@@ -90,17 +93,54 @@ def _tail(res) -> str:
     return text.splitlines()[0] if text else f"git exit {res.returncode}"
 
 
-def merge_stamp(root, stamp: str, branch: str) -> Dict[str, Any]:
+def _conflicted_paths(trial) -> list:
+    """Paths from `merge-tree --write-tree --name-only` stdout: line 1 is the tree oid, then the
+    conflicted file names up to the first blank line (informational messages follow)."""
+    lines = (trial.stdout or "").replace("\r", "").split("\n")[1:]
+    out: list = []
+    for line in lines:
+        if not line:
+            break
+        out.append(line)
+    return out
+
+
+def _intersects(conflicted, writes) -> bool:
+    for path in conflicted:
+        for w in writes:
+            w = w.rstrip("/")
+            if path == w or path.startswith(w + "/"):
+                return True
+    return False
+
+
+def merge_stamp(root, stamp: str, branch: str, writes=None) -> Dict[str, Any]:
     """Merge `stamp` into HEAD after a clean object-store trial.
 
     Returns `{merged: True, sha, merge_commit}` on success, `{state: "unknown", reason}` when the
     trial could not run, else a `refused: "stamp-merge-conflict"` dict carrying `stamp_sha`,
-    `remedy`, `detail` and `message`.
+    `remedy`, `detail` and `message`. A conflicting trial with `writes` given (the run's write
+    paths or path prefixes) and none of the conflicted paths among them returns `{state: "behind",
+    conflicted_paths, remedy, advisory}` instead of a refusal; `writes=None` always refuses.
     """
-    trial = _git(root, ["merge-tree", "--write-tree", "HEAD", stamp])
+    trial = _git(root, ["merge-tree", "--write-tree", "--name-only", "HEAD", stamp])
     if trial.timed_out:
         return {"state": UNKNOWN, "reason": "merge-tree timed out"}
     if trial.returncode == 1:
+        conflicted = _conflicted_paths(trial)
+        if writes is not None and conflicted and not _intersects(conflicted, writes):
+            remedy = f"git merge {stamp}"
+            shown = ", ".join(conflicted[:3]) + (f" (+{len(conflicted) - 3})" if len(conflicted) > 3 else "")
+            return {
+                "state": BEHIND,
+                "stamp_sha": stamp,
+                "conflicted_paths": conflicted,
+                "remedy": remedy,
+                "advisory": (
+                    f"stamp-behind: {branch} lacks live stamp source {stamp}; merge conflicts only on "
+                    f"paths this run does not write ({shown}); landed without the merge, run `{remedy}` later"
+                ),
+            }
         return _refusal(stamp, branch, "trial merge conflicts")
     if trial.returncode != 0:
         return {"state": UNKNOWN, "reason": f"merge-tree rc {trial.returncode}: {_tail(trial)}"}

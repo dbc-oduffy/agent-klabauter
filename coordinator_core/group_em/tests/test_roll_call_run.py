@@ -117,3 +117,32 @@ def test_unknown_and_unstarted_ids_are_typed(home, tmp_path):
     assert roll_call_run.advance("rc-none", home=home)["reason"] == "unknown_roll_call"
     roll_call.open_roll_call_once("rc-plain", {"local": [], "far": [], "excluded": []}, "ask", home=home)
     assert roll_call_run.advance("rc-plain", home=home)["reason"] == "not_a_started_roll_call"
+
+
+def test_d6_replies_under_any_alias_count_once_and_coverage_is_per_box(tmp_path):
+    addressees = {
+        "local": [{"session_id": "aaaa-1", "name": "alpha", "unimatrix_address": "alpha"}],
+        "far": [
+            {"key": "uni-mini:sid-2", "box_id": "uni-mini", "name": "mini-em", "session_id": "sid-2",
+             "unimatrix_address": "mini-em.uni-mini"},
+            {"key": "uni-gipsy:sid-3", "box_id": "uni-gipsy", "name": "gipsy-em", "session_id": "sid-3",
+             "unimatrix_address": "gipsy-em.uni-gipsy"},
+        ],
+        "excluded": [],
+    }
+    roll_call.open_roll_call_once("rc-d6", addressees, "ask", deadline_minutes=10, now=T0, home=tmp_path)
+    roll_call_run.mark_started("rc-d6", "turn-d6", "gem-1", home=tmp_path, now=T0)
+    for key in ("mini-em", "sid-2", "mini-em.uni-mini", "uni-mini:sid-2"):
+        roll_call.upsert_reply("rc-d6", key, [_goal()], priority_goal_id="g1", now=T0 + 60, home=tmp_path)
+    roll_call.upsert_reply("rc-d6", "alpha", [_goal()], priority_goal_id="g1", now=T0 + 61, home=tmp_path)
+    record = roll_call.load_record("rc-d6", tmp_path)
+    status = roll_call.status("rc-d6", tmp_path)
+    assert len(status["phases"]["checkin"]["replied"]) == 5
+    assert roll_call_run.coverage(status, record)["checkin"]["replied"] == 2
+    assert roll_call_run.coverage(status, record)["checkin"]["missing"] == ["gipsy-em"]
+    by_box = roll_call_run.box_coverage(record, status)
+    assert {box: v["checkin"] for box, v in by_box.items()} == {
+        "local": {"replied": 1, "total": 1},
+        "uni-mini": {"replied": 1, "total": 1},
+        "uni-gipsy": {"replied": 0, "total": 1},
+    }

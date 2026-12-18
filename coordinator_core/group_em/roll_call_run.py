@@ -34,13 +34,43 @@ def _who(row: dict) -> str:
     return str(row.get("name") or row.get("key") or "(unnamed)")
 
 
-def coverage(status: dict) -> dict:
-    """``{phase: {replied, missing, late, deadline}}``: replied is a count, missing names the EMs."""
+def _matched(record: dict, info: dict) -> list:
+    """``[(kind, row)]`` for each addressee any alias of which replied: one entry per session."""
+    replied = set(info.get("replied", []))
+    out = []
+    for kind in ("local", "far"):
+        keys = roll_call._addressee_ids({kind: (record.get("addressees") or {}).get(kind, [])})
+        for (_key, ids), row in zip(keys, (record.get("addressees") or {}).get(kind, [])):
+            if ids & replied:
+                out.append((kind, row))
+    return out
+
+
+def box_coverage(record: dict, status: dict) -> dict:
+    """``{box_id: {phase: {replied, total}}}``: one count per addressed session, by the box it lives on."""
+    addressees = record.get("addressees") or {}
+    out: dict = {}
+    for kind in ("local", "far"):
+        for row in addressees.get(kind, []):
+            slot = out.setdefault(roll_call_package._box_of(kind, row), {p: {"replied": 0, "total": 0} for p in roll_call.PHASES})
+            for phase in roll_call.PHASES:
+                slot[phase]["total"] += 1
+    for phase in roll_call.PHASES:
+        for kind, row in _matched(record, (status.get("phases") or {}).get(phase) or {}):
+            out[roll_call_package._box_of(kind, row)][phase]["replied"] += 1
+    return out
+
+
+def coverage(status: dict, record: Optional[dict] = None) -> dict:
+    """``{phase: {replied, missing, late, deadline}}``: replied is a count, missing names the EMs.
+
+    With ``record`` the count is of addressed sessions, so a session that replied under two aliases counts once.
+    """
     out = {}
     for phase in roll_call.PHASES:
         info = (status.get("phases") or {}).get(phase) or {}
         out[phase] = {
-            "replied": len(info.get("replied", [])),
+            "replied": len(_matched(record, info)) if record is not None else len(info.get("replied", [])),
             "missing": sorted(_who(row) for row in info.get("missing", [])),
             "late": sorted(str(key) for key in info.get("late", [])),
             "deadline": info.get("deadline"),
@@ -129,7 +159,8 @@ def _view(record: dict, status: dict, run: dict) -> dict:
         "roll_call_id": record.get("roll_call_id"),
         "stage": run.get("stage"),
         "pm_invocation": run.get("pm_invocation"),
-        "coverage": coverage(status),
+        "coverage": coverage(status, record),
+        "box_coverage": box_coverage(record, status),
     }
 
 

@@ -2106,6 +2106,65 @@ def test_a_non_notice_send_from_agent_klabauter_engine_is_still_refused(dirs, mo
     assert resp["ok"] is False and "not a registered session" in resp["error"] and sent == []
 
 
+def _roll_call_home(tmp_path, monkeypatch, **opened):
+    """Point the roll-call record home at tmp_path and open each `{id: now}` record there."""
+    from coordinator_core.group_em import gem_home, roll_call
+    home = tmp_path / "gem-home"
+    monkeypatch.setattr(gem_home, "resolve_home", lambda: home)
+    for rid, now in opened.items():
+        roll_call.open_roll_call(rid, {}, "ask", deadline_minutes=60, now=now, home=home)
+    return home
+
+
+@portable
+def test_a_send_as_a_roll_call_party_is_delivered_for_an_open_id_stamped_with_the_party(dirs, tmp_path, monkeypatch):
+    _roll_call_home(tmp_path, monkeypatch, **{"rc-open": time.time()})
+    resp, sent, _r = _engine_notice_send(dirs, monkeypatch, **{"as": "roll-call-rc-open", "roll_call_id": "rc-open"})
+    assert resp["ok"] is True and len(sent) == 1, resp
+    content = sent[0]["message"]["content"]
+    assert 'from-name="roll-call-rc-open"' in content and "probe" in content and "via Unimatrix transport" not in content
+
+
+@portable
+@pytest.mark.parametrize("opened", [{}, {"rc-old": 1.0}])
+def test_a_send_as_a_roll_call_party_is_refused_for_an_unknown_or_closed_id(dirs, tmp_path, monkeypatch, opened):
+    _roll_call_home(tmp_path, monkeypatch, **opened)
+    rid = "rc-old" if opened else "rc-none"
+    resp, sent, _r = _engine_notice_send(dirs, monkeypatch, **{"as": f"roll-call-{rid}", "roll_call_id": rid})
+    assert resp["ok"] is False and rid in resp["error"] and sent == []
+
+
+@portable
+@pytest.mark.parametrize("req", [
+    {"as": "roll-call-rc-open"},
+    {"as": "roll-call-rc-open", "roll_call_id": ""},
+    {"as": "em", "roll_call_id": "rc-open"},
+    {"as": "roll-call-rc-other", "roll_call_id": "rc-open"},
+    {"as": "roll-call-rc-open", "roll_call_id": "rc-open", "engine_notice": True},
+    {"as": "roll-call-rc-open", "roll_call_id": "rc-open", "as_target": "t1"},
+])
+def test_a_roll_call_sender_without_its_own_open_roll_call_id_is_refused(dirs, tmp_path, monkeypatch, req):
+    _roll_call_home(tmp_path, monkeypatch, **{"rc-open": time.time()})
+    resp, sent, _r = _engine_notice_send(dirs, monkeypatch, **req)
+    assert resp["ok"] is False and sent == []
+
+
+@portable
+def test_an_inbound_far_message_from_a_roll_call_party_is_routed_without_a_local_record(dirs, tmp_path, monkeypatch):
+    _roll_call_home(tmp_path, monkeypatch)
+    r = pr.Router([{"name": "codex-a", "vendor": "agy", "target": "conv-1"}], sessions_dir=dirs / "sessions",
+                  state_dir=dirs / "state", endpoint_dir=dirs / "eps", adapters={})
+    seen = []
+
+    async def turn(peer, text, addressed=None, source_name=None):
+        seen.append((peer, source_name, text))
+        return "NO_REPLY_YET"
+    monkeypatch.setattr(r, "turn", turn)
+    frame = pr._contract().build_frame(str(dirs / "far.sock"), "roll-call-rc-far", "check-in", from_box="far-box")
+    run(r.handle_inbound("codex-a", frame))
+    assert [(p, s) for p, s, _t in seen] == [("codex-a", "roll-call-rc-far")]
+
+
 def _transport_router(dirs, monkeypatch):
     """A router with transport `t` bridging source session `em` and destination `other`; deliveries captured."""
     sent = []

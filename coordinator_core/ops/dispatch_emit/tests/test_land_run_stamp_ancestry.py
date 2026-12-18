@@ -82,12 +82,12 @@ def test_behind_and_clean_merges_the_stamp_first_and_reports_it(repo, monkeypatc
 
 
 def test_conflict_refuses_typed_and_leaves_head_worktree_and_index_alone(repo, monkeypatch) -> None:
-    stamp = _stamp_commit(repo, "README.md", "stamp side\n")
-    _advance_branch(repo, "README.md", "branch side\n")
+    stamp = _stamp_commit(repo, "src/a.py", "a = 0\n")
+    _advance_branch(repo, "src/a.py", "a = 9\n")
     _pin_stamp(monkeypatch, stamp)
     _ready(repo)
     head = _sha(repo)
-    readme = (repo / "README.md").read_bytes()
+    readme = (repo / "src/a.py").read_bytes()
     index = _git(["ls-files", "-s"], repo)
 
     out = _land(repo)
@@ -97,9 +97,26 @@ def test_conflict_refuses_typed_and_leaves_head_worktree_and_index_alone(repo, m
     assert stamp in out["error"] and f"git merge {stamp}" in out["error"]
     assert _sha(repo) == head
     assert not (repo / ".git" / "MERGE_HEAD").exists()
-    assert (repo / "README.md").read_bytes() == readme
+    assert (repo / "src/a.py").read_bytes() == readme
     assert _git(["ls-files", "-s"], repo) == index
     assert "stamp_merge" not in out
+
+
+def test_conflict_outside_the_run_writes_lands_with_an_advisory_and_no_merge(repo, monkeypatch) -> None:
+    stamp = _stamp_commit(repo, "README.md", "stamp side\n")
+    _advance_branch(repo, "README.md", "branch side\n")
+    _pin_stamp(monkeypatch, stamp)
+    _ready(repo)
+    head = _sha(repo)
+
+    out = _land(repo)
+
+    assert out["committed"] is True, out
+    assert not _is_ancestor(repo, stamp)
+    assert _sha(repo, "HEAD~1") == head
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
+    assert "stamp_merge" not in out
+    assert any(a.startswith("stamp-behind") and f"git merge {stamp}" in a for a in out["advisories"]), out.get("advisories")
 
 
 def test_current_branch_spends_one_gate_spawn_and_reports_nothing(repo, monkeypatch) -> None:

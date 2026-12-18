@@ -25,15 +25,20 @@ from coordinator_core.group_em import roll_call
 
 ADMISSION_KEY = "roll-call-deliver"
 ADMISSION_PEAK_GIB = 0.25
-LOCAL_SENDER = "coordinator-roll-call"
+SENDER_PREFIX = "roll-call-"
 CONFIRM_WAIT_S = 10.0
 CLAUDE_PICKUP_WINDOW_S = roll_call.CLAUDE_PICKUP_WINDOW_S
 _ROUTED_OK = ("delivered", "handed-off", "queued")
 _ROUTER_FILE = "unimatrix-peer-router.py"
 
 Sender = Callable[[str, str, Optional[str]], dict]
-RouterSend = Callable[[str, str], dict]
+RouterSend = Callable[[str, str, str], dict]
 _router_module: Any = None
+
+
+def sender_for(roll_call_id: str) -> str:
+    """The per-call return identity ``roll-call-<roll_call_id>``; no standing sender exists."""
+    return SENDER_PREFIX + roll_call_id
 
 
 def detach_kwargs(os_name: Optional[str] = None) -> dict:
@@ -115,6 +120,7 @@ def deliver_local(
                 pass
 
     text = record.get("text", "")
+    sender = sender_for(record.get("roll_call_id") or "")
     for row in record.get("addressees", {}).get("local", []):
         key = row.get("session_id")
         if not key or (row.get("kind") or "claude") == "claude":
@@ -126,7 +132,7 @@ def deliver_local(
             if not (resolve or roster.resolve)(name):
                 outcome = {"ok": False, "reason": "no_binding"}
             else:
-                delivery = (route or bridge.route)(bridge.make_message(LOCAL_SENDER, name, text))
+                delivery = (route or bridge.route)(bridge.make_message(sender, name, text))
                 ok = delivery.status in _ROUTED_OK
                 outcome = {"ok": ok, "reason": None if ok else f"{delivery.status}:{delivery.reason}"}
                 if ok and delivery.status == "handed-off":
@@ -176,10 +182,11 @@ def _far_outcome(reply: Any) -> dict:
     return {"ok": False, "reason": "enqueued_unconfirmed", "state": "unconfirmed"}
 
 
-def router_send(name: str, text: str) -> dict:
-    """One in-process ``op: send`` to the peer router, as unimatrix-send does; the router's reply dict.
+def router_send(name: str, text: str, roll_call_id: str) -> dict:
+    """One in-process ``op: send`` to the peer router as ``roll-call-<roll_call_id>``; the router's reply dict.
 
-    Raises ``OSError`` when the router endpoint is unreachable and ``FileNotFoundError`` when the
+    The router accepts that sender only while the roll call is open on this box. Raises ``OSError``
+    when the router endpoint is unreachable and ``FileNotFoundError`` when the
     router script is absent; ``deliver`` records either as that row's failure.
     """
     global _router_module
@@ -200,7 +207,10 @@ def router_send(name: str, text: str) -> dict:
         spec.loader.exec_module(module)
         _router_module = module
     endpoint = _router_module.endpoint_path(_router_module.ROUTER_ENDPOINT_SEED, None)
-    return _router_module.request_line(endpoint, {"op": "send", "to": name, "text": text, "as": LOCAL_SENDER})
+    return _router_module.request_line(
+        endpoint,
+        {"op": "send", "to": name, "text": text, "as": sender_for(roll_call_id), "roll_call_id": roll_call_id},
+    )
 
 
 def _router_outcome(reply: Any) -> dict:
@@ -278,7 +288,9 @@ def deliver(
     routed += [(r["key"], r) for r in far_rows if r.get("via") == roll_call.VIA_UNIMATRIX and not r.get("unreachable")]
     for key, row in routed:
         try:
-            outcome = _router_outcome((router or router_send)(row.get("unimatrix_address") or row.get("name") or "", text))
+            outcome = _router_outcome(
+                (router or router_send)(row.get("unimatrix_address") or row.get("name") or "", text, roll_call_id)
+            )
         except Exception as exc:  # noqa: BLE001 -- one bad send never stops the rest
             outcome = {"ok": False, "reason": f"router_failed:{type(exc).__name__}:{exc}", "state": "failed"}
         _record(key, outcome)
@@ -295,7 +307,7 @@ def deliver(
         if row.get("unreachable"):
             continue
         try:
-            outcome = _far_outcome(send(key, text, None))
+            outcome = _far_outcome(send(key, text, sender_for(roll_call_id)))
         except Exception as exc:  # noqa: BLE001 -- one bad send never stops the rest
             outcome = {"ok": False, "reason": f"send_failed:{type(exc).__name__}:{exc}", "state": "failed"}
         _record(key, outcome)

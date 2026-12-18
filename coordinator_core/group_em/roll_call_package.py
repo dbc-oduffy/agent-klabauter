@@ -192,7 +192,7 @@ def _box_of(kind: str, row: dict) -> str:
 
 
 def _directory(record: dict) -> tuple:
-    """``({id: (label, box)}, [(label, box)])`` for the addressees: ids cover key and name."""
+    """``({id: (label, box)}, [(label, box)])`` for the addressees: ids cover key, name, session id and address."""
     addressees = record.get("addressees", {}) or {}
     by_id: dict = {}
     rows: list = []
@@ -202,7 +202,7 @@ def _directory(record: dict) -> tuple:
             label = str(row.get("name") or key or "(unnamed)")
             who = (label, _box_of(kind, row))
             rows.append(who)
-            for ident in (key, row.get("name")):
+            for ident in (key, row.get("name"), row.get("session_id"), row.get("unimatrix_address")):
                 if ident:
                     by_id.setdefault(ident, who)
     return by_id, rows
@@ -240,6 +240,14 @@ def deterministic_model(record: dict, status: dict) -> dict:
     for phase in roll_call.PHASES:
         got = total - len((phases.get(phase) or {}).get("missing", []))
         coverage.append((f"{got} / {total}", f"{_PHASE_NAMES[phase]} replies"))
+    for box in sorted(machines):
+        in_box = sum(1 for _, b in rows if b == box)
+        for phase in roll_call.PHASES:
+            gone = sum(
+                1 for row in (phases.get(phase) or {}).get("missing", [])
+                if (by_id.get(row.get("key")) or ("", _UNKNOWN_BOX))[1] == box
+            )
+            coverage.append((f"{in_box - gone} / {in_box}", f"{_PHASE_NAMES[phase]} replies on {box}"))
     model: dict = {
         "roll_call": str(record.get("roll_call_id")),
         "when": " · ".join(

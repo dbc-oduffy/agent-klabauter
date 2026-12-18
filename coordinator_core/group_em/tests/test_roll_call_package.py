@@ -166,3 +166,24 @@ def test_render_brief_plain_mode_differs_from_canvas_only_in_wrapper():
     plain = pkg.render_brief(model)
     assert "x-dc" not in plain and "support.js" not in plain
     assert "x-dc" in pkg.render_brief(model, canvas=True)
+
+
+def test_d6_alias_reply_attributes_to_the_session_and_masthead_counts_per_box(tmp_path):
+    addressees = {
+        "local": [{"session_id": "aaaa-1", "name": "alpha", "unimatrix_address": "alpha"}],
+        "far": [
+            {"key": "uni-mini:sid-2", "box_id": "uni-mini", "name": "mini-em", "session_id": "sid-2",
+             "unimatrix_address": "mini-em.uni-mini"},
+            {"key": "uni-gipsy:sid-3", "box_id": "uni-gipsy", "name": "gipsy-em", "session_id": "sid-3"},
+        ],
+        "excluded": [],
+    }
+    roll_call.open_roll_call_once("rc-d6", addressees, "ask", deadline_minutes=10, now=T0, home=tmp_path)
+    roll_call.upsert_reply("rc-d6", "mini-em.uni-mini", [_goal(owner="mini")], now=T0 + 60, home=tmp_path, priority_goal_id="g1")
+    record = roll_call.load_record("rc-d6", tmp_path)
+    by_id, rows = pkg._directory(record)
+    assert by_id["mini-em.uni-mini"] == by_id["sid-2"] == by_id["uni-mini:sid-2"] == ("mini-em", "uni-mini")
+    model = pkg.deterministic_model(record, roll_call.status("rc-d6", tmp_path))
+    assert ("1 / 1", "check-in replies on uni-mini") in model["coverage"]
+    assert ("0 / 1", "check-in replies on uni-gipsy") in model["coverage"]
+    assert ("0 / 1", "check-in replies on local") in model["coverage"]

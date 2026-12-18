@@ -481,6 +481,12 @@ def _existing_run(
     return _find_run(root, header, tool_use_id, taken, sizing_key)[0]
 
 
+def _superseded_into(marker: Optional[dict], successor: Optional[str]) -> bool:
+    """True when `marker` is a `superseded` close whose evidence names `successor`: the mint's own refire closed the predecessor, so that close is no stop of the mint."""
+    evidence = marker.get("superseded_evidence") if isinstance(marker, dict) else None
+    return bool(successor) and isinstance(marker, dict) and marker.get("status") == "superseded" and isinstance(evidence, dict) and evidence.get("successor") == successor
+
+
 def recovery_obstruction(root: Path, predecessor: str, sizing: str, *, successor: Optional[str] = None) -> Optional[tuple]:
     """Re-read the predecessor's terminal state and the sizing's current owner."""
     from coordinator_core.ops.dispatch_emit import halted_run, pipeline_run, run_cancel, unlanded_ask
@@ -490,6 +496,8 @@ def recovery_obstruction(root: Path, predecessor: str, sizing: str, *, successor
     marker = halted_run.read_strict(record_dir(root, predecessor)) or {}
     held = unreadable = None
     stop = unlanded_ask._fresh_stop(root, predecessor, {})
+    if stop == "superseded" and _superseded_into(marker, successor):
+        stop = None
     if stop == unlanded_ask.HELD:
         held, stop = predecessor, None
     elif stop == unlanded_ask.HOLD_UNREADABLE:
@@ -1196,7 +1204,8 @@ def _predecessor_terminal(root: Path, predecessor: str, since: float, successor:
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
     # invariant: a predecessor retired in favour of `successor` is the mint's own replacement chain, never a stop.
-    if successor and halted_run._retired_for(halted_run._read(record_dir(root, predecessor)), successor):
+    predecessor_marker = halted_run._read(record_dir(root, predecessor))
+    if successor and (halted_run._retired_for(predecessor_marker, successor) or _superseded_into(predecessor_marker, successor)):
         return None
     stop = unlanded_ask._fresh_stop(root, predecessor, {})
     if stop is not None:

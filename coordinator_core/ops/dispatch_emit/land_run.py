@@ -5036,9 +5036,9 @@ def _recorded_post_checkpoint(
     return out
 
 
-def _stamp_ancestry_gate(root: Path, branch: str, token_state: dict) -> Optional[dict]:
+def _stamp_ancestry_gate(root: Path, branch: str, token_state: dict, writes=None) -> Optional[dict]:
     """Merge the live stamp source into HEAD when the branch lacks it; the typed refusal dict when the
-    merge cannot be made. Outcomes ride ``token_state`` (``stamp_merge``, ``stamp_advisories``) so
+    merge cannot be made (a conflict on a path in ``writes`` only; a conflict elsewhere lands with an advisory). Outcomes ride ``token_state`` (``stamp_merge``, ``stamp_advisories``) so
     `_land_product` attaches them to every reply, a later refusal included. Never raises."""
     from coordinator_core.git import call_io_scope
     from coordinator_core.ops.dispatch_emit import land_stamp_ancestry as stamp_gate
@@ -5052,7 +5052,7 @@ def _stamp_ancestry_gate(root: Path, branch: str, token_state: dict) -> Optional
     if verdict.state == stamp_gate.UNKNOWN:
         unknown_reason = "live stamp source unresolved" if not stamp else f"{stamp} is not an object in this repo"
     elif verdict.state == stamp_gate.BEHIND:
-        out = stamp_gate.merge_stamp(root, stamp, branch)
+        out = stamp_gate.merge_stamp(root, stamp, branch, writes)
         if out.get("merged"):
             call_io_scope.invalidate(call_io_scope.HEAD_NAMESPACE)
             token_state["stamp_merge"] = {"sha": out["sha"], "merged": True, "merge_commit": out["merge_commit"]}
@@ -5061,6 +5061,8 @@ def _stamp_ancestry_gate(root: Path, branch: str, token_state: dict) -> Optional
                 out["message"], refused=out["refused"], stamp_sha=out["stamp_sha"], remedy=out["remedy"],
                 detail=out["detail"],
             )
+        elif out.get("state") == stamp_gate.BEHIND:
+            token_state["stamp_advisories"] = [out["advisory"]]
         else:
             unknown_reason = out.get("reason") or "stamp merge trial could not run"
     if unknown_reason is not None:
@@ -6315,7 +6317,10 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         )
 
     # ---- stamp ancestry: after every cheap refusal, so no refusal follows the merge commit it may make
-    stamp_refusal = _stamp_ancestry_gate(root, observed_branch, token_state)
+    stamp_writes = {p for c in request.chunks for p in c.paths}
+    if record_dir_rel is not None:
+        stamp_writes.add(record_dir_rel)
+    stamp_refusal = _stamp_ancestry_gate(root, observed_branch, token_state, stamp_writes)
     if stamp_refusal is not None:
         return stamp_refusal
 

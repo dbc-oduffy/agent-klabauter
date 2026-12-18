@@ -87,6 +87,21 @@ def test_send_with_sender_carries_from_fields_and_a_verifying_signature(tmp_path
     assert box_key.verify({**claim, "from_box": "other"}, "near", tmp_path / "far") is False
 
 
+def test_far_send_pass_stamps_the_roll_call_return_route_from_this_box(tmp_path):
+    import shlex
+
+    from coordinator_core.group_em import send_pass
+
+    calls = []
+    out = send_pass.send_to_peer(
+        "box-mac:s1", "ask", "roll-call-rc-1", directory=tmp_path / "state" / "group-em",
+        local_id="near", runner=_runner("{}", calls=calls),
+    )
+    assert out["ok"] is True
+    params = json.loads(shlex.split(calls[0][6])[2])
+    assert params["from_session"] == "roll-call-rc-1" and params["from_box"] and params["sig"]
+
+
 def test_non_ssh_transport_is_refused_without_spawning():
     calls = []
     for box in ({"box_id": "b"}, {"box_id": "b", "transport": {"kind": "fs"}},

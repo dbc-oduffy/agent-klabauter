@@ -34,7 +34,7 @@ def test_each_far_key_gets_one_send_and_outcome_lands_in_record(tmp_path):
     result = roll_call_deliver.deliver(path, send=send, now=5.0)
 
     assert result["sent"] == 2
-    assert calls == [("b1:s1", "the ask", None), ("b2:s2", "the ask", None)]
+    assert calls == [("b1:s1", "the ask", "roll-call-" + RC), ("b2:s2", "the ask", "roll-call-" + RC)]
     deliveries = roll_call.load_record(RC, tmp_path)["deliveries"]
     assert deliveries["b1:s1"] == {"ok": False, "reason": "enqueued_unconfirmed", "state": "unconfirmed", "at": 5.0}
     assert deliveries["b2:s2"]["ok"] is False and deliveries["b2:s2"]["reason"] == "unknown_box"
@@ -79,11 +79,13 @@ class _Router:
 
     def __init__(self, refuse=(), raises=()):
         self.calls = []
+        self.ids = []
         self.refuse = set(refuse)
         self.raises = set(raises)
 
-    def __call__(self, to, text):
+    def __call__(self, to, text, roll_call_id=None):
         self.calls.append((to, text))
+        self.ids.append(roll_call_id)
         if to in self.raises:
             raise OSError("router down")
         if to in self.refuse:
@@ -256,14 +258,44 @@ def test_router_send_posts_one_op_send_through_the_loaded_router(monkeypatch):
         request_line=lambda ep, req: seen.append((ep, req)) or {"ok": True},
     )
     monkeypatch.setattr(roll_call_deliver, "_router_module", fake)
-    assert roll_call_deliver.router_send("peer", "hi") == {"ok": True}
-    assert seen == [("ep:seed:None", {"op": "send", "to": "peer", "text": "hi", "as": roll_call_deliver.LOCAL_SENDER})]
+    assert roll_call_deliver.router_send("peer", "hi", "rc-9") == {"ok": True}
+    assert seen == [
+        ("ep:seed:None", {"op": "send", "to": "peer", "text": "hi", "as": "roll-call-rc-9", "roll_call_id": "rc-9"})
+    ]
+
+
+def test_claude_row_is_sent_as_the_per_call_party_for_its_roll_call_id(tmp_path):
+    path, _ = _local_open(tmp_path, [{"session_id": "c1", "name": "a", "kind": "claude", "unimatrix_address": "a-addr"}])
+    router = _Router()
+    roll_call_deliver.deliver(path, router=router, now=0.0)
+    assert router.ids == [RC]
+    assert not hasattr(roll_call_deliver, "LOCAL_SENDER")
+
+
+def test_a_non_claude_local_row_is_sent_from_the_per_call_sender(tmp_path):
+    _, record = _local_open(tmp_path, [{"session_id": "x1", "name": "codex-em", "kind": "codex"}])
+    senders = []
+
+    def route(msg):
+        senders.append(msg.from_identity)
+        return types.SimpleNamespace(status="queued", reason=None)
+
+    roll_call_deliver.deliver_local(record, route=route, resolve=lambda n: {"kind": "codex"})
+    assert senders == ["roll-call-" + record["roll_call_id"]]
+
+
+def test_no_send_of_any_kind_happens_without_an_open_record(tmp_path):
+    missing = roll_call.record_path("rc-none", tmp_path)
+    router, sent = _Router(), []
+    out = roll_call_deliver.deliver(missing, send=lambda *a: sent.append(a), router=router)
+    assert out == {"ok": False, "reason": "unknown_roll_call"}
+    assert router.calls == [] and sent == []
 
 
 def test_router_send_loads_the_real_router_script(monkeypatch):
     monkeypatch.setattr(roll_call_deliver, "_router_module", None)
     try:
-        roll_call_deliver.router_send("nobody", "x")
+        roll_call_deliver.router_send("nobody", "x", "rc-x")
     except OSError:
         pass
     finally:

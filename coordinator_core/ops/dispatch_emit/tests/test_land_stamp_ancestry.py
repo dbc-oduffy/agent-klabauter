@@ -124,6 +124,34 @@ def test_conflicting_trial_leaves_everything_untouched(repo):
     assert {p: (repo / p).read_bytes() for p in before} == before
 
 
+def test_conflict_outside_the_run_writes_is_behind_not_a_refusal(repo, monkeypatch):
+    stamp = _stamp_on_side(repo, "a.txt", "1\nSIDE\n3\n")
+    head = _commit(repo, "a.txt", "1\nMAIN\n3\n", "main edits same line")
+    calls = []
+    real = lsa.run_git
+    monkeypatch.setattr(lsa, "run_git", lambda *a, **k: calls.append(a) or real(*a, **k))
+    out = lsa.merge_stamp(repo, stamp, "main", ["src/x.py", "docs"])
+    assert out["state"] == lsa.BEHIND and "refused" not in out
+    assert out["conflicted_paths"] == ["a.txt"]
+    assert out["remedy"] == f"git merge {stamp}" and out["remedy"] in out["advisory"]
+    assert len(calls) == 1
+    assert _g(repo, "rev-parse", "HEAD") == head
+    assert not (repo / ".git" / "MERGE_HEAD").exists()
+
+
+@pytest.mark.parametrize("writes", [["a.txt"], ["src/x.py", "a.txt"]])
+def test_conflict_on_a_written_path_still_refuses(repo, writes):
+    stamp = _stamp_on_side(repo, "a.txt", "1\nSIDE\n3\n")
+    _commit(repo, "a.txt", "1\nMAIN\n3\n", "main edits same line")
+    assert lsa.merge_stamp(repo, stamp, "main", writes)["refused"] == "stamp-merge-conflict"
+
+
+def test_conflict_under_a_written_directory_refuses(repo):
+    stamp = _stamp_on_side(repo, "a.txt", "1\nSIDE\n3\n")
+    _commit(repo, "a.txt", "1\nMAIN\n3\n", "main edits same line")
+    assert lsa.merge_stamp(repo, stamp, "main", ["a.txt/"])["refused"] == "stamp-merge-conflict"
+
+
 def test_dirt_blocked_merge_refuses_and_keeps_the_dirty_file(repo):
     stamp = _stamp_on_side(repo, "b.txt", "x\nY\nz\n")
     head = _commit(repo, "c.txt", "c\n", "main moves")

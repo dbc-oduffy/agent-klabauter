@@ -1376,6 +1376,7 @@ TRANSPORT_HOP_LIMIT = 2
 MAX_DIRECT_REPLIES = 256
 SLOT_RECEIVERS = frozenset({"slot", "slot-admission"})  # receivers that name the slot-admission role
 SLOT_ROLE = "group-em"
+ROLL_CALL_PARTY_PREFIX = "roll-call-"
 
 
 def _hop_marker():
@@ -3654,6 +3655,12 @@ class Router:
             if engine_notice and (req.get("as") != "agent-klabauter-engine" or
                                   any(key in req for key in ("as_target", "as_session", "as_session_explicit"))):
                 return {"ok": False, "error": "engine notices require the fixed agent-klabauter-engine sender"}
+            return_party = ""
+            if "roll_call_id" in req or str(req.get("as") or "").startswith(ROLL_CALL_PARTY_PREFIX):
+                refusal = await asyncio.to_thread(self._roll_call_party_refusal, req)
+                if refusal:
+                    return {"ok": False, "error": refusal}
+                return_party = req["as"]
             try:
                 await self._rebind_on_send(req)
             except Exception as exc:  # noqa: BLE001 - a rebind fault never blocks the send
@@ -3713,8 +3720,8 @@ class Router:
                 peer = origin
                 via_face = True
             # A peer's own shell knows its thread/conversation id, not the name the router gave it.
-            sender = "agent-klabauter-engine" if engine_notice else (
-                by_target.get(req.get("as_target")) or str(req.get("as") or "cli"))
+            sender = return_party or ("agent-klabauter-engine" if engine_notice else (
+                by_target.get(req.get("as_target")) or str(req.get("as") or "cli")))
             as_session = req.get("as_session")
             as_target = req.get("as_target")
             session_bound = False
@@ -3796,6 +3803,8 @@ class Router:
                     return {"ok": False, "error": "empty or acknowledgement text is not handed off"}
                 if engine_notice:
                     return await self._transport_send_to_session(sender, peer, text, engine_notice=True)
+                if return_party:
+                    return await self._transport_send_to_session(sender, peer, text, return_party=True)
                 receipt_key = None
                 if worker_key:
                     receipt_key = (*worker_key, peer, hashlib.sha256(text.encode("utf-8")).hexdigest())
@@ -5826,7 +5835,39 @@ class Router:
         cwd = held.get("cwd") or self.peers.get(source, {}).get("cwd") or ""
         return source, (held.get("repo") or (Path(str(cwd)).name if cwd else ""))
 
-    async def _transport_send_to_session(self, source, to, text, *, bound_target=None, engine_notice=False) -> dict:
+    def _roll_call_party_refusal(self, req) -> str:
+        """Refusal text unless `req` is a send as `roll-call-<roll_call_id>` for a roll call still open on this box, else ''.
+
+        Reads the record lazily, per send; a roll call is open until its latest deadline. Carries no session binding."""
+        rid, name = req.get("roll_call_id"), req.get("as")
+        if not isinstance(rid, str) or not rid:
+            return "a roll-call sender requires roll_call_id"
+        if name != ROLL_CALL_PARTY_PREFIX + rid:
+            return f"roll_call_id {rid!r} requires the sender {ROLL_CALL_PARTY_PREFIX + rid}"
+        if req.get("engine_notice") is True or any(
+                key in req for key in ("as_target", "as_session", "as_session_explicit")):
+            return "a roll-call sender carries no engine-notice flag or session binding"
+        root = str(Path(__file__).resolve().parents[2])
+        if not os.path.isdir(os.path.join(root, "coordinator_core")):
+            return f"roll call {rid} cannot be verified: coordinator_core is not beside this router"
+        if root not in sys.path:
+            sys.path.append(root)
+        try:
+            from coordinator_core.group_em import roll_call
+            record = roll_call.load_record(rid)
+        except Exception as exc:  # noqa: BLE001 - an unreadable record is refused, never trusted
+            return f"roll call {rid} cannot be verified: {type(exc).__name__}"
+        if not isinstance(record, dict):
+            return f"roll call {rid} is not open on this box"
+        deadlines = [record.get("deadline"), *(record.get("deadlines") or {}).values()]             if isinstance(record.get("deadlines"), dict) else [record.get("deadline")]
+        finals = [d for d in deadlines if isinstance(d, (int, float)) and not isinstance(d, bool)]
+        if not finals or time.time() >= max(finals):
+            return f"roll call {rid} is closed"
+        return ""
+
+    async def _transport_send_to_session(self, source, to, text, *, bound_target=None, engine_notice=False,
+                                         return_party=False) -> dict:
+        unbound = engine_notice or return_party
         rows = self._session_rows()
         target = self.resolve_send_target(to, rows=rows)
         endpoint = target.get("endpoint", "")
@@ -5837,13 +5878,13 @@ class Router:
         endpoint, refusal = self.relay_route(endpoint, to)
         if refusal:
             return {"ok": False, "error": refusal}
-        refused = "" if engine_notice else self._unsendable_source(source, bound_target, rows)
+        refused = "" if unbound else self._unsendable_source(source, bound_target, rows)
         if refused:
             return {"ok": False, "error": refused}
         transport = None
         try:
             # Engine notices use an unbound face so a same-named roster row cannot receive replies.
-            origin = "" if engine_notice else source
+            origin = "" if unbound else source
             if self.transport_sources and not self.draining and not self.transport_lock.locked():
                 binding = self._transport_binding(origin, to, rows)
                 transport = self._existing_transport(binding)
@@ -5854,12 +5895,12 @@ class Router:
                 finally:
                     self._send_rows.reset(token)
             self._transport_started(transport)
-            content = text if engine_notice else f"[{source} via Unimatrix transport] {text}"
-            if not engine_notice and self._daemon_addressed_identity(source):
+            content = text if unbound else f"[{source} via Unimatrix transport] {text}"
+            if not unbound and self._daemon_addressed_identity(source):
                 content += f"\n[reply to this Codex at its listed address: unimatrix-send --to {source}]"
             box = _contract().local_box()
-            route, repo = ("", "") if engine_notice else self._sender_route(source, rows)
-            stamped = source if engine_notice else (far_session_name(route) if far else route) or transport
+            route, repo = ("", "") if unbound else self._sender_route(source, rows)
+            stamped = source if unbound else (far_session_name(route) if far else route) or transport
             frame = _sender_role().escape_frame(
                 _contract().build_frame(self.endpoint_of(transport), stamped, content, from_box=box,
                                         from_repo=repo if route else None))
@@ -5869,7 +5910,7 @@ class Router:
             registered = (bound_target and peer.get("target") == bound_target
                           and self._registered_codex_binding(peer) is not None)
             before = (self.last_refusal, self.last_resolved_far, self.last_resolved_row, self.last_transport_identity)
-            named = not engine_notice and (registered or self.resolve_sender(source, rows=rows))
+            named = not unbound and (registered or self.resolve_sender(source, rows=rows))
             if not far:  # resolve_sender's last answer belongs to the far path; a local send must not clobber it
                 (self.last_refusal, self.last_resolved_far,
                  self.last_resolved_row, self.last_transport_identity) = before
