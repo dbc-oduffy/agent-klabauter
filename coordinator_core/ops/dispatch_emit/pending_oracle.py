@@ -214,9 +214,35 @@ def spool_refire(
 
         if recovery_obstruction(root, run_id, sizing_rel):
             return False
+        if owner_withdrew(root, sizing_rel):
+            return False
         return bool(_spool_entry(root, run_id, sizing_rel, reason=reason, recovery_event=recovery_event))
     except Exception:  # noqa: BLE001 -- the PM flag and the refusal still carry the refire ask
         return False
+
+
+def owner_withdrew(root: Path, sizing_rel: str) -> bool:
+    """Whether the run's owner withdrew a minted refire of this sizing (`withdrawn_by` "owner"): every recovery
+    mints a new run id and spool id, so the withdrawal of one would not stop the next (Mac ca4756: 07655b, 7f80d6,
+    859c92, one an hour). Only entries in `.withdrawn` state are read, never the whole spool."""
+    from coordinator_core.ask_spool import record as spool
+
+    base = spool.spool_dir(str(root))
+    try:
+        names = [e.name for e in os.scandir(base) if e.name.endswith(spool.WITHDRAWN_SUFFIX)]
+    except OSError:
+        return False
+    for name in names:
+        try:
+            header, payload = spool.read_entry(os.path.join(base, name))
+            if header.get("withdrawn_by") != "owner":
+                continue
+            args = (json.loads(payload or b"{}").get("tool_input") or {}).get("args") or {}
+        except (OSError, ValueError, AttributeError):
+            continue
+        if isinstance(args, dict) and args.get("sizing") == sizing_rel:
+            return True
+    return False
 
 
 def recovery_identity(root: Path, run_id: str, sizing_rel: str, event: dict) -> Optional[str]:
