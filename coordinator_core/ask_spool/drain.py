@@ -856,7 +856,10 @@ def _mint(
             "em_family": spec["verified_em_route"]["provider"],
             "verified_em_route": spec["verified_em_route"],
         }}
-    with bind_issued_deadline(bound):
+    from coordinator_core.session.core import session_identity_override
+
+    stamped_as = submit.get("session_id")
+    with bind_issued_deadline(bound), session_identity_override(stamped_as if isinstance(stamped_as, str) else None):
         envelope = evaluate_fn(submit)
     hso = envelope.get("hookSpecificOutput") if isinstance(envelope, dict) else None
     hso = hso if isinstance(hso, dict) else {}
