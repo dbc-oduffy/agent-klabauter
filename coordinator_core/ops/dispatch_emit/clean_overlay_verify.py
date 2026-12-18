@@ -3475,7 +3475,11 @@ def _legacy_clear(root: Path, git_root: Path, run_id: str, data: dict, measured:
 def _newer_than_measured(root: Path, run_id: str, measured_at: object) -> str:
     """`<path> written after measured_at` for the run-owned worktree path whose mtime is newest past the
     verdict's `measured_at` stamp, `measured_at absent or unreadable` when the stamp cannot be read, `""` when
-    no run-owned path is newer. Session-local files (a reviewer's sidecar) are not under test and never stale it."""
+    no run-owned path is newer. Session-local files (a reviewer's sidecar) and the run's own records (its plan,
+    delivery doc, state/ files) are not under test and never stale it: Example-Game-Repo f71e47's landing rewrote its plan
+    doc on every attempt, so a green verdict read stale forever and each re-send spawned another overlay."""
+    from coordinator_core.ops.dispatch_emit.halted_record_commit import is_halt_record_path
+
     try:
         stamp = datetime.fromisoformat(str(measured_at)).timestamp() if measured_at else None
     except ValueError:
@@ -3484,7 +3488,7 @@ def _newer_than_measured(root: Path, run_id: str, measured_at: object) -> str:
         return "measured_at absent or unreadable"
     newest, newest_at = "", stamp
     for rel in dict.fromkeys([*_own_write_set(root, run_id), *_printed_writes(root, run_id)]):
-        if rel.startswith(".coordinator-local/"):
+        if rel.startswith(".coordinator-local/") or is_halt_record_path(rel):
             continue
         try:
             mtime = (root / rel).stat().st_mtime
