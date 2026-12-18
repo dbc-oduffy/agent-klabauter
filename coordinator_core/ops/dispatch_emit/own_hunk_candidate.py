@@ -601,7 +601,7 @@ def _same_session_explained(
 TRIVIAL_LINE_ALNUM = 12
 COMMON_LINE_OWNERS = 3
 CONTIGUOUS_RUN = 3
-#: A peer whose record matches only one added line is named only while its record dir changed this recently:
+#: A peer whose record matches only one added line is named only while its run (by its run id's stamp) is this young:
 #: one shared line from a weeks-old run is coincidence, not an unlanded edit (Mac c7b973: 12 November runs, 1 line each).
 LONE_LINE_PEER_AGE_S = 7 * 86400
 
@@ -635,11 +635,22 @@ def _real_matches(tree_lines: list, wanted: set, peer_lines: list, holders: dict
     return len(real)
 
 
+_RUN_STAMP = re.compile(r"(\d{8}T\d{6})")
+
+
 def _recent(rdir) -> bool:
-    try:
-        return time.time() - os.stat(rdir).st_mtime < LONE_LINE_PEER_AGE_S
-    except (OSError, TypeError):
+    """True while the peer run is younger than `LONE_LINE_PEER_AGE_S`, read from the UTC stamp its run id carries.
+    trap: never the dir's mtime: a sweep or a cross-box import touches old record dirs (Mac c7b973's November peers)."""
+    import calendar
+
+    found = _RUN_STAMP.search(Path(str(rdir)).name)
+    if found is None:
         return True
+    try:
+        born = calendar.timegm(time.strptime(found.group(1), "%Y%m%dT%H%M%S"))
+    except ValueError:
+        return True
+    return time.time() - born < LONE_LINE_PEER_AGE_S
 
 
 def _whole_file_own(

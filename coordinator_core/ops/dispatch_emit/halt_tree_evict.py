@@ -1,11 +1,11 @@
 """Record a halt's run-owned bytes in the halted record; the working tree is never written.
 
 Bytes live at `<record_dir>/withheld-blobs/<blob sha1>`, indexed by `<record_dir>/evicted.json`:
-`{path: {"blob": sha1, "head": sha1, "base": sha1 | null}}`. `head` is the blob sha the tree holds after the
-halt, which is the run's own bytes, so it equals `blob`; `base` is the path's HEAD blob at eviction (null:
-untracked), the bytes the own delta was taken against. Other live runs read the tree, so a halt resets nothing. An
-entry written by an older halt may carry `head: null` or a `base` (the tree was reset): `restore` and
-`restore_own_delta` still put those back. Blob shas come from `kept_work.blob_sha`. In process.
+`{path: {"blob": sha1, "head": sha1, "base": sha1 | null}}`. `head` is the blob sha the halt commit's tree carries for the path
+(HEAD's blob for a withheld path; null: untracked), not the working-tree bytes; `base` is the path's HEAD blob at
+eviction (null: untracked), the bytes the own delta was taken against. Other live runs read the tree, so a halt
+resets nothing. An entry written by an older halt may carry `head: null` or a `base` (the tree was reset):
+`restore` and `restore_own_delta` still put those back. Blob shas come from `kept_work.blob_sha`. In process.
 """
 
 from __future__ import annotations
@@ -45,16 +45,20 @@ def _read(root: Path, rel: str) -> bytes | None:
         return None
 
 
-def evict(root: Path, record_dir: Path, paths: Sequence[str]) -> dict:
+def evict(
+    root: Path, record_dir: Path, paths: Sequence[str], *, committed_heads: dict[str, str | None] | None = None
+) -> dict:
     """Copy each path's tree bytes into `record_dir` and write `evicted.json`; the tree is not touched.
 
     A path whose tree file is gone is skipped; a re-halt of a path replaces its entry with the bytes
-    now in the tree. Returns the `evicted.json` mapping.
+    now in the tree. `head` is `committed_heads[rel]` when given, else the path's HEAD blob (None:
+    untracked): the blob the halt commit's tree carries for a withheld path. Returns the mapping.
     """
     root, record_dir = Path(root), Path(record_dir)
     index = _load(record_dir)
     blobs = record_dir / BLOBS_DIR
     heads = _current_heads(root, list(paths)) if paths else {}
+    stamped = committed_heads if committed_heads is not None else heads
     for rel in paths:
         data = _read(root, rel)
         if data is None:
@@ -64,13 +68,31 @@ def evict(root: Path, record_dir: Path, paths: Sequence[str]) -> dict:
         blob_path = blobs / sha
         blob_path.write_bytes(data)
         declare_write(blob_path)
-        index[rel] = {"blob": sha, "head": sha, "base": heads.get(rel)}
+        index[rel] = {"blob": sha, "head": stamped.get(rel), "base": heads.get(rel)}
     if index:
-        record_dir.mkdir(parents=True, exist_ok=True)
-        index_path = record_dir / EVICTED_FILE
-        index_path.write_text(json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
-        declare_write(index_path)
+        _write_index(record_dir, index)
     return index
+
+
+def _write_index(record_dir: Path, index: dict) -> None:
+    record_dir.mkdir(parents=True, exist_ok=True)
+    index_path = record_dir / EVICTED_FILE
+    index_path.write_text(json.dumps(index, indent=2, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+    declare_write(index_path)
+
+
+def restamp_heads(record_dir: Path, heads: dict[str, str | None]) -> list[str]:
+    """Set each indexed path's `head` to `heads[path]` (None: untracked); rewrite `evicted.json` only when
+    one changed. A path absent from `heads` or from the index is left alone. Returns the changed paths, sorted."""
+    record_dir = Path(record_dir)
+    index = _load(record_dir)
+    changed = sorted(rel for rel, entry in index.items() if rel in heads and entry.get("head") != heads[rel])
+    if not changed:
+        return []
+    for rel in changed:
+        index[rel] = {**index[rel], "head": heads[rel]}
+    _write_index(record_dir, index)
+    return changed
 
 
 def _current_heads(root: Path, paths: Sequence[str]) -> dict[str, str]:
@@ -288,8 +310,8 @@ def restore_own_delta(root: Path, record_dir: Path, run_id: str) -> dict:
         if held is not None and held == settled_oid:
             result[rel] = {"status": "already-restored"}
             continue
-        # A current entry's `head` is the run's own parked bytes (== `blob`), not a HEAD blob: it names no
-        # base, so the fence compares HEAD with itself and the `restore-drift` check below carries the guard.
+        # The fence compares HEAD with itself (no base from the entry's `head`); the `restore-drift` check
+        # below carries the guard.
         try:
             on_disk = target.read_bytes()
         except OSError:

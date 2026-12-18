@@ -290,16 +290,113 @@ def render_halted_legs(rows: list) -> str:
     return "\n".join(f"{r.axis} process_ms={r.process_time_ms} spawns={r.spawns}" for r in rows)
 
 
+PAIR_SOURCE = "pkg/headless.py"
+PAIR_TEST = "pkg/tests/test_headless_terminal_releases_reservation.py"
+PAIR_HEADS = {PAIR_SOURCE: "def fresh():\n    return 0\n", PAIR_TEST: "def test_x():\n    pass\n"}
+PAIR_TREE = {
+    PAIR_SOURCE: "def fresh():\n    return 1\n",
+    PAIR_TEST: "from pkg import headless\n\n\ndef test_x():\n    assert headless.fresh() == 1\n",
+}
+
+
+def build_pair_split_fixture(parent: Path) -> Path:
+    """A repo whose HEAD holds a source module and its test; the run edited both and halted with the record
+    dir untracked. Returns the repo root."""
+    import json
+
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    repo = parent / uuid.uuid4().hex[:12]
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    _git(repo, "config", "user.email", "t@example.com")
+    _git(repo, "config", "user.name", "t")
+    _git(repo, "config", "commit.gpgsign", "false")
+    (repo / "README.md").write_text("seed\n", encoding="utf-8")
+    for rel, text in PAIR_HEADS.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(text, encoding="utf-8", newline="")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-q", "-m", "seed")
+    baseline = {rel: _git(repo, "hash-object", "-w", rel).strip() for rel in PAIR_HEADS}
+    for rel, text in PAIR_TREE.items():
+        (repo / rel).write_text(text, encoding="utf-8", newline="")
+    record = repo / RECORD_DIR_ROOT / RUN_ID
+    halted_run._write(record, {
+        "status": halted_run.STATUS_HALTED, "halted": "ledger-check", "sizing_rel": "state/sizings/x.yaml",
+        halted_run.HALT_RUN_ARTIFACTS_FIELD: {"withheld": {rel: "halt-record-only" for rel in PAIR_HEADS}},
+    })
+    (record / "manifest.json").write_text(json.dumps({"rows": [], "write_baseline": baseline}), encoding="utf-8")
+    return repo
+
+
+def pair_split_report(repo: Path, out: dict) -> tuple[list[str], bool, str]:
+    """`(committed pair members, evicted heads all match ls-tree, failure text)` for the halt commit in `out`."""
+    import json
+
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    sha = out.get("sha")
+    if out.get("committed") is not True or not isinstance(sha, str):
+        return [], False, f"halted-record commit did not complete: {out!r}"
+    carried = set(_git(repo, "diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha).split())
+    committed = sorted(p for p in PAIR_HEADS if p in carried)
+    index = json.loads((repo / RECORD_DIR_ROOT / RUN_ID / "evicted.json").read_text(encoding="utf-8"))
+    match = bool(index) and all(
+        entry.get("head") == (_git(repo, "ls-tree", sha, "--", rel).split() or [None] * 3)[2]
+        for rel, entry in index.items()
+    )
+    return committed, match, ""
+
+
+def _main_pair_split(parent: Path, setup_only: bool) -> int:
+    """Drive `land_run`'s halted handler with a source/test pair the run left dirty, and a peer commit that
+    moves HEAD under the halt commit's CAS retry; print what the halt commit carries of the pair and whether
+    each `evicted.json` head equals its `git ls-tree` blob."""
+    from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc, land_run
+
+    repo = build_pair_split_fixture(parent)
+    if setup_only:
+        return 0
+    from coordinator_core.ops.dispatch_emit import process_artifact_policy
+
+    process_artifact_policy.hosts_coordinator_state = lambda root: True
+    hrc._run_written = lambda *_a, **_k: list(PAIR_HEADS)
+    real = hrc._commit_v2_retrying_ref_cas
+    moved: list = []
+
+    def peer_moves_head(worktree_root: Path, repo_root: Path, params: dict) -> object:
+        if not moved:
+            moved.append(1)
+            (repo / PAIR_SOURCE).write_text("def fresh():\n    return 7\n", encoding="utf-8", newline="")
+            _git(repo, "commit", "-q", "-m", "peer", "--", PAIR_SOURCE)
+            (repo / PAIR_SOURCE).write_text(PAIR_TREE[PAIR_SOURCE], encoding="utf-8", newline="")
+        return real(worktree_root, repo_root, params)
+
+    hrc._commit_v2_retrying_ref_cas = peer_moves_head
+    out = land_run._handler({"run_id": RUN_ID, "session_id": SESSION_ID}, repo_root=repo / ".git")
+    committed, match, failure = pair_split_report(repo, out)
+    if failure:
+        print(failure, file=sys.stderr)
+        return 1
+    print(f"pair-split: committed={committed}")
+    print(f"evicted-head: {'match' if match else 'MISMATCH'}")
+    return 0 if not committed and match else 1
+
+
 def main(argv: list[str]) -> int:
     args = [a for a in argv if not a.startswith("--")]
-    flags = ("--setup-only", "--incident-shape", "--refire-withheld", "--legs")
+    flags = ("--setup-only", "--incident-shape", "--refire-withheld", "--legs", "--pair-split")
     unknown = [a for a in argv if a.startswith("--") and a not in flags]
     if (
         len(args) != 1 or unknown or ("--incident-shape" in argv and "--refire-withheld" in argv)
         or ("--legs" in argv and "--incident-shape" not in argv)
+        or ("--pair-split" in argv and ("--incident-shape" in argv or "--refire-withheld" in argv or "--legs" in argv))
     ):
         print(
-            "usage: halted_record_commit_full_path <dir> [--setup-only] [--incident-shape [--legs] | --refire-withheld]",
+            "usage: halted_record_commit_full_path <dir> [--setup-only] "
+            "[--incident-shape [--legs] | --refire-withheld | --pair-split]",
             file=sys.stderr,
         )
         return 2
@@ -311,6 +408,8 @@ def main(argv: list[str]) -> int:
 def _scoped_main(argv: list[str], parent: Path) -> int:
     incident = "--incident-shape" in argv
     refire = "--refire-withheld" in argv
+    if "--pair-split" in argv:
+        return _main_pair_split(parent, "--setup-only" in argv)
     if refire:
         return _main_refire(parent, "--setup-only" in argv)
     repo = (build_incident_fixture if incident else build_fixture)(parent)
