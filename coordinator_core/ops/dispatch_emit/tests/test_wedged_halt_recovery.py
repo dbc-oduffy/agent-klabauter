@@ -122,7 +122,7 @@ def test_minted_run_abandon_refuses_a_landed_run_and_a_live_owned_one(repo, monk
     rd = _wedge(repo, stage="landed")
     assert minted_run._handler({"run_id": RUN, "action": "abandon"}, repo)["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
     (rd / "run-stage.json").write_text(json.dumps({"stage": "halted"}), encoding="utf-8")
-    monkeypatch.setattr(live_runs, "run_owner_holds", lambda root, run_id: True)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: True)
     assert minted_run._handler({"run_id": RUN, "action": "abandon"}, repo)["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
     assert _marker(rd)["status"] == "resumed"
 

@@ -6516,7 +6516,7 @@ def _answered_commissions_halt_reusable(root: Path, rid: str, want_sizing: str) 
             doc = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return False
-        recorded = str(doc.get("sizing") or "").replace("\\", "/").lstrip("./") if isinstance(doc, dict) else None
+        recorded = _gate_op._rel(doc.get("sizing"), root).lstrip("./") if isinstance(doc, dict) else None
         if recorded is None or (recorded and recorded != want_sizing):
             return False
     return _gate_op.issued_commissions_answered(run_dir, root, want_sizing)
@@ -6545,6 +6545,12 @@ def _same_sizing_predecessors(root: Path, want_sizing: str, run_id: str) -> list
     return out
 
 
+def _gate_op_rel(value: object, root: Path) -> str:
+    from coordinator_core.ops.dispatch_emit import research_belt_gate_op as _gate_op
+
+    return _gate_op._rel(value, root)
+
+
 def recorded_research_reusable(
     repo_root: str, run_id: str, prior_run_ids: Sequence[str], sizing_rel: Optional[str], stale_plan: Optional[str]
 ) -> bool:
@@ -6568,7 +6574,7 @@ def recorded_research_reusable(
             doc = json.loads((root / _emit.record_homes.home_rel("warp") / rid / "research-found-material.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        recorded = str(doc.get("sizing") or "").replace("\\", "/").lstrip("./")
+        recorded = _gate_op_rel(doc.get("sizing"), root).lstrip("./")
         if not recorded or recorded == want:
             return True
     return False

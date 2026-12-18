@@ -4776,6 +4776,27 @@ def _end_refused_run(root: Path, run_id: str) -> None:
         logging.getLogger(__name__).warning("ending refused run %s failed", run_id, exc_info=True)
 
 
+def _record_belt_halt(root: Path, run_id: str, params: dict, reason: str) -> None:
+    """A belt-refused stage leaves `halted.json` with a refire `next_action`, so refire/resume/abandon have a marker even
+    when the script's own halt commit is skipped. Never raises: the refusal reply stands."""
+    try:
+        from coordinator_core.ops.dispatch_emit.ask_contract import HALT_REFUSAL, refire_next_action_for
+
+        sizing_rel = (
+            params.get("sizing_path") or params.get("commit_sizing_path") or _recorded_sizing_rel(root, run_id)
+        )
+        action = (
+            refire_next_action_for(HALT_REFUSAL, run_id=run_id, sizing_rel=sizing_rel, detail=f"stage refused: {reason}")
+            if sizing_rel else None
+        )
+        halted_run.write_halt_marker(
+            record_dir(root, run_id), halted=HALT_REFUSAL, sizing_rel=sizing_rel or None,
+            plan_rel=params.get("plan_path") or None, reason=f"stage refused: {reason}", next_action=action,
+        )
+    except Exception:  # noqa: BLE001 -- the refusal reply stands
+        logging.getLogger(__name__).warning("recording belt halt for %s failed", run_id, exc_info=True)
+
+
 def _pre_stage_research_belt(root: Path, params: dict, plan_parse: Optional[_PlanParse]) -> Optional[dict]:
     from coordinator_core.ops.dispatch_emit import research_belts, ue_mandatory_belt
     from coordinator_core.ops.dispatch_emit.research_belt_gate_op import ANSWERS_DIR, FOUND_FILE, _gate
@@ -4942,6 +4963,7 @@ def _run_ask_stage(params: dict, repo_root: Optional[Path]) -> dict:
             if belt.get("verdict") != "research_leg":
                 _end_refused_run(root, run_id)
             reason = belt.get("message") or BELT_COMMISSIONS_OPEN
+            _record_belt_halt(root, run_id, params, reason)
             return {"error": reason, "research_belt": belt}
         stage(
             root,

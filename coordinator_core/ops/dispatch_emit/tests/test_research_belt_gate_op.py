@@ -2058,3 +2058,22 @@ def test_the_issued_record_is_what_carries_a_precursor_id_only_answer(tmp_path, 
     assert _run(tmp_path, [_provider()])["verdict"] == "research_leg"
     monkeypatch.undo()
     assert _run(tmp_path, [_provider()])["verdict"] == "ok"
+
+
+def test_a_plan_citing_the_basis_by_qualified_id_but_not_this_commission_drops_it_and_records_the_mark(tmp_path):
+    _gap(tmp_path)
+    plan = "rows rest on game-dev/D1 and game-dev/D3; the comparison was cut"
+    out = _run(tmp_path, [_provider()], plan_text=plan)
+    assert out["verdict"] == "ok" and [n["id"] for n in out["not_needed"]] == ["game-dev/G1"]
+    assert out["commissions"] == []
+    marks = json.loads((_run_dir(tmp_path) / "pre-planning" / "research-leg" / "dispositions.json").read_text())
+    (mark,) = marks.values()
+    assert mark["disposition"] == "not_needed" and mark["commission_id"] == "game-dev/G1" and mark["reason"]
+
+
+@pytest.mark.parametrize("cited", ["game-dev/G1", "game-dev/D2"])
+def test_a_plan_citing_the_commission_or_its_decision_keeps_the_halt(tmp_path, cited):
+    _gap(tmp_path)
+    out = _run(tmp_path, [_provider()], plan_text=f"rests on game-dev/D1 and {cited}")
+    assert out["verdict"] == gate.VERDICT_RESEARCH_LEG and "not_needed" not in out
+    assert not (_run_dir(tmp_path) / "pre-planning" / "research-leg" / "dispositions.json").exists()

@@ -4921,6 +4921,19 @@ def _read_verbatim_files(params: dict, repo_root: Path) -> tuple[dict, Optional[
     return out, None
 
 
+def _planning_or_fired(root: Path, name: str, rd: Path) -> bool:
+    """True for a markerless `minted`-stage run that is still planning (`plan_started_at`) or has a live headless fire."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    try:
+        stage = json.loads((rd / "run-stage.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        stage = None
+    if isinstance(stage, dict) and stage.get("plan_started_at"):
+        return True
+    return halted_run.fire_live(root, name)
+
+
 def _live_successor(root: Path, name: str) -> bool:
     """True when run `name` can still read a revision: a `halted` or `resumed` marker, or a started run with no marker."""
     from coordinator_core.ops.dispatch_emit import halted_run
@@ -4928,7 +4941,9 @@ def _live_successor(root: Path, name: str) -> bool:
     rd = root / RECORD_DIR_ROOT / name
     marker = halted_run._read(rd)
     if marker is None:
-        return not halted_run._is_shell(rd) and read_run(rd) is not None
+        if read_run(rd) is None:
+            return False
+        return not halted_run._is_shell(rd) or _planning_or_fired(root, name, rd)
     return marker.get("status") in (halted_run.STATUS_HALTED, halted_run.STATUS_RESUMED)
 
 

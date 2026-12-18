@@ -239,12 +239,24 @@ def test_abandon_dry_run_still_refuses_that_shape_while_a_fire_is_live(tmp_path,
     assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
 
 
-def test_abandon_refuses_a_staged_run_whose_owner_is_live(tmp_path, monkeypatch):
+def test_abandon_admits_a_staged_markerless_run_whose_launching_session_is_alive(tmp_path, monkeypatch):
     from coordinator_core.warm import live_runs
 
     rdir = _repo(tmp_path, stage="staged")
     _owned_stage(rdir)
     monkeypatch.setattr(live_runs, "_owner_live", lambda session_id, memo=None: True)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
+    monkeypatch.setattr(abandoned_runs, "_handler", lambda params, repo_root=None: {"ok": True, "skipped": []})
+    out = _call(tmp_path, "abandon")
+    assert out["ok"] is True and out["refusal"] is None
+    assert halted_run._read(rdir)["halted"] == "abandoned"
+
+
+def test_abandon_refuses_a_staged_run_whose_token_is_claimed(tmp_path, monkeypatch):
+    rdir = _repo(tmp_path, stage="staged")
+    _owned_stage(rdir)
+    token = run_token.mint(tmp_path, RUN, f"scratch/warp/{RUN}.workflow.mjs")
+    assert run_token.redeem(tmp_path, RUN, token, f"scratch/warp/{RUN}.workflow.mjs")
     monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: False)
     out = _call(tmp_path, "abandon")
     assert out["ok"] is False and out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
@@ -690,9 +702,7 @@ def test_abandon_refuses_a_live_owned_run(tmp_path, monkeypatch, closed):
     rdir = _refire_closed_run(tmp_path) if closed else _repo(tmp_path, stage="staged")
     if not closed:
         halted_run.write_halt_marker(rdir, halted="x", sizing_rel=REFIRE_SIZING)
-    from coordinator_core.warm import live_runs
-
-    monkeypatch.setattr(live_runs, "run_owner_holds", lambda root, run_id: True)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id: True)
     out = _call(tmp_path, "abandon")
     assert out["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
     assert halted_run._read(rdir).get("halted") != "abandoned"
@@ -931,6 +941,60 @@ def test_start_still_refuses_a_halt_marked_run_whose_launcher_is_inside_its_grac
     _never_fired_run(tmp_path, 5)
     monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
     assert _call(tmp_path, "start")["refusal"].startswith(minted_run.REFUSAL_PAST_MINTED)
+
+
+def _bind_fire(rdir, **extra):
+    (rdir / "run-stage.json").write_text(json.dumps({"stage": "executing", "fire_id": "fire-1", **extra}), encoding="utf-8")
+
+
+def _stamp_activity(rdir, epoch):
+    from datetime import datetime, timezone
+
+    stamp = datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    _bind_fire(rdir, last_activity_at=stamp)
+    return stamp
+
+
+def test_start_refusal_of_a_resumed_run_names_launcher_launched_at_and_the_start_call(tmp_path, monkeypatch):
+    rdir, launcher = _never_fired_run(tmp_path, 5)
+    _bind_fire(rdir)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    refusal = _call(tmp_path, "start")["refusal"]
+    script = f"scratch/warp/{launcher}.workflow.mjs"
+    assert refusal.startswith(minted_run.REFUSAL_PAST_MINTED)
+    assert "resumed" in refusal and script in refusal and "launched_at 20" in refusal
+    assert "no live driver" in refusal and "no last_activity_at" in refusal
+    assert f'Workflow {{"scriptPath": "{script}"}}' in refusal
+
+
+def test_start_refusal_of_a_resumed_run_with_a_live_fire_says_a_driver_exists_and_names_no_start_call(tmp_path, monkeypatch):
+    rdir, _ = _never_fired_run(tmp_path, 5)
+    _bind_fire(rdir)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: True)
+    refusal = _call(tmp_path, "start")["refusal"]
+    assert "resumed" in refusal and "a live driver exists" in refusal and "scriptPath" not in refusal
+
+
+def test_start_refusal_of_a_resumed_run_reads_a_fresh_heartbeat_after_the_launch_as_live(tmp_path, monkeypatch):
+    rdir, _ = _never_fired_run(tmp_path, 60)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    stamp = _stamp_activity(rdir, time.time() - 10)
+    refusal = _call(tmp_path, "start")["refusal"]
+    assert "a live driver exists" in refusal and stamp in refusal and "scriptPath" not in refusal
+
+
+def test_start_refusal_of_a_resumed_run_with_a_stale_heartbeat_after_the_launch_has_no_live_driver_and_no_start_call(tmp_path, monkeypatch):
+    rdir, _ = _never_fired_run(tmp_path, 700)
+    monkeypatch.setattr(halted_run, "fire_live", lambda root, run_id, since=None: False)
+    _stamp_activity(rdir, time.time() - 650)
+    refusal = _call(tmp_path, "start")["refusal"]
+    assert "no live driver" in refusal and "scriptPath" not in refusal
+
+
+def test_start_refusal_of_a_run_that_is_not_resumed_carries_no_resumed_detail(tmp_path):
+    _repo(tmp_path, stage="executing")
+    refusal = _call(tmp_path, "start")["refusal"]
+    assert refusal.startswith(minted_run.REFUSAL_PAST_MINTED) and "resumed:" not in refusal
 
 
 def _park_launcher(tmp_path, rel):

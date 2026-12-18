@@ -344,3 +344,28 @@ def test_plan_stage_carries_a_precursor_answer_filed_only_under_its_id_instead_o
     assert belt["verdict"] == "ok" and belt["answered_ids"] == ["tools/G1"] and "unanswered" not in belt, reply
     assert answers or belt["gap_ids"] == []
     assert not (record / "pre-planning" / "research-leg" / "issued.json").exists()
+
+
+def test_a_belt_refused_stage_writes_a_halt_marker_with_a_refire_next_action(tmp_path, stage_belt):
+    from coordinator_core.ops.dispatch_emit import halted_run
+
+    declaration, policy = stage_belt
+    declaration.write_text(json.dumps({**policy, "output_contract": "json-and-basis"}), encoding="utf-8")
+    plan = tmp_path / PLAN_REL
+    plan.parent.mkdir(parents=True)
+    plan.write_text(PLAN, encoding="utf-8")
+    record = record_dir(tmp_path, "belt-stage")
+    output = record / "pre-planning" / "tools"
+    output.mkdir(parents=True)
+    (output / "research-found-material.json").write_text(
+        json.dumps(_found(agent="tools:checker", sizing=SIZING_REL)), encoding="utf-8",
+    )
+    (output / "corpus-basis.md").write_text(
+        _basis(decisions=(("D1", "low"),), commissions=(("G1", "D1"),)), encoding="utf-8",
+    )
+    reply = ask_stage._handler({"run_id": "belt-stage", "plan_path": PLAN_REL, "commit_sizing_path": SIZING_REL}, repo_root=tmp_path)
+    assert reply["research_belt"]["verdict"] == "research_leg", reply
+    marker = halted_run.read_strict(record)
+    assert marker["status"] == halted_run.STATUS_HALTED and marker["halted"] == "refusal", marker
+    assert marker["sizing_rel"] == SIZING_REL and marker["next_action"]["kind"] == "refire", marker
+    assert "research belt" in marker["reason"] or "commission" in marker["reason"]

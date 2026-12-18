@@ -1132,14 +1132,16 @@ def _stage_landed(repo_root: Path, run_id: str) -> bool:
 def _abandonable_halt(repo_root: Path, run_dir: Path, run_id: str, dry_run: bool) -> bool:
     """True when ``run_dir`` is any run that has not landed and no owner holds and no fire is live, whatever its marker
     status (``halted``, ``resumed``, ``superseded`` with or without refire evidence or a successor, or none). A
+    live fire or claimed token is the owner, as is a live token on a markerless run; a live launching session alone is not. A
     successorless ``superseded-by-refire`` close is first voided back to ``halted`` by ``revive_unstarted_supersede``
-    (not on a dry run). A landed or closed marker or stage and a run an owning session holds read False."""
-    from coordinator_core.ops.dispatch_emit import halted_run
-    from coordinator_core.warm.live_runs import run_owner_holds
+    (not on a dry run). A landed or closed marker or stage and a run with a live fire or claimed token read False."""
+    from coordinator_core.ops.dispatch_emit import halted_run, run_token
 
     marker = halted_run._read(run_dir) or {}
     status = marker.get("status")
-    if run_owner_holds(repo_root, run_id):
+    # invariant: owner = fire or token liveness; the launching session being alive is no owner (a hand-stopped workflow leaves it up)
+    live_token = not marker and any(r.get("run_id") == run_id for r in run_token.held_records(repo_root))
+    if halted_run.fire_live(repo_root, run_id) or live_token or run_token._present(repo_root, run_id, claimed=True):
         return False
     if status in (halted_run.STATUS_LANDED, halted_run.STATUS_CLOSED):
         return False
@@ -1147,7 +1149,7 @@ def _abandonable_halt(repo_root: Path, run_dir: Path, run_id: str, dry_run: bool
         if dry_run or revive_unstarted_supersede(repo_root, run_id):
             return True
     # Any other status (superseded without a revivable close included) is admitted while nothing executes.
-    return not _stage_landed(repo_root, run_id) and not halted_run.fire_live(repo_root, run_id)
+    return not _stage_landed(repo_root, run_id)
 
 
 def _halted_run_of_sizing(repo_root: Path, sizing: str) -> tuple:

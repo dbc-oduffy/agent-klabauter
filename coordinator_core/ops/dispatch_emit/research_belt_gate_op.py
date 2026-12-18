@@ -765,21 +765,48 @@ def _carry_lineage_found(base: Path, run_dir: Path, plugin: str, root: Path, siz
     return None
 
 
+def _plan_drops_commission(run_dir: Path, plan_text: str, row: dict) -> bool:
+    """True when the drafted plan and the run requirements cite the plugin's qualified ids (`plugin/D1`) yet never the
+    commission or its decision: the plan was written against the basis and left this commission out.
+    invariant: a plan citing no qualified id of the plugin proves nothing and keeps the halt; a bare positional `G<n>` never counts."""
+    from coordinator_core.ops.dispatch_emit.research_belt_commission_mark_op import plan_names_commission
+
+    text = plan_text
+    req = _read(run_dir / "requirements.md")
+    if req:
+        text += "\n" + req.decode("utf-8", "replace")
+    plugin = re.escape(str(row["plugin"]))
+    if not re.search(rf"(?<!\w){plugin}/[A-Za-z]+\d+(?!\w)", text):
+        return False
+    return not plan_names_commission(text, str(row["id"]), str(row.get("decision_id") or ""))
+
+
 def _drop_not_needed(
     run_dir: Path, rows: list[dict], plan_text: Optional[str], shared: dict,
 ) -> list[dict]:
-    """`rows` without each commission marked not_needed whose plan text does not name it (no plan text: the mark stands).
-    Each dropped row adds a `commission_not_needed` skip and a `{id, reason}` entry under `shared["not_needed"]`."""
+    """`rows` without each commission the plan no longer needs: one marked not_needed whose plan text does not name it
+    (no plan text: the mark stands), or, with a drafted plan, one the plan and requirements never reference (auto-marked
+    not_needed and recorded in `dispositions.json`). Each dropped row adds a `commission_not_needed` skip and a
+    `{id, reason}` entry under `shared["not_needed"]`."""
     from coordinator_core.ops.dispatch_emit.research_belt_commission_mark_op import (
-        plan_names_commission, read_dispositions,
+        DISPOSITIONS_FILE, plan_names_commission, read_dispositions,
     )
 
     marks = read_dispositions(run_dir)
-    if not marks:
+    if not marks and not plan_text:
         return rows
     kept: list[dict] = []
+    fresh: dict = {}
     for row in rows:
-        mark = marks.get(_question_key(row))
+        key = _question_key(row)
+        mark = marks.get(key)
+        if mark is None and plan_text and _plan_drops_commission(run_dir, plan_text, row):
+            mark = {
+                "commission_id": row["id"], "disposition": "not_needed",
+                "reason": "the drafted plan cites the basis by qualified id and names neither this commission nor its decision",
+                "auto": True, **({"decision_id": row["decision_id"]} if row.get("decision_id") else {}),
+            }
+            fresh[key] = mark
         if mark is None or plan_names_commission(plan_text or "", row["id"], row.get("decision_id") or ""):
             kept.append(row)
             continue
@@ -788,6 +815,10 @@ def _drop_not_needed(
             "plugin": row["plugin"], "cause": ac.BELT_SKIP_COMMISSION_NOT_NEEDED,
             "message": f"{row['plugin']}: commission {row['id']} marked not_needed and the plan does not name it: {reason}"}]
         shared["not_needed"] = [*shared.get("not_needed", []), {"id": row["id"], "reason": reason}]
+    if fresh:
+        target = run_dir / ANSWERS_DIR / DISPOSITIONS_FILE
+        target.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_bytes(target, (json.dumps({**marks, **fresh}, indent=2, sort_keys=True) + "\n").encode("utf-8"))
     return kept
 
 
@@ -1349,8 +1380,8 @@ def _answered_by_question(
 
 
 def issued_commissions_answered(run_dir: Path, root: Path, sizing: str) -> bool:
-    """True when `run_dir` issued at least one commission and each has a valid answer: its id file, or the
-    by-question file for its issued question in this run or its lineage. False with nothing issued."""
+    """True when `run_dir` issued at least one commission and each is settled: a valid answer (its id file, or the
+    by-question file for its issued question in this run or its lineage) or a not_needed mark. False with nothing issued."""
     issued = _issued(run_dir)
     if not issued:
         return False
@@ -1360,10 +1391,22 @@ def issued_commissions_answered(run_dir: Path, root: Path, sizing: str) -> bool:
         if path is not None and _answer_doc(_read(path), (cid, _bare_id(cid))) is not None:
             continue
         if not isinstance(key, str) or not any(
-            _answer_doc(_read(d / BY_QUESTION_DIR / f"{key}.json"), None) is not None for d in dirs
+            _answer_doc(_read(d / BY_QUESTION_DIR / f"{key}.json"), None) is not None or _marked_not_needed(d, key)
+            for d in dirs
         ):
             return False
     return True
+
+
+def _marked_not_needed(answers_dir: Path, key: str) -> bool:
+    """True when `answers_dir/dispositions.json` records question `key` as not_needed: a settled commission."""
+    raw = _read(answers_dir / "dispositions.json")
+    try:
+        doc = json.loads(raw.decode("utf-8")) if raw else {}
+    except (ValueError, UnicodeDecodeError):
+        return False
+    mark = doc.get(key) if isinstance(doc, dict) else None
+    return isinstance(mark, dict) and mark.get("disposition") == "not_needed"
 
 
 def _read_answers(
