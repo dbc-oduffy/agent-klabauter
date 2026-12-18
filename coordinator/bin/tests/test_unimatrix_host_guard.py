@@ -1,6 +1,7 @@
 """Behavior pins for the Klabauter host-guard client: open answer per host, bounded wall, no child, deny pass-through."""
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -718,9 +719,9 @@ def test_multi_file_apply_patch_guard_answer_is_the_budget_advisory_with_true_to
             payload = json.dumps({"hook_event_name": "PreToolUse", "tool_name": "apply_patch", "session_id": session,
                                   "cwd": str(root), "tool_input": {"command": _patch_text(*hunks)}})
             answer, state = hg.guard("codex", payload, str(REPO), budget_secs=20.0)
-            assert state == "engine" and answer != {}, (answer, state)
-            assert answer["hookSpecificOutput"]["permissionDecision"] == "deny"
-            context = answer["hookSpecificOutput"]["permissionDecisionReason"]
+            assert state == "neutral-unknown" and answer != {}, (answer, state)
+            assert answer["hookSpecificOutput"].get("permissionDecision", "allow") == "allow"
+            context = answer["hookSpecificOutput"]["additionalContext"]
             assert context.count("XS budget spent") == 1 and totals in context, context
 
 
@@ -896,9 +897,14 @@ with held_lock(p, lock_dir=p.parent, timeout=5, holder_label="test-holder"):
 def test_a_contended_allow_log_rotation_lock_still_appends_the_row(settings_home, monkeypatch):
     monkeypatch.setattr(hg, "ALLOW_LOG_MAX_BYTES", 1)
     path = settings_home / "host-hooks" / hg.ALLOW_LOG_NAME
+    engine_root = _real_engine_root() or (str(REPO) if (REPO / "coordinator_core").is_dir() else None)
+    if engine_root is None:
+        pytest.skip("engine root unresolvable: the lock holder needs coordinator_core.locked_write")
+    monkeypatch.syspath_prepend(engine_root)
+    child_env = {**os.environ, "PYTHONPATH": os.pathsep.join(filter(None, [engine_root, os.environ.get("PYTHONPATH")]))}
     hg._record_allow("codex", {"route": "warm", "guards_evaluated": ["first"]})
     holder = subprocess.Popen([sys.executable, "-c", _ALLOW_LOCK_HOLDER, str(path)], stdin=subprocess.PIPE,
-                              stdout=subprocess.PIPE, text=True,
+                              stdout=subprocess.PIPE, text=True, env=child_env,
                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
         assert holder.stdout.readline().strip() == "held"

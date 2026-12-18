@@ -34,7 +34,7 @@ def test_launch_prints_session_name_and_builds_control_argv(capsys):
     rc = L.main(["machine-a", "myrepo"], runner=runner_returning(OK, calls=calls))
     assert rc == 0
     assert capsys.readouterr().out.strip() == "repo-ab12cd"
-    key = str(Path.home() / ".ssh" / "unimatrix_control_machine_a")
+    key = str(Path.home() / ".ssh" / ("unimatrix_control_" + "machine-a"))
     assert calls == [["ssh", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
                       "-o", "ConnectTimeout=5", "unimatrix-control-machine-a", "launch myrepo"]]
 

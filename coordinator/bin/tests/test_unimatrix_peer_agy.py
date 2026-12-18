@@ -134,6 +134,7 @@ def test_transcript_root_honours_env_override_else_home(monkeypatch, tmp_path):
     monkeypatch.setenv("AGY_BRAIN_DIR", str(tmp_path))
     assert agy.transcript_path("c1") == tmp_path / "c1" / ".system_generated" / "logs" / "transcript_full.jsonl"
     monkeypatch.delenv("AGY_BRAIN_DIR")
+    monkeypatch.delenv("ANTIGRAVITY_APP_DATA_DIR", raising=False)
     assert agy.brain_dir() == Path.home() / ".gemini" / "antigravity-cli" / "brain"
 
 

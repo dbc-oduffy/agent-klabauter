@@ -1033,7 +1033,11 @@ DELIVERY_EVIDENCE = ("INJECTED", "HANDED-ON-SEND", "HARVESTED")  # router log ta
 HELD_EXPIRED_RESTART = "held-expired-router-restart"  # message_status.HELD_EXPIRED_RESTART: closes a held id whose router restarted and whose text was lost
 HELD_SPOOL_DIR = "held-spool"
 HELD_BACKLOG_TAIL_BYTES = 8 << 20  # one startup read of the journal / router log never exceeds this tail
-INBOUND_LOG_RE = re.compile(r"INBOUND (\S+) (\S+) from=(\S+)")
+def inbound_log_re() -> "re.Pattern[str]":
+    """Router-log INBOUND line pattern, compiled on first use."""
+    return _memo_re("inbound_log", r"INBOUND (\S+) (\S+) from=(\S+)")
+
+
 HANDED_ON_SEND = "handed-on-send"
 BOX_HISTORY_BOUND = UNDELIVERED_BOUND = 20  # resend store, reported undelivered ids and aged-while-sending ids each keep this many
 STRANDED_REPLY = "[unimatrix-peer-codex] queued item stranded"  # unimatrix-peer-codex.py STRANDED
@@ -1130,7 +1134,11 @@ def not_handed(reply) -> bool:
     return str(reply or "").lstrip().startswith(NOT_HANDED_PREFIXES)
 
 
-QUEUE_FULL_REPLY_RE = re.compile(r"not handed off: queue-full \((\d+)\)")
+def queue_full_reply_re() -> "re.Pattern[str]":
+    """Adapter queue-full reply pattern, compiled on first use."""
+    return _memo_re("queue_full_reply", r"not handed off: queue-full \((\d+)\)")
+
+
 RECONCILE_BOUND_S = 2  # whole-call bound on the one reconcile a queue-full refusal triggers
 
 
@@ -1139,7 +1147,7 @@ def _queue_full_depth(reply) -> "int | None":
     if isinstance(reply, dict):
         depth = reply.get("depth")
         return depth if reply.get("queue_full") is True and isinstance(depth, int) else None
-    found = QUEUE_FULL_REPLY_RE.search(reply) if isinstance(reply, str) else None
+    found = queue_full_reply_re().search(reply) if isinstance(reply, str) else None
     return int(found.group(1)) if found else None
 
 
@@ -1871,12 +1879,11 @@ def default_adapters() -> dict:
 
 
 WORKER_RECEIPT_CAP = 512
-_RUN_TAIL_RE = re.compile(r"-([0-9a-f]{6})$")
 
 
 def _run_suffix(run: str) -> str:
     """The part of a run id that tells runs apart: its trailing 6-hex tail, else the first 8 characters."""
-    tail = _RUN_TAIL_RE.search(run)
+    tail = _memo_re("run_tail", r"-([0-9a-f]{6})$").search(run)
     return tail.group(1) if tail else run[:8]
 
 
@@ -4530,7 +4537,7 @@ class Router:
         if need:
             try:
                 for line in self._tail_lines(self.log_path):
-                    hit = INBOUND_LOG_RE.search(line)
+                    hit = inbound_log_re().search(line)
                     if hit and hit.group(2) in need:
                         senders[hit.group(2)] = hit.group(3)
             except OSError:

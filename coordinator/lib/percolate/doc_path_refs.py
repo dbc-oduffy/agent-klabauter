@@ -379,15 +379,17 @@ def _payload_python_argv(root: Path, script: str, *args: str) -> list[str]:
 
 
 def run_install_plan(payload_root: Path, timeout: float = 120, engine_root: Path | None = None) -> str | None:
-    """Run `lib/install/coordinator_install.py --plan` under an empty HOME, from the payload when it
-    carries the installer, else from engine_root.
+    """Run `lib/install/coordinator_install.py --plan` under an empty HOME, from engine_root when it carries
+    the installer (planning against the payload via CLAUDE_PLUGIN_ROOT), else from the payload.
+    trap: a published payload's installer is a forwarder that resolves the engine from the registry, which an
+    empty HOME never holds; it only ever runs here when no engine_root is given.
 
     Returns None when the plan is clean, else a one-line failure reason (script missing, crash,
     non-JSON output, or an "error" key such as "manifest/step drift").
     """
     payload = Path(payload_root).resolve()
     root = payload
-    if not (root / _INSTALL_SCRIPT).is_file() and engine_root is not None:
+    if engine_root is not None and (Path(engine_root) / _INSTALL_SCRIPT).is_file():
         root = Path(engine_root).resolve()
     if not (root / _INSTALL_SCRIPT).is_file():
         return f"{_INSTALL_SCRIPT.as_posix()} not in payload"

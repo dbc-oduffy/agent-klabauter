@@ -327,8 +327,9 @@ def log_hook(conv, event, state=None) -> None:
         if isinstance(conv, str) and CONV_RE.match(conv):
             folder = state or state_dir()
             folder.mkdir(parents=True, exist_ok=True)
-            with open(folder / f"{conv}.log", "a", encoding="utf-8") as f:
-                f.write(time.strftime("%H:%M:%S ") + f"hook {event}\n")
+            load_sibling("unimatrix-agy-leg").append_log(
+                folder / f"{conv}.log", f"hook {event}", allow_create=lambda: not _proven_child(conv),
+            )
     except Exception:
         pass
 
