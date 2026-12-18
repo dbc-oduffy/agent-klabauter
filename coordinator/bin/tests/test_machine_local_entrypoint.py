@@ -177,3 +177,15 @@ def test_machine_local_launchers_ship_in_the_source_bin():
     bin_dir = _ENTRY.parent
     assert (bin_dir / "machine-local.py").is_file()
     assert (bin_dir / "machine-local.cmd").is_file()
+
+
+def test_get_unset_key_wording_is_pinned(entry, capsys: pytest.CaptureFixture[str]) -> None:
+    # external-constraint: example-stats-repo treats exactly this stderr line as "unset" and retries anything else.
+    assert entry.main(["get", "demo.absent"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "key 'demo.absent' not found in registry" in captured.err
+
+
+def test_every_read_verb_is_declared_replay_safe(entry) -> None:
+    assert entry.REPLAY_SAFE_SUBCOMMANDS == entry._READ_VERBS

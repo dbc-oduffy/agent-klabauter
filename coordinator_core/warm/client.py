@@ -384,7 +384,10 @@ _RESTART_RESEND_SAFE = frozenset({"dispatch.measured_rev"})
 #: delivered-then-expired warm request may be re-run cold once. Mirrors
 #: `door_replay_safe_invocations` in `door/door_core.c`
 #: (`door/tests/test_replay_safe_table_parity.py` pins the equality).
-_REPLAY_SAFE_ENTRYPOINTS = frozenset({("consolidate-assemble", "brief")})
+_REPLAY_SAFE_ENTRYPOINTS = frozenset(
+    {("consolidate-assemble", "brief")}
+    | {("machine-local", verb) for verb in ("get", "require", "has", "path", "dir", "dump", "keys")}
+)
 
 _FROM_ARGV_VALUE_FLAGS = frozenset({"--repo", "--params-file", "--from-task-output"})
 

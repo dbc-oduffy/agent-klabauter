@@ -21,6 +21,8 @@ from pathlib import Path
 
 _IMPL = Path(__file__).resolve().parents[1] / "templates" / "bin" / "_machine_local.py"
 _READ_VERBS = frozenset({"get", "require", "has", "path", "dir", "dump", "keys"})
+# Mirrored by door_core.c `door_replay_safe_invocations`: a read the roll cut off re-runs cold.
+REPLAY_SAFE_SUBCOMMANDS = frozenset({"get", "require", "has", "path", "dir", "dump", "keys"})
 _impl = None
 
 

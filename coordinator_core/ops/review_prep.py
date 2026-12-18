@@ -1439,7 +1439,7 @@ def _owners(entries: Sequence[Mapping]) -> str:
     return ",".join(sorted({str(e.get("owner") or "") for e in entries}))
 
 
-def _refusal_why(run_id: str, res: Mapping, owner: str) -> str:
+def _refusal_why(run_id: str, res: Mapping, owner: str, repo_root: Optional[Path] = None) -> str:
     """What a refused attribution says: the hunks, the owner or the evidence that is missing, and the next call."""
     lines = res.get("lines") or "all"
     if res.get("refused") == "pre-stage-dirt":
@@ -1460,11 +1460,21 @@ def _refusal_why(run_id: str, res: Mapping, owner: str) -> str:
             f"next: let {owner} land or release them, then re-send review.prep"
         )
     if res.get("refused") == "coarse":
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        try:
+            halted = (record_dir(repo_root, run_id) / "halted.json").is_file() if repo_root is not None else False
+        except (OSError, ValueError):
+            halted = False
+        remedy = (
+            f"coordinator-invoke dispatch.resume_paused '{{\"run_id\":\"{run_id}\"}}' to re-record the run's blobs"
+            if halted
+            else "re-run the chunk that wrote them so it records the file"
+        )
         return (
             f"hunks {lines}: the diff against HEAD is too coarse to split and no blob recorded by this run or its "
             f"lineage equals the file's bytes, so no owner is recorded; evidence missing; "
-            f"next: coordinator-invoke dispatch.resume_paused '{{\"run_id\":\"{run_id}\"}}' to re-record the run's blobs, "
-            "then re-send review.prep"
+            f"next: {remedy}, then re-send review.prep"
         )
     return (
         f"hunks {lines} match no blob this run recorded and no run is named as their owner; evidence missing; "
@@ -1546,10 +1556,11 @@ def _peer_evidence(repo_root: Path, run_id: str, paths: Sequence[str]) -> Dict[s
             declares = norm in declared
             if not (declares or norm in named_by_record):
                 continue
-            named = found.setdefault(path, [])
             if declares:
                 live = run_token.is_live(repo_root, name) if live is None else live
-                if live:
+            if norm in named_by_record or (declares and live):
+                named = found.setdefault(path, [])
+                if declares and live:
                     named.append(name)
     return {p: tuple(v) for p, v in found.items()}
 
@@ -1607,8 +1618,11 @@ def _claims_of(repo_root: Path, rdirs: Sequence[Path], path: str, head_keys: lis
 
     blocks: set = set()
     edits: list = []
+    from coordinator_core.git import call_io_scope
+
     for rdir in rdirs:
-        for entry in journal.entries(rdir).get(journal.norm_path(path)) or []:
+        recorded = call_io_scope.memo("review-prep-peer-journal", str(rdir), lambda rdir=rdir: journal.entries(rdir))
+        for entry in recorded.get(journal.norm_path(path)) or []:
             if entry.get("kind") == journal.KIND_WRITE:
                 keys = _key(journal._lf(entry.get("new", "")))
                 for _t, i1, i2, j1, j2 in _matched_hunks(rhc, head_keys, keys) or []:
@@ -1818,7 +1832,7 @@ def _own_hunk_views(
             )
             owner = _owners(foreign) or ("" if res.get("owner") in (None, own_hunk_candidate.UNKNOWN_OWNER) else str(res["owner"]))
             views[path] = _PathView(
-                None, False, proved, (("dropped" if proved else "refused", owner),), "" if proved else _refusal_why(run_id, res, owner)
+                None, False, proved, (("dropped" if proved else "refused", owner),), "" if proved else _refusal_why(run_id, res, owner, repo_root)
             )
             continue
         try:

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from coordinator_core.git import index_write
+from coordinator_core.session import record_homes
 from coordinator_core.install.write_surface import (
     ShapedClause,
     StaticClause,
@@ -93,13 +94,14 @@ STATE_WARP_RECORD_FILES: tuple[str, ...] = (
 
 STATE_WARP_BLOCK_BEGIN = "# >>> state/warp run artifacts (managed by coordinator setup; synced in place)"
 STATE_WARP_BLOCK_END = "# <<< state/warp run artifacts"
+_WARP = record_homes.home_rel("warp")
 STATE_WARP_BLOCK_RULES: tuple[str, ...] = (
-    "state/warp/*",
-    "!state/warp/*/",
-    "state/warp/*/*",
-    *(f"!state/warp/*/{name}" for name in STATE_WARP_RECORD_FILES),
+    f"{_WARP}/*",
+    f"!{_WARP}/*/",
+    f"{_WARP}/*/*",
+    *(f"!{_WARP}/*/{name}" for name in STATE_WARP_RECORD_FILES),
 )
-BARE_WARP_RULE = "state/warp/"
+BARE_WARP_RULE = f"{_WARP}/"
 """The pre-block whole-home rule; it would defeat the block's record re-includes, so the sync drops it."""
 
 
@@ -152,7 +154,7 @@ def state_warp_scratch_tracked(root: Path) -> tuple[str, ...]:
     return tuple(
         p
         for p in sorted(read_index_paths(root))
-        if p.startswith("state/warp/") and p.count("/") >= 3 and _covered(rules, p)
+        if p.startswith(f"{_WARP}/") and p.count("/") >= 3 and _covered(rules, p)
     )
 
 

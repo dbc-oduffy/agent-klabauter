@@ -2541,13 +2541,22 @@ def _gate_baseline_blocks(
     ]
 
 
+def _baseline_admissible(command: str) -> bool:
+    """False for a command guard-heavy-command-admission refuses a verifier agent: a heavy class
+    that is not `bounded_verify` (UE plugin builds, JS/cargo builds, reindex, unbounded runners)."""
+    from coordinator_core.bash_guards._heavy_command_class import classify
+
+    cls = classify(command)
+    return cls.heavy_class is None or cls.bounded_verify
+
+
 def _distinct_gate_commands(rows, plan_context: Optional["PlanContext"]) -> list:
     if plan_context is None:
         return []
     out: list = []
     for row in rows:
         for c in _row_build_gate_commands(row, plan_context.row_build_gates):
-            if c not in out:
+            if c not in out and _baseline_admissible(c):
                 out.append(c)
     return out
 

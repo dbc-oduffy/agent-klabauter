@@ -167,7 +167,13 @@ def test_a_refusal_names_the_owner_or_says_the_evidence_is_missing_and_the_next_
     _record(root, git, RUN, _body("elsewhere"))
     missing = review_prep._own_hunk_views(root, RUN, [PATH])[PATH]
     assert missing.named == (("refused", ""),)
-    assert "evidence missing" in missing.why and "next:" in missing.why and "dispatch.resume_paused" in missing.why
+    assert "evidence missing" in missing.why and "next:" in missing.why and "dispatch.resume_paused" not in missing.why
+    assert "re-run the chunk" in missing.why
+    marker = root / RECORD_DIR_ROOT / RUN / "halted.json"
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text("{}", encoding="utf-8")
+    assert "dispatch.resume_paused" in review_prep._own_hunk_views(root, RUN, [PATH])[PATH].why
+    marker.unlink()
 
     tree = _body("own", extra="shared_helper_definition = 42")
     (root / PATH).write_bytes(tree)
@@ -325,3 +331,36 @@ def test_a_path_inside_one_runs_own_record_dir_is_never_ambiguous(tmp_path, monk
 
 A_RUN, B_RUN = "ask-20261217T162306-5fb690", "warp-2026-12-17-n-5fb690-20261217T163016-b13cb3"
 from coordinator_core.ops.dispatch_emit import run_write_prints  # noqa: E402
+
+
+def _edited_ends(text: bytes) -> bytes:
+    return text.replace(b"head_5 = 5", b"head_5 = 'EDIT-A'").replace(b"tail_590 = 590", b"tail_590 = 'EDIT-B'")
+
+
+@pytest.mark.spawns_process
+def test_a_crlf_eol_lf_file_with_two_separated_edits_splits_into_two_hunks(repo):
+    from coordinator_core.ops.dispatch_emit import kept_work, run_hunk_claims as rhc
+
+    root, git = repo
+    (root / ".gitattributes").write_bytes(b"*.py text eol=lf\n")
+    git("add", ".gitattributes")
+    git("commit", "-q", "-m", "attrs")
+    head = _body()
+    work = _edited_ends(head).replace(b"\n", b"\r\n")
+    (root / PATH).write_bytes(work)
+    tree = kept_work.checkin_form(root, PATH, work)
+    assert tree == _edited_ends(head)
+    assert rhc.exceeds_match_bound(ohc._key(head), ohc._key(tree))
+
+    first = git("hash-object", "-w", "--stdin", data=head.replace(b"head_5 = 5", b"head_5 = 'EDIT-A'"))
+    second = git("hash-object", "-w", "--stdin", data=head.replace(b"tail_590 = 590", b"tail_590 = 'EDIT-B'"))
+    rdir = root / RECORD_DIR_ROOT / RUN
+    rdir.mkdir(parents=True, exist_ok=True)
+    (rdir / "kept.json").write_text(
+        json.dumps({"chunks": {"C1": {"paths": {PATH: first}}, "C2": {"paths": {PATH: second}}}}), encoding="utf-8"
+    )
+
+    res = ohc.candidate(root, RUN, PATH, head, tree, declared=True)
+
+    assert res["bytes"] == tree and res["excluded"] == []
+    assert len(rhc.anchored_opcodes(ohc._key(head), ohc._key(tree))[0]) >= 4

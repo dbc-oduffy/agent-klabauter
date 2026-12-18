@@ -91,7 +91,7 @@ def test_params_file_only_clause_forbids_a_precheck_clock_read_and_a_led_launche
     clause = " ".join(ask_compose._PARAMS_FILE_ONLY_CLAUSE.split())
     assert "no test -f, Get-Item or Get-Content check of the params file" in clause
     assert "no clock read" in clause
-    assert "bare coordinator-invoke name exactly once (no & operator, path or .exe prefix" in clause
+    assert "command exactly as written, once (no & operator, no .exe suffix" in clause
     assert "return that error verbatim and run nothing else" in clause
 
 

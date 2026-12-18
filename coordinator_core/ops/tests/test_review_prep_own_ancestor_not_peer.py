@@ -35,3 +35,10 @@ def evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
 def test_only_the_stranger_is_a_peer(evidence) -> None:
     assert evidence == {PATH: (STRANGER,)}
+
+
+def test_a_dead_peer_that_only_declares_the_path_names_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_token, "is_live", lambda root, name: False)
+    _record(tmp_path, RUN)
+    _record(tmp_path, STRANGER)
+    assert rp._peer_evidence(tmp_path, RUN, [PATH]) == {}

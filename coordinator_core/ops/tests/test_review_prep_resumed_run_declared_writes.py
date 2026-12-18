@@ -58,15 +58,15 @@ def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     files = {OWN: _body(), PEER: _body(), PLAN: "---\nplan_id: pln-test-1\n---\n\n# p\n"}
     for rel, text in files.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text, encoding="utf-8")
+        (tmp_path / rel).write_text(text, encoding="utf-8", newline="\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "init")
-    (tmp_path / OWN).write_text(_body(x_10=OWN_LINE), encoding="utf-8")
-    (tmp_path / PEER).write_text(_body(x_20=PEER_LINE), encoding="utf-8")
+    (tmp_path / OWN).write_text(_body(x_10=OWN_LINE), encoding="utf-8", newline="\n")
+    (tmp_path / PEER).write_text(_body(x_20=PEER_LINE), encoding="utf-8", newline="\n")
     _manifest(record_dir(tmp_path, FIRST), [OWN])
     resumed = record_dir(tmp_path, RESUMED)
     _manifest(resumed, [OWN, PEER])
-    (resumed / "run.json").write_text(json.dumps({"resumed_from": FIRST}), encoding="utf-8")
+    (resumed / "run.json").write_text(json.dumps({"resumed_from": FIRST}), encoding="utf-8", newline="\n")
     snap.write_snapshot(tmp_path, resumed)
     stub_own_write_claims(monkeypatch, SESSION)
     monkeypatch.setattr(wrd, "live_run_write_claims", lambda *a, **kw: {})
@@ -101,7 +101,7 @@ def test_pre_stage_views_skips_lineage_named_path_but_keeps_peer_dirt(repo: Path
 
 
 def test_run_without_lineage_still_treats_declared_prestage_dirt_as_no_delta(repo: Path) -> None:
-    (record_dir(repo, RESUMED) / "run.json").write_text(json.dumps({}), encoding="utf-8")
+    (record_dir(repo, RESUMED) / "run.json").write_text(json.dumps({}), encoding="utf-8", newline="\n")
 
     views = rp._pre_stage_views(repo, RESUMED, [OWN, PEER])
 

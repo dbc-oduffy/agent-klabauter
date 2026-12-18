@@ -41,6 +41,7 @@ def _peer_touches(monkeypatch, paths) -> None:
 
     monkeypatch.setattr(claim_index, "lookup", lookup)
     monkeypatch.setattr(liveness, "session_live", lambda sid, cwd=None: True)
+    monkeypatch.setattr(liveness, "session_live_with_basis", lambda sid, cwd=None: (True, "pid"))
     monkeypatch.setattr(liveness, "session_abandoned", lambda sid, cwd=None: False)
     monkeypatch.setattr(warp_run_deliverable, "live_run_write_claims", lambda *a, **kw: {})
 

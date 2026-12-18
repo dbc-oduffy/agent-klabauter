@@ -836,6 +836,13 @@ int door_basename_is_short_running(const char *basename) {
  * name and spelling exact; the parity test parses it textually. */
 static const char *const door_replay_safe_invocations[] = {
     "consolidate-assemble brief",
+    "machine-local get",
+    "machine-local require",
+    "machine-local has",
+    "machine-local path",
+    "machine-local dir",
+    "machine-local dump",
+    "machine-local keys",
 };
 
 #define DOOR_REPLAY_SAFE_INVOCATIONS_COUNT \

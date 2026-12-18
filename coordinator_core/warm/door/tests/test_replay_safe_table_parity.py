@@ -83,3 +83,14 @@ def test_parser_rejects_missing_table():
     except AssertionError:
         return
     raise AssertionError("parser accepted a source without the table")
+
+
+def test_machine_local_reads_rerun_cold_after_a_cut_off_warm_call():
+    """A roll stopping the old server mid-read must not surface as a failed `machine-local get`."""
+    from coordinator_core.warm import client
+
+    for verb in ("get", "require", "has", "path", "dir", "dump", "keys"):
+        assert ("machine-local", verb) in client._REPLAY_SAFE_ENTRYPOINTS
+    assert ("machine-local", "set") not in client._REPLAY_SAFE_ENTRYPOINTS
+    msg = {"method": "invoke.from_argv", "params": {"entrypoint": "machine-local", "argv": ["get", "k"]}}
+    assert client._frame_is_replay_safe(msg)

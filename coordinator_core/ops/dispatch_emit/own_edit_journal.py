@@ -12,6 +12,7 @@ import re
 from collections import Counter
 from pathlib import Path
 from typing import Dict, Iterable, List, Mapping, Optional, Tuple
+from coordinator_core.session import record_homes
 
 JOURNAL_FILE = "own-edits.jsonl"
 KIND_EDIT = "edit"
@@ -98,7 +99,7 @@ _LINK_FIELDS = ("resumed_from", "predecessor", "chain_parent", "supersedes")
 _LINEAGE_HOP_CAP = 16
 _RUN_STAMP = re.compile(r"\d{8}T\d{6}")
 _SIZING_TAG = re.compile(r"[0-9a-f]{6,}")
-_WARP_ROOTS = (("state", "warp"), ("scratch", "warp"))
+_WARP_ROOTS = (tuple(record_homes.home_rel("warp").split("/")), ("scratch", "warp"))
 
 
 def _repo_root_of(record_dir: Path) -> Optional[Path]:

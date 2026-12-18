@@ -1879,6 +1879,93 @@ def test_a_red_naming_a_run_path_stays_caused_and_blocks(tmp_path: Path, monkeyp
     assert gate[1] != "pre-existing-only"
 
 
+_HEAD = "c" * 40
+
+
+def _fake_head(root: Path, sha: str = _HEAD) -> None:
+    (root / ".git").mkdir(exist_ok=True)
+    (root / ".git" / "HEAD").write_text(sha + "\n", encoding="utf-8")
+
+
+def _suite_record(root: Path, ids=(_GATE,), **fields) -> None:
+    d = root / ".coordinator-local" / "suite-runs" / "fast"
+    d.mkdir(parents=True, exist_ok=True)
+    rec = {"head_sha": _HEAD, "dirty_paths": [], "failed_ids": list(ids), **fields}
+    (d / "current.json").write_text(json.dumps(rec), encoding="utf-8")
+
+
+def test_an_unowned_red_in_the_clean_head_record_is_pre_existing_and_stamps_head_red(tmp_path: Path, monkeypatch) -> None:
+    _fake_head(tmp_path)
+    _suite_record(tmp_path)
+    before = sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*"))
+
+    def _no_spawn(*_a, **_k):
+        raise AssertionError("a HEAD-red classification must not spawn")
+
+    monkeypatch.setattr(subprocess, "Popen", _no_spawn)
+    monkeypatch.setattr(subprocess, "run", _no_spawn)
+    started = time.process_time()
+    out, gate = _classify(tmp_path, monkeypatch)
+    log = tmp_path / "r.log"
+    assert time.process_time() - started < 0.5
+    assert out["node_verdicts"] == {_GATE: "pre_existing"} and out["co_tenant_owner"] == {_GATE: None}
+    base = out["baseline"]
+    assert base["pre_existing"] == [_GATE] and base["caused"] == [] and base["foreign"] == []
+    assert base["head_red"] == [_GATE] and base["head_sha"] == _HEAD and base["head_red_source"] == "suite-run-record"
+    assert base["evidence"] == [_GATE]
+    assert gate == ([], "pre-existing-only")
+    assert sorted(p.relative_to(tmp_path) for p in tmp_path.rglob("*")) == sorted([*before, log.relative_to(tmp_path)])
+
+
+def test_a_head_red_in_the_runs_own_path_is_still_pre_existing(tmp_path: Path, monkeypatch) -> None:
+    _fake_head(tmp_path)
+    _suite_record(tmp_path)
+    out, _gate = _classify(tmp_path, monkeypatch, named="pkg/mine.py")
+    assert out["node_verdicts"] == {_GATE: "pre_existing"}
+
+
+@pytest.mark.parametrize(
+    "setup",
+    [
+        lambda root: None,
+        lambda root: _suite_record(root, head_sha="d" * 40),
+        lambda root: _suite_record(root, dirty_paths=["pkg/mine.py"]),
+        lambda root: _suite_record(root, ids=["gate/test_gate.py::test_other"]),
+    ],
+    ids=["no-record", "other-sha", "dirty-record", "id-not-listed"],
+)
+def test_without_a_clean_head_record_listing_it_a_red_stays_caused(tmp_path: Path, monkeypatch, setup) -> None:
+    _fake_head(tmp_path)
+    setup(tmp_path)
+    out, gate = _classify(tmp_path, monkeypatch)
+    assert out["node_verdicts"] == {_GATE: "caused"} and out["co_tenant_owner"] == {_GATE: RUN_ID}
+    assert out["baseline"]["pre_existing"] == [] and out["baseline"]["head_red"] == []
+    assert gate[1] != "pre-existing-only"
+
+
+def test_an_unreadable_head_leaves_head_red_absent(tmp_path: Path, monkeypatch) -> None:
+    out, _gate = _classify(tmp_path, monkeypatch)
+    assert out["node_verdicts"] == {_GATE: "caused"}
+    assert "head_red" not in out["baseline"] and "head_sha" not in out["baseline"]
+
+
+def test_child_lands_a_failing_retest_whose_red_is_in_the_head_record(repo, tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.testing import suite_run_record
+
+    head = suite_run_record.read_head_sha(repo)
+    assert head
+    _suite_record(repo, ids=["test_a.py::test_a"], head_sha=head)
+    monkeypatch.setattr(retest_targeted, "_landing_paths", lambda *_a: (["pkg/mine.py"], "manifest"))
+    rc = retest_targeted.main(
+        ["--from-task-output", str(_task_output(tmp_path)), "--tests", "test_a.py", "--repo-root", str(repo), "--detached-child"],
+        run=_failing_run,
+    )
+    record = json.loads(li.fresh_verdict_path(repo, RUN_ID).read_text(encoding="utf-8"))
+    assert rc == 0 and record["status"] == "pass" and record["pytest_status"] == "fail"
+    assert record["node_verdicts"] == {"test_a.py::test_a": "pre_existing"}
+    assert record["baseline"]["head_sha"] == head and record["baseline"]["head_red"] == ["test_a.py::test_a"]
+
+
 _EMPTY_AND_PASSING = "no tests ran in 0.01s\n3 passed in 0.2s\n"
 
 

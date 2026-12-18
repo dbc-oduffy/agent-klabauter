@@ -45,18 +45,18 @@ def repo(tmp_path):
     files["docs/plans/p.md"] = "---\nplan_id: pln-test-1\n---\n\n# p\n"
     for rel, text in files.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text, encoding="utf-8")
+        (tmp_path / rel).write_text(text, encoding="utf-8", newline="\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "init")
     record = record_dir(tmp_path, RUN)
     record.mkdir(parents=True, exist_ok=True)
-    (record / "manifest.json").write_text(json.dumps({"review_declared_paths": OWN}), encoding="utf-8")
+    (record / "manifest.json").write_text(json.dumps({"review_declared_paths": OWN}), encoding="utf-8", newline="\n")
     snap.write_snapshot(tmp_path, record)
     time.sleep(0.05)
     for rel in OWN:
-        (tmp_path / rel).write_text("own v2\n", encoding="utf-8")
+        (tmp_path / rel).write_text("own v2\n", encoding="utf-8", newline="\n")
     for rel in PEERS:
-        (tmp_path / rel).write_text("peer v2\n", encoding="utf-8")
+        (tmp_path / rel).write_text("peer v2\n", encoding="utf-8", newline="\n")
     return tmp_path
 
 
@@ -109,7 +109,7 @@ def test_a_few_stray_edits_are_still_adopted(repo, own_session_claims):
     _record_own_touches(repo, *stray)
     for rel in PEERS:
         if rel not in stray:
-            (repo / rel).write_text("v1\n", encoding="utf-8")
+            (repo / rel).write_text("v1\n", encoding="utf-8", newline="\n")
     reply = _prep(repo)
     assert reply["undeclared_edits"] == sorted(stray)
     assert set(reply["reviewed_sha256"]) == set(OWN) | set(stray)
@@ -136,7 +136,7 @@ def _restore_clean(repo: Path, rels) -> None:
 
     entries = git_index.parse_index_identity(repo)
     for rel in rels:
-        (repo / rel).write_text("v1\n", encoding="utf-8")
+        (repo / rel).write_text("v1\n", encoding="utf-8", newline="\n")
         entry = entries[rel]
         stamp = entry.mtime * 1_000_000_000 + entry.mtime_nsec
         os.utime(repo / rel, ns=(stamp, stamp))
@@ -195,13 +195,13 @@ def _print(repo: Path, run: str, path: str, text: str, at: float) -> None:
     rdir.mkdir(parents=True, exist_ok=True)
     with (rdir / "print_log.jsonl").open("a", encoding="utf-8", newline="\n") as log:
         log.write(json.dumps({"path": path, "sha": sha, "at": at, "window_start": at - 1}) + "\n")
-    (rdir / "write_prints.json").write_text(json.dumps({path: sha}), encoding="utf-8")
+    (rdir / "write_prints.json").write_text(json.dumps({path: sha}), encoding="utf-8", newline="\n")
 
 
 def _manifest(repo: Path, run: str, declared: list) -> None:
     rdir = record_dir(repo, run)
     rdir.mkdir(parents=True, exist_ok=True)
-    (rdir / "manifest.json").write_text(json.dumps({"review_declared_paths": declared}), encoding="utf-8")
+    (rdir / "manifest.json").write_text(json.dumps({"review_declared_paths": declared}), encoding="utf-8", newline="\n")
 
 
 def _sha(repo: Path, rel: str) -> str:
@@ -227,7 +227,7 @@ def halted_repo(tmp_path, monkeypatch):
     }
     for rel, text in files.items():
         (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
-        (tmp_path / rel).write_text(text, encoding="utf-8")
+        (tmp_path / rel).write_text(text, encoding="utf-8", newline="\n")
     _git(tmp_path, "add", "-A")
     _git(tmp_path, "commit", "-q", "-m", "init")
     _manifest(tmp_path, RUN, [SHARED, OWN_STATE])
@@ -244,11 +244,11 @@ def halted_repo(tmp_path, monkeypatch):
     tree = _body(x_50=OWN_LINE, x_110=PEER_LINE)
     _print(tmp_path, PEER, SHARED, _body(x_110=PEER_LINE), 100.0)
     _print(tmp_path, RUN, SHARED, tree, 201.0)
-    (tmp_path / SHARED).write_text(tree, encoding="utf-8")
-    (tmp_path / OWN_STATE).write_text('{"v": 2, "owned": true}\n', encoding="utf-8")
-    (tmp_path / OWN_RECORD).write_text('{"v": 2}\n', encoding="utf-8")
+    (tmp_path / SHARED).write_text(tree, encoding="utf-8", newline="\n")
+    (tmp_path / OWN_STATE).write_text('{"v": 2, "owned": true}\n', encoding="utf-8", newline="\n")
+    (tmp_path / OWN_RECORD).write_text('{"v": 2}\n', encoding="utf-8", newline="\n")
     for rel in PRED_RECORDS:
-        (tmp_path / rel).write_text(_record_text(rel, 2), encoding="utf-8")
+        (tmp_path / rel).write_text(_record_text(rel, 2), encoding="utf-8", newline="\n")
     return tmp_path
 
 
@@ -279,7 +279,7 @@ def test_predecessor_records_a_halt_withheld_never_enter_the_frozen_review(halte
 
 
 def test_partitioned_review_keeps_every_owned_slice_and_adds_no_predecessor_slice(halted_repo):
-    (halted_repo / BIG).write_text("".join(f"b_{i} = {i + 1}\n" for i in range(600)), encoding="utf-8")
+    (halted_repo / BIG).write_text("".join(f"b_{i} = {i + 1}\n" for i in range(600)), encoding="utf-8", newline="\n")
     _manifest(halted_repo, RUN, [SHARED, OWN_STATE, BIG])
 
     reply = _prep(halted_repo)
@@ -302,7 +302,7 @@ def test_a_predecessor_record_the_run_manifest_declares_stays_frozen(halted_repo
 
 
 def test_an_unreadable_leg_footprint_drops_no_predecessor_record(halted_repo):
-    (record_dir(halted_repo, RUN) / "leg-footprint.json").write_text("{not json", encoding="utf-8")
+    (record_dir(halted_repo, RUN) / "leg-footprint.json").write_text("{not json", encoding="utf-8", newline="\n")
 
     reply = _prep(halted_repo)
 

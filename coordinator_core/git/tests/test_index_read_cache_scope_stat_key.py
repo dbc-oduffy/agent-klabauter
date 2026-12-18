@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -171,6 +172,7 @@ def _rewrite_in_place_keeping_mtime(index: Path, old: bytes, new: bytes) -> None
     assert (after.st_ino, after.st_size, after.st_mtime_ns) == (before.st_ino, before.st_size, before.st_mtime_ns)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="external-constraint: os.stat st_ctime is the creation time on Windows, so an in-place write never moves it")
 def test_an_in_place_rewrite_keeping_mtime_size_and_inode_moves_ctime_and_reparses(repo, parses):
     index = repo / ".git" / "index"
     with index_read_cache_scope():

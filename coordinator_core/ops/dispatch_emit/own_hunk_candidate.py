@@ -434,11 +434,16 @@ def _chain_ask(root: Path, run_id: str) -> Optional[Path]:
     """Record dir of the ask that the first attempt of `run_id`'s lineage continued and superseded, else None."""
     from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 
-    for member in (run_id, *sorted(_lineage_ids(root, run_id) - {run_id}, reverse=True)):
-        found = _superseded_parent(root, member, record_dir(root, member))
-        if found is not None:
-            return found
-    return None
+    from coordinator_core.git import call_io_scope
+
+    def find() -> Optional[Path]:
+        for member in (run_id, *sorted(_lineage_ids(root, run_id) - {run_id}, reverse=True)):
+            found = _superseded_parent(root, member, record_dir(root, member))
+            if found is not None:
+                return found
+        return None
+
+    return call_io_scope.memo("chain-ask", f"{root}\0{run_id}", find)
 
 
 def _superseded_parent(root: Path, run_id: str, run_dir: Path) -> Optional[Path]:
@@ -932,6 +937,7 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
         lineage |= parent_lineage
         if parent_print:
             printed.add(parent_print)
+    recorded_only = False
     if rhc.exceeds_match_bound(head_keys, tree_keys):
         exact = any(
             (obj := read_object(common, sha)) is not None
@@ -939,12 +945,15 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
             for sha in sorted(lineage | printed)
         )
         if not exact:
-            return (
-                _joint_replay(root, run_id, path, head, tree)
-                or _sibling_blob_split(root, common, run_id, path, head, tree, parent_dir)
-                or {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
+            replayed = _joint_replay(root, run_id, path, head, tree) or _sibling_blob_split(
+                root, common, run_id, path, head, tree, parent_dir
             )
+            if replayed is not None:
+                return replayed
         ops, coarse = rhc.anchored_opcodes(head_keys, tree_keys, line_budget=rhc.MAX_DIFFLIB_LINES)
+        if coarse and not exact:
+            return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
+        recorded_only = not exact
         if coarse:
             whole = _whole_file_own(
                 root, common, run_id, path, head, tree, lineage | printed, _peer_dirs(root, run_id, path), parent_dir
@@ -987,6 +996,8 @@ def _candidate(root: Path, run_id: str, path: str, head: bytes, tree: bytes, dec
         elif block in peers and block in own_first:
             keep = verdict == "own"
         else:
+            if recorded_only and block not in peers:
+                return {"refused": COARSE, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": []}
             keep = owns_path and block not in peers
         if keep:
             out += t_lines[j1:j2]

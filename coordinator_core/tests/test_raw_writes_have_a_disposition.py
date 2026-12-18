@@ -323,6 +323,16 @@ _INSTALL_PREFIX = "coordinator_core/install/"
 #: ============================================================================
 
 _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
+    'coordinator_core/canvas_harvest/lift.py': ('outside-repo', "inline artifact frames staged (O_CREAT 0o600 tmp + os.replace) under the system temp dir's claude/canvas-harvest-inline tree, never the repo; the export reads are O_RDONLY: _stage_inline, _exported_file"),
+    'coordinator_core/canvas_harvest/reader.py': ('in-repo-non-state', "os.fdopen wraps an O_RDONLY descriptor on the reader transcript's .meta.json; the scan hit is read-only: named_reader"),
+    'coordinator_core/canvas_harvest/record.py': ('in-repo-non-state', 'os.fdopen wraps an O_RDONLY export descriptor; the scan hit is read-only: bounded_bytes'),
+    'coordinator_core/ops/dispatch_emit/halted_record_commit.py': ('in-repo-non-state', 'copies a run record file from the main checkout into the linked worktree it is missing from, unless the repo ignore rules match it, so it lands with the halt marker: _import_from_main_checkout'),
+    'coordinator_core/ops/dispatch_emit/own_delta_index.py': ('in-repo-non-state', 'own-delta index lines appended through atomic_append.append_line in the run record dir, per-run bookkeeping not a state ledger: append'),
+    'coordinator_core/ops/dispatch_emit/release_halted_path.py': ('in-repo-non-state', 'orphan-release journal json (tmp + replace) in the run record dir, per-run bookkeeping not a state ledger: _release_never_staged'),
+    'coordinator_core/ops/dispatch_test_leg.py': ('ignored-target', 'test-leg.measure.log beside the plan file, matched by the root .gitignore *.log rule: _start_detached_measurement'),
+    'coordinator_core/ops/warp_state_untrack.py': ('in-repo-non-state', 'a NUL pathspec file in the system temp dir for git rm --cached, and an exclusive (xb) restore of a removed run file from its HEAD blob only where no file exists: apply_untrack, restore_from'),
+    'coordinator_core/percolate/_parity_deselect_plugin.py': ('outside-repo', 'deselected node ids appended to the per-process $PARITY_DESELECTED_OUT.<worker> file the parity leg points into its scratch dir: pytest_deselected'),
+    'coordinator_core/warm/push_background.py': ('git-internal', 'background push job record (tmp + os.replace) in the git common dir: _write_job'),
     'coordinator_core/hooks/em_submit_injection.py': ('in-repo-non-state', 'per-session injection marker (tmp + os.replace) and an O_EXCL advised sidecar beside the session em-turn-count state under the local session hub, per-session bookkeeping not a state ledger: _write_marker, _claim_advisory'),
     'coordinator_core/hooks/postusefailure_path_fault_advisory.py': ('outside-repo', 'websearch failure ledger row appended under <settings-home>, never the repo: os.write on the O_APPEND fd'),
     'coordinator_core/invoke/__main__.py': ('outside-repo', 'stage-progress json line written to the stderr stream, no file: _write_stage_line'),
@@ -469,7 +479,6 @@ _DISPOSITIONS: Dict[str, Tuple[str, str]] = {
     'coordinator_core/ops/dispatch_emit/run_artifacts.py': ('in-repo-non-state', 'one outcome.json per run via tmp + os.replace under the tracked state/run-evidence/<run_id>/: write_tracked_outcome'),
     'coordinator_core/ops/dispatch_emit/clean_overlay_verify.py': ('in-repo-non-state', 'overlay-verdict.json beside measured-rev.json under the run record dir state/warp/<run_id>/, one derived verdict per run: write_verdict'),
     'coordinator_core/ops/dispatch_emit/ask_stage_blocks.py':('in-repo-non-state', 'ask-stage block text written under the run scratch/record dir by _write'),
-    'coordinator_core/ops/dispatch_emit/ask_staged_prompts.py': ('in-repo-non-state', 'staged-prompt manifest.json written under the run record dir state/warp/<run_id>/prompts/: write_manifest'),
     'coordinator_core/ops/dispatch_emit/checkpoint_reds.py': ('in-repo-non-state', 'introduced-red fix row written under the tracked bug backlog dir, committed with the run: mint_fix_rows'),
     'coordinator_core/ops/dispatch_emit/terminal_commit_closeout.py': ('in-repo-non-state', 'mkdir of the sizing-ledger and run-record dirs; bytes go through atomic_append.append_line and replace_text'),
     'coordinator_core/ops/dispatch_emit/terminal_commit_ledger.py': ('in-repo-non-state', 'verdicts section appended to the run note, committed with the run'),

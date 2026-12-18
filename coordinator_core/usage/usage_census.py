@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 from coordinator_core.usage.usage_record import defects
+from coordinator_core.session import record_homes
 
 BARE = "bare"
 
@@ -32,7 +33,7 @@ def census(root: Path) -> dict:
     """Return ``{total, populated, lacking_run_total, by_reason}`` over every run's usage.json under ``root``."""
     total = populated = lacking = 0
     by_reason: dict[str, int] = {}
-    for path in sorted((root / "state" / "warp").glob("*/usage.json")):
+    for path in sorted(Path(record_homes.home_dir(str(root), "warp")).glob("*/usage.json")):
         body = _load(path)
         total += 1
         if "run_total" not in (body or {}):
@@ -47,7 +48,7 @@ def census(root: Path) -> dict:
 
 def run_report(root: Path, run_id: str) -> dict:
     """Return ``{run_id, populated, defects, usage_reason}`` for one run; a missing file reports its absence."""
-    path = root / "state" / "warp" / run_id / "usage.json"
+    path = Path(record_homes.home_dir(str(root), "warp")) / run_id / "usage.json"
     body = _load(path)
     if body is None:
         return {"run_id": run_id, "populated": False, "defects": ["usage.json missing or unreadable"], "usage_reason": None}

@@ -21,6 +21,7 @@ from coordinator_core._settings_home import LEGACY_SETTINGS_DIR_NAME, SETTINGS_D
 POSIX = "posix"
 POWERSHELL = "powershell"
 GROK = "grok"
+CLAUDE = "claude"
 
 # Canonical POSIX spelling nests the default:
 # ${COORDINATOR_SETTINGS_HOME:-${CLAUDE_HOME:-$HOME}/.agent-coordinator-settings}
@@ -33,6 +34,9 @@ _SETTINGS_HOME = re.compile(
 _LAUNCHER = re.compile(
     rf'"?{_SETTINGS_HOME.pattern}/bin/([A-Za-z0-9._-]+|<[A-Za-z0-9._-]+>)"?'
 )
+# A bare launcher word followed by an op id (`coordinator-invoke dispatch.land_run ...`); never one already
+# inside a path (`/bin/coordinator-invoke`) or a prose mention with no op.
+_BARE_INVOKE = re.compile(r"(?<![\w./\\<>-])coordinator-invoke(?=[ \t]+[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*\b)")
 
 
 def host_shell(os_name: str | None = None) -> str:
@@ -52,7 +56,7 @@ def render_invoke_for_shell(prompt: str, shell: str, bin_dir: Path | None = None
     Grok becomes the absolute settings-home launcher: its allow rules do not
     expand ``${COORDINATOR_SETTINGS_HOME:-$HOME/...}``.
     """
-    if shell == GROK:
+    if shell in (GROK, CLAUDE):
         root = bin_dir if bin_dir is not None else Path(
             os.environ.get("COORDINATOR_SETTINGS_HOME") or default_settings_home(Path.home())
         ) / "bin"
@@ -64,7 +68,13 @@ def render_invoke_for_shell(prompt: str, shell: str, bin_dir: Path | None = None
         rewritten = _LAUNCHER.sub(_absolute_launcher, prompt)
         # A bare expansion (ls of the settings home, no /bin/<cli>) still has to
         # be absolute: Grok allow rules do not expand either spelling.
-        return _SETTINGS_HOME.sub(root.parent.as_posix(), rewritten)
+        rewritten = _SETTINGS_HOME.sub(root.parent.as_posix(), rewritten)
+        if shell == CLAUDE:
+            # Claude Code's permission check refuses `${...}` and a chained operation, so every command
+            # the worker copies names one plain absolute launcher.
+            launcher = shlex.quote((root / "coordinator-invoke").as_posix())
+            rewritten = _BARE_INVOKE.sub(lambda _m: launcher, rewritten)
+        return rewritten
     if shell != POWERSHELL:
         return prompt
     return _LAUNCHER.sub(r"\1", prompt)

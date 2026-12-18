@@ -166,7 +166,8 @@ def _record_sizing(record_dir: Path) -> Optional[str]:
     root = _root_of(Path(record_dir))
     for name in SIZING_REPAIR_SOURCES:
         try:
-            data = json.loads((Path(record_dir) / name).read_text(encoding="utf-8"))
+            raw = call_io_scope.read_bytes(Path(record_dir) / name)
+            data = json.loads(raw.decode("utf-8")) if raw is not None else None
         except (OSError, ValueError):
             continue
         named = data.get("sizing_rel") if isinstance(data, dict) else None

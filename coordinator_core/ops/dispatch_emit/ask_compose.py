@@ -15137,8 +15137,8 @@ def _stale_rerun_wait_call(*, head: str, anchor: str, repo_root: str, run_id: st
 
 _PARAMS_FILE_ONLY_CLAUSE = (
     " Never put params on a command line: if the command reports the params file missing or unreadable, "
-    "return that error verbatim and run nothing else. Run the bare coordinator-invoke name exactly once "
-    "(no & operator, path or .exe prefix, no cd). Before it run nothing: no test -f, Get-Item or Get-Content check "
+    "return that error verbatim and run nothing else. Run the command exactly as written, once "
+    "(no & operator, no .exe suffix, no cd). Before it run nothing: no test -f, Get-Item or Get-Content check "
     "of the params file, no clock read (date, Get-Date, python -c); after it run nothing either."
 )
 

@@ -95,3 +95,19 @@ def test_without_predispatch_the_helper_exists_but_no_baseline_runs():
 def test_baseline_script_passes_the_workflow_contract_checks():
     findings = run_checks(_compose([_row("A", "a.ts")]))
     assert not [f for f in findings if f.severity == Severity.ERROR], findings
+
+
+_PLUGIN_BUILD = "scripts/build-plugin.ps1 -EngineVersion 5.8 -Plugins A,B"
+
+
+def _gate_for(command):
+    return _ctx(f"row_build_gate:\n  - when: {{surface_glob: '**/*.ts'}}\n    command: '{command}'\n")
+
+
+def test_heavy_admission_gated_gate_command_gets_no_baseline_agent():
+    heavy = _compose([_row("A", "a.ts")], ctx=_gate_for(_PLUGIN_BUILD))
+    assert "gatebase" not in heavy
+    assert "Gate baseline. Run this build-gate command" not in heavy
+    assert _PLUGIN_BUILD in heavy  # rows still carry the plain gate rule
+    light = _compose([_row("A", "a.ts")], ctx=_gate_for("npx tsc --noEmit"))
+    assert light.count("label: 'gatebase:") == 1

@@ -1127,11 +1127,11 @@ def terminal_receipt_dead(session_id: str, directory: Path | None = None, *,
         return False
 
 
-def _verified_row(session_id, directory: Path, provider: str | tuple[str, ...], *, live: bool = False) -> dict | None:
+def _verified_row(session_id, directory: Path, provider: str | tuple[str, ...], *, live: bool = False, text: str | None = None) -> dict | None:
     try:
         sid = _sid(session_id)
         allowed = (provider,) if isinstance(provider, str) else tuple(provider)
-        row = json.loads(_read_row_text(directory / f"{sid}.json", live=live))
+        row = json.loads(text if text is not None else _read_row_text(directory / f"{sid}.json", live=live))
         if not _row_shape_ok(row, sid, allowed):
             return None
         if not isinstance(row.get("cwd"), str) or not Path(row["cwd"]).is_absolute():
@@ -1372,27 +1372,82 @@ _REJECTED: dict[str, tuple[int, int, float]] = {}
 _REJECTED_TTL_S = 300.0
 
 
+def _ended_digest_path(folder: Path) -> Path:
+    return settings_home() / "cache" / f"host-session-ended-{folder.name}.json"
+
+
+def _load_ended_digest(path: Path) -> dict[str, list]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        names = data["ended"] if data.get("v") == 1 else None
+        return names if isinstance(names, dict) else {}
+    except Exception:
+        return {}
+
+
+def _read_ended(path: str) -> tuple[bool, str | None]:
+    try:
+        with open(path, encoding="utf-8") as handle:
+            text = handle.read()
+        row = json.loads(text)
+        return isinstance(row, dict) and "ended_at" in row, text
+    except Exception:
+        return False, None
+
+
+def _scan_folder(folder: Path, result: dict, now: float, digest: dict | None) -> bool:
+    """Returns True when `digest` changed. trap: a digest hit is keyed by (mtime_ns, size) taken before the read, so a rewrite never hits."""
+    kept: dict[str, list] = {}
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            name = entry.name
+            if not name.endswith(".json"):
+                continue
+            st = entry.stat()
+            key = [st.st_mtime_ns, st.st_size]
+            text = None
+            if digest is not None:
+                if digest.get(name) == key:
+                    kept[name] = key
+                    continue
+                ended, text = _read_ended(entry.path)
+                if ended:
+                    kept[name] = key
+                    continue
+            seen = _REJECTED.get(entry.path)
+            if seen is not None and seen[:2] == (st.st_mtime_ns, st.st_size) and now - seen[2] < _REJECTED_TTL_S:
+                continue
+            row = _verified_row(name[:-5], folder, PROVIDERS, text=text)
+            if row is None:
+                _REJECTED[entry.path] = (st.st_mtime_ns, st.st_size, now)
+                continue
+            _REJECTED.pop(entry.path, None)
+            result[row["session_id"]] = row
+    if digest is None:
+        return False
+    changed = kept != digest
+    if changed:
+        digest.clear()
+        digest.update(kept)
+    return changed
+
+
 def snapshot(directory: Path | None = None) -> dict[str, dict]:
+    """invariant: under the default dirs, ended rows are skipped from a persisted (mtime_ns, size) digest, so a cold process does not re-parse them."""
     result = {}
     now = time.monotonic()
     try:
         for folder in _search_dirs(directory):
             if not folder.is_dir():
                 continue
-            with os.scandir(folder) as entries:
-                for entry in entries:
-                    if not entry.name.endswith(".json"):
-                        continue
-                    st = entry.stat()
-                    seen = _REJECTED.get(entry.path)
-                    if seen is not None and seen[:2] == (st.st_mtime_ns, st.st_size) and now - seen[2] < _REJECTED_TTL_S:
-                        continue
-                    row = _verified_row(entry.name[:-5], folder, PROVIDERS)
-                    if row is None:
-                        _REJECTED[entry.path] = (st.st_mtime_ns, st.st_size, now)
-                        continue
-                    _REJECTED.pop(entry.path, None)
-                    result[row["session_id"]] = row
+            digest_path = _ended_digest_path(folder) if directory is None else None
+            digest = _load_ended_digest(digest_path) if digest_path is not None else None
+            if _scan_folder(folder, result, now, digest) and digest_path is not None:
+                try:
+                    digest_path.parent.mkdir(parents=True, exist_ok=True)
+                    atomic_write_bytes(digest_path, json.dumps({"v": 1, "ended": digest}, separators=(",", ":")).encode("utf-8"), preserve_mode=False, sweep=False)
+                except Exception:
+                    pass
     except Exception:
         pass
     return result

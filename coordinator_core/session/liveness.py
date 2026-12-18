@@ -214,6 +214,11 @@ def session_snapshot_scope() -> Iterator[None]:
                 _scope_verdicts.clear()
 
 
+def _liveness_snapshot() -> dict:
+    with harness_registry.without_face_projection():
+        return harness_registry.snapshot()
+
+
 def _scoped_registry_snapshot() -> Optional[dict]:
     """The `session_snapshot_scope` block's one registry snapshot, read on first use; `None` outside a block."""
     global _scope_snapshot
@@ -222,7 +227,7 @@ def _scoped_registry_snapshot() -> Optional[dict]:
     held = _scope_snapshot
     if held is None:
         try:
-            held = harness_registry.snapshot()
+            held = _liveness_snapshot()
         except Exception:
             held = {}
         _scope_snapshot = held
@@ -259,7 +264,7 @@ def _cached_registry_lookup(sid: str) -> "Optional[harness_registry.RegistryReco
     )
     if _registry_snapshot_cache is None or expired:
         try:
-            _registry_snapshot_cache = harness_registry.snapshot()
+            _registry_snapshot_cache = _liveness_snapshot()
         # snapshot()'s own contract never raises (it catches internally and
         # returns {} on any failure); this guard is retained purely as a
         # belt-and-braces backstop against that contract changing underfoot,
@@ -1662,7 +1667,7 @@ def live_session_verdicts(
     registry = _scoped_registry_snapshot()
     if registry is None:
         try:
-            registry = harness_registry.snapshot()
+            registry = _liveness_snapshot()
         except Exception:
             registry = {}
     pid_index = _pid_index(registry)

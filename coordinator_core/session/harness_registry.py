@@ -379,6 +379,8 @@ Full doctrine, costs, and the `claude agents --json` cross-check:
 from __future__ import annotations
 
 import calendar
+import contextlib
+import contextvars
 import json
 import os
 import socket
@@ -781,6 +783,20 @@ def _project_codex_faces(result: dict, bindings: dict, faces: list) -> None:
         result[target] = replace(result[target], unimatrix_address=name, unimatrix_ready=target in ready)
 
 
+_PROJECT_FACES: contextvars.ContextVar[bool] = contextvars.ContextVar("harness_registry_project_faces", default=True)
+
+
+@contextlib.contextmanager
+def without_face_projection():
+    """invariant: inside the block `snapshot()` leaves `unimatrix_address`/`unimatrix_ready` unset; pid/start_epoch/cwd/name are unchanged.
+    A liveness reader needs none of them, and projecting costs ~270ms (lock-holder enumeration, per-process exe probes)."""
+    token = _PROJECT_FACES.set(False)
+    try:
+        yield
+    finally:
+        _PROJECT_FACES.reset(token)
+
+
 def snapshot() -> dict[str, RegistryRecord]:
     """Parse every `sessions/*.json` once; return a `sessionId`-keyed dict.
 
@@ -812,7 +828,8 @@ def snapshot() -> dict[str, RegistryRecord]:
                 continue
             session_id, record = parsed
             result[session_id] = record
-        _project_codex_faces(result, bindings, codex_faces)
+        if _PROJECT_FACES.get():
+            _project_codex_faces(result, bindings, codex_faces)
         return result
     except Exception:
         return {}

@@ -423,6 +423,9 @@ int main(int argc, char **argv) {
         const char *brief[] = {"d", "brief"};
         check_int("replay_safe/consolidate_brief",
                   door_invocation_is_replay_safe("consolidate-assemble", 2, brief), 1);
+        const char *mlget[] = {"d", "get"};
+        check_int("replay_safe/machine_local_get",
+                  door_invocation_is_replay_safe("machine-local", 2, mlget), 1);
         const char *apply[] = {"d", "apply"};
         check_int("replay_safe/consolidate_apply_is_not",
                   door_invocation_is_replay_safe("consolidate-assemble", 2, apply), 0);

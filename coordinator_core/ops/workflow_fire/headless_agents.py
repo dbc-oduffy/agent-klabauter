@@ -57,7 +57,7 @@ CLAUDE_WORKER_RAG_TOOLS: tuple[str, ...] = tuple(
 # and a headless worker cannot answer that prompt; each `coordinator-invoke` call must be one simple command.
 WINDOWS_PROMPT_PREFIX = (
     'Native execution platform: Windows. Run supplied commands with PowerShell. '
-    'Run every coordinator-invoke op as one simple command that begins with the bare word coordinator-invoke: '
+    'Run every coordinator-invoke op as one simple command that begins with the launcher as the brief writes it (the bare word coordinator-invoke or its absolute path): '
     'no call operator &, no quoted launcher path, no pipeline, no ; or && chain, no variable assignment or '
     'subexpression before or after it. Put a JSON payload in a file first and pass it with --params-file. '
     'For any other quoted executable use the PowerShell call operator &, followed by the quoted path. '
@@ -816,6 +816,12 @@ def run_agent(
 
         # Grok allow rules do not expand ${COORDINATOR_SETTINGS_HOME:-$HOME/...}.
         full_prompt = render_invoke_for_shell(full_prompt, GROK, bin_dir=settings_home() / "bin")
+    elif backend == "claude":
+        from coordinator_core._settings_home import settings_home
+        from coordinator_core.ops.dispatch_emit.invoke_form import CLAUDE, render_invoke_for_shell
+
+        # external-constraint: Claude Code's permission check refuses `${...}` expansion in a command.
+        full_prompt = render_invoke_for_shell(full_prompt, CLAUDE, bin_dir=settings_home() / "bin")
     native_schema = _codex_schema(schema) if schema is not None else None
     if backend == "muse" and schema is not None:
         full_prompt += (

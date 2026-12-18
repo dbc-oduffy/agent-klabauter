@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional
 
 from coordinator_core.bash_guards._tool_names import COMMAND_TOOL_NAMES
+from coordinator_core.session import record_homes
 
 CLASS = "hard-deny"
 MATCHERS = COMMAND_TOOL_NAMES
@@ -42,7 +43,7 @@ _MAX_DIR_TARGETS = 3
 _LARGE_TREES = {"corpus", "node_modules", ".venv", "venv", "intermediate", "deriveddatacache",
                 "saved", "binaries"}
 _LARGE_SUFFIXES = ("appdata/local/coordinator", "appdata/local/temp", ".agent-coordinator-settings",
-                   "state/warp", "state/workstreams", "tmp/coordinator", "temp/coordinator")
+                   record_homes.home_rel("warp"), record_homes.home_rel("workstreams"), "tmp/coordinator", "temp/coordinator")
 _ESCAPED = set(" \t\"';&|()<>$`")
 _ROOTISH = re.compile(r"^(?:\.{1,2}[\\/]+)*\.{1,2}[\\/]*$")
 _DRIVE_ROOT = re.compile(r"^(?:[A-Za-z]:)?[\\/]*$|^/[A-Za-z]/?$")

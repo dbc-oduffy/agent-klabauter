@@ -35,6 +35,7 @@ from coordinator_core.ops.ceremony.detached_spawn import spawn_detached
 from coordinator_core.ops.dispatch_emit import landing_retest
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests
 from coordinator_core.ops.dispatch_emit import red_attribution
+from coordinator_core.ops.dispatch_emit import retest_head_baseline
 from coordinator_core.ops import test_path_resolve
 from coordinator_core.ops.review_test_blocker import ZERO_RAN_MESSAGE
 from coordinator_core.telemetry import host_sampler
@@ -1058,7 +1059,9 @@ def _classify_reds(
     landing paths is ``foreign`` (non-blocking) only on positive evidence: a live co-tenant holds its test file
     (``undeclared-dirt``, that run its owner) or its failure text names a path a live peer holds
     (``peer-held-path``). Every other red stays ``caused`` and maps to ``run_id``.
-    invariant: a red with no owner evidence is the run's; nothing measures it elsewhere (no second tree).
+    invariant: a red with no owner evidence and no red at the cached HEAD baseline is the run's. A red listed in a
+    clean-tree suite-run record at exactly HEAD is ``pre_existing`` and stamps ``head_red``/``head_sha``; the
+    measurement reads the banked record (no second tree, no spawn, no re-run).
     No landing path set (nothing to attribute against) classifies nothing."""
     writes, _source = _landing_paths(root, run_id, params)
     if not ids or not writes:
@@ -1069,17 +1072,27 @@ def _classify_reds(
     unowned = [i for i in rest if not found.get(i)]
     peer = _peer_held_reds(root, root, log, run_id, writes, unowned) if unowned else {}
     foreign = [i for i in rest if found.get(i) or i in peer]
-    caused = [i for i in ids if i not in foreign]
-    verdicts = {**{i: "caused" for i in caused}, **{i: "foreign" for i in foreign}}
+    unattributed = [i for i in ids if i not in foreign]
+    head_red, head_sha = retest_head_baseline.head_red_ids(root, unattributed) if unattributed else (set(), None)
+    pre_existing = [i for i in unattributed if landing_targeted_tests.norm_node_id(i) in head_red]
+    caused = [i for i in unattributed if i not in pre_existing]
+    verdicts = {
+        **{i: "caused" for i in caused}, **{i: "foreign" for i in foreign},
+        **{i: "pre_existing" for i in pre_existing},
+    }
     baseline = {
-        "method": "retest-log", "caused": caused, "foreign": foreign, "pre_existing": [],
+        "method": "retest-log", "caused": caused, "foreign": foreign, "pre_existing": pre_existing,
         "foreign_reason": {
             i: landing_targeted_tests.UNDECLARED_DIRT if found.get(i) else landing_targeted_tests.PEER_HELD_PATH
             for i in foreign
         },
-        "evidence": sorted(foreign),
+        "evidence": sorted([*foreign, *pre_existing]),
     }
-    attribution = {**{i: run_id for i in caused}, **{i: found.get(i) for i in foreign}}
+    if head_sha is not None:
+        baseline.update({"head_red": sorted(pre_existing), "head_sha": head_sha, "head_red_source": "suite-run-record"})
+    attribution = {
+        **{i: run_id for i in caused}, **{i: found.get(i) for i in foreign}, **{i: None for i in pre_existing},
+    }
     return {"baseline": baseline, NODE_VERDICTS_KEY: verdicts, CO_TENANT_OWNER_KEY: attribution}
 
 

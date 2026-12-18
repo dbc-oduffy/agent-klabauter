@@ -557,14 +557,26 @@ def _journaled_attribution(root: Path, run_id: str, path: str) -> Optional[dict]
         return None
 
 
+def _own_delta_once(root: Path, owner: str) -> dict:
+    """`recorded_own_delta` read once per `call_io_scope` per owner: attribution asks it for every path of one
+    review. Trap: the returned dict is shared, so a caller never mutates it."""
+    from coordinator_core.git import call_io_scope
+
+    return call_io_scope.memo("owner-own-delta", f"{root}\0{owner}", lambda: recorded_own_delta(root, owner))
+
+
 def _owner_landed(root: Path, owner: str) -> bool:
     """`owner` recorded landed (halt marker or sibling status): its work is in a commit, never a live hunk's owner.
     False when the record cannot be read; never raises."""
     try:
+        from coordinator_core.git import call_io_scope
         from coordinator_core.ops import warp_run_deliverable
         from coordinator_core.ops.dispatch_emit import closure_recovery
 
-        return warp_run_deliverable._landed(root, owner) or closure_recovery.run_landed_sha(root, owner) is not None
+        return call_io_scope.memo(
+            "owner-landed", f"{root}\0{owner}",
+            lambda: warp_run_deliverable._landed(root, owner) or closure_recovery.run_landed_sha(root, owner) is not None,
+        )
     except Exception:  # noqa: BLE001 -- unreadable landing record is not landed
         return False
 
@@ -594,7 +606,7 @@ def _owner_records_deny(root: Path, owner: str, path: str) -> bool:
                 return False
         if not evidence:
             return False
-        return key not in recorded_own_delta(root, owner)
+        return key not in _own_delta_once(root, owner)
     except Exception:  # noqa: BLE001 -- an unreadable record denies nothing
         return False
 
@@ -603,7 +615,7 @@ def _delta_in_head(root: Path, owner: str, path: str) -> bool:
     """`owner`'s recorded own delta for `path` is the blob HEAD already holds: its change is committed.
     False when no delta is recorded or any read fails; never raises."""
     try:
-        blob = recorded_own_delta(root, owner).get(path)
+        blob = _own_delta_once(root, owner).get(path)
         return bool(blob) and blob == _head_blob_sha(root, path)
     except Exception:  # noqa: BLE001 -- unreadable evidence is not in HEAD
         return False

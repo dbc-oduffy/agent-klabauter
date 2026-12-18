@@ -96,11 +96,29 @@ def remove_scratch(repo_root: Path, paths: list) -> dict:
     return {"removed": removed, "absent": absent, "refused": refused}
 
 
-def _ancestors(ps: Any, pid: int) -> list:
+def _ppid_snapshot(ps: Any) -> Any:
+    """One process-table snapshot {pid: ppid}, or None when `ps` has none (a test double).
+    trap: psutil on Windows re-reads the whole table on every Process.ppid()/parent(), ~40ms each."""
+    fn = getattr(getattr(ps, "_psplatform", None), "ppid_map", None)
+    try:
+        return fn() if fn else None
+    except Exception:
+        return None
+
+
+def _ancestors(ps: Any, pid: int, snap: Any = None) -> list:
     chain, cur = [], ps.Process(pid)
     while cur is not None:
         chain.append(cur)
-        cur = cur.parent()
+        ppid = snap.get(cur.pid) if snap else None
+        if ppid is None:
+            cur = cur.parent()
+            continue
+        try:
+            nxt = ps.Process(ppid) if ppid > 0 and ppid != cur.pid else None
+            cur = nxt if nxt is not None and nxt.create_time() <= cur.create_time() else None
+        except ps.NoSuchProcess:
+            cur = None
     return chain
 
 
@@ -145,7 +163,7 @@ def _record_hint(pid: int) -> str:
     return f"record it first: coordinator-invoke proc.stop_own_child '{{\"pid\":{pid},\"record\":true}}'"
 
 
-def _record(target: Any, root: Any, repo_root: Any, ps: Any) -> dict:
+def _record(target: Any, root: Any, repo_root: Any, ps: Any, snap: Any = None) -> dict:
     """Record `target` under `root`: only a process that started after the root, and is not under
     another agent session, can be its launch."""
     if not repo_root:
@@ -153,7 +171,7 @@ def _record(target: Any, root: Any, repo_root: Any, ps: Any) -> dict:
     created = target.create_time()
     if created < root.create_time():
         return {"refused": "pid started before the worker root; it cannot be its launch"}
-    for anc in _ancestors(ps, target.pid)[1:]:
+    for anc in _ancestors(ps, target.pid, snap)[1:]:
         if anc.pid != root.pid and os.path.splitext(anc.name().lower())[0] in _SESSION_NAMES:
             return {"refused": "pid belongs to another agent session"}
     directory = _record_dir(repo_root, root)
@@ -177,7 +195,7 @@ def _recorded_refusal(target: Any, root: Any, repo_root: Any) -> str:
     return ""
 
 
-def _worker_root(ps: Any, chain: list, root_pid: Any) -> tuple[Any, str]:
+def _worker_root(ps: Any, chain: list, root_pid: Any, snap: Any = None) -> tuple[Any, str]:
     """(root process, refusal): `root_pid` when it is an ancestor of the caller or a descendant of it
     (a detached guard's own child), else the nearest agent-session ancestor, else the caller itself."""
     if root_pid is not None:
@@ -186,7 +204,7 @@ def _worker_root(ps: Any, chain: list, root_pid: Any) -> tuple[Any, str]:
                 return p, ""
         if not isinstance(root_pid, int) or isinstance(root_pid, bool) or root_pid <= 1:
             return None, "root_pid must be an integer above 1"
-        under, why = _descends_from(ps, root_pid, chain[0])
+        under, why = _descends_from(ps, root_pid, chain[0], snap)
         if under:
             return ps.Process(root_pid), ""
         return None, why or "root_pid is neither an ancestor nor a descendant of the caller"
@@ -198,9 +216,9 @@ def _is_session(proc: Any) -> bool:
     return os.path.splitext(proc.name().lower())[0] in _SESSION_NAMES
 
 
-def _descends_from(ps: Any, pid: int, root: Any) -> tuple[bool, str]:
+def _descends_from(ps: Any, pid: int, root: Any, snap: Any = None) -> tuple[bool, str]:
     """(descends, refusal): `pid` strictly under `root` with no agent session (itself included) between."""
-    chain = _ancestors(ps, pid)
+    chain = _ancestors(ps, pid, snap)
     pids = [p.pid for p in chain]
     if root.pid not in pids[1:]:
         return False, ""
@@ -291,21 +309,22 @@ def stop_own_child(
     if not isinstance(caller_pid, int) or caller_pid <= 1:
         return {"refused": "caller pid unknown; run through coordinator-invoke"}
     try:
-        chain = _ancestors(ps, caller_pid)
-        root_proc, why = _worker_root(ps, chain, root_pid)
+        snap = _ppid_snapshot(ps)
+        chain = _ancestors(ps, caller_pid, snap)
+        root_proc, why = _worker_root(ps, chain, root_pid, snap)
         if root_proc is None and root_pid is not None:
             return {"refused": why}
         if pid in {p.pid for p in chain}:
             return {"refused": "pid is the caller or one of its ancestors"}
         if record:
-            return _record(ps.Process(pid), root_proc, repo_root, ps) if root_proc else {"refused": why}
+            return _record(ps.Process(pid), root_proc, repo_root, ps, snap) if root_proc else {"refused": why}
         target = ps.Process(pid)
         other_session = False
         if root_proc is None:
             reason = why
         else:
             guarded_root = pid == root_proc.pid and root_proc.pid not in {p.pid for p in chain}
-            under, reason = (True, "") if guarded_root else _descends_from(ps, pid, root_proc)
+            under, reason = (True, "") if guarded_root else _descends_from(ps, pid, root_proc, snap)
             other_session = bool(reason)
             if not under and not reason:
                 reason = _recorded_refusal(target, root_proc, repo_root)
