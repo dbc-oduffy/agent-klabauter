@@ -2108,14 +2108,34 @@ def _tick_body(root: Path, now: float) -> list:
 
 
 def _ran_here(main: Path, run_id: str) -> bool:
-    """True when this box holds the run's stage record. `run-stage.json` is never committed, so a halt record that
-    arrived by git from another box (its run ran there) has none here, and this box must not refire that run."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import read_run_stage
+    """True when this box holds the stage record of the run and of every resume-edge ancestor with a halt record here.
 
-    try:
-        return bool(read_run_stage(main, run_id))
-    except Exception:  # noqa: BLE001 - unreadable is not proof the run ran here
-        return False
+    `run-stage.json` is never committed, so a halt record that arrived by git from another box (its run ran there)
+    has none here, and this box must not refire that run, nor a retry it minted of one before this check existed."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import _RESUME_KEYS, read_run_stage, record_dir
+
+    seen: set = set()
+    frontier = [run_id]
+    for depth in range(16):
+        nxt: list = []
+        for rid in frontier:
+            if not isinstance(rid, str) or not rid or rid in seen:
+                continue
+            seen.add(rid)
+            try:
+                dir_ = record_dir(main, rid)
+                if depth and not (dir_ / "halted.json").is_file():
+                    continue
+                if not read_run_stage(main, rid):
+                    return False
+                run = json.loads((dir_ / "run.json").read_text(encoding="utf-8")) if (dir_ / "run.json").is_file() else {}
+            except Exception:  # noqa: BLE001 - unreadable is not proof the run ran here
+                return False
+            nxt.extend(v for k in _RESUME_KEYS if isinstance(v := (run if isinstance(run, dict) else {}).get(k), str))
+        if not nxt:
+            return True
+        frontier = nxt
+    return True
 
 
 def _recorded_refusal(root: Path, run_id: str, now: float) -> Optional[str]:
