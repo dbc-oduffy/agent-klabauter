@@ -380,6 +380,21 @@ def _is_git_dir_path(path: str) -> bool:
     return os.path.basename(os.path.normpath(path)) == ".git"
 
 
+def anchor_script_path(script_path: str, cwd: Optional[str]) -> str:
+    """Return ``script_path`` joined under ``cwd`` when it is relative.
+
+    An absolute path (or one starting ``~``), or a call with no ``cwd``, comes
+    back unchanged. A ``.git`` ``cwd`` anchors at its parent. The process cwd
+    is never consulted or changed.
+    """
+    if not cwd or not script_path or Path(script_path).expanduser().is_absolute():
+        return script_path
+    base = Path(cwd)
+    if _is_git_dir_path(str(base)):
+        base = base.parent
+    return str(base / script_path)
+
+
 def _resolve_target_repo(script_path: Path, cwd: Optional[str]) -> str:
     """Resolve the single tree this fire targets, refusing rather than
     guessing.
@@ -2122,7 +2137,7 @@ def fire_workflow(
     ``_CAP_LOCK_STALE_AGE_S`` before the lockfile is reclaimed.
     """
     warnings.warn(_HEADLESS_WARNING, UserWarning, stacklevel=2)
-    script = Path(script_path).expanduser().resolve()
+    script = Path(anchor_script_path(script_path, cwd)).expanduser().resolve()
     if not script.is_file():
         raise ScriptNotFoundError(f"workflow.fire: script_path does not exist: {script_path!r}")
 

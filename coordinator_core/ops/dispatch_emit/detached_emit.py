@@ -106,6 +106,31 @@ def _fail(root: Path, run_id: str, reason: str, *, deterministic: bool = False) 
     return 1
 
 
+def start_minted(root: Path, run_id: str, session_id: Optional[str], fire=None) -> bool:
+    """Start the run whose script this child just wrote, through the drain's fire path (`ask_spool.drain._default_fire`); True when a fire was issued.
+
+    A hook-minted run has no spool `.minted` entry, so no drain fires it and the sweep halts it `minted_without_dispatch`.
+    The fire routes as the drain's spec-less entry does: a native Claude session gets the one `Workflow(...)` handoff
+    notice (an in-session run cannot be started from outside the session), any other route a headless fire. A run
+    already past `minted` (started by hand meanwhile) is left alone. Never raises; a failure is a housekeeping line."""
+    from coordinator_core.ops.dispatch_emit import emit_failure, minted_run
+
+    try:
+        if not minted_run.is_minted_only(_run_dir(root, run_id)):
+            return False
+        reply = minted_run.start_args(root, run_id, wait=False, mint=False)
+        if not (isinstance(reply, dict) and reply.get("ok") and reply.get("script_path")):
+            raise RuntimeError(f"start_args refused: {reply.get('refusal') if isinstance(reply, dict) else reply}")
+        if fire is None:
+            from coordinator_core.ask_spool.drain import _default_fire as fire
+        header = {"session_id": session_id, "script_path": reply["script_path"], "fire_args": reply.get("fire_args") or {}}
+        fire(root, run_id, script=root / reply["script_path"], spool_header=header)
+        return True
+    except Exception as exc:  # noqa: BLE001 - the emit succeeded; the sweep and `dispatch.minted_run` remain the fallback
+        emit_failure.log_housekeeping(root, __file__, f"the detached emit of {run_id} wrote the script but could not start it: {type(exc).__name__}: {exc}")
+        return False
+
+
 PRIORITY_EVENT = "emit-priority-lower-failed"
 
 
@@ -208,6 +233,7 @@ def run(
     wait_cap_s: float = HOOK_EXIT_WAIT_CAP_S,
     poll_s: float = POLL_S,
     live_holder_cap_s: Optional[float] = None,
+    fire=None,
 ) -> int:
     """Re-run the emit of `run_id` under this pid's liveness record; 0 when the script stands afterwards, else 1 with the failure recorded.
 
@@ -267,7 +293,11 @@ def run(
     if isinstance(reply, dict) and reply.get("error"):
         text = str(reply["error"])
         return _fail(root, run_id, text, deterministic="over cap" in text.lower() or "_OverCap" in text)
-    return 0 if _script_exists(root, run_id) else _fail(root, run_id, "the emit returned without writing the run script")
+    if not _script_exists(root, run_id):
+        return _fail(root, run_id, "the emit returned without writing the run script")
+    sid = params.get("session_id")
+    start_minted(root, run_id, sid if isinstance(sid, str) else None, fire)
+    return 0
 
 
 def install_exit_recorders(root: Path, run_id: str) -> None:

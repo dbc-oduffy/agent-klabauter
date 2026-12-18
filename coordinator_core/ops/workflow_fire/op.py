@@ -196,7 +196,7 @@ def _workflow_fire(params: dict, repo_root: Optional[Path] = None) -> dict:
     """
     from coordinator_core.ops.workflow_fire.authority import require_fire_authority
 
-    plan = _fire_plan(params)
+    plan = _fire_plan(params, repo_root)
     principal = None
     try:
         takeover = None
@@ -283,6 +283,41 @@ def _takeover_caller(repo_root: Path, plan: dict, submitted_session_id: Optional
     return route, principal
 
 
+_LAUNCHER_SUFFIX = ".launcher.workflow.mjs"
+
+
+def _launcher_child(script: Path, claimed_id: object) -> Optional[str]:
+    """The child run id a minted launcher script starts: a resume launcher names it in its stem
+    (`resume-<run>-<hex6>`); a multi-ask parent launcher lists its children in its `CHILDREN` literal.
+    A parent launcher with several children resolves to `claimed_id` when that names one of them, and
+    refuses (RoutingUnresolved, naming the launcher and its children) when it is unreadable or ambiguous."""
+    import json
+    import re
+
+    from coordinator_core.hooks._em_post_fire import _LAUNCHER_STEM
+
+    name = re.split(r"[\\/]", str(script))[-1]
+    stem = name[: -len(".workflow.mjs")]
+    resumed = _LAUNCHER_STEM.fullmatch(stem)
+    if resumed:
+        return resumed.group(1)
+    children: list = []
+    try:
+        match = re.search(r"^const CHILDREN = (.*);$", script.read_text(encoding="utf-8"), re.MULTILINE)
+        if match:
+            children = [c["run_id"] for c in json.loads(match.group(1)) if isinstance(c.get("run_id"), str)]
+    except (OSError, ValueError, TypeError, AttributeError):
+        children = []
+    if claimed_id in children:
+        return claimed_id
+    if len(children) == 1:
+        return children[0]
+    raise RoutingUnresolved(
+        f"Launcher {name} does not resolve to one child run to take over"
+        f" (children: {', '.join(children) or 'none readable'}); pass run_id naming one of them."
+    )
+
+
 def _issued_route(params: dict, plan: dict, repo_root: Optional[Path], *, recover_owner: bool,
                   takeover: Optional[dict] = None) -> Optional[dict]:
     """Resolve an issued script's own run before consulting any provider selector."""
@@ -303,7 +338,9 @@ def _issued_route(params: dict, plan: dict, repo_root: Optional[Path], *, recove
         root = root.parent
     script = (root / script).resolve()
     path_id = None
-    if script.parent == root / RUN_DIR_ROOT and script.name.endswith(".workflow.mjs"):
+    if script.parent == root / RUN_DIR_ROOT and script.name.endswith(_LAUNCHER_SUFFIX):
+        path_id = _launcher_child(script, plan["run_id"])
+    elif script.parent == root / RUN_DIR_ROOT and script.name.endswith(".workflow.mjs"):
         path_id = re.sub(r"\.(?:staged-[0-9a-f]{64}|start-[0-9a-f]{12})$", "",
                          script.name.removesuffix(".workflow.mjs"))
     elif script.name == "resume-script.workflow.mjs" and script.parent.parent == root / RECORD_DIR_ROOT:
@@ -412,14 +449,18 @@ def _off_family_refusal(params: dict, repo_root: Optional[Path]) -> Optional[dic
     return None
 
 
-def _fire_plan(params: dict) -> dict:
-    """Validate `params` and resolve the fire's derived values; the checks `_workflow_fire` runs before authority."""
+def _fire_plan(params: dict, repo_root: Optional[Path] = None) -> dict:
+    """Validate `params` and resolve the fire's derived values; the checks `_workflow_fire` runs before authority.
+
+    A relative ``script_path`` is anchored under ``repo_root`` here, once, so every later consumer sees it absolute.
+    """
     notify_to = params.get("notify_to")
     if notify_to is not None and (not isinstance(notify_to, str) or not notify_to.strip()):
         raise ValueError("notify_to must be a non-empty peer name")
     script_path = params.get("script_path")
     if not script_path:
         raise ValueError("workflow.fire requires param: script_path")
+    script_path = fire.anchor_script_path(script_path, str(repo_root) if repo_root is not None else None)
 
     expected = params.get("expected")
     if expected is not None:
@@ -471,7 +512,7 @@ def _fire_authorized(params: dict, repo_root: Optional[Path], principal, *, _pla
 
     if _plan is None:
         try:
-            params, plan = _family_defaults(params, _fire_plan(params), repo_root, recover_owner=False)
+            params, plan = _family_defaults(params, _fire_plan(params, repo_root), repo_root, recover_owner=False)
         except RoutingUnresolved as exc:
             return {"refused": exc.code, "reason": str(exc), "execution_started": False}
     else:
