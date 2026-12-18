@@ -2302,7 +2302,8 @@ _MAX_FIRE_RECORDS = 64
 
 
 def fire_record_matches_run(record: object, run_id: str) -> bool:
-    """True when a fire record targets `run_id` directly, via `emitted_root`, or by workflow script basename."""
+    """True when a fire record targets `run_id` directly, via `emitted_root`, by workflow script basename, or as one of
+    its `child_workflows` (a warp run an outer ask's fire drives in its own process)."""
     if not isinstance(record, dict) or not run_id:
         return False
     if record.get("run_id") == run_id:
@@ -2316,7 +2317,10 @@ def fire_record_matches_run(record: object, run_id: str) -> bool:
             sp = container.get("script_path")
             if isinstance(sp, str) and sp and sp.replace("\\", "/").rsplit("/", 1)[-1] == want_name:
                 return True
-    return False
+    children = record.get("child_workflows")
+    return isinstance(children, list) and any(
+        isinstance(c, str) and c.replace("\\", "/").rsplit("/", 1)[-1] == want_name for c in children
+    )
 
 
 def _fire_records(repo_root: Path) -> "list | bool | None":
