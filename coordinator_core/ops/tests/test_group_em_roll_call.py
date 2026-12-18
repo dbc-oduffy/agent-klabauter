@@ -229,6 +229,28 @@ def test_reply_naming_another_box_is_forwarded_there_without_origin_box(home, bo
     assert params["forwarded_by"] == "boxa"
 
 
+def test_origin_token_naming_id_and_label_routes_to_the_box_registered_under_the_label(home, boxes, monkeypatch):
+    # rc-pm-59623e2660cb: the issuing box id (box-1301cee8) was unknown on the Mac, which knows it as `machine-a`.
+    from coordinator_core.group_em import box_registry
+
+    monkeypatch.setattr(
+        box_registry, "read_boxes",
+        lambda directory=None: [{"box_id": "boxa"}, {"box_id": "mac-side-name", "transport": {"host": "Machine-a-lan"}}],
+    )
+    out = _reply("rc-1", key="b1:s1", origin_box="box-1301cee8,machine-a")
+    assert out == {"ok": True, "result": "stored", "late": False}
+    ((box_id, op, params),) = boxes
+    assert box_id == "mac-side-name" and "origin_box" not in params
+
+
+def test_the_roll_call_ask_pins_the_box_id_and_its_label(home, monkeypatch):
+    from coordinator_core.session import peer_roster
+
+    monkeypatch.setattr(peer_roster, "_local_box", lambda: "machine-a")
+    out = ops._groupem_roll_call({"dry_run": True})
+    assert "origin_box: pass boxa,machine-a verbatim" in out["text"]
+
+
 def test_reply_naming_this_box_or_no_box_upserts_locally(home, boxes):
     rc = ops._groupem_roll_call({"dry_run": True})["roll_call_id"]
     assert _reply(rc, origin_box="BOXA")["result"] == "stored"

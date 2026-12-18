@@ -115,7 +115,7 @@ def _groupem_roll_call(params: dict, repo_root: Optional[Path] = None) -> dict:
         record, created = roll_call.open_roll_call_once(
             rc_id,
             addressees,
-            roll_call.render_ask(rc_id, note, origin_box=box_registry.local_box_id()),
+            roll_call.render_ask(rc_id, note, origin_box=_origin_token(box_registry.local_box_id())),
             deadline_minutes=minutes,
             scout_deadline_minutes=scout_minutes,
         )
@@ -143,14 +143,40 @@ def _groupem_roll_call(params: dict, repo_root: Optional[Path] = None) -> dict:
     }
 
 
+def origin_names(origin: str) -> list:
+    """The names an ``origin_box`` token carries: ``<box id>[,<alias>...]`` (the ask pins the id plus the box's label, e.g. ``machine-a``)."""
+    return [n.strip() for n in origin.split(",") if n.strip()]
+
+
+def _origin_token(box_id: str) -> str:
+    """``<box id>,<this box's Unimatrix label>`` so a far box that registered us under either name can route the reply back."""
+    try:
+        from coordinator_core.session import peer_roster
+
+        label = peer_roster._local_box()
+    except Exception:  # noqa: BLE001 -- the id alone still works where the far registry holds it
+        label = None
+    return f"{box_id},{label}" if label and label != box_id else box_id
+
+
 def _forward_reply(origin: str, p: dict) -> dict:
     """Run `groupem.roll_call_reply` on the issuing box `origin` and return its reply; never raises.
 
     An origin with no registry row yields `forward_unknown_origin_box`, so the caller stores the reply."""
     from coordinator_core.group_em import box_registry
 
+    names = origin_names(origin)
     box = next(
-        (b for b in box_registry.read_boxes() if box_registry.same_box(b.get("box_id"), origin)), None
+        (
+            b
+            for b in box_registry.read_boxes()
+            if any(
+                box_registry.same_box(b.get("box_id"), n)
+                or box_registry.same_box((b.get("transport") or {}).get("host"), n)
+                for n in names
+            )
+        ),
+        None,
     )
     if box is None:
         return {"ok": False, "reason": "forward_unknown_origin_box"}
@@ -249,7 +275,7 @@ def _groupem_roll_call_reply(params: dict, repo_root: Optional[Path] = None) -> 
     if origin is not None and forwarded_by is None and record is None:
         from coordinator_core.group_em import box_registry
 
-        if not box_registry.same_box(origin, box_registry.local_box_id()):
+        if not any(box_registry.same_box(o, box_registry.local_box_id()) for o in origin_names(origin)):
             forwarded = _forward_reply(origin, p)
             reason = forwarded.get("reason")
             if forwarded.get("ok") is not False or not (

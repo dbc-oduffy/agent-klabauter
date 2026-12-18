@@ -1,45 +1,10 @@
-"""``_head_baseline`` falls back to a node-level HEAD measure when the whole-file HEAD pass is unusable,
-and ``_write_dual`` records live-only reds as foreign ``undeclared-dirt``. Stub runner and exports."""
+"""``_write_dual`` records live-only reds as foreign ``undeclared-dirt``. Stub exports and logs."""
 from __future__ import annotations
 
 import json
 from pathlib import Path
 
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests, retest_targeted
-from coordinator_core.ops.dispatch_emit.tests.test_retest_isolated_baseline import _setup
-import pytest
-
-RATCHET = "test_a.py::t0"
-
-
-def test_ran_short_whole_file_falls_back_to_node_measure_and_records_foreign(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _, record, _ = _setup(
-        tmp_path, monkeypatch, export_red=[RATCHET], head_red=[RATCHET], head_ran_short=1,
-    )
-    baseline = record["baseline"]
-    assert "baseline_skipped" not in record
-    assert baseline["method"] == "head-node-measure"
-    assert baseline["caused"] == [] and baseline["foreign"] == [RATCHET] and baseline["evidence"] == [RATCHET]
-    assert baseline["skipped_whole_file"].startswith("HEAD run did not run what it collected")
-    assert "head_red" in baseline and "owed_cleared" in baseline
-    assert landing_targeted_tests.failed_targeted_tests(record) == ([], "pre-existing-only")
-
-
-def test_node_measure_keeps_a_run_caused_red_caused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _, record, _ = _setup(
-        tmp_path, monkeypatch, export_red=[RATCHET], head_red=[], head_ran_short=1,
-    )
-    baseline = record["baseline"]
-    assert baseline["method"] == "head-node-measure"
-    assert baseline["caused"] == [RATCHET] and baseline["foreign"] == []
-    assert landing_targeted_tests.failed_targeted_tests(record)[1] == "failed"
-
-
-def test_node_measure_unmeasurable_keeps_baseline_skipped(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    _, record, _ = _setup(tmp_path, monkeypatch, export_red=[RATCHET], head_red=[RATCHET], head_collect_error=True)
-    assert "baseline" not in record
-    assert "test_a.py" in record["baseline_skipped"]["reason"]
-    assert landing_targeted_tests.failed_targeted_tests(record)[1] == "failed"
 
 
 def _dual(

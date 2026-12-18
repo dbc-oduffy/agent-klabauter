@@ -20,7 +20,7 @@ import subprocess
 import threading
 import time
 import uuid
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -181,12 +181,15 @@ def refusal(msg: BridgeMessage) -> Optional[str]:
 class Delivery:
     """Outcome of one route(). status: delivered (claude mailbox written), handed-off (codex/agy running
     detached), queued (codex queue, or agy spool with reason "spooled": a held presence lock or running
-    resume), refused (routing control), unroutable (no binding or leg failed to start)."""
+    resume), refused (routing control), unroutable (no binding or leg failed to start).
+    ``leg_error`` is set by a handed-off leg's thread when it ends in failure; a finished thread
+    with no ``leg_error`` is the only evidence the leg ran."""
 
     status: str
     reason: Optional[str]
     msg: BridgeMessage
     handle: object = None
+    leg_error: dict = field(default_factory=dict)
 
     def wait(self, timeout: Optional[float] = None) -> None:
         """Block until a handed-off codex/agy leg finishes; no-op for the other statuses."""
@@ -290,11 +293,14 @@ def _deliver_codex(binding: dict, msg: BridgeMessage) -> Delivery:
             return Delivery("unroutable", f"codex queue: {exc}", msg)
         return Delivery("queued", None, msg)
 
+    leg_error: dict = {}
+
     def run() -> None:
         try:
             for _ in codex_app_server.deliver(argv, binding["id"], text):
                 pass
         except Exception as exc:  # noqa: BLE001 - a failed remote turn must not kill the router
+            leg_error["error"] = str(exc)
             cause = classify_exit(str(exc))
             if cause == CAUSE_TURN_TIMEOUT and isinstance(exc, codex_app_server.AppServerUnreachable):
                 cause = CAUSE_HANDSHAKE_TIMEOUT
@@ -302,7 +308,7 @@ def _deliver_codex(binding: dict, msg: BridgeMessage) -> Delivery:
 
     thread = threading.Thread(target=run, daemon=True, name=f"bridge-codex-{msg.id[:8]}")
     thread.start()
-    return Delivery("handed-off", None, msg, thread)
+    return Delivery("handed-off", None, msg, thread, leg_error)
 
 
 def _deliver_agy(binding: dict, msg: BridgeMessage) -> Delivery:
@@ -326,6 +332,8 @@ def _deliver_agy(binding: dict, msg: BridgeMessage) -> Delivery:
         lease.release()
         return Delivery("unroutable", f"cannot spawn agy: {exc}", msg)
 
+    leg_error: dict = {}
+
     def watch() -> None:
         cause = None
         current = proc
@@ -339,16 +347,18 @@ def _deliver_agy(binding: dict, msg: BridgeMessage) -> Delivery:
                     break
                 current = spawn("\n\n".join(pending))
         except Exception as exc:  # noqa: BLE001 - a failed read must not kill the watcher silently
+            leg_error["error"] = str(exc)
             _log("leg-failed", msg, f"agy: {exc}")
             return
         finally:
             lease.release()
         if cause:
+            leg_error["error"] = str(cause)
             _log("leg-failed", msg, f"agy: {cause}", cause)
 
     thread = threading.Thread(target=watch, daemon=True, name=f"bridge-agy-{msg.id[:8]}")
     thread.start()
-    return Delivery("handed-off", None, msg, thread)
+    return Delivery("handed-off", None, msg, thread, leg_error)
 
 
 def _deliver_grok(binding: dict, msg: BridgeMessage) -> Delivery:
@@ -359,6 +369,8 @@ def _deliver_grok(binding: dict, msg: BridgeMessage) -> Delivery:
     """
     from coordinator_core.agent_pipe.grok import GrokAcpDriver
 
+    leg_error: dict = {}
+
     def run() -> None:
         try:
             with GrokAcpDriver(argv=binding.get("argv")) as driver:
@@ -366,11 +378,12 @@ def _deliver_grok(binding: dict, msg: BridgeMessage) -> Delivery:
                 for _ in driver.prompt(handle, _body(msg)):
                     pass
         except Exception as exc:  # a remote leg cannot kill the warm watchdog
+            leg_error["error"] = str(exc)
             _log("leg-failed", msg, f"grok: {exc}", classify_exit(str(exc)))
 
     thread = threading.Thread(target=run, daemon=True, name=f"bridge-grok-{msg.id[:8]}")
     thread.start()
-    return Delivery("handed-off", None, msg, thread)
+    return Delivery("handed-off", None, msg, thread, leg_error)
 
 
 _LEGS = {KIND_CLAUDE: _deliver_claude, KIND_CODEX: _deliver_codex, KIND_AGY: _deliver_agy, KIND_GROK: _deliver_grok}

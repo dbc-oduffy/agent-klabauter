@@ -92,11 +92,11 @@ def test_row_on_another_unimatrix_box_is_far_with_its_address(roster, tmp_path, 
     assert out["far"] == [
         {
             "key": "uni-mini:sess-claude-2", "box_id": "uni-mini", "name": "mini-em",
-            "session_id": "sess-claude-2", "unimatrix_address": "mini-em.uni-mini", "via": "unimatrix",
+            "session_id": "sess-claude-2", "unimatrix_address": "mini-em.uni-mini", "kind": "claude", "via": "unimatrix",
         },
         {
             "key": "uni-gipsy:sess-claude-3", "box_id": "uni-gipsy", "name": "gipsy-em",
-            "session_id": "sess-claude-3", "unimatrix_address": "gipsy-em.uni-gipsy", "via": "unimatrix",
+            "session_id": "sess-claude-3", "unimatrix_address": "gipsy-em.uni-gipsy", "kind": "claude", "via": "unimatrix",
         },
     ]
     assert out["excluded"] == []
@@ -120,6 +120,30 @@ def test_d1_every_router_face_is_excluded_and_the_session_behind_it_is_addressed
         "peer-codex-3": "codex_mirror",
         "peer-claude-4": "unimatrix_transport",
     }
+
+
+def test_a_far_boxs_peer_row_is_a_far_session_addressed_over_unimatrix(roster, tmp_path, local_box):
+    # rc-pm-59623e2660cb: the four Gipsy Grok rows (peer-grok-*.gipsy-<router pid>) all landed in excluded.
+    roster.extend([
+        _face("peer-grok-rag.gipsy-648897", "grok-rag-gipsy.gipsy-lan", box="uni-gipsy",
+              address="grok-rag-gipsy.gipsy-lan.uni-gipsy"),
+        _face("peer-unimatrix-transport-ab-on-gipsy-1", "unimatrix-transport-ab-on-gipsy.gipsy-lan", box="uni-gipsy",
+              address="unimatrix-transport-ab-on-gipsy.gipsy-lan.uni-gipsy"),
+        _face("peer-grok-local.gipsy-1", "grok-local", box="uni-home"),
+    ])
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    assert [r["key"] for r in out["far"]] == ["uni-gipsy:peer-grok-rag.gipsy-648897"]
+    assert out["far"][0]["via"] == "unimatrix" and out["far"][0]["unimatrix_address"].endswith(".uni-gipsy")
+    assert {e["key"]: e["reason"] for e in out["excluded"]} == {
+        "peer-unimatrix-transport-ab-on-gipsy-1": "unimatrix_transport",
+        "peer-grok-local.gipsy-1": "unimatrix_transport",
+    }
+
+
+def test_a_local_rows_ip_label_address_is_stripped_to_the_registered_name(roster, tmp_path, local_box):
+    roster.append(_face("sid-d8", "agent-klabauter-d8", box="uni-home", address="agent-klabauter-d8.192-168-0-243"))
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    assert out["local"][0]["unimatrix_address"] == "agent-klabauter-d8"
 
 
 def test_rows_sharing_one_unimatrix_address_are_addressed_once(roster, tmp_path, local_box):
@@ -371,18 +395,54 @@ def test_render_ask_names_every_required_part():
     text = roll_call.render_ask("rc-1", note="hurry")
     low = text.lower()
     assert "rc-1" in text
-    for word in ("prune", "tasks", "goals", "/loop", "tbd", "eta", "blocked_on", "activity",
+    for word in ("up to date", "tasks", "goals", "tbd", "eta", "blocked_on", "activity",
                  "priority_goal_id", *roll_call.GOAL_FIELDS):
         assert word in low
     assert "hurry" in text
     assert "hurry" not in roll_call.render_ask("rc-1")
 
 
-def test_render_ask_loop_line_is_fixed_interval_and_conditional():
-    line = next(
-        ln for ln in roll_call.render_ask("rc-1").splitlines() if ln.startswith("3. ")
-    )
-    assert "/loop 2h <goal>" in line
+def _step1(text):
+    return next(ln for ln in text.splitlines() if ln.startswith("1. "))
+
+
+def test_step_one_updates_the_task_list_and_an_empty_one_is_not_done():
+    line = _step1(roll_call.render_ask("rc-1"))
+    assert "TaskCreate" in line and "TaskUpdate" in line
+    assert "empty list is not done while live work exists" in line
+    assert "prune" not in line.lower()
+
+
+def test_step_one_names_each_harness_own_tool_and_no_other():
+    asks = {k: _step1(roll_call.localize_ask(roll_call.render_ask("rc-1"), k)) for k in
+            ("claude", "codex", "grok", "mistral", "agy", None)}
+    assert "update_plan" in asks["codex"] and "TaskCreate" not in asks["codex"]
+    assert "todo_write" in asks["grok"] and "TaskCreate" not in asks["grok"]
+    assert "todo" in asks["mistral"] and "TaskCreate" not in asks["mistral"]
+    for kind in ("agy", None):
+        assert "no task-list tool" in asks[kind] and "activity" in asks[kind]
+        assert not any(t in asks[kind] for t in ("TaskCreate", "update_plan", "todo_write"))
+
+
+def test_localize_changes_only_step_one():
+    base = roll_call.render_ask("rc-1", origin_box="boxA", note="n")
+    out = roll_call.localize_ask(base, "codex")
+    assert [a for a, b in zip(base.splitlines(), out.splitlines()) if a != b] == [_step1(base)]
+    assert len(base.splitlines()) == len(out.splitlines())
+
+
+def test_far_unimatrix_row_carries_its_kind(roster, tmp_path, local_box):
+    row = _face("g-1", "grok-em", box="uni-far", address="grok-em.uni-far")
+    roster.append(peer_roster.PeerRow(**{**row.__dict__, "kind": "grok"}))
+    out = roll_call.resolve_addressees("/x", "caller", snapshot_dir=str(tmp_path), local_id="boxA")
+    assert [r.get("kind") for r in out["far"]] == ["grok"]
+
+
+def test_render_ask_has_no_loop_step_and_steps_run_1_to_4():
+    text = roll_call.render_ask("rc-1", origin_box="boxA", note="n")
+    assert "/loop" not in text
+    steps = [ln[0] for ln in text.splitlines() if ln[:3] in ("1. ", "2. ", "3. ", "4. ", "5. ")]
+    assert steps == ["1", "2", "3", "4"]
 
 
 def test_record_path_under_home_and_unsafe_id(tmp_path):

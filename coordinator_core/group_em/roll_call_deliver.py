@@ -36,6 +36,18 @@ RouterSend = Callable[[str, str, str], dict]
 _router_module: Any = None
 
 
+def _via_router(row: dict) -> bool:
+    """True for a local row sent through the unimatrix-send router: claude, or any row with a Unimatrix address."""
+    return (row.get("kind") or "claude") == "claude" or bool(row.get("unimatrix_address"))
+
+
+def _local_target(row: dict) -> str:
+    """The name a local row is addressed by: its address minus an IP-label suffix (a local session registers by bare name), else its name."""
+    address = row.get("unimatrix_address") or ""
+    stripped = roll_call._IP_SUFFIX_RE.sub("", address)
+    return stripped or row.get("name") or ""
+
+
 def sender_for(roll_call_id: str) -> str:
     """The per-call return identity ``roll-call-<roll_call_id>``; no standing sender exists."""
     return SENDER_PREFIX + roll_call_id
@@ -103,9 +115,11 @@ def deliver_local(
 ) -> dict:
     """``{session_id: {ok, reason, state}}`` for every non-claude ``record["addressees"]["local"]`` row; never raises.
 
-    A claude row is skipped here: ``deliver`` sends it through the unimatrix-send router. Any other
-    kind is routed through the bridge by its bound name, and a handed-off leg that has not finished
-    ``CONFIRM_WAIT_S`` after the last send is ``failed``. ``on_outcome(key, outcome)`` fires once an
+    A claude row, or any row with a Unimatrix address, is skipped here: ``deliver`` sends it through
+    the unimatrix-send router. Any other kind is routed through the bridge by its bound name.
+    ``confirmed`` only when the bridge wrote the message (``delivered``) or a handed-off leg ended
+    without ``leg_error``; a ``queued`` row is ``queued``, a leg still running ``CONFIRM_WAIT_S``
+    after the last send is ``handed-off`` (``leg_running``), a leg that ended in error is ``failed``. ``on_outcome(key, outcome)`` fires once an
     outcome is final. Writes nothing to the record.
     """
     outcomes: dict = {}
@@ -123,7 +137,7 @@ def deliver_local(
     sender = sender_for(record.get("roll_call_id") or "")
     for row in record.get("addressees", {}).get("local", []):
         key = row.get("session_id")
-        if not key or (row.get("kind") or "claude") == "claude":
+        if not key or _via_router(row):
             continue
         try:
             from coordinator_core.agent_pipe import bridge, roster
@@ -132,7 +146,8 @@ def deliver_local(
             if not (resolve or roster.resolve)(name):
                 outcome = {"ok": False, "reason": "no_binding"}
             else:
-                delivery = (route or bridge.route)(bridge.make_message(sender, name, text))
+                ask = roll_call.localize_ask(text, row.get("kind") or "claude")
+                delivery = (route or bridge.route)(bridge.make_message(sender, name, ask))
                 ok = delivery.status in _ROUTED_OK
                 outcome = {"ok": ok, "reason": None if ok else f"{delivery.status}:{delivery.reason}"}
                 if ok and delivery.status == "handed-off":
@@ -140,7 +155,7 @@ def deliver_local(
                     continue
         except Exception as exc:  # noqa: BLE001 -- one bad addressee never stops the rest
             outcome = {"ok": False, "reason": f"local_failed:{type(exc).__name__}:{exc}"}
-        outcome["state"] = "confirmed" if outcome["ok"] else "failed"
+        outcome["state"] = "failed" if not outcome["ok"] else ("queued" if delivery.status == "queued" else "confirmed")
         _final(key, outcome)
     deadline = time.monotonic() + CONFIRM_WAIT_S
     for key, delivery in pending:
@@ -149,10 +164,13 @@ def deliver_local(
             done = _leg_finished(delivery)
         except Exception:  # noqa: BLE001
             done = False
-        if done:
+        error = (getattr(delivery, "leg_error", None) or {}).get("error")
+        if done and error:
+            _final(key, {"ok": False, "reason": f"leg_failed:{error}"[:500], "state": "failed"})
+        elif done:
             _final(key, {"ok": True, "reason": None, "state": "confirmed"})
         else:
-            _final(key, {"ok": False, "reason": "handoff_not_completed", "state": "failed"})
+            _final(key, {"ok": True, "reason": "leg_running", "state": "handed-off"})
     return outcomes
 
 
@@ -231,7 +249,7 @@ def _confirm_handed_off(record: dict, done: set, now: float, record_fn: Callable
     ids = dict(roll_call._addressee_ids(record.get("addressees", {})))
     replied = set(record.get("replies", {}))
     for key, row in record.get("deliveries", {}).items():
-        if row.get("state") != "handed-off":
+        if row.get("state") not in ("handed-off", "queued"):
             continue
         if ids.get(key, {key}) & replied:
             record_fn(key, {"ok": True, "reason": None, "state": "confirmed"})
@@ -284,13 +302,16 @@ def deliver(
             **local_seams,
         )
     far_rows = [r for r in addressed.get("far", []) if r.get("key") and r["key"] not in done]
-    routed = [(r["session_id"], r) for r in local_rows if (r.get("kind") or "claude") == "claude"]
+    routed = [(r["session_id"], r) for r in local_rows if _via_router(r)]
     routed += [(r["key"], r) for r in far_rows if r.get("via") == roll_call.VIA_UNIMATRIX and not r.get("unreachable")]
     for key, row in routed:
         try:
-            outcome = _router_outcome(
-                (router or router_send)(row.get("unimatrix_address") or row.get("name") or "", text, roll_call_id)
-            )
+            if row.get("via"):
+                target = row.get("unimatrix_address") or row.get("name") or ""
+            else:
+                target = _local_target(row)
+            ask = roll_call.localize_ask(text, row.get("kind") or (None if row.get("via") else "claude"))
+            outcome = _router_outcome((router or router_send)(target, ask, roll_call_id))
         except Exception as exc:  # noqa: BLE001 -- one bad send never stops the rest
             outcome = {"ok": False, "reason": f"router_failed:{type(exc).__name__}:{exc}", "state": "failed"}
         _record(key, outcome)
@@ -307,7 +328,7 @@ def deliver(
         if row.get("unreachable"):
             continue
         try:
-            outcome = _far_outcome(send(key, text, sender_for(roll_call_id)))
+            outcome = _far_outcome(send(key, roll_call.localize_ask(text, row.get("kind")), sender_for(roll_call_id)))
         except Exception as exc:  # noqa: BLE001 -- one bad send never stops the rest
             outcome = {"ok": False, "reason": f"send_failed:{type(exc).__name__}:{exc}", "state": "failed"}
         _record(key, outcome)

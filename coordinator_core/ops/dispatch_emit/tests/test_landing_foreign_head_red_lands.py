@@ -3,24 +3,10 @@
 from __future__ import annotations
 
 from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
-from coordinator_core.ops.dispatch_emit.tests.test_retest_isolated_baseline import _setup
 from coordinator_core.ops.dispatch_emit.tests.test_retest_node_head_baseline import _base, _dual
 
 RATCHET = "test_a.py::t0"
 DIRT = "test_b.py::dirt"
-
-
-def test_head_red_ratchet_after_skipped_whole_file_lands(tmp_path, monkeypatch):
-    _, record, _ = _setup(tmp_path, monkeypatch, export_red=[RATCHET], head_red=[RATCHET], head_ran_short=1)
-    assert record["baseline"]["method"] == "head-node-measure"
-    assert ltt.failed_targeted_tests(record) == ([], "pre-existing-only")
-
-
-def test_node_measured_green_at_head_is_caused_and_refuses(tmp_path, monkeypatch):
-    _, record, _ = _setup(tmp_path, monkeypatch, export_red=[RATCHET], head_red=[], head_ran_short=1)
-    findings, check = ltt.failed_targeted_tests(record)
-    assert check == "failed" and [f.path for f in findings] == ["test_a.py"]
-    assert findings[0].reason == ltt.TARGETED_TESTS_FAILED
 
 
 def test_undeclared_dirt_foreign_red_lands(tmp_path):

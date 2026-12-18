@@ -39,6 +39,19 @@ def test_claude_leg_writes_labelled_line_with_provenance() -> None:
     assert line["to_session"] == "sess-b"
 
 
+def test_codex_leg_failure_is_carried_on_the_delivery_not_only_the_log(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fake_deliver(argv, thread_id, text, timeout: int = 0):
+        raise codex_app_server.AppServerError(-32600, f"thread not found: {thread_id}")
+        yield
+
+    monkeypatch.setattr(codex_app_server, "deliver", fake_deliver)
+    roster.bind("a", "claude", "sess-a")
+    roster.bind("cx", "codex", THREAD, argv=["x", "proxy"])
+    res = bridge.route(bridge.make_message("a", "cx", "ping"))
+    res.wait(5)
+    assert res.status == "handed-off" and "thread not found" in res.leg_error["error"]
+
+
 def test_codex_leg_delivers_labelled_text(monkeypatch: pytest.MonkeyPatch) -> None:
     seen = {}
 

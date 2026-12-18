@@ -3206,6 +3206,24 @@ def _close_never_launched(root: Path, run_id: str, reason: str, *, bound_sizing:
     return True
 
 
+def _superseded_parent(root: Path, run_id: str) -> str:
+    """The `run.json` `resumed_from` / `chain_parent` run whose `halted.json` status is superseded or closed; "" when none. Read-only.
+
+    Such a child's baton work already landed or was closed, so the never-launched sweep must not refire it."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    link = _read_json_file(record_dir(root, run_id) / "run.json")
+    for key in ("resumed_from", "chain_parent"):
+        parent = link.get(key)
+        if not (isinstance(parent, str) and _SAFE_NAME.match(parent)) or parent == run_id:
+            continue
+        status = _read_json_file(record_dir(root, parent) / halted_run.HALTED_FILE).get("status")
+        if status in (halted_run.STATUS_SUPERSEDED, halted_run.STATUS_CLOSED):
+            return parent
+    return ""
+
+
 def _never_launched_candidate(root: Path, run_id: str, stage: dict) -> bool:
     """True for a run-stage record at `minted`, or `halted` by `abandoned` / `minted_without_dispatch`, that has
     not passed `staged` and records no warp run."""
@@ -3220,6 +3238,8 @@ def _never_launched_candidate(root: Path, run_id: str, stage: dict) -> bool:
     if _marker_is_settled(marker):
         return False
     if _research_closed_ask(root, run_id):
+        return False
+    if _superseded_parent(root, run_id):
         return False
     if stage.get("stage") == "minted":
         return True
@@ -3504,6 +3524,13 @@ def _sweep_minted_never_launched(
     for run_id, age in sorted(window):
         try:
             stage = read_run_stage(root, run_id)
+            if stage and stage.get("stage") == "minted" and not (stage.get("warp_run") or "staged_at" in stage):
+                parent = _superseded_parent(root, run_id)
+                if parent and _close_never_launched(
+                    root, run_id, f"{MINTED_NEVER_LAUNCHED}: resumed from {parent}, which is superseded; not refired.", bound_sizing=False
+                ):
+                    counts["closed"] += 1
+                    continue
             if stage and _never_launched_candidate(root, run_id, stage):
                 _handle_never_launched(root, run_id, stage, now, age, held, do_fire, counts, fires_left, reemit or _default_reemit, superseders)
         except Exception:  # noqa: BLE001 - one unreadable record never blocks the rest

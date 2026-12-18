@@ -433,7 +433,7 @@ def _fast_wait(monkeypatch):
     monkeypatch.setattr(roll_call_deliver, "CONFIRM_WAIT_S", 0.05)
 
 
-def test_handed_off_leg_still_running_at_the_deadline_is_failed(tmp_path, monkeypatch):
+def test_handed_off_leg_still_running_at_the_deadline_stays_handed_off_not_confirmed(tmp_path, monkeypatch):
     import threading
 
     _fast_wait(monkeypatch)
@@ -448,7 +448,82 @@ def test_handed_off_leg_still_running_at_the_deadline_is_failed(tmp_path, monkey
         out = roll_call_deliver.deliver_local(record, route=route, resolve=lambda n: {"kind": "codex"})
     finally:
         release.set()
+    assert out["x1"]["state"] == "handed-off" and out["x1"]["reason"] == "leg_running"
+
+
+def _ended_thread():
+    import threading
+
+    thread = threading.Thread(target=lambda: None)
+    thread.start()
+    thread.join()
+    return thread
+
+
+def test_a_codex_leg_that_ended_in_error_is_failed_never_confirmed(tmp_path):
+    # rc-pm-59623e2660cb: "thread not found" was swallowed in the leg thread and the ended thread read as confirmed.
+    _, record = _local_open(tmp_path, [{"session_id": "x1", "name": "codex-em", "kind": "codex"}])
+    thread = _ended_thread()
+    route = lambda msg: types.SimpleNamespace(  # noqa: E731
+        status="handed-off", reason=None, handle=thread, wait=lambda t=None: None,
+        leg_error={"error": "thread not found: x1"},
+    )
+    out = roll_call_deliver.deliver_local(record, route=route, resolve=lambda n: {"kind": "codex"})
     assert out["x1"]["ok"] is False and out["x1"]["state"] == "failed"
+    assert "thread not found" in out["x1"]["reason"]
+
+
+def test_a_codex_leg_that_ended_clean_is_confirmed_and_a_queued_one_is_only_queued(tmp_path):
+    local = [
+        {"session_id": "x1", "name": "ok-em", "kind": "codex"},
+        {"session_id": "x2", "name": "queued-em", "kind": "codex"},
+    ]
+    _, record = _local_open(tmp_path, local)
+    thread = _ended_thread()
+
+    def route(msg):
+        if msg.to_identity == "queued-em":
+            return types.SimpleNamespace(status="queued", reason=None, wait=lambda t=None: None)
+        return types.SimpleNamespace(status="handed-off", reason=None, handle=thread, wait=lambda t=None: None, leg_error={})
+
+    out = roll_call_deliver.deliver_local(record, route=route, resolve=lambda n: {"kind": "codex"})
+    assert out["x1"]["state"] == "confirmed"
+    assert out["x2"]["ok"] is True and out["x2"]["state"] == "queued"
+
+
+def test_a_queued_row_is_confirmed_by_a_reply_or_failed_after_the_window(tmp_path):
+    local = [{"session_id": "x1", "name": "a", "kind": "codex"}, {"session_id": "x2", "name": "b", "kind": "codex"}]
+    path, _ = _local_open(tmp_path, local)
+    roll_call.record_deliveries(RC, {k: {"ok": True, "state": "queued"} for k in ("x1", "x2")}, now=1.0, home=tmp_path)
+    roll_call.upsert_reply(RC, "x1", None, eta="soon", now=2.0, home=tmp_path)
+    roll_call_deliver.deliver(
+        path, send=lambda *a: {"ok": True}, now=1.0 + roll_call_deliver.CLAUDE_PICKUP_WINDOW_S + 5,
+        router=_Router(), resolve=lambda n: None, route=lambda m: None,
+    )
+    states = {k: v["state"] for k, v in roll_call.load_record(RC, tmp_path)["deliveries"].items()}
+    assert states == {"x1": "confirmed", "x2": "failed"}
+
+
+def test_local_row_with_an_ip_label_address_is_sent_by_its_bare_name(tmp_path):
+    local = [{"session_id": "c1", "name": "agent-klabauter-d8", "kind": "claude",
+              "unimatrix_address": "agent-klabauter-d8.192-168-0-243"}]
+    path, _ = _local_open(tmp_path, local)
+    router = _Router()
+    roll_call_deliver.deliver(path, send=lambda *a: {"ok": True}, now=1.0, router=router)
+    assert [c[0] for c in router.calls] == ["agent-klabauter-d8"]
+
+
+def test_a_local_codex_peer_with_a_unimatrix_address_goes_through_the_router_not_the_bridge(tmp_path):
+    local = [{"session_id": "x1", "name": "cdx-238", "kind": "codex", "unimatrix_address": "cdx-238"}]
+    path, _ = _local_open(tmp_path, local)
+    router = _Router()
+    bridged = []
+    roll_call_deliver.deliver(
+        path, send=lambda *a: {"ok": True}, now=1.0, router=router,
+        route=lambda m: bridged.append(m), resolve=lambda n: {"kind": "codex"},
+    )
+    assert [c[0] for c in router.calls] == ["cdx-238"] and bridged == []
+    assert roll_call.load_record(RC, tmp_path)["deliveries"]["x1"]["state"] == "handed-off"
 
 
 def test_far_reply_classification(tmp_path):
@@ -485,3 +560,22 @@ def test_unconfirmed_far_key_is_not_resent_on_rerun(tmp_path):
     calls = []
     roll_call_deliver.deliver(path, send=lambda k, t, f: calls.append(k) or {"ok": True, "sent": True})
     assert calls == []
+
+
+def test_each_row_gets_its_own_harness_step_one(tmp_path):
+    text = roll_call.render_ask(RC)
+    local = [
+        {"session_id": "c1", "name": "c", "kind": "claude", "unimatrix_address": "c-addr"},
+        {"session_id": "x1", "name": "x", "kind": "codex", "unimatrix_address": "x-addr"},
+        {"session_id": "a1", "name": "a", "kind": "agy", "unimatrix_address": "a-addr"},
+    ]
+    far = [{"key": "b:g", "box_id": "b", "name": "g", "unimatrix_address": "g-addr", "kind": "grok", "via": "unimatrix"}]
+    addressees = {"local": local, "far": far, "excluded": []}
+    roll_call.open_roll_call(RC, addressees, text, home=tmp_path)
+    router = _Router()
+    roll_call_deliver.deliver(roll_call.record_path(RC, tmp_path), router=router, now=0.0)
+    sent = dict(router.calls)
+    assert "TaskCreate" in sent["c-addr"]
+    assert "update_plan" in sent["x-addr"] and "TaskCreate" not in sent["x-addr"]
+    assert "todo_write" in sent["g-addr"]
+    assert "no task-list tool" in sent["a-addr"]

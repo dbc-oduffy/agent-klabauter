@@ -1588,6 +1588,156 @@ def _own_journal_image(repo_root: Path, run_id: str, path: str, head: bytes, tre
     return image
 
 
+def _claims_of(repo_root: Path, rdirs: Sequence[Path], path: str, head_keys: list) -> Tuple[set, list]:
+    """``(blocks, edits)`` the journals of ``rdirs`` record for ``path``: the ``(removed, added)`` blocks of each
+    whole-file write against HEAD, and the ``(old, new)`` bytes of each edit."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal, run_hunk_claims as rhc
+    from coordinator_core.ops.dispatch_emit.own_hunk_candidate import _key
+
+    blocks: set = set()
+    edits: list = []
+    for rdir in rdirs:
+        for entry in journal.entries(rdir).get(journal.norm_path(path)) or []:
+            if entry.get("kind") == journal.KIND_WRITE:
+                keys = _key(journal._lf(entry.get("new", "")))
+                for _t, i1, i2, j1, j2 in _matched_hunks(rhc, head_keys, keys) or []:
+                    blocks.add((tuple(head_keys[i1:i2]), tuple(keys[j1:j2])))
+            else:
+                edits.append((journal._lf(entry.get("old", "")), journal._lf(entry.get("new", ""))))
+    return blocks, edits
+
+
+def _claims_block(block: tuple, claims: Tuple[set, list], partial: bool = False) -> bool:
+    """True when ``claims`` cover ``block``: a recorded block, or an edit whose new text holds all of the block's
+    added lines (a pure deletion: whose old text holds the removed lines). ``partial`` also counts one
+    substantive added line (six characters or more) held by an edit, for a merged block a peer's edit touches."""
+    blocks, edits = claims
+    if block in blocks:
+        return True
+    removed, added = b"\n".join(block[0]), b"\n".join(block[1])
+    for old, new in edits:
+        if (added in new) if added else (bool(removed) and removed in old and removed not in new):
+            return True
+        if partial and any(len(line.strip()) >= 6 and line in new for line in block[1]):
+            return True
+    return False
+
+
+def _atoms(ops: Sequence[tuple]) -> List[tuple]:
+    """``(i1, i2, j1, j2)`` of each changed span, an equal-size replace split into one atom per line: adjacent edits
+    of two runs merge into one replace, and each line is attributed alone."""
+    atoms: List[tuple] = []
+    for _t, i1, i2, j1, j2 in ops:
+        if i2 - i1 == j2 - j1 and i2 - i1 > 1:
+            atoms.extend((i1 + k, i1 + k + 1, j1 + k, j1 + k + 1) for k in range(i2 - i1))
+        else:
+            atoms.append((i1, i2, j1, j2))
+    return atoms
+
+
+def _peer_free_bytes(
+    head: bytes, tree: bytes, head_keys: list, tree_keys: list, ops: Sequence[tuple], own: Tuple[set, list],
+    peer: Tuple[set, list], pre_blocks: set, since_stage: bool,
+) -> Tuple[bytes, int, int]:
+    """``(HEAD plus the kept hunks of tree, kept, dropped)``. A hunk own records claim is kept; else one a peer
+    claims (partly or wholly) or one dirty before stage is dropped; the rest are kept when ``since_stage``."""
+    h_lines, t_lines = head.splitlines(True), tree.splitlines(True)
+    out: List[bytes] = []
+    pos = kept = dropped = 0
+    for i1, i2, j1, j2 in _atoms(ops):
+        block = (tuple(head_keys[i1:i2]), tuple(tree_keys[j1:j2]))
+        out += h_lines[pos:i1]
+        if _claims_block(block, own) or (
+            since_stage and not (_claims_block(block, peer, partial=True) or block in pre_blocks)
+        ):
+            out += t_lines[j1:j2]
+            kept += 1
+        else:
+            out += h_lines[i1:i2]
+            dropped += 1
+        pos = i2
+    out += h_lines[pos:]
+    return b"".join(out), kept, dropped
+
+
+def _stage_split_image(repo_root: Path, run_id: str, path: str, head: bytes, tree: bytes) -> Optional[bytes]:
+    """HEAD plus the hunks written since the run's stage that no peer record claims, or None (fail-closed).
+
+    The baseline is the stage snapshot: the path's pre-stage blob, or HEAD for a declared path the snapshot
+    found clean. Hunks come from the anchored diff of HEAD against the tree, which splits where the single
+    match bound would call the file coarse. A hunk the run's own records claim (journal or recorded blob) is
+    kept; else one a peer's journal or recorded blob claims, and one already dirty at stage, are dropped; the
+    rest were written since stage by a run that declares the path and are kept. None when no hunk is kept, the
+    diff stays coarse, no snapshot exists, or an earlier run of the lineage names the path (its dirt is not
+    separable by stage)."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit import kept_work, own_hunk_candidate as ohc, run_hunk_claims as rhc
+    from coordinator_core.ops.dispatch_emit import stage_dirt_snapshot as snap, stranded_sibling
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.halted_record_request import _manifest_doc
+
+    record = record_dir(repo_root, run_id)
+    if snap.read_snapshot(record) is None or _lineage_named(repo_root, run_id, [path]):
+        return None
+    head_keys, tree_keys = ohc._key(head), ohc._key(tree)
+    pre_blobs = snap.pre_stage_blobs(record)
+    pre_blocks: set = set()
+    if path in pre_blobs:
+        raw = snap.pre_stage_bytes(record, pre_blobs[path])
+        pre_form = kept_work.checkin_form(repo_root, path, raw) if raw is not None else None
+        pre_ops = _matched_hunks(rhc, head_keys, ohc._key(pre_form)) if pre_form is not None else None
+        if pre_ops is None:
+            return None
+        pre_keys = ohc._key(pre_form)
+        pre_blocks = {(tuple(head_keys[i1:i2]), tuple(pre_keys[j1:j2])) for i1, i2, j1, j2 in _atoms(pre_ops)}
+    elif path.replace("\\", "/") not in stranded_sibling._declared_paths(_manifest_doc(record)):
+        return None
+    tree_ops = _matched_hunks(rhc, head_keys, tree_keys)
+    if tree_ops is None:
+        return None
+    common = resolve_git_common_dir(repo_root)
+    own_dirs = [record_dir(repo_root, m) for m in sorted(ohc._lineage_ids(repo_root, run_id))]
+    own_claims = _claims_of(repo_root, own_dirs, path, head_keys)
+    shas: set = set()
+    for rdir in own_dirs:
+        shas |= ohc._recorded(rdir, path)
+    own_claims[0].update(ohc._blocks(repo_root, common, path, head_keys, sorted(shas)))
+    peer_dirs = ohc._peer_dirs(repo_root, run_id, path)
+    parent = ohc._chain_ask(repo_root, run_id)
+    if parent is not None:
+        peer_dirs.pop(parent.name, None)
+    peer_claims = _claims_of(repo_root, list(peer_dirs.values()), path, head_keys)
+    peer_claims[0].update(ohc._peer_owners(repo_root, common, run_id, path, head_keys, peer_dirs))
+    view, kept, _dropped = _peer_free_bytes(
+        head, tree, head_keys, tree_keys, tree_ops, own_claims, peer_claims, pre_blocks, True
+    )
+    return view if kept else None
+
+
+def _journal_narrowed(repo_root: Path, run_id: str, path: str, head: bytes, view: bytes) -> bytes:
+    """``view`` less each hunk a live peer's journal claims and the run's own records do not: the candidate
+    reads peers' blobs only, so a peer that wrote through the journal alone leaves its hunks in ``view``."""
+    from coordinator_core.ops.dispatch_emit import own_hunk_candidate as ohc, run_hunk_claims as rhc
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    head_keys, keys = ohc._key(head), ohc._key(view)
+    ops = _matched_hunks(rhc, head_keys, keys)
+    if not ops:
+        return view
+    own_dirs = [record_dir(repo_root, m) for m in sorted(ohc._lineage_ids(repo_root, run_id))]
+    peer_dirs = ohc._peer_dirs(repo_root, run_id, path)
+    parent = ohc._chain_ask(repo_root, run_id)
+    if parent is not None:
+        peer_dirs.pop(parent.name, None)
+    peer = _claims_of(repo_root, list(peer_dirs.values()), path, head_keys)
+    if not peer[0] and not peer[1]:
+        return view
+    out, _kept, dropped = _peer_free_bytes(
+        head, view, head_keys, keys, ops, _claims_of(repo_root, own_dirs, path, head_keys), peer, set(), True
+    )
+    return out if dropped else view
+
+
 def _own_hunk_views(
     repo_root: Path, run_id: str, paths: Sequence[str], live_declared: Optional[Mapping[str, Sequence[str]]] = None
 ) -> Dict[str, _PathView]:
@@ -1645,6 +1795,13 @@ def _own_hunk_views(
                 if image is not None:
                     views[path] = _PathView(image, True, False, (("own-journal", _owners(foreign)),))
                     continue
+                try:
+                    split = _stage_split_image(repo_root, run_id, path, stored[1], tree)
+                except (OSError, ValueError):
+                    split = None
+                if split is not None:
+                    views[path] = _PathView(split, True, False, (("stage-split", _owners(foreign)),))
+                    continue
             proved = bool(foreign) and res.get("refused") == own_hunk_candidate.NO_EVIDENCE and all(
                 e["owner"] != own_hunk_candidate.UNKNOWN_OWNER and not e.get("mixed") for e in foreign
             )
@@ -1653,6 +1810,12 @@ def _own_hunk_views(
                 None, False, proved, (("dropped" if proved else "refused", owner),), "" if proved else _refusal_why(run_id, res, owner)
             )
             continue
+        try:
+            narrowed = _journal_narrowed(repo_root, run_id, path, stored[1], res["bytes"])
+        except (OSError, ValueError):
+            narrowed = res["bytes"]
+        if narrowed != res["bytes"]:
+            res = {**res, "bytes": narrowed, "excluded": [*res["excluded"], {"lines": "journal", "owner": ",".join(peers) or "peer"}]}
         excluded = res["excluded"]
         if excluded and res["bytes"] == stored[1]:
             views[path] = _PathView(None, False, True, (("dropped", _owners(excluded)),))

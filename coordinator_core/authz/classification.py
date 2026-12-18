@@ -2781,11 +2781,11 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.close_halted_run_superseded": OpClass.MUTATING,
     # dispatch.cancel_run — MUTATING: rewrites one halted.json marker to `closed` with a `cancelled` record, retires the
-    # run token, drops the run from the live-run and halt-withheld indexes, and writes the sizing's terminal status
-    # (ops/dispatch_emit/run_cancel_terminal.py).
-    # DR-208 five-question affirmation: 1 YES (marker rewrite, token retire, index removals, sizing status write);
-    # 2 No; 3 YES (marker, token, index and sizing files); 4 YES (the gates that read the live-run index and the
-    # sizing status); 5 YES (persisted on disk).
+    # run token, drops the run from the live-run and halt-withheld indexes, writes the sizing's terminal status and
+    # closes the run's ready_to_fire baton (ops/dispatch_emit/run_cancel_terminal.py).
+    # DR-208 five-question affirmation: 1 YES (marker rewrite, token retire, index removals, sizing status write,
+    # baton close); 2 No; 3 YES (marker, token, index, sizing and baton files); 4 YES (the gates that read the
+    # live-run index and the sizing status, and the pickup scans that read the baton); 5 YES (persisted on disk).
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.cancel_run": OpClass.MUTATING,
     # dispatch.close_halted_run_rejected — MUTATING: rewrites one halted.json marker to `closed` (rejected,

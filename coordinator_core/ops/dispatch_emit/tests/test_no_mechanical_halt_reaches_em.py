@@ -209,7 +209,6 @@ _PAUSE_THE_ENGINE_RESUMES = {
     ("test_infra_failure", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),
     ("test_infra_failure", "ops/dispatch_emit/clean_overlay_verify.py", "_verify_seeds"),
     ("test_infra_failure", "ops/dispatch_emit/retest_targeted.py", "_zero_run_cause"),
-    ("test_infra_failure", "ops/dispatch_emit/retest_targeted.py", "_isolated_body"),
     ("run_owned_collection_failure", "ops/dispatch_emit/ask_compose.py", "_test_instruction_js"),
     ("run_owned_collection_failure", "ops/dispatch_emit/ask_compose.py", "_review_test_infra_halt_js"),
     ("run_owned_collection_failure", "ops/dispatch_emit/ask_compose.py", "_test_verdict_empty_halt_js"),

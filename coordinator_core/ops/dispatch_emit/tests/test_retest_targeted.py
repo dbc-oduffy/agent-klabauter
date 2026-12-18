@@ -1252,64 +1252,6 @@ def test_main_launches_one_child_per_node_chunk(repo, tmp_path: Path, monkeypatc
     assert rc == 0 and [len([a for a in c if "::" in a]) for c in calls] == [2, 2, 1]
 
 
-INVARIANT = "test_a.py::test_every_tracked_segment_is_on_the_allowlist"
-
-
-def test_run_uncaused_invariant_red_in_a_file_with_a_run_new_id_lands_pre_existing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The export is red on an invariant also red in the HEAD-only export; the run targets its own new
-    id in that file (absent at HEAD). The HEAD pass runs the whole file, so caused == [] and the gate
-    reads pre-existing-only. A red new id still lands in caused."""
-    from coordinator_core.ops.dispatch_emit import landing_export as le
-    from coordinator_core.ops.dispatch_emit import landing_targeted_tests as ltt
-
-    monkeypatch.setenv("COORDINATOR_FAST_TEST_CMD", "pytest -q")
-    export_root = tmp_path / "export"
-    export_root.mkdir()
-    export_log = tmp_path / "export.log"
-    new_id = "test_a.py::test_new_in_this_run"
-    export_log.write_text(f"FAILED {INVARIANT} - boom\n", encoding="utf-8")
-
-    def build(worktree, out_dir, paths, sha=None):
-        Path(out_dir).mkdir(parents=True)
-        (Path(out_dir) / "test_a.py").write_text("", encoding="utf-8")
-        return le.LandingExport(Path(out_dir).as_posix(), "h" * 40, (), ())
-
-    monkeypatch.setattr(le, "build_head_export", build)
-    seen: list[list[str]] = []
-
-    def run(argv, cwd, *, log=None, timeout=None, append: bool = False):
-        seen.append(list(argv))
-        if "--collect-only" in argv:
-            if any("::" in a for a in argv):
-                return 4
-            body = f"{INVARIANT}\ntest_a.py::test_other\n"
-            rc = 0
-        else:
-            body = f"FAILED {INVARIANT} - boom\n1 passed, 1 failed in 0.1s\n"
-            rc = 1
-        with open(log, "ab" if append else "wb") as sink:
-            sink.write(body.encode())
-        return rc
-
-    got = retest_targeted._head_baseline(
-        tmp_path, run, [new_id, INVARIANT], export_root, export_log, tmp_path / "head.log",
-        float("inf"),
-    )
-    baseline = got["baseline"]
-    assert baseline["caused"] == [] and baseline["foreign"] == [INVARIANT]
-    assert not any("::" in a for argv in seen for a in argv)
-    findings, check = ltt.failed_targeted_tests({"status": "fail", "baseline": baseline})
-    assert findings == [] and check == "pre-existing-only"
-
-    export_log.write_text(f"FAILED {INVARIANT} - boom\nFAILED {new_id} - boom\n", encoding="utf-8")
-    again = retest_targeted._head_baseline(
-        tmp_path, run, [new_id, INVARIANT], export_root, export_log, tmp_path / "head.log",
-        float("inf"),
-    )["baseline"]
-    assert again["caused"] == [new_id] and again["foreign"] == [INVARIANT]
-    assert ltt.failed_targeted_tests({"status": "fail", "baseline": again})[1] == "failed"
-
-
 @pytest.mark.parametrize("timeout, expected", [(30, 0), (0.05, retest_targeted.LAUNCH_TIMED_OUT)])
 def test_run_argv_frees_its_admission_reservation_on_exit_and_on_timeout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, timeout, expected) -> None:
     import sys
@@ -1499,38 +1441,6 @@ def test_each_session_argv_carries_exactly_its_own_group(repo, tmp_path: Path) -
     cap = retest_targeted.RETEST_MAX_NODES
     seen = _sessions(repo, tmp_path, cap + 1, "run_pass")
     assert [sum(a.startswith("test_a.py::") for a in argv) for argv in seen] == [cap, 1]
-
-
-def test_overlay_sha_reads_the_measured_record_and_is_none_without_one(tmp_path: Path) -> None:
-    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
-
-    assert retest_targeted._overlay_sha(tmp_path, "r1") is None
-    path = measured_rev_record_path(tmp_path, "r1")
-    path.parent.mkdir(parents=True)
-    path.write_text(json.dumps({"sha": "a" * 40}), encoding="utf-8")
-    assert retest_targeted._overlay_sha(tmp_path, "r1") is None
-    path.write_text(json.dumps({"sha": "a" * 40, "overlay_sha": "b" * 40}), encoding="utf-8")
-    assert retest_targeted._overlay_sha(tmp_path, "r1") == "b" * 40
-
-
-def test_isolated_body_exports_the_overlay_sha_when_the_record_names_one(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from coordinator_core.ops.dispatch_emit import landing_export as le
-
-    calls = []
-
-    def build(worktree, out_dir, paths, sha=None):
-        calls.append((list(paths), sha))
-        raise le.LandingExportError("stop")
-
-    monkeypatch.setattr(le, "build_head_export", build)
-    monkeypatch.setattr(retest_targeted, "_landing_paths", lambda *a: (["a.py"], "t"))
-    monkeypatch.setattr(retest_targeted, "_overlay_sha", lambda root, rid: "b" * 40)
-    monkeypatch.setattr(retest_targeted, "_untracked_at_overlay", lambda *a: [])
-    retest_targeted._isolated_body(tmp_path, tmp_path / "r.json", tmp_path / "l.log", "r1", {}, ["a.py"], [], "", None, None, None)
-    assert calls == [([], "b" * 40)]
-    monkeypatch.setattr(retest_targeted, "_overlay_sha", lambda root, rid: None)
-    retest_targeted._isolated_body(tmp_path, tmp_path / "r.json", tmp_path / "l.log", "r1", {}, ["a.py"], [], "", None, None, None)
-    assert calls[1] == (["a.py"], None)
 
 
 def _foreign_cwd(repo, tmp_path, monkeypatch, **extra):
@@ -1831,18 +1741,6 @@ def test_exit4_missing_plugin_stays_the_provisioning_defect_untyped(repo, tmp_pa
     assert "provisioning defect" in record["reason"] and "infra_session" not in record
 
 
-def test_isolated_body_refuses_a_run_suffix_base_typed_infra_with_cwd(tmp_path: Path) -> None:
-    base_file = tmp_path / "scratch" / "warp" / "r1" / "run-base"
-    base_file.parent.mkdir(parents=True)
-    base_file.write_text("caae30\n", encoding="utf-8")
-    out = tmp_path / "r.json"
-    rc = retest_targeted._isolated_body(tmp_path, out, tmp_path / "l.log", "r1", {}, ["a.py"], [], "", None, None, None)
-    record = json.loads(out.read_text(encoding="utf-8"))
-    assert rc == 2 and record["status"] == "error" and record["zero_run_cause"] == "test_infra_failure"
-    assert "caae30" in record["reason"] and str(tmp_path) in record["reason"]
-    assert record["isolated_export"]["cwd"] == str(tmp_path)
-
-
 def test_an_ordinary_red_is_not_typed_infra(repo, tmp_path: Path) -> None:
     def run(argv, cwd, *, log=None, **_kw) -> int:
         log.write_text("FAILED test_a.py::test_a - assert 0\n1 failed in 0.1s\n", encoding="utf-8")
@@ -1854,15 +1752,6 @@ def test_an_ordinary_red_is_not_typed_infra(repo, tmp_path: Path) -> None:
     )
     record = json.loads(li.fresh_verdict_path(repo, RUN_ID).read_text(encoding="utf-8"))
     assert "zero_run_cause" not in record and "first_setup_error" not in record and record["argv"] == []
-
-
-def test_isolated_body_clears_process_global_session_state_on_direct_call(tmp_path: Path) -> None:
-    retest_targeted._LAUNCHED_ARGV.append("stale argv")
-    retest_targeted._INFRA_SESSIONS.append({"cwd": "stale", "argv": "x", "rc": 4, "detail": ""})
-    out = tmp_path / "r.json"
-    retest_targeted._isolated_body(tmp_path, out, tmp_path / "l.log", "r1", {}, ["a.py"], [], "", None, None, None)
-    assert "stale argv" not in retest_targeted._LAUNCHED_ARGV
-    assert not any(s["cwd"] == "stale" for s in retest_targeted._INFRA_SESSIONS)
 
 
 def _dead_pid() -> int:
@@ -1954,29 +1843,32 @@ _GATE_LOG = "=== FAILURES ===\n___ test_the_live_gate_is_green ___\n\nE   Assert
 _GATE = "gate/test_gate.py::test_the_live_gate_is_green"
 
 
-def _classify(tmp_path: Path, monkeypatch, head_red=None, named="pkg/peer_mod.py"):
+def _classify(tmp_path: Path, monkeypatch, owners=None, named="pkg/peer_mod.py"):
     log = tmp_path / "r.log"
     log.write_text(_GATE_LOG.replace("pkg/peer_mod.py", named).format(id=_GATE), encoding="utf-8")
     monkeypatch.setattr(retest_targeted, "_landing_paths", lambda *_a: (["pkg/mine.py"], "manifest"))
-    out = retest_targeted._classify_reds(tmp_path, RUN_ID, {}, log, [_GATE], head_red)
+    out = retest_targeted._classify_reds(tmp_path, RUN_ID, {}, log, [_GATE], owners)
     from coordinator_core.ops.dispatch_emit import landing_targeted_tests
 
     return out, landing_targeted_tests.failed_targeted_tests({"status": "fail", **out})
 
 
-def test_a_red_naming_no_run_path_is_foreign_and_does_not_block(tmp_path: Path, monkeypatch) -> None:
+def test_a_red_naming_no_run_path_with_no_owner_evidence_stays_caused_and_blocks(tmp_path: Path, monkeypatch) -> None:
     out, gate = _classify(tmp_path, monkeypatch)
-    assert out["node_verdicts"] == {_GATE: "foreign"} and gate == ([], "pre-existing-only")
+    assert out["node_verdicts"] == {_GATE: "caused"} and out["co_tenant_owner"] == {_GATE: RUN_ID}
+    assert gate[1] != "pre-existing-only"
 
 
-def test_a_red_at_head_is_pre_existing_and_does_not_block(tmp_path: Path, monkeypatch) -> None:
-    out, gate = _classify(tmp_path, monkeypatch, head_red=lambda ids: set(ids))
-    assert out["node_verdicts"] == {_GATE: "pre_existing"} and gate == ([], "pre-existing-only")
+def test_a_foreign_red_records_its_owner_and_does_not_block(tmp_path: Path, monkeypatch) -> None:
+    out, gate = _classify(tmp_path, monkeypatch, owners=lambda ids: {i: "peer-run" for i in ids})
+    assert out["node_verdicts"] == {_GATE: "foreign"} and out["co_tenant_owner"] == {_GATE: "peer-run"}
+    assert gate == ([], "pre-existing-only")
 
 
 def test_a_red_naming_a_run_path_stays_caused_and_blocks(tmp_path: Path, monkeypatch) -> None:
     out, gate = _classify(tmp_path, monkeypatch, named="pkg/mine.py")
-    assert out == {} and gate[1] != "pre-existing-only"
+    assert out["node_verdicts"] == {_GATE: "caused"} and out["co_tenant_owner"] == {_GATE: RUN_ID}
+    assert gate[1] != "pre-existing-only"
 
 
 _EMPTY_AND_PASSING = "no tests ran in 0.01s\n3 passed in 0.2s\n"

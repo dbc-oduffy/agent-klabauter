@@ -907,6 +907,41 @@ def _claim(
 _SUPERSEDE_CONFLICTING_TERMINALS = frozenset({"closed"})
 
 
+def _halt_spawned_terminal_baton(resolved: Path, worktree: Path) -> bool:
+    """True when some run's `run-baton.json` names `resolved` and that run is terminal (halted.json landed, closed or
+    superseded, or run-stage `landed`): an engine-minted halt-spawned baton that no session claimed.
+
+    One scandir of the record root and one `run-baton.json` read per dir; called only from the supersede refusal branch.
+    A baton named by no run, or only by a live run, stays refused (DR-242). Never raises."""
+    import json
+    import os
+
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, RUN_BATON_FILE, read_run_stage
+
+    try:
+        target = resolved.resolve()
+        base = worktree / RECORD_DIR_ROOT
+        with os.scandir(base) as entries:
+            names = [e.name for e in entries if e.is_dir()]
+        for name in names:
+            try:
+                named = json.loads((base / name / RUN_BATON_FILE).read_text(encoding="utf-8")).get("baton")
+            except (OSError, ValueError, AttributeError):
+                continue
+            if not isinstance(named, str) or not named.strip() or (worktree / named).resolve() != target:
+                continue
+            try:
+                marker = json.loads((base / name / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                marker = {}
+            if halted_run.payload_is_terminal(marker) or (read_run_stage(worktree, name) or {}).get("stage") == "landed":
+                return True
+    except Exception:  # noqa: BLE001 - an unreadable record root admits nothing
+        return False
+    return False
+
+
 def _supersede(handoff_path: str, continued_into: str, worktree: Path, repo_root: Path) -> dict:
     """Apply supersede transition (status→claimed, deployment_state→continued+continued_into)
     AND discharge its own archival in the same call — C3 follow-up
@@ -4241,7 +4276,7 @@ def transition_sync(params: dict, repo_root: Optional[Path] = None) -> dict:
             resolved = _resolve_path(handoff_path, worktree)
         except _PathNotContained as exc:
             return _err(f"supersede: {exc}")
-        if not claimed_or_shipped_at_path(str(resolved)):
+        if not claimed_or_shipped_at_path(str(resolved)) and not _halt_spawned_terminal_baton(resolved, worktree):
             return _err(
                 f"supersede: refused — {handoff_path} was never claimed or shipped "
                 "(DR-242: a successor-named child is not evidence of succession; "

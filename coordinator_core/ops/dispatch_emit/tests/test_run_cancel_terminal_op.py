@@ -1,4 +1,6 @@
-"""dispatch.cancel_run: terminal cancel of a minted, re-armed or halted run; refusal on a live fire or withheld path."""
+"""dispatch.cancel_run: terminal cancel of a minted, re-armed or halted run; refusal on a live fire or withheld path.
+
+The run's ready_to_fire baton closes `cancelled`; any other baton state and a missing baton file are reported, never raised."""
 
 from __future__ import annotations
 
@@ -198,6 +200,19 @@ def test_fire_live_never_writes_the_record(repo, monkeypatch):
     assert path.read_bytes() == before
 
 
+def test_cancel_sees_a_fire_reserved_after_an_earlier_read_in_one_scope(repo):
+    import time
+
+    from coordinator_core.git import call_io_scope
+
+    _run(repo)
+    with call_io_scope.call_io_scope():
+        assert halted_run.fire_live(repo, RUN) is False
+        _write_fire(repo, state="pending", reserved_at=time.time())
+        reply = _cancel(repo)
+    assert reply["ok"] is False and "live fire" in reply["error"], reply
+
+
 def test_withheld_paths_refuse(repo):
     rd = _run(repo, marker={"status": halted_run.STATUS_HALTED, "halted": "research_belt", "run_artifacts": {"withheld": {"src/a.py": "kept"}}}, stage="halted")
     reply = _cancel(repo)
@@ -213,6 +228,53 @@ def test_landed_run_refuses(repo):
 def test_reason_is_required(repo):
     _run(repo)
     assert _cancel(repo, reason="  ")["ok"] is False
+
+
+def _baton(repo: Path, rd: Path, state: str) -> Path:
+    path = repo / "state" / "handoffs" / "20261218-halt-spawned.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        '---\ntitle: "Halt spawned"\ncreated: 2026-12-18\nbranch: work/test/2026-12-18\nstatus: open\n'
+        'category: uncategorized\nsummary: "A halt-spawned baton nobody claimed."\n'
+        f'predecessor: "none"\ndeployment_state: {state}\n---\n\n# Baton\n',
+        encoding="utf-8",
+    )
+    (rd / "run-baton.json").write_text(json.dumps({"baton": "state/handoffs/20261218-halt-spawned.md"}), encoding="utf-8")
+    return path
+
+
+def _state(path: Path) -> str:
+    return read_fm_field_unquoted(path.read_text(encoding="utf-8"), "deployment_state")
+
+
+def test_cancel_closes_the_runs_ready_to_fire_baton(repo):
+    rd = _run(repo)
+    baton = _baton(repo, rd, "ready_to_fire")
+    reply = _cancel(repo)
+    assert reply["ok"] is True and reply["baton"] == {"rel": "state/handoffs/20261218-halt-spawned.md", "deployment_state": "closed"}, reply
+    assert _state(baton) == "closed"
+    assert read_fm_field_unquoted(baton.read_text(encoding="utf-8"), "closed_reason") == "cancelled"
+
+
+def test_cancel_leaves_a_baton_that_is_not_ready_to_fire(repo):
+    rd = _run(repo)
+    baton = _baton(repo, rd, "shipped")
+    reply = _cancel(repo)
+    assert reply["ok"] is True and reply["baton"]["deployment_state"] == "shipped"
+    assert _state(baton) == "shipped"
+
+
+def test_cancel_reports_a_missing_baton_file_without_raising(repo):
+    rd = _run(repo)
+    (rd / "run-baton.json").write_text(json.dumps({"baton": "state/handoffs/gone.md"}), encoding="utf-8")
+    reply = _cancel(repo)
+    assert reply["ok"] is True and "error" in reply["baton"]
+    assert _marker(rd)["status"] == halted_run.STATUS_CLOSED
+
+
+def test_cancel_without_a_run_baton_replies_unbound(repo):
+    _run(repo)
+    assert _cancel(repo)["baton"] == {"rel": None, "status": "unbound"}
 
 
 def test_unknown_run_refuses(repo):

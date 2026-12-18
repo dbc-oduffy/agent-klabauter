@@ -656,7 +656,7 @@ def run_unrun_owed(
 
 
 def _launch_retest(worktree_root: Path, run_id: Optional[str], source: tuple, nodes: Sequence[str]) -> bool:
-    """Start ``retest_targeted`` detached on ``nodes`` (isolated export); True when its record reads running."""
+    """Start ``retest_targeted`` detached on ``nodes`` (working tree); True when its record reads running."""
     import argparse
     import contextlib
     import io
@@ -666,7 +666,7 @@ def _launch_retest(worktree_root: Path, run_id: Optional[str], source: tuple, no
     flag, value = source
     args = argparse.Namespace(
         params_file=value if flag == "--params-file" else None,
-        from_task_output=value if flag == "--from-task-output" else None, isolated_export=True,
+        from_task_output=value if flag == "--from-task-output" else None, isolated_export=False,
     )
     path = fresh_verdict_path(worktree_root, run_id)
     with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):

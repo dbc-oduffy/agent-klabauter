@@ -1017,51 +1017,63 @@ def _seal_if_running(path: Path, run_id: str, tests: list[str], reason: str) -> 
 NODE_VERDICTS_KEY = "node_verdicts"
 
 
-def _head_red_ids(run, root: Path, ids: Sequence[str], log: Path, deadline: float) -> set[str]:
-    """Of ``ids``, those red at a pure-HEAD export of ``root``. Any build or measure failure returns the empty
-    set, so every id reads ``foreign`` (not ``pre_existing``) in ``_classify_reds``: still non-blocking."""
-    from coordinator_core.ops.dispatch_emit import landing_export as le
-    from coordinator_core.testing import baseline_export
+#: Record key mapping each failing node id to the run id owning its file (the run's own for a ``caused`` id), or None.
+CO_TENANT_OWNER_KEY = "co_tenant_owner"
 
-    head_root = le.run_export_root(root, log.stem).with_name("export-head")
-    try:
-        le.build_head_export(root, head_root, [], None)
-        measured = _measure(run, head_root, list(ids), log.with_suffix(".head.log"), deadline)
-        return set(measured[1]) if measured else set()
-    except (le.LandingExportError, RuntimeError, OSError):
-        return set()
-    finally:
-        baseline_export.remove(head_root)
+
+def _co_tenant_owners(root: Path, run_id: str, ids: Sequence[str]) -> dict[str, Optional[str]]:
+    """``{id: live co-tenant run id or None}``: per distinct test file of ``ids`` the live run holding that file
+    uncommitted (``co_tenant_owner.owner_of``), else the first run ``peer_hunk_runs`` names, else None.
+    An unreadable run record reads None."""
+    from coordinator_core.ops.dispatch_emit import co_tenant_owner
+
+    by_file: dict[str, Optional[str]] = {}
+    for test_id in ids:
+        rel = test_id.split("::")[0]
+        if rel in by_file:
+            continue
+        try:
+            owner = co_tenant_owner.owner_of(root, rel, exclude_run_id=run_id).get("run_id")
+            if owner is None:
+                owner = next(iter(co_tenant_owner.peer_hunk_runs(root, rel, exclude_run_id=run_id)), None)
+        except (OSError, ValueError):
+            owner = None
+        by_file[rel] = owner
+    return {i: by_file[i.split("::")[0]] for i in ids}
 
 
 def _classify_reds(
     root: Path, run_id: str, params: dict, log: Path, ids: Sequence[str],
-    head_red: Optional[Callable[[Sequence[str]], set[str]]] = None,
+    owners: Optional[Callable[[Sequence[str]], Mapping[str, Optional[str]]]] = None,
 ) -> dict:
-    """``{"baseline": ..., NODE_VERDICTS_KEY: ...}`` for the failing ``ids`` of a non-isolated retest, or ``{}``
-    when no verdict can be told. A node whose failure text names none of the run's landing paths and whose file
-    the run did not write is not the run's: ``pre_existing`` when ``head_red`` finds it red at HEAD, else
-    ``foreign`` (``undeclared-dirt``). Both are evidenced, so the landing reads them non-blocking; the rest stay
-    ``caused``. No landing path set (nothing to attribute against) classifies nothing."""
+    """``{"baseline": ..., NODE_VERDICTS_KEY: ..., CO_TENANT_OWNER_KEY: ...}`` for the failing ``ids`` of a
+    working-tree retest, or ``{}`` when no verdict can be told. A node whose failure text names none of the run's
+    landing paths is ``foreign`` (non-blocking) only on positive evidence: a live co-tenant holds its test file
+    (``undeclared-dirt``, that run its owner) or its failure text names a path a live peer holds
+    (``peer-held-path``). Every other red stays ``caused`` and maps to ``run_id``.
+    invariant: a red with no owner evidence is the run's; nothing measures it elsewhere (no second tree).
+    No landing path set (nothing to attribute against) classifies nothing."""
     writes, _source = _landing_paths(root, run_id, params)
     if not ids or not writes:
         return {}
     own = _names_own_path(log, ids, writes)
-    other = [i for i in ids if i not in own]
-    if not other:
-        return {}
-    at_head = head_red(other) if head_red is not None else set()
-    pre_existing = [i for i in other if i in at_head]
-    foreign = [i for i in other if i not in at_head]
-    caused = [i for i in ids if i in own]
-    verdicts = {**{i: "caused" for i in caused}, **{i: "foreign" for i in foreign},
-                **{i: "pre_existing" for i in pre_existing}}
+    rest = [i for i in ids if i not in own]
+    found = (owners or (lambda xs: _co_tenant_owners(root, run_id, xs)))(rest) if rest else {}
+    unowned = [i for i in rest if not found.get(i)]
+    peer = _peer_held_reds(root, root, log, run_id, writes, unowned) if unowned else {}
+    foreign = [i for i in rest if found.get(i) or i in peer]
+    caused = [i for i in ids if i not in foreign]
+    verdicts = {**{i: "caused" for i in caused}, **{i: "foreign" for i in foreign}}
     baseline = {
-        "method": "retest-log", "caused": caused, "foreign": foreign, "pre_existing": pre_existing,
-        "foreign_reason": {i: landing_targeted_tests.UNDECLARED_DIRT for i in foreign},
-        "evidence": sorted([*foreign, *pre_existing]),
+        "method": "retest-log", "caused": caused, "foreign": foreign, "pre_existing": [],
+        "foreign_reason": {
+            i: landing_targeted_tests.UNDECLARED_DIRT if found.get(i) else landing_targeted_tests.PEER_HELD_PATH
+            for i in foreign
+        },
+        "evidence": sorted(foreign),
     }
-    return {"baseline": baseline, NODE_VERDICTS_KEY: verdicts}
+    attribution = {**{i: run_id for i in caused}, **{i: found.get(i) for i in foreign}}
+    return {"baseline": baseline, NODE_VERDICTS_KEY: verdicts, CO_TENANT_OWNER_KEY: attribution}
 
 
 #: Record key holding the pytest outcome a landable record replaced (``fail``).
@@ -1669,340 +1681,10 @@ def _landing_paths(root: Path, run_id: str, params: dict) -> tuple[list[str], st
         return [], "run_write_set"
 
 
-class _ChildInterrupted(BaseException):
-    """A handled termination signal unwinding the isolated child to its cleanup."""
-
-    def __init__(self, signum: int) -> None:
-        super().__init__(signum)
-        self.signum = signum
-
-
-def _isolated_child(
-    root: Path, path: Path, log_path: Path, run_id: str, params: dict, tests: list[str],
-    dropped: list[str], drop_note: str, run, dirty, head_sha,
-) -> int:
-    """``--isolated-export`` child: sweep orphan exports, then run ``_isolated_body`` with SIGTERM
-    (SIGBREAK on Windows) unwinding to cleanup. Every export under ``scratch/warp/<run>`` is removed on
-    every exit path; the record keeps the path and log. SIGKILL is left to the next start's sweep."""
-    import signal
-    import threading
-
-    from coordinator_core.ops.dispatch_emit import export_lifecycle, landing_export as le
-    from coordinator_core.testing import baseline_export
-
-    export_root = le.run_export_root(root, run_id)
-    export_lifecycle.sweep_orphan_exports(root, keep_run=run_id)
-    sigs = baseline_export._handled_signals()
-    previous: dict[int, object] = {}
-    if threading.current_thread() is threading.main_thread():
-        def _on_signal(signum, _frame):
-            for s in sigs:
-                signal.signal(s, signal.SIG_IGN)
-            raise _ChildInterrupted(signum)
-
-        for s in sigs:
-            previous[s] = signal.signal(s, _on_signal)
-    try:
-        return _isolated_body(root, path, log_path, run_id, params, tests, dropped, drop_note, run, dirty, head_sha)
-    except _ChildInterrupted as exc:
-        reason = f"retest interrupted by signal {exc.signum}"
-        _write_record(path, {
-            "run_id": run_id, "status": "error", "tests": tests, "reason": reason,
-            "isolated_export": {"root": export_root.as_posix()},
-            "log": str(path.with_suffix(".export.log")), "live_log": str(log_path),
-            "at": datetime.now(timezone.utc).isoformat(),
-        })
-        print(f"{path} error: {reason}")
-        return 2
-    finally:
-        for s in sigs:
-            if s in previous:
-                signal.signal(s, signal.SIG_IGN)
-        for name in export_lifecycle.EXPORT_DIR_NAMES:
-            baseline_export.remove(export_root.with_name(name))
-        for s, handler in previous.items():
-            signal.signal(s, handler)
-
-
-def _overlay_sha(root: Path, run_id: str) -> Optional[str]:
-    """The run's measured-rev ``overlay_sha`` (declared paths carrying a peer's hunks split down to the run's
-    own), or None when the record is absent, unreadable or names none; the export then overlays worktree bytes."""
-    from coordinator_core.ops.dispatch_emit.ask_contract import measured_rev_record_path
-
-    try:
-        data = json.loads(measured_rev_record_path(root, run_id).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    sha = data.get("overlay_sha") if isinstance(data, dict) else None
-    return sha if isinstance(sha, str) and sha else None
-
-
-def _untracked_at_overlay(root: Path, write_set: Sequence[str], overlay: str) -> list[str]:
-    """The ``write_set`` paths present as files in the worktree but absent from ``overlay``'s tree (the run's
-    own new files, never committed into the measured rev). Paths tracked at ``overlay`` stay off the list so
-    its split blobs are not replaced by peer-carrying worktree bytes. Object-store reads only; no git spawn."""
-    from coordinator_core.git.git_dir import resolve_git_common_dir
-    from coordinator_core.ops.dispatch_emit import landing_export as le
-
-    common = resolve_git_common_dir(root)
-    tree = le._commit_tree(common, overlay)
-    out: list[str] = []
-    for raw in write_set:
-        try:
-            rel = le._norm_landing(root, raw)
-        except le.LandingExportError:
-            continue
-        if (root / rel).is_file() and not le._tracked_at(common, tree, rel):
-            out.append(rel)
-    return out
-
-
-def _resolve_run_base(root: Path, run_id: str, params: dict) -> "tuple[Optional[str], Optional[str]]":
-    """``(base, refusal)``: the run's recorded base as a sha the launcher can clone, or ``(raw, reason)`` when
-    it cannot. A sha-shaped base passes as is; any other value (a run-suffixed ref) is resolved to its commit
-    sha by one ``git rev-parse``; one that names no commit, or leads with ``-``, is refused with the cwd. No
-    recorded base is ``(None, None)``: the export then clones HEAD."""
-    from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
-
-    raw = landing_retest.run_base_for(root, run_id, params) or None
-    if raw is None or landing_retest._SHA_RE.match(raw):
-        return raw, None
-    try:
-        if raw.startswith("-"):
-            raise cov.ExportError(f"{raw!r} is an option, not a ref")
-        return cov._commit_sha(root, raw), None
-    except (cov.ExportError, OSError) as exc:
-        return raw, f"run base {raw!r} is not a git sha and does not resolve to one ({exc}); refusing the launch in cwd {root}"
-
-
-def _isolated_body(
-    root: Path, path: Path, log_path: Path, run_id: str, params: dict, tests: list[str],
-    dropped: list[str], drop_note: str, run, dirty, head_sha,
-) -> int:
-    """Build ``scratch/warp/<run>/export`` (HEAD plus exactly the landing paths, never dirty paths), run
-    ``tests`` there then in the live tree under one shared deadline, and record both. Top-level ``status``
-    is the export's. A failed export build is ``error``, never a live-only run."""
-    from coordinator_core.ops.dispatch_emit import landing_export as le
-
-    _LAUNCHED_ARGV.clear()
-    _INFRA_SESSIONS.clear()
-    _RETRIED.clear()
-    deadline = time.monotonic() + RETEST_CHILD_TIMEOUT_SECS
-    path.parent.mkdir(parents=True, exist_ok=True)
-    now = lambda: datetime.now(timezone.utc).isoformat()  # noqa: E731
-
-    def _fail(reason: str, meta: dict, cause: Optional[str] = None) -> int:
-        record = {
-            "run_id": run_id, "status": "error", "tests": tests, "reason": reason,
-            "isolated_export": meta, "at": now(),
-        }
-        if cause:
-            record[landing_targeted_tests.ZERO_RUN_CAUSE_KEY] = cause
-        _write_record(path, record)
-        print(f"{path} error: {reason}")
-        return 2
-
-    run_base, refusal = _resolve_run_base(root, run_id, params)
-    if refusal is not None:
-        from coordinator_core.ops.dispatch_emit import clean_overlay_verify as cov
-
-        return _fail(refusal, {"run_base": run_base, "cwd": str(root)}, cov.ZERO_RUN_TEST_INFRA)
-    meta: dict = {}
-    try:
-        write_set, source = _landing_paths(root, run_id, params)
-        if not write_set:
-            reason = "landing path set not derivable (no readable run record write set)"
-            meta = {"files": []}
-            _write_record(path, {
-                "run_id": run_id, "status": "error", "tests": tests, "reason": reason,
-                "baseline_skipped": {"reason": reason, "files": {}},
-                "isolated_export": meta, "at": now(),
-            })
-            print(f"{path} error: {reason}")
-            return 2
-        export_root = le.run_export_root(root, run_id)
-        meta = {"root": export_root.as_posix(), "write_set": write_set, "files": write_set,
-                "write_set_source": source}
-        overlay = _overlay_sha(root, run_id)
-        if overlay:
-            meta["overlay_sha"] = overlay
-            untracked = _untracked_at_overlay(root, write_set, overlay)
-            if untracked:
-                meta["untracked_overlaid"] = untracked
-            meta["head"] = le.build_head_export(root, export_root, untracked, overlay).head_sha
-        else:
-            meta["head"] = le.build_head_export(root, export_root, write_set).head_sha
-    except RuntimeError as exc:
-        return _fail(str(exc), meta)
-    except le.LandingExportError as exc:
-        return _fail(f"isolated export failed: {exc}", meta)
-
-    export_log = path.with_suffix(".export.log")
-    marker = _row_marker(params)
-    status, reason, codes, export_log_used = _run_pass_retrying(run, export_root, tests, export_log, deadline, marker)
-    live_status, live_reason, live_codes, live_log_used = _run_pass_retrying(run, root, tests, log_path, deadline, marker)
-    baseline: dict = {}
-    reverify_ids = _reverify_failing_ids(params)
-    export_red = status == "fail" and export_log_used and 1 in codes and bool(_failed_node_ids(export_log, export_root))
-    if export_red or (status == "pass" and reverify_ids):
-        baseline = _head_baseline(
-            root, run, tests, export_root, export_log, path.with_suffix(".head.log"), deadline,
-            run_base, meta["head"], write_set,
-            reverify_ids, export_passed=not export_red,
-        )
-        if export_red:
-            baseline.update(_guard_hits(root, export_root, export_log, path.with_suffix(".head.log"), baseline, write_set))
-    return _write_dual(
-        root, path, log_path, export_log, run_id, tests, dropped, drop_note, meta, dirty, head_sha,
-        (status, reason, codes, export_log_used), (live_status, live_reason, live_codes, live_log_used), _fail,
-        baseline,
-    )
-
-
-def _guard_hits(
-    root: Path, export_root: Path, export_log: Path, head_log: Path, baseline: Mapping,
-    touched: Sequence[str],
-) -> dict:
-    """``{GUARD_HITS_KEY: {guard: {"tree": {path: n}, "head": {path: n}}}}`` for each declared always-run
-    guard red in the export pass, counted from the export log and the HEAD log ``_head_baseline`` already
-    wrote (``head_log``, or its ``.node.log`` on the head-node-measure path): no new pytest session. ``{}``
-    when no guard is red, or when the baseline was skipped or its HEAD log is absent: the gate then reads
-    the guard as unmeasured, never as baseline-only. Trap: a whole-file HEAD log also carries the file's
-    other tests' output, so a path those tests name counts on both sides."""
-    from coordinator_core.ops.dispatch_emit import always_run_guards as arg
-
-    base = baseline.get("baseline")
-    if not isinstance(base, Mapping) or not touched:
-        return {}
-    failed = _failed_node_ids(export_log, export_root)
-    red = [g for g in arg.declared_guards(root) if any(f == g or f.startswith((g + "::", g + "[")) for f in failed)]
-    if not red:
-        return {}
-    log = head_log.with_suffix(".node.log") if base.get("method") == "head-node-measure" else head_log
-    try:
-        tree_text = export_log.read_text(encoding="utf-8", errors="replace")
-        head_text = log.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return {}
-    tree, head = arg.touched_hits(tree_text, touched), arg.touched_hits(head_text, touched)
-    return {arg.GUARD_HITS_KEY: {g: {"tree": tree, "head": head} for g in red}}
-
-
-def _head_baseline(
-    root: Path, run, tests: list[str], export_root: Path, export_log: Path, head_log: Path,
-    deadline: float, base_sha: Optional[str] = None, export_sha: Optional[str] = None,
-    write_set: Sequence[str] = (), reverify_ids: Sequence[str] = (), export_passed: bool = False,
-) -> dict:
-    """``{"baseline": {method, base_sha, caused, foreign, evidence}}`` plus the ``_landing_checks`` keys
-    (``head_red``, ``owed_cleared``, ``head_sha``); ``export_sha`` the sha of ``export_root``. ``base_sha`` is the sha measured
-    (the run base when given, else HEAD); the "HEAD" below reads as that sha. ``caused`` is the export
-    pass's failed ids absent from a HEAD-only export run (classify's ``union - base``), per node id; ``foreign`` those
-    also red there; ``evidence`` the sorted HEAD-red ids. An id new at HEAD is never HEAD-red, so it is caused when
-    red in the export; an id removed since HEAD is ignored. Fail closed with ``{"baseline_skipped":
-    {reason, files}}`` (the gate stays fail-closed) when the HEAD export cannot be built, no targeted file
-    exists at HEAD, HEAD collection is unavailable, errors in a file (named), or yields 0 items overall or
-    for a file present at HEAD (named), the HEAD pass is not pass/fail, or the HEAD run's summary totals
-    (passed+failed+error+skipped+xfailed+xpassed, the log carries no per-id results) are below the HEAD
-    collected count. Collection runs before the HEAD pass so a skip avoids the costly run. The HEAD export
-    is always removed. ``export_passed`` (a green export carrying ``reverify_ids``): no HEAD pass, an empty
-    ``caused``/``foreign`` baseline, and only the ``_landing_checks`` measurements of ``reverify_ids``.
-
-    Traps: the ran-vs-collected check is an aggregate lower bound (a teardown error counts twice, a
-    shortfall in one session can hide behind an excess in another). A file present at HEAD that collects
-    0 for a legitimate reason (module-level skip, platform gate) also skips the baseline. Collect-only
-    and the run are separate invocations; verify their counts agree on a live tree before trusting a
-    baseline. A node-id target is run at HEAD as its whole file: an id absent at HEAD would make HEAD
-    collect-only exit 4 and drop the baseline, un-attributing every run-uncaused red in the file.
-    Ratified fail-closed: unbuildable argv, collect/run timeout, zero collected, a named collection
-    error, an unresolvable id or rootdir, and a missing summary line each write ``baseline_skipped``."""
-    from coordinator_core.ops.dispatch_emit import landing_export as le
-    from coordinator_core.testing import baseline_export
-
-    head_root = export_root.with_name("export-head")
-    files: dict[str, dict] = {}
-
-    def _skip(reason: str) -> dict:
-        return {"baseline_skipped": {"reason": reason, "files": files}}
-
-    def _node_or_skip(reason: str) -> dict:
-        """Whole-file HEAD pass unusable: measure only the export-red ids at HEAD. Unmeasured, or no id
-        collectable at HEAD, keeps the fail-closed skip."""
-        export_reds = _failed_node_ids(export_log, export_root)
-        measured = _measure(run, head_root, export_reds, head_log.with_suffix(".node.log"), deadline)
-        if measured is None or not measured[0]:
-            return _skip(reason)
-        _, failed = measured
-        baseline = {
-            "method": "head-node-measure",
-            "base_sha": measured_sha,
-            "caused": [n for n in export_reds if n not in failed],
-            "foreign": [n for n in export_reds if n in failed],
-            "evidence": sorted(failed),
-            "skipped_whole_file": reason,
-        }
-        baseline.update(_landing_checks(
-            root, run, baseline, export_root, head_root, head_log, deadline, measured_sha, base_sha, export_sha,
-            write_set, reverify_ids,
-        ))
-        return {"baseline": baseline}
-
-    try:
-        measured_sha = le.build_head_export(root, head_root, [], base_sha).head_sha
-        if export_passed:
-            baseline = {"method": "reverify-export-measure", "base_sha": measured_sha, "caused": [], "foreign": [], "evidence": []}
-            baseline.update(_landing_checks(
-                root, run, baseline, export_root, head_root, head_log, deadline, measured_sha, base_sha, export_sha,
-                write_set, reverify_ids,
-            ))
-            return {"baseline": baseline}
-        head_tests = list(dict.fromkeys(f for f in (t.split("::")[0] for t in tests) if (head_root / f).exists()))
-        if not head_tests:
-            return _skip("no targeted test file exists at HEAD")
-        collected = _collect_ids(run, head_root, head_tests, head_log.with_suffix(".collect.log"), deadline)
-        if isinstance(collected, str):
-            return _skip(collected)
-        head_ids, errored = collected
-        for f in dict.fromkeys(t.split("::")[0] for t in head_tests):
-            files[f] = {"head": sum(1 for i in head_ids if i.split("::")[0] == f)}
-        if errored:
-            for f in errored:
-                files[f] = {**files.get(f, {"head": 0}), "collection_error": True}
-            return _node_or_skip("HEAD collection error in: " + ", ".join(errored))
-        if not head_ids:
-            return _node_or_skip("HEAD pass collected 0 items")
-        empty = [f for f, c in files.items() if not c["head"]]
-        if empty:
-            return _node_or_skip("HEAD pass collected 0 items in: " + ", ".join(empty))
-        status, _, codes, used = _run_pass(run, head_root, head_tests, head_log, deadline)
-        if status not in ("pass", "fail", NO_TESTS_STATUS):
-            return _node_or_skip(f"HEAD pass {status}")
-        ran = _ran_total(head_log) if used else None
-        if ran is None or ran < len(head_ids):
-            return _node_or_skip(f"HEAD run did not run what it collected: ran {ran}, collected {len(head_ids)}")
-        red_at_head = set(_failed_node_ids(head_log, head_root)) if used and 1 in codes else set()
-        export_reds = _failed_node_ids(export_log, export_root)
-        baseline = {
-            "method": "isolated-export",
-            "base_sha": measured_sha,
-            "caused": [n for n in export_reds if n not in red_at_head],
-            "foreign": [n for n in export_reds if n in red_at_head],
-            "evidence": sorted(red_at_head),
-        }
-        baseline.update(_landing_checks(
-            root, run, baseline, export_root, head_root, head_log, deadline, measured_sha, base_sha, export_sha,
-            write_set, reverify_ids,
-        ))
-    except (le.LandingExportError, RuntimeError) as exc:
-        return _skip(f"HEAD export failed: {exc}")
-    finally:
-        baseline_export.remove(head_root)
-    return {"baseline": baseline}
-
-
 def _measure(run, root: Path, ids: Sequence[str], log: Path, deadline: float) -> Optional[tuple[set[str], set[str]]]:
     """``(present, failed)``: of ``ids``, the ones ``--collect-only`` finds under ``root`` and the ones
     red there. An id absent under ``root`` is in neither. None (unmeasured) when a collection or run is
-    broken or ran fewer tests than it named."""
+    broken or ran fewer tests than it named. Called by ``reverify_delivery._base_export_measure``."""
     files = list(dict.fromkeys(f for f in (i.split("::")[0] for i in ids) if (root / f).is_file()))
     if not files:
         return set(), set()
@@ -2016,78 +1698,6 @@ def _measure(run, root: Path, ids: Sequence[str], log: Path, deadline: float) ->
     if status not in ("pass", "fail") or not used or (_ran_total(log) or 0) < len(present):
         return None
     return set(present), (set(_failed_node_ids(log, root)) & set(present)) if 1 in codes else set()
-
-
-def _head_red_not_the_runs(
-    root: Path, base_sha: Optional[str], head: str, write_set: Sequence[str], red: set[str],
-) -> Optional[set[str]]:
-    """``red`` (the caused ids red at pure HEAD) minus what the run's own commits could have made red,
-    or None when HEAD cannot be told from the run's work. A checkpoint commit leaves the run's blobs in
-    HEAD, so a path of ``write_set`` changed between ``base_sha`` and ``head`` taints every id (None); an
-    id whose test file changed in that range stays caused. A range git cannot read (an unresolvable sha)
-    taints nothing: there is no run commit to find. Zero-spawn."""
-    from coordinator_core.git.git_state import diff_commit_trees
-
-    changes = diff_commit_trees(root, base_sha, head) if base_sha else None
-    if changes is None:
-        return red
-    changed = {c.path for c in changes}
-    if changed & {str(w).replace("\\", "/") for w in write_set}:
-        return None
-    return {i for i in red if i.split("::")[0].replace("\\", "/") not in changed}
-
-
-def _landing_checks(
-    root: Path, run, baseline: dict, export_root: Path, head_root: Path, head_log: Path, deadline: float,
-    measured_sha: str, base_sha: Optional[str], export_sha: Optional[str], write_set: Sequence[str] = (),
-    reverify_ids: Sequence[str] = (),
-) -> dict:
-    """The landing base checks, so ``dispatch.land_run`` only reads them: ``head_red`` the ``caused`` and
-    ``reverify_ids`` red at a pure-HEAD export (``head_root`` itself when ``measured_sha`` is HEAD, where
-    ``caused`` is green by construction), ``owed_cleared`` the owed ids (``unevidenced_ids(baseline)``) and
-    ``reverify_ids`` green at ``export_root`` (HEAD plus the landing paths), ``reverify_export_red`` the
-    ``reverify_ids`` red there (omitted without ``reverify_ids``), and ``head_sha`` the sha ``head_red`` was
-    measured at. ``head_red`` drops what ``_head_red_not_the_runs`` taints. A key whose measurement is
-    broken or ran fewer tests than named is omitted: the landing keeps those ids caused. Rebuilds
-    ``head_root`` at HEAD when the run base differs and ``caused`` or ``reverify_ids`` is non-empty (at
-    most that one build); the caller removes it."""
-    from coordinator_core.git.git_state import head_sha as current_head
-    from coordinator_core.ops.dispatch_emit import landing_export as le
-
-    out: dict = {}
-    caused = baseline["caused"]
-    reverify = list(dict.fromkeys(reverify_ids))
-    head, red = measured_sha, set()
-    try:
-        current = measured_sha if base_sha is None else current_head(root, fresh=True)
-        if (caused or reverify) and current != measured_sha:
-            head = le.build_head_export(root, head_root, [], None).head_sha
-        probe = reverify if head == measured_sha else list(dict.fromkeys([*caused, *reverify]))
-        if probe:
-            measured = _measure(run, head_root, probe, head_log.with_suffix(".red.log"), deadline)
-            red = None if measured is None else measured[1]
-            if red and head != measured_sha:
-                red = _head_red_not_the_runs(root, base_sha, head, write_set, red)
-    except (le.LandingExportError, RuntimeError):
-        red = None
-    if red is not None:
-        out[landing_targeted_tests.HEAD_RED_KEY] = sorted(red)
-        out[landing_targeted_tests.HEAD_SHA_KEY] = head
-    owed = landing_targeted_tests.unevidenced_ids(baseline)
-    wanted = list(dict.fromkeys([*owed, *reverify]))
-    owed_run = (set(), set()) if not wanted else _measure(run, export_root, wanted, head_log.with_suffix(".owed.log"), deadline)
-    if owed_run is not None:
-        out[landing_targeted_tests.OWED_CLEARED_KEY] = sorted(owed_run[0] - owed_run[1])
-        if reverify:
-            out[landing_targeted_tests.REVERIFY_EXPORT_RED_KEY] = sorted(owed_run[1] & set(reverify))
-        out.setdefault(landing_targeted_tests.HEAD_SHA_KEY, export_sha or measured_sha)
-    return out
-
-
-def _reverify_failing_ids(params: dict) -> list[str]:
-    """The review re-verify record's ``failing`` node ids, posix-normalised, minus the ids the record
-    names red at the run base (``BASE_RED_KEYS``). Empty when the run carries no re-verify record."""
-    return landing_targeted_tests.reverify_live_failing(landing_targeted_tests.reverify_record(params))
 
 
 def _names_own_path(log: Path, nodes: Sequence[str], write_set: Sequence[str]) -> set[str]:
@@ -2225,7 +1835,7 @@ def _write_dual(
     root, path, log_path, export_log, run_id, tests, dropped, drop_note, meta, dirty, head_sha,
     export_pass, live_pass, fail, baseline=None,
 ) -> int:
-    """Write the dual record of ``_isolated_child``; top-level ``status`` is the export pass's, and a
+    """Write the dual record of an export pass and a live pass; top-level ``status`` is the export pass's, and a
     ``baseline`` dict (``baseline`` or ``baseline_skipped``) is merged into the record."""
     now = lambda: datetime.now(timezone.utc).isoformat()  # noqa: E731
     status, reason, codes, export_log_used = export_pass
@@ -2397,10 +2007,8 @@ def main(
 
 
 def _child(args, root, path, log_path, run_id, params, tests, dropped, drop_note, run, dirty, head_sha) -> int:
-    """The detached child's work: run ``tests`` and write the terminal record (isolated or live-tree)."""
-    if args.isolated_export:
-        return _isolated_child(root, path, log_path, run_id, params, tests, dropped, drop_note, run, dirty, head_sha)
-
+    """The detached child's work: run ``tests`` in the working tree and write the terminal record. The
+    ``--isolated-export`` flag is accepted and ignored."""
     path.parent.mkdir(parents=True, exist_ok=True)
     status, reason, codes, log_used = _run_pass_retrying(
         run, root, tests, log_path, time.monotonic() + RETEST_CHILD_TIMEOUT_SECS, _row_marker(params),
@@ -2438,11 +2046,7 @@ def _child(args, root, path, log_path, run_id, params, tests, dropped, drop_note
         failed = _failed_node_ids(log_path, root)
         record[landing_retest.FAILED_TESTS_PARAM] = failed
         if status == "fail":
-            deadline = time.monotonic() + RETEST_CHILD_TIMEOUT_SECS
-            record.update(_classify_reds(
-                root, run_id, params, log_path, failed,
-                lambda ids: _head_red_ids(run, root, ids, log_path, deadline),
-            ))
+            record.update(_classify_reds(root, run_id, params, log_path, failed))
     _stamp_dropped(record, dropped, drop_note)
     if log_used:
         record["log"] = str(log_path)

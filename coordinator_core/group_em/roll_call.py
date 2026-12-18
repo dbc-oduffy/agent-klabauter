@@ -97,12 +97,22 @@ def record_path(roll_call_id: str, home: Optional[Path] = None) -> Path:
     return base / RECORD_DIRNAME / (roll_call_id + ".json")
 
 
+_HELPER_FACE_NAME_PREFIX = "unimatrix-transport-"
+
+
 def _exclusion(
-    session_id: str, role: Optional[str] = None, unimatrix_address: Optional[str] = None
+    session_id: str,
+    role: Optional[str] = None,
+    unimatrix_address: Optional[str] = None,
+    far_name: Optional[str] = None,
 ) -> Optional[str]:
+    """Why a row is no addressee. ``far_name`` is the name of a row on another box: a ``peer-`` row there
+    is that box's own session reached over Unimatrix (a far Grok), not a local transport face."""
     if session_id.startswith(CODEX_MIRROR_PREFIX):
         return "codex_mirror"
-    if session_id.startswith(ROUTER_FACE_PREFIX):
+    if session_id.startswith(ROUTER_FACE_PREFIX) and (
+        far_name is None or far_name.startswith(_HELPER_FACE_NAME_PREFIX)
+    ):
         return "unimatrix_transport"
     if role in (ROLE_WORKER_LEG, ROLE_SUBAGENT):
         return role
@@ -179,7 +189,10 @@ def resolve_addressees(
     no_name, duplicate_address, no_session_id, box_silent (a box that yielded no session, keyed
     by its box id)). No live session is dropped unrecorded: a snapshot session on a box already
     reached by Unimatrix rows is addressed unless a roster row (by session id or name) already
-    covers it, then excluded ``duplicate_address``. A far row with no ``role`` (an un-upgraded box)
+    covers it, then excluded ``duplicate_address``. A ``peer-`` row on another box with no real
+    session row of the same address is that box's own session (a far Grok) and is addressed; a local one is a transport face. A local row's
+    ``unimatrix_address`` has its IP-label suffix stripped (a local session is registered by its bare
+    name). A far row with no ``role`` (an un-upgraded box)
     is addressed. Names are normalised (``normalise_name``: a trailing IP or box-id suffix is
     stripped) and a far key addressed once. A published snapshot (the fallback for a down box) older
     than ``remote_roster.SNAPSHOT_TTL_S`` at ``now`` (default the wall clock) names no live session.
@@ -213,6 +226,11 @@ def resolve_addressees(
     box_ids = {own_id, own_box, *boxes, *snaps, *(getattr(r, "box", None) for r in roster_rows)} - {None, ""}
     seen_far: set = set()
     roster_seen: dict = {}
+    real_addresses = {
+        getattr(r, "unimatrix_address", None)
+        for r in roster_rows
+        if not r.session_id.startswith(ROUTER_FACE_PREFIX)
+    } - {None, ""}
     for row in roster_rows:
         address = getattr(row, "unimatrix_address", None) or None
         if getattr(row, "box", None) and row.box != own_box:
@@ -220,7 +238,12 @@ def resolve_addressees(
             seen["sids"].add(row.session_id)
             if row.name:
                 seen["names"].add(normalise_name(row.name, box_ids))
-        reason = _exclusion(row.session_id, row.role, address)
+        far_row_name = (
+            (row.name or "")
+            if getattr(row, "box", None) and own_box and row.box != own_box and address not in real_addresses
+            else None
+        )
+        reason = _exclusion(row.session_id, row.role, address, far_row_name)
         if reason is None and (row.is_self or row.session_id == caller_session_id):
             reason = "self"
         if reason is None and not row.name:
@@ -249,6 +272,7 @@ def resolve_addressees(
                 "name": name,
                 "session_id": row.session_id,
                 "unimatrix_address": address,
+                "kind": row.kind,
                 "via": VIA_UNIMATRIX,
             })
         else:
@@ -256,7 +280,7 @@ def resolve_addressees(
                 "session_id": row.session_id,
                 "name": name,
                 "kind": row.kind or "claude",
-                "unimatrix_address": address,
+                "unimatrix_address": (_IP_SUFFIX_RE.sub("", address) or address) if address else address,
             })
 
     silent: list = []
@@ -296,18 +320,51 @@ def resolve_addressees(
     return {"local": local, "far": far, "excluded": excluded, "silent_boxes": silent}
 
 
+_TASK_TOOLS = {
+    "claude": "TaskCreate any live work missing from your Tasks list and TaskUpdate each item's status",
+    "codex": "put every live work item in your update_plan plan with its status",
+    "grok": "put every live work item in your todo_write list with its status",
+    "mistral": "put every live work item in your todo list (todo tool, action=write) with its status",
+}
+_NO_TASK_TOOL = (
+    "1. You have no task-list tool to update, so state your live work in the activity field of "
+    "your reply instead: each live item and its status (running, waiting, blocked), and what you "
+    "dropped as finished or stale. Saying nothing is not an answer while live work exists."
+)
+
+
+def _step_one(harness: Optional[str]) -> str:
+    """Step 1 for ``harness`` (a roster ``kind``): bring the task list level with live work."""
+    tool = _TASK_TOOLS.get(harness or "")
+    if tool is None:
+        return _NO_TASK_TOOL
+    return (
+        f"1. Bring your task list up to date with your live work: {tool}, and drop finished or "
+        "stale items. An empty list is not done while live work exists."
+    )
+
+
+def localize_ask(text: str, harness: Optional[str]) -> str:
+    """``text`` (a ``render_ask`` result) with step 1 swapped for ``harness``'s own line."""
+    return text.replace(_step_one("claude"), _step_one(harness), 1)
+
+
 def render_ask(
-    roll_call_id: str, note: Optional[str] = None, origin_box: Optional[str] = None
+    roll_call_id: str,
+    note: Optional[str] = None,
+    origin_box: Optional[str] = None,
+    harness: Optional[str] = "claude",
 ) -> str:
-    """The one templated ask every addressee receives; ``origin_box`` is the issuing box id."""
+    """The one templated ask every addressee receives; ``origin_box`` is the issuing box id.
+
+    ``harness`` is the addressee's roster ``kind``; the stored record text is the claude form and
+    delivery applies ``localize_ask`` per row."""
     lines = [
         f"ROLL CALL {roll_call_id}: stop and answer this before anything else.",
         "",
-        "1. Prune your Tasks list: drop finished or stale items so it holds only live work.",
+        _step_one(harness),
         "2. Refocus on your goals: re-read them and re-point the remaining work at them.",
-        "3. Only if you have work that needs a later check, run /loop 2h <goal> (fixed "
-        "interval, never a bare /loop); otherwise no loop.",
-        "4. Reply with the groupem.roll_call_reply op (roll_call_id, session_key, goals, "
+        "3. Reply with the groupem.roll_call_reply op (roll_call_id, session_key, goals, "
         "priority_goal_id, optional activity"
         + (", origin_box" if origin_box else "")
         + "), one entry per goal with these fields, all required:",
@@ -321,13 +378,13 @@ def render_ask(
         "   Put done/next narrative in activity; it goes to the log, not the brief.",
         "   No goals? Reply with jobs (id, pid, cores, hard stop), queued (what waits on the G-EM) "
         "and eta; session_key defaults to your own session.",
-        "5. Answer in two phases, each its own reply with phase set: phase=checkin now (the goals "
+        "4. Answer in two phases, each its own reply with phase set: phase=checkin now (the goals "
         "above), then phase=scout later with scout evidence as a report carrying all of:",
         "   - " + ", ".join(REPORT_FIELDS),
         "   Each phase has its own deadline; a missing or late phase is shown per phase.",
     ]
     if origin_box:
-        lines += [f"   origin_box: pass {origin_box} so the reply reaches the issuing box."]
+        lines += [f"   origin_box: pass {origin_box} verbatim (any commas included) so the reply reaches the issuing box."]
     if note:
         lines += ["", f"Note from the caller: {note}"]
     return "\n".join(lines)
