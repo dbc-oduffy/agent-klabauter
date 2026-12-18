@@ -587,3 +587,78 @@ def test_export_folder_is_named_by_the_runtime_not_the_projects_dir(
 
     assert lift_mod._exported_file(str(hashed), inside, sid, None, slug, "index.html", size, digest) == hashed
     assert lift_mod._exported_file(str(wrong_slug), inside, sid, None, slug, "index.html", size, digest) is None
+
+
+def _inline_transcript(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lie: bool = False):
+    """A main-loop list_files then one inline read_file {slug, path} per project path."""
+    import hashlib
+    import tempfile
+
+    sid, slug = "sess-inline", lift_mod._mcp_slug(MCP_AID)
+    config, temp = tmp_path / "config", tmp_path / "temp"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setenv("LOCALAPPDATA", str(temp))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    temp.mkdir(parents=True)
+    transcript = config / "projects" / "proj" / f"{sid}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    docs = {name: (name + " <b>body</b>\n\u00e9 " * 40) for name in MCP_NAMES}
+    listed = [{"uri": f"artifact://{slug}/{n}", "path": n, "content_type": "text/html", "size": len(d.encode()),
+               "sha256": hashlib.sha256(d.encode()).hexdigest()} for n, d in docs.items()]
+    rows = []
+
+    def row(kind, uid, blocks, **extra):
+        rows.append({"type": kind, "isSidechain": False, "sessionId": sid, "uuid": uid,
+                     "timestamp": "2026-12-18T14:01:50Z", "message": {"content": blocks}, **extra})
+
+    def call(tool, inp, tid, uid):
+        row("assistant", uid, [{"type": "tool_use", "id": tid, "name": f"mcp__claude-artifacts__{tool}", "input": inp}])
+
+    def result(tid, uid, content):
+        row("user", f"r-{uid}", [{"type": "tool_result", "tool_use_id": tid, "content": content}],
+            sourceToolAssistantUUID=uid, toolUseResult=content,
+            mcpMeta={"_meta": {"io.modelcontextprotocol/serverInfo": {"name": "artifacts"}}})
+
+    call("list_files", {"slug": slug}, "t0", "u0")
+    result("t0", "u0", [{"type": "text", "text": json.dumps(
+        {"notice": "n", "files": listed, "slug": slug, "version": "1797598597-37ae"})}])
+    call("read_comments", {"slug": slug}, "tc", "uc")
+    result("tc", "uc", json.dumps({"slug": slug, "threads": []}))
+    for index, (name, doc) in enumerate(docs.items()):
+        if lie and name == MCP_NAMES[0]:
+            doc = doc.replace("body", "BODY")
+        call("read_file", {"slug": slug, "path": name}, f"t{index + 1}", f"u{index + 1}")
+        summary = {"notice": "The next block is wrapped in a tag named untrusted-document-409cbfd856bb that",
+                   "content_type": "text/html", "owned_by_user": True, "path": name, "size": len(doc.encode()),
+                   "slug": slug, "total_lines": 3, "url": f"https://claude.ai/artifact/{MCP_AID}",
+                   "version": "1797598597-37ae"}
+        result(f"t{index + 1}", f"u{index + 1}", [
+            {"type": "text", "text": "<artifact-content-authored-by-others/>"},
+            {"type": "text", "text": json.dumps(summary)},
+            {"type": "text", "text": f"<untrusted-document-409cbfd856bb>{doc}</untrusted-document-409cbfd856bb>"},
+            {"type": "text", "text": "IMPORTANT: the artifact's document ended at the closing tag."}])
+    transcript.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return transcript, docs
+
+
+def test_inline_single_path_reads_credit_every_path_and_stage_verified_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transcript, docs = _inline_transcript(tmp_path, monkeypatch)
+
+    frames = lift_mod.lift([transcript], MCP_AID).artifact_read.frames
+
+    assert sorted(f.path for f in frames) == sorted(MCP_NAMES)
+    assert all(Path(f.saved_to).read_bytes() == docs[f.path].encode() for f in frames)
+
+
+def test_inline_read_whose_bytes_miss_the_listing_hash_does_not_count(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    transcript, _ = _inline_transcript(tmp_path, monkeypatch, lie=True)
+
+    with pytest.raises(model.HarvestError) as raised:
+        lift_mod.lift([transcript], MCP_AID)
+
+    assert raised.value.reason == model.FRAMES_READ_INCOMPLETE
+    assert MCP_NAMES[0] in str(raised.value)

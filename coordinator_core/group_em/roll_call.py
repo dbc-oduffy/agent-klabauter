@@ -174,13 +174,16 @@ def resolve_addressees(
     True`` when the box snapshot is down. A roster row on another Unimatrix box than the local one
     is a far row ``{key, box_id, name, session_id, unimatrix_address, via: "unimatrix"}``; a row
     with no box or the local box is local. Rows sharing one ``unimatrix_address`` are addressed
-    once (the repeat is excluded ``duplicate_address``), and a registry or snapshot box already
-    reached by such rows is not addressed again. ``excluded`` rows are ``{key, reason}`` (reasons:
-    self, codex_mirror, unimatrix_transport (a ``peer-`` row with no address), worker_leg,
-    subagent, no_name, duplicate_address); a far row with no ``role`` (an un-upgraded box) is
-    addressed. Names are normalised (``normalise_name``: a trailing IP or box-id suffix is
+    once (the repeat is excluded ``duplicate_address``). ``excluded`` rows are ``{key, reason}``
+    (reasons: self, codex_mirror, unimatrix_transport (a ``peer-`` row), worker_leg, subagent,
+    no_name, duplicate_address, no_session_id, box_silent (a box that yielded no session, keyed
+    by its box id)). No live session is dropped unrecorded: a snapshot session on a box already
+    reached by Unimatrix rows is addressed unless a roster row (by session id or name) already
+    covers it, then excluded ``duplicate_address``. A far row with no ``role`` (an un-upgraded box)
+    is addressed. Names are normalised (``normalise_name``: a trailing IP or box-id suffix is
     stripped) and a far key addressed once. A published snapshot (the fallback for a down box) older
-    than ``remote_roster.SNAPSHOT_TTL_S`` at ``now`` (default the wall clock) names no live session. Far boxes come from the box registry (minus this box, by id or by root) united with
+    than ``remote_roster.SNAPSHOT_TTL_S`` at ``now`` (default the wall clock) names no live session.
+    Far boxes come from the box registry (minus this box, by id or by root) united with
     the snapshot files; a registered box with no usable snapshot falls back to its own published
     snapshot, and ``silent_boxes`` lists boxes that yielded no session.
     """
@@ -209,8 +212,14 @@ def resolve_addressees(
     roster_rows = list(peer_roster.build_roster(repo_root, box_wide=True))
     box_ids = {own_id, own_box, *boxes, *snaps, *(getattr(r, "box", None) for r in roster_rows)} - {None, ""}
     seen_far: set = set()
+    roster_seen: dict = {}
     for row in roster_rows:
         address = getattr(row, "unimatrix_address", None) or None
+        if getattr(row, "box", None) and row.box != own_box:
+            seen = roster_seen.setdefault(box_registry.fold_box_id(row.box), {"sids": set(), "names": set()})
+            seen["sids"].add(row.session_id)
+            if row.name:
+                seen["names"].add(normalise_name(row.name, box_ids))
         reason = _exclusion(row.session_id, row.role, address)
         if reason is None and (row.is_self or row.session_id == caller_session_id):
             reason = "self"
@@ -252,8 +261,8 @@ def resolve_addressees(
 
     silent: list = []
     for box_id in sorted(set(snaps) | set(boxes)):
-        if any(box_registry.same_box(box_id, reached) for reached in reached_boxes):
-            continue
+        reached = any(box_registry.same_box(box_id, r) for r in reached_boxes)
+        seen = roster_seen.get(box_registry.fold_box_id(box_id), {"sids": set(), "names": set()})
         snap = snaps.get(box_id) or {"reachable": False, "sessions": []}
         unreachable = not snap.get("reachable")
         sessions = snap.get("sessions", [])
@@ -261,23 +270,26 @@ def resolve_addressees(
             sessions = _fresh_published(remote_roster.snapshot_path(base, box_id), when)
             if not sessions and box_id in boxes:
                 sessions = _published_sessions(boxes[box_id], when)
-        if not sessions:
+        if not sessions and not reached:
             silent.append(box_id)
+            excluded.append({"key": box_id, "reason": "box_silent"})
         for sess in sessions:
             sid = sess.get("session_id")
             if not isinstance(sid, str) or not sid:
+                excluded.append({"key": box_id + ":", "reason": "no_session_id"})
                 continue
             key = remote_identity.peer_key(box_id, sid)
+            name = normalise_name(sess.get("name"), box_ids)
             reason = _exclusion(sid, sess.get("role"))
             if reason is None and not sess.get("name"):
                 reason = "no_name"
-            if reason is None and key in seen_far:
+            if reason is None and (key in seen_far or (reached and (sid in seen["sids"] or name in seen["names"]))):
                 reason = "duplicate_address"
             if reason:
                 excluded.append({"key": key, "reason": reason})
             else:
                 seen_far.add(key)
-                far_row = {"key": key, "box_id": box_id, "name": normalise_name(sess.get("name"), box_ids)}
+                far_row = {"key": key, "box_id": box_id, "name": name}
                 if unreachable:
                     far_row["unreachable"] = True
                 far.append(far_row)

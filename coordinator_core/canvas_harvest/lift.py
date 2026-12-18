@@ -270,6 +270,79 @@ def _mcp_frames(state: _State, payload: dict, paths, texts: list, sid: str, slug
     return frames
 
 
+_INLINE_DOC = re.compile(r"<(untrusted-document-[0-9a-f]{6,64})>(.*)</\1>", re.S)
+
+
+def _stage_inline(data: bytes, transcript: Path, sid: str, agent: str | None, slug: str, name: str,
+                  digest: str) -> Path | None:
+    """Place inline-read bytes where `_exported_file` accepts them, then return its verified path."""
+    if any(model._part_refusal(part) for part in name.split("/")):
+        return None
+    root = _export_root()
+    if root is None:
+        return None
+    target = root / "claude" / "canvas-harvest-inline" / sid / "scratchpad" / "artifact-files" / slug
+    target = target.joinpath(*name.split("/"))
+    try:
+        current = root
+        for part in target.relative_to(root).parts[:-1]:
+            current /= part
+            try:
+                current.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+        scratch = target.with_name(f".{target.name}.{os.getpid()}.tmp")
+        fd = os.open(scratch, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0), 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(scratch, target)
+    except OSError:
+        return None
+    return _exported_file(str(target), transcript, sid, agent, slug, name, len(data), digest)
+
+
+def _on_inline_read(state: _State, call: dict, texts: list, context: tuple, at: str, directory: Path) -> None:
+    """A main-loop read_file {slug, path}: the document comes back inline, bound by the listing's sha256."""
+    inp = call["input"]
+    slug, name = state.mcp_slug, inp.get("path")
+    summaries = [v for text in texts if text.startswith("{") and isinstance(v := _mcp_json(text), dict)]
+    documents = [text for text in texts if text.startswith("<untrusted-document-")]
+    if len(summaries) != 1 or len(documents) != 1 or "files" in summaries[0] or not model.is_project_file(name):
+        return
+    payload = summaries[0]
+    version = payload.get("version")
+    reported_url = payload.get("url")
+    wrapped = _INLINE_DOC.fullmatch(documents[0])
+    if (
+        payload.get("slug") != slug or payload.get("path") != name or not isinstance(version, str) or not version
+        or not isinstance(reported_url, str) or model.artifact_id_from_url(reported_url) != state.artifact_id
+        or wrapped is None or not isinstance(payload.get("notice"), str) or wrapped[1] not in payload["notice"]
+    ):
+        return
+    state.note_version(version, at)
+    listed = state.mcp_listing.get(name)
+    content_type = payload.get("content_type")
+    size = payload.get("size")
+    if listed is None or listed[0] != content_type or listed[1] != size:
+        return
+    try:
+        data = wrapped[2].encode("utf-8")
+    except UnicodeEncodeError:
+        return
+    if len(data) != size or hashlib.sha256(data).hexdigest() != listed[2]:
+        return
+    state.resource_bytes += size
+    if state.resource_bytes > _MAX_TOTAL_RESOURCE_BYTES:
+        raise model.HarvestError(model.RECORD_TOO_LARGE, "aggregate MCP resource bytes exceed ceiling")
+    source = _stage_inline(data, call["transcript"], context[0], context[2] if context[1] else None, slug, name, listed[2])
+    if source is None:
+        return
+    state.mcp_context = context
+    state.bound({"sessionId": context[0]}, directory)
+    normalized = {**payload, "ver": version, "url": f"https://claude.ai/artifact/{state.artifact_id}"}
+    state.on_files(normalized, [{"path": name, "sha256": listed[2], "saved_to": str(source)}], at, directory)
+
+
 def _on_mcp_result(state: _State, call: dict, block: dict, entry: dict, at: str, directory: Path) -> None:
     context = _mcp_context(entry)
     sid = context[0]
@@ -301,6 +374,9 @@ def _on_mcp_result(state: _State, call: dict, block: dict, entry: dict, at: str,
         return
     texts = [b["text"] for b in content if isinstance(b, dict) and b.get("type") == "text"
              and isinstance(b.get("text"), str)]
+    if tool == "read_file" and isinstance(inp.get("path"), str) and "paths" not in inp:
+        _on_inline_read(state, call, texts, context, at, directory)
+        return
     summaries = [value for text in texts if isinstance(value := _mcp_json(text), dict) and "files" in value]
     if len(summaries) != 1:
         return

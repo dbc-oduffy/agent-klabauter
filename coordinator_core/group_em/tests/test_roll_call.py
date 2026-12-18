@@ -180,6 +180,56 @@ def test_snapshot_box_already_reached_by_unimatrix_rows_is_not_double_addressed(
     assert sorted(r["key"] for r in out["far"]) == ["boxC:cccc-3", "uni-mini:sid-2"]
 
 
+def test_every_live_session_on_four_boxes_is_addressed_or_excluded_with_a_reason(roster, tmp_path, local_box):
+    roster.extend([
+        _face("machine-a-claude", "machine-a-em", box="uni-home"),
+        _face("machine-a-grok", "machine-a-grok", box="uni-home", address="machine-a-grok"),
+        _face("mac-claude", "mac-em", box="mac", address="mac-em.mac"),
+        _face("mac-codex", "mac-codex", box="mac", address="mac-codex.mac"),
+    ])
+    _register(tmp_path, "mac", tmp_path / "far" / "mac")
+    _register(tmp_path, "gipsy", tmp_path / "far" / "gipsy")
+    _register(tmp_path, "machine-b", tmp_path / "far" / "machine-b")
+    _register(tmp_path, "ghostbox", tmp_path / "far" / "ghostbox")
+    _snapshot(tmp_path, "mac", [
+        _sess("mac-claude", "mac-em"),
+        _sess("mac-grok", "mac-grok"),
+        _sess("mac-name-dup", "mac-codex"),
+    ])
+    _snapshot(tmp_path, "gipsy", [
+        _sess("gip-grok-1", "grok-example-stats-repo-gipsy"),
+        _sess("gip-grok-2", "grok-example-retrieval-repo-gipsy"),
+        _sess("peer-grok-77", "grok-face"),
+        {**_sess("gip-leg", "leg"), "role": "worker_leg"},
+        {**_sess("gip-anon", None)},
+    ])
+    _snapshot(tmp_path, "machine-b", [_sess("dp-codex", "codex-example-fleet"), _sess("dp-claude", "example-fleet-em")], ok=False)
+    out = roll_call.resolve_addressees("/x", None, snapshot_dir=str(tmp_path), local_id="boxA")
+    addressed = {r["key"] for r in out["far"]} | {r["session_id"] for r in out["local"]}
+    reasons = {e["key"]: e["reason"] for e in out["excluded"]}
+    assert addressed == {
+        "machine-a-claude", "machine-a-grok", "mac:mac-claude", "mac:mac-codex", "mac:mac-grok",
+        "gipsy:gip-grok-1", "gipsy:gip-grok-2", "machine-b:dp-codex", "machine-b:dp-claude",
+    }
+    assert reasons == {
+        "mac:mac-claude": "duplicate_address",
+        "mac:mac-name-dup": "duplicate_address",
+        "gipsy:peer-grok-77": "unimatrix_transport",
+        "gipsy:gip-leg": "worker_leg",
+        "gipsy:gip-anon": "no_name",
+        "ghostbox": "box_silent",
+    }
+    assert out["silent_boxes"] == ["ghostbox"]
+    live = (
+        {"machine-a-claude", "machine-a-grok", "mac-claude", "mac-codex", "mac-grok", "mac-name-dup",
+         "gip-grok-1", "gip-grok-2", "peer-grok-77", "gip-leg", "gip-anon", "dp-codex", "dp-claude"}
+    )
+    accounted = {k.split(":", 1)[-1] for k in addressed | set(reasons) if k != "ghostbox"}
+    assert accounted == live
+    assert {r["key"] for r in out["far"] if r["box_id"] == "machine-b"} == {"machine-b:dp-codex", "machine-b:dp-claude"}
+    assert all(r.get("unreachable") for r in out["far"] if r["box_id"] == "machine-b")
+
+
 def test_far_row_replied_by_bare_session_id_or_address_is_not_missing(tmp_path):
     addressees = {
         "local": [],

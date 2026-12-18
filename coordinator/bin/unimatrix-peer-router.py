@@ -5847,11 +5847,14 @@ class Router:
         if req.get("engine_notice") is True or any(
                 key in req for key in ("as_target", "as_session", "as_session_explicit")):
             return "a roll-call sender carries no engine-notice flag or session binding"
-        root = str(Path(__file__).resolve().parents[2])
-        if not os.path.isdir(os.path.join(root, "coordinator_core")):
-            return f"roll call {rid} cannot be verified: coordinator_core is not beside this router"
+        try:
+            root = _sibling("lib/cc_invoke.py", "unimatrix_cc_invoke").resolve_engine_root(__file__)
+        except Exception as exc:  # noqa: BLE001 - no resolvable engine is refused, never trusted
+            return f"roll call {rid} cannot be verified: no engine root ({type(exc).__name__})"
+        if not root or not os.path.isdir(os.path.join(root, "coordinator_core")):
+            return f"roll call {rid} cannot be verified: coordinator_core is not under the resolved engine root"
         if root not in sys.path:
-            sys.path.append(root)
+            sys.path.insert(0, root)
         try:
             from coordinator_core.group_em import roll_call
             record = roll_call.load_record(rid)
