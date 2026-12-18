@@ -130,6 +130,12 @@ def _token_records(repo_root: Path) -> Iterator[dict]:
     yield from _run_token.live_records(repo_root)
 
 
+def _token_record(repo_root: Path, run_id: str) -> Optional[dict]:
+    """The run's fresh unclaimed token record by exact read; no directory listing (a listing per run is
+    quadratic over the live siblings a landing weighs)."""
+    return _run_token.live_record(repo_root, run_id)
+
+
 def _read_json(path: Path) -> Optional[dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
@@ -585,7 +591,7 @@ def runner_unproven(
     try:
         root = Path(repo_root)
         if record is None or record.get("run_id") != run_id:
-            record = next((r for r in _token_records(root) if r.get("run_id") == run_id), None)
+            record = _token_record(root, run_id)
         if record is None or not _stage_minted(root, run_id) or _holds_ended_marker(root, run_id):
             return False
         if _fire_hosts_run(root, run_id):
@@ -621,7 +627,7 @@ def minted_only_stranded(
 
         root = Path(repo_root)
         if record is None or record.get("run_id") != run_id:
-            record = next((r for r in _token_records(root) if r.get("run_id") == run_id), None)
+            record = _token_record(root, run_id)
         if record is None or _holds_ended_marker(root, run_id):
             return False
         run_dir = _ask_record_dir(root, run_id)
@@ -958,7 +964,7 @@ def _launched_after(root: Path, run_id: str, since: float, record: Optional[dict
     except OSError:
         pass
     if record is None:
-        record = next((r for r in _token_records(root) if r.get("run_id") == run_id), None)
+        record = _token_record(root, run_id)
     session_id = (record or {}).get("session_id")
     script = (record or {}).get("script_path")
     if not (isinstance(session_id, str) and session_id and isinstance(script, str) and script):

@@ -121,3 +121,13 @@ def test_a_launch_record_keeps_proving_a_runner_without_a_fire(repo, placeholder
         json.dumps({"scriptPath": SCRIPT, "fired_at": placeholder_run["minted_at"] + 1}), encoding="utf-8"
     )
     assert warp_live.runner_unproven(repo, "r1", now=_late(placeholder_run)) is False
+
+
+def test_the_runner_check_reads_its_token_by_name_never_by_listing(repo, placeholder_run, monkeypatch):
+    # invariant: a landing weighs every live sibling, so a token listing per run is quadratic (8.33s co_declared_peer_holds).
+    def listed(root):
+        raise AssertionError("runner_unproven listed the token dir")
+
+    monkeypatch.setattr(run_token, "live_records", listed)
+    assert warp_live.runner_unproven(repo, "r1", now=_late(placeholder_run)) is True
+    assert warp_live.minted_only_stranded(repo, "r1", now=_late(placeholder_run)) is False

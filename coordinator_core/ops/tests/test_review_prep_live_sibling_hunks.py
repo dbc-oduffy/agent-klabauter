@@ -16,7 +16,7 @@ import pytest
 from coordinator_core.git import git_objects
 from coordinator_core.ops import review_prep as rp
 from coordinator_core.ops import warp_run_deliverable
-from coordinator_core.ops.dispatch_emit import own_hunk_candidate, run_token, run_withhold
+from coordinator_core.ops.dispatch_emit import measured_rev, own_hunk_candidate, run_token, run_withhold
 from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
 from coordinator_core.session import claim_index, liveness
 from coordinator_core.win_portability import no_console_creationflags
@@ -222,3 +222,23 @@ def test_a_run_that_withheld_every_path_is_refused_by_that_cause(repo: Path) -> 
 
     assert not reply.get("slices"), reply
     assert "every path is withheld from the run" in (reply.get("error") or ""), reply
+
+
+def test_a_sibling_declared_file_in_the_measured_set_is_not_the_runs_to_review(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        run_token, "held_records", lambda root: [{"run_id": SIB_A, "minted_at": "2026-12-16T10:00:01Z", "session_id": "sess-sib"}]
+    )
+    monkeypatch.setattr(warp_run_deliverable, "_live_peer_run", lambda *a, **kw: True)
+    (repo / OTHER).write_text("x = 1\n", encoding="utf-8", newline="\n")
+    _git(repo, "add", OTHER)
+    _git(repo, "commit", "-q", "-m", "other")
+    (record_dir(repo, RUN) / "manifest.json").write_text(json.dumps({"review_declared_paths": [OTHER]}), encoding="utf-8")
+    (record_dir(repo, SIB_A) / "manifest.json").write_text(json.dumps({"rows": [{"writes": [SHARED]}]}), encoding="utf-8")
+    (repo / OTHER).write_text("x = 2\n", encoding="utf-8", newline="\n")
+    (repo / SHARED).write_text(_body(x_10=SIB_A_LINE), encoding="utf-8", newline="\n")
+    measured_rev.touched_record_path(repo, RUN).write_text(json.dumps([OTHER, SHARED]), encoding="utf-8")
+
+    reply = _prep(repo)
+
+    assert not reply.get("error"), reply
+    assert [path for review_slice in reply["slices"] for path in review_slice["files"]] == [OTHER], reply

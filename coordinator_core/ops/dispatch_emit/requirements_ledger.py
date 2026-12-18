@@ -285,7 +285,24 @@ def _run_is_minted(root: Path, run_id: str) -> bool:
         pass
     if _halted_record_witness(root, run_id) or _emit_receipt_witness(root, run_id):
         return True
+    if _run_manifest_witness(root, run_id):
+        return True
     return _parent_lists_run(root, run_id)
+
+
+def _run_manifest_witness(root: Path, run_id: str) -> bool:
+    """True when the run's own record directory holds an engine-staged `manifest.json` whose `run_dir` names
+    that run: a warp run halted or dead before any token, spill, parent record or `halted.json` still carries
+    its manifest. A manifest naming another run, or an unreadable one, is no witness."""
+    try:
+        base = run_dir(root, run_id)
+        data = json.loads((base / "manifest.json").read_text(encoding="utf-8"))
+    except (LedgerRefused, OSError, ValueError):
+        return False
+    named = data.get("run_dir") if isinstance(data, dict) else None
+    if not isinstance(named, str):
+        return False
+    return named.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1] == run_id
 
 
 def _emit_receipt_witness(root: Path, run_id: str) -> bool:
@@ -2272,6 +2289,27 @@ def route_takeover_available(repo_root: Path, run_id: str) -> bool:
     return owner is None or not session_live(owner)
 
 
+def _takeover_recorded_to(repo_root: Path, run_id: str, owner: Optional[str], session: object) -> bool:
+    """True when the run's takeover log holds a row handing the run from `owner` to `session`."""
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+    from coordinator_core.ops.dispatch_emit.resume_gate import TAKEOVER_LOG
+
+    if not owner or not isinstance(session, str) or not session:
+        return False
+    try:
+        lines = (record_dir(repo_root, run_id) / TAKEOVER_LOG).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return False
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(row, dict) and row.get("from_session") == owner and row.get("to_session") == session:
+            return True
+    return False
+
+
 def recover_verified_route(repo_root: Path, run_id: str, authenticated: Optional[dict]) -> dict:
     """Recover an issued run from verified lineage or the authenticated legacy owner."""
     route = route_from_lineage(repo_root, run_id)
@@ -2279,6 +2317,9 @@ def recover_verified_route(repo_root: Path, run_id: str, authenticated: Optional
         owner = recorded_route_owner(repo_root, run_id)
         if owner == authenticated.get("session_id"):
             route = authenticated
+        elif _takeover_recorded_to(repo_root, run_id, owner, authenticated.get("session_id")):
+            # invariant: the takeover row only nominates the caller; take_over_verified_route re-checks owner and driver liveness
+            route = take_over_verified_route(repo_root, run_id, authenticated)
     if route is None or (authenticated is not None and any(
         route[key] != authenticated.get(key) for key in ("session_id", "provider")
     )):
@@ -3464,7 +3505,7 @@ def revise(
             if pipeline_state == "halted":
                 from coordinator_core.ops.dispatch_emit import halted_run
 
-                if _resumer_driving(root, run_id, dir_, halted_run):
+                if _resumer_driving(root, run_id, dir_, halted_run) or _fire_driver_proven_live(root, run_id):
                     pipeline_state = "live"
             if pipeline_state == "finished":
                 if outcome is None:
@@ -5291,8 +5332,9 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
     halted_run.supersede_emit_halt_by_live_stage(root, params["run_id"])  # a stale emit-failure halt over a run its stage shows executing
     halted_run.mark_revised(dir_, _now())
     resumed_live = _resumer_driving(root, params["run_id"], dir_, halted_run)
-    halted = halted_run.revised_halt(dir_) is not None and not resumed_live
-    live = resumed_live or _run_driven(root, params["run_id"], ledger.sizing_rel, halted, run_token)
+    driver_live = _fire_driver_proven_live(root, params["run_id"])
+    halted = halted_run.revised_halt(dir_) is not None and not resumed_live and not driver_live
+    live = resumed_live or driver_live or _run_driven(root, params["run_id"], ledger.sizing_rel, halted, run_token)
     unproven = (
         not live and not halted and _own_token_unproven(root, params["run_id"], run_token)
     )
@@ -5454,6 +5496,18 @@ def _handler(params: dict, repo_root: Optional[Path] = None) -> dict:
             "verify for this row only (one row-scoped verify call, every other verdict unchanged) and judges "
             "it in this run, with no halt and no second fire."
         )
+    elif driver_live and (verify_staged(dir_) or _script_has_late_leg(dir_) is False):
+        if _rows_briefed(dir_):
+            out["briefed"] = True
+        out["will_not_read"] = True
+        out["note"] = (
+            "run live, its fire driver is running: no leg of this run executes or reads this revision. It is "
+            "recorded; revise again after the driver exits to take it into a fresh run."
+        )
+        refused.append({
+            "input": "note" if params.get("note") else "verbatim" if params.get("verbatim") else "revision",
+            "reason": "run_will_not_read",
+        })
     elif verify_staged(dir_):
         out["lands_on_refire"] = True
         out.update(_refire(ledger.sizing_rel, root))
@@ -6261,6 +6315,30 @@ def _resumer_driving(root: Path, run_id: str, dir_: Path, halted_run) -> bool:
     return bool(marker) and marker.get("status") == halted_run.STATUS_RESUMED and (
         halted_run.fire_live(root, run_id) or _exited_fire_owner_live(root, run_id)
     )
+
+
+def _fire_driver_proven_live(root: Path, run_id: str) -> bool:
+    """True only when a fire record naming `run_id` carries a pid and a pid birth that `owner_alive` reads live
+    on both (basis `pid+birth`). Unlike `halted_run.fire_live`, an unreadable registry, a record with no pid or
+    no birth, and a descendant-only signal answer False. Registry reads, no spawn; a failed read answers False."""
+    try:
+        from coordinator_core.warm.owner_liveness import owner_alive
+
+        from coordinator_core.ops.dispatch_emit import halted_run
+
+        records = halted_run._fire_records(Path(root))
+        for record in records if isinstance(records, list) else ():
+            if not halted_run.fire_record_matches_run(record, run_id):
+                continue
+            pid, birth = record.get("pid"), record.get("pid_birth")
+            if type(birth) not in (int, float) or not isinstance(pid, int) or isinstance(pid, bool):
+                continue
+            verdict = owner_alive(pid=pid, pid_birth=birth)
+            if verdict.state == "live" and verdict.basis == "pid+birth":
+                return True
+    except Exception:  # noqa: BLE001 -- unproven is not live
+        return False
+    return False
 
 
 def _exited_fire_owner_live(root: Path, run_id: str) -> bool:

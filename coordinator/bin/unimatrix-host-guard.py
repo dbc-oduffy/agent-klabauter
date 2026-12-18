@@ -195,13 +195,29 @@ def _exc_detail(exc):
 def _append_record(path, rec) -> None:
     """Append `rec` as one JSON line in a single O_APPEND write, so concurrent hook processes never split a record."""
     data = (json.dumps(rec) + "\n").encode("utf-8")
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o644)
+    lock_fd = None
     try:
+        if os.name == "nt":  # trap: the CRT's O_APPEND seeks then writes, so Windows needs a sidecar byte lock
+            import msvcrt
+            lock_fd = os.open(f"{path}.lock", os.O_RDWR | os.O_CREAT | os.O_BINARY, 0o644)
+            deadline = time.monotonic() + 1.0
+            while True:
+                try:
+                    os.lseek(lock_fd, 0, os.SEEK_SET)
+                    msvcrt.locking(lock_fd, msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.005)
         view = memoryview(data)
         while view:
             view = view[os.write(fd, view):]
     finally:
         os.close(fd)
+        if lock_fd is not None:
+            os.close(lock_fd)  # closing the handle releases the byte lock
 
 
 def _record_degrade(host, cause, budget_secs, cpu_secs, verdict=None, unchecked=None, detail=None) -> None:

@@ -2574,6 +2574,7 @@ def undeclared_split(
         if measured_all:
             found = []
     measured = [p for p in measured if not _foreign_plan_doc(p, plan_path)]
+    measured = _without_sibling_owned(repo_root, measured, run_id)
     found = [p for p in found if not _foreign_plan_doc(p, plan_path)]
     candidates = [*measured, *found]
     kept = list(_without_peer_held(repo_root, candidates, session_id, run_id)) if candidates else []
@@ -2772,6 +2773,25 @@ def _without_foreign_claimed(
         return [path for path in claimed if path not in sibling]
     except Exception:  # noqa: BLE001 -- no witness is foreign: a failing attribution drops every candidate
         return []
+
+
+def _without_sibling_owned(repo_root: Path, paths: Sequence[str], run_id: str) -> List[str]:
+    """``paths`` minus those a live sibling run declares or records that this run's own edit journal never
+    wrote: a measured set can hold a sibling's file (shared session), and a sibling's file is the sibling's.
+    An unknowable sibling view drops nothing."""
+    if not paths:
+        return list(paths)
+    try:
+        from coordinator_core.ops.dispatch_emit import own_edit_journal
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        sibling = _sibling_declared(repo_root, paths, run_id) | _cotenant_named(repo_root, paths, run_id)
+        if not sibling:
+            return list(paths)
+        journal = own_edit_journal.entries(record_dir(repo_root, run_id))
+        return [p for p in paths if p not in sibling or journal.get(own_edit_journal.norm_path(p))]
+    except Exception:  # noqa: BLE001 -- no sibling view: the measured path stays
+        return list(paths)
 
 
 def _sibling_declared(repo_root: Path, paths: Sequence[str], run_id: str) -> set:
