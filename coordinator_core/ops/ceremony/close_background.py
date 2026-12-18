@@ -863,7 +863,10 @@ def _plan_flip(ctx: JobContext) -> LegResult:
             cascade=False,
         )
     if rc != 0:
-        return _leg("failed", err.getvalue().strip(), ctx)
+        refused = err.getvalue().strip()
+        if _WIRING_REFUSAL in refused or _REGISTER_REFUSAL in refused:
+            return _land_plan_after_refusal(ctx, plan_rel, sha, refused)
+        return _leg("failed", refused, ctx)
     _note_written(ctx, plan_rel)
     deferred = [] if kind == "xs-s-run" else sorted(
         str(r["id"]) for r in _spine_rows(_read(ctx, plan_rel) or "") if r.get("deferred") is True
@@ -874,6 +877,32 @@ def _plan_flip(ctx: JobContext) -> LegResult:
     if folded.startswith("failed: "):
         return _leg("failed", "plan implemented; fold-execution-observations " + folded, ctx)
     return _leg("ran", f"plan implemented; {folded}")
+
+
+_WIRING_REFUSAL = "wiring: "
+_REGISTER_REFUSAL = "register: "
+
+
+def _land_plan_after_refusal(ctx: JobContext, plan_rel: str, sha: str, refused: str) -> LegResult:
+    """Every row is closed and the criterion met, but ``stamp-implemented`` refused on the plan's wiring or register declaration: write ``landed`` (the status a ``depends_on_plan`` ``status: landed`` edge reads) and keep the leg ``failed`` naming the refusal, so the unwired parts still surface.
+
+    trap: ``stamp-landed`` is otherwise EM-typed; this is its one engine caller, reached only after every spine row closed.
+    """
+    import contextlib
+    import io
+
+    from coordinator_core.ops import plan_status_transition
+
+    err = io.StringIO()
+    with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+        rc = plan_status_transition.main([
+            "stamp-landed", "--plan", str(ctx.root / plan_rel), "--no-commit",
+            "--reason", f"landed at {sha[:10]}: every spine row closed; implemented refused: {refused[:400]}",
+        ])
+    if rc != 0:
+        return _leg_full("failed", f"stamp-landed refused: {err.getvalue().strip()}; {refused}", ctx)
+    _note_written(ctx, plan_rel)
+    return _leg_full("failed", f"plan stamped landed, not implemented: {refused}", ctx)
 
 
 _FOLD_HARD_SKIPS = frozenset(

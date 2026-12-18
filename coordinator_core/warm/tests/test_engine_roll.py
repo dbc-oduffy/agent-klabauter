@@ -47,6 +47,7 @@ def env(tmp_path, monkeypatch):
     state.fires = []
     monkeypatch.setattr(engine_roll, "live_fire_pids", lambda: list(state.fires))
     monkeypatch.setattr(engine_roll, "hold_path", lambda: tmp_path / "hold.json")
+    monkeypatch.setattr(engine_roll, "server_alive", lambda root: True)
     state.refreshed = []
     monkeypatch.setattr(
         engine_roll, "refresh_installs", lambda root: state.refreshed.append(root) or {"unimatrix": "current"}

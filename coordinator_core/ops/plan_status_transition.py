@@ -18,7 +18,7 @@ Usage (argv, mirrors the node CLI verbatim):
     plan-status-transition stamp-blocked --plan <path> --reason "<why>"
     plan-status-transition stamp-unblocked --plan <path>
     plan-status-transition stamp-abandoned --plan <path> --reason "<why>"
-    plan-status-transition stamp-landed --plan <path> --reason "<why>"
+    plan-status-transition stamp-landed --plan <path> --reason "<why>" [--no-commit]
     plan-status-transition stamp-deferred --plan <path> --reason "<why>" [--no-commit]
     plan-status-transition stamp-unstaled --plan <path> [--no-commit]
 
@@ -3335,7 +3335,8 @@ def _stamp_standdown(opts: _Opts) -> int:
     `status_reason` (the durable record of the stand-down). None asserts
     completeness, so none fires `_run_cascade`. Same shared machinery as
     `_stamp_abandoned`; `--no-commit` leaves the commit to the caller. Typed by a
-    human/EM only, never reachable from a sweep, cascade or ceremony tail.
+    human/EM only, never reachable from a sweep or cascade; the one engine caller is
+    ``close_background._land_plan_after_refusal`` (every row closed, ``stamp-implemented`` refused on wiring).
     """
     verb = opts.verb or ""
     target, sources = _STANDDOWN_VERBS[verb]
@@ -4061,11 +4062,11 @@ def main(argv: List[str]) -> int:
         return 1
 
     if opts.no_commit and opts.verb not in (
-        "stamp-implemented", "stamp-superseded", "stamp-deferred", "stamp-unstaled",
+        "stamp-implemented", "stamp-superseded", "stamp-landed", "stamp-deferred", "stamp-unstaled",
     ):
         print(
             f"{_PROG}: {opts.verb} does not accept --no-commit "
-            "(only stamp-implemented, stamp-superseded, stamp-deferred and stamp-unstaled "
+            "(only stamp-implemented, stamp-superseded, stamp-landed, stamp-deferred and stamp-unstaled "
             "can leave their write to a caller's commit)",
             file=sys.stderr,
         )

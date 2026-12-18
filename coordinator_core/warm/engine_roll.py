@@ -280,7 +280,40 @@ def roll(
     payload = _roll(clone, fast_forward=fast_forward, now=now)
     if payload.get("ok"):
         payload["installs"] = (refresh or refresh_installs)(Path(clone))
+    elif payload.get("outcome") not in _NO_RESTART_OUTCOMES:
+        payload["server"] = ensure_serving(Path(clone))
     return payload
+
+
+#: invariant: another holder owns the server, or none can be started from here; a restart would race or fail.
+_NO_RESTART_OUTCOMES = frozenset({"roll_busy", "roll_needs_desktop_session"})
+
+
+def server_alive(clone: Path) -> bool:
+    from coordinator_core.warm import breadcrumb
+
+    crumb = breadcrumb.read_breadcrumb(clone) or {}
+    pid, epoch = crumb.get("pid"), crumb.get("stable_pid_start_epoch")
+    return isinstance(pid, int) and bool(
+        breadcrumb.stable_pid_alive(pid, stored_start_epoch=str(epoch) if epoch is not None else "")
+    )
+
+
+def ensure_serving(clone: Path) -> str:
+    """After a roll that did not finish, start a warm server if none answers. Never raises.
+
+    trap: a refused roll moves nothing, but a peer's fast-forward of the same checkout changes the
+    stamp under the running server, which then exits; nothing else restarts it until the next client call."""
+    try:
+        from coordinator_core.warm import breadcrumb, handover
+
+        if server_alive(clone):
+            return "running"
+        with breadcrumb.hold_publish_marker(clone, holder="engine-roll"):
+            ok = handover.start_successor_pair_in_hold(clone, late_budget_secs=ROLL_LATE_BUDGET_SECS)
+        return "restarted" if ok else "restart_unanswered"
+    except Exception as exc:  # noqa: BLE001 -- the roll outcome is already recorded
+        return f"error: {type(exc).__name__}: {exc}"
 
 
 def main(argv: Optional[list] = None) -> int:
