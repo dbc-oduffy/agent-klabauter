@@ -66,3 +66,12 @@ def test_an_absent_manifest_credits_nothing(repo):  # noqa: F811
     assert halted_run_row_ids(repo / RECORD_DIR_ROOT / _HALTED_RUN) == frozenset()
     rows = [{"id": "C2", "disposition": "open", "writes": [_HELD_WRITE]}]
     assert withheld_delivered_rows(repo, rows, _HALTED_RUN) == frozenset()
+
+
+def test_a_carried_row_that_never_returned_is_not_credited_by_a_sibling_s_held_write(repo):  # noqa: F811
+    _incident_shape(repo, unreturned_row="C3")
+    rows = [
+        {"id": "C2", "disposition": "open", "writes": [_HELD_WRITE]},
+        {"id": "C3", "disposition": "open", "writes": [_HELD_WRITE]},
+    ]
+    assert withheld_delivered_rows(repo, rows, _HALTED_RUN) == frozenset({"C2"})

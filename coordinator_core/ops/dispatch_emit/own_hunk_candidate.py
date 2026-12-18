@@ -543,6 +543,59 @@ def _same_owner_recorded(root: Path, run_id: str, path: str, sha: str) -> bool:
     return False
 
 
+SAME_SESSION_SCAN_CAP = 512
+
+
+def _same_session_explained(
+    root: Path, common: Path, run_id: str, path: str, tree_lines: list, wanted: set, sessions: frozenset, skip: set,
+) -> set:
+    """The stripped lines of `wanted` that an older run of an owner session in `sessions` journaled (`own-edits.jsonl`
+    new text) or recorded (kept, printed or logged blobs) for `path`, whether or not it is a peer. Looks only at the
+    `SAME_SESSION_SCAN_CAP` newest run dirs outside `skip`, reads a run's session before its journal, and stops once
+    `wanted` is covered. A blob or whole-file write equal to the tree explains nothing: it would explain every line."""
+    import json
+
+    from coordinator_core.git import call_io_scope
+    from coordinator_core.ops.dispatch_emit import own_edit_journal as journal, run_write_prints, stranded_sibling
+    from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
+
+    if not sessions or not wanted:
+        return set()
+    base = Path(root) / RECORD_DIR_ROOT
+    recent = call_io_scope.memo(
+        "review-prep-same-session-dirs", f"{base}\0{run_id}",
+        lambda: stranded_sibling.recent_run_dirs(base, run_id, SAME_SESSION_SCAN_CAP),
+    )
+    keys = {journal.norm_path(path), run_write_prints._norm(path)}
+    found: set = set()
+    for name, rdir in recent:
+        if name in skip or not sessions & _owner_sessions(rdir):
+            continue
+        texts: list = []
+        raw = call_io_scope.read_bytes(journal.journal_path(rdir))
+        for line in (raw or b"").decode("utf-8", errors="replace").splitlines():
+            try:
+                entry = json.loads(line)
+            except ValueError:
+                continue
+            if journal._valid(entry) and journal.norm_path(entry["path"]) in keys:
+                texts.append(entry["new"])
+        for text in texts:
+            lines = [ln.strip() for ln in _key(text.encode("utf-8"))]
+            if lines != tree_lines:
+                found.update(lines)
+        shas = set(_recorded(rdir, path)) | {
+            e["sha"] for e in run_write_prints.print_log(root, name) if e["path"] == run_write_prints._norm(path) and not e["dropped"]
+        }
+        for sha in shas:
+            lines = _stripped(root, common, path, sha)
+            if lines is not None and lines != tree_lines:
+                found.update(lines)
+        if wanted <= found:
+            break
+    return found & wanted
+
+
 def _whole_file_own(
     root: Path, common: Path, run_id: str, path: str, head: bytes, tree: bytes, own_shas: set,
     peer_dirs: dict, parent_dir: Optional[Path],
@@ -596,6 +649,11 @@ def _whole_file_own(
         if unexplained and pre_lines != tree_lines and _same_owner_recorded(root, run_id, path, pre_sha):
             explained.update(pre_lines)
             unexplained = set()
+        if unexplained and pre_lines != tree_lines:
+            unexplained -= _same_session_explained(
+                root, common, run_id, path, tree_lines, unexplained,
+                mine | _em_sessions(root, run_id), _lineage_ids(root, run_id) | set(same),
+            )
         if unexplained:
             return {
                 "refused": PRE_STAGE_DIRT, "lines": "all", "owner": UNKNOWN_OWNER, "foreign": [],

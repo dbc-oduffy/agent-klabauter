@@ -471,7 +471,7 @@ def halted_run_row_ids(record: Path) -> frozenset[str]:
 def withheld_delivered_rows(root: Path, rows: Sequence, run_id: str | None) -> frozenset[str]:
     """Open rows the halted run delivered into its withheld own delta, never stamped `coded`.
 
-    A row is delivered when the halted run carried it (`halted_run_row_ids`), every `writes` path is held
+    A row is delivered when the halted run carried it (`halted_run_row_ids`) and returned it DONE (`row_returns`), every `writes` path is held
     in `withheld-own-delta.json` at its current fingerprint, or recorded in `evicted.json` with
     `blob == head` (the run left it unchanged), and at least one write is held in the withheld own delta.
     A row added after the halt is never delivered; a missing or unreadable record credits nothing.
@@ -490,6 +490,13 @@ def withheld_delivered_rows(root: Path, rows: Sequence, run_id: str | None) -> f
     record = record_dir(root, run_id)
     carried = halted_run_row_ids(record)
     open_rows = [row for row in open_rows if row["id"] in carried]
+    if not open_rows:
+        return frozenset()
+    from coordinator_core.ops.dispatch_emit import row_returns
+
+    # trap: rows sharing a file all see it held; only a row that returned DONE wrote its part of it.
+    returned = row_returns.read(record)
+    open_rows = [row for row in open_rows if row_returns.is_done((returned.get(row["id"]) or {}).get("text"))]
     if not open_rows:
         return frozenset()
     try:

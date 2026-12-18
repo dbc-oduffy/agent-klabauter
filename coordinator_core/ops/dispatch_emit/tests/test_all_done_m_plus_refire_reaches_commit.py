@@ -59,10 +59,10 @@ def _write(root, rel, text):
     return blob_sha(path.read_bytes())
 
 
-def _incident_shape(root, *, withheld_delta=True, undelivered_row=None):
+def _incident_shape(root, *, withheld_delta=True, undelivered_row=None, unreturned_row=None):
     """Plan rows C1-C5 all `open`; their writes held in the halted run's `withheld-own-delta.json`; C1's second
     write recorded in `evicted.json` with `blob == head`; an earlier ledger-check halt commit; no ledger pointer.
-    `undelivered_row` names a row whose first write the run never held."""
+    `undelivered_row` names a row whose first write the run never held; every row but `unreturned_row` returned DONE."""
     _put(
         root, tshirt="L", route="plan", accepted=ACCEPTED, plan=PLAN_REL,
         requirement_register={
@@ -105,6 +105,10 @@ def _incident_shape(root, *, withheld_delta=True, undelivered_row=None):
     (record / "halted.json").write_text(json.dumps(halted), encoding="utf-8")
     manifest = {"rows": [{"id": i} for i in _IDS], "owed": [], "gated": [], "rulable_ids": list(_RULABLE)}
     (record / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    from coordinator_core.ops.dispatch_emit import row_returns
+
+    returns = {i: {"text": "DONE", "sha256": row_returns.digest("DONE")} for i in _IDS if i != unreturned_row}
+    (record / row_returns.RETURNS_FILE).write_text(json.dumps(returns), encoding="utf-8")
     evicted = {_C1_UNCHANGED: {"blob": head_blob, "head": head_blob}}
     (record / EVICTED_FILE).write_text(json.dumps(evicted), encoding="utf-8")
     if withheld_delta:
