@@ -437,6 +437,16 @@ def parked_fields(exc: LandDeadlineExceeded) -> dict:
     defect = budget_defect(exc)
     if defect is not None:
         fields["budget_defect"] = defect
+    if exc.leg == REVERIFY_LEG and exc.bound_by == BOUND_STEP:
+        # Example-Game-Repo 367ea1/3de2c9: the step's own wait on the detached overlay ended it, yet the reply named a
+        # sub-second earlier leg as the spender, and owners read a starved budget into a normal park.
+        fields["waiting_on"] = "overlay"
+        fields["error"] = (
+            "land-deadline: the clean overlay re-verify had no verdict inside its wait (the overlay runs "
+            "detached and takes minutes); parked, not started: nothing committed. Re-send the landing once the "
+            "run's overlay verdict is written; a re-send before then parks again."
+        )
+        return fields
     fields["error"] = (
         f"{_defect_prefix(defect)}"
         f"land-deadline: step {exc.leg} did not finish inside its deadline{spent}"

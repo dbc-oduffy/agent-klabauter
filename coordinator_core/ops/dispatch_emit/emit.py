@@ -5930,7 +5930,8 @@ FOOTPRINT_JS = r"""  function _fpNorm(p) { return String(p).replace(/\\/g, '/').
 
 
 def owner_seed_with_footprints(rows, row_plans) -> dict:
-    """`owner_seed` plus each row's declared `w` (writes) and `u` (writes_under) lists for the emitted row gate."""
+    """`owner_seed` plus each row's declared `w` (writes) and `u` (writes_under) lists for the emitted row gate, and `v`
+    on a row whose title or body names a live result it may need."""
     seed = owner_seed(rows, row_plans)
     for row in rows:
         if _NEEDS_LIVE_RE.search(f"{getattr(row, 'title', '') or ''}\n{getattr(row, 'body', '') or ''}"):

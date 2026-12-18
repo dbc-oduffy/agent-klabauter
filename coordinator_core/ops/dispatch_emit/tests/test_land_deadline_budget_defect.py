@@ -132,3 +132,14 @@ def test_a_reverify_step_park_after_small_gates_carries_no_budget_defect(clock) 
     for reply in (land_deadline.halt_reply(exc), land_deadline.parked_fields(exc)):
         assert "budget_defect" not in reply
         assert not reply["error"].startswith("land-budget-defect")
+
+
+def test_a_reverify_step_breach_names_the_overlay_wait_not_an_earlier_leg() -> None:
+    """Example-Game-Repo 367ea1: the reverify step waited 8s on the detached overlay; the reply blamed a 0.47s gate leg."""
+    exc = land_deadline.LandDeadlineExceeded(
+        land_deadline.REVERIFY_LEG, [{"leg": "peer_hunk_gate.holds_resolve", "elapsed_secs": 0.47}],
+        land_deadline.BOUND_STEP, step=True, left_secs=8.0,
+    )
+    reply = land_deadline.parked_fields(exc)
+    assert reply["waiting_on"] == "overlay" and reply["parked"] is True
+    assert "overlay" in reply["error"] and "holds_resolve" not in reply["error"]
