@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import time
 
 import pytest
 
@@ -13,7 +14,8 @@ from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 
 PATH = "tests/big.py"
 RUN = "warp-2026-12-17-x-aaaaaa-20261217T052903-a4eff4"
-PEER = "warp-2026-12-16-y-bbbbbb-20261216T123300-f3e1de"
+#: Stamped now: a one-line match from a peer older than `ohc.LONE_LINE_PEER_AGE_S` is coincidence, not ownership.
+PEER = time.strftime("warp-%Y-%m-%d-y-bbbbbb-%Y%m%dT%H%M%S-f3e1de", time.gmtime())
 
 
 def _body(middle: str = "m", extra: str = "") -> bytes:
@@ -198,6 +200,33 @@ def _inline(rel):
             "wave_sidecar_paths": [rel]}
 
 
+def test_an_unfilled_scaffold_is_no_verdict_and_never_a_finding(tmp_path):
+    from coordinator_core.ops.dispatch_emit import terminal_commit_review as tcr
+
+    (tmp_path / "s.md").write_text(_SCAFFOLD, encoding="utf-8")
+    assert tcr._unverifiable_standing(tmp_path, _inline("s.md")) == ([], [])
+    assert tcr.review_owed_findings(tmp_path, _inline("s.md")) is None
+
+
+def test_a_filled_findings_section_still_owes(tmp_path):
+    from coordinator_core.ops.dispatch_emit import terminal_commit_review as tcr
+
+    (tmp_path / "s.md").write_text(_SCAFFOLD.replace("-->", "-->\n- [high] the cap is unchecked"), encoding="utf-8")
+    assert tcr._unverifiable_standing(tmp_path, _inline("s.md"))[0] == ["s.md:no-ledger-rows"]
+
+
+def test_a_later_halt_reason_replaces_a_stale_one_and_keeps_the_earlier_in_history(tmp_path):
+    from coordinator_core.ops.dispatch_emit import halted_record_commit, halted_run
+
+    rd = tmp_path / RECORD_DIR_ROOT / RUN
+    rd.mkdir(parents=True)
+    halted_run.write_halt_marker(rd, halted="review_blocked", sizing_rel="state/sizings/x.yaml", reason="first")
+    halted_record_commit._ensure_halt_marker(tmp_path, RUN, f"{RECORD_DIR_ROOT}/{RUN}", {"halted": "commit", "reason": "later"})
+    marker = json.loads((rd / halted_run.HALTED_FILE).read_text(encoding="utf-8"))
+    assert "later" in marker["reason"] and "first" not in marker["reason"]
+    assert marker["history"]
+
+
 def _stage(root, git, run_id, session, pre_blob=None):
     rdir = root / RECORD_DIR_ROOT / run_id
     rdir.mkdir(parents=True, exist_ok=True)
@@ -268,13 +297,15 @@ def test_a_pre_stage_line_only_another_session_recorded_refuses(repo):
 
 
 @pytest.mark.spawns_process
-def test_another_session_peer_adding_a_short_unexplained_line_is_named_live_or_not(repo):
+def test_another_session_peer_adding_a_distinctive_unexplained_line_is_named_live_or_not(repo):
+    """A lone short line (`z = 1`) is coincidence since b6681d (`_real_matches`); a distinctive one names its peer."""
     root, git = repo
-    tree = _body("own", extra="z = 1")
+    line = "zeta_marker = compute_frame(1)"
+    tree = _body("own", extra=line)
     _stage(root, git, RUN, "S1")
     _record(root, git, RUN, tree)
     _stage(root, git, PEER, "S2")
-    _record(root, git, PEER, _body("theirs", extra="z = 1"), kind="print")
+    _record(root, git, PEER, _body("theirs", extra=line), kind="print")
     res = ohc.candidate(root, RUN, PATH, _body(), tree, declared=True)
     assert "bytes" not in res and res["owner"] == PEER and res["peers"] == {PEER: 1}
     from coordinator_core.ops import review_prep

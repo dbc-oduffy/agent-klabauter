@@ -155,3 +155,30 @@ def test_one_distinctive_line_from_a_week_old_peer_names_nobody(repo):
     res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras(DISTINCT))), declared=True)
 
     assert res.get("refused") != ohc.COARSE and "peers" not in res
+
+
+def _unreadable_peer(repo, stamp: str) -> str:
+    root, _git = repo
+    name = f"ask-{stamp}00-a0dead"
+    rdir = root / RECORD_DIR_ROOT / name
+    rdir.mkdir(parents=True)
+    (rdir / "kept.json").write_text(json.dumps({"chunks": {"C1": {"paths": {PATH: "1" * 40}}}}), encoding="utf-8")
+    return name
+
+
+def test_a_week_old_peer_whose_recorded_blob_is_gone_names_nobody(repo):
+    root, _git = repo
+    _unreadable_peer(repo, time.strftime("%Y%m%dT%H%M", time.gmtime(time.time() - ohc.LONE_LINE_PEER_AGE_S - 86400)))
+
+    res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras(DISTINCT))), declared=True)
+
+    assert res.get("refused") != ohc.COARSE and "peers" not in res
+
+
+def test_a_young_peer_whose_recorded_blob_is_gone_is_still_named(repo):
+    root, _git = repo
+    young = _unreadable_peer(repo, time.strftime("%Y%m%dT%H%M", time.gmtime()))
+
+    res = ohc.candidate(root, RUN, PATH, _head(), _own(repo, _tree(_extras(DISTINCT))), declared=True)
+
+    assert res["refused"] == ohc.COARSE and res["peers"] == {young: 1}

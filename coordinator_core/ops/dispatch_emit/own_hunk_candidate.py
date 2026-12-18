@@ -747,8 +747,13 @@ def _whole_file_own(
         for line in {ln for lines in blobs for ln in lines} & tree_added:
             holders[line] = holders.get(line, 0) + 1
     for name, unreadable, blobs, rdir in candidates:
-        shared = unreadable + sum(_real_matches(tree_lines, tree_added - explained, lines, holders) for lines in blobs)
-        if shared == 1 and not unreadable and not _recent(rdir):
+        recent = _recent(rdir)
+        # invariant: an unreadable blob is a claim only while its run is young; a weeks-old record whose object is
+        # gone (gc'd, or recorded on another box) proves nothing about this tree (Mac c7b973: 12 November peers).
+        shared = (unreadable if recent else 0) + sum(
+            _real_matches(tree_lines, tree_added - explained, lines, holders) for lines in blobs
+        )
+        if shared == 1 and not recent:
             continue
         if shared:
             differing[name] = shared
