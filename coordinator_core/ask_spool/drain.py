@@ -134,13 +134,39 @@ def _submissions(root: Path, floor: float) -> Iterator[tuple[str, dict]]:
     with it:
         for e in it:
             try:
-                if e.stat().st_mtime < floor:
+                st = e.stat()
+                if st.st_mtime < floor:
                     continue
-                data = json.loads((Path(e.path) / _SUBMISSION).read_text(encoding="utf-8"))
+                data = _parsed_submission(e.path, st.st_mtime_ns)
             except (OSError, ValueError):
                 continue
             if isinstance(data, dict):
                 yield e.name, data
+
+
+#: `{run dir path: (dir st_mtime_ns, parsed submission)}`. trap: a drain pass looks up every pending entry's run by
+#: scanning every run dir, and an entry with an old `spooled_at` reads them all (~1s for 18k dirs, per entry,
+#: per pass). invariant: every in-place rewrite goes through `_forget_submission`. trap: NTFS updates a dir's listed
+#: mtime lazily, so a dir with no submission yet is remembered only `_NO_SUBMISSION_TTL_S`, enough to span one pass.
+_SUBMISSION_CACHE: dict = {}
+_NO_SUBMISSION_TTL_S = 5.0
+
+
+def _parsed_submission(run_dir: str, dir_mtime_ns: int) -> object:
+    hit = _SUBMISSION_CACHE.get(run_dir)
+    if hit is not None and hit[0] == dir_mtime_ns and (hit[1] is not None or time.monotonic() - hit[2] < _NO_SUBMISSION_TTL_S):
+        return hit[1]
+    try:
+        with open(os.path.join(run_dir, _SUBMISSION), encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        data = None
+    _SUBMISSION_CACHE[run_dir] = (dir_mtime_ns, data, time.monotonic())
+    return data
+
+
+def _forget_submission(path: Path) -> None:
+    _SUBMISSION_CACHE.pop(str(Path(path).parent), None)
 
 
 def _run_token_module() -> Any:
@@ -982,6 +1008,7 @@ def _stamp(root: Path, run_id: str, spool_id: str) -> None:
         if isinstance(data, dict) and data.get("spool_id") != spool_id:
             data["spool_id"] = spool_id
             path.write_text(json.dumps(data, sort_keys=True) + "\n", encoding="utf-8", newline="\n")
+            _forget_submission(path)
     except (OSError, ValueError):
         pass
 
@@ -1295,6 +1322,7 @@ def _unmint(root: str, sid: str, header: dict, payload: bytes) -> None:
         data = _read_json_file(stamp)
         if any([data.pop(key, None) is not None for key in ("spool_id", "tool_use_id")]):
             _write_json_file(stamp, data)
+            _forget_submission(stamp)
     _clear_owed_fire(root, sid)
     os.rename(path, record.entry_path(root, sid))
 
