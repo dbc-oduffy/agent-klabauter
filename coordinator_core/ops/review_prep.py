@@ -1553,6 +1553,41 @@ def _unprinted(counted: dict, strict: dict) -> List[dict]:
     return [e for e in found if e["owner"] == "unknown" and e["lines"] not in kept]
 
 
+def _own_journal_image(repo_root: Path, run_id: str, path: str, head: bytes, tree: bytes) -> Optional[bytes]:
+    """HEAD plus only the run's (lineage's) journaled edits of ``path``, or None (fail-closed).
+
+    Each own edit must show in the LF ``tree`` on its own (an edit with new text: that text is present; a
+    pure deletion: fewer copies of the old text than in HEAD; a write: the tree equals the image). The tree
+    is never re-replayed. A HEAD blob that stores CR, a journal that does not replay, or an image equal to
+    HEAD yields None."""
+    from coordinator_core.ops.dispatch_emit import own_edit_journal
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if b"\r" in head:
+        return None
+    own = own_edit_journal.entries(record_dir(repo_root, run_id)).get(own_edit_journal.norm_path(path))
+    if not own:
+        return None
+    base = own_edit_journal.replay(head, [], root=repo_root, path=path)
+    image = own_edit_journal.replay(head, own, root=repo_root, path=path)
+    if base is None or image is None or image == base:
+        return None
+    tree_lf = tree.replace(b"\r\n", b"\n")
+    for entry in own:
+        if entry.get("kind") == own_edit_journal.KIND_WRITE:
+            if tree_lf != image:
+                return None
+            continue
+        new = own_edit_journal._lf(entry.get("new", ""))
+        old = own_edit_journal._lf(entry.get("old", ""))
+        if new:
+            if new not in tree_lf:
+                return None
+        elif tree_lf.count(old) >= base.count(old):
+            return None
+    return image
+
+
 def _own_hunk_views(
     repo_root: Path, run_id: str, paths: Sequence[str], live_declared: Optional[Mapping[str, Sequence[str]]] = None
 ) -> Dict[str, _PathView]:
@@ -1605,6 +1640,11 @@ def _own_hunk_views(
                     views[path] = _PathView(own_view, True, False, (("pre-stage", "pre-stage"),))
                     continue
             foreign = res.get("foreign") or []
+            if res.get("refused") == own_hunk_candidate.COARSE:
+                image = _own_journal_image(repo_root, run_id, path, stored[1], tree)
+                if image is not None:
+                    views[path] = _PathView(image, True, False, (("own-journal", _owners(foreign)),))
+                    continue
             proved = bool(foreign) and res.get("refused") == own_hunk_candidate.NO_EVIDENCE and all(
                 e["owner"] != own_hunk_candidate.UNKNOWN_OWNER and not e.get("mixed") for e in foreign
             )

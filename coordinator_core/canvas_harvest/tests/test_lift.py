@@ -419,3 +419,55 @@ def test_named_reader_relative_saved_to_resolves_in_transcript_dir(tmp_path: Pat
     got = lift_mod.lift([t.write()], AID, reader_agent_id="aX")
     assert got.transcript_dir == sub
     assert [f.path for f in got.artifact_read.frames] == ["project/index.html"]
+
+
+def test_harvest_refuses_a_read_that_belongs_to_a_different_session(tmp_path: Path) -> None:
+    from coordinator_core.canvas_harvest import api
+
+    t = T(tmp_path)
+    read_artifact(t)
+    t.call("ArtifactComments", {"action": "read", "artifact_id": AID}, "c1")
+    t.result("c1", {"threads": [thread("t1")]})
+    with pytest.raises(model.HarvestError) as err:
+        api.harvest(URL, tmp_path / "out", session_id="a-foreign-session", transcript=str(t.write()))
+    assert err.value.reason == model.NO_SESSION_ID
+    assert "different session" in str(err.value)
+    assert not (tmp_path / "out").exists()
+
+
+def _export_fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sid: str) -> tuple:
+    import hashlib
+    import tempfile
+
+    config = tmp_path / "config"
+    temp = tmp_path / "temp"
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(config))
+    monkeypatch.setenv("LOCALAPPDATA", str(temp))
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    slug = "11111111-2222-4333-8444-555555555555"
+    data = b"<p>frame</p>\n"
+    saved = temp.resolve() / "claude" / "proj" / sid / "scratchpad" / "artifact-files" / slug / "index.html"
+    saved.parent.mkdir(parents=True)
+    saved.write_bytes(data)
+    return saved, slug, len(data), hashlib.sha256(data).hexdigest()
+
+
+def test_session_export_is_accepted_only_for_a_transcript_in_the_projects_layout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sid = "sess-1"
+    saved, slug, size, digest = _export_fixture(tmp_path, monkeypatch, sid)
+    inside = tmp_path / "config" / "projects" / "proj" / f"{sid}.jsonl"
+    inside.parent.mkdir(parents=True)
+    inside.write_text("{}\n", encoding="utf-8")
+    foreign = tmp_path / "elsewhere" / f"{sid}.jsonl"
+    foreign.parent.mkdir()
+    foreign.write_text("{}\n", encoding="utf-8")
+
+    accepted = lift_mod._exported_file(str(saved), inside, sid, None, slug, "index.html", size, digest)
+    refused = lift_mod._exported_file(str(saved), foreign, sid, None, slug, "index.html", size, digest)
+    other_session = lift_mod._exported_file(str(saved), inside, "sess-2", None, slug, "index.html", size, digest)
+
+    assert accepted == saved
+    assert refused is None
+    assert other_session is None

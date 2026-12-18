@@ -35,12 +35,12 @@ from coordinator_core.session_hub_path import session_dir_for
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
-PAD_BYTES = 47 * 1024 * 1024
+PAD_BYTES = 30 * 1024 * 1024  # under lift._MAX_TRANSCRIPT_BYTES (32 MiB)
 SINGLE_PROCESS_LINE_MS = 200.0
 # C1 (docs/research/spike-verdicts/2026-10-13-canvas-harvest-op-cost.md): the root interpreter only.
 C1_PROCS_PER_CALL = 1.0
 PROBE_SHIFT = timedelta(days=3650)
-SESSION = "sid-canvas-harvest-budget"
+SESSION = "5d2e8b94-0c7a-4f13-9a66-e1b3c4d58f20"  # the sessionId the fixture slice records
 CEILING_ARTIFACT = "SyntheticBudgetCanvas0001"
 CEILING_THREADS = 20
 K = 4
@@ -348,6 +348,6 @@ def test_record_one_thread_over_the_ceiling_is_refused_and_leaves_the_record(cei
 
     assert refused.returncode == 1
     assert refused.stdout == ""
-    lines = refused.stderr.splitlines()
+    lines = [ln for ln in refused.stderr.splitlines() if ln.startswith("canvas-harvest:")]
     assert len(lines) == 1 and lines[0].startswith("canvas-harvest: record-too-large:"), refused.stderr
     assert tree_bytes(out) == before

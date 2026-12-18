@@ -446,6 +446,31 @@ def _owner_refire(
         return {"waiter": path.stem, "owner": owner, "action": "owner-refire", "attempt": attempt}
 
 
+def _never_lands(root: Path, record: dict, ref: str) -> bool:
+    """True when the `run_landed` blocker `ref` cannot land for this waiter: an unparked run that never started
+    (`predecessor_run.never_started`), or a run parked on a `run_landed` run bound to the waiter's own sizing (a
+    mutual wait through the waiter's lineage). False on any unreadable source: the wait stands."""
+    try:
+        from coordinator_core.ops.dispatch_emit import predecessor_run
+
+        theirs = stage_wait.read(root, ref)
+        if theirs is None:
+            return predecessor_run.never_started(root, ref)
+        mine = record.get("sizing_rel")
+        if not (isinstance(mine, str) and mine):
+            return False
+        want = run_token.normalize_sizing_rel(root, mine)
+        for blocker in theirs.get("typed_blockers") or ():
+            if blocker.get("kind") != "run_landed":
+                continue
+            bound = (run_token._read_rec(root, blocker.get("ref")) or {}).get("sizing_rel")
+            if isinstance(bound, str) and bound and run_token.normalize_sizing_rel(root, bound) == want:
+                return True
+        return False
+    except Exception:  # noqa: BLE001 -- an unreadable source keeps the wait
+        return False
+
+
 def _tick_record(
     root: Path, path: Path, record: dict, memo: dict, home: Optional[Path], now: float, actions: list, resumes: list,
 ) -> None:
@@ -456,8 +481,15 @@ def _tick_record(
     dead: list = []
     refire: list = []
     for blocker in record.get("typed_blockers") or ():
-        state, payload = _verdict(root, blocker, memo, home)
         key = (blocker["kind"], blocker["ref"])
+        state, payload = _verdict(root, blocker, memo, home)
+        refirable = state == blocker_check.LIVE and payload.get("sizing_rel")
+        if (
+            blocker["kind"] == "run_landed" and state != blocker_check.CLEARED and not refirable
+            and _never_lands(root, record, blocker["ref"])
+        ):
+            cleared.add(key)
+            continue
         if state == blocker_check.CLEARED:
             cleared.add(key)
             if key[0] == "run_landed" and payload.get("sha"):

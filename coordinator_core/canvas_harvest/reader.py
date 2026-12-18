@@ -8,6 +8,8 @@ canvas. `named_reader` accepts a subagent transcript only when its sibling
 from __future__ import annotations
 
 import json
+import os
+import stat
 from pathlib import Path
 
 from coordinator_core.canvas_harvest import model
@@ -17,6 +19,7 @@ from coordinator_core.canvas_harvest import model
 READER_DESCRIPTION_PREFIX = "canvas-reader "
 
 _STEM_PREFIX = "agent-"
+_MAX_META_BYTES = 64 * 1024
 
 # The prompt cites the canonical url rebuilt from the id: a bare id, a query or a fragment
 # in the caller's url never reaches the subagent.
@@ -29,7 +32,7 @@ Canvas: {url}
 
 1. If the canvas tools are deferred, load them with ToolSearch first.
 2. Call Artifact to list the files of the canvas above, or use mcp__claude-artifacts__list_files. Use the same tool family throughout. {mcp_slug}
-3. Call Artifact or mcp__claude-artifacts__read_file ONCE with a `paths` input naming every listed project/** file, excluding entries marked `of_type`.
+3. Call Artifact or mcp__claude-artifacts__read_file ONCE with a `paths` array naming every listed project/** file, excluding entries marked `of_type`. For MCP, pass the same slug as in step 2.
 4. Call ArtifactComments on the canvas above, or use mcp__claude-artifacts__read_comments with the same slug. If the result carries a `cursor`, repeat with that cursor until a result carries no cursor.
 5. Perform no write action of any kind: no edit, no comment, no reply, no resolve.
 6. Reply with only the word "done".
@@ -77,7 +80,19 @@ def named_reader(transcript: Path, artifact_id: str) -> str:
         raise model.HarvestError(model.READER_NOT_NAMED, f"transcript stem {stem!r} is not agent-<id>")
     meta_path = transcript.with_suffix(".meta.json")
     try:
-        meta = json.loads(meta_path.read_text(encoding="utf-8"))
+        info = meta_path.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_size > _MAX_META_BYTES or (
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        ):
+            raise OSError("reader metadata must be a bounded regular file")
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with os.fdopen(os.open(meta_path, flags), "rb") as handle:
+            if not os.path.samestat(info, os.fstat(handle.fileno())):
+                raise OSError("reader metadata changed")
+            data = handle.read(_MAX_META_BYTES + 1)
+        if len(data) > _MAX_META_BYTES:
+            raise OSError("reader metadata exceeds ceiling")
+        meta = json.loads(data)
     except OSError as exc:
         raise model.HarvestError(model.READER_NOT_NAMED, f"meta.json unreadable: {meta_path.name}: {exc}")
     except ValueError as exc:

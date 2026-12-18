@@ -37,8 +37,9 @@ def live_predecessor_run(
     is live (`run_token.is_live`) or parked (has a `stage_wait` record); None when the plan names no
     sizing or no such run exists. A record with no `sizing_rel` (a raw ask not yet bound) never
     matches. A run with a landed successor (a later run of the same sizing whose stage reads `landed`)
-    never matches: it will not signal, and the wait on it is released. Pass `held_records` to share one
-    `run_token.held_records(root)` read across calls."""
+    never matches: it will not signal, and the wait on it is released. An unparked run that never started
+    (`never_started`) never matches either: nothing will start it, so a wait on it is not offered. Pass `held_records` to
+    share one `run_token.held_records(root)` read across calls."""
     sizing = plan_sizing_object(root, plan_rel)
     if not sizing:
         return None
@@ -51,7 +52,10 @@ def live_predecessor_run(
             continue
         if run_token.normalize_sizing_rel(root, bound) != want:
             continue
-        if run_token.is_live(root, run_id) or stage_wait.read(root, run_id) is not None:
+        parked = stage_wait.read(root, run_id) is not None
+        if run_token.is_live(root, run_id) or parked:
+            if not parked and never_started(root, run_id):
+                continue
             if _landed_under_successor(root, run_id, bound):
                 continue
             return run_id
@@ -104,3 +108,26 @@ def queued_predecessor_ask(root: Path, plan_rel: str, exclude_run_id: Optional[s
         if key and key.startswith("sizing:") and run_token.normalize_sizing_rel(root, key[len("sizing:"):]) == want:
             return SPOOL_REF_PREFIX + spool_id
     return None
+
+
+def never_started(root: Path, run_id: str) -> bool:
+    """True when `run_id` will not land without someone starting it: a token minted past the heartbeat window with no
+    executing Workflow and no heartbeat (`blocker_check._never_fired`), or a halted marker with no fire record. A
+    parked run is the caller's to exclude. False on any unreadable source."""
+    from coordinator_core.ops.dispatch_emit import blocker_check
+
+    try:
+        if blocker_check._never_fired(root, run_id):
+            return True
+        return _halted_without_fire(root, run_id)
+    except Exception:  # noqa: BLE001 -- an unreadable source keeps the wait
+        return False
+
+
+def _halted_without_fire(root: Path, run_id: str) -> bool:
+    from coordinator_core.ops.dispatch_emit import halted_run, staged_stall
+    from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+    if halted_run.read_strict(record_dir(root, run_id)) is None:
+        return False
+    return not staged_stall.fire_records_for_run(root, run_id)

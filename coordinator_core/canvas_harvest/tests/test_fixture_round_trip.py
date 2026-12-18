@@ -25,7 +25,7 @@ CLI_PATH = REPO_ROOT / "coordinator" / "bin" / "canvas-harvest.py"
 HARVESTED_AT = datetime(2026, 10, 13, 12, 0, 0, tzinfo=timezone.utc)
 PROBED_AT = datetime(2026, 10, 14, 12, 0, 0, tzinfo=timezone.utc)
 PROBE_SHIFT = timedelta(days=1)
-SESSION = "sid-fixture-round-trip"
+SESSION = "5d2e8b94-0c7a-4f13-9a66-e1b3c4d58f20"  # the sessionId the fixture slice records
 LOGIN = "fixture-harvester@example.com"
 
 _SESSION_ENV = ("COORDINATOR_SESSION_ID", "CLAUDE_SESSION_ID", "CLAUDE_CODE_SESSION_ID")
@@ -143,6 +143,8 @@ def test_harvest_writes_every_frame_and_thread(oracle, raw, tmp_path):
     thread_ids = [t["id"] for t in oracle["threads"]]
     assert thread_ids, "the fixture holds no threads: the thread oracle would be vacuous"
     stamps = [c["created_at"] for t in oracle["threads"] for c in t["comments"]]
+    snapshot_sha256 = record["harvest"].get("snapshot_sha256")
+    assert isinstance(snapshot_sha256, str) and len(snapshot_sha256) == 64
     assert record["harvest"] == {
         "harvested_at": "2026-10-13T12:00:00Z",
         "account": LOGIN,
@@ -150,6 +152,8 @@ def test_harvest_writes_every_frame_and_thread(oracle, raw, tmp_path):
         "thread_ids": thread_ids,
         "latest_comment_at": max(stamps),
         "frames": [{"path": f["path"], "sha256": f["sha256"]} for f in read["files"]],
+        "snapshot_sha256": snapshot_sha256,
+        "provenance": {"session_id": SESSION, "reader_agent_id": None},
     }
 
     fixture_frames = {p.relative_to(raw / "frames").as_posix(): p for p in (raw / "frames").rglob("*") if p.is_file()}

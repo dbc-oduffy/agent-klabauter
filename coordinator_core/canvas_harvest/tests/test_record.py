@@ -61,7 +61,7 @@ def test_full_write_and_field_set(tmp_path):
     assert list(doc) == ["schema", "artifact", "harvest"]
     assert doc["schema"] == model.SCHEMA
     assert doc["artifact"] == {"url": f"claude.ai/artifact/{ART}", "id": ART, "title": "T", "type": "design"}
-    assert list(doc["harvest"]) == ["harvested_at", "account", "version", "thread_ids", "latest_comment_at", "frames"]
+    assert list(doc["harvest"]) == ["harvested_at", "account", "version", "thread_ids", "latest_comment_at", "frames", "snapshot_sha256"]
     assert doc["harvest"]["harvested_at"] == "2026-10-13T12:00:00Z"
     assert doc["harvest"]["account"] is None
     assert doc["harvest"]["thread_ids"] == ["thr-1", "thr-2"]
@@ -238,4 +238,14 @@ def test_record_one_over_leaves_a_prior_record_whole(tmp_path):
     record.write_record(_lifted(tmp_path, {"a.html": b"a"}), out, NOW)
     before = _snapshot(out)
     _refusal(_lifted(tmp_path, {f"project/f{i}": b"x" for i in range(model.MAX_RECORD_FILES - 2)}, []), out, model.RECORD_TOO_LARGE)
+    assert _snapshot(out) == before
+
+
+def test_frame_publication_is_bounded_before_writes(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    record.write_record(_lifted(tmp_path), out, NOW)
+    before = _snapshot(out)
+    monkeypatch.setattr(record, "_MAX_TOTAL_BYTES", 10)
+    lifted = _lifted(tmp_path, {"a.html": b"a" * 6, "b.html": b"b" * 6}, threads=[], rendered="")
+    _refusal(lifted, out, model.RECORD_TOO_LARGE)
     assert _snapshot(out) == before

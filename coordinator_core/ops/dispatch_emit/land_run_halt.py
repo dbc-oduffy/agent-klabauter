@@ -1290,6 +1290,17 @@ def _land(
         halt_kind=halted.get("halted") if isinstance(halted, dict) else None,
     )
 
+    # invariant: the eviction plan lands a run-owned path whose bytes equal a recorded blob; the halt commit stages record paths only.
+    late_product = [
+        p for p in (*paths, *deleted)
+        if not p.startswith(record_dir_rel + "/") and artifacts.class_of(p) not in run_artifacts.HALT_LANDABLE_CLASSES
+        and p not in landing
+    ]
+    if late_product:
+        withheld.update({p: HALT_RECORD_ONLY for p in late_product})
+        paths[:] = [p for p in paths if p not in late_product]
+        deleted = [p for p in deleted if p not in late_product]
+
     if not paths and not deleted:
         _settle_ledger_pointer(repo_root, run_id, halted, sizing_rel, outcome_rel)
         return {
