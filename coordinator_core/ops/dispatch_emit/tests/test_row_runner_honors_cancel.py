@@ -16,9 +16,10 @@ def _row_runner(script: str) -> str:
 
 def test_cancel_check_guards_a_runner_without_engine_op() -> None:
     script = _compose()
-    helper = script.split("async function _cancelCheck(){", 1)[1].split("const _needsDownstream", 1)[0]
+    helper = script.split("async function _cancelCheck(rowId){", 1)[1].split("const _needsDownstream", 1)[0]
     assert "typeof engineOp!=='function'" in helper
-    assert "engineOp('workflow.cancelled_check',{run_id:_runId})" in helper
+    assert "engineOp('workflow.cancelled_check'," in helper
+    assert "{run_id:_runId}" in helper
     assert "catch(e){}" in helper
     assert "_cc.cancelled===true" in helper
 
@@ -27,7 +28,7 @@ def test_every_row_dispatch_follows_a_cancel_check() -> None:
     body = _row_runner(_compose())
     dispatches = [m.start() for m in re.finditer(r"await (?:run|reroute)\(\)", body)]
     assert len(dispatches) == 4
-    assert body.index("await _cancelCheck()") < dispatches[0]
+    assert body.index("await _cancelCheck(") < dispatches[0]
     for at in dispatches[1:]:
         assert "_cancelCheck()" in body[max(0, at - 700):at]
 
@@ -63,7 +64,7 @@ def test_cancel_check_fails_open_when_engine_op_throws() -> None:
     if node is None:
         pytest.skip("node not installed")
     script = _compose()
-    helper = "async function _cancelCheck(){" + script.split("async function _cancelCheck(){", 1)[1].split("const _needsDownstream", 1)[0]
+    helper = "async function _cancelCheck(rowId){" + script.split("async function _cancelCheck(rowId){", 1)[1].split("const _needsDownstream", 1)[0]
     harness = (
         "let _cancelled=null,_halted=null;const _runId='r1';\n"
         "const engineOp=async()=>{throw new Error('transport down');};\n"
@@ -89,7 +90,7 @@ def _run_two_row_chain(cancel_after_calls: int) -> dict:
     if node is None:
         pytest.skip("node not installed")
     script = _compose()
-    helper = "async function _cancelCheck(){" + script.split("async function _cancelCheck(){", 1)[1].split("const _needsDownstream", 1)[0]
+    helper = "async function _cancelCheck(rowId){" + script.split("async function _cancelCheck(rowId){", 1)[1].split("const _needsDownstream", 1)[0]
     runner = "async function _runRowInner(" + _row_runner(script) + "return result;}\n"
     harness = (
         "let _cancelled=null,_halted=null;const _runId='outer';\n"
