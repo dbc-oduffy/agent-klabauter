@@ -878,6 +878,33 @@ def base_red_ids(params: Mapping) -> set[str]:
     return out
 
 
+def leg_base_red(record: Optional[Mapping]) -> set[str]:
+    """Posix-normalised node ids a ``test-leg.json`` record measured red at the run base: its ``pre_existing`` ids
+    that are still in ``failing``, minus any in ``unverified_at_base``, ``passed_at_base`` or ``run_caused``.
+    Empty for no record, a record that is not a ``fail`` or an unreadable list. Pure."""
+    if not isinstance(record, Mapping) or record.get("status_after", record.get("status")) != "fail":
+        return set()
+
+    def ids(key: str) -> Optional[set[str]]:
+        raw = record.get(key)
+        if raw in (None, ""):
+            return set()
+        if not isinstance(raw, (list, tuple)):
+            return None
+        return {norm_node_id(n.get("id", n.get("nodeid")) if isinstance(n, Mapping) else n) for n in raw if n}
+
+    red, failing = ids("pre_existing"), ids("failing")
+    if not red or not failing:
+        return set()
+    out = red & failing
+    for key in ("unverified_at_base", "passed_at_base", "run_caused"):
+        other = ids(key)
+        if other is None:
+            return set()
+        out -= other
+    return out
+
+
 _HEAD_READ = re.compile(r"""['"]HEAD(?:[~^:@][^'"]*)?['"]|\bHEAD[~^:@]""")
 
 

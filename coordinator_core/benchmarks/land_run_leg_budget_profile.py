@@ -68,7 +68,12 @@ the live tree is only read. A record whose params carry `halted_by` replays the 
 `bytes_read` and `attribution.top_functions`; the `leg:authoring_leaks.import_closure.detect` row splits
 into `detect_pass_ms` (the `detect` call) and `detect_tail_ms` (the rest of the leg). The code under test is the tree
 this file sits in, so copying the file into a `git archive` of an older commit measures that
-commit against the same record (`--source-repo` names the live repo for the clone).
+commit against the same record (`--source-repo` names the live repo for the clone). With `--live-siblings N`
+the replay runs while N sibling processes land their own runs in the same clone; every `leg:<name>` row then
+carries `bar_ms` (`PER_LEG_BAR_MS`, 500), `own_process_time_ms` (the leg's process time less descendant CPU),
+`child_cpu_ms` and `over_bar`, and the exit status is non-zero when any leg is over. `over_bar` reads own plus child
+process time, except for an `EXCEPTED_LEGS` leg (the landing test gate), whose child scoped-test run is the tested
+work: it reads `own_process_time_ms`.
 """
 
 from __future__ import annotations
@@ -155,10 +160,13 @@ SIZING_MARK = "sizing_profile_mark: 1"
 LEG_AXIS_PREFIX = "leg:"
 RESULT_MARK = "LEG-PROFILE-RESULT "
 WORKER_WAIT_SECS = 180.0
-CENSUS_FILES = ("land_run.py", "peer_hunk_gate.py", "co_declared_settle.py", "hunk_provenance.py", "landing_integrity.py")
-MARK_LEGS = (LEG_SCRIPT_LOCATE,)  # `land_deadline.mark` legs the census (checks only) cannot see, always listed
-EXCEPTED_LEGS = frozenset({"land_run._integrity.landing_test_gate"})  # the bulk retest: outside the 500ms bar
-_CHECK_RE = re.compile(r"land_deadline\.check\(\s*[\"']([a-z_.]+)[\"']\s*\)")
+LEG_FOREIGN_SCAN = "land_run.foreign_withheld_scan"  # a `land_deadline.mark`
+PER_LEG_BAR_MS = BAR_MS  # the per-leg process-time bar every `leg:<name>` row is gated on (`over_bar`), the bulk retest included
+CENSUS_FILES = ("land_run.py", "peer_hunk_gate.py", "co_declared_settle.py", "hunk_provenance.py", "landing_integrity.py", "land_run_halt.py")
+CENSUS_CORE_FILES = ("authoring_leaks/import_closure.py",)  # census files outside dispatch_emit, relative to coordinator_core
+MARK_LEGS = (LEG_SCRIPT_LOCATE, LEG_FOREIGN_SCAN)  # `land_deadline.mark` legs the census (checks only) cannot see, always listed
+EXCEPTED_LEGS = frozenset({"land_run._integrity.landing_test_gate"})  # the bulk retest: outside the 200ms `LEG_BAR_MS` exit gate, inside the 500ms `PER_LEG_BAR_MS` one
+_CHECK_RE = re.compile(r"(?:land_deadline\.check|_check_pass)\(\s*[\"']([a-z_.]+)[\"']\s*\)")
 
 
 class _ReadCounter:
@@ -573,9 +581,9 @@ def census_legs() -> list:
     from coordinator_core.ops.dispatch_emit import land_deadline
 
     folder = Path(land_deadline.__file__).parent
+    core = folder.parents[1]
     names: set = set()
-    for name in CENSUS_FILES:
-        path = folder / name
+    for path in [folder / name for name in CENSUS_FILES] + [core / name for name in CENSUS_CORE_FILES]:
         if path.is_file():
             names.update(_CHECK_RE.findall(path.read_text(encoding="utf-8")))
     return sorted(names)
@@ -583,8 +591,8 @@ def census_legs() -> list:
 
 def leg_rows(prof: Profiler, end_ms: float, end_spawns: int, end_reads: int = 0) -> list:
     """One `leg:<name>` row per census leg, per `MARK_LEGS` leg and per reached leg outside them; a
-    census or mark leg the op never started is `not_reached` (0 ms, 0 spawns, 0 reads). The
-    `land_run.script_locate` row carries `bar_ms` (`BAR_MS`) and `over_bar`."""
+    census or mark leg the op never started is `not_reached` (0 ms, 0 spawns, 0 reads). Every row
+    carries `bar_ms` (`PER_LEG_BAR_MS`) and `over_bar`."""
     costs = prof.leg_costs(end_ms, end_spawns, end_reads)
     extras = prof.leg_extras(end_ms)
     census = census_legs()
@@ -594,9 +602,13 @@ def leg_rows(prof: Profiler, end_ms: float, end_spawns: int, end_reads: int = 0)
         c = costs.get(leg)
         attribution = {"leg": leg, "in_census": leg in census, "excepted": leg in EXCEPTED_LEGS, "measured": c is not None, "not_reached": c is None,
                        "calls": c["calls"] if c else 0, "top_functions": prof.top_functions(LEG_AXIS_PREFIX + leg)}
-        if leg == LEG_SCRIPT_LOCATE:
-            attribution["bar_ms"] = BAR_MS
-            attribution["over_bar"] = bool(c) and c["process_time_ms"] > BAR_MS
+        child = extras[leg]["child_cpu_ms"] if c else 0.0
+        own = round(max(0.0, c["process_time_ms"] - child), 3) if c else 0.0
+        attribution["own_process_time_ms"] = own
+        attribution["child_cpu_ms"] = child
+        attribution["bar_ms"] = PER_LEG_BAR_MS
+        measured_ms = own if leg in EXCEPTED_LEGS else (c["process_time_ms"] if c else 0.0)  # the excepted retest: its child test run is the tested work
+        attribution["over_bar"] = bool(c) and measured_ms > PER_LEG_BAR_MS
         if leg == LEG_DETECT and c is not None:
             attribution.update(prof.detect_split(c["process_time_ms"]))
         rows.append(AxisRow(
@@ -1201,34 +1213,70 @@ def seed_parse_verdicts(clone: Path) -> int:
     return len(dirty)
 
 
-def run_real_record(run_id: str, source_root: Path, attribute: bool, halted_scale: int = 1, seed_verdicts: bool = True) -> list:
+def await_workers_ready(procs: dict, sync: Path) -> None:
+    """Block until every worker in `procs` has written `ready-<tag>` into `sync`; a worker that exits first is an error."""
+    give_up = time.monotonic() + WORKER_WAIT_SECS
+    while not all((sync / f"ready-{tag}").exists() for tag in procs):
+        dead = [t for t, p in procs.items() if p.poll() is not None]
+        if dead or time.monotonic() > give_up:
+            raise RuntimeError(f"live workers not ready (exited early: {dead}): {_result_stderr(procs, dead)}")
+        time.sleep(0.01)
+
+
+def run_real_record(run_id: str, source_root: Path, attribute: bool, halted_scale: int = 1, seed_verdicts: bool = True,
+                    live_siblings: int = 0) -> list:
     """Replay `run_id`'s land_run in a throwaway clone of `source_root`, stopping before the commit leg.
     `halted_scale` K multiplies the clone's in-window halted runs (`scale_halted_runs`).
-    `seed_verdicts` False leaves the parse-verdict cache cold: the landing parses every changed `.py` itself."""
+    `seed_verdicts` False leaves the parse-verdict cache cold: the landing parses every changed `.py` itself.
+    `live_siblings` N lands N sibling runs, each in its own process, in the clone at the moment the replay starts
+    (the go-file barrier of `run_live`); the sibling outcomes ride on the whole-op row."""
     from coordinator_core.ops.dispatch_emit import land_run
     from coordinator_core.session import core as session_core
 
     declare_benchmark_origin()
     _bind_session()
     params = real_record_params(source_root, run_id)
+    procs: dict = {}
     with ExitStack() as stack:
+        if live_siblings:
+            from coordinator_core.benchmarks.isolated_clone import rmtree_or_raise
+            from coordinator_core.temp_layout import make_managed_temp_dir
+
+            workdir = make_managed_temp_dir(prefix="lrrs-")
+            stack.callback(rmtree_or_raise, workdir, label="land-run-real-record-siblings")
+            stack.enter_context(fixture_settings_home(workdir))
         clone = enter_record_fixture(stack, source_root, params, prefix="lrrr", label="land_run real-record")
         seed_real_record(source_root, clone, run_id)
         align_expected_branch(clone, params, source_root)
         halted_in_window = scale_halted_runs(clone, halted_scale)
         seeded = seed_parse_verdicts(clone) if seed_verdicts else 0
         session_core.init(SELF, cwd=str(clone))
+        sync = None
+        if live_siblings:
+            add_live_sibling_runs(clone, live_siblings)
+            sync = workdir / "sync"
+            sync.mkdir()
+            procs = _spawn_workers([f"s{i}" for i in range(live_siblings)], clone, params["run_base_sha"], sync, False)
+            stack.callback(lambda: [p.kill() for p in procs.values() if p.poll() is None])
+            await_workers_ready(procs, sync)
 
         def call(root: Path, _base: str) -> dict:
             land_run._launch_close_job = lambda *a, **k: True
-            return land_run._handler(dict(params), repo_root=root / ".git")
+            if sync is None:
+                return land_run._handler(dict(params), repo_root=root / ".git")
+            with _siblings_live():  # the fixture siblings carry no session dir; without this they read dead and the spine leg is never reached
+                (sync / "go").write_text("1", encoding="utf-8")
+                return land_run._handler(dict(params), repo_root=root / ".git")
 
         rows = profile_land(clone, params["run_base_sha"], attribute=attribute, call=call, stop_before_commit=True, legs=True)
+        outcomes = {tag: _result_of(tag, proc)["outcome"] for tag, proc in procs.items()}
     for row in rows:
         row.attribution["run_id"] = run_id
+        row.attribution["live_siblings"] = live_siblings
     rows[0].attribution["halted_in_window"] = halted_in_window
     rows[0].attribution["halted_scale"] = halted_scale
     rows[0].attribution["parse_verdicts_seeded_py"] = seeded
+    rows[0].attribution["live_sibling_outcomes"] = outcomes
     return rows
 
 
@@ -1655,6 +1703,11 @@ def bar_verdict(rows: list) -> list:
     return out
 
 
+def over_bar_legs(rows: list) -> list:
+    """The `leg:<name>` axes whose `over_bar` is set against `PER_LEG_BAR_MS`; the excepted bulk retest is gated on its own process time, excluding its child scoped-test run."""
+    return [r.axis for r in rows if r.axis.startswith(LEG_AXIS_PREFIX) and r.attribution.get("over_bar")]
+
+
 def render(rows: list) -> str:
     out = [f"{'axis':42} {'proc_ms':>9} {'spawns':>6} {'reads':>6} {'parses':>6}  note"]
     for r in rows:
@@ -1665,7 +1718,7 @@ def render(rows: list) -> str:
         note = r.attribution.get("outcome") or (
             "not_reached" if r.attribution.get("not_reached") else f"calls={calls if isinstance(calls, int) else len(calls)}" if "calls" in r.attribution else ""
         )
-        out.append(f"{r.axis:42} {r.process_time_ms:9.1f} {r.spawns:6d} {r.reads:6d} {r.spine_parses:6d}  {'OVER ' if r.process_time_ms > bar else 'ok '}{note}")
+        out.append(f"{r.axis:42} {r.process_time_ms:9.1f} {r.spawns:6d} {r.reads:6d} {r.spine_parses:6d}  {'OVER ' if r.process_time_ms > bar or r.attribution.get('over_bar') else 'ok '}{note}")
     for r in rows:
         for leg in r.attribution.get("legs", []):
             out.append(f"  leg {leg['leg']:42} -> {leg['to']:40} {leg['process_time_ms']:9.1f}ms {leg['spawns']:4d} spawns {leg['reads']:5d} reads")
@@ -1727,7 +1780,7 @@ def main(argv: list) -> int:
         return _worker(args.worker, Path(args.worker_root), args.worker_base, Path(args.worker_sync), args.attribute)
     siblings = args.siblings if args.siblings is not None else (0 if args.live_siblings else DEFAULT_SIBLINGS)
     if args.real_record:
-        rows = run_real_record(args.real_record, Path(args.source_repo), args.attribute, args.halted_scale, not args.cold_parse)
+        rows = run_real_record(args.real_record, Path(args.source_repo), args.attribute, args.halted_scale, not args.cold_parse, args.live_siblings)
     else:
         if args.dir is None:
             from coordinator_core.temp_layout import make_managed_temp_dir
@@ -1750,6 +1803,11 @@ def main(argv: list) -> int:
     if kill_gate(rows):
         print(f"KILL-GATE: {WHOLE_OP} over {BAR_MS:.0f}ms process time", file=sys.stderr)
         return 2
+    if args.real_record:
+        over = over_bar_legs(rows)
+        for leg in over:
+            print(f"OVER-BAR: {leg} over {PER_LEG_BAR_MS:.0f}ms process time", file=sys.stderr)
+        return 1 if over else 0
     return 0 if all(r.process_time_ms < LEG_BAR_MS for r in rows if r.axis != WHOLE_OP and not r.attribution.get("excepted")) else 1
 
 

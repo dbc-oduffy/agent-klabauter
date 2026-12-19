@@ -397,18 +397,21 @@ def _live_sibling_paths(root: Path, record_dir_rel: str) -> frozenset:
         return frozenset()
 
 
-def _peer_held(root: Path, record_dir_rel: str, path: str, siblings: frozenset = frozenset()) -> bool:
-    """True when another live run declared `path` or another run's record names it: its tree bytes carry that
+def _peer_held_paths(root: Path, record_dir_rel: str, paths: list, siblings: frozenset = frozenset()) -> frozenset:
+    """The subset of `paths` another live run declared or another run's record names: its tree bytes carry that
     peer's hunks, so the run's own delta (``withheld-own-delta.json``) stands for it and it is never parked.
-    False when peers cannot be read."""
+    One batched ownership query per landing; empty beyond the declared siblings when peers cannot be read."""
     from coordinator_core.ops.dispatch_emit import co_tenant_owner
 
-    if path in siblings:
-        return True
-    try:
-        return bool(co_tenant_owner.peer_hunk_runs(root, path, exclude_run_id=Path(record_dir_rel).name))
-    except Exception:  # noqa: BLE001 -- peers unknown: the path keeps its eviction
-        return False
+    held = {p for p in paths if p in siblings}
+    rest = [p for p in paths if p not in held]
+    if rest:
+        try:
+            named = co_tenant_owner.peer_hunk_runs_many(root, rest, exclude_run_id=Path(record_dir_rel).name)
+            held.update(p for p in rest if named.get(p))
+        except Exception:  # noqa: BLE001 -- peers unknown: the paths keep their eviction
+            pass
+    return frozenset(held)
 
 
 def _journaled_paths(record_dir: Path) -> frozenset:
@@ -483,7 +486,8 @@ def _plan_tree_eviction(
         and not p.startswith(record_dir_rel + "/") and (credited is None or p in credited or p in journaled)
     ]
     siblings = _live_sibling_paths(root, record_dir_rel) if own else frozenset()
-    own = _on_baseline(root, root / record_dir_rel, [p for p in own if not _peer_held(root, record_dir_rel, p, siblings)])
+    peer_held = _peer_held_paths(root, record_dir_rel, own, siblings) if own else frozenset()
+    own = _on_baseline(root, root / record_dir_rel, [p for p in own if p not in peer_held])
     prints: dict = {}
     for p in own:
         try:

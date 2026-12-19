@@ -312,5 +312,101 @@ def test_the_real_records_replay_down_the_halted_and_the_clean_land_paths() -> N
     assert detect.attribution["measured"] is True and {"detect_pass_ms", "detect_tail_ms"} <= set(detect.attribution)
     assert halted[prof.LEG_SCRIPT_READ].attribution["not_reached"] is True
     clean = {r.attribution["leg"]: r for r in prof.run_real_record(CLEAN_RUN, prof._REPO, False) if r.axis.startswith("leg:")}
-    assert "land_run_halt._land.integrity" not in clean
+    assert clean["land_run_halt._land.integrity"].attribution["not_reached"] is True
     assert clean[prof.LEG_SCRIPT_READ].attribution["measured"] is True and clean[prof.LEG_DETECT].attribution["measured"] is True
+
+
+def test_the_census_reaches_the_halt_claims_and_detect_checks() -> None:
+    census = prof.census_legs()
+    assert "land_run_halt._land.claims" in census
+    assert prof.LEG_DETECT in census
+
+
+def test_the_foreign_scan_mark_is_a_listed_leg_row_with_a_500ms_bar() -> None:
+    by_leg = {r.attribution["leg"]: r for r in prof.leg_rows(prof.Profiler(attribute=False), 0.0, 0)}
+    row = by_leg[prof.LEG_FOREIGN_SCAN]
+    assert row.axis == "leg:land_run.foreign_withheld_scan" and row.attribution["not_reached"] is True
+    assert row.attribution["bar_ms"] == 500.0 and row.attribution["over_bar"] is False
+    p = prof.Profiler(attribute=False)
+    p.marks = [(prof.LEG_FOREIGN_SCAN, 0.0, 0, 0), ("next", 750.0, 0, 0)]
+    assert {r.attribution["leg"]: r for r in prof.leg_rows(p, 800.0, 0)}[prof.LEG_FOREIGN_SCAN].attribution["over_bar"] is True
+
+
+def test_every_leg_row_is_gated_at_500ms_the_excepted_retest_included() -> None:
+    gate = "land_run._integrity.landing_test_gate"
+    assert gate in prof.EXCEPTED_LEGS
+    p = prof.Profiler(attribute=False)
+    p.marks = [(gate, 0.0, 0, 0), ("a", 499.0, 0, 0), ("b", 1100.0, 0, 0)]
+    rows = prof.leg_rows(p, 1200.0, 0)
+    by_leg = {r.attribution["leg"]: r for r in rows}
+    assert by_leg[gate].attribution["excepted"] is True and by_leg[gate].attribution["over_bar"] is False
+    assert by_leg["a"].attribution["over_bar"] is True
+    assert prof.over_bar_legs(rows) == ["leg:a"]
+    p.marks[1] = ("a", 501.0, 0, 0)
+    assert prof.over_bar_legs(prof.leg_rows(p, 1200.0, 0))[0] == "leg:" + gate
+
+
+@pytest.mark.skipif(not _RECORDED, reason="the recorded 81dbb7 and fedd7d runs are not in this tree")
+def test_the_clean_replay_gate_leg_own_time_is_under_the_bar_and_its_child_run_is_beside_it() -> None:
+    rows = prof.run_real_record(CLEAN_RUN, prof._REPO, False)
+    gate = {r.attribution["leg"]: r for r in rows if r.axis.startswith("leg:")}["land_run._integrity.landing_test_gate"]
+    assert gate.attribution["measured"] is True
+    assert gate.attribution["own_process_time_ms"] < prof.PER_LEG_BAR_MS
+    assert gate.attribution["child_cpu_ms"] == gate.child_cpu_ms
+    assert gate.attribution["over_bar"] is False
+
+
+def _gate_row(gate_ms: float, gate_child_ms: float):
+    gate = "land_run._integrity.landing_test_gate"
+    p = prof.Profiler(attribute=False)
+    p.marks = [(gate, 0.0, 0, 0), ("other", gate_ms, 0, 0)]
+    p.mark_extra = [(0.0, 0), (gate_child_ms, 0)]
+    return {r.attribution["leg"]: r for r in prof.leg_rows(p, gate_ms + 1.0, 0)}[gate]
+
+
+def test_the_gate_leg_row_splits_own_and_child_time_and_over_bar_reads_own_time() -> None:
+    row = _gate_row(900.0, 700.0)
+    assert row.process_time_ms == 900.0 and row.child_cpu_ms == 700.0
+    assert row.attribution["own_process_time_ms"] == 200.0 and row.attribution["child_cpu_ms"] == 700.0
+    assert row.attribution["over_bar"] is False
+    row = _gate_row(900.0, 300.0)
+    assert row.attribution["own_process_time_ms"] == 600.0 and row.attribution["over_bar"] is True
+
+
+def test_a_leg_outside_the_excepted_set_reads_own_plus_child_time_for_over_bar() -> None:
+    p = prof.Profiler(attribute=False)
+    p.marks = [("land_run.x", 0.0, 0, 0), ("land_run.y", 600.0, 0, 0)]
+    p.mark_extra = [(0.0, 0), (450.0, 0)]
+    row = {r.attribution["leg"]: r for r in prof.leg_rows(p, 700.0, 0)}["land_run.x"]
+    assert row.attribution["own_process_time_ms"] == 150.0 and row.attribution["over_bar"] is True
+
+
+def _stub_replay(monkeypatch: pytest.MonkeyPatch, leg_ms: float) -> dict:
+    seen: dict = {}
+
+    def fake(run_id, source_root, attribute, halted_scale=1, seed_verdicts=True, live_siblings=0):
+        seen.update(run_id=run_id, live_siblings=live_siblings)
+        p = prof.Profiler(attribute=False)
+        p.marks = [("land_run.x", 0.0, 0, 0), ("land_run.y", leg_ms, 0, 0)]
+        return [prof.AxisRow(prof.WHOLE_OP, 10.0, 0, 0, {"outcome": "ok"})] + prof.leg_rows(p, leg_ms, 0)
+
+    monkeypatch.setattr(prof, "run_real_record", fake)
+    return seen
+
+
+def test_real_record_and_live_siblings_combine_and_the_exit_gates_the_500ms_bar(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
+    seen = _stub_replay(monkeypatch, 450.0)
+    assert prof.main(["--real-record", HALTED_RUN, "--live-siblings", "6", "--json"]) == 0
+    assert seen == {"run_id": HALTED_RUN, "live_siblings": 6}
+    seen = _stub_replay(monkeypatch, 550.0)
+    assert prof.main(["--real-record", CLEAN_RUN, "--live-siblings", "6", "--json"]) == 1
+    assert "OVER-BAR: leg:land_run.x" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(not _RECORDED, reason="the recorded 81dbb7 and fedd7d runs are not in this tree")
+def test_the_real_record_replays_under_live_siblings_and_lists_every_leg() -> None:
+    rows = prof.run_real_record(HALTED_RUN, prof._REPO, False, live_siblings=2)
+    legs = {r.attribution["leg"]: r for r in rows if r.axis.startswith("leg:")}
+    assert legs["land_run_halt._land.claims"].attribution["measured"] is True
+    assert prof.LEG_FOREIGN_SCAN in legs and "over_bar" in legs[prof.LEG_DETECT].attribution
+    assert set(rows[0].attribution["live_sibling_outcomes"]) == {"s0", "s1"}

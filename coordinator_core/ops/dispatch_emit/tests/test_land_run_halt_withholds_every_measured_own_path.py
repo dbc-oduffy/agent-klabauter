@@ -14,10 +14,13 @@ from coordinator_core.ops.dispatch_emit.tests.test_land_run_halt_record import (
     RUN,
     _call,
     _git,
+    _names,
     _record,
+    _sha,
     _write,
     repo,
 )
+from coordinator_core.ops.dispatch_emit.halted_record_eviction import EVICTED_PARKED
 
 pytestmark = [pytest.mark.cadence, pytest.mark.spawns_process]
 
@@ -50,8 +53,14 @@ def measured(repo, monkeypatch):
 def test_measured_own_changes_are_withheld_and_peer_dirt_is_not(measured):
     out = _call(measured, LEDGER, **PASSING)
 
-    assert out["withheld"][OWN] == halted_record_commit.RUN_DIRT_UNCOMMITTED
-    assert out["withheld"][OWN_REMOVED] == halted_record_commit.RUN_DIRT_UNCOMMITTED
+    withheld_reasons = {halted_record_commit.RUN_DIRT_UNCOMMITTED, EVICTED_PARKED}
+    assert out["withheld"][OWN] in withheld_reasons
+    assert out["withheld"][OWN_REMOVED] in withheld_reasons
+    record_names = set(_names(measured, _sha(out)))
+    assert not {OWN, OWN_REMOVED} & record_names, record_names
+    assert all(n.startswith(f"{RECORD_DIR_ROOT}/{RUN}/") for n in record_names), record_names
+    assert (measured / OWN).read_text(encoding="utf-8") == "v = 1\n"
+    assert not (measured / OWN_REMOVED).exists()
     assert UNCHANGED not in out["withheld"]
     assert PEER not in out["withheld"]
     assert "scratch/x.txt" not in out["withheld"]

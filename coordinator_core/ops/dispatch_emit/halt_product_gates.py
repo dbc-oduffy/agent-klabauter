@@ -1,7 +1,8 @@
 """Landing gates a halt commit applies to declared product, mirroring ``terminal_commit``'s.
 
-A halt commit carries run artifacts; product rides along only when it clears the same gates a
-terminal commit applies. ``gate_halt_product`` answers which dirty declared product paths fail one,
+A halt commit carries the run's own record only (``halt_record_pathspec``); product never rides a
+halt commit and lands through a landing commit that applies the same gates a terminal commit does.
+``gate_halt_product`` answers which dirty declared product paths fail one,
 ``is_scratch`` answers whether a rel is a scratch export copy that never lands.
 """
 

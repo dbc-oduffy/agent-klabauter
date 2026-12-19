@@ -38,7 +38,13 @@ _ROW = re.compile(
 _CPU_TOTAL = re.compile(r"\bcpu_total=(?P<v>[\d.]+|unavailable)")
 _SPAWNS = re.compile(r"\bspawns=(?P<v>\d+|unavailable)")
 # Labels whose span runs inside another label's span; the parent's cost includes the child's.
-_NESTED_PARENT = {"snapshot_staging_seed": "dispatch_percolate_post_rsync"}
+_NESTED_PARENT = {
+    "snapshot_staging_seed": "dispatch_percolate_post_rsync",
+    "content_transform_sweep": "dispatch_percolate_post_rsync",
+}
+# Row labels whose span the round accounts to another round phase (a `_in_round_phase` function), not row_staging.
+_OTHER_PHASE = {"run_pre_sync_gates": "pre_sync_gates"}
+_PARENT_TAIL = re.compile(r"\bparent=(?P<v>\w+)")
 _ROW_STAGING_PHASE = "row_staging"
 
 
@@ -51,10 +57,17 @@ class SubStep:
         self.cpu_total: "Optional[float]" = None
         self.spawns: "Optional[int]" = None
         self.rows = 0
+        self.explicit_parent: "Optional[str]" = None
 
     @property
     def parent(self) -> "Optional[str]":
-        return _NESTED_PARENT.get(self.label)
+        """The `parent=` a row line named, else the `_NESTED_PARENT` entry, else None (top level)."""
+        return self.explicit_parent or _NESTED_PARENT.get(self.label)
+
+    @property
+    def other_phase(self) -> "Optional[str]":
+        """The round phase that owns this label's wall instead of row_staging, or None."""
+        return _OTHER_PHASE.get(self.label)
 
 
 def extract_substeps(lines: "Iterable[str]") -> "List[SubStep]":
@@ -67,6 +80,9 @@ def extract_substeps(lines: "Iterable[str]") -> "List[SubStep]":
         step = steps.setdefault(m["label"], SubStep(m["label"]))
         step.rows += 1
         step.wall += float(m["wall"])
+        named = _PARENT_TAIL.search(m["tail"])
+        if named:
+            step.explicit_parent = named["v"]
         cpu = _CPU_TOTAL.search(m["tail"])
         if cpu and cpu["v"] != "unavailable":
             step.cpu_total = (step.cpu_total or 0.0) + float(cpu["v"])
@@ -88,10 +104,12 @@ def render_substeps(steps: "Sequence[SubStep]", phases: "Sequence[Tuple[str, flo
         line = f"{st.label} wall={st.wall:.3f} cpu_total={cpu} spawns={spawns} rows={st.rows}"
         if st.parent:
             line += f" parent={st.parent}"
+        if st.other_phase:
+            line += f" phase={st.other_phase}"
         out.append(line)
     staging = [w for name, w in phases if name == _ROW_STAGING_PHASE]
     if staging:
-        top = sum(st.wall for st in steps if not st.parent)
+        top = sum(st.wall for st in steps if not st.parent and not st.other_phase)
         out.append(f"row_staging_unattributed wall={sum(staging) - top:.3f}")
     else:
         out.append("row_staging_unattributed wall=unavailable")

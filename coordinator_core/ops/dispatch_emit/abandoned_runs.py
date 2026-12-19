@@ -22,6 +22,7 @@ sizings, delivery note).
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -36,6 +37,7 @@ from coordinator_core.ipc import register_op
 from coordinator_core.lifecycle import main_worktree_root
 from coordinator_core.ops.dispatch_emit import process_artifact_policy, run_artifacts, run_token
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT, halted_record_message
+from coordinator_core.ops.dispatch_emit.halt_record_pathspec import RecordPathspecError, clamp, run_record_pathspec
 from coordinator_core.ops.dispatch_emit.worktree_snapshot import record_dir_changes
 from coordinator_core.ops.dispatch_emit.halted_run import _STAMP, HALTED_FILE, STATUS_CLOSED, STATUS_RESUMED
 from coordinator_core.ops.dispatch_emit.ask_fanout_contract import STATUS_HALTED
@@ -108,6 +110,10 @@ def abandoned_run_ids(
         )
 
     return sorted(run_id for run_id in candidates - live_run_ids if ended(run_id))
+
+
+#: ``skipped`` reason for a reaped run's artifact outside its run-id allow-set (record dir plus its own sizing, baton, plan, outcome).
+OUTSIDE_RUN_RECORD = "outside-run-record"
 
 
 def reap_message(run_ids: list[str]) -> str:
@@ -682,6 +688,15 @@ def _reap(params: dict, repo_root: Optional[Path] = None) -> dict:
     contain_cache: dict[str, bool] = {}
     changed_norm = set(snapshot.changed)
     ignored_norm = {p.replace("\\", "/") for p in snapshot.ignored}
+    allowed_of: dict = {}
+    for run_id in list(reaped):
+        try:
+            allowed_of[run_id] = run_record_pathspec(
+                run_id, f"{RECORD_DIR_ROOT}/{run_id}", [p for p in (sizing_of.get(run_id), run_artifacts.outcome_rel(run_id)) if p]
+            )
+        except RecordPathspecError:
+            reaped.remove(run_id)
+            base["skipped"].append({"run_id": run_id, "reason": "halt-record-allow-set-refused"})
     for run_id in reaped:
         kept, state_files = run_artifacts.split_run_state(files.get(run_id, []))
         paths += kept
@@ -708,6 +723,19 @@ def _reap(params: dict, repo_root: Optional[Path] = None) -> dict:
         )
         landing = run_artifacts.landable(
             root, outside, changed_norm, ignored_norm, session_id=session_id, prenormalized=True
+        )
+        allowed_of[run_id] = run_record_pathspec(
+            run_id, f"{RECORD_DIR_ROOT}/{run_id}",
+            [
+                *allowed_of[run_id].named,
+                *(p for cls, found in outside.by_class.items() if cls != "ask-dir" for p in found),
+            ],
+        )
+        in_set, out_of_set = clamp(landing.present, allowed_of[run_id])
+        for path in out_of_set:
+            base["skipped"].append({"run_id": run_id, "reason": OUTSIDE_RUN_RECORD, "path": path})
+        landing = dataclasses.replace(
+            landing, present=tuple(in_set), deleted=tuple(clamp(landing.deleted, allowed_of[run_id])[0])
         )
         extra = [p for p in landing.present if p not in paths and p not in sizings]
         for path, why in sorted(landing.withheld.items()):

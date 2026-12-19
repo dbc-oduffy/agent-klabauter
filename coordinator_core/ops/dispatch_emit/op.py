@@ -2945,6 +2945,8 @@ def _anchor_relative_paths(params: dict, repo_root: Optional[Path] = None) -> di
     Unchanged when none is known."""
     given = repo_root or params.get("repo_root") or params.get("target_root")
     cwd = params.get(_CALLER_CWD_KEY)
+    if given and not isinstance(given, (str, Path)):
+        return params
     if given:
         base = Path(given)
     elif isinstance(cwd, str) and cwd:

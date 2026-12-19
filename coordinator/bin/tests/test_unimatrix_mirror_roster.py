@@ -661,7 +661,7 @@ def test_sync_stamps_a_mirror_whose_far_row_is_present_and_stops_when_the_row_va
     roster._ABSENT.clear()
     me = os.getpid()
     sup = {"unimatrixRosterPid": me, "unimatrixRosterProcStart": "1"}
-    old = int(time.time() * 1000) - 10 * roster.POLL_SECONDS * 1000
+    old = int(time.time() * 1000) - (roster.FAR_SEEN_MAX_AGE_SECONDS + 5) * 1000
     path = _put_mirror(sessions, 55, "agy-peer", "/far/a.sock", 9)
     d = json.loads(path.read_text())
     d.update(sup, **{roster.FAR_SEEN_FIELD: old}, procStart="1")
@@ -1630,7 +1630,7 @@ def test_fetch_roster_retries_one_transient_stall_but_not_a_persistent_failure(m
 
     monkeypatch.setattr(roster.subprocess, "run", flaky)
     assert roster.fetch_roster("lan", "k", None) == [{"entry": {}}]
-    assert len(calls) == 2 and "ConnectTimeout=5" in calls[0] and "ServerAliveInterval=5" in calls[0]
+    assert len(calls) == 2 and f"ConnectTimeout={roster.ROSTER_CONNECT_TIMEOUT_SECONDS}" in calls[0] and "ServerAliveInterval=5" in calls[0]
 
     calls.clear()
     monkeypatch.setattr(roster.subprocess, "run", lambda argv, **kw: calls.append(argv) or subprocess.CompletedProcess(

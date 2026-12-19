@@ -939,6 +939,23 @@ def _relay_route() -> str:
     return f"{_launcher()} --gem"
 
 
+REPULL_TIMEOUT_SECONDS = 40
+
+
+def _resend_after_repull(r, ctl, req, miss) -> dict:
+    """`miss` when no mirror re-pull could be asked, else the reply to `req` sent once more after the router had the roster supervisors re-pull their mirrors.
+
+    The re-pull is the router's `sync-mirrors` op with `repull`; a refusal or an unreachable router never turns a miss into a fault."""
+    try:
+        r.request_line(ctl, {"op": "sync-mirrors", "repull": True}, REPULL_TIMEOUT_SECONDS)
+    except (OSError, ValueError):
+        return miss
+    try:
+        return r.request_line(ctl, req)
+    except OSError:
+        return miss
+
+
 def _typed_off_box_miss(r, ctl, to, error) -> str:
     """The `unreachable:` line for a send miss on a name the router lists as owned by another box; '' keeps `undelivered:`."""
     try:
@@ -1628,6 +1645,10 @@ def _send_one_reply(r, ctl, to, text, seen, sender_from="", *, engine_notice=Fal
     except OSError as e:
         return _print_unreachable(e, ctl)
     seen.append(resp)
+    if not resp.get("ok") and resp.get("miss") is True:
+        resp = _resend_after_repull(r, ctl, req, resp)
+        if resp is not seen[-1]:
+            seen.append(resp)
     if not resp.get("ok"):
         error = str(resp.get("error", "failed"))
         if _core_module("delivery_reason").delivery_unconfirmed(

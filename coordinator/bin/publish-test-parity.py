@@ -28,8 +28,13 @@ from pathlib import Path
 from typing import Any, Iterator
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-if str(_REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(_REPO_ROOT))
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import lib  # noqa: E402,F401 -- bootstraps coordinator/bin/lib onto sys.path
+from cc_invoke import ensure_engine_on_path  # noqa: E402
+
+ensure_engine_on_path(__file__)
 
 from coordinator_core.percolate import test_transform_parity as parity  # noqa: E402
 

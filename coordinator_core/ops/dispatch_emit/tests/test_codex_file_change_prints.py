@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 
 from coordinator_core.git import checkpoint_hunks as ch
-from coordinator_core.git.tests.test_checkpoint_hunks import MSG, _repo
+from coordinator_core.git.tests.test_checkpoint_hunks_spawns import MSG, _repo
 from coordinator_core.ops.dispatch_emit import run_write_prints
 
 RUN = "runC"
@@ -26,7 +26,9 @@ def test_codex_write_without_print_is_withheld_and_with_print_is_own(tmp_path: P
     _, withheld = ch.checkpoint_own_blobs(root, RUN, ["f.txt"], MSG, reasons)
     assert withheld == ["f.txt"] and reasons["f.txt"] == ch.NO_PRINT_REASON
 
-    stream = _stream(tmp_path / "stdout.jsonl", str(root / "f.txt").replace("/", "\\"), str(tmp_path / "outside.txt"))
+    # str(Path) is already the host's native absolute form (backslashes on Windows); rewriting "/" to "\\" on
+    # posix yields a non-absolute string that is not a path under the tree.
+    stream = _stream(tmp_path / "stdout.jsonl", str(root / "f.txt"), str(tmp_path / "outside.txt"))
     assert run_write_prints.record_codex_writes(root, RUN, stream) == ["f.txt"]
     reasons.clear()
     ch.checkpoint_own_blobs(root, RUN, ["f.txt"], MSG, reasons)

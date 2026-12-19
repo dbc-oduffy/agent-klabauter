@@ -269,3 +269,43 @@ def test_a_far_claude_mirror_with_a_derived_registry_name_keeps_its_metadata(tmp
     (sessions / "far.json").write_text(json.dumps(bridge_relayed("claude", name="far-bridge")), encoding="utf-8")
     cells = next(iter(_list_rows(tmp_path, monkeypatch, capsys).values()))
     assert cells[1] == FAR_BOX and cells[3] == "claude" and SEEN.fullmatch(cells[5])
+
+
+MIXED_HOST = "Mac-mini.local"
+
+
+def _mixed_case_mirror(name="far-mixed.Mac-mini") -> dict:
+    """A bridge mirror whose box fields keep the host's mixed-case spelling."""
+    row = bridge_relayed("claude", name=name)
+    row.update({"unimatrixBox": f"example-operator@{MIXED_HOST}", "box": f"example-operator@{MIXED_HOST}",
+                "unimatrixRemote": f"example-operator@{MIXED_HOST}"})
+    return row
+
+
+def _router_for(tmp_path: Path, *rows: dict):
+    sessions = tmp_path / "sessions"
+    sessions.mkdir(exist_ok=True)
+    for index, row in enumerate(rows):
+        (sessions / f"{index}-{row['name']}.json").write_text(json.dumps(row), encoding="utf-8")
+    return router.Router([], sessions_dir=sessions, state_dir=tmp_path / "state", endpoint_dir=tmp_path / "eps")
+
+
+@pytest.mark.parametrize("label", ["mac-mini", "Mac-mini", "MAC-MINI", "mac-mini-lan", "Mac-mini-LAN", "mac-mini.local",
+                                   "Mac-mini.local", "MAC-MINI.LOCAL", "Mac-mini.Local"])
+def test_a_mixed_case_far_mirror_resolves_under_every_probe_form_of_its_box(tmp_path, label):
+    got = _router_for(tmp_path, _mixed_case_mirror()).resolve_send_target(f"far-mixed.{label}")
+    assert got["ok"], got
+
+
+def test_a_far_mirror_stem_never_case_folds(tmp_path):
+    got = _router_for(tmp_path, _mixed_case_mirror()).resolve_send_target("Far-Mixed.mac-mini")
+    assert not got["ok"], got
+
+
+def test_two_far_mirrors_equal_after_box_normalisation_still_refuse_as_ambiguous(tmp_path):
+    other = _mixed_case_mirror("far-mixed.mac-mini")
+    other["messagingSocketPath"] = "/tmp/cc-socks/mirror-other.sock"
+    other["sessionId"] = "sid-other"
+    other["macSocketPath"] = "/tmp/cc-socks/cc-msg-other.sock"
+    got = _router_for(tmp_path, _mixed_case_mirror(), other).resolve_send_target("far-mixed.MAC-MINI")
+    assert not got["ok"] and "ambiguous" in got["error"], got

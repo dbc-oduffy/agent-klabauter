@@ -229,8 +229,7 @@ def release_absent(root: Path, paths: Iterable[str], *, own_run_id: Optional[str
         root = Path(root)
         wanted = {_norm(p) for p in paths}
         out: dict = {}
-        halted_withheld_index.withheld_by_path(root)  # builds the index once; `run_ids` reads it bare
-        for run_id in halted_withheld_index.run_ids(root):
+        for run_id in halted_withheld_index.runs_naming(root, wanted):  # parses only the owners of a wanted path
             if run_id == own_run_id:
                 continue
             if not wanted & {_norm(p) for p in halted_run.halted_withheld(record_dir(root, run_id))}:

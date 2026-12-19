@@ -185,7 +185,8 @@ def test_multi_row_wave_never_uses_parallel_wrap() -> None:
     ]
     script = compose_script(waves, name="wf", description="two rows", **REVIEW_KW)
     assert "parallel(" not in execute_section(script)
-    assert script.count("agentType: 'coordinator:executor'") == 3
+    # two work rows + the status re-ask + the lost-reply re-ask
+    assert script.count("agentType: 'coordinator:executor'") == 4
 
 
 def test_plan_body_write_row_derives_enricher_agent_type() -> None:
@@ -197,7 +198,8 @@ def test_plan_body_write_row_derives_enricher_agent_type() -> None:
     ]
     script = compose_script(waves, name="wf", description="plan body row", **REVIEW_KW)
     assert "agentType: 'coordinator:enricher'" in script
-    assert script.count("agentType: 'coordinator:executor'") == 2
+    # one executor work row + the status re-ask + the lost-reply re-ask
+    assert script.count("agentType: 'coordinator:executor'") == 3
 
 
 def test_ordinary_code_row_still_derives_executor_agent_type() -> None:
@@ -255,7 +257,8 @@ def test_problem_set_write_row_derives_enricher_agent_type() -> None:
     ]
     script = compose_script(waves, name="wf", description="problem-set row", **REVIEW_KW)
     assert "agentType: 'coordinator:enricher'" in script
-    assert script.count("agentType: 'coordinator:executor'") == 2
+    # one executor work row + the status re-ask + the lost-reply re-ask
+    assert script.count("agentType: 'coordinator:executor'") == 3
 
 
 def test_mixed_problem_set_and_code_row_raises_mixed_agent_type_error() -> None:

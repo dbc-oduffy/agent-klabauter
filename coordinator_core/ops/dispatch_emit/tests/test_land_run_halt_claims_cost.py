@@ -64,3 +64,34 @@ def test_warp_dirs_for_the_sizing_stem_are_kept_without_a_read(tmp_path: Path, m
 
     assert found == ["warp-2026-10-31-a6c83f-2-hang-20261031T090000-abcdef"]
     assert reads == []
+
+
+def test_release_absent_opens_only_the_markers_of_runs_naming_a_wanted_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from coordinator_core.ops.dispatch_emit import declared_hold_release, halted_run, halted_withheld_index
+
+    for i in range(1500):
+        halted_withheld_index.add_run(tmp_path, f"ask-20261101T0000{i % 60:02d}-{i:06x}", [f"other/f{i}.py"])
+    holder = "ask-20261102T000000-aaaaaa"
+    halted_withheld_index.add_run(tmp_path, holder, ["pkg/wanted.py"])
+    opened: list = []
+    real = halted_run.halted_withheld
+
+    def spy(record_dir):
+        opened.append(Path(record_dir).name)
+        return real(record_dir)
+
+    monkeypatch.setattr(halted_run, "halted_withheld", spy)
+    monkeypatch.setattr(declared_hold_release, "release_run", lambda root, run_id, wanted: [])
+    own = "ask-20261101T000000-000000"
+
+    start = time.process_time()
+    out = declared_hold_release.release_absent(tmp_path, ["pkg/wanted.py"], own_run_id=own)
+    elapsed = time.process_time() - start
+
+    assert out == {}
+    assert opened == [holder]
+    assert elapsed < 0.5

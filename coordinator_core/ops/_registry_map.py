@@ -101,6 +101,7 @@ OP_MODULE_MAP: Dict[str, str] = {
     "hooks.nudge_cross_repo_cwd_boundary":    "coordinator_core.hooks.nudge_cross_repo_cwd_boundary",
     "hooks.guard_family_stage_prompt_preamble": "coordinator_core.hooks.guard_family_stage_prompt_preamble",
     "hooks.postusefailure_path_fault_advisory": "coordinator_core.hooks.postusefailure_path_fault_advisory",
+    "hooks.example_retrieval_repo_detect":              "coordinator_core.hooks.example_retrieval_repo_detect",
     "hooks.session_start_group_em_autoenter": "coordinator_core.hooks.session_start_group_em_autoenter",
     "hooks.session_start_thread_caps":       "coordinator_core.hooks.session_start_thread_caps",
     "hooks.claude_host_session_registry":    "coordinator_core.hooks.claude_host_session_registry",

@@ -97,6 +97,7 @@ import fnmatch
 import os
 import re
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 from coordinator_core.percolate import guard_cache
@@ -441,19 +442,38 @@ def is_in_surface(
     exclude_globs = exclude_globs or []
     include_basenames = include_basenames or []
 
+    if _is_excluded(path, path.relative_to(root).as_posix(), exclude_prefixes, exclude_basenames, exclude_globs):
+        return False
+    return _is_admitted(
+        path, include_extensions, shebang_prefixes, narrow_to_include_extensions, include_basenames
+    )
+
+
+def _is_excluded(
+    path: Path,
+    relative_path: str,
+    exclude_prefixes: list[str],
+    exclude_basenames: list[str],
+    exclude_globs: list[str],
+) -> bool:
+    """The exclusion half of `is_in_surface`: symlink, exclude-prefix, basename/glob, binary."""
     if path.is_symlink():
-        return False
-
-    relative_path = path.relative_to(root).as_posix()
-
+        return True
     if matches_exclude_prefix(relative_path, exclude_prefixes):
-        return False
+        return True
     if matches_exclude_basename(path, exclude_basenames, exclude_globs):
-        return False
+        return True
+    return is_probably_binary(path)
 
-    if is_probably_binary(path):
-        return False
 
+def _is_admitted(
+    path: Path,
+    include_extensions: list[str],
+    shebang_prefixes: list[str],
+    narrow_to_include_extensions: bool,
+    include_basenames: list[str],
+) -> bool:
+    """The admission half of `is_in_surface`, run on a file that survived `_is_excluded`."""
     if not narrow_to_include_extensions:
         return True
 
@@ -467,6 +487,26 @@ def is_in_surface(
     return False
 
 
+def _exclusion_memo(
+    root: Path,
+    exclude_prefixes: list[str],
+    exclude_basenames: list[str],
+    exclude_globs: list[str],
+) -> dict:
+    """Per-run exclusion verdicts for one root and exclusion list, shared by every walk over it.
+
+    Lives in the guard run cache's walk table, so `guard_cache.invalidate()` drops it with the
+    walks it was computed beside; outside a run it is a throwaway dict."""
+    active = guard_cache._active
+    if active is None:
+        return {}
+    key = ('surface-exclusion', str(root), tuple(exclude_prefixes), tuple(exclude_basenames), tuple(exclude_globs))
+    memo = active.walks.get(key)
+    if memo is None:
+        memo = active.walks[key] = {}
+    return memo
+
+
 def iter_surface_files(
     root: str | Path,
     *,
@@ -478,7 +518,7 @@ def iter_surface_files(
     narrow_to_include_extensions: bool = False,
     include_basenames: list[str] | None = None,
     top_level_only: bool = False,
-):
+) -> Iterator[Path]:
     """Walk `root` and yield every file `Path` that is in the percolation surface.
 
     `top_level_only` yields `root`'s own files and descends nowhere: the surface of
@@ -512,6 +552,9 @@ def iter_surface_files(
     exclude_globs = exclude_globs or []
     include_basenames = include_basenames or []
 
+    exclusion_memo = _exclusion_memo(root, exclude_prefixes, exclude_basenames, exclude_globs)
+    root_prefix_len = len(str(root))
+
     for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = [] if top_level_only else [
             d for d in dirnames
@@ -520,17 +563,21 @@ def iter_surface_files(
             and not (Path(dirpath) / d).is_symlink()
         ]
 
+        # os.walk joins every dirpath onto `str(root)`, so the walk-relative directory is a
+        # slice of it: one string op per directory instead of a Path.relative_to per file.
+        relative_dir = dirpath[root_prefix_len:].strip(os.sep).replace(os.sep, '/')
+
         for filename in filenames:
             candidate = Path(dirpath) / filename
-            if is_in_surface(
-                root,
-                candidate,
-                include_extensions=include_extensions,
-                shebang_prefixes=shebang_prefixes,
-                exclude_prefixes=exclude_prefixes,
-                exclude_basenames=exclude_basenames,
-                exclude_globs=exclude_globs,
-                narrow_to_include_extensions=narrow_to_include_extensions,
-                include_basenames=include_basenames,
+            excluded = exclusion_memo.get(candidate)
+            if excluded is None:
+                relative_path = f'{relative_dir}/{filename}' if relative_dir else filename
+                excluded = exclusion_memo[candidate] = _is_excluded(
+                    candidate, relative_path, exclude_prefixes, exclude_basenames, exclude_globs
+                )
+            if excluded:
+                continue
+            if _is_admitted(
+                candidate, include_extensions, shebang_prefixes, narrow_to_include_extensions, include_basenames
             ):
                 yield candidate

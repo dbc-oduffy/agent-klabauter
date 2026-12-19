@@ -1032,19 +1032,53 @@ def stop_requested(own_proc_start) -> bool:
 
 def clear_stop(pid) -> None:
     """Remove `pid`'s stop request and supervisor stamp; absent files are fine."""
-    for path in (stop_request_path(pid), delivery_settings_home() / "unimatrix" / f"supervisor-{pid}.json"):
+    for path in (stop_request_path(pid), repull_request_path(pid),
+                 delivery_settings_home() / "unimatrix" / f"supervisor-{pid}.json"):
         try:
             os.remove(path)
         except OSError:
             pass
 
 
+def repull_request_path(pid) -> Path:
+    return delivery_settings_home() / "unimatrix" / f"repull-{pid}.json"
+
+
+def request_repull(pid, proc_start_value) -> None:
+    """Ask the roster supervisor identified by (pid, procStart) to run one mirror pass now; inert to any other process.
+
+    The supervisor removes the request when that pass ends, so a vanished file is the acknowledgement."""
+    path = repull_request_path(pid)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(str(path), {"pid": pid, "procStart": proc_start_value, "requestedAt": time.time()})
+
+
+def repull_pending(pid, proc_start_value) -> bool:
+    """True while `request_repull` for exactly (pid, procStart) has not been acknowledged."""
+    try:
+        with open(repull_request_path(pid), encoding="utf-8") as fh:
+            return json.load(fh).get("procStart") == proc_start_value
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def clear_repull(pid) -> None:
+    try:
+        os.remove(repull_request_path(pid))
+    except OSError:
+        pass
+
+
 def wait_or_stop(seconds, own_proc_start, sleep=None) -> bool:
-    """Sleep `seconds` in STOP_POLL_SECONDS slices; True as soon as a stop is requested for this process."""
+    """Sleep `seconds` in STOP_POLL_SECONDS slices; True as soon as a stop is requested for this process.
+
+    A pending repull request ends the wait early with False, so the poll loop runs its mirror pass now."""
     sleep = sleep or time.sleep
     for _ in range(max(1, round(seconds / STOP_POLL_SECONDS))):
         if stop_requested(own_proc_start):
             return True
+        if repull_pending(os.getpid(), own_proc_start):
+            return False
         sleep(STOP_POLL_SECONDS)
     return stop_requested(own_proc_start)
 
@@ -2719,7 +2753,10 @@ def _serve(cfg) -> None:
             if verdict is not None:
                 link = guarded(say, "link-state note", note_link, link, verdict, cfg.remote, why, say, link_path,
                                default=link)
-            if _now() >= next_fetch:
+            repulling = own_start is not None and repull_pending(os.getpid(), own_start)
+            if repulling:
+                _DIALS.pop(cfg.remote, None)
+            if repulling or _now() >= next_fetch:
                 try:
                     fetched = fetch_roster(cfg.remote, cfg.key, cfg.tunnel_remote)
                     rows = far_rows(fetched, cfg.remote, skip, say, keep=bridges.keys() | shared.keys())
@@ -2747,6 +2784,8 @@ def _serve(cfg) -> None:
                     guarded(say, "reap", reap_orphaned_mirrors, cfg.remote, say, unbacked=True,
                             keep={b.pid for b in bridges.values()})
                     guarded(say, "agy reap", reap_unbacked_agy_faces, say)
+            if repulling:
+                clear_repull(os.getpid())
             guarded(say, "agy child reap", reap_child_agy_legs, say)
             if own_start is None:
                 time.sleep(POLL_SECONDS)

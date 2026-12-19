@@ -3204,6 +3204,28 @@ def build_research_block(
     return block, []
 
 
+_NUMBERED_ITEM = re.compile(r"^\s{0,3}\(?(\d{1,3})[.)]\s+(\S.*)$")
+
+
+def derive_research_questions(ask_text: Optional[str]) -> list[str]:
+    """Which questions does this ask text pose: its numbered list items (a wrapped item keeps its
+    continuation lines), else the whole ask as one question; `[]` for a blank ask."""
+    text = ask_text or ""
+    items: list[list[str]] = []
+    current: Optional[list[str]] = None
+    for line in text.splitlines():
+        match = _NUMBERED_ITEM.match(line)
+        if match:
+            current = [match.group(2).strip()]
+            items.append(current)
+        elif current is not None and line.strip() and not line.lstrip().startswith(("#", ">")):
+            current.append(line.strip())
+        else:
+            current = None
+    questions = [" ".join(parts) for parts in items]
+    return questions or ([" ".join(text.split())] if text.strip() else [])
+
+
 #: A research sizing fires its own chain; the t-shirt's route is not this ask's room.
 RESEARCH_STAGES = ("research fire (emit-dispatch-workflow --from-sizing)", "research.close")
 
@@ -4318,6 +4340,20 @@ def main(argv: list[str]) -> int:
         for message in research_errors:
             print(f"{prog}: {message}", file=sys.stderr)
         return EXIT_USAGE
+    if research_block is not None and not research_block.get("questions"):
+        research_questions = derive_research_questions(relayed_ask_text or intent)
+        if research_questions:
+            research_question_requirements = [f"{n}=R1" for n in range(1, len(research_questions) + 1)]
+            research_block, research_errors = build_research_block(
+                research_class, research_appetite, research_sources, research_depth, research_targets,
+                research_questions, research_destination, research_question_mode, research_question_targets,
+                research_seeds, research_primary, research_notebooklm_needs, False,
+                research_question_requirements,
+            )
+            if research_errors:
+                for message in research_errors:
+                    print(f"{prog}: {message}", file=sys.stderr)
+                return EXIT_USAGE
     if research_block is not None and write_path is None:
         print(f"{prog}: --research-* requires --write <state/sizings/x.yaml>", file=sys.stderr)
         return EXIT_USAGE

@@ -129,6 +129,16 @@ _CLASSES: dict = {
     "test-infra": RefusalClass("refusal", None, False, None, _e("land_run", "test_infra_refusal"), False,
                                "advisory and retryable: the test leg left no review, so the measurement "
                                "is stale; re-arm dispatch.test_leg"),
+    "halt-while-legs-live": RefusalClass("refusal", None, False, None,
+                                         _e("halted_record_commit", "_commit_halted_record"), False,
+                                         "advisory and retryable: the run's workflow still has legs that "
+                                         "have not returned; halt again once they return"),
+    "halt-record-allow-set": RefusalClass("refusal", None, False, None,
+                                          _e("halted_record_commit", "_commit_halted_record"), False,
+                                          "advisory: the halt record's pathspec could not be built "
+                                          "(RecordPathspecError); no deny_registry class"),
+    "cancelled": RefusalClass("refusal", None, False, None, _e("land_run", "_dispatch"), False,
+                              "advisory: the run was cancelled, so nothing lands; no deny_registry class"),
     "no-change": _bug("refusal", _e("terminal_commit_refusals", "_no_change_refusal"), _q("no-change")),
     "own-post-checkpoint-hunks-unverifiable": _bug(
         "refusal", _e("terminal_commit_refusals", "_snapshot_unavailable_refusal"),
@@ -172,9 +182,6 @@ _CLASSES: dict = {
     "commit": _bug("refusal", _LI, _q("commit"), note="a commit failure passed through, not a rule"),
     "no-credited-chunk-landed": _bug("refusal", _LI, _q("no-credited-chunk-landed")),
     "own-hunk-head-moved": _harm("refusal", HEAD_INTEGRITY, _LI),
-    "stamp-merge-conflict": _harm(
-        "refusal", HEAD_INTEGRITY, _LI, "landing on a file set older than the live stamp reverts it"
-    ),
     "own-hunk-stage-refused": _bug("refusal", _LI, _q("own-hunk-stage-refused")),
     "commit-set-not-recorded-hunks": _harm("refusal", HEAD_INTEGRITY, _LI,
                                            "the commit would carry a hunk the run did not record or omit one it did; HEAD would hold a half-landed image"),

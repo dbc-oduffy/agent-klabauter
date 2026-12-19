@@ -96,7 +96,7 @@ def _run(staged: dict) -> dict:
     slice_ = {"id": "s1", "files": [], "diff_path": None, "sidecar_path": None, "contract_blocks": 0}
     cfg = {
         "nesting": _NESTING, "commit": _LANDED,
-        "verify": {"items": _MET["items"], "test": {"status": "passed", "sidecar_path": "x.md"}},
+        "verify": {"items": _MET["items"], "late_rows": [], "test": {"status": "passed", "sidecar_path": "x.md"}},
         "review": {"prep": {"slices": [slice_], "error": None}, "review": {"slice_id": "s1", "findings": []}},
     }
     proc = subprocess.run(

@@ -1,4 +1,4 @@
-"""A halt commit lands every path the run wrote or names it in withheld with a reason, a peer run live."""
+"""A halt-record commit never carries the run's own product: each such path is withheld with a reason and stays dirty, a peer run live."""
 
 from __future__ import annotations
 
@@ -67,19 +67,27 @@ def _peer_edit_before_stage(root) -> None:
 
 
 def _own_edits(root) -> None:
-    _write(root, CREDITED, "v = 1\n")
+    _write(root, CREDITED, "v = 100\n")
     _write(root, CODED, "v = 2000\n")
 
 
-def _assert_never_stranded(root, out, *, landed: set, withheld: dict) -> None:
-    """The coded path is landed or withheld with a reason; the peer path is neither."""
+def _assert_never_stranded(root, out, *, landed: set, withheld: dict, product_lands: bool = False) -> None:
+    """The coded path is withheld with a reason and still dirty; the peer path is neither.
+
+    ``product_lands`` is for the land_run halted mode only, whose separate verified-code commit lands product
+    by design; the terminal_commit halt-record commit never carries it."""
     assert out["committed"] is True, out
     named = {p for p, reason in withheld.items() if isinstance(reason, str) and reason.strip()}
     for own in (CREDITED, CODED):
-        assert own in landed or own in named, (
-            f"own path {own} edited by the run is neither in the halt commit {sorted(landed)} "
-            f"nor in withheld {sorted(withheld)}"
-        )
+        if product_lands:
+            assert own in landed or own in named, (
+                f"own path {own} edited by the run is neither in the halt commit {sorted(landed)} "
+                f"nor in withheld {sorted(withheld)}"
+            )
+            continue
+        assert own not in landed, f"product {own} rode the halt-record commit {sorted(landed)}"
+        assert own in named, f"own path {own} is not withheld with a reason: {sorted(withheld)}"
+        assert own in _git(["status", "--porcelain", "-uall"], root)
     assert PEER_DIRT not in landed and PEER_DIRT not in withheld
     assert PEER_DIRT in _git(["status", "--porcelain", "-uall"], root)
 
@@ -101,7 +109,7 @@ def peer_live_run(repo, monkeypatch):
     return repo
 
 
-def test_a_coded_uncredited_own_path_is_landed_or_withheld_with_a_peer_live(peer_live_run):
+def test_a_coded_uncredited_own_path_is_withheld_not_landed_with_a_peer_live(peer_live_run):
     out = _call(peer_live_run, HALT, **PASSING)
 
     _assert_never_stranded(
@@ -135,10 +143,10 @@ def test_the_land_run_halted_mode_never_strands_a_coded_uncredited_own_path(land
     out = land_fixtures._call(root, HALT, **PASSING)
 
     names = set(land_fixtures._names(root, land_fixtures._sha(out))) if out.get("committed") else set()
-    _assert_never_stranded(root, out, landed=names, withheld=out.get("withheld") or {})
+    _assert_never_stranded(root, out, landed=names, withheld=out.get("withheld") or {}, product_lands=True)
 
 
-def test_a_populated_run_written_still_lands_or_withholds_the_coded_uncredited_path(peer_live_run, monkeypatch):
+def test_a_populated_run_written_still_withholds_the_coded_uncredited_path(peer_live_run, monkeypatch):
     monkeypatch.setattr(halted_record_commit, "_run_written", lambda *_a, **_k: [CREDITED])
 
     out = _call(peer_live_run, HALT, **PASSING)

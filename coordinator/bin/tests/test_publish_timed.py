@@ -90,6 +90,28 @@ def test_substeps_doubled_log_equals_single() -> None:
         assert mod.render_substeps(mod.extract_substeps(d), mod.extract(d)[0]) == single == SUBSTEPS
 
 
+SWEEP_LOG = """\
+  [timing]   row-a: dispatch_percolate_post_rsync: 30.000s wall / 0.500s cpu cpu_total=8.000 spawns=40 files= engine=
+  [timing]   row-a: content_transform_sweep: 20.000s wall / 19.000s cpu (driver only); cpu_total=19.000 spawns=0 parent=dispatch_percolate_post_rsync
+  [timing]   row-a: sync_manifest: 5.000s wall / 0.100s cpu cpu_total=unavailable spawns=unavailable files= engine=
+  [timing]   row-a: some_inner: 2.000s wall / 0.100s cpu cpu_total=1.000 spawns=1 parent=sync_manifest
+  [timing]   row-a: run_pre_sync_gates: 6.000s wall / 0.100s cpu cpu_total=2.000 spawns=3 files= engine=
+  [timing]   <round>: phase:row_staging: 36.000s wall / 1.000s cpu (5.0%)
+  [timing] round wall time: 100.000s; attributed: 36.000s; unattributed: 64.000s
+"""
+
+
+def test_content_transform_sweep_nests_and_unattributed_nonnegative() -> None:
+    lines = SWEEP_LOG.splitlines()
+    out = mod.render_substeps(mod.extract_substeps(lines), mod.extract(lines)[0])
+    assert "content_transform_sweep wall=20.000 cpu_total=19.000 spawns=0 rows=1 parent=dispatch_percolate_post_rsync" in out
+    assert "some_inner wall=2.000 cpu_total=1.000 spawns=1 rows=1 parent=sync_manifest" in out
+    assert "run_pre_sync_gates wall=6.000 cpu_total=2.000 spawns=3 rows=1 phase=pre_sync_gates" in out
+    assert out.splitlines()[-1] == "row_staging_unattributed wall=1.000"
+    steps = {s.label: s for s in mod.extract_substeps(lines)}
+    assert steps["dispatch_percolate_post_rsync"].parent is None and steps["sync_manifest"].parent is None
+
+
 def test_no_row_lines_prints_no_substeps_section() -> None:
     assert mod.render_substeps(mod.extract_substeps(LOG.splitlines()), []) == ""
 

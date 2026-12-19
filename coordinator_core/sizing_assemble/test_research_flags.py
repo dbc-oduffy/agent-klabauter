@@ -755,3 +755,47 @@ def test_amend_question_requirement_merges_prior_entries_back_to_flag_spelling(r
     )
     sa.main(["--amend-research", _rel(repo), "--research-question-mode", "combine"])
     assert captured["args"][13] == ["2=R1", "2=R2"]
+
+
+_THREE = "Research brief.\n\n1. What does the web say about X?\n2. How does Y\n   wrap onto a second line?\n3) Is Z present?\n"
+
+
+def test_numbered_relayed_ask_writes_one_mapped_question_per_item(repo: Path) -> None:
+    (repo / "ask.md").write_text(_THREE, encoding="utf-8")
+    code, doc = _run(repo, "--research-class", "scouts", "--relayed-ask-file", "ask.md")
+    assert code == sa.EXIT_OK
+    assert doc["research"]["questions"] == [
+        "What does the web say about X?", "How does Y wrap onto a second line?", "Is Z present?",
+    ]
+    assert doc["research"]["question_requirements"] == [
+        {"question": n, "requirements": ["R1"]} for n in (1, 2, 3)
+    ]
+    assert validate_frontmatter(doc, _SCHEMA) == []
+
+
+def test_unnumbered_relayed_ask_writes_exactly_one_question_mapped_to_r1(repo: Path) -> None:
+    (repo / "ask.md").write_text("Is the thing\nfeasible at all?\n", encoding="utf-8")
+    code, doc = _run(repo, "--research-class", "scouts", "--relayed-ask-file", "ask.md")
+    assert code == sa.EXIT_OK
+    assert doc["research"]["questions"] == ["Is the thing feasible at all?"]
+    assert doc["research"]["question_requirements"] == [{"question": 1, "requirements": ["R1"]}]
+
+
+def test_explicit_research_questions_win_over_the_ask(repo: Path) -> None:
+    (repo / "ask.md").write_text(_THREE, encoding="utf-8")
+    code, doc = _run(
+        repo, "--research-class", "scouts", "--relayed-ask-file", "ask.md", "--research-question", "Only this?",
+    )
+    assert code == sa.EXIT_OK
+    assert doc["research"]["questions"] == ["Only this?"]
+    assert "question_requirements" not in doc["research"]
+
+
+def test_a_non_research_sizing_derives_no_questions(repo: Path) -> None:
+    (repo / "ask.md").write_text(_THREE, encoding="utf-8")
+    code, doc = _run(repo, "--relayed-ask-file", "ask.md")
+    assert "research" not in doc
+
+
+def test_derive_research_questions_blank_ask_is_empty() -> None:
+    assert sa.derive_research_questions("  \n") == [] and sa.derive_research_questions(None) == []

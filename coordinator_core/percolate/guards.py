@@ -317,7 +317,7 @@ def check_forbidden_script_globs(target_root: str | Path, params: dict) -> Guard
     for path in _walk_for_guard(root, params):
         name = path.name
         if any(fnmatch.fnmatch(name, pattern) for pattern in globs):
-            hits.append(rel_id(path, root))
+            hits.append(_rel_id_once(path, root))
 
     if hits:
         return GuardResult(kind='forbidden-script-globs', ok=False, message=f'forbidden files present: {hits}')
@@ -437,7 +437,7 @@ def check_no_residual_pattern(
     unnoticed_truncated_hits = 0
     skipped: list[str] = []
     for path in _walk_for_guard(root, params):
-        rel = rel_id(path, root)
+        rel = _rel_id_once(path, root)
         if guard_cache.skip_unchanged(rel, clean_memo):
             continue
         # Path-component check first, and unconditionally -- this does NOT require
@@ -694,7 +694,7 @@ def check_extensionless_shebang_absent(target_root: str | Path, params: dict) ->
         if not subtree.exists():
             continue
         for path in _walk_for_guard(subtree, {'shebang_prefixes': ['#!']}):
-            hits.append(rel_id(path, root))
+            hits.append(_rel_id_once(path, root))
 
     if hits:
         return GuardResult(
@@ -827,7 +827,7 @@ def check_python_syntax_valid(
     for path in _walk_for_guard(root, params):
         if path.suffix != '.py':
             continue
-        rel = rel_id(path, root)
+        rel = _rel_id_once(path, root)
         if guard_cache.skip_unchanged(rel, clean_memo):
             continue
         try:
@@ -1176,7 +1176,7 @@ def check_published_import_resolves(target_root: str | Path, params: dict) -> Gu
         except SyntaxError:
             continue
 
-        rel = rel_id(path, root)
+        rel = _rel_id_once(path, root)
         test_surface = 'tests' in Path(rel).parts or path.name == 'conftest.py'
         for stmt, guarded in _module_level_import_targets(tree, test_surface=test_surface):
             if guarded:
@@ -1281,6 +1281,24 @@ def check_bin_script_self_name_matches_basename(target_root: str | Path, params:
             ),
         )
     return GuardResult(kind='bin-script-self-name-matches-basename', ok=True)
+
+
+def _rel_id_once(path: Path, root: Path) -> str:
+    """`rel_id(path, root)`, computed once per file per guard run.
+
+    Held in the run cache's walk table so `guard_cache.invalidate()` drops it with the walks;
+    outside a guard run it is a plain `rel_id`."""
+    active = guard_cache._active
+    if active is None:
+        return rel_id(path, root)
+    key = ('rel-id', str(root))
+    table = active.walks.get(key)
+    if table is None:
+        table = active.walks[key] = {}
+    rel = table.get(path)
+    if rel is None:
+        rel = table[path] = rel_id(path, root)
+    return rel
 
 
 def _walk_for_guard(root: Path, params: dict) -> Iterator[Path]:

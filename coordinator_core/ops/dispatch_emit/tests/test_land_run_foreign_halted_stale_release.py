@@ -58,3 +58,14 @@ def test_a_staged_but_uncommitted_withheld_path_still_protects_it(repo):
 def test_an_expired_halt_releases_even_while_its_bytes_are_still_dirty(repo):
     _halted_977c47(repo, 3 * 3600)
     assert land_run.foreign_halted_withheld(repo, LANDER, None, [CODE]) == {}
+
+
+def test_the_foreign_withheld_scan_stays_under_the_500ms_process_time_bar(repo):
+    import time
+
+    holder = _halted_977c47(repo, 300)
+    start = time.process_time()
+    got = land_run.foreign_halted_withheld(repo, LANDER, None, [CODE])
+    elapsed_ms = (time.process_time() - start) * 1000
+    assert got == {CODE: holder}
+    assert elapsed_ms < 500, f"foreign_halted_withheld took {elapsed_ms:.0f}ms process time"

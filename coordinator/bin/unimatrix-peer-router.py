@@ -4049,6 +4049,8 @@ class Router:
         if op == "resolve":
             await self._fd_rebind(req.get("name"))
             return await asyncio.to_thread(self.resolve_relay_target, req.get("name"))
+        if op == "sync-mirrors" and req.get("repull") is True:
+            return await self._repull_mirrors()
         if op == "sync-mirrors":
             async with self.mirror_lock:
                 return await self._sync_mirrors(req)
@@ -5521,6 +5523,32 @@ class Router:
         self._observe_far_inventory(remote, generation, req.get("far_inventory"))
         return {"ok": True, "pid": os.getpid(), "procStart": self.owner_start,
                 "routes": [sock for sock in target if (remote, sock) in self.mirror_routes]}
+
+    REPULL_WAIT_SECONDS = 25.0
+    REPULL_POLL_SECONDS = 0.25
+
+    async def _repull_mirrors(self) -> dict:
+        """Ask each live roster supervisor that owns a mirror route here to run one mirror pass now, and wait for each to acknowledge.
+
+        {"ok": True, "repulled": <supervisors that acknowledged>, "asked": <supervisors asked>}. Never holds `mirror_lock`: the
+        supervisor's own `sync-mirrors` takes it. A supervisor that does not answer within REPULL_WAIT_SECONDS is left to its next poll."""
+        roster = _roster()
+        owners = {route.owner[1:] for route in self.mirror_routes.values()
+                  if isinstance(route.owner, tuple) and len(route.owner) == 3}
+        asked = [(pid, birth) for pid, birth in sorted(owners, key=repr)
+                 if roster._liveness().supervisor_live({"pid": pid, "procStart": birth})]
+        for pid, birth in asked:
+            try:
+                await asyncio.to_thread(roster.request_repull, pid, birth)
+            except OSError as exc:
+                self.log("REPULL-REQUEST-FAILED", pid, type(exc).__name__, exc)
+        deadline = time.monotonic() + self.REPULL_WAIT_SECONDS
+        waiting = list(asked)
+        while waiting and time.monotonic() < deadline:
+            waiting = [(pid, birth) for pid, birth in waiting if await asyncio.to_thread(roster.repull_pending, pid, birth)]
+            if waiting:
+                await asyncio.sleep(self.REPULL_POLL_SECONDS)
+        return {"ok": True, "asked": len(asked), "repulled": len(asked) - len(waiting)}
 
     def _shared_mirror_endpoint(self, locator, owner):
         return endpoint_path(f"shared-mirror:{locator!r}:{owner[1:]!r}", self.endpoint_dir)

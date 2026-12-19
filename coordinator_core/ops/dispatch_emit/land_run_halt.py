@@ -322,6 +322,35 @@ def resend_reply(worktree_root: Path, params: dict, answer: dict) -> dict:
     }
 
 
+def _land_deferred(
+    root: Path, run_id: str, paths: Sequence[str], deleted: Sequence[str], supplied: Mapping[str, str]
+) -> tuple:
+    """``(sha, error)``: the run's landing and run-doc paths that sit outside the halt-record allow-set,
+    committed on their own as ``halted: land the verified code writes of <run>``. ``sha`` is None with the
+    reason in ``error`` when the commit did not land. The record commit never carries these paths."""
+    from coordinator_core.git.git_dir import resolve_git_common_dir
+    from coordinator_core.ops.dispatch_emit.halted_record_commit import _commit_v2_unchecked
+
+    params: dict = {
+        "paths": [*paths, *deleted], "message": f"halted: land the verified code writes of {run_id}",
+        "carry_stopped_runs": False,
+    }
+    if deleted:
+        params["deleted_paths"] = list(deleted)
+        params["declared_reverts"] = list(deleted)
+    if supplied:
+        params["supplied_blobs"] = dict(supplied)
+    try:
+        reply = _commit_v2_unchecked(root, resolve_git_common_dir(root), params)
+    except Exception as exc:  # noqa: BLE001 -- a commit that cannot run is a withheld landing, named
+        return None, f"{type(exc).__name__}: {exc}"
+    sha = reply.get("sha") if isinstance(reply, dict) else None
+    if isinstance(reply, dict) and reply.get("committed") and isinstance(sha, str):
+        return sha, None
+    why = (reply.get("error") or reply.get("refused")) if isinstance(reply, dict) else None
+    return None, str(why or "no commit")
+
+
 def _tracked_names_in(root: Path, dir_rel: str) -> list:
     """Top-level file paths the HEAD tree holds under ``dir_rel``; empty when unreadable."""
     from coordinator_core.git.git_state import read_tree_spine
@@ -1301,7 +1330,30 @@ def _land(
         paths[:] = [p for p in paths if p not in late_product]
         deleted = [p for p in deleted if p not in late_product]
 
-    if not paths and not deleted:
+    from coordinator_core.ops.dispatch_emit.halt_record_pathspec import RecordPathspecError, clamp, run_record_pathspec
+
+    try:
+        allowed = run_record_pathspec(
+            run_id, record_dir_rel,
+            [
+                p for p in (sizing_rel, baton_rel, outcome_rel, plan_rel, halted.get(HALT_PLAN_FIELD))
+                if isinstance(p, str) and p
+            ],
+        )
+    except RecordPathspecError as exc:
+        return _error(f"halt-record allow-set refused: {exc}", refused="halt-record-allow-set", **base)
+    kept_paths, deferred_paths = clamp(paths, allowed)
+    paths[:] = kept_paths  # the eviction plan holds this list and appends the record files it writes
+    deleted, deferred_deleted = clamp(deleted, allowed)
+    deferred = [*deferred_paths, *deferred_deleted]
+    if deferred:
+        landed_classes = {}
+        for p in art_paths + art_deleted:
+            cls = artifacts.class_of(p)
+            if cls and p not in stray and p not in deferred:
+                landed_classes[cls] = landed_classes.get(cls, 0) + 1
+
+    if not paths and not deleted and not deferred:
         _settle_ledger_pointer(repo_root, run_id, halted, sizing_rel, outcome_rel)
         return {
             "committed": False, "sha": None, "nothing_to_commit": True,
@@ -1366,27 +1418,53 @@ def _land(
     ignored_excluded: list = []
     paths = _drop_ignored_records(root, paths, ignored_excluded)
     ignored_reply = {"ignored_excluded": sorted(ignored_excluded)} if ignored_excluded else {}
-    try:
-        outcome = commit_paths(
-            root, paths, message, deleted_paths=deleted, declared_reverts=deleted,
-            blob_fallback=partial(hash_worktree_blobs_via_spawn, cwd=root),
-            supplied_blobs={p: s for p, s in supplied.items() if p in paths} or None,
-        )
-    except NothingToCommit:
+    outcome = None
+    if not paths and not deleted and not deferred:
         return {"committed": False, "sha": None, "nothing_to_commit": True, **peer_held_by, **baton_reply, **own_delta_reply, **ignored_reply, **base}
-    except CommitRefused as exc:
-        raced_owner = peer_merge_hold.peer_merge_open(root, run_id)
-        if raced_owner is not None:
-            return _defer_on_peer_merge(root, repo_root, run_id, params, base, raced_owner)
-        return _error(str(exc), refused="commit-refused", **base)
+    if paths or deleted:
+        try:
+            outcome = commit_paths(
+                root, paths, message, deleted_paths=deleted, declared_reverts=deleted,
+                blob_fallback=partial(hash_worktree_blobs_via_spawn, cwd=root),
+                supplied_blobs={p: s for p, s in supplied.items() if p in paths} or None,
+            )
+        except NothingToCommit:
+            if not deferred:
+                return {"committed": False, "sha": None, "nothing_to_commit": True, **peer_held_by, **baton_reply, **own_delta_reply, **ignored_reply, **base}
+        except CommitRefused as exc:
+            raced_owner = peer_merge_hold.peer_merge_open(root, run_id)
+            if raced_owner is not None:
+                return _defer_on_peer_merge(root, repo_root, run_id, params, base, raced_owner)
+            return _error(str(exc), refused="commit-refused", **base)
     _settle_ledger_pointer(repo_root, run_id, halted, sizing_rel, outcome_rel)
+    record_sha = outcome.sha if outcome is not None else None
+    product_sha = None
+    if deferred:
+        product_sha, deferred_error = _land_deferred(
+            root, run_id, deferred_paths, deferred_deleted, {p: s for p, s in supplied.items() if p in deferred_paths},
+        )
+        if product_sha is None:
+            withheld.update({p: deferred_error or HALT_RECORD_ONLY for p in deferred})
+            if record_sha is None:
+                return _error(f"landing the run's code writes failed: {deferred_error}", **base)
     owed_reply: dict = {}
-    if owed_proofs and landing:
+    if owed_proofs and landing and (product_sha or record_sha):
         from coordinator_core.ops.dispatch_emit import land_run
 
-        land_run.record_post_land_proofs(repo_root, run_id, plan_rel or halted.get(HALT_PLAN_FIELD), owed_proofs, landed_sha=outcome.sha)
+        land_run.record_post_land_proofs(repo_root, run_id, plan_rel or halted.get(HALT_PLAN_FIELD), owed_proofs, landed_sha=product_sha or record_sha)
         owed_reply = {"owed_post_land_proofs": [p["id"] for p in owed_proofs]}
-    out: dict = {"committed": True, "sha": outcome.sha, "error": None, "refused": None, **peer_held_by, **baton_reply, **kept_reply, **owed_reply, **sync_report(outcome)}
+    out: dict = {
+        "committed": True, "sha": product_sha or record_sha, "error": None, "refused": None,
+        **peer_held_by, **baton_reply, **kept_reply, **owed_reply, **(sync_report(outcome) if outcome is not None else {}),
+    }
+    if product_sha is not None:
+        out["committed_product"] = True
+        out["landed_code_writes"] = sorted(deferred)
+        if record_sha is not None:
+            out["halt_commit"] = {"committed": True, "sha": record_sha, "paths": [*paths, *deleted]}
+    if product_sha is not None:
+        paths = [*paths, *deferred_paths]
+        deleted = [*deleted, *deferred_deleted]
     left_over = run_artifacts.residue(artifacts, changed - set(paths) - set(deleted), paths + deleted, withheld)
     if left_over:
         out["run_artifact_residue"] = left_over

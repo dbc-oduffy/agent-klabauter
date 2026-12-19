@@ -8,6 +8,7 @@ returns the typed cause when no live run holds the path. In-process reads only: 
 
 from __future__ import annotations
 
+import bisect
 import json
 import os
 import re
@@ -332,11 +333,11 @@ class _PeerState:
         self.exclude = exclude_run_id
         footprints = _live_footprints(root, exclude_run_id)
         self.live = {rid: _PathSet(fp) for rid, fp in footprints.items() if fp is not None}
-        self.halted = [
-            (rid, _PathSet(entry.paths), _PathSet((*entry.paths, *entry.declared)))
-            for rid, entry in halted_withheld_index.entries(root).items()
-            if rid != exclude_run_id
-        ]
+        self._halted_entries = {
+            rid: entry for rid, entry in halted_withheld_index.entries(root).items() if rid != exclude_run_id
+        }
+        self._by_member: Optional[dict] = None
+        self._member_keys: list = []
         self.resumed = {
             rid: _PathSet(fp) for rid, fp in _resumed_footprints(root, exclude_run_id, footprints).items() if fp is not None
         }
@@ -344,6 +345,27 @@ class _PeerState:
         self._alive: dict = {}
         self._kin: dict = {}
         self._landed: dict = {}
+
+    def halted_naming(self, path: str, up: tuple) -> list:
+        """`(run id, withheld set)` of each halted run whose paths or declared footprint equal, contain or sit under
+        `path`, in run-id order. One member index over every halted entry, so a query touches the matching runs only."""
+        if self._by_member is None:
+            by_member: dict = {}
+            for rid, entry in self._halted_entries.items():
+                for p in (*entry.paths, *entry.declared):
+                    if p:
+                        by_member.setdefault(live_run_writes._norm_s(p) if p[0] == "/" else p, set()).add(rid)
+            self._by_member = by_member
+            self._member_keys = sorted(by_member)
+        hit: set = set()
+        for key in (path, *up):
+            hit |= self._by_member.get(key, set())
+        keys = self._member_keys
+        lo = 0 if path == "." else bisect.bisect_left(keys, path + "/")
+        hi = len(keys) if path == "." else bisect.bisect_left(keys, path + "0")
+        for key in keys[lo:hi]:
+            hit |= self._by_member[key]
+        return [(rid, _PathSet(self._halted_entries[rid].paths)) for rid in sorted(hit)]
 
     def landed(self, rid: str) -> bool:
         if rid not in self._landed:
@@ -370,19 +392,28 @@ class _PeerState:
 
 def peer_hunk_runs(root: Path, path: str, *, exclude_run_id: str) -> tuple:
     """Other runs (live footprint, resumed and unlanded footprint, halted withheld or kept paths) whose records name `path`, chain kin dropped; attribution only, never a hold. Inside an open `call_io_scope` the live footprints, halted index, kept sets and kin are read once per landing, not per path."""
+    return peer_hunk_runs_many(root, [path], exclude_run_id=exclude_run_id)[path]
+
+
+def peer_hunk_runs_many(root: Path, paths, *, exclude_run_id: str) -> dict:
+    """`{path as given: peer_hunk_runs(path)}` for every path in `paths`: the landing's peer state is resolved once and chain kin is read once for the union of named runs, so a landing asks one question however many paths it holds."""
     from coordinator_core.git import call_io_scope
 
     root = Path(root)
-    path = _norm(path)
+    given = list(dict.fromkeys(paths))
     state = call_io_scope.memo("peer-hunk-state", f"{root}\0{exclude_run_id}", lambda: _snapshotted(root, lambda: _PeerState(root, exclude_run_id)))
-    up = tuple(live_run_writes._ancestors_s(path))
-    named = {rid for rid, held in state.live.items() if rid != exclude_run_id and held.names(path, up) and state.alive(rid)}
-    for rid, withheld, declared in state.halted:
-        if declared.names(path, up) and (withheld.names(path, up) or state.kept(rid).names(path, up)):
-            named.add(rid)
-    named |= {rid for rid, held in state.resumed.items() if held.names(path) and state.alive(rid) and not state.landed(rid)}
-    kin = state.kin_of(named)
-    return tuple(sorted(rid for rid in named if rid not in kin))
+    named_by: dict = {}
+    for given_path in given:
+        path = _norm(given_path)
+        up = tuple(live_run_writes._ancestors_s(path))
+        named = {rid for rid, held in state.live.items() if rid != exclude_run_id and held.names(path, up) and state.alive(rid)}
+        for rid, withheld in state.halted_naming(path, up):
+            if withheld.names(path, up) or state.kept(rid).names(path, up):
+                named.add(rid)
+        named |= {rid for rid, held in state.resumed.items() if held.names(path) and state.alive(rid) and not state.landed(rid)}
+        named_by[given_path] = named
+    kin = state.kin_of(set().union(*named_by.values())) if named_by else set()
+    return {path: tuple(sorted(rid for rid in named if rid not in kin)) for path, named in named_by.items()}
 
 
 def owner_of(root: Path, path: str, *, exclude_run_id: str, include_waiting: bool = False) -> dict:

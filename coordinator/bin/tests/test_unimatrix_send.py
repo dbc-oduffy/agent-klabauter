@@ -145,7 +145,7 @@ class _FakeRouter:
     def endpoint_path(self, seed, d=None) -> str:
         return "ctl"
 
-    def request_line(self, ctl, req):
+    def request_line(self, ctl, req, *timeout):
         self.reqs.append(req)
         return self.resp
 
@@ -1195,6 +1195,35 @@ def test_a_near_miss_refusal_prints_did_you_mean_on_stderr_and_exits_non_zero(mo
                                "error": f"no session is registered under the name {typed}; did you mean {real}"},
                  ["--to", typed, "probe"])
     assert rc == 1 and f"did you mean {real}" in capsys.readouterr().err
+
+
+def test_a_miss_asks_the_router_for_one_mirror_repull_then_resends_once(monkeypatch, capsys) -> None:
+    monkeypatch.setattr(us, "_mirror_name", lambda n: "")
+    rc, router = _run(monkeypatch, {"ok": False, "miss": True, "error": "no session is registered under the name zz-1"},
+                      ["--to", "zz-1", "hi"])
+    assert rc == 1
+    assert [r.get("op") for r in router.reqs][:3] == ["send", "sync-mirrors", "send"]
+    assert [r.get("op") for r in router.reqs].count("sync-mirrors") == 1
+    assert router.reqs[1].get("repull") is True and router.reqs[0] == router.reqs[2]
+    assert "undelivered: zz-1: no session is registered under the name zz-1" in capsys.readouterr().err
+
+
+def test_a_repull_request_binds_to_one_supervisor_generation_and_wakes_its_wait(monkeypatch, tmp_path) -> None:
+    roster = us._sibling("unimatrix-roster.py", "unimatrix_roster_repull_probe")
+    monkeypatch.setenv("COORDINATOR_SETTINGS_HOME", str(tmp_path))
+    me = os.getpid()
+    assert not roster.repull_pending(me, "born")
+    roster.request_repull(me, "born")
+    assert roster.repull_pending(me, "born") and not roster.repull_pending(me, "another-birth")
+    monkeypatch.setattr(roster, "stop_requested", lambda own: False)
+    assert roster.wait_or_stop(30, "born", sleep=lambda s: pytest.fail("slept despite a pending repull")) is False
+    roster.clear_repull(me)
+    assert not roster.repull_pending(me, "born")
+
+
+def test_a_refusal_that_is_not_a_miss_asks_for_no_repull(monkeypatch, capsys) -> None:
+    rc, router = _run(monkeypatch, {"ok": False, "error": "no unique live session named zz-1"}, ["--to", "zz-1", "hi"])
+    assert rc == 1 and [r.get("op") for r in router.reqs] == ["send"]
 
 
 def test_a_miss_with_no_stem_sharing_session_prints_no_hint_and_no_agents_line(monkeypatch, capsys) -> None:

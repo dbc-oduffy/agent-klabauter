@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
+from coordinator_core.ops.dispatch_emit.ask_contract import delivery_note_rel
 from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     RUN,
@@ -83,14 +84,35 @@ def test_a_claimed_product_test_without_its_source_in_the_commit_stays_in_the_wo
 
 def test_a_claimed_record_path_still_lands(repo, monkeypatch):
     _write_record(repo, RUN)
-    (repo / "docs" / "delivery").mkdir(parents=True)
-    (repo / "docs" / "delivery" / "note.md").write_text("n\n", encoding="utf-8")
-    _claim(monkeypatch, ["docs/delivery/note.md"])
+    own = delivery_note_rel(RUN)
+    (repo / own).parent.mkdir(parents=True, exist_ok=True)
+    (repo / own).write_text("n\n", encoding="utf-8")
+    _claim(monkeypatch, [own])
 
-    out = _call(repo, session_id=SESSION, doc_paths=["docs/delivery/note.md"])
+    out = _call(repo, session_id=SESSION, doc_paths=[own])
 
     assert out["committed"] is True, out
-    assert "docs/delivery/note.md" in set(_landed(repo, out, "--name-only"))
+    assert own in set(_landed(repo, out, "--name-only"))
+
+
+def test_a_claimed_docs_path_that_is_not_this_runs_record_is_withheld(repo, monkeypatch):
+    _write_record(repo, RUN)
+    own = delivery_note_rel(RUN)
+    other = delivery_note_rel("ask-20261015T000000-bbbbbb")
+    for rel in (own, other, "docs/delivery/note.md"):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("n\n", encoding="utf-8")
+    _claim(monkeypatch, [own, other, "docs/delivery/note.md"])
+
+    out = _call(repo, session_id=SESSION, doc_paths=[own, other, "docs/delivery/note.md"])
+
+    assert out["committed"] is True, out
+    names = set(_landed(repo, out, "--name-only"))
+    assert own in names
+    for rel in (other, "docs/delivery/note.md"):
+        assert rel not in names, names
+        assert out["withheld"][rel] == hrc.HALT_PRODUCT_REASON, out["withheld"]
+        assert (repo / rel).exists()
 
 
 def test_the_repo_ignore_rule_admits_exactly_the_allowlisted_run_files(repo):

@@ -52,7 +52,7 @@ def _plan(root: Path):
 def test_a_peer_held_path_with_an_own_delta_blob_is_not_parked_as_evicted(tmp_path, monkeypatch):
     root = _root(tmp_path, BOTH_BYTES)
     _record_own_delta(root, OWN_BYTES)
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: ("peer-run",))
+    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs_many", lambda _r, paths, **_k: {p: ("peer-run",) for p in paths})
 
     ev, _paths, withheld = _plan(root)
 
@@ -64,7 +64,7 @@ def test_a_peer_held_path_with_an_own_delta_blob_is_not_parked_as_evicted(tmp_pa
 def test_a_live_sibling_s_declaration_alone_keeps_the_path_from_being_parked(tmp_path, monkeypatch):
     root = _root(tmp_path, BOTH_BYTES)
     _record_own_delta(root, OWN_BYTES)
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: ())
+    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs_many", lambda _r, paths, **_k: {p: () for p in paths})
     monkeypatch.setattr(review_edits, "live_sibling_declared", lambda *_a, **_k: {SHARED: "peer-run"})
 
     ev, _paths, withheld = _plan(root)
@@ -76,7 +76,7 @@ def test_a_live_sibling_s_declaration_alone_keeps_the_path_from_being_parked(tmp
 def test_the_peer_s_tree_bytes_are_never_recorded_as_the_run_s_evicted_blob(tmp_path, monkeypatch):
     root = _root(tmp_path, BOTH_BYTES)
     _record_own_delta(root, OWN_BYTES)
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: ("peer-run",))
+    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs_many", lambda _r, paths, **_k: {p: ("peer-run",) for p in paths})
 
     ev, _paths, _withheld = _plan(root)
     if ev is not None:
@@ -89,7 +89,7 @@ def test_the_peer_s_tree_bytes_are_never_recorded_as_the_run_s_evicted_blob(tmp_
 def test_a_path_no_peer_holds_is_still_parked_when_its_bytes_are_not_the_recorded_delta(tmp_path, monkeypatch):
     root = _root(tmp_path, BOTH_BYTES)
     _record_own_delta(root, OWN_BYTES)
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", lambda *_a, **_k: ())
+    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs_many", lambda _r, paths, **_k: {p: () for p in paths})
 
     ev, _paths, withheld = _plan(root)
 
@@ -103,7 +103,7 @@ def test_unreadable_peers_fall_back_to_parking_the_path(tmp_path, monkeypatch):
     def _boom(*_a, **_k):
         raise OSError("peer records unreadable")
 
-    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs", _boom)
+    monkeypatch.setattr(co_tenant_owner, "peer_hunk_runs_many", _boom)
 
     ev, _paths, withheld = _plan(root)
 

@@ -1,4 +1,4 @@
-"""A halted run's commit lands its cross-box run-dir files and untracked record writes, never product dirt."""
+"""A halted run's commit lands its run-dir files only; record writes outside the run dir and product dirt stay dirty."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import pytest
 
 from coordinator_core.ops.dispatch_emit.ask_contract import RECORD_DIR_ROOT
 from coordinator_core.ops.dispatch_emit.kept_work import blob_sha
+from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401
     RUN,
     _call,
@@ -41,7 +42,7 @@ def _run_with_untracked_record(root) -> None:
     (root / PRODUCT).write_text("x = 2000\n", encoding="utf-8")
 
 
-def test_a_halt_commit_lands_the_cross_box_run_dir_files_and_the_printed_record_write_only(open_repo):
+def test_a_halt_commit_lands_the_run_dir_files_and_withholds_the_printed_record_write_outside_it(open_repo):
     _run_with_untracked_record(open_repo)
 
     out = _call(open_repo)
@@ -49,10 +50,11 @@ def test_a_halt_commit_lands_the_cross_box_run_dir_files_and_the_printed_record_
     assert out["committed"] is True, out
     landed = set(_landed(open_repo, out, "--name-only"))
     assert f"{RUN_DIR}/halted.json" in landed
-    assert RECORD in landed
-    assert not {p for p in landed if p.startswith(RUN_DIR + "/")} - {f"{RUN_DIR}/halted.json", f"{RUN_DIR}/kept.json"}
-    others = set(_git(["ls-files", "--others", "--exclude-standard", "--", RUN_DIR, RECORD], open_repo).split())
-    assert {f"{RUN_DIR}/{n}" for n in ("ask.md", "pm-intent.md", "run.json", "manifest.json", "prompts/p1.md")} <= others
+    assert RECORD not in landed
+    assert (open_repo / RECORD).read_text(encoding="utf-8") == "evidence\n"
+    assert RECORD in _git(["ls-files", "--others", "--exclude-standard", "--", RECORD], open_repo).split()
+    assert PRODUCT not in landed
+    assert all(p.startswith(RUN_DIR + "/") or p == outcome_rel(RUN) for p in landed), sorted(landed)
 
 
 def test_a_halt_commit_never_lands_product_dirt(open_repo):
@@ -94,14 +96,14 @@ def _tracked_record_with_a_peer_hunk(root) -> None:
     stranded_sibling.write(root / RECORD_DIR_ROOT / PEER_RUN, {TRACKED_RECORD: {"base": head_blob, "run": peer_blob}})
 
 
-def test_a_dirty_tracked_record_write_lands_the_runs_hunk_and_leaves_the_peers_dirty(open_repo):
+def test_a_dirty_tracked_record_write_outside_the_run_dir_is_withheld_with_both_hunks_dirty(open_repo):
     _tracked_record_with_a_peer_hunk(open_repo)
 
     out = _call(open_repo)
 
     assert out["committed"] is True, out
-    assert TRACKED_RECORD in _landed(open_repo, out, "--name-only")
-    assert _git(["show", f"HEAD:{TRACKED_RECORD}"], open_repo) == _text({8: "OWN"})
+    assert TRACKED_RECORD not in _landed(open_repo, out, "--name-only")
+    assert _git(["show", f"HEAD:{TRACKED_RECORD}"], open_repo) == _text({})
     assert (open_repo / TRACKED_RECORD).read_text(encoding="utf-8") == _text({2: "PEER", 8: "OWN"})
     assert TRACKED_RECORD in _git(["diff", "--name-only"], open_repo).split()
 

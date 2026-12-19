@@ -1171,6 +1171,28 @@ def main(argv: Optional[list] = None) -> int:
     return 0 if done else 1
 
 
+def runs_naming(repo_root: Path, paths: Iterable[str]) -> dict[str, RunEntry]:
+    """`{run id: entry}` for every indexed run whose file names any of `paths` (no staleness filter), in run-id
+    order. Lists one by-path directory per path and parses only those owners, never the whole index; runs
+    `rebuild` once when the sentinel is absent."""
+    root = Path(repo_root)
+    if not (_dir(root) / SENTINEL).exists():
+        rebuild(root)
+    found: dict[str, RunEntry] = {}
+    for path in dict.fromkeys(_norm(p) for p in paths if isinstance(p, str) and p):
+        try:
+            owners = os.listdir(_marker_dir(root, path))
+        except OSError:
+            continue
+        for run_id in owners:
+            if run_id in found or not safe_id(run_id):
+                continue
+            entry = _parse(_run_file(root, run_id))
+            if entry is not None and entry.paths and path in entry.paths:
+                found[run_id] = entry
+    return {run_id: found[run_id] for run_id in sorted(found)}
+
+
 def run_ids_all(repo_root: Path) -> list:
     """Sorted run ids holding an index file (withheld paths or declared footprint)."""
     return [run_id for run_id, entry in _scan(_dir(Path(repo_root))) if entry is not None]

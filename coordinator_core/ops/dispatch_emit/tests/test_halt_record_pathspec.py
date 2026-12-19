@@ -1,0 +1,72 @@
+"""run_record_pathspec / clamp: the run-id allow-set accepts the run's dir and named files and refuses everything else."""
+
+from __future__ import annotations
+
+import pytest
+
+from coordinator_core.ops.dispatch_emit.halt_record_pathspec import RecordPathspecError, clamp, run_record_pathspec
+
+RUN = "ask-20261015T000000-aaaaaa"
+OTHER = "ask-20261015T000001-bbbbbb"
+DIR = f"state/warp/{RUN}"
+OUTCOME = f"state/run-evidence/{RUN}/outcome.json"
+
+
+def _spec():
+    return run_record_pathspec(RUN, DIR, [OUTCOME, "state/sizings/2026-12/x.yaml"])
+
+
+@pytest.mark.parametrize(
+    "path",
+    [f"{DIR}/halted.json", f"{DIR}/sub/deep.txt", f"./{DIR}/ask.md", f"state\\warp\\{RUN}\\ask.md", OUTCOME, "state/sizings/2026-12/x.yaml"],
+)
+def test_accepts_run_dir_and_named(path):
+    assert _spec().allows(path) is True
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        f"state/warp/{OTHER}/x",
+        f"{DIR}-sibling/x",
+        DIR,
+        "docs/plans/other.md",
+        "state/sizings/2026-12/y.yaml",
+        "product.py",
+        f"{DIR}/../{OTHER}/x",
+        f"state/run-evidence/{OTHER}/outcome.json",
+    ],
+)
+def test_refuses_everything_else(path):
+    assert _spec().allows(path) is False
+
+
+def test_clamp_splits_and_preserves_order():
+    paths = ["product.py", f"{DIR}/halted.json", f"state/warp/{OTHER}/x", OUTCOME, "tests/test_p.py"]
+    kept, dropped = clamp(paths, _spec())
+    assert kept == [f"{DIR}/halted.json", OUTCOME]
+    assert dropped == ["product.py", f"state/warp/{OTHER}/x", "tests/test_p.py"]
+
+
+@pytest.mark.parametrize(
+    "run_id,record_dir",
+    [
+        (RUN, f"state/warp/{OTHER}"),
+        (RUN, "state/warp"),
+        (RUN, f"state/warp/{RUN}/sub"),
+        (RUN, f"state/warp/../{RUN}"),
+        (RUN, f"docs/plans/{RUN}"),
+        ("../x", "state/warp/../x"),
+        ("", "state/warp/"),
+        ("a/b", "state/warp/a/b"),
+    ],
+)
+def test_record_dir_that_escapes_is_refused(run_id, record_dir):
+    with pytest.raises(RecordPathspecError):
+        run_record_pathspec(run_id, record_dir, [])
+
+
+@pytest.mark.parametrize("bad", ["../etc/x", "/abs/x", "C:/x", "a/../../b", ""])
+def test_named_path_that_escapes_is_refused(bad):
+    with pytest.raises(RecordPathspecError):
+        run_record_pathspec(RUN, DIR, [bad])

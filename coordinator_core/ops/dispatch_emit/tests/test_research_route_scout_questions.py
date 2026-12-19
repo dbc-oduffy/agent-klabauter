@@ -188,6 +188,31 @@ def test_a_sizing_without_recorded_requirements_emits_no_coverage_section(repo):
     assert "Requirement coverage" not in ask
 
 
+@pytest.mark.parametrize(
+    "ask, count",
+    [("1. Alpha?\n2. Beta?\n3. Gamma?\n", 3), ("Is the thing feasible?", 1)],
+)
+def test_assembler_derived_questions_mapped_to_r1_are_accepted_by_emit(repo, ask, count):
+    from coordinator_core import sizing_assemble as sa
+
+    questions = sa.derive_research_questions(ask)
+    block, errors = sa.build_research_block(
+        "scouts", None, [], None, [], questions,
+        question_requirements=[f"{n}=R1" for n in range(1, len(questions) + 1)],
+    )
+    assert errors == [] and len(block["questions"]) == count
+    (repo / "state" / "sizings").mkdir(parents=True, exist_ok=True)
+    (repo / "state" / "sizings" / "d.yaml").write_text(
+        yaml.safe_dump({"research": block, "requirement_register": {"rows": [
+            {"id": "R1", "source_text": "ask words", "anchor": "relayed"},
+        ]}}),
+        encoding="utf-8",
+    )
+    ctx = _from_sizing(repo, "state/sizings/d.yaml")
+    assert len(ctx["shape"]["segments"][0]["lists"]["questions"]) == count
+    assert "gap: none" in (repo / ctx["brief"]).read_text(encoding="utf-8")
+
+
 def test_unroutable_ue_question_is_skipped_and_reported_in_the_shape(repo, monkeypatch):
     from coordinator_core.ops.dispatch_emit import research_emit
 

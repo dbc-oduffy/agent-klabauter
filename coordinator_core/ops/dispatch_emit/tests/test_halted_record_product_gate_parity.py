@@ -12,6 +12,7 @@ import pytest
 from coordinator_core.session_hub_path import session_dir_for
 from coordinator_core.ops.dispatch_emit import halt_product_gates, halted_run, peer_hunk_gate, run_token, terminal_commit
 from coordinator_core.ops.dispatch_emit.ask_contract import HALTED_RECORD_PARAM, RECORD_DIR_ROOT
+from coordinator_core.ops.dispatch_emit.halt_record_pathspec import run_record_pathspec
 from coordinator_core.ops.dispatch_emit.run_artifacts import outcome_rel
 from coordinator_core.ops.dispatch_emit.tests.test_terminal_commit_halted_record import (  # noqa: F401 -- fixtures
     LEDGER,
@@ -50,6 +51,20 @@ def _message(repo) -> str:
     return _git(["log", "-1", "--format=%B"], repo)
 
 
+def _halt_record_names(repo, out) -> list[str]:
+    """Every path the halt-record commit changed, asserted to sit inside the run-id allow-set."""
+    assert out["halt_commit"]["committed"] is True, out
+    assert out["committed_product"] is False, out
+    names = _git(["show", "--name-only", "--format=", out["halt_commit"]["sha"]], repo).split()
+    allowed = run_record_pathspec(RUN, f"{RECORD_DIR_ROOT}/{RUN}", named=[outcome_rel(RUN)])
+    assert [n for n in names if not allowed.allows(n)] == [], names
+    return names
+
+
+def _still_dirty(repo, path: str) -> bool:
+    return path in _git(["status", "--porcelain", "-uall"], repo)
+
+
 def _declare_sibling(repo, path: str) -> None:
     rdir = repo / "state" / "warp" / SIBLING
     rdir.mkdir(parents=True)
@@ -68,11 +83,11 @@ def test_a_product_a_sibling_run_co_declares_is_only_halt_record_only_and_artifa
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
+    names = _halt_record_names(repo, out)
     assert out["withheld"] == {"done.py": "foreign-hunk-unproduced"}
     assert peer_hunk_gate.PEER_HUNKS_CO_DECLARED not in json.dumps(out["withheld"])
-    names = _landed(repo, out, "--name-only")
     assert "done.py" not in names
+    assert _still_dirty(repo, "done.py")
     assert outcome_rel(RUN) in names
     assert "Lands-Chunks" not in _message(repo)
 
@@ -91,11 +106,11 @@ def test_b_product_whose_bytes_drifted_from_the_recorded_write_is_withheld(sessi
 
     out = _call(repo, LEDGER, session_id=SELF, **PASSING)
 
-    assert out["committed"] is True, out
-    names = _landed(repo, out, "--name-only")
+    names = _halt_record_names(repo, out)
     assert "done.py" not in names
     assert outcome_rel(RUN) in names
     assert "done.py" in out["withheld"]
+    assert _still_dirty(repo, "done.py")
     assert "Lands-Chunks" not in _message(repo)
 
 
@@ -123,9 +138,10 @@ def test_d_scratch_export_copy_declared_by_a_chunk_is_never_committed(repo):
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
-    names = _landed(repo, out, "--name-only")
+    names = _halt_record_names(repo, out)
     assert not [n for n in names if n == "scratch" or n.startswith("scratch/")], names
+    assert "done.py" not in names
+    assert _still_dirty(repo, SCRATCH_TREE) and _still_dirty(repo, "done.py")
     assert outcome_rel(RUN) in names
 
 
@@ -150,10 +166,10 @@ def test_e_product_with_no_write_baseline_is_held_by_hunk_provenance(session):
 
     out = _call(repo, LEDGER, **PASSING)
 
-    assert out["committed"] is True, out
-    assert "done.py" not in _landed(repo, out, "--name-only")
+    assert "done.py" not in _halt_record_names(repo, out)
     assert "Lands-Chunks" not in _message(repo)
     assert out["withheld"] == {"done.py": "foreign-hunk-unproduced"}
+    assert _still_dirty(repo, "done.py")
 
 
 @pytest.mark.parametrize(

@@ -60,7 +60,6 @@ _PINS = {
     "blob-drift": _TESTS + "test_land_run_product.py",
     "own-hunk-head-moved": _THIS,
     "ledger-row-judgeable": _TESTS + "test_ledger_gate_judgeable_refusal.py",
-    "stamp-merge-conflict": _TESTS + "test_land_stamp_ancestry.py",
     "commit-set-not-recorded-hunks": _TESTS + "test_land_run_recorded_hunks_exact.py",
     "no-close-job": _TESTS + "test_land_run_reclose.py",
     "close-job-plan-mismatch": _TESTS + "test_land_run_reclose.py",

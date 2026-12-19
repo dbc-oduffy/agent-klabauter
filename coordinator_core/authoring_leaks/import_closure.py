@@ -127,7 +127,7 @@ def _parse(text: str) -> Optional[ast.Module]:
         return None
 
 
-_STMT_LISTS = ("body", "orelse", "finalbody", "handlers", "cases")
+_STMT_LISTS = frozenset(("body", "orelse", "finalbody", "handlers", "cases"))
 
 
 def _import_records(tree: ast.AST) -> List[ImportRecord]:
@@ -146,10 +146,11 @@ def _import_records(tree: ast.AST) -> List[ImportRecord]:
             stack.extend(reversed(node.orelse))
         else:
             kids: List[ast.AST] = []
-            for field in _STMT_LISTS:
-                found = getattr(node, field, None)
-                if isinstance(found, list):
-                    kids.extend(found)
+            for field in node._fields:
+                if field in _STMT_LISTS:
+                    found = getattr(node, field, None)
+                    if isinstance(found, list):
+                        kids.extend(found)
             stack.extend(reversed(kids))
     return out
 

@@ -1,4 +1,4 @@
-"""import_closure.detect over a halted-shape landing set (five ~270KB .py files, 1.37MB) stays under 2s process time,
+"""import_closure.detect over a halted-shape landing set (five ~270KB .py files, 1.37MB) stays under 500ms process time,
 and the statement-only import collector returns the records `collect_imports` does."""
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ from coordinator_core.pyimports import collect_imports
 pytestmark = [pytest.mark.spawns_process, pytest.mark.cadence]
 
 FILES = 5
-BOUND_S = 2.0
+BOUND_S = 0.5
 _BODY_LINE = "    out_{i} = helper(alpha, beta=gamma(delta, [x for x in range(3)]), key=lambda v: v.attr.call(v, 1))\n"
 
 

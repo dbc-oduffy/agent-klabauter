@@ -386,7 +386,9 @@ def test_a_markerless_refusal_names_only_routes_that_work_and_the_release_refusa
 
     assert released["ok"] is False
     assert "release_halted_path" not in refusal and "dropped=[" in refusal, refusal
-    assert 'dropped=["mod.py"]' in released["error"] and "record_halted_run_landed" in released["error"], released
+    # 67f376d5d9: a markerless run is refused with no dropped= hint (record_halted_run_landed cannot help it).
+    assert "neither halted nor landed" in released["error"], released
+    assert "dropped=" not in released["error"] and "record_halted_run_landed" not in released["error"], released
 
 
 def test_a_halted_refusal_still_names_the_release_route(tmp_path: Path) -> None:

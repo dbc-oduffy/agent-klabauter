@@ -39,6 +39,7 @@ from coordinator_core import dispatch_abandon
 from coordinator_core.ops._path_guard import contained_path, safe_id
 from coordinator_core.session import landing_hold, record_homes
 from coordinator_core.ops.dispatch_emit import halt_product_gates, process_artifact_policy, review_edits, run_artifacts
+from coordinator_core.ops.dispatch_emit.halt_record_pathspec import RecordPathspecError, RunRecordPathspec, clamp, run_record_pathspec
 from coordinator_core.ops.dispatch_emit.ask_footprint import is_admitted_write, partition_footprint
 from coordinator_core.ops.warp_run_deliverable import record_sizing_rel
 from coordinator_core.ops.dispatch_emit import halted_run, land_deadline, row_returns, stage_dirt_snapshot
@@ -54,6 +55,7 @@ from coordinator_core.ops.dispatch_emit.ask_contract import (
     HALTED_RECORD_PARAM,
     LEDGER_HALT_KIND,
     RECORD_DIR_ROOT,
+    delivery_note_rel,
     halt_names_no_cause,
     halted_naming_existing_plan,
     halt_reason_line,
@@ -409,6 +411,9 @@ HALT_PRODUCT_REASON = (
     f"{HALT_PRODUCT_CODE}: the halt-record commit stages run records only, so this product path "
     "stays in the working tree until a landing commit takes it"
 )
+#: Private ``commit_params`` key carrying the run's ``RunRecordPathspec``; ``_commit_v2_retrying_ref_cas``
+#: strips it before dispatch and, when present, fails closed on any commit path outside it.
+ALLOW_SET_PARAM = "_halt_record_allow_set"
 HALT_RECORD_PREFIXES = (
     *(record_homes.home_rel(kind) + "/" for kind in ("warp", "run-evidence", "sizings", "handoffs")),
     "docs/plans/", "docs/delivery/", ".coordinator-local/",
@@ -677,7 +682,7 @@ def _stamp_prep_reply(record_dir: Path, halted: dict) -> None:
 def _reland_late_writes(
     worktree_root: Path, repo_root: Path, params: dict, run_id: str, record_dir_rel: str, halted: dict,
     sizing_rel: Optional[str], session_id: Optional[str], withheld: dict, process_withheld: dict,
-    ignored_out: Optional[list] = None,
+    ignored_out: Optional[list] = None, allowed: Optional[RunRecordPathspec] = None,
 ) -> Optional[tuple]:
     """After the halt commit, land run-artifact candidates written during the op (file pathspecs only).
 
@@ -717,7 +722,10 @@ def _reland_late_writes(
     withheld.update({p: r for p, r in land.withheld.items() if p not in withheld})
     present = [p for p in land.present if p not in blocked and not halt_product_gates.is_scratch(p)]
     gone = [p for p in land.deleted if p not in blocked and not halt_product_gates.is_scratch(p)]
-    late_product = [p for p in (*present, *gone) if not is_halt_record_path(p)]
+    if allowed is not None:
+        late_product = [p for p in (*present, *gone) if not allowed.allows(p)]
+    else:
+        late_product = [p for p in (*present, *gone) if not is_halt_record_path(p)]
     withheld.update({p: HALT_PRODUCT_REASON for p in late_product if p not in withheld})
     present = [p for p in present if p not in late_product]
     gone = [p for p in gone if p not in late_product]
@@ -732,6 +740,8 @@ def _reland_late_writes(
                 "drop_ignored": True,
                 "ignored_untracked": snap.ignored_among(present + gone),
             }
+            if allowed is not None:
+                commit_params[ALLOW_SET_PARAM] = allowed
             if gone:
                 commit_params["deleted_paths"] = gone
                 commit_params["declared_reverts"] = gone
@@ -826,15 +836,26 @@ def _commit_v2_retrying_ref_cas(worktree_root: Path, repo_root: Path, commit_par
     """``_commit_v2_unchecked``, then the writer-side invariant: the commit's own tree diff (not the requested
     pathspec) carries record paths only. A commit that carries any other path is undone by a ref CAS back
     to its parent (index entries stay as they were) and replies ``refused: halt-record-product-leak``
-    naming the paths, with ``rolled_back`` false when a peer commit already moved the ref."""
+    naming the paths, with ``rolled_back`` false when a peer commit already moved the ref. When
+    ``commit_params`` carries ``ALLOW_SET_PARAM`` the carried paths are tested against that run-id allow-set
+    and an unreadable diff counts as a leak (fail-closed); without it the prefix test applies and an
+    unreadable diff passes the reply through."""
+    allowed = commit_params.get(ALLOW_SET_PARAM)
+    if allowed is not None:
+        commit_params = {k: v for k, v in commit_params.items() if k != ALLOW_SET_PARAM}
     reply = _commit_v2_unchecked(worktree_root, repo_root, commit_params)
     sha = reply.get("sha") if isinstance(reply, dict) and reply.get("committed") else None
     if not isinstance(sha, str) or not sha:
         return reply
     changed = _run_git(worktree_root, "diff-tree", "--no-commit-id", "--name-only", "-r", "-z", "--root", sha)
     if changed is None:
-        return reply
-    leaked = sorted(p for p in changed.split("\0") if p and not is_halt_record_path(p))
+        if allowed is None:
+            return reply
+        leaked = ["<tree diff unreadable>"]
+    elif allowed is not None:
+        leaked = sorted(p for p in changed.split("\0") if p and not allowed.allows(p))
+    else:
+        leaked = sorted(p for p in changed.split("\0") if p and not is_halt_record_path(p))
     if not leaked:
         return reply
     parents = (_run_git(worktree_root, "rev-list", "--parents", "-n", "1", sha) or "").split()[1:]
@@ -2029,7 +2050,14 @@ def _land(
         extra_evicted = {"evicted": eviction.evicted, **({"unimportable": eviction.unimportable} if eviction.unimportable else {})}
     else:
         extra_evicted = {}
-    late_product = [p for p in (*paths, *deleted) if not is_halt_record_path(p) and p not in record_paths]
+    try:
+        allowed = run_record_pathspec(
+            run_id, record_dir_rel,
+            [p for p in (sizing_rel, baton_rel, outcome_rel, outcome_path, halt_plan, delivery_note_rel(run_id)) if isinstance(p, str) and p],
+        )
+    except RecordPathspecError as exc:
+        return _error(f"halt-record allow-set refused: {exc}", refused="halt-record-allow-set", **base)
+    _, late_product = clamp([*paths, *deleted], allowed)
     if late_product:
         withheld.update({p: HALT_PRODUCT_REASON for p in late_product if p not in withheld})
         paths[:] = [p for p in paths if p not in late_product]
@@ -2040,7 +2068,10 @@ def _land(
             own_blobs.pop(p, None)
         head_message = _swap_reason_line(head_message, reason_line_before, halt_reason_line(halted, withheld))
         message = compose_message(deleted)
-    commit_params: dict = {"paths": paths, "message": message, "carry_stopped_runs": False, "drop_ignored": True}
+    commit_params: dict = {
+        "paths": paths, "message": message, "carry_stopped_runs": False, "drop_ignored": True,
+        ALLOW_SET_PARAM: allowed,
+    }
     if deleted:
         commit_params["deleted_paths"] = deleted
         commit_params["declared_reverts"] = deleted
@@ -2148,7 +2179,7 @@ def _land(
         extra.update(_baton_cascade(worktree_root, repo_root, run_id))
         late = _reland_late_writes(
             worktree_root, repo_root, params, run_id, record_dir_rel, halted, sizing_rel,
-            session_id, withheld, process_withheld, ignored_out=ignored_excluded,
+            session_id, withheld, process_withheld, ignored_out=ignored_excluded, allowed=allowed,
         )
         if late is not None:
             artifacts, still_changed, relanded = late

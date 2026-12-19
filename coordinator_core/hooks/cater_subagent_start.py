@@ -1259,8 +1259,9 @@ _WARP_RUN_IN_PROMPT_RE = re.compile(r"(?:state|scratch)/warp/([A-Za-z0-9][A-Za-z
 
 
 def _bind_leg_to_run(payload: Dict[str, Any], cwd: Optional[str]) -> None:
-    """Bind this child's `agent_id` to the live run whose `warp/<run>` path its spawn prompt names, so its first
-    write resolves by binding rather than a footprint tie. Silent unless that run holds a live token record."""
+    """Bind this child's `agent_id` to the one live run whose `warp/<run>` path its spawn prompt names, so its first
+    write resolves by binding rather than a footprint tie. Binds nothing when the prompt names no live run or
+    several; silent unless the named run holds a live token record."""
     try:
         agent_id = payload.get("agent_id")
         if not (isinstance(agent_id, str) and agent_id):
@@ -1270,12 +1271,12 @@ def _bind_leg_to_run(payload: Dict[str, Any], cwd: Optional[str]) -> None:
 
         root = _show_toplevel_no_spawn(cwd or payload.get("cwd"))
         prompt = chan.read_spawn_prompt(chan.spawn_transcript_path(payload))
-        match = _WARP_RUN_IN_PROMPT_RE.search(prompt.replace("\\", "/")) if prompt else None
-        if not root or not match:
+        named = set(_WARP_RUN_IN_PROMPT_RE.findall(prompt.replace("\\", "/"))) if prompt else set()
+        if not root or not named:
             return
-        run_id = match.group(1)
-        if run_id in {r.get("run_id") for r in run_token.live_records(Path(root))}:
-            run_write_prints.bind_leg(Path(root), run_id, agent_id)
+        named &= {r.get("run_id") for r in run_token.live_records(Path(root))}
+        if len(named) == 1:
+            run_write_prints.bind_leg(Path(root), next(iter(named)), agent_id)
     except Exception:
         return
 
