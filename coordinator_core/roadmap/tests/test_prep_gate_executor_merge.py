@@ -53,6 +53,11 @@ def test_merge_row_is_a_defect_naming_the_split(tmp_path: Path) -> None:
     assert "performer: em" in cls["detail"]
 
 
+def test_defect_names_stage_true_and_the_run_id(tmp_path: Path) -> None:
+    detail = _gate(tmp_path, _MERGE_ROW)["classes"]["EXECUTOR_MERGE"]["detail"]
+    assert "stage:true" in detail and "run_id:" in detail
+
+
 def test_split_into_em_row_passes(tmp_path: Path) -> None:
     result = _gate(tmp_path, _SPLIT_ROWS)
     assert result["classes"]["EXECUTOR_MERGE"]["status"] == "PASS"

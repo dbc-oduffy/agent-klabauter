@@ -135,3 +135,17 @@ def test_owner_spawns_nothing(merging, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(subprocess, "Popen", PopenSpy)
     assert merge_owner.owner(merging) == "run-1"
     assert calls == []
+
+
+def test_restamp_renames_owner_keeping_shas(merging) -> None:
+    mh, h = _shas(merging)
+    merge_owner.record(merging, "run-1", mh, h)
+    assert merge_owner.restamp(merging, "run-2") is True
+    assert merge_owner.owner(merging) == "run-2"
+    data = json.loads((merging / ".git" / "coordinator-merge" / "owner.json").read_text(encoding="utf-8"))
+    assert (data["merge_head"], data["head"]) == (mh, h)
+
+
+def test_restamp_without_valid_record_is_false(merging) -> None:
+    assert merge_owner.restamp(merging, "run-2") is False
+    assert merge_owner.owner(merging) is None

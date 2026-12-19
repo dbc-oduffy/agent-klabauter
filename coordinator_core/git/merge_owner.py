@@ -57,6 +57,20 @@ def owner(repo_root: RepoRoot) -> Optional[str]:
         return None
 
 
+def restamp(repo_root: RepoRoot, new_run_id: str) -> bool:
+    """Rewrite the live merge's owner record to name `new_run_id`, keeping its merge_head and head.
+    True when rewritten; False when no valid owner record binds the live merge or the write failed.
+    Never raises."""
+    try:
+        if not new_run_id or owner(repo_root) is None:
+            return False
+        data = json.loads(_path(repo_root).read_text(encoding="utf-8"))
+        record(repo_root, new_run_id, data["merge_head"], data["head"])
+        return True
+    except Exception:
+        return False
+
+
 def clear(repo_root: RepoRoot) -> None:
     """Remove the owner record if present. Never raises."""
     try:

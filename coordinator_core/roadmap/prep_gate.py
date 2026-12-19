@@ -1614,7 +1614,8 @@ def _executor_commit(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
 EXECUTOR_MERGE_FIX = (
     "a subagent's git merge (not --ff-only) is always denied, so the row changes nothing. Fix: "
     "split at an EM-owned merge boundary: a performer: em branch.merge_into_workstream row the "
-    "executor row depends on."
+    "executor row depends on; its brief names the call `branch.merge_into_workstream {stage:true, "
+    "run_id:<current run id>}`."
 )
 
 

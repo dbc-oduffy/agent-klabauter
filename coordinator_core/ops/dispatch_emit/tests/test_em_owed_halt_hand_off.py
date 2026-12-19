@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from coordinator_core.ops.dispatch_emit import halt_refire, halted_run
+from coordinator_core.ops.dispatch_emit import em_owed_halt, halt_refire, halted_run
 
 RUN = "warp-2026-12-17-x-aaaaaa-20261217T160504-2c73bf"
 SIZING = "state/sizings/x.yaml"
@@ -39,6 +39,25 @@ def test_all_open_rows_em_run_ends_in_a_landed_exit_naming_the_rows(tmp_path) ->
     assert halt_refire.is_exit_next_action(action) and action["route"] == halt_refire.ROUTE_LANDED
     assert "C2: preserving integration" in action["reason"]
     assert action["call"].startswith("dispatch.record_halted_run_landed") and RUN in action["call"]
+
+
+def test_merge_em_row_hand_off_renders_the_exact_call_with_the_run_id(tmp_path) -> None:
+    plan = _plan("done").replace("title: structural", "title: EM starts the merge")
+    (tmp_path / "p.md").write_text(plan, encoding="utf-8")
+    run_dir = tmp_path / "state" / "warp" / RUN
+    run_dir.mkdir(parents=True)
+    action = em_owed_halt.hand_off(tmp_path, run_dir, "criterion_not_met", "p.md", SIZING)
+    assert action is not None
+    assert f'branch.merge_into_workstream {{"stage":true,"run_id":"{RUN}"}}' in action["reason"]
+    assert "<" not in action["reason"].split("branch.merge_into_workstream", 1)[1].split("`")[0]
+
+
+def test_non_merge_em_row_hand_off_has_no_merge_call(tmp_path) -> None:
+    (tmp_path / "p.md").write_text(_plan("done"), encoding="utf-8")
+    run_dir = tmp_path / "state" / "warp" / RUN
+    run_dir.mkdir(parents=True)
+    action = em_owed_halt.hand_off(tmp_path, run_dir, "criterion_not_met", "p.md", SIZING)
+    assert action is not None and "merge_into_workstream" not in action["reason"]
 
 
 def test_an_open_code_row_keeps_the_refire(tmp_path) -> None:

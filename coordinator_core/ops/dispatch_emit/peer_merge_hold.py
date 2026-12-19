@@ -20,6 +20,7 @@ HALT_DEFERRED_ON_PEER_MERGE = "halt-deferred-on-peer-merge"
 DEFERRAL_NAME = "halt-commit-deferred.json"
 PEER_MERGE_RETRY_AFTER_S = 30
 UNKNOWN_OWNER = "unknown"
+LINEAGE_MAX_HOPS = 16
 _SCHEMA = 1
 
 RepoRoot = Union[str, Path]
@@ -27,7 +28,8 @@ RepoRoot = Union[str, Path]
 
 def peer_merge_open(root: RepoRoot, run_id: str) -> Optional[str]:
     """The owning run id of an open merge this run does not own ("unknown" when the merge has no
-    valid owner record); None when no merge is open or the open merge is `run_id`'s own."""
+    valid owner record); None when no merge is open or the open merge is `run_id`'s own or a lineage
+    relative's. Side effect: a lineage-relative merge is restamped to `run_id`."""
     from coordinator_core.git import merge_owner
     from coordinator_core.git.git_dir import resolve_git_dir
 
@@ -36,7 +38,53 @@ def peer_merge_open(root: RepoRoot, run_id: str) -> Optional[str]:
     owner = merge_owner.owner(root)
     if owner == run_id:
         return None
+    if owner and run_id and _same_lineage(root, run_id, owner):
+        merge_owner.restamp(root, run_id)
+        return None
     return owner or UNKNOWN_OWNER
+
+
+def _same_lineage(root: RepoRoot, run_id: str, other: str) -> bool:
+    """True when `other` is reachable from `run_id` by at most LINEAGE_MAX_HOPS `resumed_from` /
+    `chain_parent` back pointers or `superseded_by` forward pointers. Reads one file per hop and
+    lists no directory. Never raises."""
+    try:
+        from coordinator_core.ops.dispatch_emit import ask_fanout_contract
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        base = Path(root)
+
+        def back(rid: str) -> Optional[str]:
+            try:
+                link = json.loads((record_dir(base, rid) / "run.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if not isinstance(link, dict):
+                return None
+            for key in ("resumed_from", "chain_parent"):
+                parent = link.get(key)
+                if isinstance(parent, str) and safe_id(parent) and parent != rid:
+                    return parent
+            return None
+
+        def forward(rid: str) -> Optional[str]:
+            return ask_fanout_contract.read_superseded_by(base, rid)
+
+        for start, goal in ((run_id, other), (other, run_id)):
+            for step in (back, forward):
+                seen = {start}
+                cur = start
+                for _ in range(LINEAGE_MAX_HOPS):
+                    nxt = step(cur) if safe_id(cur) else None
+                    if not nxt or nxt in seen:
+                        break
+                    if nxt == goal:
+                        return True
+                    seen.add(nxt)
+                    cur = nxt
+        return False
+    except Exception:
+        return False
 
 
 def _deferral_path(root: RepoRoot, run_id: str) -> Path:

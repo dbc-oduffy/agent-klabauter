@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -102,3 +104,77 @@ def test_clear_deferral_reports_whether_the_record_is_gone(root, monkeypatch):
     monkeypatch.setattr(Path, "unlink", refuse)
     assert pmh.clear_deferral(root, RUN) is False
     assert pmh.pending_deferrals(root) == [(RUN, {"k": 1})]
+
+
+def _link_back(root, child, parent):
+    d = root / RECORD_DIR_ROOT / child
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "run.json").write_text(json.dumps({"resumed_from": parent}), encoding="utf-8")
+
+
+def _link_forward(root, old, new):
+    from coordinator_core.ops.dispatch_emit import ask_fanout_contract as afc
+
+    marker = root / afc.superseded_rel(old)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.write_text(json.dumps({afc.SUPERSEDED_BY_KEY: new}), encoding="utf-8")
+
+
+def test_refire_inherits_merge_via_resumed_from_and_restamps(root):
+    _open_merge(root, RUN)
+    _link_back(root, PEER, RUN)
+    assert pmh.peer_merge_open(root, PEER) is None
+    assert merge_owner.owner(root) == PEER
+
+
+def test_refire_inherits_merge_via_superseded_marker_and_restamps(root):
+    _open_merge(root, RUN)
+    _link_forward(root, RUN, PEER)
+    assert pmh.peer_merge_open(root, PEER) is None
+    assert merge_owner.owner(root) == PEER
+
+
+def test_refire_inherits_merge_via_chain_parent(root):
+    _open_merge(root, RUN)
+    d = root / RECORD_DIR_ROOT / PEER
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "run.json").write_text(json.dumps({"chain_parent": RUN}), encoding="utf-8")
+    assert pmh.peer_merge_open(root, PEER) is None
+    assert merge_owner.owner(root) == PEER
+
+
+def test_owner_forward_of_run_is_inherited(root):
+    _open_merge(root, PEER)
+    _link_forward(root, RUN, PEER)
+    assert pmh.peer_merge_open(root, RUN) is None
+    assert merge_owner.owner(root) == RUN
+
+
+def test_unrelated_owner_still_halts_and_is_not_restamped(root):
+    other = "ask-20261201T000000-cccccc"
+    _open_merge(root, other)
+    _link_back(root, PEER, RUN)
+    assert pmh.peer_merge_open(root, PEER) == other
+    assert merge_owner.owner(root) == other
+
+
+def test_lineage_walk_is_bounded(root):
+    ids = [f"ask-20261201T000000-{i:06d}" for i in range(pmh.LINEAGE_MAX_HOPS + 3)]
+    for child, parent in zip(ids[1:], ids):
+        _link_back(root, child, parent)
+    _open_merge(root, ids[0])
+    assert pmh.peer_merge_open(root, ids[-1]) == ids[0]
+    assert pmh.peer_merge_open(root, ids[pmh.LINEAGE_MAX_HOPS]) is None
+
+
+def test_lineage_walk_lists_no_directory(root, monkeypatch):
+    _open_merge(root, RUN)
+    _link_back(root, PEER, RUN)
+
+    def _no_list(*a, **k):
+        raise AssertionError("directory listed")
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(os, "listdir", _no_list)
+        scoped.setattr(os, "scandir", _no_list)
+        assert pmh.peer_merge_open(root, PEER) is None

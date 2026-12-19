@@ -7,6 +7,7 @@ the halt's `next_action` is instead a terminal exit naming the rows and the reco
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Optional
 
@@ -32,6 +33,19 @@ def _open_rows(root: Path, plan_rel: str) -> Optional[list]:
     return [r for r in loaded.rows if isinstance(r, dict) and isinstance(r.get("id"), str) and _row_disposition(r) == "open"]
 
 
+_MERGE_ROW_RE = re.compile(r"\bmerge\b(?!\s+conflicts?\b)", re.IGNORECASE)
+
+
+def _is_merge_row(row: dict) -> bool:
+    """True when the row's title, acceptance or body names a merge."""
+    return any(isinstance(row.get(k), str) and _MERGE_ROW_RE.search(row[k]) for k in ("title", "acceptance", "body"))
+
+
+def merge_call(run_id: str) -> str:
+    """The exact EM call that opens a merge owned by `run_id`."""
+    return f"branch.merge_into_workstream {json.dumps({'stage': True, 'run_id': run_id}, separators=(',', ':'))}"
+
+
 def hand_off(root: Path, record_dir: Path, halted: object, plan_rel: Optional[str], sizing_rel: Optional[str]) -> Optional[dict]:
     """The exit `next_action` for a qualifying halt whose open rows are all `em_run: true`, else None. Never raises."""
     try:
@@ -50,10 +64,16 @@ def hand_off(root: Path, record_dir: Path, halted: object, plan_rel: Optional[st
             f"{r['id']}: {r.get('acceptance') or r.get('title') or 'no acceptance recorded'}" for r in rows
         )
         run_id = record_dir.name
+        merge_ids = [str(r["id"]) for r in rows if _is_merge_row(r)]
+        merge_note = (
+            f" Merge row(s) {', '.join(merge_ids)}: open the merge with exactly `{merge_call(run_id)}`, never a raw git merge"
+            if merge_ids
+            else ""
+        )
         return exit_next_action(
             reason=(
-                f"every outstanding row is EM-run and a refire dispatches none of them: {named}. Perform each and record it "
-                f"(plan.tasks.mutate verb em-discharge), then record the run landed"
+                f"every outstanding row is EM-run and a refire dispatches none of them: {named}.{merge_note} Perform each and "
+                f"record it (plan.tasks.mutate verb em-discharge), then record the run landed"
             ),
             route=ROUTE_LANDED,
             call=f"{_RECORD_OP} {json.dumps({'run_id': run_id, 'sha': '<sha that delivered it>'})}",
