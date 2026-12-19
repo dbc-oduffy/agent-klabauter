@@ -2,7 +2,7 @@
 
 `prune_cache` is the body behind `disk_budget.prune_cache`. Only those three owned subtrees are
 ever modified, plus unrecognised top-level `~/.cache` dirs (oldest first) while the total exceeds
-`cache_total_cap`; owned-elsewhere dirs are never touched. uv runs through an injectable runner
+`cache_total_cap`; owned-elsewhere dirs and temp dirs are never touched. uv runs through an injectable runner
 (default: subprocess with no console window on Windows; timeout bounded by the deadline, None
 when the deadline is infinite); a missing uv logs `uv-absent` and is skipped.
 """
@@ -12,8 +12,10 @@ from __future__ import annotations
 import math
 import os
 import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Callable, Optional, Sequence
@@ -257,6 +259,21 @@ def _prune_codex(policy: Policy, deadline: float, roots: Roots, apply: bool, rep
 
 _OWNED_ELSEWHERE_NAMES = frozenset({"experiments-1d", "coordinator"})
 _OWNED_ELSEWHERE_PREFIXES = ("agent-klabauter", "retest")
+#: trap: a box may export ``TMPDIR=~/.cache/tmp``; the sweep's own environment need not carry it, so the name counts too.
+_TEMP_NAMES = frozenset({"tmp", "temp"})
+
+
+def _holds_temp_dir(d: Path) -> bool:
+    """True when `d` is, or contains, a temp dir: live sockets and locks, never a cache."""
+    if d.name.lower() in _TEMP_NAMES:
+        return True
+    own = d.resolve()
+    for raw in (tempfile.gettempdir(), *(os.environ.get(k) for k in ("TMPDIR", "TEMP", "TMP"))):
+        if raw:
+            temp = Path(raw).resolve()
+            if own == temp or own in temp.parents:
+                return True
+    return False
 
 
 def _owned_elsewhere(name: str) -> bool:
@@ -264,12 +281,31 @@ def _owned_elsewhere(name: str) -> bool:
     return low in _OWNED_ELSEWHERE_NAMES or low.startswith(_OWNED_ELSEWHERE_PREFIXES)
 
 
+def _holds_socket(d: Path, deadline: float) -> bool:
+    """True when any entry under `d` is a unix socket: a server may be listening there. An unreadable entry counts."""
+    stack = [d]
+    while stack:
+        _check(deadline)
+        try:
+            with os.scandir(stack.pop()) as it:
+                for entry in it:
+                    if entry.is_dir(follow_symlinks=False):
+                        stack.append(Path(entry.path))
+                    elif stat.S_ISSOCK(entry.stat(follow_symlinks=False).st_mode):
+                        return True
+        except FileNotFoundError:
+            continue
+        except OSError:
+            return True
+    return False
+
+
 def _prune_cache_total(policy: Policy, deadline: float, roots: Roots, apply: bool,
                        report: SweepReport) -> None:
     """Bring `~/.cache` under `cache_total_cap` by deleting unrecognised top-level dirs, oldest first.
 
-    The three per-tool subtrees (uv, huggingface, codex-runtimes) and owned-elsewhere dirs are
-    never candidates; whatever stays over the cap afterwards sets `still_over`.
+    The three per-tool subtrees (uv, huggingface, codex-runtimes), owned-elsewhere dirs and temp dirs are
+    never candidates, and a dir holding a socket is kept; whatever stays over the cap afterwards sets `still_over`.
     """
     total = _size(roots.cache, deadline)
     if total <= policy.cache_total_cap:
@@ -286,7 +322,7 @@ def _prune_cache_total(policy: Policy, deadline: float, roots: Roots, apply: boo
         entries = []
     candidates = []
     for d in entries:
-        if _owned_elsewhere(d.name) or d.resolve() in recognised:
+        if _owned_elsewhere(d.name) or _holds_temp_dir(d) or d.resolve() in recognised:
             continue
         # A recognised subtree nested below this dir (e.g. a custom UV_CACHE_DIR) keeps it alive.
         if any(r == d.resolve() or d.resolve() in r.parents for r in recognised):
@@ -303,6 +339,9 @@ def _prune_cache_total(policy: Policy, deadline: float, roots: Roots, apply: boo
         if current <= policy.cache_total_cap:
             break
         _check(deadline)
+        if _holds_socket(d, deadline):
+            report.log.append(f"cache total: kept {d.name}: it holds a socket")
+            continue
         size = _size(d, deadline)
         _remove(d, report, "cache-total-over-cap-unrecognised", size)
         freed += size

@@ -16,6 +16,7 @@ pytestmark = pytest.mark.complete
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import disk_budget  # noqa: E402
+import disk_budget_cache  # noqa: E402
 from disk_budget import GiB, Policy, resolve_roots  # noqa: E402
 
 MiB = 1024 * 1024
@@ -26,6 +27,8 @@ def _file(path: Path, size: int, mtime: float = 1_700_000_000.0) -> Path:
     with open(path, "wb") as fh:
         fh.truncate(size)
     os.utime(path, (mtime, mtime))
+    # trap: a dir's own mtime counts towards its age; left at "now", dirs tie on a coarse clock and sort by name.
+    os.utime(path.parent, (mtime, mtime))
     return path
 
 
@@ -219,6 +222,58 @@ def test_total_cap_removes_oldest_unrecognised_dirs_first(home):
     assert (roots.uv_cache / "blob0").exists()
     assert report.per_root["cache-other"] == 8 * MiB
     assert report.still_over is False
+
+
+def test_total_cap_never_removes_a_temp_dir_or_a_dir_holding_one(tmp_path, monkeypatch):
+    monkeypatch.delenv("TMPDIR", raising=False)
+    cache = tmp_path / ".cache"
+    for name in ("tmp", "Temp", "holder", "plain"):
+        (cache / name).mkdir(parents=True)
+    assert [n for n in ("tmp", "Temp", "holder", "plain") if disk_budget_cache._holds_temp_dir(cache / n)] == ["tmp", "Temp"]
+    monkeypatch.setenv("TMPDIR", str(cache / "holder" / "session"))
+    assert disk_budget_cache._holds_temp_dir(cache / "holder")
+    assert not disk_budget_cache._holds_temp_dir(cache / "plain")
+
+
+def test_an_over_cap_sweep_keeps_the_live_temp_dirs_and_still_removes_a_newer_cache(home, monkeypatch):
+    roots = resolve_roots(home=home, environ={})
+    named = _file(roots.cache / "tmp" / "codex-sess-x" / "s", 4 * MiB, 1_400_000_000.0)
+    configured = _file(roots.cache / "box" / "session" / "lock", 4 * MiB, 1_400_000_000.0)
+    junk = _file(roots.cache / "junk" / "j.bin", 4 * MiB, 1_700_000_000.0)
+    monkeypatch.setenv("TMPDIR", str(configured.parent))
+    _prune(roots, FakeUv(roots.uv_cache), cache_total_cap=MiB)
+    assert named.exists() and configured.exists()
+    assert not junk.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="unix socket")
+def test_live_listeners_survive_an_over_cap_sweep():
+    import shutil
+    import socket
+    import tempfile
+
+    base = Path(tempfile.mkdtemp(prefix="dbc", dir="/tmp"))  # external-constraint: a unix socket path is at most 104 bytes
+    try:
+        roots = resolve_roots(home=base, environ={})
+        served = _file(roots.cache / "served" / "a.bin", 4 * MiB, 1_400_000_000.0)
+        junk = _file(roots.cache / "junk" / "j.bin", 4 * MiB, 1_500_000_000.0)
+        present = _file(roots.cache / "tmp" / "pymp-x" / "a.bin", MiB, 1_300_000_000.0).parent / "s"
+        erased = _file(roots.cache / "tmp" / "prh-x" / "a.bin", MiB, 1_300_000_000.0).parent / "h"
+        stream = (socket.AF_UNIX, socket.SOCK_STREAM)
+        with socket.socket(*stream) as server, socket.socket(*stream) as live, socket.socket(*stream) as orphan:
+            server.bind(str(served.parent / "s"))
+            live.bind(str(present))
+            live.listen()
+            orphan.bind(str(erased))
+            orphan.listen()
+            erased.unlink()
+            _prune(roots, FakeUv(roots.uv_cache), cache_total_cap=MiB)
+            with socket.socket(*stream) as client:
+                client.connect(str(present))
+        assert served.exists() and not junk.exists()
+        assert (erased.parent / "a.bin").exists() and not erased.exists()
+    finally:
+        shutil.rmtree(base, ignore_errors=True)
 
 
 def test_total_cap_spares_owned_elsewhere_and_embedder_snapshot(home):
