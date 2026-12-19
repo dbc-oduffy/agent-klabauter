@@ -276,10 +276,15 @@ def _extract_frontmatter(text: str) -> Optional[dict]:
     if not match:
         return None
     try:
-        data = yaml.safe_load(match.group(1))
+        data = _safe_load(match.group(1))
     except yaml.YAMLError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def _safe_load(text: str) -> Any:
+    """`yaml.safe_load` through libyaml's loader when PyYAML has it (same safe construction, ~10x faster)."""
+    return yaml.load(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))  # noqa: S506
 
 
 _POLICY_ROSTER_CACHE: "Dict[str, Tuple[Tuple[int, int], FrozenSet[str]]]" = {}
@@ -369,7 +374,7 @@ def _load_policy_roster(content_root: str) -> FrozenSet[str]:
             f"flight?): {_shown(policy_path, content_root)} -- OSError: {exc.strerror or type(exc).__name__}"
         ) from exc
     try:
-        data = yaml.safe_load(raw)
+        data = _safe_load(raw)
     except yaml.YAMLError as exc:
         raise _RosterError(
             "roster source present but UNPARSEABLE (peer-repo edit in "

@@ -86,7 +86,8 @@ from coordinator_core.rulings import store
 from coordinator_core.rulings.contract import GATE_ROUTE, STATUS_ACCEPTED, Ruling
 from coordinator_core.session import record_homes
 
-_ACTOR = r"(?:(?:the|a|an|our|their)\s+)?(?:PM|human|(?:product\s+)?owner)(?:'s)?\b"
+_ACTOR = r"(?:(?:the|a|an|our|their)\s+)?(?:PM|human|(?:product\s+)?owner)(?:'s)?\b(?!/\w)"
+_SINGLE_QUOTED_RE = re.compile(r"(?<![\w'])'[^'\n]{1,200}'(?![\w'])")
 _GAP = r"[^.?!\n]{0,40}?"
 _HANDOFF_GAP = r"(?:(?!\b(?:ends?|when|whenever|once|after|as\s+soon\s+as)\b)[^.?!\n]){0,40}?"
 DEFER_RE = re.compile(
@@ -118,6 +119,29 @@ def _named_as_heading(text: str, m: re.Match[str]) -> bool:
     """True when `m` is an "open questions" hit followed, in the same clause, by "heading",
     "header" or "section" ("the Open Questions for the PM heading"): the text names a heading."""
     return m.group(0).lower().startswith("open") and bool(_HEADING_NAME_AFTER_RE.match(text, m.end()))
+
+
+_REFERENT_RE = re.compile(r"\b(?:PM|operator|user|human|product\s+owner)(?:'s)?\b", re.IGNORECASE)
+_REFERENT_WINDOW = 40
+
+
+def _placeholder_hit(m: re.Match[str]) -> bool:
+    """True when `m` is a bare placeholder ("TBD") or an "open question" hit: neither names a
+    recipient by itself."""
+    return m.group(0)[:3].lower() in ("tbd", "ope")
+
+
+def _has_referent(ident: str, m: re.Match[str]) -> bool:
+    """True when a non-negated PM / operator / user / human / owner word sits within
+    `_REFERENT_WINDOW` characters of `m` on its own line (`ident` has identifiers blanked)."""
+    ls = ident.rfind("\n", 0, m.start()) + 1
+    le = ident.find("\n", m.end())
+    le = len(ident) if le == -1 else le
+    lo, hi = max(ls, m.start() - _REFERENT_WINDOW), min(le, m.end() + _REFERENT_WINDOW)
+    return any(
+        not _handoff_negated(ident, lo + r.start(), lo + r.end())
+        for r in _REFERENT_RE.finditer(ident[lo:hi])
+    )
 
 
 def _quoted_ranges(text: str) -> list[tuple[int, int]]:
@@ -280,7 +304,7 @@ _HANDOFF_BREAK_RE = re.compile(
     re.IGNORECASE,
 )
 _HANDOFF_NEGATION_RE = re.compile(
-    NEGATION_RE.pattern + r"|n’t\b|\b(?:no|nothing|none|nobody|nor)\b", re.IGNORECASE
+    NEGATION_RE.pattern + r"|n’t\b|\b(?:no|nothing|none|nobody|nor|disclaim\w*)\b", re.IGNORECASE
 )
 
 
@@ -1094,7 +1118,7 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path, *, path: str | None
     for base, para in _paragraph_spans(text):
         scoped_out = _scoped_out_ids(para, accepted)
         rest = "\n".join(ln for ln in para.splitlines() if not (scoped_out and _scope_out(ln)))
-        blanked = _blank_headings(_blank_quoted(para))
+        blanked = _SINGLE_QUOTED_RE.sub(lambda q: " " * len(q.group(0)), _blank_headings(_blank_quoted(para)))
         ident = _blank_idents(blanked)
         phrases = [
             m
@@ -1104,6 +1128,7 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path, *, path: str | None
             and not _heading_reference(blanked, m)
             and not _named_as_heading(blanked, m)
             and not (m.group(0)[:4].lower() == "open" and _in_ranges(base + m.start(), quoted_ranges))
+            and not (_placeholder_hit(m) and not _has_referent(ident, m))
             and not (m.group(0)[:4].lower() == "park" and _recorded_hold(blanked, m.start(), m.end()))
         ]
         if not phrases:
@@ -1256,7 +1281,8 @@ def detect(text: str, rulings: Iterable[Ruling], root: Path, *, path: str | None
         why = "; ".join(f"{rid}: {', '.join(reasons[rid])}" for rid in contradicted)
         parts.append(f"contradicts accepted ruling {', '.join(contradicted)} ({why})")
     if unnamed:
-        parts.append(f"defers to the PM with no named question ({len(unnamed)})")
+        flagged = "; ".join(f'"{loc["phrase"]}" at line {loc["line"]}' for loc in unnamed_locs)
+        parts.append(f"defers to the PM with no named question ({len(unnamed)}: {flagged})")
     if followed_up:
         parts.append(
             f"leaves accepted ruling {', '.join(rid for rid, _ in followed_up)} to a follow-up ask (no exit: "

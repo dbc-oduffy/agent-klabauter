@@ -106,15 +106,14 @@ def list_key_refusals(pipeline: str, lists: Mapping[str, Sequence[str]]) -> list
 
 
 def corpus_default_lists(pipeline: str, questions: Sequence[str] = ()) -> dict[str, tuple[str, ...]]:
-    """`CORPUS_DEFAULT_LISTS[pipeline]`, seeded one letter per research question text.
+    """`CORPUS_DEFAULT_LISTS[pipeline]`; notebooklm is seeded one uppercase notebook letter per research question.
 
-    Web topics are lowercase letters; notebooklm notebooks are uppercase letters, so a sizing that
-    names no notebook still fans out one notebook per question (at most 26).
+    A sizing that names no notebook still fans out one notebook per question (at most 26). Web
+    topics are never seeded from the question count: the scope stage cuts its own topic table, so
+    the web default a-d is only a hint the scope may exceed.
     """
     lists = dict(CORPUS_DEFAULT_LISTS.get(pipeline, {}))
-    if questions and pipeline == "web":
-        lists["topics"] = tuple("abcdefghijklmnopqrstuvwxyz"[: len(questions)])
-    elif questions and pipeline == _NOTEBOOKLM_PIPELINE:
+    if questions and pipeline == _NOTEBOOKLM_PIPELINE:
         lists[_NOTEBOOKS_LIST] = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ"[: len(questions)])
     return lists
 

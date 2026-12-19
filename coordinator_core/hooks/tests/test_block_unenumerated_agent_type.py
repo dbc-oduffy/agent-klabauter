@@ -644,13 +644,13 @@ def test_roster_load_failure_reasons_carry_no_machine_absolute_path_under_quaran
 
 def _count_yaml_parses(monkeypatch: pytest.MonkeyPatch) -> list:
     calls: list = []
-    real = mod.yaml.safe_load
+    real = mod._safe_load
 
     def counting(stream):
         calls.append(1)
         return real(stream)
 
-    monkeypatch.setattr(mod.yaml, "safe_load", counting)
+    monkeypatch.setattr(mod, "_safe_load", counting)
     return calls
 
 

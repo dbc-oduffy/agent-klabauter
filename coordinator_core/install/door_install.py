@@ -180,6 +180,7 @@ __all__ = [
     "committed_prebuilt_source_drift",
     "rebuild_door_for_mirror",
     "MirrorDoorRebuildError",
+    "MirrorDoorCompileTimeout",
     "named_forwarder_path",
     "install_named_forwarder",
     "remove_shadowing_ps1_sibling",
@@ -618,6 +619,18 @@ class MirrorDoorRebuildError(DoorInstallError):
     """The publish mirror's door could not be rebuilt from its own sources."""
 
 
+class MirrorDoorCompileTimeout(MirrorDoorRebuildError):
+    """Every compile attempt of the mirror's door timed out (host load, not a source defect)."""
+
+
+MIRROR_DOOR_COMPILE_ATTEMPTS = 2
+_COMPILE_TIMEOUT_MARKER = "compile timed out"
+
+
+def _is_compile_timeout(exc: SystemExit) -> bool:
+    return isinstance(exc.code, str) and _COMPILE_TIMEOUT_MARKER in exc.code
+
+
 def rebuild_door_for_mirror(
     mirror_root: Path,
     engine_root: Path,
@@ -671,12 +684,19 @@ def rebuild_door_for_mirror(
 
     with managed_temp_dir("door-rebuild-") as scratch:
         built = scratch / "door.exe"
-        try:
-            mirror_build.build(
-                engine_root, python_bin=python_bin, compiler=compiler, output=built, **build_kwargs
-            )
-        except SystemExit as exc:
-            raise MirrorDoorRebuildError(f"door rebuild failed: {exc.code}") from exc
+        for attempt in range(1, MIRROR_DOOR_COMPILE_ATTEMPTS + 1):
+            try:
+                mirror_build.build(
+                    engine_root, python_bin=python_bin, compiler=compiler, output=built, **build_kwargs
+                )
+                break
+            except SystemExit as exc:
+                if not _is_compile_timeout(exc):
+                    raise MirrorDoorRebuildError(f"door rebuild failed: {exc.code}") from exc
+                if attempt == MIRROR_DOOR_COMPILE_ATTEMPTS:
+                    raise MirrorDoorCompileTimeout(
+                        f"door rebuild failed after {attempt} timed-out compiles: {exc.code}"
+                    ) from exc
         shutil.copyfile(built, door_dir / "door.exe")
         shutil.copyfile(
             built.parent / (built.name + mirror_build._PROVENANCE_SUFFIX),

@@ -108,6 +108,32 @@ def _excuse_red_at_base(result: Mapping) -> dict:
     return out
 
 
+def _drop_non_gating(result: Mapping, root: Path) -> tuple[dict, list[str]]:
+    """`(result, designed_red)`: `result` with its failing non-gating nodes (any `NON_GATING_MARKERS` tier) dropped.
+
+    The result passes when only non-gating nodes failed and tests ran; an over-budget or zero-run result is
+    otherwise unchanged. A node whose module cannot be read is not non-gating and stays failing.
+    """
+    from coordinator_core.ops.review_test_blocker import non_gating_ids
+
+    out = dict(result)
+    failing = [str(n) for n in result.get("failing") or ()]
+    designed = non_gating_ids(failing, str(root)) if failing else []
+    if not designed:
+        return out, []
+    gone = set(designed)
+    remaining = [n for n in failing if n not in gone]
+    out["failing"] = remaining
+    out["failing_detail"] = [
+        d for d in result.get("failing_detail") or ()
+        if not (isinstance(d, Mapping) and str(d.get("node_id")) in gone)
+    ]
+    ran = result.get("tests_run")
+    if not remaining and not result.get("over_budget") and isinstance(ran, int) and not isinstance(ran, bool) and ran > 0:
+        out["status_after"] = "pass"
+    return out, designed
+
+
 def _foreign_dependency(result: Mapping) -> Optional[dict]:
     """`{"peer_path": ...}` when `result` is a zero-run caused only by a peer's dirty file, else None."""
     from coordinator_core.ops.dispatch_emit.landing_targeted_tests import ZERO_RUN_FOREIGN_DEPENDENCY
@@ -195,8 +221,10 @@ def rerun_stale_tests(root: Path, run_dir: Path, run_id: str, writes: Sequence[s
     except Exception as exc:  # noqa: BLE001 -- an unmeasurable rerun is a refusal, never a crash
         return _refusal(f"the rerun could not run: {type(exc).__name__}: {exc}"[:300])
     result = _excuse_red_at_base(result)
+    result, designed_red = _drop_non_gating(result, root)
     failing = [str(i) for i in result.get("failing") or []]
-    counts = {"tests_run": result.get("tests_run"), "tests_failed": len(failing)}
+    counts = {"tests_run": result.get("tests_run"), "tests_failed": len(failing),
+              **({"designed_red": designed_red} if designed_red else {})}
     foreign = _foreign_dependency(result)
     cause = None if foreign else _unmeasured_cause(result)
     if cause is not None:
@@ -254,6 +282,8 @@ def _usable_result(root: Path, run_id: str, py: Sequence[str]) -> Optional[dict]
     if started is None or (edited is not None and edited > started):
         return None
     found = {"green": bool(data.get("green")), "failing": list(data.get("failing") or []), "detail": str(data.get("detail") or "")}
+    if data.get("designed_red"):
+        found["designed_red"] = list(data["designed_red"])
     if not found["green"]:
         found.update({"exit_code": data.get("exit_code"), "stderr_tail": str(data.get("stderr_tail") or found["detail"])})
     if data.get("process_error"):

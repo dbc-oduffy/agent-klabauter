@@ -58,18 +58,23 @@ def _detail(result: Mapping[str, Any]) -> dict:
     return out
 
 
-def _is_designed_red_expr(node: ast.AST) -> bool:
-    """True for `pytest.mark.designed_red` / `mark.designed_red`, bare or called, or a list/tuple holding one."""
+#: The tiers a land never gates on; equals `clean_overlay_verify.TIER_EXCLUDED` (pinned by a test, not
+#: imported: that module is large and this one loads on every review op).
+NON_GATING_MARKERS = ("cadence", "complete", "pending_fix", "designed_red")
+
+
+def _is_non_gating_expr(node: ast.AST) -> bool:
+    """True for `pytest.mark.<non-gating tier>` / `mark.<tier>`, bare or called, or a list/tuple holding one."""
     if isinstance(node, (ast.List, ast.Tuple)):
-        return any(_is_designed_red_expr(e) for e in node.elts)
+        return any(_is_non_gating_expr(e) for e in node.elts)
     if isinstance(node, ast.Call):
         node = node.func
-    return isinstance(node, ast.Attribute) and node.attr == "designed_red"
+    return isinstance(node, ast.Attribute) and node.attr in NON_GATING_MARKERS
 
 
 @lru_cache(maxsize=256)
 def _marked_scopes(path: str, mtime_ns: int) -> Tuple[bool, FrozenSet[str]]:
-    """(module-level mark, names of functions/classes decorated designed_red) for one file.
+    """(module-level mark, names of functions/classes decorated with a non-gating tier) for one file.
 
     Keyed on mtime so an edited module is re-read; an unreadable or unparsable file is unmarked.
     """
@@ -82,16 +87,17 @@ def _marked_scopes(path: str, mtime_ns: int) -> Tuple[bool, FrozenSet[str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and node in tree.body:
             if any(isinstance(t, ast.Name) and t.id == "pytestmark" for t in node.targets):
-                module_marked = module_marked or _is_designed_red_expr(node.value)
+                module_marked = module_marked or _is_non_gating_expr(node.value)
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            if any(_is_designed_red_expr(d) for d in node.decorator_list):
+            if any(_is_non_gating_expr(d) for d in node.decorator_list):
                 names.add(node.name)
     return module_marked, frozenset(names)
 
 
-def is_designed_red(node_id: str, root: Optional[str] = None) -> bool:
-    """True when the node's module sets `pytestmark` to designed_red, or the node's function or an
-    enclosing class carries the decorator. The file part resolves against `root` (default cwd).
+def is_non_gating(node_id: str, root: Optional[str] = None) -> bool:
+    """True when the node's module sets `pytestmark` to a non-gating tier (`NON_GATING_MARKERS`), or the
+    node's function or an enclosing class carries the decorator. The file part resolves against `root`
+    (default cwd). An unreadable or missing file is False (fail closed: it still blocks).
     """
     file_part, *scopes = node_id.split("::")
     path = Path(root or ".") / _norm_path(file_part)
@@ -105,10 +111,22 @@ def is_designed_red(node_id: str, root: Optional[str] = None) -> bool:
     return any(s.split("[", 1)[0] in names for s in scopes)
 
 
+def is_designed_red(node_id: str, root: Optional[str] = None) -> bool:
+    """Alias of `is_non_gating`, kept for existing callers."""
+    return is_non_gating(node_id, root)
+
+
+def non_gating_ids(ids, root: Optional[str] = None) -> List[str]:
+    """The sorted, de-duplicated subset of `ids` that `is_non_gating` accepts."""
+    if isinstance(ids, str):
+        ids = [ids]
+    return sorted({str(i) for i in ids or [] if is_non_gating(str(i), root)})
+
+
 def from_reverify(result: Mapping[str, Any], root: Optional[str] = None) -> List[TestBlocker]:
     """Blockers for `failing` minus `pre_existing`, `sibling_owned`, `foreign_red` (a {node: paths}
     map; its keys), `kept`, `renamed_node` (ids a run-edited file no longer holds) and designed_red
-    nodes, sorted by node id.
+    nodes (any `NON_GATING_MARKERS` tier), sorted by node id.
 
     Messages come from `failing_detail`; a node without detail has an empty message. A designed_red
     node is a worklist entry, never a gate (docs/reference/test-tiers.md); `root` locates its module.
@@ -127,7 +145,7 @@ def from_reverify(result: Mapping[str, Any], root: Optional[str] = None) -> List
     return [
         TestBlocker(n, detail.get(n, ""))
         for n in sorted({str(i) for i in ids} - excluded)
-        if not is_designed_red(n, root)
+        if not is_non_gating(n, root)
     ]
 
 

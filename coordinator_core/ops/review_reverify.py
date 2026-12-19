@@ -46,7 +46,10 @@ spans concurrent runs, so it is reported, never reverted or removed. In revert m
 the failing node ids whose test file is foreign, plus those implicating none of this run's paths whose test file, imported module or named path another live run declared.
 
 Revert mode (``failing`` given, no ``probe``): ``{"reverted", "unattributed", "pre_existing",
-"sibling_owned", "kept", "record", "error"}``. ``sibling_owned`` is the unattributed node ids whose
+"sibling_owned", "kept", "record", "error"}``. ``designed_red`` is the failing ids carrying any
+non-gating pytest tier (``review_test_blocker.non_gating_ids``; the name is the review JS reader's): never
+reverted, never ``unattributed``, never a fix-leg target; a failure whose ``failing_output`` is a
+``ZERO_RAN_RE`` verdict is not one. ``sibling_owned`` is the unattributed node ids whose
 caller-supplied ``cause_files`` (``{node id: [paths]}``) are all outside the run footprint (manifest
 plus created paths) and all withheld by a readable foreign halt record; an unreadable record, an
 in-footprint cause file, or no cause files leaves the node ``unattributed``. ``foreign_red``
@@ -174,7 +177,7 @@ from coordinator_core.ops.owned_red import read_owned_red
 from coordinator_core.ops.pre_existing_ruling import ruled_pre_existing
 from coordinator_core.ops.pre_review_dir import pre_review_dir
 from coordinator_core.ops.review_reverify_findings import applied_rows, invert
-from coordinator_core.ops.review_test_blocker import NOT_FOUND_RE
+from coordinator_core.ops.review_test_blocker import NOT_FOUND_RE, ZERO_RAN_RE, non_gating_ids
 from coordinator_core.ops.review_tripwires import (
     TripwireScanUnavailable,
     _tracked_test_bytes as tracked_test_bytes,
@@ -1919,6 +1922,11 @@ def review_reverify(
     foreign = sorted({*foreign, *outside})
 
     ids = [str(i) for i in failing if isinstance(i, str) and i.strip()]
+    designed_red = [
+        n for n in non_gating_ids(ids, str(repo_root))
+        if not ZERO_RAN_RE.search(str((failing_output or {}).get(n) or ""))
+    ]
+    ids = [n for n in ids if n not in set(designed_red)]
     base_unmeasured = False
     export_unmeasured = False
     created_set = set(created)
@@ -1963,7 +1971,7 @@ def review_reverify(
             if n not in pre_existing and _node_file(n) in {*edited, *created_set}
             and NOT_FOUND_RE.search(str((failing_output or {}).get(n) or ""))
         )
-        skip = set(pre_existing) | set(owned_red) | set(not_base_red) | set(renamed_node)
+        skip = set(pre_existing) | set(owned_red) | set(not_base_red) | set(renamed_node) | set(designed_red)
         foreign_leg, foreign_leg_runs = _foreign_only_red(
             repo_root, run_id, [n for n in ids if n not in pre_existing], {*edited, *created_set, *outside},
         )
@@ -2228,6 +2236,7 @@ def review_reverify(
         "unattributed": sorted(set(prior["unattributed"]) | set(unattributed)),
         "pre_existing": sorted(set(prior["pre_existing"]) | (set(pre_existing) - head_red)),
         "owned_red": sorted(set(prior["owned_red"]) | set(owned_red)),
+        "designed_red": sorted(set(prior.get("designed_red") or []) | set(designed_red)),
         "peer_dirt": sorted(set(prior["peer_dirt"]) | set(peer_dirt)),
         "flaky": sorted(set(prior["flaky"]) | set(flaky)),
         "overlay_only": sorted(set(prior.get("overlay_only") or []) | set(overlay_only)),
@@ -2254,6 +2263,7 @@ def review_reverify(
         "unattributed": unattributed,
         "pre_existing": pre_existing,
         "owned_red": owned_red,
+        "designed_red": designed_red,
         "peer_dirt": peer_dirt,
         "flaky": flaky,
         "overlay_only": overlay_only,

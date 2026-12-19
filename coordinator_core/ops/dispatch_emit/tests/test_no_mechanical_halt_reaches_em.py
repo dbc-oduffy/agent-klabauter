@@ -285,7 +285,7 @@ def _offending_sites() -> dict[str, list[str]]:
 def _designed_red_unhonoured() -> list[str]:
     """review_blocked on a designed_red node: the Python test-blocker mirror must consult the marker."""
     src = (CORE / "ops" / "review_test_blocker.py").read_text(encoding="utf-8")
-    return [] if "if not is_designed_red(" in src else ["ops/review_test_blocker.py: from_reverify never consults designed_red"]
+    return [] if "if not is_non_gating(" in src else ["ops/review_test_blocker.py: from_reverify never consults designed_red"]
 
 
 def test_no_mechanical_halt_kind_reaches_the_em() -> None:

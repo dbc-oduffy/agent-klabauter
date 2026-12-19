@@ -459,6 +459,15 @@ def _builder_call_sites(tree: ast.Module, known: AbstractSet[str]):
 DERIVED_SAFE_SITES = frozenset({
     "coordinator_core/bash_guards/_advisory_value.py:133",
     "coordinator_core/hooks/support/guard_runner.py:142",
+    # Re-wraps an already-validated leg envelope with `updatedInput` popped from a copy of its
+    # hookSpecificOutput: a key removal, never a new decision or event name.
+    "coordinator_core/hooks/preuse_workflow_dispatch.py:327",
+})
+
+#: Module-qualified calls to a builder (`epf.deny(...)`) whose module re-exports the shared
+#: builder it imports from `coordinator_core._hook_envelope`.
+QUALIFIED_BUILDER_SITES = frozenset({
+    "coordinator_core/hooks/em_submit_injection.py:156",
 })
 
 
@@ -567,7 +576,7 @@ def test_every_scanned_file_imports_or_defines_no_stray_builder_name() -> None:
             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name in unimported
         }
         for lineno, name in _builder_call_sites(tree, unimported):
-            if name not in local_defs:
+            if name not in local_defs and f"{path.relative_to(REPO_ROOT).as_posix()}:{lineno}" not in QUALIFIED_BUILDER_SITES:
                 offenders.append(
                     f"{path.relative_to(REPO_ROOT)}:{lineno} calls {name}() which is "
                     "neither imported from a known builder module nor defined locally "

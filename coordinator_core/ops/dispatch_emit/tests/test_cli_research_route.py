@@ -345,14 +345,14 @@ def test_notebooklm_source_alone_emits_with_default_notebook_a(repo, monkeypatch
     assert nlm["lists"] == {"notebooks": ["A"]}
 
 
-def test_sizing_questions_seed_web_topics(repo, monkeypatch):
+def test_sizing_questions_do_not_fix_web_topics(repo, monkeypatch):
     monkeypatch.setattr(op_module, "_pipeline_content_root", _real_content_root)
     rel = _write_sizing(
         repo, "--research-class", "corpus", "--research-source", "web",
         "--research-question", "One?", "--research-question", "Two?", "--research-question", "Three?",
     )
     ctx, _, _ = op_module._research_route_setup({}, repo, rel, None)
-    assert ctx["shape"]["segments"][0]["lists"] == {"topics": ["a", "b", "c"]}
+    assert ctx["shape"]["segments"][0]["lists"] == {"topics": ["a", "b", "c", "d"]}
 
 
 
