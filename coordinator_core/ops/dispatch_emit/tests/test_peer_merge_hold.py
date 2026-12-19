@@ -276,3 +276,56 @@ def test_held_reply_names_received_run_id_and_root(root, other_checkout):
     assert held["received_run_id"] == PEER
     assert held["received_root"] == str(root)
     assert ask_gate._peer_merge_held_reply({}, root)["received_run_id"] == ""
+
+
+def _stamp_halt_successor(root, rid, successor):
+    d = root / RECORD_DIR_ROOT / rid
+    d.mkdir(parents=True, exist_ok=True)
+    marker = {"status": "superseded", "superseded_evidence": {"kind": "superseded-by-refire", "successor": successor}}
+    (d / "halted.json").write_text(json.dumps(marker), encoding="utf-8")
+
+
+def test_refire_without_resumed_from_at_gate_time_takes_over_via_ancestor_successor_runs(root):
+    _write_run_json(root, SIZING_OWNER, {"successor_runs": [SIZING_SUCCESSOR]})
+    _write_run_json(root, SIZING_SUCCESSOR, {"sizing_rel": "state/sizings/x.yaml"})
+    _open_merge(root, SIZING_OWNER)
+    assert pmh.peer_merge_open(root, SIZING_SUCCESSOR) is None
+    assert merge_owner.owner(root) == SIZING_SUCCESSOR
+
+
+def test_refire_without_run_json_takes_over_via_ancestor_halt_marker_successor(root):
+    _stamp_halt_successor(root, SIZING_OWNER, SIZING_SUCCESSOR)
+    _open_merge(root, SIZING_OWNER)
+    assert pmh.peer_merge_open(root, SIZING_SUCCESSOR) is None
+    assert merge_owner.owner(root) == SIZING_SUCCESSOR
+
+
+def test_refire_without_resumed_from_takes_over_via_ancestor_continued_by(root):
+    _write_run_json(root, SIZING_OWNER, {"continued_by": SIZING_SUCCESSOR})
+    _open_merge(root, SIZING_OWNER)
+    assert pmh.peer_merge_open(root, SIZING_SUCCESSOR) is None
+
+
+def test_refire_with_resumed_from_in_run_json_stays_green(root):
+    _write_run_json(root, SIZING_OWNER, {"successor_runs": [SIZING_SUCCESSOR]})
+    _write_run_json(root, SIZING_SUCCESSOR, {"resumed_from": SIZING_OWNER})
+    _open_merge(root, SIZING_OWNER)
+    assert pmh.peer_merge_open(root, SIZING_SUCCESSOR) is None
+    assert merge_owner.owner(root) == SIZING_SUCCESSOR
+
+
+def test_unrelated_owner_still_holds_a_refire_without_resumed_from(root):
+    other = "warp-2026-12-18-other-work-aaaaaa-20261219T045000-cccccc"
+    _write_run_json(root, SIZING_OWNER, {"successor_runs": [SIZING_SUCCESSOR]})
+    _stamp_halt_successor(root, SIZING_OWNER, SIZING_SUCCESSOR)
+    _write_run_json(root, SIZING_SUCCESSOR, {})
+    _open_merge(root, other)
+    assert pmh.peer_merge_open(root, SIZING_SUCCESSOR) == other
+    assert merge_owner.owner(root) == other
+
+
+def test_an_unlinked_owner_beside_an_ancestor_successor_pointer_still_holds(root):
+    sibling = SIZING_SUCCESSOR + "x"
+    _write_run_json(root, SIZING_OWNER, {"successor_runs": [SIZING_SUCCESSOR]})
+    _open_merge(root, sibling)
+    assert pmh.peer_merge_open(root, SIZING_SUCCESSOR) == sibling

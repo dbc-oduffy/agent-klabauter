@@ -41,7 +41,8 @@ def test_written_record_paths_stay_and_the_tree_keeps_the_bytes(tmp_path: Path, 
     ev.apply()
     assert (root / REC / halt_tree_evict.EVICTED_FILE).exists()
     assert f"{REC}/{halt_tree_evict.EVICTED_FILE}" in paths
-    assert any(p.startswith(f"{REC}/{halt_tree_evict.BLOBS_DIR}/") for p in paths)
+    assert not any(f"/{halt_tree_evict.BLOBS_DIR}/" in p for p in paths)
+    assert any((root / REC / halt_tree_evict.BLOBS_DIR).iterdir())
     assert (root / "mod.py").read_bytes() == BAD
 
 

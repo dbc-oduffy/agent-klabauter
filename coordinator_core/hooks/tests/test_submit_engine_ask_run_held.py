@@ -121,3 +121,39 @@ def test_a_malformed_hold_does_not_hold(tmp_path: Path, seams) -> None:
 
 def test_continue_held_is_an_accepted_args_key() -> None:
     assert "continue_held" in mod._ARGS_KEYS
+
+
+def _set_roll_hold(tmp_path: Path, monkeypatch) -> Path:
+    from coordinator_core.warm import engine_roll
+
+    hold = tmp_path / engine_roll.HOLD_NAME
+    hold.write_text(json.dumps({"reason": "pinned by the PM"}), encoding="utf-8")
+    monkeypatch.setattr(engine_roll, "hold_path", lambda: hold)
+    assert engine_roll._standing_wait(now=True)["outcome"] == "roll_held"  # the hold still stops a roll
+    return hold
+
+
+def test_a_submission_under_the_engine_roll_hold_fires(tmp_path: Path, seams, monkeypatch) -> None:
+    _, _, emit = seams
+    root = _repo(tmp_path)
+    _set_roll_hold(tmp_path, monkeypatch)
+    env = mod.evaluate(_payload(root), emit=emit)
+    out = _hso(env)
+    assert out["updatedInput"]["scriptPath"] == str(root / STORED_REL)
+    assert "SPOOLED" not in json.dumps(env)
+
+
+def test_a_spool_under_the_engine_roll_hold_names_its_own_reason_not_the_hold(tmp_path: Path, monkeypatch) -> None:
+    root = _repo(tmp_path)
+    _set_roll_hold(tmp_path, monkeypatch)
+    env = mod._spool_envelope(_payload(root), root, "handover-pending")
+    text = _hso(env)["additionalContext"]
+    assert "SPOOLED as" in text
+    assert "Spooled because: a publish handover is pending" in text
+    assert "roll" not in text.lower().split("spooled because:")[1]
+
+
+def test_every_spool_reason_the_hook_raises_is_named(tmp_path: Path) -> None:
+    for reason in ("pool-not-started", "dispatch-timeout", "reach-budget-no-run"):
+        assert mod._SPOOL_REASON_TEXT[reason] in mod._spooled_text("0" * 16, reason)
+    assert "Spooled because" not in mod._spooled_text("0" * 16)

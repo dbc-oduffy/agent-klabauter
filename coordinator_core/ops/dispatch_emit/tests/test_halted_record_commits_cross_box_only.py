@@ -143,7 +143,9 @@ def test_the_withheld_own_delta_blob_resolves_on_a_box_that_ignores_the_blob_dir
     (repo / "newmod.py").write_text("y = 1\n", encoding="utf-8")
     paths: list = []
 
-    halted_record_commit._record_withheld_own_delta(repo, RUN_DIR, {"newmod.py": "halt-record-only"}, paths, RUN)
+    halted_record_commit._record_withheld_own_delta(
+        repo, RUN_DIR, {"newmod.py": "halt-record-only"}, paths, RUN, own=["newmod.py"], declared=["newmod.py"]
+    )
 
     delta_file = repo / RUN_DIR / WITHHELD_OWN_DELTA_FILE
     assert delta_file.is_file()

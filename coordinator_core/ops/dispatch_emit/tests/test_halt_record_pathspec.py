@@ -4,7 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from coordinator_core.ops.dispatch_emit.halt_record_pathspec import RecordPathspecError, clamp, run_record_pathspec
+from coordinator_core.ops.dispatch_emit.halt_record_pathspec import (
+    RUN_BLOB_STORES,
+    RecordPathspecError,
+    clamp,
+    run_record_pathspec,
+)
 
 RUN = "ask-20261015T000000-aaaaaa"
 OTHER = "ask-20261015T000001-bbbbbb"
@@ -39,6 +44,46 @@ def test_accepts_run_dir_and_named(path):
 )
 def test_refuses_everything_else(path):
     assert _spec().allows(path) is False
+
+
+def test_blob_store_constants_are_the_producers_dirs():
+    assert RUN_BLOB_STORES == ("withheld-blobs", "stage-dirt-blobs")
+
+
+@pytest.mark.parametrize("store", ["withheld-blobs", "stage-dirt-blobs"])
+@pytest.mark.parametrize("tail", ["02779e0fd1134dde", "index.json", "sub/deep.bin"])
+def test_blob_stores_are_refused_but_siblings_stay_allowed(store, tail):
+    spec = _spec()
+    assert spec.allows(f"{DIR}/{store}/{tail}") is False
+    assert spec.allows(f"./{DIR}/{store}/{tail}") is False
+    assert spec.allows(f"{DIR}/{store}x/{tail}") is True
+    assert spec.allows(f"{DIR}/halted.json") is True
+
+
+@pytest.mark.parametrize("store", ["withheld-blobs", "stage-dirt-blobs"])
+def test_blob_stores_are_refused_in_backslash_spelling(store):
+    spec = _spec()
+    win = f"state\\warp\\{RUN}\\{store}\\02779e0fd1134dde"
+    assert spec.allows(win) is False
+    assert spec.allows(f".\\{win}") is False
+    assert spec.allows(f"state\\warp\\{RUN}\\{store}x\\a") is True
+    kept, dropped = clamp([win, f"state\\warp\\{RUN}\\halted.json"], spec)
+    assert dropped == [win]
+    assert kept == [f"state\\warp\\{RUN}\\halted.json"]
+
+
+def test_named_path_inside_a_blob_store_is_refused():
+    blob = f"{DIR}/withheld-blobs/abc"
+    spec = run_record_pathspec(RUN, DIR, [blob, OUTCOME])
+    assert spec.allows(blob) is False
+    assert spec.allows(OUTCOME) is True
+
+
+def test_clamp_drops_blob_stores():
+    paths = [f"{DIR}/halted.json", f"{DIR}/withheld-blobs/a", f"{DIR}/stage-dirt-blobs/b"]
+    kept, dropped = clamp(paths, _spec())
+    assert kept == [f"{DIR}/halted.json"]
+    assert dropped == paths[1:]
 
 
 def test_clamp_splits_and_preserves_order():

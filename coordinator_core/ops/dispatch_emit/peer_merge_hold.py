@@ -22,6 +22,7 @@ PEER_MERGE_RETRY_AFTER_S = 30
 UNKNOWN_OWNER = "unknown"
 LINEAGE_MAX_HOPS = 16
 BACK_POINTER_KEYS = ("resumed_from", "predecessor", "chain_parent")
+SUCCESSOR_KEYS = ("successor_runs", "continued_by")
 _SCHEMA = 1
 
 RepoRoot = Union[str, Path]
@@ -51,8 +52,10 @@ def peer_merge_open(root: RepoRoot, run_id: str, record_roots: Sequence[RepoRoot
 def _same_lineage(root: RepoRoot, run_id: str, other: str, record_roots: Sequence[RepoRoot] = ()) -> bool:
     """True when `other` is reachable from `run_id` by at most LINEAGE_MAX_HOPS `resumed_from` /
     `predecessor` / `chain_parent` back pointers (all of a run.json's pointers are followed) or
-    `superseded_by` forward pointers. Each run's record is read from `root`, else the first of
-    `record_roots` that holds it. Reads one file per visited run and root and lists no directory.
+    `superseded_by` forward pointers; a run's own forward pointers include the `successor_runs` /
+    `continued_by` of its run.json and the refire successor its halt marker names, which the mint
+    writes on the ancestor before the refire's own run.json is restaged. Each run's record is read
+    from `root`, else the first of `record_roots` that holds it. Reads one file per visited run and root and lists no directory.
     Never raises."""
     try:
         from coordinator_core.ops.dispatch_emit import ask_fanout_contract
@@ -63,16 +66,28 @@ def _same_lineage(root: RepoRoot, run_id: str, other: str, record_roots: Sequenc
             if Path(candidate) not in bases:
                 bases.append(Path(candidate))
 
-        def back(rid: str) -> list[str]:
-            link = None
+        def run_json(rid: str) -> dict:
             for base in bases:
                 try:
                     link = json.loads((record_dir(base, rid) / "run.json").read_text(encoding="utf-8"))
-                    break
                 except (OSError, ValueError):
                     continue
-            if not isinstance(link, dict):
-                return []
+                return link if isinstance(link, dict) else {}
+            return {}
+
+        def halt_successor(rid: str) -> list[str]:
+            for base in bases:
+                try:
+                    marker = json.loads((record_dir(base, rid) / "halted.json").read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                evidence = marker.get("superseded_evidence") if isinstance(marker, dict) else None
+                named = evidence.get("successor") if isinstance(evidence, dict) else None
+                return [named] if isinstance(named, str) else []
+            return []
+
+        def back(rid: str) -> list[str]:
+            link = run_json(rid)
             parents: list[str] = []
             for key in BACK_POINTER_KEYS:
                 parent = link.get(key)
@@ -81,11 +96,18 @@ def _same_lineage(root: RepoRoot, run_id: str, other: str, record_roots: Sequenc
             return parents
 
         def forward(rid: str) -> list[str]:
+            children: list[str] = []
             for base in bases:
                 nxt = ask_fanout_contract.read_superseded_by(base, rid)
                 if nxt:
-                    return [nxt]
-            return []
+                    children.append(nxt)
+                    break
+            ledger = run_json(rid)
+            named = ledger.get(SUCCESSOR_KEYS[0])
+            for child in [*(named if isinstance(named, list) else []), ledger.get(SUCCESSOR_KEYS[1]), *halt_successor(rid)]:
+                if isinstance(child, str) and safe_id(child) and child != rid and child not in children:
+                    children.append(child)
+            return children
 
         for start, goal in ((run_id, other), (other, run_id)):
             for step in (back, forward):

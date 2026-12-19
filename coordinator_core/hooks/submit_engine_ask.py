@@ -2009,10 +2009,29 @@ _WITHDRAW_HINT = (
 )
 
 
-def _spooled_text(spool_id: str) -> str:
+_SPOOL_REASON_TEXT = {
+    "handover-pending": "a publish handover is pending, which holds new mints until it clears",
+    "pool-not-started": "the engine's dispatch pool had not started",
+    "dispatch-timeout": "the engine's dispatch timed out (-32004)",
+    "reach-budget-no-run": "the submission outran the hook budget before a run was minted",
+}
+
+
+def _spool_reason_text(reason: str) -> str:
+    """The sentence naming why an ask spooled; the engine-roll hold is never a reason (it governs rolls, not asks)."""
+    if not reason:
+        return ""
+    return f" Spooled because: {_SPOOL_REASON_TEXT.get(reason, reason)}."
+
+
+def _spooled_text(spool_id: str, reason: str = "") -> str:
     """The reply for a spooled ask. It leads with the state a resubmit would contradict (the engine's spool drain
     mints the entry itself, without a retry), so a reader never takes "unavailable" for a failure or retries or
-    works by hand; withdraw is the only alternative. The C door mirrors this text."""
+    works by hand; withdraw is the only alternative; it ends naming why the ask spooled. The C door mirrors this text."""
+    return _spooled_core(spool_id) + _spool_reason_text(reason)
+
+
+def _spooled_core(spool_id: str) -> str:
     return (
         f"SPOOLED as {spool_id}: the engine's spool drain mints it on its own once the engine is warm, without a "
         "retry. A run left at stage minted is started with coordinator-invoke dispatch.minted_run "
@@ -2069,7 +2088,7 @@ def _spool_envelope(
             root, spool_id, lead + _queued_text(spool_id, blockers, root), f"{lead}Engine submission: QUEUED as {spool_id}."
         )
     return _spool_reply(
-        root, spool_id, lead + _spooled_text(spool_id), f"{lead}Engine submission: SPOOLED as {spool_id}."
+        root, spool_id, lead + _spooled_text(spool_id, reason), f"{lead}Engine submission: SPOOLED as {spool_id}."
     )
 
 

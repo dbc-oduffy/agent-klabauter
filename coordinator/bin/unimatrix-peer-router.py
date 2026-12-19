@@ -4871,13 +4871,23 @@ class Router:
             box.setdefault("superseded", []).append(stuck)
             box["inflight"] = None
         msgs, box["held"] = box["held"], []
+        claimed = []
         for m in msgs:
-            if "flushed" in m:
-                m["flushed"].set()
             try:
                 os.replace(self._held_spool_path(m["id"]), self._held_spool_path(m["id"]).with_suffix(".flushed"))
             except OSError:
-                pass  # no row (spool write failed) or a concurrent hook claim: nothing to keep
+                # no row (spool write failed) keeps the message; a hook claim that won the rename owns it
+                if self._held_spool_path(m["id"]).with_suffix(".hooked").exists():
+                    claimed.append(m)
+        if claimed:
+            msgs = [m for m in msgs if m not in claimed]
+            box["held"] = claimed
+            self._take_hooked(peer, box)
+        for m in msgs:
+            if "flushed" in m:
+                m["flushed"].set()
+        if not msgs:
+            return
         now = time.time()
         item = {"msgs": msgs, "text": self._coalesce(msgs), "echoed": False, "started": now, "received": now}
         box["inflight"] = item

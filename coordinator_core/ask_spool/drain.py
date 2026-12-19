@@ -916,7 +916,7 @@ def _mint(
     resume = args.get("resume_run_id") if isinstance(args, dict) else None
     resume = resume.strip() if isinstance(resume, str) and resume.strip() else None
     key = record.coalesce_key(payload)
-    from coordinator_core.hooks._engine_ask_gates import _reply_of, successor_run
+    from coordinator_core.hooks._engine_ask_gates import _reply_of, predecessor_run, successor_run
 
     keyed = successor_run(hso)
     run_id = (keyed if keyed and _ASK_RUN.fullmatch(keyed) else None) or (
@@ -928,6 +928,9 @@ def _mint(
         raise _Refused(f"the submit hook allowed the ask but named no run: {reason[:400]!r}")
     if not _payload_run_matches(root, payload, run_id):
         raise _Refused(f"released ask resolved run {run_id}, not the payload's {resume or key}")
+    from coordinator_core.hooks.submit_engine_ask import _stamp_refire_successor
+
+    _stamp_refire_successor(root, [i for i in (predecessor_run(hso), resume) if i], run_id)
     minted_reply = _reply_of(envelope)
     if bound is not None and minted_reply.get("script_path"):
         bind_issued_run(root, run_id, minted_reply["script_path"], bound)

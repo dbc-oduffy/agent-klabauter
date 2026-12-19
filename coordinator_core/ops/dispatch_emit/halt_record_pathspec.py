@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
+from coordinator_core.ops.dispatch_emit import halt_tree_evict, stage_dirt_snapshot
 from coordinator_core.session import record_homes
+
+RUN_BLOB_STORES = (halt_tree_evict.BLOBS_DIR, stage_dirt_snapshot.PRE_STAGE_BLOB_DIR)
 
 
 class RecordPathspecError(ValueError):
@@ -27,11 +30,15 @@ class RunRecordPathspec:
         self.named = named
 
     def allows(self, path: str) -> bool:
-        """True when ``path`` is inside the record dir or is exactly a named record file."""
+        """True when ``path`` is inside the record dir or is exactly a named record file. Anything under a
+        run-dir blob store (``RUN_BLOB_STORES``) is refused, a named path included."""
         norm = norm_rel(path)
         if ".." in norm.split("/"):
             return False
-        return norm.startswith(self.record_dir + "/") or norm in self.named
+        prefix = self.record_dir + "/"
+        if norm.startswith(prefix) and norm[len(prefix):].split("/")[0] in RUN_BLOB_STORES:
+            return False
+        return norm.startswith(prefix) or norm in self.named
 
     __call__ = allows
 

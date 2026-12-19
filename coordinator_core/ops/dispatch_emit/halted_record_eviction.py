@@ -465,11 +465,11 @@ def _plan_tree_eviction(
     its bytes. A ``.py`` that ``halt_tree_check.broken_paths`` judges unimportable (with its write-set
     importers) is listed in ``TreeEviction.unimportable``; every parked path is named in ``withheld`` as
     ``EVICTED_PARKED``. Paths under the record dir, peer-owned paths (``_NOT_RUN_OWNED``) and paths another
-    run's record names (``_peer_held``) are never parked. The record's ``evicted.json`` plus its blobs are
-    appended to ``paths`` (in place). Call after ``_withhold_run_dirt`` and before the nothing-to-commit
-    return. None when nothing is parked, and always None for a ``test_infra_failure`` halt: the tests never
-    judged the bytes (zero ran). A path whose bytes equal
-    the blob the run itself recorded (``recorded_blobs``) and that is not unimportable is landed instead:
+    run's record names (``_peer_held``) are never parked. The record's ``evicted.json`` is appended to
+    ``paths`` (in place); its blobs stay on disk, never in a commit (``withheld-blobs/`` is a raw-bytes store).
+    Call after ``_withhold_run_dirt`` and before the nothing-to-commit return. None when nothing is parked,
+    and always None for a ``test_infra_failure`` halt: the tests never judged the bytes (zero ran). A path
+    whose bytes equal the blob the run itself recorded (``recorded_blobs``) and that is not unimportable is landed instead:
     appended to ``paths``, dropped from ``withheld``, never parked.
     ``credited`` (when given) bounds eviction to the run's declared or touch-recorded paths: a path
     found only by the tree mtime sweep is a peer's live dirt until declared, and is never recorded."""
@@ -516,11 +516,10 @@ def _plan_tree_eviction(
     for p in prints:
         withheld[p] = EVICTED_PARKED
     appended: list = []
-    for rel in (f"{record_dir_rel}/{halt_tree_evict.EVICTED_FILE}",
-                *(f"{record_dir_rel}/{halt_tree_evict.BLOBS_DIR}/{sha}" for sha in prints.values())):
-        if rel not in paths:
-            paths.append(rel)
-            appended.append(rel)
+    rel = f"{record_dir_rel}/{halt_tree_evict.EVICTED_FILE}"
+    if rel not in paths:
+        paths.append(rel)
+        appended.append(rel)
     eviction = TreeEviction(root, record_dir_rel, prints, origin, withheld, unimportable=broken)
     eviction.record_paths, eviction.paths = appended, paths
     return eviction
