@@ -11,6 +11,7 @@ import pytest
 from coordinator_core.ops.dispatch_emit import ask_compose, ask_gate
 from coordinator_core.ops.dispatch_emit import leg_register as lr
 from coordinator_core.ops.dispatch_emit.ask_compose import compose_ask_script
+from coordinator_core.warp_fire import fire_command
 from coordinator_core.ops.dispatch_emit.tests.conftest import REVIEW_KW
 from coordinator_core.ops.dispatch_emit.tests.test_ask_compose_stage_handle import _BLITZ_FN
 from coordinator_core.ops.dispatch_emit.tests.test_ask_gate import ACCEPTED, REL, _put, repo  # noqa: F401
@@ -112,12 +113,13 @@ def test_an_xs_sizing_owing_its_footprint_embeds_the_no_engine_halt_not_a_guess(
     script = _compose(repo, xs_minimal=False)
     assert not called
     halt = _literal(script)["halt"]
-    assert halt["kind"] == "gate-reply-invalid" and _NO_ENGINE_HALT in halt["reason"]
+    assert halt["kind"] == "refusal" and _NO_ENGINE_HALT in halt["reason"]
+    assert "resume: " in halt["reason"] and fire_command(REL) in halt["reason"]
     assert "_xsNoLeg('footprint')" in script
     _spawns_no_gate_agent(script)
 
 
-def test_a_raw_ask_with_no_arm_halts_gate_reply_invalid_instead_of_spawning_a_gate_agent():
+def test_a_raw_ask_with_no_arm_halts_a_refusal_naming_the_refire_instead_of_spawning_a_gate_agent():
     script = compose_ask_script(
         repo_root="REPO", prompt="do the thing", sizing_rel=None, run_id="run-1", session_id=None,
         wrap_stage=lambda _t: (_BLITZ_FN, ["Size", "Plan"]), plan_blitz_text="stub", **REVIEW_KW,

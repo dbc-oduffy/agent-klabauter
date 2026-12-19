@@ -1389,6 +1389,15 @@ def test_coordination_delivery_prompt_carries_the_em_context_only_with_a_brief()
     assert f"{EM_BRIEF_VAR} + 'Perform the requested peer message" in briefed
 
 
+def test_coordination_delivery_prompt_falls_back_to_the_router_roster_before_unregistered():
+    block = ask_compose._coordination_delivery_js("_r", "tell the peer", run_id=_RUN_ID, guard_js="!_halted")
+    assert "session.peer_roster" in block
+    assert "unimatrix-send.py --list" in block
+    assert "record `unregistered` only when unimatrix-send exits non-zero refusing the name as unknown" in block
+    assert "is never `unregistered` on that miss alone" in block
+    assert "an address the roster does not list is `unregistered`" not in block
+
+
 def _run_delivery_block(route: str, reply, *, em_brief: bool = False) -> dict:
     import shutil
     import subprocess

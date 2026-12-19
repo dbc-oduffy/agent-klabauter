@@ -960,3 +960,55 @@ def test_live_routes_identity_is_the_configured_host_key_alias_else_the_brackete
     monkeypatch.setattr(roster, "ssh_fields", lambda alias: {"hostname": "x", "port": "22", "hostkeyalias": "mini-key"})
     (_, opts), = list(gate.live_routes({"box": "mini", "alias": "a", "host": ""}))[:1]
     assert "HostKeyAlias=mini-key" in opts
+
+
+CLIXML = (b'#< CLIXML\r\n<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04">'
+          b'<Obj S="progress" RefId="0"><TN RefId="0"><T>System.Management.Automation.PSCustomObject</T></TN><MS>'
+          b'<I64 N="SourceId">1</I64><PR N="Record"><AV>Preparing modules for first use.</AV></PR></MS></Obj>'
+          b'<S S="Error">unimatrix router not reachable: no router is listening_x000D__x000A_</S></Objs>')
+
+
+def test_a_clixml_wrapped_windows_reply_is_decoded_to_its_text_at_the_send_hop():
+    def run_ssh(member, key, command):
+        return subprocess.CompletedProcess([command], 1, b"", CLIXML)
+
+    _, status, hop, detail = gate.probe_box({"box": "mini"}, ("n", SID), run_ssh=run_ssh,
+                                            fetch_receipts=lambda s, t: [], key="k", timeout=1, interval=1,
+                                            sleep=lambda s: None)
+    assert (status, hop) == (gate.MISSING, "send")
+    assert detail == "unimatrix router not reachable: no router is listening"
+    assert "CLIXML" not in detail
+    assert gate.decode_clixml("plain text") == "plain text"
+    assert gate.decode_clixml("#< CLIXML\n<broken") == "#< CLIXML\n<broken"
+
+
+def test_the_windows_probe_silences_progress_and_asks_for_text_output(monkeypatch):
+    import base64
+    mux = gate._sibling("lib/unimatrix_box_mux.py", "unimatrix_inbound_gate_mux")
+    monkeypatch.setattr(mux, "far_platform", lambda box: "win32")
+    seen = []
+
+    def run_ssh(member, key, command):
+        seen.append(command)
+        return subprocess.CompletedProcess([command], 0, b"", b"")
+
+    gate.probe_box({"box": "machine-a"}, ("n", SID), run_ssh=run_ssh, fetch_receipts=lambda s, t: [], key="k",
+                   timeout=1, interval=1, sleep=lambda s: None, local_box="machine-b")
+    assert " -OutputFormat Text -EncodedCommand " in seen[0]
+    script = base64.b64decode(seen[0].rsplit(" ", 1)[1]).decode("utf-16le")
+    assert script.lstrip().startswith("$ProgressPreference = 'SilentlyContinue'")
+
+
+def test_the_failed_line_names_enrollable_boxes_and_the_required_key_without_a_second_route_lookup(capsys):
+    calls = []
+
+    def route_for(m):
+        calls.append(m["box"])
+        return "no control key" if m["box"] == "example-fleet" else route(m)
+
+    rc, _ = run_main(World({"mini": "silent", "example-fleet": "silent"}), route_for=route_for)
+    err = capsys.readouterr().err
+    assert rc == 1 and "FAILED" in err
+    assert "enrollable far boxes (control route present): mini;" in err and "example-fleet:" not in err.split("enrollable")[1]
+    assert "set unimatrix.inbound_gate_boxes" in err
+    assert calls == ["mini", "example-fleet"]

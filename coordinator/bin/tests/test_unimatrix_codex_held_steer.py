@@ -69,12 +69,14 @@ async def _until(pred, timeout=10.0):
         await asyncio.sleep(0.01)
 
 
-def _router(fake, tmp_path, monkeypatch, steer=True):
+def _router(fake, tmp_path, monkeypatch, steer=True, wake=None):
     monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {THR: {}})
     monkeypatch.setattr(pr, "codex_is_sendable_root", lambda row: True)
     adapters = {"codex": fake.adapter, "agy": fake.adapter}
     if steer:
         adapters["codex_steer"] = fake.steer
+    if wake is not None:
+        adapters["codex_wake"] = wake
     r = pr.Router([{"name": NAME, "vendor": "codex", "target": THR, "codexPid": 1}],
                   sessions_dir=tmp_path, state_dir=tmp_path, endpoint_dir=tmp_path, adapters=adapters)
     monkeypatch.setattr(r, "peer_stale", lambda name: False)
@@ -181,7 +183,13 @@ def test_tui_held_peer_logs_the_skip_and_its_held_reply_carries_no_deliver_by(tm
 def test_a_steer_returning_no_turn_id_logs_the_skip_and_keeps_the_deliver_by(tmp_path, monkeypatch):
     async def go():
         fake = Fake(steer_result=None)
-        r = _router(fake, tmp_path, monkeypatch)
+        wakes = []
+
+        async def wake(peer, text, track=None, on_reply=None):
+            wakes.append(text)  # a turn is now running: no turn is ours to start
+            return None
+
+        r = _router(fake, tmp_path, monkeypatch, wake=wake)
         first = asyncio.create_task(_send(r, "one"))
         await _spin()
         resp = await _send(r, "two")

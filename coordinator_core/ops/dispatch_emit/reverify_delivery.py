@@ -207,8 +207,8 @@ def _basetemp_clause(repo_root: Optional[Path]) -> str:
     return (
         f"Add `--basetemp {root}/reverify-<N>` to every pytest invocation, N a distinct number per batch "
         f"(never the default basetemp, never one shared by two batches); create `{root}` first, as pytest "
-        "does not create its parents; remove the batch directory once the "
-        "batch ends. Quote each batch's exact argv, `--basetemp` included, in `summary`. "
+        "does not create its parents. Never remove a batch directory (a subagent `rm -r` is denied by "
+        "block-subagent-destructive-action); the warm basetemp sweep reaps it. Quote each batch's exact argv, `--basetemp` included, in `summary`. "
         "If every test errors at setup with zero tests run, return status `error` typed "
         "`test_infra_failure` and quote the first setup error text; never leave it empty. "
     )

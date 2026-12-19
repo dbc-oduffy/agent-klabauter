@@ -110,6 +110,23 @@ def _text(stream: Any) -> str:
     return stream.decode("utf-8", "replace") if isinstance(stream, bytes) else (stream or "")
 
 
+def decode_clixml(text: str) -> str:
+    """`text` with a `#< CLIXML` PowerShell reply replaced by the strings it carries (error and output
+    streams, `_x000D_`-style escapes decoded); progress records carry none. Text that is not CLIXML, or
+    does not parse, is returned unchanged."""
+    if not text.lstrip().startswith("#< CLIXML"):
+        return text
+    import xml.etree.ElementTree as ET
+    body = text.lstrip()[len("#< CLIXML"):].strip()
+    try:
+        root = ET.fromstring(f"<R>{body}</R>")
+    except ET.ParseError:
+        return text
+    parts = [re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m.group(1), 16)), el.text)
+             for el in root.iter() if el.tag.rpartition("}")[2] == "S" and el.text]
+    return "".join(parts).strip()
+
+
 def new_probe(box: str) -> str:
     """A probe line unique to this run and box; plain words so it needs no shell quoting."""
     return f"inbound-gate-probe from {box} {uuid.uuid4().hex[:12]}"
@@ -253,6 +270,7 @@ def _windows_probe_command(addresses: Any, text: str) -> str:
 
     recipients = ", ".join(literal(target) for target in dict.fromkeys(addresses))
     script = f"""
+$ProgressPreference = 'SilentlyContinue'
 $root = $env:COORDINATOR_SETTINGS_HOME
 $new = Join-Path $HOME '.agent-coordinator-settings'
 $old = Join-Path $HOME '.coordinator-claude-settings'
@@ -275,7 +293,7 @@ foreach ($python in 'py', 'python', 'python3') {{
 exit 127
 """
     encoded = base64.b64encode(script.encode("utf-16le")).decode("ascii")
-    return f"powershell.exe -NoProfile -NonInteractive -EncodedCommand {encoded}"
+    return f"powershell.exe -NoProfile -NonInteractive -OutputFormat Text -EncodedCommand {encoded}"
 
 
 def probe_box(member: dict, target: tuple[str, str], *, run_ssh: Any, fetch_receipts: Any, key: str,
@@ -343,23 +361,27 @@ def probe_box(member: dict, target: tuple[str, str], *, run_ssh: Any, fetch_rece
             sleep(interval)
     tail = f"; {note}" if note else ""
     if send_failed:
-        said = (_text(res.stderr) or _text(res.stdout)).strip()
-        if _ENGINE_NOTICE_SKEW.search(_text(res.stderr) + "\n" + _text(res.stdout)):
+        err, outp = decode_clixml(_text(res.stderr)), decode_clixml(_text(res.stdout))
+        said = (err or outp).strip()
+        if _ENGINE_NOTICE_SKEW.search(err + "\n" + outp):
             return box, MISSING, "send", f"{SKEW_NOTE}: {said[:120]}" + tail
         return box, MISSING, "send", (said[:200] or f"rc {res.returncode}") + tail
     return box, MISSING, "relay-in", f"no receipt for {sid} within {timeout:g}s{tail}"
 
 
 def run_gate(members: Any, target: tuple[str, str], *, run_ssh: Any, fetch_receipts: Any, route_for: Any, out: Any,
-             required: set[str] | None = None, **kw: Any) -> list[str]:
+             required: set[str] | None = None, routes: dict | None = None, **kw: Any) -> list[str]:
     """Probe each member in order, print one line per box, return the missing REQUIRED box names.
 
     `route_for(member)` -> (alias, key) or a reason string (missing at hop route). A box outside `required`
-    (None = every box) is probed and printed but never counted."""
+    (None = every box) is probed and printed but never counted. `routes`, when given, is filled with each
+    box's `route_for` result so a caller never resolves a route twice."""
     missing = []
     for m in members:
         box = m["box"]
         route = route_for(m)
+        if routes is not None:
+            routes[box] = route
         if isinstance(route, str):
             status, hop, detail = MISSING, "route", route
         else:
@@ -516,8 +538,9 @@ def main(argv=None, out=None, run_ssh=None, fetch_receipts=None, route_for=None,
     missing = [n for n in sorted(required or ()) if n != _fold(local_box) and not any(_fold(m["box"]) == n for m in far)]
     for n in missing:
         print(f"{n}: missing (hop roster: required box is not enrolled)", file=out)
+    routes: dict[str, Any] = {}
     probed = run_gate(far, target, run_ssh=run_ssh or _ssh_runner(), fetch_receipts=fetch_receipts,
-                      route_for=route_for, out=out, required=required, send_command=a.send_command,
+                      route_for=route_for, out=out, required=required, routes=routes, send_command=a.send_command,
                       timeout=a.timeout, interval=a.interval, sleep=sleep, local_box=local_box,
                       live_routes=live_routes or _DEFAULT_LIVE_ROUTES)
     missing += probed
@@ -527,7 +550,9 @@ def main(argv=None, out=None, run_ssh=None, fetch_receipts=None, route_for=None,
         if missing:
             print(f"inbound gate: passed on a delivering box; missing required: {', '.join(missing)}", file=sys.stderr)
         return 0
-    print(f"inbound gate FAILED: no probe arrived from {', '.join(missing)}", file=sys.stderr)
+    enrollable = [b for b, r in routes.items() if not isinstance(r, str)]
+    print(f"inbound gate FAILED: no probe arrived from {', '.join(missing)}; enrollable far boxes (control route "
+          f"present): {', '.join(enrollable) or 'none'}; set {REQUIRED_KEY} to the boxes that must pass", file=sys.stderr)
     return 1
 
 

@@ -468,7 +468,9 @@ def held_line(to, resp, callers=None) -> str:
         when += f"; stays tracked to the {_router().INFLIGHT_AGE_BOUND_S}s inflight bound, a late echo reads delivered"
     woke = resp.get("woke") if isinstance(resp.get("woke"), dict) else {}
     waking = "waking, " if woke.get("woke") is True else ""
-    return f"{waking}held for {to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}{when}{failed}{late}"
+    mid = next((resp[k] for k in ("msg_id", "resent") if isinstance(resp.get(k), str) and resp[k]), None)
+    tag = f"; msg_id {mid}" if mid else ""
+    return f"{waking}held for {to}: {resp.get('pending', 0)} pending, oldest {_age(resp.get('oldest_age_s') or 0)}{when}{failed}{late}{tag}"
 
 
 def _undelivered(pending) -> "tuple[int, float, int]":

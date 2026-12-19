@@ -6401,11 +6401,14 @@ def _coordination_delivery_js(
         _cat(
             *([f"js:{EM_BRIEF_VAR}"] if em_brief else []),
             "Perform the requested peer message or handoff. Resolve each recipient's exact live address through "
-            "`coordinator-invoke session.peer_roster '{}'`; an address the roster does not list is `unregistered`. "
-            "Send once per recipient with unimatrix-send using that address and the requested message or handoff, "
-            "and record that recipient's state from the send response: `delivered` only on an affirmative "
-            "response (its verbatim text is the receipt), `held` when the router holds the message, `refused` "
-            "when the send is refused or fails. Return one recipients entry per recipient, never merged. "
+            "`coordinator-invoke session.peer_roster '{}'` (this box's local sessions only); resolve any name it "
+            "lacks through `python3 coordinator/bin/unimatrix-send.py --list` (the router roster across boxes). "
+            "Send once per recipient that either roster lists, using unimatrix-send with that address and the "
+            "requested message or handoff. A name absent from session.peer_roster is never `unregistered` on that "
+            "miss alone: record `unregistered` only when unimatrix-send exits non-zero refusing the name as unknown, "
+            "with that stderr as the receipt. Record each recipient's state from the send response: `delivered` only "
+            "on an affirmative response (its verbatim text is the receipt), `held` when the router holds the "
+            "message, `refused` when the send is refused or fails. Return one recipients entry per recipient, never merged. "
             "If no recipient can be resolved or the message is unavailable, return reason. Write no files.",
             f"js:({review_js} ? " + _lit(
                 f" This is a peer review that needs a reply: after sending, wait on unimatrix-inbox for each "
@@ -8807,8 +8810,9 @@ def compose_ask_script(
     def _gate_verdict_call(stage_act: bool = False, composed: Optional[dict] = None) -> str:
         extra_js = _stage_gate_extra_js(stage_act)
         verdict = composed if composed is not None else {"arm": None, "halt": {
-            "kind": "gate-reply-invalid",
-            "reason": "no gate verdict: this script has no engine op bound and its verdict is not computable at compose time",
+            "kind": HALT_REFUSAL,
+            "reason": "no gate verdict: this script has no engine op bound and its verdict is not computable at compose time; "
+            f"resume: {fire_command(sizing_rel) if sizing_rel else 'the ask refire'}",
         }}
         in_process = f"_gateReplyOk({json.dumps(verdict, sort_keys=True)})"
         host_gate = f"(typeof engineOp === 'function' && _runId ? _hostGate({_gate_params(extra_js=extra_js)}) : {in_process})"

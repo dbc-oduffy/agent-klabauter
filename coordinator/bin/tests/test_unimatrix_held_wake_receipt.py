@@ -160,3 +160,60 @@ def test_the_router_held_reply_never_claims_a_wake_the_adapter_did_not_report(tm
         await _finish(r, seen, first)
 
     asyncio.run(go())
+
+
+def test_every_held_receipt_prints_its_msg_id_and_a_bare_one_keeps_its_wording():
+    assert "msg_id m1" in us.held_line(NAME, _held())
+    assert "msg_id m1" in us.held_line(NAME, _held(**WOKE))
+    assert "msg_id" not in us.held_line(NAME, {"pending": 1, "oldest_age_s": 0})
+
+
+def _idle_tui_router(tmp_path, monkeypatch, receipt, steer_result=None):
+    async def adapter(peer, text):
+        if receipt is not None:
+            peer["on_idle_wake"](receipt)
+        if peer["on_queued"] is not None:
+            peer["on_queued"]()
+        peer["on_echoed"]()
+        return "reply"
+
+    async def steer(peer, text):
+        return steer_result
+
+    monkeypatch.setattr(pr, "codex_thread_metadata", lambda home, targets=None: {THR: {}})
+    monkeypatch.setattr(pr, "codex_is_sendable_root", lambda row: True)
+    r = pr.Router([{"name": NAME, "vendor": "codex", "target": THR, "codexPid": 1}],
+                  sessions_dir=tmp_path, state_dir=tmp_path, endpoint_dir=tmp_path,
+                  adapters={"codex": adapter, "codex_steer": steer})
+    monkeypatch.setattr(r, "peer_stale", lambda name: False)
+    monkeypatch.setattr(r, "thread_held", lambda thread: True)
+    return r
+
+
+def test_a_first_held_send_to_an_idle_ready_tui_peer_flushes_and_the_reply_says_waking(tmp_path, monkeypatch):
+    async def go():
+        r = _idle_tui_router(tmp_path, monkeypatch, WOKE)
+        resp = await asyncio.wait_for(_send(r, "one"), 5)
+        assert resp["held"] is True and resp["woke"] == {"woke": True, "vendor": "codex"}
+        line = us.held_line(NAME, resp)
+        assert line.startswith("waking, held for") and f"msg_id {resp['msg_id']}" in line
+        await _spin()
+        for t in list(r.tasks):
+            t.cancel()
+        await asyncio.gather(*r.tasks, return_exceptions=True)
+
+    asyncio.run(go())
+
+
+def test_a_first_held_send_to_a_tui_peer_whose_wake_failed_never_says_waking(tmp_path, monkeypatch):
+    async def go():
+        failed = {"idle": True, "woke": {"woke": False, "reason": "no private session server for this thread: no turn can be started"}}
+        r = _idle_tui_router(tmp_path, monkeypatch, failed)
+        resp = await asyncio.wait_for(_send(r, "one"), 5)
+        assert resp["held"] is True and "waking" not in us.held_line(NAME, resp) and f"msg_id {resp['msg_id']}" in us.held_line(NAME, resp)
+        await _spin()
+        for t in list(r.tasks):
+            t.cancel()
+        await asyncio.gather(*r.tasks, return_exceptions=True)
+
+    asyncio.run(go())

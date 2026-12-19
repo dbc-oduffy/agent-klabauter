@@ -1482,6 +1482,16 @@ def native_projection(peer) -> dict:
             "aliases": [a for a in peer.get("aliases", []) if _contract().safe_alias(a) and a != peer.get("name")]}
 
 
+def _registration_cwd(cwd, sessions_dir) -> str:
+    """The registry row's cwd: `cwd`, else the process cwd, else `sessions_dir` or HOME when the process cwd was deleted."""
+    if cwd:
+        return cwd
+    try:
+        return os.getcwd()
+    except OSError:
+        return sessions_dir if sessions_dir and os.path.isdir(sessions_dir) else os.path.expanduser("~")
+
+
 class Registration:
     """A registry entry plus its 0600 key file for one endpoint, keyed by the writing pid."""
 
@@ -1507,7 +1517,7 @@ class Registration:
         self.key = os.path.join(sessions_dir, _roster().key_name(self.pid, endpoint))
         now = int(time.time() * 1000)
         self.data = {
-            "pid": self.pid, "sessionId": f"peer-{name}-{self.pid}", "cwd": cwd or os.getcwd(),
+            "pid": self.pid, "sessionId": f"peer-{name}-{self.pid}", "cwd": _registration_cwd(cwd, sessions_dir),
             "startedAt": now, "procStart": owner_start or _roster().proc_start(self.pid), "peerProtocol": 1,
             "peerFeatures": [], "kind": "interactive", "entrypoint": "cli",
             "pidDomain": _roster().pid_domain(), "messagingSocketPath": endpoint, "name": name,
@@ -1881,7 +1891,47 @@ def default_adapters() -> dict:
         m = mod("unimatrix-peer-codex.py", "codex")
         return await m.steer_native(m.socket_path(), peer["target"], text)
 
-    return {"codex": codex, "codex_steer": codex_steer, "agy": agy, "grok": grok, "mistral": vibe, "muse": muse}
+    async def codex_wake(peer, text, track=None, on_reply=None) -> "bool | None":
+        """Start a turn on an idle Codex thread; True once `turn/start` is accepted, None when no turn is ours to start.
+
+        The turn runs on as a detached task handed to `track`; its final text goes to `on_reply`.
+        Raises the codex module's TurnNotStarted when the thread is idle and `turn/start` fails."""
+        m = mod("unimatrix-peer-codex.py", "codex")
+        if peer.get("tui"):
+            endpoint = m._tui_session_endpoint(peer["target"], peer.get("cwd"))
+        else:
+            endpoint = m.socket_path()
+            if sys.platform == "win32":
+                endpoint = str(m.codex_home() / m.CONTROL_SOCKET)
+        if not endpoint:
+            return None
+        started = asyncio.Event()
+
+        async def run() -> "str | None":
+            try:
+                final = await m.start_idle_turn(endpoint, peer["target"], text, on_queued=started.set)
+            except Exception:
+                if not started.is_set():
+                    raise
+                return None
+            if final is not None and on_reply is not None:
+                await on_reply(final)
+            return final
+
+        task = asyncio.get_running_loop().create_task(run())
+        if track is not None:
+            track(task)
+        waiter = asyncio.get_running_loop().create_task(started.wait())
+        try:
+            await asyncio.wait({task, waiter}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waiter.cancel()
+        if started.is_set():
+            return True
+        task.result()
+        return None
+
+    return {"codex": codex, "codex_steer": codex_steer, "codex_wake": codex_wake, "agy": agy, "grok": grok, "mistral": vibe, "muse": muse}
 
 
 WORKER_RECEIPT_CAP = 512
@@ -4187,10 +4237,36 @@ class Router:
             self.log("STEER-FAILED", peer, msg["id"], type(e).__name__, e)
             return False
         if not turn_id:
+            if await self._wake_idle(peer, p, msg):
+                return True
             msg["steer_skipped"] = "no-turn-id"
             self.log("STEER-SKIPPED", peer, msg["id"], "no-turn-id")
             return False
         self.log("STEERED", peer, msg["id"], f"turn={turn_id}", f"latency_s={time.time() - msg['received']:.1f}")
+        return True
+
+    async def _wake_idle(self, peer, p, msg) -> bool:
+        """After a steer found no running turn, start one on the idle thread; True when it started (IDLE-WOKEN logged).
+
+        False keeps the caller's hold: no wake adapter, a turn now running, no endpoint, or a failed `turn/start`
+        (IDLE-WAKE-FAILED). Never raises."""
+        wake = self.adapters.get("codex_wake")
+        if wake is None:
+            return False
+
+        def track(task) -> None:
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+
+        try:
+            woken = await wake(p, self._coalesce([msg]), track=track,
+                               on_reply=self._log_final_answer_dropped(peer, msg.get("sender")))
+        except Exception as e:
+            self.log("IDLE-WAKE-FAILED", peer, msg["id"], type(e).__name__, e)
+            return False
+        if not woken:
+            return False
+        self.log("IDLE-WOKEN", peer, msg["id"], f"latency_s={time.time() - msg['received']:.1f}")
         return True
 
     def _schedule_bound_check(self, peer, msg) -> None:
@@ -4840,6 +4916,10 @@ class Router:
                                      time.strftime("deliver_by=%H:%M:%S", time.localtime(msg["deliver_by"])))
                         if self._peer_idle(box):
                             self._flush_held(peer, at_boundary=True)
+                        elif box["inflight"] is None and steerable and not unsteerable:
+                            # trap: the steer found no running turn and the wake did not start one, so nothing is ahead
+                            # of this message; the adapter turn that flushes it reports the wake receipt.
+                            self._flush_held(peer)
                         elif not unsteerable:
                             self._schedule_bound_check(peer, msg)
                         held_reply = HeldReply(HELD_REPLY)

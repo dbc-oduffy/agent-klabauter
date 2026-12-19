@@ -207,3 +207,14 @@ def test_a_superseding_fail_with_unverified_failures_still_refuses(tmp_path):
     )
     with pytest.raises(m.MintRefusal):
         m.mint(_plan(repo), repo, build_test_path=None, superseding_record=record)
+
+
+def test_the_basetemp_clause_asks_no_removal_the_subagent_guard_denies(tmp_path):
+    """64a6e7: the clause said to remove each batch dir; the subagent's `rm -r` was denied, zero tests ran."""
+    from coordinator_core.bash_guards import block_subagent_destructive_action as guard
+
+    clause = rd._basetemp_clause(tmp_path)
+    assert "remove the batch directory" not in clause and "Never remove a batch directory" in clause
+    cmd = "python3 -m pytest -q --basetemp /t/reverify-1 t.py; rm -r /t/reverify-1"
+    payload = {"tool_name": "Bash", "agent_id": "a1", "agent_type": "coordinator:test-runner", "tool_input": {"command": cmd}}
+    assert guard.check(payload) is not None
