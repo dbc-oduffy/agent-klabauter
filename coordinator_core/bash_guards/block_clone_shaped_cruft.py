@@ -202,13 +202,13 @@ def _record(shape: str, deny: bool) -> Any:
     )
 
     summary = f"{shape} makes a tree copy with no owner or lifetime."
-    offer = "`baseline-export --sha <sha> -- <runner argv>`, or work in the shared tree"
-    members = [AdaptableOffer(template=offer, what_to_adapt="the sha and the runner argv")]
+    offer = "run it in the working tree on the current branch; read another commit with `git show <sha>:<path>`"
+    members = [AdaptableOffer(template=offer, what_to_adapt="the sha and the path")]
     if deny:
         members.append(
             EscalationRoute(
                 report_what="the run that needs a tree copy",
-                authorize_what="an engine export",
+                authorize_what="a check that needs a second tree",
             )
         )
     return AlternativeRecord(

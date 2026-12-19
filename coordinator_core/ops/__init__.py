@@ -246,6 +246,7 @@ _EAGER_OP_MODULES: List[Tuple[str, str]] = [
     ("coordinator_core.ops.dispatch_emit.restore_retired_mint", 'registers "dispatch.restore_retired_mint"'),
     ("coordinator_core.ops.dispatch_emit.halted_owner_transfer", 'registers "dispatch.transfer_halted_run_owner"'),
     ("coordinator_core.ops.dispatch_emit.release_halted_path", 'registers "dispatch.release_halted_path"'),
+    ("coordinator_core.ops.dispatch_emit.path_holders", 'registers "dispatch.path_holders"'),
     ("coordinator_core.ops.dispatch_emit.checkpoint_reds", 'registers "dispatch.checkpoint_reds"'),
     ("coordinator_core.ops.dispatch_emit.requirements_ledger", 'registers "workflow.revise"'),
     ("coordinator_core.ops.dispatch_emit.run_cancel", 'registers "workflow.cancel", "workflow.cancelled_check"'),

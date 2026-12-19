@@ -3166,7 +3166,7 @@ def _foreign_red_clause() -> str:
         "A target red in the live tree whose failure names a path a peer holds uncommitted "
         "is not yours: report it in your summary with the holders and the EM's remedy line "
         "(pause the holders and commit, or wait until they end; then re-run the same command), "
-        "and it is not a BLOCKED. Measure nothing at base and copy no tree, bar the pinned replay below."
+        "and it is not a BLOCKED. Measure nothing at base and copy no tree."
     )
 
 
@@ -3176,8 +3176,12 @@ def _isolated_arm_build_clause() -> str:
         "Build in the live tree and test it there: a footprint path another run has "
         "uncommitted lines in is not rebuilt wholesale. Edit only your own hunks into the "
         "live path so a peer's lines survive. Clone, export or copy no tree. "
-        "Only exception: your row's own acceptance requires a check at a named commit. Then `git archive` "
-        "that commit into your row-owned scratch directory and run that check there; the fix stays in the live tree."
+        "No route builds a second tree: `baseline-export` refuses every sha and "
+        "block-clone-shaped-cruft denies a hand `git archive`, clone or copy. When your row's acceptance "
+        "names a check at a commit other than HEAD, compare that commit's content with "
+        "`git show <commit>:<path>` or `git diff <commit> -- <paths>`, and run the tests in the live tree. "
+        "If the check cannot be made without a second tree, return PARTIAL with "
+        "`acceptance needs a second tree: <row id>`; the plan's criterion is the defect, not your row."
     )
 
 

@@ -159,6 +159,86 @@ def resolve_declared_runner(root: Path) -> Dict[str, Any]:
     return {"undeclared": MISSING_DECLARATION}
 
 
+_VITEST_CONFIG_NAMES = tuple(f"vitest.config.{ext}" for ext in ("ts", "mts", "cts", "js", "mjs", "cjs"))
+_LOAD_FAILURE_RE = re.compile(
+    r"ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|failed to load|SyntaxError|Cannot find (?:module|package)",
+)
+
+
+def _package_declares_vitest(pkg_dir: Path) -> Optional[str]:
+    """What in `pkg_dir` declares vitest (`vitest.config.*`, a dependency, or a `scripts.test` entry), else None."""
+    for name in _VITEST_CONFIG_NAMES:
+        if (pkg_dir / name).is_file():
+            return name
+    try:
+        data = json.loads((pkg_dir / "package.json").read_text(encoding="utf-8", errors="replace"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    for key in ("devDependencies", "dependencies"):
+        if isinstance(data.get(key), dict) and "vitest" in data[key]:
+            return f"package.json:{key}.vitest"
+    test_script = data.get("scripts", {}).get("test") if isinstance(data.get("scripts"), dict) else None
+    if isinstance(test_script, str) and re.search(r"\bvitest\b", test_script):
+        return "package.json:scripts.test"
+    return None
+
+
+def _vitest_argv(pkg_dir: Path, repo_root: Path) -> List[str]:
+    """`vitest run` through the package manager whose lockfile the package (or the repo root) carries."""
+    for base in (pkg_dir, repo_root):
+        if (base / "pnpm-lock.yaml").is_file():
+            return ["pnpm", "exec", "vitest", "run"]
+        if (base / "yarn.lock").is_file():
+            return ["yarn", "exec", "vitest", "run"]
+    return ["npx", "vitest", "run"]
+
+
+def resolve_target_runner(target: str, repo_root: Path) -> Dict[str, Any]:
+    """The package root and declared runner that own `target`: `{package_root, rel_target, runner}`.
+
+    Walks from the target's directory up to `repo_root` with stat and read only (no spawn); the nearest
+    directory holding a `package.json` or a `vitest.config.*` is the package root. `runner` is
+    `{argv, kind: "vitest", declared_by}` when that package declares vitest, run from `package_root` with
+    `rel_target`; None when it declares none (the caller falls back to `resolve_declared_runner`).
+    `package_root` is None when the walk met no package; `target` outside `repo_root` is treated that way.
+    """
+    root = Path(repo_root).resolve()
+    path = Path(target)
+    abs_target = (path if path.is_absolute() else root / path).resolve()
+    out: Dict[str, Any] = {"package_root": None, "rel_target": str(target), "runner": None}
+    try:
+        abs_target.relative_to(root)
+    except ValueError:
+        return out
+    current = abs_target.parent
+    while True:
+        if (current / "package.json").is_file() or any((current / n).is_file() for n in _VITEST_CONFIG_NAMES):
+            declared_by = _package_declares_vitest(current)
+            out["package_root"] = current
+            out["rel_target"] = abs_target.relative_to(current).as_posix()
+            if declared_by:
+                out["runner"] = {"argv": _vitest_argv(current, root), "kind": "vitest", "declared_by": declared_by}
+            return out
+        if current == root or current.parent == current:
+            return out
+        current = current.parent
+
+
+def load_failure_infra_message(kind: str, argv: List[str], rc: int, passed: int, failed: int, output: str) -> Optional[str]:
+    """`test_infra_failure: ...` naming the runner and the load error when a run exited non-zero having run
+    no test and its output shows a load failure; None otherwise (a real red, or a clean run)."""
+    if rc == 0 or passed or failed:
+        return None
+    text = _ANSI_RE.sub("", output or "")
+    for line in text.splitlines():
+        if _LOAD_FAILURE_RE.search(line):
+            runner = " ".join(argv) if argv else kind
+            return f"test_infra_failure: {kind} runner ({runner}) could not load the target, zero tests ran: {line.strip()[:300]}"
+    return None
+
+
 def _pnpm_exec_form(argv: List[str], cwd: Any) -> Optional[List[str]]:
     """`pnpm exec <script body>` for a pnpm script that is a bare vitest/jest command, else None.
 

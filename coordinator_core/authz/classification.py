@@ -2934,6 +2934,9 @@ OP_CLASSIFICATION: types.MappingProxyType[str, OpClass] = types.MappingProxyType
     #      The released_paths entry.
     # Authority: docs/decisions/DR-208-invoke-op-authz-model.md § 5
     "dispatch.release_halted_path": OpClass.MUTATING,
+    # dispatch.path_holders — COMPUTE_ONLY: reads the halted-withheld index, run markers and manifests to name the
+    # runs that hold a path (ops/dispatch_emit/path_holders.py); writes nothing.
+    "dispatch.path_holders": OpClass.COMPUTE_ONLY,
     # dispatch.measured_rev — MUTATING: writes blob and commit objects into the object store and the run's
     # measured-rev.json record under state/warp/<run_id>/ (ops/dispatch_emit/measured_rev.py); moves no ref, writes no index.
     # DR-208 five-question affirmation (citing dispatch.measured_rev handler):

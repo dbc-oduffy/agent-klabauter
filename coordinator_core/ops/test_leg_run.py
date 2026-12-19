@@ -2000,32 +2000,97 @@ def _js_leg(result: dict, js_targets: list[str], cwd: str, budget_s: float, touc
     `jtr.ZERO_RUN_UNDECLARED` with `jtr.MISSING_DECLARATION` and `status_after` error."""
     record: dict = {"in_place": True}
     result["js_runner"] = record
-    declared = jtr.resolve_declared_runner(Path(cwd))
-    if "undeclared" in declared:
-        record["undeclared"] = declared["undeclared"]
-        result[ltt.ZERO_RUN_CAUSE_KEY] = jtr.ZERO_RUN_UNDECLARED
-        result["summary"] = declared["undeclared"]
-        result["failing_detail"] = [*result["failing_detail"],
-                                    {"node_id": "test_leg_run", "message": declared["undeclared"]}]
-        if result.get("status_after") != "fail":
-            result["status_after"] = "error"
-            result["status"] = "error"
+    groups, fallback = _js_groups(js_targets, Path(cwd))
+    declared = jtr.resolve_declared_runner(Path(cwd)) if fallback else None
+    undeclared = declared["undeclared"] if declared and "undeclared" in declared else None
+    if undeclared and not groups:
+        _stamp_js_undeclared(result, record, undeclared)
         return
+    if fallback and not undeclared:
+        groups.append((Path(cwd), declared, fallback))
     if budget_s <= 0:
         record["skipped"] = "leg budget spent before the JS runner started"
         result["over_budget"] = True
         result["js_pass"] = False
         return
-    ran = jtr.run(declared["argv"], js_targets, cwd, budget_s)
+    started = time.monotonic()
+    tests_before = result.get("tests_run", 0)
+    js_pass, infra = True, None
+    for index, (root, runner, rel_targets) in enumerate(groups):
+        left = budget_s - (time.monotonic() - started)
+        if left <= 0:
+            record["skipped"] = "leg budget spent before the JS runner started"
+            result["over_budget"] = True
+            js_pass = False
+            break
+        group_pass, message = _run_js_group(result, record, index, root, runner, rel_targets, left, touched)
+        js_pass = js_pass and group_pass
+        infra = infra or message
+    if infra and result.get("tests_run", 0) == tests_before:
+        result[ltt.ZERO_RUN_CAUSE_KEY] = "test_infra_failure"
+        result["summary"] = infra
+    if undeclared:
+        _stamp_js_undeclared(result, record, undeclared)
+        return
+    result["js_pass"] = js_pass
+
+
+def _stamp_js_undeclared(result: dict, record: dict, undeclared: str) -> None:
+    """Fold the typed `test-runner-undeclared` refusal into `result` and its `js_runner` record."""
+    record["undeclared"] = undeclared
+    result[ltt.ZERO_RUN_CAUSE_KEY] = jtr.ZERO_RUN_UNDECLARED
+    result["summary"] = undeclared
+    result["failing_detail"] = [*result["failing_detail"], {"node_id": "test_leg_run", "message": undeclared}]
+    if result.get("status_after") != "fail":
+        result["status_after"] = "error"
+        result["status"] = "error"
+
+
+def _js_groups(js_targets: list[str], cwd: Path) -> tuple[list[tuple[Path, dict, list[str]]], list[str]]:
+    """Split `js_targets` by owning package: `([(package_root, runner, rel_targets)], fallback_targets)`.
+
+    A target whose nearest package declares vitest joins that package's group (run from its root, targets
+    relative to it); every other target is a fallback target for the repo-level declared runner. A package at
+    `cwd` itself defers to `cwd`'s own declaration when it has one. Stat walks only; nothing spawns.
+    """
+    grouped: dict[tuple[Path, tuple[str, ...]], tuple[Path, dict, list[str]]] = {}
+    fallback: list[str] = []
+    repo_declared: Optional[dict] = None
+    for target in js_targets:
+        owner = jtr.resolve_target_runner(target, cwd)
+        root, runner = owner["package_root"], owner["runner"]
+        if runner is not None and root == Path(cwd).resolve():
+            repo_declared = repo_declared or jtr.resolve_declared_runner(Path(cwd))
+            if "undeclared" not in repo_declared:
+                runner = None
+        if runner is None:
+            fallback.append(target)
+            continue
+        key = (root, tuple(runner["argv"]))
+        grouped.setdefault(key, (root, runner, []))[2].append(owner["rel_target"])
+    return list(grouped.values()), fallback
+
+
+def _run_js_group(result: dict, record: dict, index: int, root: Path, declared: dict, rel_targets: list[str],
+                  budget_s: float, touched: Sequence[str]) -> tuple[bool, Optional[str]]:
+    """Run one package group through `jtr.run` from `root`, fold counts into `result`; `(passed, infra_message)`
+    where `infra_message` is the `test_infra_failure` text when it exited non-zero with zero tests and a load error."""
+    ran = jtr.run(declared["argv"], rel_targets, str(root), budget_s)
     kind = "vitest" if declared["kind"] == "other" and "vitest" in [jtr._tool_of(t) for t in ran["argv"]] else declared["kind"]
     declared = {**declared, "kind": kind}
-    parsed = jtr.parse_summary(kind, f"{ran['stdout']}\n{ran['stderr']}")
-    record.update(kind=declared["kind"], declared_by=declared["declared_by"], argv=ran["argv"],
-                  rc=ran["rc"], parsed=parsed["parsed"])
+    output = f"{ran['stdout']}\n{ran['stderr']}"
+    parsed = jtr.parse_summary(kind, output)
+    group_record = dict(kind=declared["kind"], declared_by=declared["declared_by"], argv=ran["argv"],
+                        rc=ran["rc"], parsed=parsed["parsed"], cwd=str(root))
+    if index == 0:
+        record.update(group_record)
+    record.setdefault("groups", []).append(group_record)
     passed, failed, failing = parsed["passed"], parsed["failed"], list(parsed["failing"])
     if not parsed["parsed"] and ran["rc"] == 0:
-        passed = len(js_targets)
-        record["tests_run_is_target_count"] = True
+        passed = len(rel_targets)
+        group_record["tests_run_is_target_count"] = True
+        if index == 0:
+            record["tests_run_is_target_count"] = True
     if ran["rc"] == 124:
         # invariant: a killed runner's partial output proves nothing per node.
         passed, failed, failing = 0, 0, []
@@ -2039,10 +2104,12 @@ def _js_leg(result: dict, js_targets: list[str], cwd: str, budget_s: float, touc
         result["new_red"] = [*result.get("new_red", []), *failing]
     if ran["rc"] == 124:
         result["over_budget"] = True
+    infra = None
     if red and not failing:
+        infra = jtr.load_failure_infra_message(declared["kind"], ran["argv"], ran["rc"], passed, failed, output)
         tail = (ran["stdout"] + ran["stderr"]).strip()[-2000:]
-        result["failing_detail"].append({"node_id": "js_runner", "message": f"exit {ran['rc']}: {tail}"})
-    result["js_pass"] = not red
+        result["failing_detail"].append({"node_id": "js_runner", "message": infra or f"exit {ran['rc']}: {tail}"})
+    return not red, infra
 
 
 def _run_with_js(js_targets: list[str], py_targets: list[str], *, budget_s: float, cwd: str,

@@ -1018,6 +1018,7 @@ _OP_KEY_SCOPE: Dict[str, str] = {
     "dispatch.restore_retired_mint":               "common_dir",
     "dispatch.transfer_halted_run_owner":       "common_dir",
     "dispatch.release_halted_path":             "common_dir",
+    "dispatch.path_holders":                    "common_dir",
     "dispatch.rehome_dead_owner_runs":          "common_dir",
     # dispatch.checkpoint_reds — MUTATING: writes state/bug-backlog rows under the caller's own worktree.
     "dispatch.checkpoint_reds":                 "common_dir",

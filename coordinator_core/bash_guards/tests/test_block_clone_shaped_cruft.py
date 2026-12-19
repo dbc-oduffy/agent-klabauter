@@ -107,9 +107,11 @@ def test_non_tree_copy_shapes_and_engine_ops_are_allowed_for_a_subagent(tree, co
     assert guard.check(_payload(tree, command, SUBAGENT)) is None
 
 
-def test_the_deny_record_offers_the_engine_export(tree):
-    env = _env(tree, _shapes(tree)["cp"], SUBAGENT)
-    assert "baseline-export" in json.dumps(env)
+def test_the_deny_record_offers_the_working_tree_never_a_refused_export(tree):
+    """Example-Game-Repo 16e866: the offered baseline-export refuses every sha, leaving the subagent no route."""
+    text = json.dumps(_env(tree, _shapes(tree)["cp"], SUBAGENT))
+    assert "working tree on the current branch" in text and "git show" in text
+    assert "baseline-export" not in text
 
 
 def test_the_guard_is_in_the_production_chain_and_denies_a_subagent_cp(tree, monkeypatch):

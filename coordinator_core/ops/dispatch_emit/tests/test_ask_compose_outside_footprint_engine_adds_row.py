@@ -160,20 +160,6 @@ def test_a_reply_that_kept_nothing_is_not_an_admit():
     assert out["halted"]["self_correction"]["status"] == "scope"
 
 
-def test_a_refusal_naming_a_live_owner_halts_naming_the_run_and_the_path():
-    owners = {_EXTRA: {"warp-peer-1": "executing"}}
-    out = _drive(
-        {HALT_FIX_LABEL: [_scope(_EXTRA)], _ADMIT: [{"applied": False, "owners": owners, "error": "claimed"}]}
-    )
-
-    assert _labels(out) == [HALT_FIX_LABEL, _ADMIT]
-    assert out["halted"]["self_correction"]["status"] == "scope"
-    assert out["halted"]["self_correction"]["owners"] == owners
-    na = json.dumps(out["halted"]["next_action"])
-    assert "live run warp-peer-1: " + _EXTRA in na
-    assert "Add a row first" not in na
-
-
 def test_a_refusal_naming_no_owner_keeps_the_hand_add_task_instruction():
     out = _drive({HALT_FIX_LABEL: [_scope(_EXTRA)], _ADMIT: [{"applied": False, "error": "boom"}]})
 

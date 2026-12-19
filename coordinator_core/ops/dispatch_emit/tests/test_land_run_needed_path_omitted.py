@@ -104,6 +104,18 @@ def test_gate_splits_free_from_barred_and_names_the_withhold(product_repo):
     assert carry == [] and refusal[0]["holder"] == "withheld by run-x", refusal
 
 
+HALTED_A = "warp-2026-12-01-a-20261201T000000-aaaaaa"
+HALTED_B = "warp-2026-12-01-b-20261201T000000-bbbbbb"
+LANDED = "ask-20261201T000000-cccccc"
+
+
+def _truth(monkeypatch, *held: str) -> None:
+    """The holder truth calls exactly ``held`` the runs holding ``CALLEE``."""
+    from coordinator_core.ops.dispatch_emit import path_holders
+
+    monkeypatch.setattr(path_holders, "held_by", lambda root, paths, **k: {p: sorted(held) for p in paths})
+
+
 def _halted_index(monkeypatch, holder: str) -> None:
     """The halted index names ``holder`` for ``CALLEE``; the holder's hold is not released."""
     from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_withheld_index
@@ -144,10 +156,11 @@ def test_refusal_names_each_halted_holder_with_its_release_call(product_repo, mo
     prod._write(root, CALLER, U_NEW)
     prod._write(root, CALLEE, M_SIGNATURE)
     entry = halted_withheld_index.RunEntry((CALLEE,), None, {}, (), 0)
-    monkeypatch.setattr(halted_withheld_index, "entries", lambda r, unreadable=None: {"halted-a": entry, "halted-b": entry})
+    monkeypatch.setattr(halted_withheld_index, "entries", lambda r, unreadable=None: {HALTED_A: entry, HALTED_B: entry})
     monkeypatch.setattr(
-        halted_hold_release, "still_held_by_index", lambda r, held, *a, **k: {} if "halted-b" in held.values() else dict(held),
+        halted_hold_release, "still_held_by_index", lambda r, held, *a, **k: {} if HALTED_B in held.values() else dict(held),
     )
+    _truth(monkeypatch, HALTED_A, HALTED_B)
     kw = dict(
         session_id=prod.SELF, rid=prod.RUN, script_path=prod.SCRIPT, plan_rel=None, run_base=None,
         minted_before=None, own_run_ids=(prod.RUN, None),
@@ -159,11 +172,47 @@ def test_refusal_names_each_halted_holder_with_its_release_call(product_repo, mo
 
     assert carry == [] and refusal[0]["holder"] == "peer-held", (carry, refusal)
     named = [h for h in refusal[0]["holders"] if h["kind"] == "halted-run"]
-    assert [h["run_id"] for h in named] == ["halted-a"], refusal
+    assert [h["run_id"] for h in named] == [HALTED_A], refusal
     assert named[0]["release"]["op"] == "dispatch.release_halted_path"
-    assert named[0]["release"]["params"]["run_id"] == "halted-a" and named[0]["release"]["params"]["path"] == CALLEE
+    assert named[0]["release"]["params"]["run_id"] == HALTED_A and named[0]["release"]["params"]["path"] == CALLEE
     text = land_run._holders_text(refusal[0])
-    assert "halted-a" in text and "dispatch.release_halted_path" in text and "halted-b" not in text, text
+    assert HALTED_A in text and "dispatch.release_halted_path" in text and HALTED_B not in text, text
+    assert "peer-held" not in text, text
+
+
+def test_refusal_names_neither_a_landed_live_claim_nor_a_bucket_token(product_repo, monkeypatch):
+    from coordinator_core.ops import warp_run_deliverable
+    from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_withheld_index
+
+    root = product_repo
+    _seed(root)
+    prod._write(root, CALLER, U_NEW)
+    prod._write(root, CALLEE, M_SIGNATURE)
+    entry = halted_withheld_index.RunEntry((CALLEE,), None, {}, (), 0)
+    monkeypatch.setattr(halted_withheld_index, "entries", lambda r, unreadable=None: {HALTED_A: entry, LANDED: entry})
+    monkeypatch.setattr(halted_hold_release, "still_held_by_index", lambda r, held, *a, **k: dict(held))
+    monkeypatch.setattr(warp_run_deliverable, "_live_claim_scan", lambda *a, **k: {CALLEE: [(0, LANDED, "sid-landed")]})
+    _truth(monkeypatch, HALTED_A)
+    kw = dict(
+        session_id=prod.SELF, rid=prod.RUN, script_path=prod.SCRIPT, plan_rel=None, run_base=None,
+        minted_before=None, own_run_ids=(prod.RUN, None),
+    )
+
+    carry, refusal = land_run._needed_path_gate(
+        root, [CALLER], [], {CALLEE}, reasons={CALLEE: "withheld"}, barred={CALLEE}, **kw,
+    )
+
+    assert carry == [], carry
+    assert [(h["kind"], h["run_id"]) for h in refusal[0]["holders"]] == [("halted-run", HALTED_A)], refusal
+    text = land_run._holders_text(refusal[0])
+    assert HALTED_A in text and LANDED not in text and "withheld" not in text and "note" not in text, text
+
+
+def test_no_held_run_states_the_bucket_as_a_reason_not_a_holder(product_repo, monkeypatch):
+    _truth(monkeypatch)
+    text = land_run._holders_text({"holder": "withheld", "holders": []})
+
+    assert text == "no run holds it (withheld)", text
 
 
 def test_landing_carries_a_callee_a_halted_run_withholds_with_an_advisory(product_repo, monkeypatch):

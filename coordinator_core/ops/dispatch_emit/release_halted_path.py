@@ -148,6 +148,63 @@ def settle_stopped(root: Path, run_id: str) -> bool:
     return True
 
 
+def _terminal_reason(rdir: Path, marker: Optional[dict]) -> Optional[str]:
+    """`recorded-landed` / `recorded-superseded` when the run is over for good, else None. Pure read."""
+    from coordinator_core.ops.dispatch_emit import halted_run
+    from coordinator_core.ops.dispatch_emit.halted_hold_release import RELEASE_RECORDED_LANDED
+
+    if _landed(rdir, marker):
+        return RELEASE_RECORDED_LANDED
+    if marker and marker.get("status") == halted_run.STATUS_SUPERSEDED:
+        return RELEASE_RECORDED_SUPERSEDED
+    return None
+
+
+def _path_not_held(rdir: Path, marker: dict, rel: str) -> Optional[tuple]:
+    """For a halted `marker`: `(first released reason, raw)` when `rel` was already released, `(not-held, ...)`
+    when the run neither withholds nor declares it, else None (held). Pure read."""
+    from coordinator_core.ops.dispatch_emit.halted_hold_release import RELEASED_PATHS_FIELD
+    from coordinator_core.ops.dispatch_emit.halted_withheld_index import _manifest_declared
+
+    released = marker.get(RELEASED_PATHS_FIELD)
+    first = released.get(rel) if isinstance(released, dict) else None
+    if isinstance(first, dict):
+        return (first.get("reason"),)
+    artifacts = marker.get("run_artifacts") if isinstance(marker.get("run_artifacts"), dict) else {}
+    withheld = artifacts.get("withheld") if isinstance(artifacts.get("withheld"), dict) else {}
+    if any(_norm(k) == rel for k in withheld) or rel in {_norm(p) for p in _manifest_declared(rdir)}:
+        return None
+    return (RELEASE_NOT_HELD,)
+
+
+def hold_reason(root: Path, run_id: str, path: str) -> Optional[str]:
+    """None when `run_id` holds `path`; else the not-held reason `release_path` answers (`recorded-landed`,
+    `recorded-superseded`, the first released reason, `not-held`). Read-only (never settles or writes); an
+    unreadable record or any error answers None: the hold stands. A run with no halted marker that is not
+    landed (a live declaring run) holds."""
+    try:
+        from coordinator_core.ops.dispatch_emit import halted_run
+        from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
+
+        rel = _norm(path)
+        if not rel:
+            return None
+        rdir = record_dir(Path(root), run_id)
+        marker = halted_run.read_strict(rdir)
+        terminal = _terminal_reason(rdir, marker)
+        if terminal:
+            return terminal
+        if not marker or marker.get("status") != halted_run.STATUS_HALTED:
+            return None
+        hit = _path_not_held(rdir, marker, rel)
+        if hit is None:
+            return None
+        reason = hit[0]
+        return reason if isinstance(reason, str) and reason else "released"
+    except Exception:  # noqa: BLE001 -- the hold stands
+        return None
+
+
 def release_path(root: Path, run_id: str, path: str, reason: str, session_id: str = "") -> dict:
     """Release `path` from halted `run_id`'s holds, recording `reason`; the op reply dict. Never raises."""
     if not isinstance(reason, str) or not reason.strip():
@@ -158,15 +215,13 @@ def release_path(root: Path, run_id: str, path: str, reason: str, session_id: st
     try:
         from coordinator_core.ops.dispatch_emit import halted_run
         from coordinator_core.ops.dispatch_emit.ask_contract import record_dir
-        from coordinator_core.ops.dispatch_emit.halted_hold_release import RELEASE_RECORDED_LANDED, RELEASED_PATHS_FIELD
-        from coordinator_core.ops.dispatch_emit.halted_withheld_index import _manifest_declared
+        from coordinator_core.ops.dispatch_emit.halted_hold_release import RELEASED_PATHS_FIELD
 
         rdir = record_dir(Path(root), run_id)
         marker = halted_run.read_strict(rdir)
-        if _landed(rdir, marker):
-            return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": RELEASE_RECORDED_LANDED}
-        if marker and marker.get("status") == halted_run.STATUS_SUPERSEDED:
-            return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": RELEASE_RECORDED_SUPERSEDED}
+        terminal = _terminal_reason(rdir, marker)
+        if terminal:
+            return {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": terminal}
         if not marker:
             orphan = _release_never_staged(root, rdir, run_id, rel, reason.strip(), session_id)
             if orphan is not None:
@@ -176,20 +231,16 @@ def release_path(root: Path, run_id: str, path: str, reason: str, session_id: st
         if marker is None or marker.get("status") != halted_run.STATUS_HALTED:
             hint = f". To land it past a differing kept blob, pass dropped=[\"{rel}\"] to dispatch.record_halted_run_landed" if marker else ""
             return {"ok": False, "error": f"run {run_id} is neither halted nor landed; only a halted run's hold can be released{hint}"}
+        not_held = _path_not_held(rdir, marker, rel)
+        if not_held is not None:
+            return _with_park_reevaluation(
+                root, run_id, {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": not_held[0]}
+            )
         released = marker.get(RELEASED_PATHS_FIELD)
         released = dict(released) if isinstance(released, dict) else {}
-        first = released.get(rel)
-        if isinstance(first, dict):
-            return _with_park_reevaluation(
-                root, run_id, {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": first.get("reason")}
-            )
         artifacts = marker.get("run_artifacts") if isinstance(marker.get("run_artifacts"), dict) else {}
         withheld = artifacts.get("withheld") if isinstance(artifacts.get("withheld"), dict) else {}
         keys = [k for k in withheld if _norm(k) == rel]
-        if not keys and rel not in {_norm(p) for p in _manifest_declared(rdir)}:
-            return _with_park_reevaluation(
-                root, run_id, {"ok": True, "run_id": run_id, "path": rel, "released": False, "reason": RELEASE_NOT_HELD}
-            )
         released[rel] = {
             "reason": reason.strip(),
             "session": session_id,

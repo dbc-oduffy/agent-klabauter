@@ -13,6 +13,12 @@ from coordinator_core.ops.plan_tasks_mutate import _handler
 from coordinator_core.win_portability import no_console_creationflags
 
 _RUN = "warp-test-run-2"
+_PEER = "warp-peer-run-20261219T000000-abcdef"
+_STALE = {
+    "recorded-landed": "warp-peer-landed-20261219T000001-aaaaaa",
+    "recorded-superseded": "warp-peer-superseded-20261219T000002-bbbbbb",
+    "not-held": "warp-peer-notheld-20261219T000003-cccccc",
+}
 _PLAN = """\
 ---
 title: "Test Plan"
@@ -73,14 +79,14 @@ def test_each_drop_class_is_omitted_and_the_row_keeps_the_rest(tmp_path: Path, m
     from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
 
     repo, plan, rec = _repo(tmp_path, intent="Do not touch excluded/x.py.", files=("ok.py", "held.py", "excluded/x.py"))
-    monkeypatch.setattr(hrc, "claimant_runs", lambda *_a, **_k: {"held.py": {"warp-peer-run": "executing"}})
+    monkeypatch.setattr(hrc, "claimant_runs", lambda *_a, **_k: {"held.py": {_PEER: "executing"}})
     result = _add(repo, plan, _task(["ok.py", "missing.py", "held.py", "excluded/x.py"]))
     assert result["exit_code"] == 0 and result["applied"], result
     assert result["kept"] == ["ok.py"]
     assert result["dropped"] == {
-        "nonexistent": ["missing.py"], "held": {"held.py": {"warp-peer-run": "executing"}}, "excluded": ["excluded/x.py"],
+        "nonexistent": ["missing.py"], "held": {"held.py": {_PEER: "executing"}}, "excluded": ["excluded/x.py"],
     }
-    assert result["owners"] == {"held.py": {"warp-peer-run": "executing"}}
+    assert result["owners"] == {"held.py": {_PEER: "executing"}}
     assert in_run_widen.widened_paths(rec) == ["ok.py"]
     text = plan.read_text(encoding="utf-8")
     assert "writes:\n  - ok.py" in text and "missing.py" not in text.split("id: scope-1", 1)[1]
@@ -111,15 +117,33 @@ def test_every_path_dropped_refuses_naming_each_reason_and_records_nothing(tmp_p
     from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
 
     repo, plan, rec = _repo(tmp_path, intent="Do not touch excluded/x.py.", files=("held.py", "excluded/x.py"))
-    monkeypatch.setattr(hrc, "claimant_runs", lambda *_a, **_k: {"held.py": {"warp-peer-run": "executing"}})
+    monkeypatch.setattr(hrc, "claimant_runs", lambda *_a, **_k: {"held.py": {_PEER: "executing"}})
     before = plan.read_text(encoding="utf-8")
     result = _add(repo, plan, _task(["missing.py", "held.py", "excluded/x.py"]))
     assert result["exit_code"] != 0 and not result["applied"], result
-    for needle in ("missing.py: nonexistent", "excluded/x.py: excluded", "held.py: claimed by a live run", "warp-peer-run"):
+    for needle in ("missing.py: nonexistent", "excluded/x.py: excluded", "held.py: claimed by a live run", _PEER):
         assert needle in result["error"], result["error"]
-    assert result["owners"] == {"held.py": {"warp-peer-run": "executing"}}
+    assert result["owners"] == {"held.py": {_PEER: "executing"}}
     assert plan.read_text(encoding="utf-8") == before
     assert in_run_widen.widened_paths(rec) == []
+
+
+def test_owners_name_only_runs_the_holder_truth_calls_held(tmp_path: Path, monkeypatch) -> None:
+    from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
+    from coordinator_core.ops.dispatch_emit import release_halted_path as rhp
+
+    repo, plan, _rec = _repo(tmp_path, files=("ok.py", "held.py", "stale.py"))
+    claim = {"held.py": {_PEER: "executing"}, "stale.py": {r: "executing" for r in _STALE.values()}}
+    monkeypatch.setattr(hrc, "claimant_runs", lambda *_a, **_k: claim)
+    reasons = {run: reason for reason, run in _STALE.items()}
+    monkeypatch.setattr(rhp, "hold_reason", lambda _root, run, _path: reasons.get(run))
+    result = _add(repo, plan, _task(["ok.py", "held.py", "stale.py"]))
+    assert result["exit_code"] == 0 and result["applied"], result
+    assert result["kept"] == ["ok.py", "stale.py"]
+    assert result["owners"] == {"held.py": {_PEER: "executing"}}
+    assert result["dropped"]["held"] == {"held.py": {_PEER: "executing"}}
+    for run in _STALE.values():
+        assert run not in json.dumps(result["owners"])
 
 
 def test_body_is_required_for_an_admitted_row(tmp_path: Path) -> None:

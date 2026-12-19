@@ -2331,12 +2331,12 @@ _REPLAN_STAGED_SCHEMA = _obj(
         **_STAGE_REPLY_PROP,
     },
 )
-#: The review halt-fix loop's scope-admit leg: whether its add-task row landed, and the live owners a refusal names.
+#: The review halt-fix loop's scope-admit leg: whether its add-task row landed, and the error a refusal returns.
 SCOPE_ADMIT_LABEL = "scope-admit"
 _SCOPE_ADMIT_SCHEMA = _obj(
     ["applied"],
     {
-        "applied": {"type": "boolean"}, "owners": {"type": "object"}, "error": _STR,
+        "applied": {"type": "boolean"}, "error": _STR,
         "kept": {"type": "array", "items": _STR}, "dropped": {"type": "object"},
     },
 )
@@ -3571,7 +3571,7 @@ def _review_blocked_halt_js(
         "    const _scPre = _sc ? ('Self-correction ran ' + _sc.attempts + ' fix leg(s) and ended ' + _sc.status + "
         "(_sc.gaps.length ? ', leaving: ' + _sc.gaps.join('; ') : '') + '. ') : '';\n"
         "    const _scOwn = (_sc && _sc.owners && typeof _sc.owners === 'object') ? Object.entries(_sc.owners).flatMap(([p, rs]) => "
-        "Object.keys((rs && typeof rs === 'object') ? rs : {}).map((id) => 'live run ' + id + ': ' + p)) : [];\n"
+        "(Array.isArray(rs) ? rs : []).map((id) => 'run ' + id + ': ' + p)) : [];\n"
         "    const _scNa = (t) => (_sc && _sc.status === 'scope' && _scOwn.length) ? (_scPre + 'Closing the gap needs paths held by ' "
         "+ _scOwn.join('; ') + '. Once that run lands or halts, ') : (_sc && _sc.status === 'scope') ? (_scPre + 'Closing the gap needs paths outside the "
         "run footprint: ' + _sc.needs_paths.join(', ') + '. Add a row first: coordinator-invoke plan.tasks.mutate verb "
@@ -3930,7 +3930,15 @@ _REVIEW_RECOVER_JS = r"""
             log('scope-admit: added a plan row for ' + keptSet.join(', ') + (ar.dropped && typeof ar.dropped === 'object' ? '; dropped ' + JSON.stringify(ar.dropped) : ''));
             continue;
           }
-          if (ar && typeof ar === 'object' && ar.owners && typeof ar.owners === 'object' && !Array.isArray(ar.owners)) scopeOwners = ar.owners;
+          try {
+            const ph = await engineOp('dispatch.path_holders', { paths: admitSet, own_run_id: _runId });
+            if (ph && ph.ok && ph.holders && typeof ph.holders === 'object') {
+              scopeOwners = Object.fromEntries(Object.entries(ph.holders).filter(([, ids]) => Array.isArray(ids) && ids.length));
+            }
+          } catch (e) {
+            if (_usageHalted(e)) return;
+            log('path-holders op threw: ' + String((e && e.message) ?? e));
+          }
         }
         needs.push(...rawNeeds, ...outside);
         status = 'scope'; break;
@@ -4085,8 +4093,8 @@ def _review_recover_js(
 
     A fix leg ending `scope` over paths no protected-path rule refuses runs one `scope-admit` leg
     (`plan.tasks.mutate` add-task with `admit_run_id`); an
-    applied row widens the footprint and the loop continues, a refusal naming live owners lands on
-    `_selfCorrection.owners` and the halt's `next_action` names them.
+    applied row widens the footprint and the loop continues, a refused admit lands the run ids
+    `dispatch.path_holders` calls held on `_selfCorrection.owners` and the halt's `next_action` names them.
 
     Closes the run's own failing tests, WARN/BLOCKED slice findings and stale assertions of behaviour the
     ask changes in `halt-fix` legs, each followed by one `halt-reverify` leg, while each pass closes a gap;
@@ -4142,8 +4150,8 @@ def _review_recover_js(
         "title: admitTitle, body: admitBody, change_kind: 'script-edit', surface: admitSet[0], writes: admitSet, "
         "register_rows: _manifest?.ledger_item_ids ?? [], disposition: 'open' } })",
         ". When the reply refuses the id as already in the plan, re-run once with the next free `scope-<n>` id. "
-        "Return `applied` true only when the reply says the row was applied, with its `kept` array and `dropped` object; when it refuses because a live run "
-        "claims a path, return its `owners` object and its error text as `error`. Edit no file yourself. "
+        "Return `applied` true only when the reply says the row was applied, with its `kept` array and `dropped` object; when it refuses, "
+        "return its error text as `error`. Edit no file yourself. "
         f"Commit nothing.{session_tail}",
     )
     scope_admit_call = _agent(

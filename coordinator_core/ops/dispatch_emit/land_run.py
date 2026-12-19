@@ -7152,7 +7152,7 @@ def _land_inner(root: Path, repo_root: Path, params: dict, stranded: dict, token
         first = needed_refusal[0]
         return _error(
             f"landing refused {NEEDED_PATH_OMITTED}: {first['path']} is changed by this run and read by "
-            f"{first['needed_by'][0]['importer']} ({first['needed_by'][0]['name']}), but is held by {_holders_text(first)}; "
+            f"{first['needed_by'][0]['importer']} ({first['needed_by'][0]['name']}), but is kept out: {_holders_text(first)}; "
             "land after that holder or release the path, then re-fire",
             refused=NEEDED_PATH_OMITTED, paths=[r["path"] for r in needed_refusal], needed_by=needed_refusal,
         )
@@ -8948,9 +8948,10 @@ def _refusal_holders(
     landing_run = next((r for r in reversed(list(own_run_ids)) if r), None)
     try:
         from coordinator_core.ops import warp_run_deliverable
-        from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_withheld_index
+        from coordinator_core.ops.dispatch_emit import halted_hold_release, halted_withheld_index, path_holders
 
-        halted = sorted(r for r, e in halted_withheld_index.entries(root).items() if path in e.paths and r not in own)
+        truth = set(path_holders.held_by(root, [path], own_run_ids=own_run_ids).get(path, ()))
+        halted = sorted(r for r, e in halted_withheld_index.entries(root).items() if path in e.paths and r not in own and r in truth)
         with halted_hold_release.release_scope():
             for run in halted:
                 if halted_hold_release.still_held_by_index(root, {path: run}, landing_run, plan_rel):
@@ -8967,7 +8968,7 @@ def _refusal_holders(
         live_sessions = set()
         for _minted, run, sid in scan.get(path, ()):
             live_sessions.add(sid)
-            if run not in own:
+            if run not in own and run in truth:
                 out.append({"kind": "live-run", "run_id": run})
         for sid in sorted(
             set(_peer_held(
@@ -8982,8 +8983,9 @@ def _refusal_holders(
 
 
 def _holders_text(entry: Mapping) -> str:
-    """The refusal's holder sentence for one ``_needed_path_gate`` entry: its reason plus each holder run id and,
-    for a halted run, the release call."""
+    """The refusal's holder sentence for one ``_needed_path_gate`` entry: each holder run id (and, for a halted
+    run, the release call) or session; with none named, ``no run holds it`` and the entry's ``holder`` stated as
+    the reason, never as a holder id."""
     named = []
     for h in entry.get("holders") or ():
         if h["kind"] == "halted-run":
@@ -8992,7 +8994,7 @@ def _holders_text(entry: Mapping) -> str:
             named.append(f"{h['run_id']} (live run; land after it)")
         else:
             named.append(f"session {h['session_id']} (live touch claim)")
-    return f"{entry['holder']}: {'; '.join(named)}" if named else str(entry["holder"])
+    return "; ".join(named) if named else f"no run holds it ({entry['holder']})"
 
 
 def _carry_withheld_symbol_targets(
@@ -9113,9 +9115,39 @@ def _is_test_path(rel: str) -> bool:
 def _hunk_header(hunk: tuple) -> str:
     """A short, printable name for one ``_hunk_blocks`` key: its first changed line."""
     old, new = hunk
-    line = (new or old or (b"",))[0]
+    changed = new or old or (b"",)
+    line = next((ln for ln in changed if ln.strip()), changed[0])
     text = line.decode("utf-8", "replace") if isinstance(line, bytes) else str(line)
     return f"{'+' if new else '-'}{text.strip()[:80]!r}"
+
+
+def _within(needle: tuple, hay: tuple) -> bool:
+    """True when *needle* is a contiguous run of *hay* (an empty needle is within anything)."""
+    n = len(needle)
+    return any(hay[i:i + n] == needle for i in range(len(hay) - n + 1))
+
+
+def _hunk_inside(hunk: tuple, block: tuple) -> bool:
+    """True when the recorded *hunk* sits inside the landing *block*: its removed and added runs are each a contiguous run of the block's.
+    A side the hunk leaves empty must be empty in the block too, so a pure-add hunk never matches a block that also removes lines."""
+    if not hunk[0] and block[0] or not hunk[1] and block[1]:
+        return False
+    return _within(hunk[0], block[0]) and _within(hunk[1], block[1])
+
+
+def _hunk_is_blank(hunk: tuple) -> bool:
+    """True when no line of the hunk holds a non-whitespace byte: a hunk the commit's checkin form cannot be asked to carry."""
+    return not any(line.strip() for side in hunk for line in side)
+
+
+def _judge_hunks(recorded: "collections.Counter", landing: "collections.Counter") -> tuple:
+    """``(carried, omitted)`` hunk lists, each sorted. A blank recorded hunk is never owed; a recorded hunk is
+    present when a landing block equals it or contains it, and a landing block that contains a recorded hunk is
+    that hunk's merged form, never a carried one."""
+    owed = [h for h in recorded if not _hunk_is_blank(h)]
+    omitted = [h for h in owed if h not in landing and not any(_hunk_inside(h, b) for b in landing)]
+    carried = [b for b in landing if b not in recorded and not any(_hunk_inside(h, b) for h in owed)]
+    return sorted(carried, key=repr), sorted(omitted, key=repr)
 
 
 def _unrecorded_hunk_lines(
@@ -9154,9 +9186,10 @@ def _unrecorded_hunk_lines(
             continue
         if recorded is None or landing is None or not recorded:
             continue
-        for hunk in sorted(landing - recorded, key=repr)[:1]:
+        carried, omitted = _judge_hunks(recorded, landing)
+        for hunk in carried[:1]:
             lines.append(f"{p}: carries unrecorded hunk {_hunk_header(hunk)}")
-        for hunk in sorted(recorded - landing, key=repr)[:1]:
+        for hunk in omitted[:1]:
             where = "omits recorded hunk" if p in commit_set else "is absent from the landing set; recorded hunk"
             lines.append(f"{p}: {where} {_hunk_header(hunk)}")
     return lines

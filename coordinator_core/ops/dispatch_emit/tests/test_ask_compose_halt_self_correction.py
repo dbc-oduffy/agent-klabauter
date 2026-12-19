@@ -302,3 +302,80 @@ def test_a_blocked_slice_halt_carries_a_reason_and_blocking_items_the_trailer_re
     message = halted_record_message("r1", halted)
     assert "s1" in message
     assert HALT_NO_REASON_TEXT not in message
+
+
+_LIVE = "warp-2026-12-01-live-20261201T000000-aaaaaa"
+_PATH_HOLDERS_OP = "dispatch.path_holders"
+
+
+def _drive_scope_admit(admit_reply: dict, engine_reply: dict) -> dict:
+    """Drive a refused scope-admit through the composed review recovery with `engineOp` stubbed to `engine_reply`."""
+    from coordinator_core.ops.dispatch_emit.in_run_widen import classify_block_js
+
+    from . import test_ask_compose_outside_footprint_engine_adds_row as scoped
+
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node not on PATH")
+    stub = (
+        "const _engineCalls = [];\n"
+        f"const engineOp = async (op, params) => {{ _engineCalls.push({{ op, params }}); return {json.dumps(engine_reply)}; }};\n"
+    )
+    program = scoped._HARNESS % {
+        "sizing": json.dumps(_SIZING),
+        "own": ", ".join(json.dumps(p) for p in (_OWN, _OWN_TEST)),
+        "reverify": json.dumps(_red(_OWNED)),
+        "replies": json.dumps({HALT_FIX_LABEL: [{"status": "SCOPE", "paths": [], "reason": "r", "needs_paths": [scoped._EXTRA]}],
+                               scoped._ADMIT: [admit_reply]}),
+        "classify": classify_block_js() + stub,
+        "refire": ask_compose._refire_next_action_helper_js(_SIZING),
+        "recover": ask_compose._review_recover_js(
+            head="H", anchor="A", session_tail="", record_dir="state/warp/r1", run_id="r1"
+        ),
+        "halt": ask_compose._review_blocked_halt_js(_SIZING),
+    }
+    program = program.replace("calls: _calls,", "calls: _calls, engine: _engineCalls,")
+    proc = subprocess.run(
+        [node, "-"], input=program, capture_output=True, text=True, timeout=60, **no_console_creationflags()
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def test_the_scope_admit_schema_and_prompt_carry_no_owners():
+    assert "owners" not in ask_compose._SCOPE_ADMIT_SCHEMA["properties"]
+    js = _recover()
+    prompt = js[js.index("Scope-admit leg") if "Scope-admit leg" in js else 0 : js.index(f"label: '{ask_compose.SCOPE_ADMIT_LABEL}'")]
+    assert "owners" not in prompt
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_the_replan_names_only_the_run_ids_the_holder_op_calls_held_never_the_agents_owners():
+    from . import test_ask_compose_outside_footprint_engine_adds_row as scoped
+
+    out = _drive_scope_admit(
+        {"applied": False, "owners": {scoped._EXTRA: {"note": 1}}, "error": "claimed"},
+        {"ok": True, "holders": {scoped._EXTRA: [_LIVE], "pkg/other.py": []}},
+    )
+
+    assert out["engine"][0]["op"] == _PATH_HOLDERS_OP
+    assert out["engine"][0]["params"] == {"paths": [scoped._EXTRA], "own_run_id": "r1"}
+    assert out["halted"]["self_correction"]["owners"] == {scoped._EXTRA: [_LIVE]}
+    na = json.dumps(out["halted"]["next_action"])
+    assert f"run {_LIVE}: {scoped._EXTRA}" in na and "note" not in na and "live run" not in na
+
+
+@pytest.mark.spawns_process
+@pytest.mark.cadence
+def test_a_path_the_holder_op_calls_unheld_keeps_the_hand_add_task_instruction():
+    from . import test_ask_compose_outside_footprint_engine_adds_row as scoped
+
+    out = _drive_scope_admit(
+        {"applied": False, "owners": {scoped._EXTRA: {"landed-run": 1}}, "error": "boom"},
+        {"ok": True, "holders": {scoped._EXTRA: []}},
+    )
+
+    assert "owners" not in out["halted"]["self_correction"]
+    na = json.dumps(out["halted"]["next_action"])
+    assert "Add a row first: coordinator-invoke plan.tasks.mutate" in na and "landed-run" not in na

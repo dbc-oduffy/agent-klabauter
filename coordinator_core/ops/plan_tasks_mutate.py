@@ -766,14 +766,25 @@ def _normalise_depends_on(task: dict) -> tuple:
 
 
 def _live_peer_claims(worktree: Path, admit_run_id: str, writes: list) -> dict:
-    """`{path: {run_id: stage}}` of the `writes` another live run's manifest claims.
-    A claimant at stage `landed` or `halted` holds nothing."""
+    """`{path: {run_id: stage}}` of the `writes` another live run's manifest claims and the holder truth
+    (`path_holders.held_by`) calls held. A claimant at stage `landed` or `halted`, or one the holder truth
+    does not name, holds nothing; a path left with no claimant is dropped."""
     from coordinator_core.ops.dispatch_emit import halted_record_commit as hrc
+    from coordinator_core.ops.dispatch_emit import path_holders
 
     writes = [w for w in writes if isinstance(w, str)]
     claimants = hrc.claimant_runs(worktree, admit_run_id, writes)
     terminal = hrc.terminal_only_claimed(claimants, writes)
-    return {p: owners for p, owners in claimants.items() if p not in terminal}
+    holders = path_holders.held_by(worktree, writes, own_run_ids=(admit_run_id,))
+    out: dict = {}
+    for p, owners in claimants.items():
+        if p in terminal:
+            continue
+        held_runs = holders.get(p, ())
+        kept = {run: stage for run, stage in owners.items() if run in held_runs}
+        if kept:
+            out[p] = kept
+    return out
 
 
 def _admit_exclusions(worktree: Path, admit_run_id: str) -> tuple:

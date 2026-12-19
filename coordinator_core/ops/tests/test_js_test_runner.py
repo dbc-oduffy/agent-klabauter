@@ -452,3 +452,87 @@ def test_opaque_wrapper_without_vitest_dependency_keeps_the_script_form(monkeypa
 def test_playwright_e2e_target_keeps_the_script_form(monkeypatch, tmp_path):
     _vitest_repo(tmp_path, {"test:fast": "node scripts/test-fast.mjs"}, "pnpm-lock.yaml")
     assert _spawned(monkeypatch, tmp_path, ["pnpm", "test:fast"], ["e2e/a.spec.ts"]) == ["pnpm", "test:fast", "--", "e2e/a.spec.ts"]
+
+
+def _nested_pkg(tmp_path: Path, pkg: dict | None, extra: str | None = None) -> Path:
+    server = tmp_path / "control" / "server"
+    (server / "src" / "headless").mkdir(parents=True)
+    if pkg is not None:
+        (server / "package.json").write_text(json.dumps(pkg), encoding="utf-8")
+    if extra:
+        (server / extra).write_text("export default {};\n", encoding="utf-8")
+    (server / "src" / "headless" / "cli-severity.test.ts").write_text("// fixture\n", encoding="utf-8")
+    return server
+
+
+@pytest.mark.parametrize("pkg", [
+    {"devDependencies": {"vitest": "^2"}},
+    {"dependencies": {"vitest": "^2"}},
+    {"scripts": {"test": "vitest run"}},
+])
+def test_nested_package_declaring_vitest_resolves_vitest_from_its_root(tmp_path, pkg):
+    server = _nested_pkg(tmp_path, pkg)
+    _pkg(tmp_path, {"test": "node --test"})
+    found = jtr.resolve_target_runner("control/server/src/headless/cli-severity.test.ts", tmp_path)
+    assert found["package_root"] == server.resolve()
+    assert found["rel_target"] == "src/headless/cli-severity.test.ts"
+    assert found["runner"]["kind"] == "vitest"
+    assert found["runner"]["argv"] == ["npx", "vitest", "run"]
+
+
+def test_vitest_config_alone_declares_vitest(tmp_path):
+    _nested_pkg(tmp_path, {"name": "server"}, extra="vitest.config.ts")
+    found = jtr.resolve_target_runner("control/server/src/headless/cli-severity.test.ts", tmp_path)
+    assert found["runner"]["declared_by"] == "vitest.config.ts"
+
+
+def test_package_without_declared_runner_resolves_none_and_stops_at_nearest_package(tmp_path):
+    server = _nested_pkg(tmp_path, {"name": "server"})
+    (tmp_path / "package.json").write_text(json.dumps({"devDependencies": {"vitest": "^2"}}), encoding="utf-8")
+    found = jtr.resolve_target_runner("control/server/src/headless/cli-severity.test.ts", tmp_path)
+    assert found["package_root"] == server.resolve()
+    assert found["runner"] is None
+
+
+def test_pnpm_lockfile_picks_pnpm_exec(tmp_path):
+    server = _nested_pkg(tmp_path, {"devDependencies": {"vitest": "1"}})
+    (server / "pnpm-lock.yaml").write_text("", encoding="utf-8")
+    found = jtr.resolve_target_runner("control/server/src/headless/cli-severity.test.ts", tmp_path)
+    assert found["runner"]["argv"] == ["pnpm", "exec", "vitest", "run"]
+
+
+def test_target_outside_repo_root_has_no_package(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (tmp_path / "package.json").write_text(json.dumps({"devDependencies": {"vitest": "1"}}), encoding="utf-8")
+    found = jtr.resolve_target_runner(str(tmp_path / "a.test.ts"), repo)
+    assert found["package_root"] is None and found["runner"] is None
+
+
+def test_resolution_spawns_nothing(monkeypatch, tmp_path):
+    _nested_pkg(tmp_path, {"devDependencies": {"vitest": "1"}})
+
+    def boom(*a, **k):
+        raise AssertionError("resolution must not spawn")
+
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    monkeypatch.setattr(subprocess, "run", boom)
+    assert jtr.resolve_target_runner("control/server/src/headless/cli-severity.test.ts", tmp_path)["runner"]
+
+
+STRIP_ONLY_FAILURE = (
+    "SyntaxError [ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX]: TypeScript parameter property is not supported in "
+    "strip-only mode\n"
+)
+
+
+def test_zero_test_load_failure_is_test_infra_failure_naming_runner_and_error():
+    msg = jtr.load_failure_infra_message("node", ["node", "--test"], 1, 0, 0, STRIP_ONLY_FAILURE)
+    assert msg.startswith("test_infra_failure:")
+    assert "node" in msg and "ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX" in msg
+
+
+def test_real_red_and_clean_run_are_not_load_failures():
+    assert jtr.load_failure_infra_message("vitest", ["npx", "vitest", "run"], 1, 3, 1, STRIP_ONLY_FAILURE) is None
+    assert jtr.load_failure_infra_message("vitest", ["npx", "vitest", "run"], 0, 0, 0, STRIP_ONLY_FAILURE) is None
+    assert jtr.load_failure_infra_message("vitest", ["npx", "vitest", "run"], 1, 0, 0, "AssertionError: x") is None
